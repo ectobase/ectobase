@@ -50,19 +50,21 @@ type Options struct {
 	// MachineRuntime is the host's MachineRuntime endpoint, which also serves
 	// Identity. Required.
 	MachineRuntime grpc.ClientConnInterface
-	// NetworkPlugins are the host's NetworkPlugin sockets, each serving one
-	// network plugin, the provider its Identity names. The heartbeat
-	// advertises them on the Host (status.networkPlugins), and each
-	// interface is attached, promoted and detached through the socket of its
-	// grant's plugin only. An instance whose interface's plugin the host
-	// does not have reports PluginUnavailable.
-	NetworkPlugins []NetworkPluginEndpoint
-	// VolumePlugin is the host's VolumePlugin endpoint, which also serves
-	// Identity. Optional: when set, every volume grant is staged on it
-	// before the machine is created, and the machine gets the staged device
-	// instead of the native connection; it is unstaged once the machine no
-	// longer uses it. Without it, the machine consumes each volume natively.
-	VolumePlugin grpc.ClientConnInterface
+	// PluginDir is the directory of the host's plugin sockets
+	// (DefaultPluginDir on a host), scanned every beat; empty scans none.
+	// Each socket serves one plugin, the provider its Identity names, whose
+	// services say whether it is a network or a volume plugin. The heartbeat
+	// lists them on the Host (status.networkPlugins and volumePlugins).
+	//
+	// Each interface is attached, promoted and detached through its grant's
+	// plugin only. Each volume grant is staged, before the machine is
+	// created, through the one plugin that lists its connection's driver,
+	// and is promoted and unstaged through the plugin that staged it. An
+	// instance that needs a plugin the host lacks reports PluginUnavailable.
+	PluginDir string
+	// Plugins are plugin endpoints beside those of PluginDir, whose
+	// connections the caller made: tests.
+	Plugins []PluginEndpoint
 	// ResyncInterval is how often a bound instance's machine is observed
 	// (the ERI has no watch). Default DefaultResyncInterval.
 	ResyncInterval time.Duration
@@ -121,11 +123,9 @@ type Options struct {
 	MaxClockSkew time.Duration
 }
 
-// NetworkPluginEndpoint is one NetworkPlugin socket of the host.
-type NetworkPluginEndpoint struct {
-	// Endpoint names the socket, as configured (e.g.
-	// unix:///run/ectobase/evpn-plugin.sock), in the Host's
-	// NetworkPluginsReady condition and in logs.
+// PluginEndpoint is one plugin endpoint of the host, with its connection.
+type PluginEndpoint struct {
+	// Endpoint names it in the Host's plugin conditions and in logs.
 	Endpoint string
 	// Conn reaches it; it serves Identity too.
 	Conn grpc.ClientConnInterface
@@ -152,12 +152,12 @@ func (o *Options) complete() error {
 		}
 	}
 	seen := map[string]bool{}
-	for i, ep := range o.NetworkPlugins {
+	for i, ep := range o.Plugins {
 		switch {
 		case ep.Endpoint == "" || ep.Conn == nil:
-			return fmt.Errorf("computelet options: NetworkPlugins[%d] needs an Endpoint and a Conn", i)
+			return fmt.Errorf("computelet options: Plugins[%d] needs an Endpoint and a Conn", i)
 		case seen[ep.Endpoint]:
-			return fmt.Errorf("computelet options: NetworkPlugins names %s twice", ep.Endpoint)
+			return fmt.Errorf("computelet options: Plugins names %s twice", ep.Endpoint)
 		}
 		seen[ep.Endpoint] = true
 	}

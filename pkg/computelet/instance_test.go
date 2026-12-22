@@ -206,9 +206,10 @@ var _ = Describe("instance reconciler", func() {
 		// Its machine is read first (an observation, ungated), to tell what
 		// the host has from what the allocation must allow (design §4.8).
 		calls := slices.DeleteFunc(h.calls.all(), func(c call) bool { return c.Method == machinev1alpha1.MachineRuntime_GetMachine_FullMethodName })
-		Expect(len(calls)).To(BeNumerically(">=", 2))
+		Expect(len(calls)).To(BeNumerically(">=", 3))
 		Expect(calls[0].Method).To(Equal(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName))
-		Expect(calls[1].Method).To(Equal(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName))
+		Expect(calls[1].Method).To(Equal(volumepluginv1alpha1.VolumePlugin_Stage_FullMethodName))
+		Expect(calls[2].Method).To(Equal(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName))
 
 		attach := calls[0].Request.(*networkpluginv1alpha1.AttachRequest)
 		Expect(attach.GetAttachmentId()).To(Equal("cn-web-eth0"))
@@ -219,7 +220,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(attach.GetContext()).To(Equal([]byte("fake-net-context")))
 		Expect(attach.GetAcceptedDeviceKinds()).To(ConsistOf(corev1alpha1.DeviceKind_DEVICE_KIND_TAP))
 
-		create := calls[1].Request.(*machinev1alpha1.CreateMachineRequest)
+		create := calls[2].Request.(*machinev1alpha1.CreateMachineRequest)
 		Expect(create.GetRef().GetId()).To(Equal("ci-web"))
 		Expect(create.GetRef().GetMachineId()).To(Equal("m-web"))
 		Expect(create.GetRef().GetEpoch()).To(Equal(int64(1)))
@@ -231,8 +232,7 @@ var _ = Describe("instance reconciler", func() {
 		Expect(create.GetSpec().GetInterfaces()[0].GetDevice().GetTap()).NotTo(BeNil())
 		Expect(create.GetSpec().GetVolumes()).To(HaveLen(2))
 		root, scratch := create.GetSpec().GetVolumes()[0], create.GetSpec().GetVolumes()[1]
-		Expect(root.GetDevice().GetConnection().GetDriver()).To(Equal("fake"))
-		Expect(root.GetDevice().GetConnection().GetHandle()).To(Equal("web-root"))
+		Expect(root.GetDevice().GetBlockPath()).To(Equal("/dev/fake/cv-web-root"))
 		Expect(scratch.GetDevice().GetEmptyDisk().GetSizeBytes()).To(Equal(int64(1 << 30)))
 
 		By("holding the attached interface's grant copy until it is detached")
@@ -722,7 +722,7 @@ var _ = Describe("instance reconciler", func() {
 		routedConn := &recorder{ClientConnInterface: fake.Serve(GinkgoT(), routed.Register), log: routedCalls}
 		h := newFakeHost()
 		h.start(func(o *computelet.Options) {
-			o.NetworkPlugins = append(o.NetworkPlugins, computelet.NetworkPluginEndpoint{Endpoint: "routed", Conn: routedConn})
+			o.Plugins = append(o.Plugins, computelet.PluginEndpoint{Endpoint: "routed", Conn: routedConn})
 		})
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Interfaces = append(i.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: "eth1", AttachmentName: "web.eth1"})
@@ -769,7 +769,7 @@ var _ = Describe("instance reconciler", func() {
 		routedConn := &recorder{ClientConnInterface: fake.Serve(GinkgoT(), routed.Register), log: routedCalls}
 		h := newFakeHost()
 		h.start(func(o *computelet.Options) {
-			o.NetworkPlugins = append(o.NetworkPlugins, computelet.NetworkPluginEndpoint{Endpoint: "routed", Conn: routedConn})
+			o.Plugins = append(o.Plugins, computelet.PluginEndpoint{Endpoint: "routed", Conn: routedConn})
 		})
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Interfaces = append(i.Spec.Interfaces, runtimev1alpha1.InstanceInterface{Name: "eth1", AttachmentName: "web.eth1"})
@@ -787,10 +787,13 @@ var _ = Describe("instance reconciler", func() {
 			services = []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName}
 		}
 		routed.SetIdentity("routed.test", services)
+		routed.Restart() // what a process answers GetInfo stands
 		Eventually(func(g Gomega) {
 			host := &runtimev1alpha1.Host{}
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
-			g.Expect(slices.ContainsFunc(host.Status.NetworkPlugins, func(p runtimev1alpha1.NetworkPlugin) bool { return p.Name == "routed.test" })).To(Equal(back))
+			g.Expect(slices.ContainsFunc(host.Status.NetworkPlugins, func(p runtimev1alpha1.NetworkPlugin) bool {
+				return p.Name == "routed.test" && p.Ready == back
+			})).To(BeTrue(), "it stays listed")
 		}).Should(Succeed())
 	}
 	pluginsCondition := func(g Gomega) *metav1.Condition {
@@ -1480,7 +1483,7 @@ var _ = Describe("instance reconciler", func() {
 	stageMethod := volumepluginv1alpha1.VolumePlugin_Stage_FullMethodName
 
 	It("stages every volume grant on its VolumePlugin before it creates the machine, and gives the machine the staged device", func() {
-		h := newFakeHost(withVolumePlugin)
+		h := newFakeHost()
 		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
@@ -1510,7 +1513,7 @@ var _ = Describe("instance reconciler", func() {
 	})
 
 	It("holds every grant copy while Stage fails, and creates the machine once it succeeds", func() {
-		h := newFakeHost(withVolumePlugin)
+		h := newFakeHost()
 		h.calls.failWith(stageMethod, unavailable)
 		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
@@ -1526,7 +1529,7 @@ var _ = Describe("instance reconciler", func() {
 	unstageMethod := volumepluginv1alpha1.VolumePlugin_Unstage_FullMethodName
 
 	It("unstages a volume only once its machine is deleted, and holds the grant copy until Unstage succeeds", func() {
-		h, inst := running(withVolumePlugin)
+		h, inst := running()
 		h.calls.failWith(unstageMethod, unavailable)
 
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
@@ -1550,7 +1553,7 @@ var _ = Describe("instance reconciler", func() {
 	})
 
 	It("unstages a hot-unplugged volume after DetachVolume, then lets its grant copy go", func() {
-		h := newFakeHost(withVolumePlugin)
+		h := newFakeHost()
 		h.start()
 		inst := newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Volumes = append(i.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: "web.data"})
@@ -1578,7 +1581,7 @@ var _ = Describe("instance reconciler", func() {
 	})
 
 	It("stages a target's volumes as a migration target, and promotes them on the flip after its interfaces and before its machine", func() {
-		h := newFakeHost(withVolumePlugin)
+		h := newFakeHost()
 		h.start()
 		newGrants(newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget

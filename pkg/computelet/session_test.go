@@ -101,7 +101,7 @@ func TestSessionJournalsCalls(t *testing.T) {
 		dir := initDir(t)
 		s, _ := newSession(t, dir)
 		f := &fakeConn{dir: dir}
-		c := s.Conn(f, nil)
+		c := s.Conn(f, "")
 		if err := c.Invoke(t.Context(), mCreate, createReq("i1"), &machinev1alpha1.CreateMachineResponse{}); err != nil {
 			t.Fatal(err)
 		}
@@ -112,7 +112,7 @@ func TestSessionJournalsCalls(t *testing.T) {
 	t.Run("a full filesystem: the gated call is not made, a release still is", func(t *testing.T) {
 		s, j := newSession(t, initDir(t))
 		f := &fakeConn{}
-		c := s.Conn(f, func() string { return "evpn" })
+		c := s.Conn(f, "evpn")
 		if err := c.Invoke(t.Context(), mAttach, attachReq("i1"), &networkpluginv1alpha1.AttachResponse{}); err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +148,7 @@ func TestSessionJournalsCalls(t *testing.T) {
 				}
 				return nil
 			}}
-			_ = s.Conn(f, nil).Invoke(t.Context(), mCreate, createReq("i1"), &machinev1alpha1.CreateMachineResponse{})
+			_ = s.Conn(f, "").Invoke(t.Context(), mCreate, createReq("i1"), &machinev1alpha1.CreateMachineResponse{})
 			want := JournalFailed
 			if present {
 				want = JournalCompleted
@@ -161,7 +161,7 @@ func TestSessionJournalsCalls(t *testing.T) {
 	t.Run("CreateMachine not answered: Uncertain", func(t *testing.T) {
 		s, j := newSession(t, initDir(t))
 		f := &fakeConn{answer: func(context.Context, string, any, any) error { return status.Error(codes.DeadlineExceeded, "late") }}
-		_ = s.Conn(f, nil).Invoke(t.Context(), mCreate, createReq("i1"), &machinev1alpha1.CreateMachineResponse{})
+		_ = s.Conn(f, "").Invoke(t.Context(), mCreate, createReq("i1"), &machinev1alpha1.CreateMachineResponse{})
 		if un := j.Unresolved(); len(un) != 1 {
 			t.Fatalf("unresolved %+v", un)
 		}
@@ -177,13 +177,13 @@ func TestSessionJournalsCalls(t *testing.T) {
 			}
 			return nil
 		}}
-		_ = s.Conn(f, nil).Invoke(t.Context(), mPower, &machinev1alpha1.UpdatePowerRequest{Ref: createReq("i1").Ref, Power: machinev1alpha1.Power_POWER_ON},
+		_ = s.Conn(f, "").Invoke(t.Context(), mPower, &machinev1alpha1.UpdatePowerRequest{Ref: createReq("i1").Ref, Power: machinev1alpha1.Power_POWER_ON},
 			&machinev1alpha1.UpdatePowerResponse{})
 		if es := j.Entries(); len(es) != 1 || es[0].State != JournalCompleted {
 			t.Fatalf("entries %+v", es)
 		}
 		// Power off is not journaled.
-		_ = s.Conn(f, nil).Invoke(t.Context(), mPower, &machinev1alpha1.UpdatePowerRequest{Ref: createReq("i1").Ref, Power: machinev1alpha1.Power_POWER_OFF},
+		_ = s.Conn(f, "").Invoke(t.Context(), mPower, &machinev1alpha1.UpdatePowerRequest{Ref: createReq("i1").Ref, Power: machinev1alpha1.Power_POWER_OFF},
 			&machinev1alpha1.UpdatePowerResponse{})
 		if len(j.Entries()) != 1 {
 			t.Fatal("power off is not journaled")
@@ -198,7 +198,7 @@ func TestSessionJournalsCalls(t *testing.T) {
 			}
 			return nil
 		}}
-		c := s.Conn(f, func() string { return "evpn" })
+		c := s.Conn(f, "evpn")
 		_ = c.Invoke(t.Context(), mAttach, attachReq("i1"), &networkpluginv1alpha1.AttachResponse{})
 		if open := j.OpenAttachments(); len(open) != 1 || open[0].Key.Plugin != "evpn" {
 			t.Fatalf("open %+v", open)
@@ -228,7 +228,7 @@ func TestSessionQuiesces(t *testing.T) {
 		}
 		return nil
 	}}
-	c := s.Conn(f, nil)
+	c := s.Conn(f, "")
 	done := make(chan error, 2)
 	go func() {
 		done <- c.Invoke(context.Background(), mCreate, createReq("answered"), &machinev1alpha1.CreateMachineResponse{})
@@ -271,7 +271,7 @@ func TestSessionQuiesces(t *testing.T) {
 		started := make(chan struct{})
 		f := &fakeConn{answer: func(context.Context, string, any, any) error { close(started); <-block; return nil }}
 		go func() {
-			_ = s.Conn(f, nil).Invoke(context.Background(), mCreate, createReq("stuck"), &machinev1alpha1.CreateMachineResponse{})
+			_ = s.Conn(f, "").Invoke(context.Background(), mCreate, createReq("stuck"), &machinev1alpha1.CreateMachineResponse{})
 		}()
 		<-started
 		if err := s.End(50 * time.Millisecond); err == nil {

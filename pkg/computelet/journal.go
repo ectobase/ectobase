@@ -991,6 +991,35 @@ func (j *Journal) OpenAttachments() []JournalEntry {
 	})
 }
 
+// StagedBy is the volume plugin that staged attachment, as the open Stage
+// that names it says, or may have (its outcome is not known): whatever the
+// host's plugins claim now, only that one repeats, promotes or unstages it.
+// staged is false when the journal, which records every Stage before it is
+// made, holds none open: nothing is staged. A journal that is not usable
+// and holds none proves nothing, and is an error.
+func (j *Journal) StagedBy(attachment string) (plugin string, staged bool, err error) {
+	for _, e := range j.OpenAttachments() {
+		if e.Op == JournalStage && e.Key.Attachment == attachment {
+			return e.Key.Plugin, true, nil
+		}
+	}
+	if err := j.Err(); err != nil {
+		return "", false, fmt.Errorf("%w: the plugin that staged attachment %s is not known: %w", ErrJournalUnverified, attachment, err)
+	}
+	return "", false, nil
+}
+
+// Unstaged says whether the plugin that staged attachment answered its
+// Unstage OK: the evidence of a release whose Stage is closed. Only that
+// plugin is ever sent it (StagedBy). A later Stage would be open.
+func (j *Journal) Unstaged(attachment string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return len(j.select_(func(e *JournalEntry) bool {
+		return e.Op == JournalUnstage && e.Key.Attachment == attachment && e.State == JournalCompleted
+	})) > 0
+}
+
 // select_ returns copies of the entries keep keeps, by ID. The caller
 // holds j.mu.
 func (j *Journal) select_(keep func(*JournalEntry) bool) []JournalEntry {

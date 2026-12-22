@@ -38,12 +38,9 @@ import (
 // in a row before the heartbeat reports the host's endpoints unusable.
 const stalledAfter = 3
 
-// The host's endpoints, as stalled names them.
-const (
-	endpointMachineRuntime = "MachineRuntime"
-	endpointNetworkPlugin  = "NetworkPlugin"
-	endpointVolumePlugin   = "VolumePlugin"
-)
+// endpointMachineRuntime is the MachineRuntime endpoint, as stalled names
+// it. A plugin's is its socket.
+const endpointMachineRuntime = "MachineRuntime"
 
 // endpoints is what the heartbeat last learned about the host's ERI
 // endpoints, and how the instance reconciler's calls to them fared.
@@ -51,9 +48,10 @@ type endpoints struct {
 	mu          sync.RWMutex
 	ready       bool
 	deviceKinds []corev1alpha1.DeviceKind
-	// plugins are the network plugins the host serves, by name (see
-	// HostPlugins).
+	// plugins are the network plugins the host has, by name (see
+	// HostPlugins), and volumes its volume plugins (see HostVolumePlugins).
 	plugins map[string]pluginConn
+	volumes map[string]volumeConn
 	// timeouts counts, per endpoint, the instance reconciler's ERI calls that
 	// timed out since the last one that returned.
 	timeouts map[string]timeouts
@@ -88,43 +86,41 @@ func (e *endpoints) called(endpoint string, timedOut bool) {
 }
 
 // stalled returns an error while the last stalledAfter ERI calls of the
-// instance reconciler to one endpoint have all timed out, the last of them
-// within ttl before now. A probe can pass while every real call hangs; the
-// heartbeat then reports the host not Ready and stops renewing its Lease.
-// The reconciler keeps calling, so the first call to that endpoint that
-// returns clears the stall. So does ttl passing without another timeout: a
-// host that is not Ready gets no new instances, and might make no more calls
-// that could clear it.
-func (e *endpoints) stalled(now time.Time, ttl time.Duration) error {
+// instance reconciler to endpoint have all timed out, the last of them
+// within ttl before now. A probe can pass while every real call hangs. The
+// heartbeat then reports the host not Ready and stops renewing its Lease
+// when it is the MachineRuntime, and a plugin not ready when it is its
+// socket. The first call to the endpoint that returns clears the stall. So
+// does ttl passing without another timeout: a stalled endpoint may get no
+// more calls that could clear it.
+func (e *endpoints) stalled(endpoint string, now time.Time, ttl time.Duration) error {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	for _, endpoint := range slices.Sorted(maps.Keys(e.timeouts)) {
-		if t := e.timeouts[endpoint]; t.n >= stalledAfter && now.Sub(t.last) < ttl {
-			return fmt.Errorf("%s endpoint: the last %d ERI calls timed out", endpoint, t.n)
-		}
+	if t := e.timeouts[endpoint]; t.n >= stalledAfter && now.Sub(t.last) < ttl {
+		return fmt.Errorf("the last %d ERI calls timed out", t.n)
 	}
 	return nil
 }
 
 // set records a beat's outcome, all under one lock, so the instance
 // reconciler never sees the host ready without its plugins: ready, the
-// device kinds the MachineRuntime consumes, and the network plugins the host
-// serves, by name. A beat that is not ready sets only that, and keeps the
-// kinds and plugins the last ready one found: a pass that read the host
-// ready just before still finds them, and does not take every plugin for
-// gone over a beat that failed to reach the apiserver.
-func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind, plugins map[string]pluginConn) {
+// device kinds the MachineRuntime consumes, and the network and volume
+// plugins the host has, by name. A beat that is not ready sets only that,
+// and keeps the kinds and plugins the last ready one found: a pass that read
+// the host ready just before still finds them, and does not take every
+// plugin for gone over a beat that failed to reach the apiserver.
+func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind, plugins map[string]pluginConn, volumes map[string]volumeConn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.ready = ready
 	if ready {
-		e.deviceKinds, e.plugins = kinds, plugins
+		e.deviceKinds, e.plugins, e.volumes = kinds, plugins, volumes
 	}
 }
 
 // notReady records a beat that failed before it learned the host's kinds
 // and plugins (see set).
-func (e *endpoints) notReady() { e.set(false, nil, nil) }
+func (e *endpoints) notReady() { e.set(false, nil, nil, nil) }
 
 // setRuntime records what the MachineRuntime's capabilities caps, from a
 // check that passed, say of live migration (see LiveMigrationRefusal). A
@@ -166,46 +162,90 @@ func (e *endpoints) DeviceKinds() []corev1alpha1.DeviceKind {
 	return slices.Clone(e.deviceKinds)
 }
 
-// pluginConn is a network plugin the host serves: its socket, the client
-// of its NetworkPlugin service, and the device kinds the host realizes
-// through it.
+// pluginConn is a network plugin the host has: its socket, the client of
+// its NetworkPlugin service, and the device kinds the host realizes through
+// it.
 type pluginConn struct {
 	name, endpoint string
 	kinds          []corev1alpha1.DeviceKind
 	client         networkpluginv1alpha1.NetworkPluginClient
+	// ready: it passed its last check. Nothing is called through it
+	// otherwise.
+	ready bool
 }
 
-// eriEndpoint names it for stalled.
-func (p pluginConn) eriEndpoint() string { return endpointNetworkPlugin + "/" + p.name }
-
-// Plugin returns the network plugin name, if the host serves it.
+// Plugin returns the network plugin name, if the host has it and it passed
+// its last check.
 func (e *endpoints) Plugin(name string) (pluginConn, bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	p, ok := e.plugins[name]
-	return p, ok
+	return p, ok && p.ready
+}
+
+// volumeConn is a volume plugin the host has: its socket and the client of
+// its VolumePlugin service.
+type volumeConn struct {
+	HostVolumePlugin
+	client volumepluginv1alpha1.VolumePluginClient
+}
+
+// VolumePlugin returns the volume plugin name, if the host has it and it
+// passed its last check: an attachment is only ever acted on through the
+// plugin that staged it.
+func (e *endpoints) VolumePlugin(name string) (volumeConn, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	p, ok := e.volumes[name]
+	switch {
+	case !ok:
+		return volumeConn{}, fmt.Errorf("%w: the host does not have volume plugin %q", errPluginUnavailable, name)
+	case !p.Ready:
+		return volumeConn{}, fmt.Errorf("%w: volume plugin %q fails its check", errPluginUnavailable, name)
+	}
+	return p, nil
+}
+
+// VolumePluginFor returns the volume plugin a new attachment of driver is
+// staged through: the one plugin of the host that claims it, if it passed
+// its last check. A driver two plugins claim is errAmbiguousDriver.
+func (e *endpoints) VolumePluginFor(driver string) (volumeConn, error) {
+	e.mu.RLock()
+	var claim []string
+	ambiguous := false
+	for _, name := range slices.Sorted(maps.Keys(e.volumes)) {
+		if p := e.volumes[name]; slices.Contains(p.Drivers, driver) {
+			claim = append(claim, name)
+			ambiguous = ambiguous || slices.Contains(p.Ambiguous, driver)
+		}
+	}
+	e.mu.RUnlock()
+	switch {
+	case len(claim) == 0:
+		return volumeConn{}, fmt.Errorf("%w: no volume plugin of the host serves driver %s", errPluginUnavailable, driver)
+	case len(claim) > 1 || ambiguous:
+		return volumeConn{}, fmt.Errorf("%w: driver %s (plugin %s)", errAmbiguousDriver, driver, strings.Join(claim, ", "))
+	}
+	return e.VolumePlugin(claim[0])
 }
 
 // heartbeat registers the Host and keeps it current. Every beat (a quarter of
 // the Lease duration) it:
-//   - checks every endpoint
-//   - applies the Host, its Ready condition, its storage addresses and its
-//     network plugins with their NetworkPluginsReady condition
-//   - renews the Lease, but only while the endpoints are usable: they pass
-//     their check, and the instance reconciler's calls are not stalled
+//   - checks the MachineRuntime and every plugin socket (see pluginSockets)
+//   - applies the Host, its Ready condition, its storage addresses, and its
+//     network and volume plugins with their conditions
+//   - renews the Lease, but only while the MachineRuntime is usable: it
+//     passes its check, and the instance reconciler's calls to it are not
+//     stalled
 //
-// A host whose endpoints fail therefore goes stale, and the host scheduler
-// stops binding instances to it.
+// A host whose MachineRuntime fails therefore goes stale, and the host
+// scheduler stops binding instances to it.
 //
-// The network plugins are treated two ways. A plugin socket that fails its
-// probe or contract check only sets NetworkPluginsReady and drops that
-// plugin: the host stays Ready for its other plugins and keeps its running
-// machines. A plugin whose real calls keep timing out (see
-// endpoints.stalled) takes the whole host down with its Lease, because the
-// instance reconciler has a single worker: every call to the wedged socket
-// holds it for the call timeout, so every instance of the host, whatever
-// its plugins, is reconciled that much later, and no new instance should
-// be bound there until the stall clears.
+// A plugin that fails its check, or whose real calls keep timing out (see
+// endpoints.stalled), is only listed not ready: the host stays Ready for
+// everything that does not need it, and keeps its running machines. Nothing
+// is called through it meanwhile, so a wedged socket does not hold the
+// instance reconciler's single worker either.
 type heartbeat struct {
 	client client.Client
 	opts   Options
@@ -251,17 +291,37 @@ type heartbeat struct {
 	detect   func() ([]net.Addr, error)
 	detected []string
 
-	// clients are the NetworkPlugin clients, by socket (Options.NetworkPlugins).
-	clients map[string]networkpluginv1alpha1.NetworkPluginClient
-	// plugins and pluginsReady are what the last beat whose MachineRuntime
-	// check passed found of the network plugin sockets (see networkPlugins);
-	// known once one did. pluginsStatus is NetworkPluginsReady's status, and
-	// pluginsSince when it took it.
-	plugins       []HostPlugin
-	pluginsReady  metav1.Condition
-	pluginsKnown  bool
-	pluginsStatus metav1.ConditionStatus
-	pluginsSince  metav1.Time
+	// sockets are the host's plugin sockets, and plugins what the last beat
+	// whose MachineRuntime check passed found of them (see checkPlugins).
+	sockets *pluginSockets
+	plugins hostPlugins
+	// networkReady and volumesReady are when the plugin conditions took
+	// their status.
+	networkReady, volumesReady since
+}
+
+// hostPlugins are a host's plugins, and the conditions of both kinds.
+type hostPlugins struct {
+	network      []HostPlugin
+	networkReady metav1.Condition
+	volume       []HostVolumePlugin
+	volumesReady metav1.Condition
+	// sockets are the plugins' sockets, by endpoint.
+	sockets map[string]*pluginSocket
+}
+
+// since is when a condition took its status.
+type since struct {
+	status metav1.ConditionStatus
+	at     metav1.Time
+}
+
+// of is when c took its status, now if it changed.
+func (s *since) of(c metav1.Condition) metav1.Time {
+	if s.status != c.Status {
+		s.status, s.at = c.Status, metav1.Now()
+	}
+	return s.at
 }
 
 // Start beats until ctx is done, or until the session's tenure ends: the
@@ -305,7 +365,9 @@ func (h *heartbeat) beat(ctx context.Context) error {
 	caps, checkErr := h.check(ctx)
 	usableErr := checkErr
 	if usableErr == nil {
-		usableErr = h.eps.stalled(time.Now(), h.opts.LeaseDuration)
+		if err := h.eps.stalled(endpointMachineRuntime, time.Now(), h.opts.LeaseDuration); err != nil {
+			usableErr = fmt.Errorf("MachineRuntime endpoint: %w", err)
+		}
 	}
 	migration, err := h.migrationLabels(ctx, caps, checkErr)
 	if err != nil {
@@ -317,8 +379,8 @@ func (h *heartbeat) beat(ctx context.Context) error {
 	if err != nil {
 		log.Error(err, "keeping the host's last detected addresses")
 	}
-	plugins, pluginsReady := h.networkPlugins(ctx, caps, checkErr)
-	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins, pluginsReady); err != nil {
+	plugins := h.checkPlugins(ctx, caps, checkErr)
+	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins); err != nil {
 		h.eps.notReady()
 		if errors.Is(err, ErrHostReplaced) {
 			return err
@@ -331,7 +393,8 @@ func (h *heartbeat) beat(ctx context.Context) error {
 	}
 	// Only the check gates the instance reconciler: stalled calls do not, so
 	// it keeps calling, and the first call that returns clears the stall.
-	h.eps.set(checkErr == nil, DeviceKinds(caps), h.pluginConns(plugins))
+	network, volumes := h.pluginConns(plugins)
+	h.eps.set(checkErr == nil, DeviceKinds(caps), network, volumes)
 	if checkErr == nil {
 		h.eps.setRuntime(caps)
 	}
@@ -417,53 +480,67 @@ func (h *heartbeat) migrationLabels(ctx context.Context, caps map[string]string,
 	return kept, nil
 }
 
-// networkPlugins returns the host's plugins and its NetworkPluginsReady
-// condition for this beat (see HostPlugins). They follow only a beat
-// whose MachineRuntime check passed, whose device kinds they are narrowed
-// to; before one did, the host serves none.
-func (h *heartbeat) networkPlugins(ctx context.Context, caps map[string]string, checkErr error) ([]HostPlugin, metav1.Condition) {
+// checkPlugins returns the host's plugins and their conditions for this
+// beat (see HostPlugins and HostVolumePlugins). They follow only a beat
+// whose MachineRuntime check passed, whose device kinds the network plugins
+// are narrowed to; before one did, the host has none.
+func (h *heartbeat) checkPlugins(ctx context.Context, caps map[string]string, checkErr error) hostPlugins {
 	if checkErr == nil {
+		sockets, scanErr := h.sockets.scan()
 		// Every socket is probed at once, each within the beat's budget: a
-		// wedged one is left out alone, and the beat still ends in time.
-		probes := make([]PluginProbe, len(h.opts.NetworkPlugins))
+		// wedged one is not ready alone, and the beat still ends in time.
+		probes := make([]PluginProbe, len(sockets))
+		found := hostPlugins{sockets: make(map[string]*pluginSocket, len(sockets))}
 		var wg sync.WaitGroup
-		for i, ep := range h.opts.NetworkPlugins {
+		for i, s := range sockets {
+			found.sockets[s.endpoint] = s
 			wg.Go(func() {
 				ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
 				defer cancel()
-				p := PluginProbe{Endpoint: ep.Endpoint}
-				info, err := CheckEndpointInfo(ctx, ep.Conn, networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName)
-				if err == nil {
-					p.Plugin, err = capability.ParsePlugin(info)
+				probes[i] = s.check(ctx)
+				if probes[i].Err == nil {
+					probes[i].Err = h.eps.stalled(s.endpoint, time.Now(), h.opts.LeaseDuration)
 				}
-				p.Err = err
-				probes[i] = p
 			})
 		}
 		wg.Wait()
-		h.plugins, h.pluginsReady = HostPlugins(probes, DeviceKinds(caps))
-		h.pluginsKnown = true
+		if scanErr != nil {
+			probes = append(probes, PluginProbe{Endpoint: h.opts.PluginDir, Err: scanErr})
+		}
+		found.network, found.networkReady = HostPlugins(probes, DeviceKinds(caps))
+		found.volume, found.volumesReady = HostVolumePlugins(probes)
+		h.plugins = found
 	}
-	if !h.pluginsKnown {
-		return nil, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionUnknown,
-			Reason: runtimev1alpha1.ReasonEndpointsUnavailable, Message: "the network plugins are checked once the MachineRuntime passes its check"}
+	if h.plugins.sockets == nil {
+		unknown := metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionUnknown,
+			Reason: runtimev1alpha1.ReasonEndpointsUnavailable, Message: "the plugins are checked once the MachineRuntime passes its check"}
+		none := hostPlugins{networkReady: unknown, volumesReady: unknown}
+		none.volumesReady.Type = runtimev1alpha1.ConditionVolumePluginsReady
+		return none
 	}
-	return h.plugins, h.pluginsReady
+	return h.plugins
 }
 
-// pluginConns are plugins with their sockets' clients, by name.
-func (h *heartbeat) pluginConns(plugins []HostPlugin) map[string]pluginConn {
-	conns := make(map[string]pluginConn, len(plugins))
-	for _, p := range plugins {
-		conns[p.Name] = pluginConn{name: p.Name, endpoint: p.Endpoint, kinds: slices.Clone(p.DeviceKinds), client: h.clients[p.Endpoint]}
+// pluginConns are the clients of plugins, by name, each of the session and
+// bound to its plugin: nothing is called once the socket is another's.
+func (h *heartbeat) pluginConns(plugins hostPlugins) (map[string]pluginConn, map[string]volumeConn) {
+	network := make(map[string]pluginConn, len(plugins.network))
+	for _, p := range plugins.network {
+		network[p.Name] = pluginConn{name: p.Name, endpoint: p.Endpoint, kinds: slices.Clone(p.DeviceKinds), ready: p.Ready,
+			client: networkpluginv1alpha1.NewNetworkPluginClient(h.eri.pluginConn(plugins.sockets[p.Endpoint], p.Name))}
 	}
-	return conns
+	volumes := make(map[string]volumeConn, len(plugins.volume))
+	for _, p := range plugins.volume {
+		volumes[p.Name] = volumeConn{HostVolumePlugin: p,
+			client: volumepluginv1alpha1.NewVolumePluginClient(h.eri.pluginConn(plugins.sockets[p.Endpoint], p.Name))}
+	}
+	return network, volumes
 }
 
-// check probes and contract-checks the MachineRuntime and the VolumePlugin,
-// the endpoints that gate the host (the network plugin sockets do not; see
-// networkPlugins), and returns the MachineRuntime's capabilities: the device kinds it consumes, and its live
-// migration capability and group, which label the Host.
+// check probes and contract-checks the MachineRuntime, the one endpoint that
+// gates the host (the plugins do not; see checkPlugins), and returns its
+// capabilities: the device kinds it consumes, and its live migration
+// capability and group, which label the Host.
 func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
 	defer cancel()
@@ -471,25 +548,21 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("MachineRuntime endpoint: %w", err)
 	}
-	if h.opts.VolumePlugin != nil {
-		if _, err := CheckEndpoint(ctx, h.opts.VolumePlugin, volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName); err != nil {
-			return nil, fmt.Errorf("VolumePlugin endpoint: %w", err)
-		}
-	}
 	return caps, nil
 }
 
 // applyHost applies the Host, which the computelet owns and so creates by apply,
 // with migration's labels added to its own (see MigrationLabels), then its
-// status: its Ready and NetworkPluginsReady conditions, its storage addresses
-// (see storageAddresses) and its network plugins (see networkPlugins), the
-// whole status the computelet owns, in one apply, so an address or plugin it no
-// longer reports goes. Each condition keeps its lastTransitionTime while its
+// status: its Ready, NetworkPluginsReady and VolumePluginsReady conditions,
+// its storage addresses (see storageAddresses) and its plugins (see
+// checkPlugins), the whole status the computelet owns, in one apply, so an
+// address or plugin it no longer reports goes. A volume plugin that names no
+// driver is not listed. Each condition keeps its lastTransitionTime while its
 // status holds, so an unchanged beat changes nothing, though it still sends
 // both applies, each a no-op. The migration labels follow every check that passes (see
 // migrationLabels): one the MachineRuntime no longer reports goes, as the
 // apply leaves it out.
-func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string, addresses []string, plugins []HostPlugin, pluginsReady metav1.Condition) error {
+func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migration map[string]string, addresses []string, plugins hostPlugins) error {
 	labels := h.opts.hostLabels()
 	maps.Copy(labels, migration)
 	host := runtimeac.Host(h.opts.HostName).
@@ -519,32 +592,34 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 	if ready.Status != h.readyStatus {
 		h.readyStatus, h.readySince = ready.Status, metav1.Now()
 	}
-	if pluginsReady.Status != h.pluginsStatus {
-		h.pluginsStatus, h.pluginsSince = pluginsReady.Status, metav1.Now()
-	}
 	var generation int64
 	if host.Generation != nil {
 		generation = *host.Generation
 	}
+	condition := func(c metav1.Condition, since metav1.Time) *metav1ac.ConditionApplyConfiguration {
+		return metav1ac.Condition().
+			WithType(c.Type).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(generation).
+			WithLastTransitionTime(since)
+	}
 	status := runtimeac.Host(h.opts.HostName).
-		WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
-			WithType(ready.Type).
-			WithStatus(ready.Status).
-			WithReason(ready.Reason).
-			WithMessage(ready.Message).
-			WithObservedGeneration(generation).
-			WithLastTransitionTime(h.readySince), metav1ac.Condition().
-			WithType(pluginsReady.Type).
-			WithStatus(pluginsReady.Status).
-			WithReason(pluginsReady.Reason).
-			WithMessage(pluginsReady.Message).
-			WithObservedGeneration(generation).
-			WithLastTransitionTime(h.pluginsSince)))
+		WithStatus(runtimeac.HostStatus().WithConditions(
+			condition(ready, h.readySince),
+			condition(plugins.networkReady, h.networkReady.of(plugins.networkReady)),
+			condition(plugins.volumesReady, h.volumesReady.of(plugins.volumesReady))))
 	if len(addresses) > 0 {
 		status.Status.WithAddresses(addresses...)
 	}
-	for _, p := range plugins {
+	for _, p := range plugins.network {
 		status.Status.WithNetworkPlugins(NetworkPluginStatus(p))
+	}
+	for _, p := range plugins.volume {
+		if len(p.Drivers) > 0 {
+			status.Status.WithVolumePlugins(VolumePluginStatus(p))
+		}
 	}
 	if host.UID != nil {
 		status.WithUID(*host.UID)
@@ -609,20 +684,4 @@ func (h *heartbeat) leaseAnnotations() map[string]string {
 		return nil
 	}
 	return map[string]string{AnnotationJournal: a}
-}
-
-// pluginName returns the name of the network plugin the socket endpoint
-// serves, as the last ready beat found it (the endpoint itself until then):
-// a journal key names the plugin.
-func (e *endpoints) pluginName(endpoint string) func() string {
-	return func() string {
-		e.mu.RLock()
-		defer e.mu.RUnlock()
-		for name, p := range e.plugins {
-			if p.endpoint == endpoint {
-				return name
-			}
-		}
-		return endpoint
-	}
 }

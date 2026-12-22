@@ -23,8 +23,8 @@ func TestChartFlags(t *testing.T) {
 	d := charttest.Find(t, objs, "Deployment", charttest.Release+"-computelet-host-1")
 	charttest.FlagsAreTheDefaults(t, charttest.ContainerArgs(t, d, "computelet"), parseFlags,
 		append(templateSet, "cpu", "memory",
-			// ci/cell-values.yaml's endpoints
-			"machine-runtime-endpoint", "network-plugin-endpoint", "volume-plugin-endpoint")...)
+			// ci/cell-values.yaml's endpoint
+			"machine-runtime-endpoint")...)
 	fs, _ := newFlagSet()
 	charttest.EveryFlagIsAValue(t, fs, charttest.Flags(t, chart+"/values.yaml", "computelet"), templateSet...)
 }

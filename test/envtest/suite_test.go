@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,9 +116,9 @@ type fakeHost struct {
 	// rt is the host's fake MachineRuntime: specs set its migration hook and
 	// group while it serves.
 	rt *fake.MachineRuntime
-	// volumePlugin, when set by withVolumePlugin, is the host's fake VolumePlugin,
-	// which volumePluginConn reaches: its computelet stages every volume on it.
-	// stagings records which volume each attachment id was staged for.
+	// volumePlugin is the host's fake VolumePlugin, which volumePluginConn
+	// reaches: its computelet stages every volume on it. stagings records
+	// what each attachment id was staged for.
 	volumePlugin     *fake.VolumePlugin
 	volumePluginConn grpc.ClientConnInterface
 	stagings         *stagings
@@ -333,7 +334,10 @@ func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 		rt:               machines,
 		client:           c,
 		cell:             cell,
+		volumePlugin:     fake.NewVolumePlugin(),
+		stagings:         &stagings{connections: map[string]*corev1alpha1.VolumeConnection{}, volumes: map[string]string{}},
 	}
+	h.volumePluginConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), s: h.stagings}
 	h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
 	return h
 }
@@ -354,8 +358,7 @@ func (h *fakeHost) start() {
 		},
 		Config:           h.cell.HostConfig(h.name, storage...),
 		MachineRuntime:   h.machineConn,
-		NetworkPlugins:   []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
-		VolumePlugin:     h.volumePluginConn,
+		Plugins:          []computelet.PluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}, {Endpoint: "volumes", Conn: h.volumePluginConn}},
 		StorageAddresses: h.storageAddresses,
 		ResyncInterval:   time.Second,
 		LeaseDuration:    hostLease,
@@ -450,19 +453,20 @@ func returned() *metav1ac.ConditionApplyConfiguration {
 		WithReason("Returned").WithMessage("an operator put it back in service").WithLastTransitionTime(metav1.Now())
 }
 
-// withVolumePlugin gives h a fake VolumePlugin; call it before h's computelet starts.
-func withVolumePlugin(h *fakeHost) {
-	h.volumePlugin = fake.NewVolumePlugin()
-	h.stagings = &stagings{volumes: map[string]string{}}
-	h.volumePluginConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), s: h.stagings}
+// stagings maps each attachment id a host's VolumePlugin staged to the volume
+// id it staged it for, and to the connection it staged it with: a staged disk
+// reaches the machine as a block device, which names only the attachment.
+type stagings struct {
+	mu          sync.Mutex
+	volumes     map[string]string
+	connections map[string]*corev1alpha1.VolumeConnection
 }
 
-// stagings maps each attachment id a host's VolumePlugin staged to the volume
-// id it staged it for: a staged disk reaches the machine as a block device,
-// which names only the attachment.
-type stagings struct {
-	mu      sync.Mutex
-	volumes map[string]string
+// connection returns the connection the staged device dev was staged with.
+func (s *stagings) connection(dev *corev1alpha1.VolumeDevice) *corev1alpha1.VolumeConnection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connections[strings.TrimPrefix(dev.GetBlockPath(), "/dev/fake/")]
 }
 
 // volume returns the volume id attachment was staged for, "" if none.
@@ -486,6 +490,7 @@ func (r *stagingRecorder) Invoke(ctx context.Context, method string, args, reply
 	if req, ok := args.(*volumepluginv1alpha1.StageRequest); ok {
 		r.s.mu.Lock()
 		r.s.volumes[req.GetAttachmentId()] = req.GetVolumeId()
+		r.s.connections[req.GetAttachmentId()] = req.GetConnection()
 		r.s.mu.Unlock()
 	}
 	return nil

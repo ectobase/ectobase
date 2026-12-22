@@ -276,10 +276,9 @@ computelet:
     memory: ""
     metrics-bind-address: "0"
     migration-poll-interval: 500ms
-    network-plugin-endpoint: []  # one per network plugin of the host; empty: the host serves no network plugin
+    plugin-dir: /run/ectobase/plugins  # under /run/ectobase, which the pod mounts; every socket in it is one plugin of the host
     resync-interval: 10s
     terminated-grace: 30s
-    volume-plugin-endpoint: ""
   extraArgs: []
   resources:
     requests: {cpu: 50m, memory: 64Mi}

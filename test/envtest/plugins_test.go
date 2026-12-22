@@ -126,16 +126,16 @@ func (h *sliceHost) start(plugins ...string) {
 	if len(plugins) == 0 {
 		plugins = slices.Sorted(maps.Keys(h.plugins))
 	}
-	var eps []computelet.NetworkPluginEndpoint
+	var eps []computelet.PluginEndpoint
 	for _, p := range plugins {
-		eps = append(eps, computelet.NetworkPluginEndpoint{Endpoint: "unix:///run/ectobase/" + p + ".sock", Conn: h.sockets[p]})
+		eps = append(eps, computelet.PluginEndpoint{Endpoint: "unix:///run/ectobase/" + p + ".sock", Conn: h.sockets[p]})
 	}
 	pl, err := computelet.New(computelet.Options{
 		HostName:         h.name,
 		Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
 		Config:           h.cell.HostConfig(h.name, net.ParseIP(h.address)),
 		MachineRuntime:   h.machineConn,
-		NetworkPlugins:   eps,
+		Plugins:          eps,
 		StorageAddresses: []string{h.address},
 		ResyncInterval:   time.Second,
 		LeaseDuration:    hostLease,
@@ -161,13 +161,15 @@ func (h *sliceHost) machines() []*machinev1alpha1.Machine {
 }
 
 // serves makes h's socket of plugin pass its contract check (it serves a
-// NetworkPlugin) or fail it (it serves nothing).
+// NetworkPlugin) or fail it (it serves nothing), from another process: what one
+// answers GetInfo stands until it ends.
 func (h *sliceHost) serves(plugin string, ok bool) {
 	var services []string
 	if ok {
 		services = []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName}
 	}
 	h.plugins[plugin].SetIdentity(plugin, services)
+	h.plugins[plugin].Restart()
 }
 
 // detachIDs returns the attachment ids of every Detach through any of h's sockets.

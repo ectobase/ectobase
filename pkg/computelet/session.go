@@ -91,17 +91,25 @@ func (s *Session) End(d time.Duration) error {
 }
 
 // Conn wraps inner, an ERI endpoint's connection, for the session. plugin
-// names the network plugin a NetworkPlugin endpoint serves (nil for
-// another endpoint).
-func (s *Session) Conn(inner grpc.ClientConnInterface, plugin func() string) grpc.ClientConnInterface {
+// names the plugin it serves ("" for the MachineRuntime).
+func (s *Session) Conn(inner grpc.ClientConnInterface, plugin string) grpc.ClientConnInterface {
 	return &sessionConn{inner: inner, s: s, plugin: plugin}
+}
+
+// pluginConn is Conn for the plugin name on sock. Every call first makes
+// sure that name still serves the socket (pluginSocket.begin): one that is
+// refused is not made, and not journaled.
+func (s *Session) pluginConn(sock *pluginSocket, name string) grpc.ClientConnInterface {
+	return &sessionConn{inner: sock, s: s, plugin: name, begin: func(ctx context.Context) (func(), error) { return sock.begin(ctx, name) }}
 }
 
 // sessionConn is an ERI connection of a session.
 type sessionConn struct {
 	inner  grpc.ClientConnInterface
 	s      *Session
-	plugin func() string
+	plugin string
+	// begin, when set, admits a call, and returns what ends it.
+	begin func(context.Context) (func(), error)
 }
 
 func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
@@ -109,6 +117,13 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 		return errSessionRefused
 	}
 	defer c.s.inflight.Done()
+	if c.begin != nil {
+		end, err := c.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer end()
+	}
 	op, key, ok := c.journaled(method, args)
 	if !ok {
 		return c.inner.Invoke(ctx, method, args, reply, opts...)
@@ -121,6 +136,12 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	promised := ""
 	if retriable(op, key) {
 		promised = c.safeRetry(ctx, op)
+		if err := ctx.Err(); err != nil {
+			// The endpoint did not say within the call's time: an intent
+			// without its promise could never be resolved, so none is
+			// recorded and nothing is called.
+			return status.FromContextError(err).Err()
+		}
 	}
 	id, err := c.s.journal.BeginPromised(op, key, promised)
 	if err != nil {
@@ -138,7 +159,8 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	// retry of the operation (EndSafe); it is asked only then.
 	provider := ""
 	if callErr == nil && c.s.journal.Resolvable(id, op, key) {
-		provider = c.safeRetry(ctx, op)
+		// The answer is in: what it settles is not up to the call's time.
+		provider = c.safeRetry(context.WithoutCancel(ctx), op)
 	}
 	// An outcome that cannot be recorded leaves the intent, read back
 	// Uncertain by the next session.
@@ -168,12 +190,13 @@ func (c *sessionConn) retryOnly(ctx context.Context, op JournalOp, key JournalKe
 // safeRetry is the provider (its Identity's) whose endpoint promises safe
 // retry of op, or (a release) of the attach op releases: it lists it in
 // eri.ectobase.dev/safe-retry now; "" when it does not. An endpoint that
-// does not answer promises nothing.
+// does not answer promises nothing. It is always asked, never answered from
+// the socket's cached GetInfo: the plugin may have been replaced since.
 func (c *sessionConn) safeRetry(ctx context.Context, op JournalOp) string {
 	if attach, ok := opens[op]; ok {
 		op = attach
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	info := &identityv1alpha1.GetInfoResponse{}
 	if err := c.inner.Invoke(ctx, identityv1alpha1.Identity_GetInfo_FullMethodName, &identityv1alpha1.GetInfoRequest{}, info); err != nil {
@@ -230,9 +253,9 @@ func (c *sessionConn) journaled(method string, args any) (JournalOp, JournalKey,
 	case *networkpluginv1alpha1.DetachRequest:
 		return JournalDetach, c.nicKey(a.GetAttachmentId(), a.GetSubject().GetMachineId(), a.GetSubject().GetInterface(), a.GetEpoch()), true
 	case *volumepluginv1alpha1.StageRequest:
-		return JournalStage, JournalKey{Kind: AttachmentVolume, Attachment: a.GetAttachmentId(), Name: a.GetVolumeId(), Epoch: a.GetEpoch()}, true
+		return JournalStage, JournalKey{Kind: AttachmentVolume, Attachment: a.GetAttachmentId(), Name: a.GetVolumeId(), Epoch: a.GetEpoch(), Plugin: c.plugin}, true
 	case *volumepluginv1alpha1.UnstageRequest:
-		return JournalUnstage, JournalKey{Kind: AttachmentVolume, Attachment: a.GetAttachmentId(), Name: a.GetVolumeId(), Epoch: a.GetEpoch()}, true
+		return JournalUnstage, JournalKey{Kind: AttachmentVolume, Attachment: a.GetAttachmentId(), Name: a.GetVolumeId(), Epoch: a.GetEpoch(), Plugin: c.plugin}, true
 	}
 	_ = method
 	return "", JournalKey{}, false
@@ -240,11 +263,7 @@ func (c *sessionConn) journaled(method string, args any) (JournalOp, JournalKey,
 
 // nicKey keys a network plugin attachment.
 func (c *sessionConn) nicKey(attachment, machineUID, iface string, epoch int64) JournalKey {
-	k := JournalKey{Kind: AttachmentNetwork, Attachment: attachment, MachineUID: machineUID, Epoch: epoch, Name: iface}
-	if c.plugin != nil {
-		k.Plugin = c.plugin()
-	}
-	return k
+	return JournalKey{Kind: AttachmentNetwork, Attachment: attachment, MachineUID: machineUID, Epoch: epoch, Name: iface, Plugin: c.plugin}
 }
 
 // outcome classifies a journaled call's end per operation (design §4.19,

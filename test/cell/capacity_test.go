@@ -98,7 +98,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		schedLog *writeRecorder
 		answers  *answerRecorder
 		hostIP   = net.ParseIP("10.252.0.1")
-		plugins  []computelet.NetworkPluginEndpoint
+		plugins  []computelet.PluginEndpoint
 		rtConn   grpc.ClientConnInterface
 	)
 	runScheduler := func() {
@@ -115,7 +115,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			Config:           cc.Replicas()[1].HostConfig(host, hostIP),
 			StorageAddresses: []string{hostIP.String()},
 			MachineRuntime:   rtConn,
-			NetworkPlugins:   plugins,
+			Plugins:          plugins,
 			ResyncInterval:   time.Second,
 			LeaseDuration:    8 * time.Second,
 		}, nil)
@@ -141,7 +141,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		np = fake.NewNetworkPlugin()
 		np.Provider = "p"
 		np.SetCapability(capability.Capacity, "2")
-		plugins = []computelet.NetworkPluginEndpoint{{Endpoint: "unix:///run/ectobase/p.sock", Conn: fake.Serve(GinkgoT(), np.Register)}}
+		plugins = []computelet.PluginEndpoint{{Endpoint: "unix:///run/ectobase/p.sock", Conn: fake.Serve(GinkgoT(), np.Register)}}
 		runScheduler()
 		o := short
 		o.Config = cc.ControllerManagerConfig()
@@ -884,7 +884,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		})
 	}
 	plugin := func(name string, slots int64) runtimev1alpha1.NetworkPlugin {
-		return runtimev1alpha1.NetworkPlugin{Name: name, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: slots, Unlimited: slots == 0}
+		return runtimev1alpha1.NetworkPlugin{Name: name, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: slots, Unlimited: slots == 0, Ready: true}
 	}
 	// foreignHost registers host name, without a computelet, its record
 	// cleared, with plugins, and reports n foreign attachments on

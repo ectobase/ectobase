@@ -34,11 +34,11 @@ var _ = Describe("network plugin advertisement", func() {
 		twinA.Provider, twinB.Provider = "twin.test", "twin.test"
 		h := newFakeHost()
 		h.start(func(o *computelet.Options) {
-			o.NetworkPlugins = append(o.NetworkPlugins,
-				computelet.NetworkPluginEndpoint{Endpoint: "routed", Conn: fake.Serve(GinkgoT(), routed.Register)},
-				computelet.NetworkPluginEndpoint{Endpoint: "broken", Conn: fake.Serve(GinkgoT(), broken.Register)},
-				computelet.NetworkPluginEndpoint{Endpoint: "twin-a", Conn: fake.Serve(GinkgoT(), twinA.Register)},
-				computelet.NetworkPluginEndpoint{Endpoint: "twin-b", Conn: fake.Serve(GinkgoT(), twinB.Register)})
+			o.Plugins = append(o.Plugins,
+				computelet.PluginEndpoint{Endpoint: "routed", Conn: fake.Serve(GinkgoT(), routed.Register)},
+				computelet.PluginEndpoint{Endpoint: "broken", Conn: fake.Serve(GinkgoT(), broken.Register)},
+				computelet.PluginEndpoint{Endpoint: "twin-a", Conn: fake.Serve(GinkgoT(), twinA.Register)},
+				computelet.PluginEndpoint{Endpoint: "twin-b", Conn: fake.Serve(GinkgoT(), twinB.Register)})
 		})
 
 		Eventually(func(g Gomega) {
@@ -46,8 +46,8 @@ var _ = Describe("network plugin advertisement", func() {
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
 			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue(), "a plugin socket never fails the host")
 			g.Expect(host.Status.NetworkPlugins).To(ConsistOf(
-				runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Unlimited: true},
-				runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 8,
+				runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Unlimited: true},
+				runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 8,
 					Attributes: map[string]runtimev1alpha1.NetworkPluginAttribute{"routed.test/mtu": {Int: ptr.To(int64(9000))}}},
 			))
 			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)

@@ -6,7 +6,7 @@ package computelet
 import (
 	"context"
 	"slices"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -44,9 +44,8 @@ func withScratch(inst *runtimev1alpha1.MachineInstance) {
 
 func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 	inst := boundInstance(withVolumes("root"), withScratch)
-	root := volumeGrant("root", connected, withVolumeUID)
+	root := volumeGrant("root", connected)
 	h := newHarness(t, inst, boundGrant(withFinalizer), root)
-	h.withVolumePlugin(t)
 	h.reconcileOK(t)
 
 	methods := h.calls.methods()
@@ -79,19 +78,8 @@ func TestVolumesAreStagedBeforeTheMachineIsCreated(t *testing.T) {
 	}
 }
 
-func TestWithoutAVolumePluginAVolumeIsConsumedNatively(t *testing.T) {
-	// A copy without the Volume UID label is enough: nothing is staged.
-	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
-	h.reconcileOK(t)
-	vols := h.calls.lastRequest(createMachine).(*machinev1alpha1.CreateMachineRequest).GetSpec().GetVolumes()
-	if len(vols) != 1 || vols[0].GetDevice().GetConnection().GetHandle() != "web-root" {
-		t.Fatalf("the machine's volumes are %v, want root's native connection", vols)
-	}
-}
-
 func TestATargetIsStagedAsAMigrationTarget(t *testing.T) {
-	h := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumePlugin(t)
+	h := newHarness(t, boundInstance(aTarget, withVolumes("root")), boundGrant(atEpoch2), volumeGrant("root", connected))
 	h.reconcileOK(t)
 	stage, ok := h.calls.lastRequest(stageMethod).(*volumepluginv1alpha1.StageRequest)
 	if !ok || stage.GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
@@ -109,8 +97,7 @@ func TestStageErrorsMapLikeOtherNodeCalls(t *testing.T) {
 		"CONFLICT":    {eristatus.Conflict("injected"), runtimev1alpha1.ReasonConflict},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-			h.withVolumePlugin(t)
+			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 			h.calls.failWith(stageMethod, tc.err)
 			h.reconcileOK(t)
 			if got := h.readyReason(); got != tc.reason {
@@ -124,8 +111,7 @@ func TestStageErrorsMapLikeOtherNodeCalls(t *testing.T) {
 }
 
 func TestAFailingStageKeepsEverythingHeld(t *testing.T) {
-	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumePlugin(t)
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 	h.calls.failWith(stageMethod, status.Error(codes.Unavailable, "injected"))
 
 	if _, err := h.reconcile(t); status.Code(err) != codes.Unavailable {
@@ -143,8 +129,7 @@ func TestAFailingStageKeepsEverythingHeld(t *testing.T) {
 }
 
 func TestNothingIsStagedForACopyThatIsGone(t *testing.T) {
-	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID, unheld))
-	h.withVolumePlugin(t)
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, unheld))
 	h.applyErr = goneOn("VolumeAttachment", apierrors.NewNotFound(schema.GroupResource{Group: runtimev1alpha1.GroupName, Resource: "volumeattachments"}, "web.root"))
 
 	res, err := h.reconcile(t)
@@ -158,11 +143,10 @@ func TestNothingIsStagedForACopyThatIsGone(t *testing.T) {
 }
 
 func TestStageHasADeadline(t *testing.T) {
-	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumePlugin(t)
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 	conn := &hangingConn{ClientConnInterface: fake.Serve(t, h.volumePlugin.Register)}
 	conn.hang.Store(true)
-	h.r.volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(conn)
+	h.r.serveVolumes(volumesOn(h.r.journal, fakeVolumes, conn))
 	h.r.callTimeout = 100 * time.Millisecond
 
 	for range stalledAfter {
@@ -180,8 +164,11 @@ func TestStageHasADeadline(t *testing.T) {
 			t.Fatal("a hanging Stage held the reconcile for more than 5s")
 		}
 	}
-	if err := h.r.eps.stalled(time.Now(), time.Hour); err == nil || !strings.Contains(err.Error(), "VolumePlugin") {
-		t.Fatalf("stalled = %v, want the VolumePlugin endpoint stalled", err)
+	if err := h.r.eps.stalled(fakeVolumes, time.Now(), time.Hour); err == nil {
+		t.Fatal("the volume plugin's socket is not stalled")
+	}
+	if err := h.r.eps.stalled(endpointMachineRuntime, time.Now(), time.Hour); err != nil {
+		t.Fatalf("the MachineRuntime is taken for stalled: %v", err)
 	}
 }
 
@@ -200,8 +187,7 @@ func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withVolumes("root"), tc.source), boundGrant(withFinalizer),
-				volumeGrant("root", connected, withVolumeUID))
-			h.withVolumePlugin(t)
+				volumeGrant("root", connected))
 			h.running(t)
 			h.migrate(t, testEndpoint, tc.outcome)
 
@@ -217,13 +203,8 @@ func TestNothingIsStagedOnceTheMachineMigratedAway(t *testing.T) {
 // whose target the host and its VolumePlugin hold in MIGRATION_TARGET mode.
 func promotableWithRoot(t *testing.T) *harness {
 	t.Helper()
-	root := volumeGrant("root", connected, withVolumeUID)
-	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), root)
-	h.withVolumePlugin(t)
+	h := newHarness(t, boundInstance(promotable, withVolumes("root")), boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected))
 	h.target(t, "root")
-	target := boundInstance(promotable, withVolumes("root"))
-	target.Spec.Role = runtimev1alpha1.RoleMigrationTarget
-	h.staged(t, target, root)
 	return h
 }
 
@@ -272,9 +253,10 @@ func (devicelessVolumePlugin) Stage(context.Context, *volumepluginv1alpha1.Stage
 // A Stage answer without a device leaves the machine nothing to reach the
 // volume through: it is refused as Invalid, and no machine is created.
 func TestAStageWithoutADeviceIsRefused(t *testing.T) {
-	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-	h.withVolumePlugin(t)
-	h.r.volumePlugin = devicelessVolumePlugin{VolumePluginClient: h.r.volumePlugin}
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
+	deviceless := h.r.eps.volumes[fakeVolumes]
+	deviceless.client = devicelessVolumePlugin{VolumePluginClient: deviceless.client}
+	h.r.serveVolumes(deviceless)
 
 	h.reconcileOK(t)
 	if got := h.readyReason(); got != runtimev1alpha1.ReasonInvalid {
@@ -300,8 +282,7 @@ func TestStagingReadsTheMachineOnlyForASourceMigration(t *testing.T) {
 		reads int
 	}{
 		"a plain instance": {reads: 2, newH: func(t *testing.T) *harness {
-			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-			h.withVolumePlugin(t)
+			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 			return h
 		}},
 		"a promoted target": {reads: 4, newH: promotableWithRoot},

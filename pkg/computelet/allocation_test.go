@@ -224,8 +224,7 @@ func TestGateOnTheCallSites(t *testing.T) {
 	})
 	t.Run("a volume the machine lacks, without an allocation: not staged; one it has: staged again", func(t *testing.T) {
 		for _, has := range []bool{false, true} {
-			h := newHarness(t, gatedInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, withVolumeUID))
-			h.withVolumePlugin(t)
+			h := newHarness(t, gatedInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 			if has {
 				h.running(t, "root")
 			} else {

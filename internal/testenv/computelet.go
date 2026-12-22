@@ -152,12 +152,9 @@ func RunComputelet(o computelet.Options, faults *JournalFaults) *Computelet {
 	o.Config = rest.CopyConfig(o.Config)
 	o.Config.Wrap(p.wrap)
 	o.MachineRuntime = processConn{o.MachineRuntime, p, c.log}
-	o.NetworkPlugins = slices.Clone(o.NetworkPlugins)
-	for i := range o.NetworkPlugins {
-		o.NetworkPlugins[i].Conn = processConn{o.NetworkPlugins[i].Conn, p, c.log}
-	}
-	if o.VolumePlugin != nil {
-		o.VolumePlugin = processConn{o.VolumePlugin, p, c.log}
+	o.Plugins = slices.Clone(o.Plugins)
+	for i := range o.Plugins {
+		o.Plugins[i].Conn = processConn{o.Plugins[i].Conn, p, c.log}
 	}
 	if faults != nil {
 		faults.mu.Lock()

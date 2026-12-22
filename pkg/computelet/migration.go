@@ -679,7 +679,7 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 // promote finalizes, on the target host, the migration inst received
 // (migration spec §4.4): NetworkPlugin.Promote for every interface, through
 // its plugin's socket (see pluginFor), VolumePlugin.Promote for every
-// staged volume when the host has a VolumePlugin, then
+// staged volume through the plugin that staged it (see volumePluginFor), then
 // MachineRuntime.Promote, all idempotent, then the Promoted condition. The
 // interfaces and the volumes go first: a pass that stops between finds the
 // machine still a target, and promotes everything again.
@@ -737,20 +737,27 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	}
 	type volumePromote struct {
 		name string
+		via  volumeConn
 		req  *volumepluginv1alpha1.PromoteRequest
 	}
 	var volumePromotes []volumePromote
-	if r.volumePlugin != nil {
-		for _, v := range inst.Spec.Volumes {
-			if v.AttachmentName == "" {
-				continue
-			}
-			req, err := PromoteVolumeRequest(vols[v.AttachmentName])
-			if err != nil {
-				return err
-			}
-			volumePromotes = append(volumePromotes, volumePromote{name: v.Name, req: req})
+	for _, v := range inst.Spec.Volumes {
+		if v.AttachmentName == "" {
+			continue
 		}
+		req, err := PromoteVolumeRequest(vols[v.AttachmentName])
+		if err != nil {
+			return err
+		}
+		conn, err := VolumeConnection(vols[v.AttachmentName])
+		if err != nil {
+			return err
+		}
+		p, err := r.volumePluginFor(req.GetAttachmentId(), conn.GetDriver())
+		if err != nil {
+			return fmt.Errorf("volume %s on host %s: %w", v.Name, r.host, err)
+		}
+		volumePromotes = append(volumePromotes, volumePromote{name: v.Name, via: p, req: req})
 	}
 	// Every host-scoped request names this host's incarnation.
 	host, err := r.incarnation(ctx)
@@ -816,7 +823,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		if err != nil {
 			return err
 		}
-		_, err = eriCall(ctx, r, via[i].eriEndpoint(), via[i].client.Promote, reqs[i])
+		_, err = eriCall(ctx, r, via[i].endpoint, via[i].client.Promote, reqs[i])
 		if jerr := r.endPromote(id, key, err, false); jerr != nil {
 			return jerr
 		}
@@ -825,12 +832,13 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		}
 	}
 	for _, p := range volumePromotes {
-		key := JournalKey{Kind: AttachmentVolume, Attachment: p.req.GetAttachmentId(), Machine: ref.GetId(), Name: p.req.GetVolumeId(), Epoch: p.req.GetEpoch()}
+		key := JournalKey{Kind: AttachmentVolume, Attachment: p.req.GetAttachmentId(), Machine: ref.GetId(), Name: p.req.GetVolumeId(), Epoch: p.req.GetEpoch(),
+			Plugin: p.via.Name}
 		id, err := r.beginPromote(key, cond)
 		if err != nil {
 			return err
 		}
-		_, err = eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Promote, p.req)
+		_, err = eriCall(ctx, r, p.via.Endpoint, p.via.client.Promote, p.req)
 		if jerr := r.endPromote(id, key, err, false); jerr != nil {
 			return jerr
 		}

@@ -16,7 +16,7 @@ import (
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
-// staged makes the fake VolumePlugin hold, behind the reconciler's back, what
+// staged makes the fake VolumePlugin hold, journaled, what
 // realize staged for inst: one staging per volume grant copy in vas.
 func (h *harness) staged(t *testing.T, inst *runtimev1alpha1.MachineInstance, vas ...*runtimev1alpha1.VolumeAttachment) {
 	t.Helper()
@@ -36,10 +36,9 @@ func (h *harness) staged(t *testing.T, inst *runtimev1alpha1.MachineInstance, va
 func deletedWithRoot(t *testing.T) *harness {
 	t.Helper()
 	inst := boundInstance(deleting, withVolumes("root"))
-	root := volumeGrant("root", connected, withVolumeUID)
+	root := volumeGrant("root", connected)
 	h := newHarness(t, inst, root)
 	h.apiserver(t, inst, boundGrant(withFinalizer), root)
-	h.withVolumePlugin(t)
 	h.running(t, "root")
 	h.staged(t, inst, root)
 	return h
@@ -106,9 +105,8 @@ func TestReleaseCountsUnstageNotFoundAsDone(t *testing.T) {
 // staged, data since removed from the instance.
 func runningWithData(t *testing.T) *harness {
 	t.Helper()
-	root, data := volumeGrant("root", connected, withVolumeUID), volumeGrant("data", connected, withVolumeUID)
+	root, data := volumeGrant("root", connected), volumeGrant("data", connected)
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), root, data)
-	h.withVolumePlugin(t)
 	h.running(t, "root", "data")
 	h.staged(t, boundInstance(withVolumes("root", "data")), root, data)
 	return h
@@ -163,9 +161,8 @@ func TestRemovedVolumeStaysHeldWhileUnstageFails(t *testing.T) {
 }
 
 func TestBootVolumeIsNeverUnstagedWhileTheMachineRuns(t *testing.T) {
-	root, data := volumeGrant("root", connected, withVolumeUID), volumeGrant("data", connected, withVolumeUID)
+	root, data := volumeGrant("root", connected), volumeGrant("data", connected)
 	h := newHarness(t, boundInstance(withVolumes("data")), boundGrant(withFinalizer), root, data)
-	h.withVolumePlugin(t)
 	h.running(t, "root", "data")
 	h.staged(t, boundInstance(withVolumes("root", "data")), root, data)
 
@@ -182,9 +179,8 @@ func TestBootVolumeIsNeverUnstagedWhileTheMachineRuns(t *testing.T) {
 // hypervisor still transfers the source's disks, so none is unstaged under
 // it, and the removed volume keeps its copy.
 func TestNothingIsUnstagedWhileAMigrationHoldsTheSource(t *testing.T) {
-	root, data := volumeGrant("root", connected, withVolumeUID), volumeGrant("data", connected, withVolumeUID)
+	root, data := volumeGrant("root", connected), volumeGrant("data", connected)
 	h := newHarness(t, boundInstance(withVolumes("root"), migratingTo(testEndpoint)), boundGrant(withFinalizer), root, data)
-	h.withVolumePlugin(t)
 	h.running(t, "root", "data")
 	h.staged(t, boundInstance(withVolumes("root", "data")), root, data)
 	h.migrate(t, testEndpoint, fake.MigrationNeverFinishes)
@@ -206,10 +202,9 @@ func TestNothingIsUnstagedWhileAMigrationHoldsTheSource(t *testing.T) {
 // with it the Volume, forever.
 func TestReleaseLetsACopyWithoutIDsGo(t *testing.T) {
 	inst := boundInstance(deleting, withVolumes("root"))
-	root := volumeGrant("root", connected) // no Volume UID label
+	root := volumeGrant("root", connected, withoutVolumeUID)
 	h := newHarness(t, inst, root)
 	h.apiserver(t, inst, boundGrant(withFinalizer), root)
-	h.withVolumePlugin(t)
 	h.running(t, "root")
 
 	h.reconcileOK(t)

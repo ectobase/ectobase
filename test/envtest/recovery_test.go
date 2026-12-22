@@ -117,8 +117,7 @@ func machineOn(g Gomega, h *fakeHost, m *computev1alpha1.Machine) bool {
 // that has vol's disk plugged with an attachment the fake backend still lets
 // act: published, and neither superseded nor fenced. A fenced zombie keeps
 // its disk plugged (there is no power fencing) but holds nothing usable.
-// A disk is plugged natively (its connection names vol and the attachment),
-// or as the block device a host's VolumePlugin staged vol on (see stagings).
+// A disk is the block device a host's VolumePlugin staged vol on (see stagings).
 func usableHolders(vol *storagev1alpha1.Volume, hs []*fakeHost) ([]string, error) {
 	var holders []string
 	for _, h := range hs {
@@ -139,14 +138,11 @@ func usableHolders(vol *storagev1alpha1.Volume, hs []*fakeHost) ([]string, error
 }
 
 // diskAttachment returns the attachment id through which dev, a disk of a
-// machine on h, reaches vol, and whether it does: natively, by its
-// connection, or as the block device h's VolumePlugin staged vol on.
+// machine on h, reaches vol, and whether it does: as
+// the block device h's VolumePlugin staged vol on.
 func diskAttachment(h *fakeHost, dev *corev1alpha1.VolumeDevice, vol *storagev1alpha1.Volume) (string, bool) {
-	if conn := dev.GetConnection(); conn != nil {
-		return string(conn.GetCredential()), conn.GetHandle() == string(vol.UID)
-	}
 	attachment, ok := strings.CutPrefix(dev.GetBlockPath(), "/dev/fake/")
-	if !ok || h.stagings == nil {
+	if !ok {
 		return "", false
 	}
 	return attachment, h.stagings.volume(attachment) == string(vol.UID)

@@ -18,9 +18,7 @@ func TestParseFlags(t *testing.T) {
 		"--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig",
 		"--host-name=host-1", "--cpu=32", "--memory=128Gi",
 		"--host-labels=zone=a,rack=r1",
-		"--network-plugin-endpoint=unix:///run/ectobase/evpn.sock",
-		"--network-plugin-endpoint=unix:///run/ectobase/routed.sock",
-		"--volume-plugin-endpoint=unix:///run/ectobase/volume-plugin.sock",
+		"--plugin-dir=/run/plugins",
 		"--lease-duration=20s",
 		"--call-timeout=5s",
 		"--terminated-grace=45s",
@@ -62,11 +60,11 @@ func TestParseFlags(t *testing.T) {
 	if o.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace {
 		t.Errorf("lease namespace = %q", o.LeaseNamespace)
 	}
-	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" || !slices.Equal(c.networkPlugins, []string{"unix:///run/ectobase/evpn.sock", "unix:///run/ectobase/routed.sock"}) {
-		t.Errorf("endpoints %q %q, want each --network-plugin-endpoint", c.machineRuntime, c.networkPlugins)
+	if c.machineRuntime != "unix:///run/ectobase/machine-runtime.sock" {
+		t.Errorf("MachineRuntime endpoint %q", c.machineRuntime)
 	}
-	if c.volumePlugin != "unix:///run/ectobase/volume-plugin.sock" {
-		t.Errorf("volume plugin endpoint %q", c.volumePlugin)
+	if o.PluginDir != "/run/plugins" {
+		t.Errorf("plugin directory %q", o.PluginDir)
 	}
 }
 
@@ -76,12 +74,13 @@ func TestParseFlagsRejects(t *testing.T) {
 		"no host name": {"--cell-kubeconfig=/etc/cell", "--cpu=32", "--memory=128Gi"},
 		"no memory":    {"--cell-kubeconfig=/etc/cell", "--host-name=host-1", "--cpu=32"},
 		// A cell component never uses in-cluster credentials.
-		"no cell kubeconfig":    {"--host-name=host-1", "--cpu=32", "--memory=128Gi"},
-		"--kubeconfig":          append(base, "--kubeconfig=/etc/cell"),
-		"bad cpu":               append(base, "--cpu=lots"),
-		"bad host label":        append(base, "--host-labels=zone"),
-		"unknown flag":          append(base, "--bogus"),
-		"empty plugin endpoint": append(base, "--network-plugin-endpoint="),
+		"no cell kubeconfig":  {"--host-name=host-1", "--cpu=32", "--memory=128Gi"},
+		"--kubeconfig":        append(base, "--kubeconfig=/etc/cell"),
+		"bad cpu":             append(base, "--cpu=lots"),
+		"bad host label":      append(base, "--host-labels=zone"),
+		"unknown flag":        append(base, "--bogus"),
+		"relative plugin dir": append(base, "--plugin-dir=plugins"),
+		"no plugin dir":       append(base, "--plugin-dir="),
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -92,13 +91,13 @@ func TestParseFlagsRejects(t *testing.T) {
 	}
 }
 
-func TestParseFlagsVolumePluginIsOptional(t *testing.T) {
+func TestParseFlagsDefaults(t *testing.T) {
 	c, err := parseFlags([]string{"--cell-kubeconfig=/etc/cell", "--host-name=host-1", "--cpu=32", "--memory=128Gi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.volumePlugin != "" {
-		t.Errorf("volume plugin endpoint %q, want none by default", c.volumePlugin)
+	if c.options.PluginDir != computelet.DefaultPluginDir {
+		t.Errorf("plugin directory %q, want %q by default", c.options.PluginDir, computelet.DefaultPluginDir)
 	}
 	if c.options.StorageAddresses != nil {
 		t.Errorf("storage addresses %v, want none by default (auto-detected)", c.options.StorageAddresses)

@@ -809,11 +809,10 @@ spec:
             - "--memory=8Gi"
             - "--metrics-bind-address=0"
             - "--migration-poll-interval=500ms"
-            - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
+            - "--plugin-dir=/run/ectobase/plugins"
             - "--resync-interval=10s"
             - "--storage-address=172.18.0.3"
             - "--terminated-grace=30s"
-            - "--volume-plugin-endpoint=unix:///run/ectobase/ceph-volume-plugin.sock"
           resources:
             limits:
               memory: 256Mi
@@ -962,11 +961,10 @@ spec:
             - "--memory=8Gi"
             - "--metrics-bind-address=0"
             - "--migration-poll-interval=500ms"
-            - "--network-plugin-endpoint=unix:///run/ectobase/evpn-node.sock"
+            - "--plugin-dir=/run/ectobase/plugins"
             - "--resync-interval=10s"
             - "--storage-address=172.18.0.4"
             - "--terminated-grace=30s"
-            - "--volume-plugin-endpoint=unix:///run/ectobase/ceph-volume-plugin.sock"
           resources:
             limits:
               memory: 256Mi

@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -109,9 +110,12 @@ type harness struct {
 	networkC networkpluginv1alpha1.NetworkPluginClient
 	// machineConn is the reconciler's MachineRuntime connection, counted.
 	machineConn grpc.ClientConnInterface
-	// volumePlugin and volumePluginC are set by withVolumePlugin.
+	// volumePlugin is the host's VolumePlugin, whose calls calls counts.
+	// volumePluginC reaches it uncounted, through the reconciler's journal,
+	// which so knows what it stages (see Journal.StagedBy).
 	volumePlugin  *fake.VolumePlugin
 	volumePluginC volumepluginv1alpha1.VolumePluginClient
+	volumeConn    grpc.ClientConnInterface
 	// calls counts the reconciler's ERI calls.
 	calls *methodLog
 
@@ -186,9 +190,14 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		}).Build()
 	machines, network := fake.Serve(t, h.machines.Register), fake.Serve(t, h.network.Register)
 	h.calls = &methodLog{}
+	h.volumePlugin = fake.NewVolumePlugin()
+	h.volumeConn = fake.Serve(t, h.volumePlugin.Register)
+	journal := OpenJournal("")
+	h.volumePluginC = volumepluginv1alpha1.NewVolumePluginClient(NewSession(journal).Conn(h.volumeConn, fakeVolumes))
 	eps := &endpoints{}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
-		map[string]pluginConn{"evpn": tapPlugin("evpn", &countingConn{ClientConnInterface: network, log: h.calls})})
+		map[string]pluginConn{"evpn": tapPlugin("evpn", &countingConn{ClientConnInterface: network, log: h.calls})},
+		map[string]volumeConn{fakeVolumes: volumesOn(journal, fakeVolumes, &countingConn{ClientConnInterface: h.volumeConn, log: h.calls})})
 	// Its MachineRuntime has the whole live-migration protocol (a spec takes
 	// it away with eps.setRuntime).
 	eps.setRuntime(liveRuntime)
@@ -205,21 +214,31 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		callTimeout:   DefaultCallTimeout,
 		eps:           eps,
 		machines:      machinev1alpha1.NewMachineRuntimeClient(h.machineConn),
-		journal:       OpenJournal(""),
+		journal:       journal,
 		authority:     cellauthority.Gate{Reader: c},
 	}
 	h.authority = &runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(100 * 365 * 24 * time.Hour).Truncate(time.Second)}}
 	return h
 }
 
-// withVolumePlugin gives the reconciler a fake VolumePlugin, whose calls h.calls
-// counts; volumePluginC reaches it uncounted.
-func (h *harness) withVolumePlugin(t *testing.T) {
-	t.Helper()
-	h.volumePlugin = fake.NewVolumePlugin()
-	conn := fake.Serve(t, h.volumePlugin.Register)
-	h.volumePluginC = volumepluginv1alpha1.NewVolumePluginClient(conn)
-	h.r.volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(&countingConn{ClientConnInterface: conn, log: h.calls})
+// fakeVolumes is the name of the harness's volume plugin.
+const fakeVolumes = "fake.ectobase.dev"
+
+// volumesOn is the ready volume plugin name on conn, which serves the driver
+// "fake", its calls journaled by j as the computelet's are.
+func volumesOn(j *Journal, name string, conn grpc.ClientConnInterface) volumeConn {
+	return volumeConn{HostVolumePlugin: HostVolumePlugin{Endpoint: name, Name: name, Drivers: []string{"fake"}, Ready: true},
+		client: volumepluginv1alpha1.NewVolumePluginClient(NewSession(j).Conn(conn, name))}
+}
+
+// serveVolumes makes the host have the volume plugins plugins, and only
+// them, as a beat would.
+func (r *instanceReconciler) serveVolumes(plugins ...volumeConn) {
+	volumes := map[string]volumeConn{}
+	for _, p := range plugins {
+		volumes[p.Name] = p
+	}
+	r.eps.set(true, r.eps.DeviceKinds(), r.eps.plugins, volumes)
 }
 
 // methodLog counts the ERI calls the reconciler makes, by full method name,
@@ -502,7 +521,7 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 	h.r.callTimeout = 100 * time.Millisecond
 
 	for i := range stalledAfter {
-		if err := h.r.eps.stalled(time.Now(), time.Hour); err != nil {
+		if err := h.r.eps.stalled("evpn", time.Now(), time.Hour); err != nil {
 			t.Fatalf("after %d timed-out calls the endpoints are stalled already: %v", i, err)
 		}
 		done := make(chan error, 1)
@@ -519,10 +538,10 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 			t.Fatalf("a hanging Attach held the reconcile for more than 5s")
 		}
 	}
-	if err := h.r.eps.stalled(time.Now(), time.Hour); err == nil {
+	if err := h.r.eps.stalled("evpn", time.Now(), time.Hour); err == nil {
 		t.Fatalf("after %d timed-out calls in a row the endpoints are not stalled", stalledAfter)
 	}
-	if err := h.r.eps.stalled(time.Now().Add(2*time.Hour), time.Hour); err != nil {
+	if err := h.r.eps.stalled("evpn", time.Now().Add(2*time.Hour), time.Hour); err != nil {
 		t.Errorf("a stall outlived its ttl without another timeout: %v", err)
 	}
 
@@ -530,7 +549,7 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 	if _, err := h.reconcile(t); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if err := h.r.eps.stalled(time.Now(), time.Hour); err != nil {
+	if err := h.r.eps.stalled("evpn", time.Now(), time.Hour); err != nil {
 		t.Errorf("a call that returned did not clear the stall: %v", err)
 	}
 }
@@ -540,7 +559,8 @@ func TestEveryERICallHasADeadline(t *testing.T) {
 func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment)) *runtimev1alpha1.VolumeAttachment {
 	va := &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web." + volume, UID: types.UID("pool-web-" + volume),
-			Labels:          map[string]string{runtimev1alpha1.LabelCentralUID: "cv-web-" + volume, runtimev1alpha1.LabelHost: testHost},
+			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "cv-web-" + volume, runtimev1alpha1.LabelHost: testHost,
+				storagev1alpha1.LabelVolumeUID: "vu-" + volume},
 			OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "pool-web"}},
 			Finalizers:      []string{runtimev1alpha1.FinalizerComputelet},
 		},
@@ -812,14 +832,14 @@ func TestReleaseListsOnlyItsHostsGrantCopies(t *testing.T) {
 // tapPlugin is the network plugin name on conn, through which the host
 // realizes TAP devices.
 func tapPlugin(name string, conn grpc.ClientConnInterface) pluginConn {
-	return pluginConn{name: name, endpoint: name, kinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+	return pluginConn{name: name, endpoint: name, ready: true, kinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 		client: networkpluginv1alpha1.NewNetworkPluginClient(conn)}
 }
 
 // servePlugins makes the host serve plugins, and only them, as a beat whose
 // check passed would.
 func (r *instanceReconciler) servePlugins(plugins map[string]pluginConn) {
-	r.eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}, plugins)
+	r.eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}, plugins, r.eps.volumes)
 }
 
 // testHostUID is testHost's current incarnation.

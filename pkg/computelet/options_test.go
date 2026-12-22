@@ -90,21 +90,21 @@ func TestOptionsAcceptStorageAddresses(t *testing.T) {
 	}
 }
 
-func TestOptionsNetworkPlugins(t *testing.T) {
+func TestOptionsPlugins(t *testing.T) {
 	o := validOptions()
-	o.NetworkPlugins = []NetworkPluginEndpoint{{Endpoint: "unix:///run/a.sock", Conn: nopConn{}}, {Endpoint: "unix:///run/b.sock", Conn: nopConn{}}}
+	o.Plugins = []PluginEndpoint{{Endpoint: "unix:///run/a.sock", Conn: nopConn{}}, {Endpoint: "unix:///run/b.sock", Conn: nopConn{}}}
 	if err := o.complete(); err != nil {
 		t.Fatal(err)
 	}
-	for name, eps := range map[string][]NetworkPluginEndpoint{
+	for name, eps := range map[string][]PluginEndpoint{
 		"no endpoint name": {{Conn: nopConn{}}},
 		"no connection":    {{Endpoint: "unix:///run/a.sock"}},
 		"twice":            {{Endpoint: "unix:///run/a.sock", Conn: nopConn{}}, {Endpoint: "unix:///run/a.sock", Conn: nopConn{}}},
 	} {
 		o := validOptions()
-		o.NetworkPlugins = eps
-		if err := o.complete(); err == nil || !strings.Contains(err.Error(), "NetworkPlugins") {
-			t.Errorf("%s: %v, want an error naming NetworkPlugins", name, err)
+		o.Plugins = eps
+		if err := o.complete(); err == nil || !strings.Contains(err.Error(), "Plugins") {
+			t.Errorf("%s: %v, want an error naming Plugins", name, err)
 		}
 	}
 }

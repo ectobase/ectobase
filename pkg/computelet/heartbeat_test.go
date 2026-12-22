@@ -23,7 +23,6 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
-	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 )
 
 func TestLeaseSeconds(t *testing.T) {
@@ -69,15 +68,16 @@ func TestNetworkPluginsProbesEachSocketOnItsOwn(t *testing.T) {
 	// the other would take twice that, lease/2; probed at once, about one
 	// budget. The bound leaves a budget's slack for a loaded -race run.
 	const lease = 2 * time.Second
-	h := &heartbeat{opts: Options{LeaseDuration: lease, NetworkPlugins: []NetworkPluginEndpoint{
+	h := &heartbeat{opts: Options{LeaseDuration: lease, CallTimeout: lease}, eps: &endpoints{}, sockets: newPluginSockets("", []PluginEndpoint{
 		{Endpoint: "wedged1", Conn: wedgedInfo{fake.Serve(t, wedged1.Register)}},
 		{Endpoint: "healthy", Conn: fake.Serve(t, healthy.Register)},
 		{Endpoint: "wedged2", Conn: wedgedInfo{fake.Serve(t, wedged2.Register)}},
-	}}}
+	})}
 	caps := map[string]string{"eri.ectobase.dev/device-kinds": corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String()}
 
 	start := time.Now()
-	plugins, ready := h.networkPlugins(t.Context(), caps, nil)
+	found := h.checkPlugins(t.Context(), caps, nil)
+	plugins, ready := found.network, found.networkReady
 	if took := time.Since(start); took >= lease/2 {
 		t.Errorf("the beat's probes took %v, as long as two wedged sockets probed one after the other (%v): they are not probed at once", took, lease/2)
 	}
@@ -128,14 +128,14 @@ func TestAFailedBeatKeepsTheHostsPlugins(t *testing.T) {
 			conn := fake.Serve(t, plugin.Register)
 			eps := &endpoints{}
 			eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
-				map[string]pluginConn{"evpn": tapPlugin("evpn", conn)})
+				map[string]pluginConn{"evpn": tapPlugin("evpn", conn)}, nil)
 			h := &heartbeat{
 				client: crfake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(tt.funcs).Build(),
 				opts: Options{HostName: testHost, LeaseDuration: 400 * time.Millisecond, MachineRuntime: runtimeConn,
-					StorageAddresses: []string{"10.0.0.1"},
-					NetworkPlugins:   []NetworkPluginEndpoint{{Endpoint: "evpn", Conn: conn}}},
+					StorageAddresses: []string{"10.0.0.1"}},
 				eps:     eps,
-				clients: map[string]networkpluginv1alpha1.NetworkPluginClient{"evpn": networkpluginv1alpha1.NewNetworkPluginClient(conn)},
+				sockets: newPluginSockets("", []PluginEndpoint{{Endpoint: "evpn", Conn: conn}}),
+				eri:     NewSession(OpenJournal("")),
 			}
 
 			if err := h.beat(t.Context()); err != nil {

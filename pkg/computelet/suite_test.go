@@ -82,8 +82,8 @@ type fakeHost struct {
 	// machineConn and networkConn record calls; rawMachines does not.
 	machineConn, networkConn grpc.ClientConnInterface
 	rawMachines              machinev1alpha1.MachineRuntimeClient
-	// volumePlugin, when set by withVolumePlugin, is the host's VolumePlugin; the
-	// computelet stages every volume on it, and its calls are recorded too.
+	// volumePlugin is the host's VolumePlugin; the computelet stages every
+	// volume on it, and its calls are recorded too.
 	volumePlugin     *fake.VolumePlugin
 	volumePluginConn grpc.ClientConnInterface
 }
@@ -99,6 +99,8 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 		machines: fake.NewMachineRuntime(),
 		network:  fake.NewNetworkPlugin(),
 		calls:    &callLog{},
+
+		volumePlugin: fake.NewVolumePlugin(),
 	}
 	h.network.Provider = "evpn"
 	for _, m := range mutate {
@@ -110,9 +112,7 @@ func newFakeHost(mutate ...func(*fakeHost)) *fakeHost {
 	machines := fake.Serve(GinkgoT(), h.machines.Register)
 	h.machineConn = &recorder{ClientConnInterface: machines, log: h.calls}
 	h.networkConn = &recorder{ClientConnInterface: fake.Serve(GinkgoT(), h.network.Register), log: h.calls}
-	if h.volumePlugin != nil {
-		h.volumePluginConn = &recorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), log: h.calls}
-	}
+	h.volumePluginConn = &recorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), log: h.calls}
 	h.rawMachines = machinev1alpha1.NewMachineRuntimeClient(machines)
 	// The Host exists from the start, as its computelet registers it: copies
 	// are bound to its incarnation (spec.hostRef.uid), which its computelet
@@ -135,13 +135,11 @@ func (h *fakeHost) start(mutate ...func(*computelet.Options)) (stop func()) {
 		Resources:      resources("4", "8Gi"),
 		Labels:         map[string]string{"zone": "a"},
 		MachineRuntime: h.machineConn,
-		NetworkPlugins: []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
+		Plugins:        []computelet.PluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}, {Endpoint: "volumes", Conn: h.volumePluginConn}},
 		ResyncInterval: time.Second,
 		LeaseDuration:  4 * time.Second,
 	}
-	if h.volumePluginConn != nil {
-		opts.VolumePlugin = h.volumePluginConn
-	}
+
 	for _, m := range mutate {
 		m(&opts)
 	}
@@ -314,9 +312,4 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 		return status.FromContextError(ctx.Err()).Err()
 	}
 	return r.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
-}
-
-// withVolumePlugin gives a fake host a VolumePlugin.
-func withVolumePlugin(h *fakeHost) {
-	h.volumePlugin = fake.NewVolumePlugin()
 }

@@ -83,7 +83,7 @@ var _ = Describe("Volume handover", func() {
 			}
 			for _, machine := range resp.GetMachines() {
 				for _, v := range machine.GetVolumes() {
-					if v.GetDevice().GetConnection().GetHandle() == string(vol.UID) {
+					if _, ok := diskAttachment(h, v.GetDevice(), vol); ok {
 						uids = append(uids, machine.GetRef().GetMachineId())
 					}
 				}

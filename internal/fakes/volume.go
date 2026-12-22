@@ -14,7 +14,7 @@ import (
 // VolumeContext is a volume grant context that follows the contract a
 // volumeprovider writes: a protobuf-encoded ERI VolumeConnection, here driver
 // "fake" with the volume's name as its handle. Pool-cluster tests that make
-// grant copies by hand use it; the fake MachineRuntime consumes it natively.
+// grant copies by hand use it.
 func VolumeContext(volume string) []byte {
 	raw, err := proto.Marshal(&corev1alpha1.VolumeConnection{Driver: "fake", Handle: volume})
 	if err != nil {

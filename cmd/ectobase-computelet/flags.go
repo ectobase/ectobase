@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -21,16 +22,15 @@ import (
 )
 
 // config is the parsed command line. Its computelet options lack the cell's
-// config and the ERI connections, which main builds from cellKubeconfig and
-// the endpoints.
+// config and the MachineRuntime connection, which main builds from
+// cellKubeconfig and machineRuntime.
 type config struct {
 	cellKubeconfig string
 	machineRuntime string
-	networkPlugins []string
-	volumePlugin   string
-	cellAPI        clientrate.Limit
-	options        computelet.Options
-	zap            zap.Options
+
+	cellAPI clientrate.Limit
+	options computelet.Options
+	zap     zap.Options
 }
 
 func parseFlags(args []string) (*config, error) {
@@ -54,14 +54,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&memory, "memory", "", "Memory the host offers to instances, e.g. 128Gi (required).")
 	fs.StringVar(&hostLabels, "host-labels", "", "Topology labels of the Host, as k=v,k2=v2.")
 	fs.StringVar(&c.machineRuntime, "machine-runtime-endpoint", "unix:///run/ectobase/machine-runtime.sock", "MachineRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
-	fs.Func("network-plugin-endpoint", "A NetworkPlugin ERI endpoint, unix:///abs/path or tcp://host:port; repeat it for each network plugin of the host. Each interface is attached through the endpoint of its grant's plugin; required for instances with interfaces.", func(s string) error {
-		if s == "" {
-			return errors.New("an empty endpoint")
-		}
-		c.networkPlugins = append(c.networkPlugins, s)
-		return nil
-	})
-	fs.StringVar(&c.volumePlugin, "volume-plugin-endpoint", "", "VolumePlugin ERI endpoint; when set, every volume is staged on it before its machine is created, and the machine gets the staged device.")
+	fs.StringVar(&c.options.PluginDir, "plugin-dir", computelet.DefaultPluginDir, "Directory of the host's network and volume plugin sockets, scanned at every heartbeat: each socket says itself which plugin it serves. An absolute path.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", computelet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
 	fs.DurationVar(&c.options.MigrationPollInterval, "migration-poll-interval", computelet.DefaultMigrationPollInterval, "How often a source's machine is observed while its live migration runs, instead of every resync; the switch-over waits for it. Capped at --resync-interval.")
 	fs.DurationVar(&c.options.LeaseDuration, "lease-duration", computelet.DefaultLeaseDuration, "Duration of the Host's Lease; it is renewed every quarter of it.")
@@ -81,6 +74,9 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	return fs, func() (*config, error) {
 		if c.cellKubeconfig == "" || c.options.HostName == "" || cpu == "" || memory == "" {
 			return nil, errors.New("--cell-kubeconfig, --host-name, --cpu and --memory are required")
+		}
+		if !filepath.IsAbs(c.options.PluginDir) {
+			return nil, errors.New("--plugin-dir must be an absolute path")
 		}
 		if c.options.MaxClockSkew < 0 {
 			return nil, errors.New("--max-clock-skew must not be negative")

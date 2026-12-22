@@ -21,8 +21,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
-	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+
 	"github.com/ectobase/ectobase/internal/cellauthority"
 )
 
@@ -75,29 +74,22 @@ func New(opts Options) (*Computelet, error) {
 	journal := OpenJournal(opts.JournalDir)
 	journal.fault = opts.JournalFault
 	session := NewSession(journal)
-	machineConn := session.Conn(opts.MachineRuntime, nil)
-	clients := make(map[string]networkpluginv1alpha1.NetworkPluginClient, len(opts.NetworkPlugins))
-	for _, ep := range opts.NetworkPlugins {
-		clients[ep.Endpoint] = networkpluginv1alpha1.NewNetworkPluginClient(session.Conn(ep.Conn, eps.pluginName(ep.Endpoint)))
-	}
-	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, clients: clients, session: journal.Session(),
+	machineConn := session.Conn(opts.MachineRuntime, "")
+	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), opts: opts, eps: eps, sockets: newPluginSockets(opts.PluginDir, opts.Plugins), session: journal.Session(),
 		journal: journal, eri: session, machines: machinev1alpha1.NewMachineRuntimeClient(machineConn)}); err != nil {
 		return nil, fmt.Errorf("adding the heartbeat: %w", err)
 	}
-	var volumePlugin volumepluginv1alpha1.VolumePluginClient
-	if opts.VolumePlugin != nil {
-		volumePlugin = volumepluginv1alpha1.NewVolumePluginClient(session.Conn(opts.VolumePlugin, nil))
-	}
+
 	if err := (&instanceReconciler{
-		Client:          mgr.GetClient(),
-		reader:          mgr.GetAPIReader(),
-		host:            opts.HostName,
-		resync:          opts.ResyncInterval,
-		migrationPoll:   min(opts.MigrationPollInterval, opts.ResyncInterval),
-		callTimeout:     opts.CallTimeout,
-		eps:             eps,
-		machines:        machinev1alpha1.NewMachineRuntimeClient(machineConn),
-		volumePlugin:    volumePlugin,
+		Client:        mgr.GetClient(),
+		reader:        mgr.GetAPIReader(),
+		host:          opts.HostName,
+		resync:        opts.ResyncInterval,
+		migrationPoll: min(opts.MigrationPollInterval, opts.ResyncInterval),
+		callTimeout:   opts.CallTimeout,
+		eps:           eps,
+		machines:      machinev1alpha1.NewMachineRuntimeClient(machineConn),
+
 		terminatedGrace: opts.TerminatedGrace,
 		journal:         journal,
 		authority:       cellauthority.Gate{Reader: mgr.GetAPIReader(), MaxClockSkew: opts.MaxClockSkew},

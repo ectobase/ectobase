@@ -30,7 +30,7 @@ func main() {
 	}
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --cell-kubeconfig=PATH --host-name=NAME --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--network-plugin-endpoint=unix:///... ...] [--volume-plugin-endpoint=unix:///...] [--cell-api-qps=20] [--cell-api-burst=40]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-computelet --cell-kubeconfig=PATH --host-name=NAME --cpu=CPU --memory=MEMORY [--machine-runtime-endpoint=unix:///...] [--plugin-dir=/run/ectobase/plugins] [--cell-api-qps=20] [--cell-api-burst=40]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -54,22 +54,6 @@ func main() {
 		os.Exit(1)
 	}
 	opts.MachineRuntime = machineConn
-	for _, endpoint := range c.networkPlugins {
-		conn, err := socket.Dial(endpoint)
-		if err != nil {
-			log.Error(err, "dialing a NetworkPlugin endpoint", "endpoint", endpoint)
-			os.Exit(1)
-		}
-		opts.NetworkPlugins = append(opts.NetworkPlugins, computelet.NetworkPluginEndpoint{Endpoint: endpoint, Conn: conn})
-	}
-	if c.volumePlugin != "" {
-		volumeConn, err := socket.Dial(c.volumePlugin)
-		if err != nil {
-			log.Error(err, "dialing the VolumePlugin endpoint", "endpoint", c.volumePlugin)
-			os.Exit(1)
-		}
-		opts.VolumePlugin = volumeConn
-	}
 
 	p, err := computelet.New(opts)
 	if err != nil {

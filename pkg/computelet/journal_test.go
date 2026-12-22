@@ -678,7 +678,7 @@ func TestJournalStateOfARefusedCall(t *testing.T) {
 	if err := s.End(time.Second); err != nil {
 		t.Fatal(err)
 	}
-	refused := s.Conn(nil, nil).Invoke(t.Context(), machinev1alpha1.MachineRuntime_Migrate_FullMethodName, &machinev1alpha1.MigrateRequest{}, &machinev1alpha1.MigrateResponse{})
+	refused := s.Conn(nil, "").Invoke(t.Context(), machinev1alpha1.MachineRuntime_Migrate_FullMethodName, &machinev1alpha1.MigrateRequest{}, &machinev1alpha1.MigrateResponse{})
 	if status.Code(refused) != codes.Unavailable {
 		t.Errorf("the session's refusal is %v, want UNAVAILABLE", refused)
 	}
@@ -792,5 +792,47 @@ func TestJournalCrashPoints(t *testing.T) {
 		if u := next.Unresolved(); len(u) != 1 || u[0].Op != JournalCreateMachine || u[0].State != JournalUncertain {
 			t.Fatalf("%s: the next session reads %+v, want the create Uncertain", point, u)
 		}
+	}
+}
+
+// TestUnstagedIsThePluginsAnswer: only an Unstage answered OK is evidence
+// that the plugin released the attachment. An operator who resolves its
+// uncertain Stage as absent closes it, and proves nothing of the plugin.
+func TestUnstagedIsThePluginsAnswer(t *testing.T) {
+	key := JournalKey{Kind: AttachmentVolume, Attachment: "cv-1", Name: "vu-1", Epoch: 1, Plugin: "a.test"}
+	call := func(j *Journal, op JournalOp, state JournalState) uint64 {
+		t.Helper()
+		id, err := j.Begin(op, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.End(id, state, ""); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	dir := initDir(t)
+	j := openVerified(t, dir, "")
+	stage := call(j, JournalStage, JournalUncertain)
+	call(j, JournalUnstage, JournalFailed)
+	annotation := j.Annotation()
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResolveJournal(dir, filepath.Join(t.TempDir(), "lock"), stage, "absent", "looked at the host", "op", "boot-1"); err != nil {
+		t.Fatal(err)
+	}
+	j = openVerified(t, dir, annotation)
+	if _, staged, err := j.StagedBy("cv-1"); staged || err != nil {
+		t.Fatalf("staged %v (%v) after the operator resolved it as absent", staged, err)
+	}
+	if j.Unstaged("cv-1") {
+		t.Fatal("an Unstage that failed counts as the plugin's release")
+	}
+
+	call(j, JournalStage, JournalCompleted)
+	call(j, JournalUnstage, JournalCompleted)
+	if !j.Unstaged("cv-1") || j.Unstaged("cv-2") {
+		t.Fatalf("Unstaged cv-1 %v, cv-2 %v; want only cv-1", j.Unstaged("cv-1"), j.Unstaged("cv-2"))
 	}
 }

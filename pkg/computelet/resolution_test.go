@@ -127,15 +127,15 @@ func (h *eriHost) session(t *testing.T, dir string) {
 }
 
 func (h *eriHost) machineClient() machinev1alpha1.MachineRuntimeClient {
-	return machinev1alpha1.NewMachineRuntimeClient(h.s.Conn(h.mconn, nil))
+	return machinev1alpha1.NewMachineRuntimeClient(h.s.Conn(h.mconn, ""))
 }
 
 func (h *eriHost) nicClient() networkpluginv1alpha1.NetworkPluginClient {
-	return networkpluginv1alpha1.NewNetworkPluginClient(h.s.Conn(h.nconn, func() string { return "fake" }))
+	return networkpluginv1alpha1.NewNetworkPluginClient(h.s.Conn(h.nconn, "fake"))
 }
 
 func (h *eriHost) volClient() volumepluginv1alpha1.VolumePluginClient {
-	return volumepluginv1alpha1.NewVolumePluginClient(h.s.Conn(h.vconn, nil))
+	return volumepluginv1alpha1.NewVolumePluginClient(h.s.Conn(h.vconn, ""))
 }
 
 // machine creates the machine i1, powered off (its guest holds no device,
@@ -375,7 +375,7 @@ func TestUncertainKeyedByIdentity(t *testing.T) {
 		// Attach: the key alone decides.
 		s, j := newSession(t, initDir(t))
 		lossy := newLossy(promising(capability.SafeRetryAttach))
-		c := networkpluginv1alpha1.NewNetworkPluginClient(s.Conn(lossy, func() string { return "evpn" }))
+		c := networkpluginv1alpha1.NewNetworkPluginClient(s.Conn(lossy, "evpn"))
 		at := func(epoch int64) *networkpluginv1alpha1.AttachRequest {
 			r := attachReq("i1")
 			r.Epoch = epoch
@@ -539,7 +539,7 @@ func TestFingerprintKeepsNoSecret(t *testing.T) {
 		t.Fatal("another handle is another intent")
 	}
 	s, j := newSession(t, initDir(t))
-	c := machinev1alpha1.NewMachineRuntimeClient(s.Conn(&fakeConn{}, nil))
+	c := machinev1alpha1.NewMachineRuntimeClient(s.Conn(&fakeConn{}, ""))
 	if _, err := c.AttachVolume(t.Context(), &machinev1alpha1.AttachVolumeRequest{Ref: &machinev1alpha1.MachineRef{Id: "i1", MachineId: "m-i1", Epoch: 1},
 		Volume: vol(testCredential, "h")}); err != nil {
 		t.Fatal(err)

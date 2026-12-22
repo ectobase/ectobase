@@ -54,9 +54,7 @@ type instanceReconciler struct {
 	callTimeout time.Duration
 	eps         *endpoints
 	machines    machinev1alpha1.MachineRuntimeClient
-	// volumePlugin is nil when the host has no VolumePlugin endpoint: volumes
-	// are then consumed natively, and nothing is staged.
-	volumePlugin volumepluginv1alpha1.VolumePluginClient
+
 	// terminatedGrace is how long a machine must stay TERMINATED before its
 	// instance asks for recovery (see watchTerminated), timed in terminated
 	// by now (nil: time.Now).
@@ -83,7 +81,7 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if errors.Is(err, errPluginGone) {
 		// The instance shows it (see setPlugins); look again after the
 		// resync interval, as the plugin coming back enqueues nothing.
-		ctrl.LoggerFrom(ctx).Info("holding interfaces whose network plugin is gone; looking again after the resync interval",
+		ctrl.LoggerFrom(ctx).Info("holding attachments whose plugin is gone; looking again after the resync interval",
 			"reason", problem(err, errPluginGone), "after", r.resync)
 		return ctrl.Result{RequeueAfter: r.resync}, nil
 	}
@@ -302,8 +300,8 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // realize runs the create sequence (spec §6). It builds everything it can
 // without calling the host first, so an invalid instance acquires nothing.
 // It then attaches every interface through its plugin's socket (see
-// pluginFor), stages every volume grant on the host's VolumePlugin when it
-// has one, creates the machine, and corrects its power.
+// pluginFor), stages every volume grant through its volume plugin (see
+// volumePluginFor), creates the machine, and corrects its power.
 // Every call is idempotent, so a reconcile after a partial failure simply
 // repeats the sequence. A MigrationTarget instance is acquired in
 // MIGRATION_TARGET mode (see InstanceGrantMode), and its power is not
@@ -324,7 +322,9 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // observed as before. realize returns
 // one message per such interface (see PluginsStatus). Any other interface
 // whose plugin is missing (a new instance or interface, a migration target)
-// fails the pass with errPluginUnavailable.
+// fails the pass with errPluginUnavailable. A volume the running machine has
+// is kept in the same way while its volume plugin is out (see
+// keepsVolume); the Host's VolumePluginsReady shows that.
 func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Machine, []string, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -374,9 +374,12 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 		attaches[i], via[i] = req, p
 	}
-	stages, err := r.stageRequests(inst, vols)
+	stages, keptVolumes, err := r.stageRequests(inst, vols, ref, existing)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(keptVolumes) > 0 {
+		ctrl.LoggerFrom(ctx).Info("the running machine keeps volumes whose plugin is out; nothing is staged for them until it is back", "volumes", keptVolumes)
 	}
 	// Every host-scoped request names this host's incarnation.
 	host, err := r.incarnation(ctx)
@@ -422,7 +425,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 				return nil, nil, err
 			}
 		}
-		attached, err := eriCall(actx, r, via[i].eriEndpoint(), via[i].client.Attach, attaches[i])
+		attached, err := eriCall(actx, r, via[i].endpoint, via[i].client.Attach, attaches[i])
 		if err != nil {
 			return nil, nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
 		}
@@ -446,7 +449,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	}
 
 	machine := existing
-	if len(kept) == 0 {
+	if len(kept) == 0 && len(keptVolumes) == 0 {
 		cctx := ctx
 		if !own {
 			var err error
@@ -525,12 +528,29 @@ func keeps(machine *machinev1alpha1.Machine, ref *machinev1alpha1.MachineRef, na
 	})
 }
 
-// errPluginUnavailable marks an interface whose grant's plugin this host
-// does not serve, or serves with no device kind the grant accepts: the
-// instance reports Ready=False/PluginUnavailable, naming the plugin and the
-// host, and is retried after the resync interval. Nothing goes through
-// another plugin's socket.
-var errPluginUnavailable = errors.New("network plugin unavailable")
+// keepsVolume reports whether machine (nil: none) is ref's machine at its
+// epoch and has the volume name, of attachment where it says which.
+func keepsVolume(machine *machinev1alpha1.Machine, ref *machinev1alpha1.MachineRef, name, attachment string) bool {
+	if machine == nil || machine.GetRef().GetMachineId() != ref.GetMachineId() || machine.GetRef().GetEpoch() != ref.GetEpoch() {
+		return false
+	}
+	return slices.ContainsFunc(machine.GetVolumes(), func(v *machinev1alpha1.Volume) bool {
+		return v.GetName() == name && (v.GetAttachmentId() == "" || v.GetAttachmentId() == attachment)
+	})
+}
+
+// errPluginUnavailable marks an interface or a volume whose plugin this host
+// does not have, or that fails its check, or (an interface's) has no device
+// kind the grant accepts: the instance reports
+// Ready=False/PluginUnavailable, naming the plugin and the host, and is
+// retried after the resync interval. Nothing goes through another plugin's
+// socket.
+var errPluginUnavailable = errors.New("plugin unavailable")
+
+// errAmbiguousDriver marks a volume whose driver two plugins of the host
+// claim: neither is called, and the instance reports
+// Ready=False/AmbiguousDriver and is retried after the resync interval.
+var errAmbiguousDriver = errors.New("two volume plugins claim one driver")
 
 // pluginFor returns the socket of the plugin na pins and the device kinds
 // its Attach accepts (see AcceptedKinds). A grant that pins no plugin names
@@ -541,7 +561,7 @@ func (r *instanceReconciler) pluginFor(iface string, na *runtimev1alpha1.Network
 	}
 	p, ok := r.eps.Plugin(na.Spec.PluginName())
 	if !ok {
-		return pluginConn{}, nil, fmt.Errorf("%w: interface %s needs network plugin %q, which host %s does not have", errPluginUnavailable, iface, na.Spec.PluginName(), r.host)
+		return pluginConn{}, nil, fmt.Errorf("%w: interface %s needs network plugin %q, which host %s does not have or which fails its check", errPluginUnavailable, iface, na.Spec.PluginName(), r.host)
 	}
 	kinds := AcceptedKinds(p.kinds, na.Spec.DeviceKinds)
 	if len(kinds) == 0 {
@@ -602,31 +622,55 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 	}
 }
 
-// volumeStage is the Stage of one instance volume.
+// volumeStage is the Stage of one instance volume, through its plugin.
 type volumeStage struct {
 	name string
+	via  volumeConn
 	req  *volumepluginv1alpha1.StageRequest
 }
 
-// stageRequests builds the Stage of every grant volume of inst, or none
-// when the host has no VolumePlugin: its volumes are then consumed natively.
-// An emptyDisk is host-local scratch, and never staged.
-func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment) ([]volumeStage, error) {
-	if r.volumePlugin == nil {
-		return nil, nil
+// volumePluginFor is the volume plugin attachment is acted on through: the
+// one that staged it, by name, whatever the plugins claim now (see
+// Journal.StagedBy); one not staged yet goes by its driver (see
+// endpoints.VolumePluginFor).
+func (r *instanceReconciler) volumePluginFor(attachment, driver string) (volumeConn, error) {
+	plugin, staged, err := r.journal.StagedBy(attachment)
+	switch {
+	case err != nil:
+		return volumeConn{}, err
+	case staged:
+		return r.eps.VolumePlugin(plugin)
 	}
+	return r.eps.VolumePluginFor(driver)
+}
+
+// stageRequests builds the Stage of every grant volume of inst, each with
+// its plugin. An emptyDisk is host-local scratch, and never staged. A
+// volume existing, the machine of ref, has already is kept while its plugin
+// cannot be told or called, and named instead (Active instances only).
+func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment,
+	ref *machinev1alpha1.MachineRef, existing *machinev1alpha1.Machine) ([]volumeStage, []string, error) {
 	var stages []volumeStage
+	var kept []string
 	for _, v := range inst.Spec.Volumes {
 		if v.AttachmentName == "" {
 			continue
 		}
 		req, err := StageRequest(inst, vols[v.AttachmentName])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		stages = append(stages, volumeStage{name: v.Name, req: req})
+		p, err := r.volumePluginFor(req.GetAttachmentId(), req.GetConnection().GetDriver())
+		if err != nil {
+			if inst.Spec.Role == runtimev1alpha1.RoleActive && keepsVolume(existing, ref, v.Name, req.GetAttachmentId()) {
+				kept = append(kept, fmt.Sprintf("%s: %v", v.Name, err))
+				continue
+			}
+			return nil, nil, fmt.Errorf("volume %s on host %s: %w", v.Name, r.host, err)
+		}
+		stages = append(stages, volumeStage{name: v.Name, via: p, req: req})
 	}
-	return stages, nil
+	return stages, kept, nil
 }
 
 // stage stages every volume of stages, in order, and returns the staged
@@ -644,7 +688,7 @@ func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.Ma
 		if err != nil {
 			return nil, err
 		}
-		resp, err := eriCall(sctx, r, endpointVolumePlugin, r.volumePlugin.Stage, s.req)
+		resp, err := eriCall(sctx, r, s.via.Endpoint, s.via.client.Stage, s.req)
 		if err != nil {
 			return nil, fmt.Errorf("staging volume %s: %w", s.name, err)
 		}
@@ -705,6 +749,11 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 	if errors.Is(err, errPluginUnavailable) {
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: err.Error(),
+		})
+	}
+	if errors.Is(err, errAmbiguousDriver) {
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonAmbiguousDriver, Message: err.Error(),
 		})
 	}
 	// An intent the journal could not record: the call was not made (design
@@ -777,8 +826,8 @@ func (r *instanceReconciler) machineAbsent(ctx context.Context, inst *runtimev1a
 //     computelet's finalizer: an interface removed from the instance after it
 //     was attached, whose copy it no longer names (see removed)
 //  4. Unstage every volume grant copy of the instance that the computelet
-//     holds, on the host's VolumePlugin when it has one (see unstage), and
-//     drop its finalizer: with the machine gone, no disk is plugged any more
+//     holds, through the plugin that staged it (see unstage), and drop its
+//     finalizer: with the machine gone, no disk is plugged any more
 //  5. drop the instance's own finalizer
 //
 // Cleanup verbs never fail on staleness, so release runs for a superseded
@@ -792,6 +841,9 @@ func (r *instanceReconciler) machineAbsent(ctx context.Context, inst *runtimev1a
 // volume is in use any more. The instance then reports
 // NetworkPluginsReady=False/PluginUnavailable (see PluginsStatus), naming
 // each such interface and how to free it, and release returns errPluginGone.
+// A volume whose plugin is out stays held in the same way; the instance
+// then reports Ready=False/PluginUnavailable, unless its Ready already says
+// that it was superseded or rejected, which its host scheduler acts on.
 func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	log := ctrl.LoggerFrom(ctx)
 	del, err := DeleteMachineRequest(inst)
@@ -856,9 +908,14 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	if err := r.reader.List(ctx, vols, client.InNamespace(inst.Namespace), own); err != nil {
 		return fmt.Errorf("listing volume grant copies: %w", err)
 	}
+	var goneVolumes []string
 	for i := range vols.Items {
 		if va := &vols.Items[i]; heldVolume(inst, va) {
 			unstaged, err := r.unstage(ctx, va)
+			if errors.Is(err, errPluginGone) {
+				goneVolumes = append(goneVolumes, problem(err, errPluginGone))
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -874,7 +931,14 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	if err := r.setPlugins(ctx, inst, gone); err != nil {
 		return err
 	}
-	if len(gone) > 0 {
+	if len(goneVolumes) > 0 && !Held(inst) && !Rejected(inst) {
+		if err := r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPluginUnavailable, Message: pluginsMessage(goneVolumes),
+		}); err != nil {
+			return err
+		}
+	}
+	if gone = append(gone, goneVolumes...); len(gone) > 0 {
 		return fmt.Errorf("%w: %s", errPluginGone, pluginsMessage(gone))
 	}
 	r.terminated.forget(inst.UID)
@@ -885,7 +949,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 // whose grant copy the computelet holds but that the instance no longer uses:
 // the copy is being deleted, or the instance no longer names it (see
 // removedVolume). The machine's DetachVolume runs first, then the
-// VolumePlugin's Unstage (see unstage), and only once both succeeded (NotFound
+// Unstage of the plugin that staged it (see unstage), and only once both succeeded (NotFound
 // counts as done) is the copy's finalizer dropped: until then the copy, and
 // through the broker the central grant and the Volume, stay held, so no
 // other machine can take the Volume while this one may still have the disk
@@ -1058,15 +1122,16 @@ func removed(inst *runtimev1alpha1.MachineInstance, na *runtimev1alpha1.NetworkA
 	})
 }
 
-// errPluginGone marks a held interface whose plugin the host no longer
-// serves, so it cannot be detached: it is only ever detached through its
+// errPluginGone marks a held interface or volume whose plugin the host no
+// longer serves, so it cannot be released: that only ever goes through its
 // own plugin, and the plugin's absence does not prove the attachment gone.
+// For an interface:
 // Its grant copy keeps the computelet's finalizer, and the instance reports
 // NetworkPluginsReady=False/PluginUnavailable (see PluginsStatus) until the
 // plugin is back or an operator removes that finalizer by hand. The pass is
 // retried after the resync interval: the plugin coming back enqueues
 // nothing.
-var errPluginGone = errors.New("network plugin gone")
+var errPluginGone = errors.New("plugin gone")
 
 // problem is err's message without its sentinel's prefix, for a condition.
 func problem(err, sentinel error) string {
@@ -1102,7 +1167,7 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 		case !ok:
 			// Not held, and its plugin is not here: nothing was attached under it.
 		default:
-			if _, err := eriCall(ctx, r, p.eriEndpoint(), p.client.Detach, detach); ignoreERINotFound(err) != nil {
+			if _, err := eriCall(ctx, r, p.endpoint, p.client.Detach, detach); ignoreERINotFound(err) != nil {
 				return fmt.Errorf("detaching interface %s: %w", iface, err)
 			}
 		}
@@ -1110,15 +1175,19 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 	return r.setFinalizer(ctx, na, false)
 }
 
-// unstage releases the staging of the volume grant copy va on the host's
-// VolumePlugin, once the machine no longer uses its disk. NotFound counts as
-// done. Without a VolumePlugin nothing was staged; nor was anything under a
-// copy whose ids are missing (StageRequest refused it), which is logged and
-// skipped, as holding its finalizer would hold it forever.
+// unstage releases the staging of the volume grant copy va, once the
+// machine no longer uses its disk, through the plugin that staged it (see
+// Journal.StagedBy) and no other, whatever driver another claims. NotFound
+// counts as done. While that plugin is out, or is not known because the
+// journal is not usable, it is errPluginGone, and va stays held. A copy the
+// journal shows no open Stage of has nothing staged; nor has one whose ids
+// are missing (StageRequest refused it), which is logged and skipped, as
+// holding its finalizer would hold it forever.
+//
+// It reports whether the plugin that staged va answered its Unstage, now or
+// in an earlier pass that stopped before it dropped the finalizer
+// (Journal.Unstaged). Nothing else is evidence of the release.
 func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
-	if r.volumePlugin == nil {
-		return false, nil
-	}
 	req, err := UnstageRequest(va)
 	switch {
 	case errors.Is(err, ErrInvalid):
@@ -1127,7 +1196,19 @@ func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.Vo
 	case err != nil:
 		return false, err
 	}
-	if _, err := eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Unstage, req); ignoreERINotFound(err) != nil {
+	plugin, staged, err := r.journal.StagedBy(req.GetAttachmentId())
+	if err != nil {
+		return false, fmt.Errorf("%w: volume %s: %w", errPluginGone, va.Spec.Volume, err)
+	}
+	if !staged {
+		return r.journal.Unstaged(req.GetAttachmentId()), nil
+	}
+	p, err := r.eps.VolumePlugin(plugin)
+	if err != nil {
+		return false, fmt.Errorf("%w: volume %s was staged through volume plugin %q, and is only ever unstaged through it (%w): restore the plugin's socket on host %s, or remove the finalizer %s from grant copy %s by hand to forget the attachment",
+			errPluginGone, va.Spec.Volume, plugin, err, r.host, runtimev1alpha1.FinalizerComputelet, va.Name)
+	}
+	if _, err := eriCall(ctx, r, p.Endpoint, p.client.Unstage, req); ignoreERINotFound(err) != nil {
 		return false, fmt.Errorf("unstaging volume %s: %w", va.Spec.Volume, err)
 	}
 	return true, nil
@@ -1135,10 +1216,10 @@ func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.Vo
 
 // releaseVolume drops the computelet's finalizer from the volume grant copy
 // va. With unstaged, the host deleted the machine or unplugged the disk and
-// its VolumePlugin answered Unstage, and va is a copy no holder takes again
-// (its instance, or va itself, is being deleted): the same write then
-// records that its holder released it (AnnotationHolderReleased), which the
-// broker carries to the central grant and the volume provider to its
+// the plugin that staged it answered Unstage, and va is a copy no holder
+// takes again (its instance, or va itself, is being deleted): the same write
+// then records that its holder released it (AnnotationHolderReleased), which
+// the broker carries to the central grant and the volume provider to its
 // Unpublish (holder_released). Every other release drops the finalizer
 // alone, as the forced release of a lost host's copies does.
 func (r *instanceReconciler) releaseVolume(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, unstaged bool) error {

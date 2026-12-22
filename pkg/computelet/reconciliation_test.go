@@ -145,7 +145,7 @@ func TestRetryOnlySession(t *testing.T) {
 		s, j := newSession(t, initDir(t))
 		f := promising(ops...)
 		lossy := newLossy(f)
-		c := networkpluginv1alpha1.NewNetworkPluginClient(s.Conn(lossy, func() string { return "evpn" }))
+		c := networkpluginv1alpha1.NewNetworkPluginClient(s.Conn(lossy, "evpn"))
 		lossy.hold[mAttach] = true
 		_, _ = c.Attach(context.Background(), attachReq("i1")) // uncertain
 		return f, c, j
@@ -201,7 +201,7 @@ func TestRetryOnlySession(t *testing.T) {
 	t.Run("a call the journal does not record is made", func(t *testing.T) {
 		s, _ := newSession(t, initDir(t))
 		f := &fakeConn{}
-		m := machinev1alpha1.NewMachineRuntimeClient(s.Conn(f, nil))
+		m := machinev1alpha1.NewMachineRuntimeClient(s.Conn(f, ""))
 		if _, err := m.GetMachine(retry(JournalCreateMachine), &machinev1alpha1.GetMachineRequest{Id: "i1"}); err != nil {
 			t.Fatal(err)
 		}
@@ -213,9 +213,9 @@ func TestRetryOnlySession(t *testing.T) {
 func (h *harness) withSession(t *testing.T) *Session {
 	t.Helper()
 	s := NewSession(h.r.journal)
-	h.r.machines = machinev1alpha1.NewMachineRuntimeClient(s.Conn(h.machineConn, nil))
-	conn := s.Conn(&countingConn{ClientConnInterface: h.networkConn, log: h.calls}, func() string { return "evpn" })
-	h.r.eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}, map[string]pluginConn{"evpn": tapPlugin("evpn", conn)})
+	h.r.machines = machinev1alpha1.NewMachineRuntimeClient(s.Conn(h.machineConn, ""))
+	conn := s.Conn(&countingConn{ClientConnInterface: h.networkConn, log: h.calls}, "evpn")
+	h.r.eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}, map[string]pluginConn{"evpn": tapPlugin("evpn", conn)}, h.r.eps.volumes)
 	return s
 }
 

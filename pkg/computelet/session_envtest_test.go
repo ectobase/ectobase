@@ -32,7 +32,7 @@ var _ = Describe("computelet session", func() {
 	// answer, once it returns, and a stop.
 	run := func(h *fakeHost, mutate ...func(*computelet.Options)) (<-chan error, func()) {
 		opts := computelet.Options{HostName: h.name, Resources: resources("4", "8Gi"),
-			MachineRuntime: h.machineConn, NetworkPlugins: []computelet.NetworkPluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
+			MachineRuntime: h.machineConn, Plugins: []computelet.PluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}},
 			ResyncInterval: time.Second, LeaseDuration: 4 * time.Second, CallTimeout: 2 * time.Second,
 			StorageAddresses: []string{defaultStorageAddress},
 			Config:           cell.HostConfig(h.name, net.ParseIP(defaultStorageAddress))}

@@ -35,7 +35,7 @@ var _ = Describe("a host with a VolumePlugin", func() {
 		key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
 		By("starting a third cell, cell-c, whose only host stages volumes on a fake VolumePlugin")
-		host := startNamedCell(ctx, stagingCell, "host-c1", withVolumePlugin)
+		host := startNamedCell(ctx, stagingCell, "host-c1")
 		poolC := func() []*fakeHost { return []*fakeHost{host} }
 
 		By("creating a Volume imported from an OCI disk artifact, whose import takes a while")

@@ -136,31 +136,47 @@ var _ = Describe("host registration", func() {
 		}).WithTimeout(3 * time.Second).Should(BeTrue())
 	})
 
-	It("checks its VolumePlugin with its other endpoints, and keeps its Host Ready=False while it fails its contract check", func() {
-		h := newFakeHost(withVolumePlugin, func(h *fakeHost) { h.volumePlugin.Services = nil })
+	It("stays Ready, its Lease renewed, while its VolumePlugin fails its check, which VolumePluginsReady says", func() {
+		h := newFakeHost(func(h *fakeHost) { h.volumePlugin.Services = nil })
 		h.start()
 
 		Eventually(func(g Gomega) {
 			host := &runtimev1alpha1.Host{}
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
-			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionVolumePluginsReady)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonEndpointsUnavailable))
-			g.Expect(c.Message).To(ContainSubstring("VolumePlugin"))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPluginUnavailable))
+			g.Expect(c.Message).To(ContainSubstring("socket volumes"))
+			g.Expect(host.Status.VolumePlugins).To(BeEmpty(), "it never said what it serves")
+			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			g.Expect(pool.Get(ctx, leaseKey(h.name), &coordinationv1.Lease{})).To(Succeed())
 		}).Should(Succeed())
-		Consistently(func() bool {
-			return apierrors.IsNotFound(pool.Get(ctx, leaseKey(h.name), &coordinationv1.Lease{}))
-		}).WithTimeout(3 * time.Second).Should(BeTrue())
 	})
 
-	It("registers its Host Ready with a VolumePlugin that passes its check", func() {
-		h := newFakeHost(withVolumePlugin)
+	It("lists its VolumePlugin on its Host, ready with its drivers, and not ready once it goes down", func() {
+		h := newFakeHost()
 		h.start()
-		Eventually(func(g Gomega) {
+		listed := func(g Gomega) runtimev1alpha1.VolumePlugin {
 			host := &runtimev1alpha1.Host{}
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
 			g.Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			g.Expect(host.Status.VolumePlugins).To(HaveLen(1))
+			return host.Status.VolumePlugins[0]
+		}
+		Eventually(func(g Gomega) {
+			p := listed(g)
+			g.Expect(p.Name).To(Equal("fake.ectobase.dev"))
+			g.Expect(p.Drivers).To(Equal([]string{"fake"}))
+			g.Expect(p.Ready).To(BeTrue())
+		}).Should(Succeed())
+
+		h.volumePlugin.SetIdentity(h.volumePlugin.Provider, nil)
+		h.volumePlugin.Restart() // what a process answers GetInfo stands
+		Eventually(func(g Gomega) {
+			p := listed(g)
+			g.Expect(p.Ready).To(BeFalse())
+			g.Expect(p.Drivers).To(Equal([]string{"fake"}), "what it supports is not what it can do now")
 		}).Should(Succeed())
 	})
 

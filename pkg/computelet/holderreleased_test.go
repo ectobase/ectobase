@@ -4,6 +4,7 @@
 package computelet
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -11,14 +12,18 @@ import (
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 )
 
 // Live-migration plan LM5: the holder records its release of a volume
 // grant copy (AnnotationHolderReleased) in the write that drops its
-// finalizer, only once its host deleted the machine and its VolumePlugin
-// answered Unstage, and only for a copy no holder takes again.
+// finalizer, only once its host deleted the machine and the VolumePlugin
+// that staged it answered Unstage, and only for a copy no holder takes
+// again. TestOnlyTheOriginalPluginReleasesItsAttachment has the plugins
+// that are absent or replaced.
 
 func TestReleaseRecordsTheHolderRelease(t *testing.T) {
 	h := deletedWithRoot(t)
@@ -40,10 +45,33 @@ func TestReleaseRecordsAnUnstageNotFound(t *testing.T) {
 	}
 }
 
-// Without a VolumePlugin nothing answered Unstage: no evidence.
-func TestReleaseWithoutAVolumePluginRecordsNothing(t *testing.T) {
+// The finalizer's drop fails after the plugin answered Unstage: the next
+// pass has nothing left to unstage, and still records the release.
+func TestReleaseRecordsAnUnstageOfAnEarlierPass(t *testing.T) {
+	h := deletedWithRoot(t)
+	h.applyErr = func(obj runtime.ApplyConfiguration) error {
+		if _, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok {
+			return errors.New("injected")
+		}
+		return nil
+	}
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("reconcile succeeded although the finalizer was not dropped")
+	}
+	h.applyErr = nil
+	h.reconcileOK(t)
+	if n := h.calls.count(unstageMethod); n != 1 {
+		t.Fatalf("%d Unstage calls, want 1", n)
+	}
+	if !h.holderReleaseRecorded("web.root") {
+		t.Fatal("the release after an earlier pass's Unstage records nothing")
+	}
+}
+
+// Nothing staged the volume, so nothing answered Unstage: no evidence.
+func TestReleaseOfAVolumeNeverStagedRecordsNothing(t *testing.T) {
 	inst := boundInstance(deleting, withVolumes("root"))
-	root := volumeGrant("root", connected, withVolumeUID)
+	root := volumeGrant("root", connected)
 	h := newHarness(t, inst, root)
 	h.apiserver(t, inst, boundGrant(withFinalizer), root)
 	h.running(t, "root")
@@ -52,7 +80,7 @@ func TestReleaseWithoutAVolumePluginRecordsNothing(t *testing.T) {
 		t.Fatalf("web.root's finalizer applied=%v set=%v, want it dropped", applied, set)
 	}
 	if h.holderReleaseRecorded("web.root") {
-		t.Fatal("a release without a VolumePlugin's Unstage recorded the holder's release")
+		t.Fatal("a release without an Unstage recorded the holder's release")
 	}
 }
 
@@ -66,10 +94,9 @@ func TestRejectedReleaseRecordsNothing(t *testing.T) {
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, LastTransitionTime: metav1.NewTime(time.Unix(1, 0))})
 	}
 	inst := boundInstance(rejected, withVolumes("root"))
-	root := volumeGrant("root", connected, withVolumeUID)
+	root := volumeGrant("root", connected)
 	h := newHarness(t, inst, root)
 	h.apiserver(t, inst, boundGrant(withFinalizer), root)
-	h.withVolumePlugin(t)
 	h.running(t, "root")
 	h.staged(t, inst, root)
 	h.reconcileOK(t)
@@ -93,9 +120,8 @@ func TestRemovedVolumeRecordsOnlyACopyBeingDeleted(t *testing.T) {
 		t.Fatal("a removed volume whose copy lives recorded the holder's release")
 	}
 
-	root, data := volumeGrant("root", connected, withVolumeUID), volumeGrant("data", connected, withVolumeUID, terminatingVolume)
+	root, data := volumeGrant("root", connected), volumeGrant("data", connected, terminatingVolume)
 	h = newHarness(t, boundInstance(withVolumes("root", "data")), boundGrant(withFinalizer), root, data)
-	h.withVolumePlugin(t)
 	h.running(t, "root", "data")
 	h.staged(t, boundInstance(withVolumes("root", "data")), root, data)
 	h.reconcileOK(t)
@@ -107,7 +133,7 @@ func TestRemovedVolumeRecordsOnlyACopyBeingDeleted(t *testing.T) {
 // A copy its holder released is never taken again.
 func TestAReleasedCopyIsNotReady(t *testing.T) {
 	inst := boundInstance(withVolumes("root"))
-	va := volumeGrant("root", connected, withVolumeUID)
+	va := volumeGrant("root", connected)
 	va.OwnerReferences[0].UID = inst.UID
 	if !volumeReadyFor(va, inst) {
 		t.Fatal("the fixture's copy is not ready")

@@ -34,5 +34,3 @@ computelet:
     cpu: "4"
     memory: 8Gi
     machine-runtime-endpoint: unix:///run/ectobase/eri/machine.sock
-    network-plugin-endpoint: [unix:///run/ectobase/evpn-node.sock]
-    volume-plugin-endpoint: unix:///run/ectobase/ceph-volume-plugin.sock

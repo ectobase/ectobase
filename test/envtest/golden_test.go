@@ -97,8 +97,8 @@ var _ = Describe("golden path", Ordered, func() {
 		}).Should(Succeed())
 	}
 
-	// hostConnection returns the VolumeConnection m's host received for m's
-	// volume root, or nil.
+	// hostConnection returns the VolumeConnection m's host staged m's volume
+	// root with, or nil.
 	hostConnection := func(g Gomega, m *computev1alpha1.Machine) *corev1alpha1.VolumeConnection {
 		for _, h := range hosts {
 			if h.name != m.Status.Host {
@@ -112,7 +112,7 @@ var _ = Describe("golden path", Ordered, func() {
 				}
 				for _, v := range machine.GetVolumes() {
 					if v.GetName() == "root" {
-						return v.GetDevice().GetConnection()
+						return h.stagings.connection(v.GetDevice())
 					}
 				}
 			}

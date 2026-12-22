@@ -366,8 +366,8 @@ func atEpoch2(na *runtimev1alpha1.NetworkAttachment) {
 
 // target makes the fake host hold what the target's reconcile acquired for
 // a promotable boundInstance, in MIGRATION_TARGET mode: the attachment of
-// web.eth0 and the machine, with the given disks plugged, the first as its
-// boot volume, prepared for receivedAttempt and received paused, as a
+// web.eth0, the staged volumes disks, and the machine, with them plugged, the
+// first as its boot volume, prepared for receivedAttempt and received paused, as a
 // host with paused receive holds a target whose source succeeded.
 func (h *harness) target(t *testing.T, disks ...string) {
 	t.Helper()
@@ -391,6 +391,7 @@ func (h *harness) target(t *testing.T, disks ...string) {
 			vol.BootOrder = BootOrder
 		}
 		vols = append(vols, vol)
+		h.staged(t, inst, volumeGrant(d, connected))
 	}
 	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, vols)
 	if err != nil {

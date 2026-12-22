@@ -15,14 +15,14 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
-// withVolumeUID gives a volume grant copy the Volume UID label the broker
-// copies from its central grant: vu-<volume>.
-func withVolumeUID(va *runtimev1alpha1.VolumeAttachment) {
-	va.Labels[storagev1alpha1.LabelVolumeUID] = "vu-" + va.Spec.Volume
+// withoutVolumeUID takes the Volume UID label, which the broker copies from the
+// central grant, off a volume grant copy.
+func withoutVolumeUID(va *runtimev1alpha1.VolumeAttachment) {
+	delete(va.Labels, storagev1alpha1.LabelVolumeUID)
 }
 
 func TestStageRequest(t *testing.T) {
-	va := volumeGrant("root", connected, withVolumeUID)
+	va := volumeGrant("root", connected)
 	req, err := StageRequest(boundInstance(), va)
 	if err != nil {
 		t.Fatal(err)
@@ -41,10 +41,10 @@ func TestStageRequest(t *testing.T) {
 	}
 
 	for name, bad := range map[string]*runtimev1alpha1.VolumeAttachment{
-		"no volume UID":  volumeGrant("root", connected),
-		"no central UID": volumeGrant("root", connected, withVolumeUID, func(va *runtimev1alpha1.VolumeAttachment) { delete(va.Labels, runtimev1alpha1.LabelCentralUID) }),
-		"no epoch":       volumeGrant("root", connected, withVolumeUID, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 0 }),
-		"no connection":  volumeGrant("root", withVolumeUID),
+		"no volume UID":  volumeGrant("root", connected, withoutVolumeUID),
+		"no central UID": volumeGrant("root", connected, func(va *runtimev1alpha1.VolumeAttachment) { delete(va.Labels, runtimev1alpha1.LabelCentralUID) }),
+		"no epoch":       volumeGrant("root", connected, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 0 }),
+		"no connection":  volumeGrant("root"),
 	} {
 		if _, err := StageRequest(boundInstance(), bad); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: got %v, want ErrInvalid", name, err)
@@ -53,7 +53,7 @@ func TestStageRequest(t *testing.T) {
 }
 
 func TestUnstageAndPromoteVolumeRequests(t *testing.T) {
-	va := volumeGrant("data", connected, withVolumeUID, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 3 })
+	va := volumeGrant("data", connected, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 3 })
 	unstage, err := UnstageRequest(va)
 	if err != nil || unstage.GetAttachmentId() != "cv-web-data" || unstage.GetVolumeId() != "vu-data" || unstage.GetEpoch() != 3 {
 		t.Fatalf("UnstageRequest = %v, %v; want cv-web-data, vu-data, epoch 3", unstage, err)
@@ -63,13 +63,13 @@ func TestUnstageAndPromoteVolumeRequests(t *testing.T) {
 		t.Fatalf("PromoteVolumeRequest = %v, %v; want cv-web-data, vu-data, epoch 3", promote, err)
 	}
 	// A copy's context is not needed to release it.
-	if _, err := UnstageRequest(volumeGrant("data", withVolumeUID)); err != nil {
+	if _, err := UnstageRequest(volumeGrant("data")); err != nil {
 		t.Fatalf("UnstageRequest of a copy without a context: %v", err)
 	}
-	if _, err := UnstageRequest(volumeGrant("data")); !errors.Is(err, ErrInvalid) {
+	if _, err := UnstageRequest(volumeGrant("data", withoutVolumeUID)); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("UnstageRequest without a volume UID: %v, want ErrInvalid", err)
 	}
-	if _, err := PromoteVolumeRequest(volumeGrant("data")); !errors.Is(err, ErrInvalid) {
+	if _, err := PromoteVolumeRequest(volumeGrant("data", withoutVolumeUID)); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("PromoteVolumeRequest without a volume UID: %v, want ErrInvalid", err)
 	}
 }
