@@ -21,9 +21,13 @@
 //   - MachineInstance status: the reflected fields and conditions;
 //     NetworkAttachment status: status.binding; no VolumeAttachment status.
 //   - Grants: the broker's finalizer, added or removed (it holds a grant
-//     while the cell has its copy). An instance's main resource is read
-//     only: the cell reflects its execution status, nothing else.
-//   - Nothing else: no create, no delete, no spec, label or annotation.
+//     while the cell has its copy). On a volume grant being deleted that
+//     the broker holds, the holder-released record ("true", never
+//     changed or removed), with or before the finalizer's removal. An
+//     instance's main resource is read only: the cell reflects its
+//     execution status, nothing else.
+//   - Nothing else: no create, no delete, no spec, label or annotation but
+//     that one.
 package cellprincipal
 
 import (
