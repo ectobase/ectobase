@@ -170,7 +170,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if noClass != nil {
 		// The pass granted nothing: VolumesReady stays as the Machine shows it.
-		if res, err := r.applyStatus(ctx, projectStatus(m, current, nil, ClassNotFound(noClass), metav1.Now())); err != nil || res.RequeueAfter > 0 {
+		if res, err := r.applyStatus(ctx, projectStatus(m, current, nil, ClassNotFound(noClass), nil, metav1.Now())); err != nil || res.RequeueAfter > 0 {
 			return res, err
 		}
 		if targetErr != nil {
@@ -181,13 +181,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{RequeueAfter: classRetry}, nil
 	}
+	ofEpoch := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10)}
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), client.MatchingLabels{
-		runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10),
-	}); err != nil {
+	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing the epoch's network grants: %w", err)
 	}
-	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, VolumesReady(volumes.issues), NetworkReady(nets.Items), metav1.Now())); err != nil || res.RequeueAfter > 0 {
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing the epoch's volume grants: %w", err)
+	}
+	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, VolumesReady(volumes.issues), NetworkReady(nets.Items), VolumesAuthorized(vols.Items), metav1.Now())); err != nil || res.RequeueAfter > 0 {
 		return res, err
 	}
 	if targetErr != nil || targetStop != nil {

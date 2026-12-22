@@ -32,21 +32,22 @@ import (
 // projection. Every field is written, empty ones included, so a host the
 // instance no longer reports is cleared on the Machine explicitly.
 func ProjectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
-	return ProjectStatusWith(m, inst, volumesReady, nil, now)
+	return ProjectStatusWith(m, inst, volumesReady, nil, nil, now)
 }
 
 // ProjectStatusWith is ProjectStatus with network, the NetworkReady
-// condition (see NetworkReady and ClassNotFound): written, stamped as
-// volumesReady, while it is not nil, and left out, which removes it, once
+// condition (see NetworkReady and ClassNotFound), and authorized, the
+// VolumesAuthorized condition (see VolumesAuthorized): each written, stamped
+// as volumesReady, while it is not nil, and left out, which removes it, once
 // it is.
-func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, network *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
-	return projectStatus(m, inst, &volumesReady, network, now)
+func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady metav1.Condition, network, authorized *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+	return projectStatus(m, inst, &volumesReady, network, authorized, now)
 }
 
 // projectStatus is ProjectStatusWith, but a nil volumesReady is VolumesReady
 // as m shows it (left out while m shows none): a pass that granted nothing
 // (see ClassNotFound) decided nothing about the volumes.
-func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady, network *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady, network, authorized *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {
 		if inst.Status.State != "" {
@@ -72,7 +73,11 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	if unplaced != nil {
 		unplacedSame = stampCondition(unplaced, m, now)
 	}
-	if same && networkSame && unplacedSame && m.Status.State == state && m.Status.Host == host {
+	authorizedSame := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesAuthorized) == nil
+	if authorized != nil {
+		authorizedSame = stampCondition(authorized, m, now)
+	}
+	if same && networkSame && unplacedSame && authorizedSame && m.Status.State == state && m.Status.Host == host {
 		return nil
 	}
 
@@ -88,6 +93,9 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	if unplaced != nil {
 		status.WithConditions(conditionApply(*unplaced))
 	}
+	if authorized != nil {
+		status.WithConditions(conditionApply(*authorized))
+	}
 	return computeac.Machine(m.Name, m.Namespace).
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)
@@ -99,9 +107,9 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 // epoch's instance inst has not reported (or does not exist, as at an epoch
 // fenced before it was expanded), the epoch is Pending on no host; anything
 // else m shows is an earlier epoch's, left from before the advance. That is
-// replaced, with VolumesReady, NetworkReady and HostScheduled applied exactly
-// as m shows them, as the apply leaves out nothing the instance controller
-// owns.
+// replaced, with VolumesReady, NetworkReady, HostScheduled and
+// VolumesAuthorized applied exactly as m shows them, as the apply leaves out
+// nothing the instance controller owns.
 func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *computeac.MachineApplyConfiguration {
 	if inst != nil && inst.Status.State != "" {
 		return nil
@@ -112,7 +120,7 @@ func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	status := computeac.MachineStatus().
 		WithState(computev1alpha1.MachineStatePending).
 		WithHost("")
-	for _, t := range []string{computev1alpha1.ConditionVolumesReady, computev1alpha1.ConditionNetworkReady, computev1alpha1.ConditionHostScheduled} {
+	for _, t := range []string{computev1alpha1.ConditionVolumesReady, computev1alpha1.ConditionNetworkReady, computev1alpha1.ConditionHostScheduled, computev1alpha1.ConditionVolumesAuthorized} {
 		if c := meta.FindStatusCondition(m.Status.Conditions, t); c != nil {
 			status.WithConditions(conditionApply(*c))
 		}

@@ -621,4 +621,31 @@ var _ = Describe("instance controller", func() {
 		provider(metav1ac.Condition().WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonReady).WithMessage("committed"))
 		Eventually(func(g Gomega) { g.Expect(networkReady(g)).To(BeNil()) }).Should(Succeed())
 	})
+
+	It("shows a volume provider's refusal of the host on the Machine, until it is gone", func() {
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.root"), va).Should(Succeed())
+		provider := func(c *metav1ac.ConditionApplyConfiguration) {
+			obj := runtimeac.VolumeAttachment(va.Name, va.Namespace).WithUID(va.UID).
+				WithStatus(runtimeac.VolumeAttachmentStatus().WithConditions(c.WithType(runtimev1alpha1.ConditionAuthorized).WithLastTransitionTime(metav1.Now())))
+			Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-volume-provider"), client.ForceOwnership)).To(Succeed())
+		}
+		authorized := func(g Gomega) *metav1.Condition {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(m.Status.Conditions, computev1alpha1.ConditionVolumesReady)).To(BeTrue(), "a refusal leaves VolumesReady alone")
+			return meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesAuthorized)
+		}
+
+		provider(metav1ac.Condition().WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonPreviousBindingNotRevoked).WithMessage("host-1 still has it"))
+		Eventually(func(g Gomega) {
+			c := authorized(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPreviousBindingNotRevoked))
+			g.Expect(c.Message).To(Equal("volume root: host-1 still has it"))
+		}).Should(Succeed())
+
+		provider(metav1ac.Condition().WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonAuthorized).WithMessage(""))
+		Eventually(func(g Gomega) { g.Expect(authorized(g)).To(BeNil()) }).Should(Succeed())
+	})
 })

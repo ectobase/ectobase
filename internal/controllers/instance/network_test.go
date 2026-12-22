@@ -62,7 +62,7 @@ func TestProjectStatusWithNetwork(t *testing.T) {
 	conflict := &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonBindingConflict, Message: "interface eth0: refused"}
 
-	got := ProjectStatusWith(m, nil, VolumesReady(nil), conflict, now)
+	got := ProjectStatusWith(m, nil, VolumesReady(nil), conflict, nil, now)
 	if got == nil || len(got.Status.Conditions) != 2 || *got.Status.Conditions[1].Type != computev1alpha1.ConditionNetworkReady ||
 		*got.Status.Conditions[1].ObservedGeneration != m.Generation {
 		t.Fatalf("ProjectStatusWith = %+v", got)
@@ -74,10 +74,10 @@ func TestProjectStatusWithNetwork(t *testing.T) {
 		Reason: computev1alpha1.ReasonVolumesReady, Message: VolumesReady(nil).Message, LastTransitionTime: now})
 	meta.SetStatusCondition(&shown.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonBindingConflict, Message: conflict.Message, LastTransitionTime: now})
-	if got := ProjectStatusWith(shown, nil, VolumesReady(nil), conflict, now); got != nil {
+	if got := ProjectStatusWith(shown, nil, VolumesReady(nil), conflict, nil, now); got != nil {
 		t.Errorf("ProjectStatusWith of a Machine showing it = %+v, want nil", got)
 	}
-	got = ProjectStatusWith(shown, nil, VolumesReady(nil), nil, now)
+	got = ProjectStatusWith(shown, nil, VolumesReady(nil), nil, nil, now)
 	if got == nil || len(got.Status.Conditions) != 1 {
 		t.Errorf("ProjectStatusWith once the conflict is gone = %+v, want NetworkReady left out", got)
 	}
@@ -138,7 +138,7 @@ func TestProjectStatusHoldingVolumes(t *testing.T) {
 	earlier := metav1.NewTime(time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC))
 	missing := ClassNotFound(&ClassNotFoundError{Missing: []MissingClass{{Interface: "eth0", Class: "gone"}}})
 
-	got := projectStatus(m, nil, nil, missing.DeepCopy(), now)
+	got := projectStatus(m, nil, nil, missing.DeepCopy(), nil, now)
 	if got == nil || len(got.Status.Conditions) != 1 || *got.Status.Conditions[0].Type != computev1alpha1.ConditionNetworkReady ||
 		*got.Status.Conditions[0].Reason != computev1alpha1.ReasonClassNotFound {
 		t.Fatalf("projectStatus without VolumesReady on the Machine = %+v, want NetworkReady only", got)
@@ -148,7 +148,7 @@ func TestProjectStatusHoldingVolumes(t *testing.T) {
 	inUse := metav1.Condition{Type: computev1alpha1.ConditionVolumesReady, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonVolumeInUse,
 		Message: "volume root: in use", ObservedGeneration: 2, LastTransitionTime: earlier}
 	meta.SetStatusCondition(&shown.Status.Conditions, inUse)
-	got = projectStatus(shown, nil, nil, missing.DeepCopy(), now)
+	got = projectStatus(shown, nil, nil, missing.DeepCopy(), nil, now)
 	if got == nil || len(got.Status.Conditions) != 2 {
 		t.Fatalf("projectStatus = %+v, want VolumesReady and NetworkReady", got)
 	}
@@ -161,7 +161,7 @@ func TestProjectStatusHoldingVolumes(t *testing.T) {
 	shown.Status.State = computev1alpha1.MachineStatePending
 	meta.SetStatusCondition(&shown.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonClassNotFound, Message: missing.Message, ObservedGeneration: 3, LastTransitionTime: earlier})
-	if got := projectStatus(shown, nil, nil, missing.DeepCopy(), now); got != nil {
+	if got := projectStatus(shown, nil, nil, missing.DeepCopy(), nil, now); got != nil {
 		t.Errorf("projectStatus of a Machine showing it = %+v, want nil", got)
 	}
 }
@@ -179,7 +179,7 @@ func TestProjectStatusMirrorsHostScheduled(t *testing.T) {
 	}
 	refused := inst(metav1.ConditionFalse, runtimev1alpha1.ReasonProviderIneligible, "provider VolumePool ceph-a: ProviderNotReady")
 
-	got := ProjectStatusWith(m, refused, VolumesReady(nil), nil, now)
+	got := ProjectStatusWith(m, refused, VolumesReady(nil), nil, nil, now)
 	if got == nil || len(got.Status.Conditions) != 2 {
 		t.Fatalf("projectStatus = %+v, want VolumesReady and HostScheduled", got)
 	}
@@ -195,15 +195,15 @@ func TestProjectStatusMirrorsHostScheduled(t *testing.T) {
 		meta.SetStatusCondition(&shown.Status.Conditions, metav1.Condition{Type: *c.Type, Status: *c.Status, Reason: *c.Reason, Message: *c.Message,
 			ObservedGeneration: *c.ObservedGeneration, LastTransitionTime: now})
 	}
-	if got := ProjectStatusWith(shown, refused, VolumesReady(nil), nil, now); got != nil {
+	if got := ProjectStatusWith(shown, refused, VolumesReady(nil), nil, nil, now); got != nil {
 		t.Errorf("projectStatus of a Machine showing it = %+v, want nil", got)
 	}
-	if got := ProjectStatusWith(shown, inst(metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, "no host fits"), VolumesReady(nil), nil, now); got == nil ||
+	if got := ProjectStatusWith(shown, inst(metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, "no host fits"), VolumesReady(nil), nil, nil, now); got == nil ||
 		*got.Status.Conditions[1].Reason != runtimev1alpha1.ReasonNoFit {
 		t.Errorf("projectStatus once the reason changed = %+v", got)
 	}
 	for name, i := range map[string]*runtimev1alpha1.MachineInstance{"placed": inst(metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, ""), "not looked at yet": {}, "no instance": nil} {
-		if got := ProjectStatusWith(shown, i, VolumesReady(nil), nil, now); got == nil || len(got.Status.Conditions) != 1 {
+		if got := ProjectStatusWith(shown, i, VolumesReady(nil), nil, nil, now); got == nil || len(got.Status.Conditions) != 1 {
 			t.Errorf("%s: projectStatus = %+v, want HostScheduled left out", name, got)
 		}
 	}
