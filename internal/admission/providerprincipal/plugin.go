@@ -31,6 +31,13 @@
 // deletes none, writes no spec, and of its VolumePool only the labels,
 // its topology. Nothing is created carrying a provider-owned fact.
 //
+// A VolumePool or NetworkPlugin is created only by a caller that may also
+// update the one of that name. RBAC cannot restrict a plain create by name
+// (the name is in the body), so an installer whose Role names its one
+// registration, but grants create without a name, registers no other. The
+// provider Leases, which kube-apiserver serves, follow the same rule
+// through the chart's ValidatingAdmissionPolicy.
+//
 // A provider that declared an exclusion guarantee (a report's
 // status.exclusionGuarantee Provided) cannot withdraw it while it has
 // outstanding obligations (a Fence naming it an enforcer) or dependent
@@ -51,7 +58,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/admission/initializer"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	"github.com/ectobase/ectobase/api/networking"
@@ -115,11 +124,13 @@ type Lookup interface {
 type Plugin struct {
 	*admission.Handler
 	lookup Lookup
+	authz  authorizer.Authorizer
 }
 
 var (
 	_ admission.ValidationInterface     = &Plugin{}
 	_ admission.InitializationValidator = &Plugin{}
+	_ initializer.WantsAuthorizer       = &Plugin{}
 )
 
 // New returns the plugin, without its lookup: Initializer gives it.
@@ -132,10 +143,17 @@ func Register(plugins *admission.Plugins) {
 	plugins.Register(PluginName, func(io.Reader) (admission.Interface, error) { return New(), nil })
 }
 
-// ValidateInitialization fails while the plugin has no lookup.
+// SetAuthorizer gives the plugin the server's authorizer.
+func (p *Plugin) SetAuthorizer(a authorizer.Authorizer) { p.authz = a }
+
+// ValidateInitialization fails while the plugin has no lookup or no
+// authorizer.
 func (p *Plugin) ValidateInitialization() error {
 	if p.lookup == nil {
 		return errors.New(PluginName + " has no lookup")
+	}
+	if p.authz == nil {
+		return errors.New(PluginName + " has no authorizer")
 	}
 	return nil
 }
@@ -177,7 +195,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	if err == nil {
 		switch op {
 		case admission.Create:
-			err = createdBare(a.GetObject())
+			if err = createdBare(a.GetObject()); err == nil && registrations[gr.String()] && sub == "" {
+				err = p.mayRegister(ctx, a)
+			}
 		case admission.Update:
 			err = w.update(sub, a.GetObject(), a.GetOldObject())
 		}
@@ -189,6 +209,29 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return err // a failed read: 5xx, never a decision
 	}
 	return admission.NewForbidden(a, err)
+}
+
+// registrations are the resources that register a provider.
+var registrations = map[string]bool{
+	storage.Resource("volumepools").String():       true,
+	networking.Resource("networkplugins").String(): true,
+}
+
+// mayRegister admits a registration's create only from a caller authorized
+// to update the object of that name.
+func (p *Plugin) mayRegister(ctx context.Context, a admission.Attributes) error {
+	gvr := a.GetResource()
+	decision, _, err := p.authz.Authorize(ctx, authorizer.AttributesRecord{
+		User: a.GetUserInfo(), Verb: "update", ResourceRequest: true,
+		APIGroup: gvr.Group, APIVersion: gvr.Version, Resource: gvr.Resource, Name: a.GetName(),
+	})
+	switch {
+	case decision == authorizer.DecisionAllow:
+		return nil
+	case err != nil:
+		return apierrors.NewInternalError(fmt.Errorf("authorizing the registration of %s %s: %w", gvr.Resource, a.GetName(), err))
+	}
+	return fmt.Errorf("only a caller that may update %s %s registers it", gvr.Resource, a.GetName())
 }
 
 func isCell(u user.Info) bool {
@@ -235,8 +278,25 @@ func (w write) poolLabels(old, cur *storage.VolumePool) error {
 	if !fieldallow.SameAfter(want, cur) {
 		return errors.New("a provider identity changes only its VolumePool's labels")
 	}
-	return fieldallow.Ownership(old, cur, []fieldpath.Path{fieldallow.Path("metadata", "labels")})
+	labels := []fieldpath.Path{fieldallow.Path("metadata", "labels")}
+	if len(old.ManagedFields) > 0 {
+		return fieldallow.Ownership(old, cur, labels)
+	}
+	// A registration stored without managed fields (created without a field,
+	// filled in by an update) gets them at its first server-side apply, which
+	// is its provider's: the server records everything stored so far as
+	// managed by before-first-apply. That takes no field from anyone.
+	applied := cur.DeepCopy()
+	applied.ManagedFields = slices.DeleteFunc(applied.ManagedFields, func(e metav1.ManagedFieldsEntry) bool {
+		return e.Manager == beforeFirstApply && e.Operation == metav1.ManagedFieldsOperationUpdate && e.Subresource == ""
+	})
+	return fieldallow.Ownership(old, applied, labels)
 }
+
+// beforeFirstApply is the manager to which server-side apply attributes the
+// fields of an object that had no managed fields (structured-merge-diff's
+// skip-non-applied manager in k8s.io/apimachinery).
+const beforeFirstApply = "before-first-apply"
 
 // createdBare: nothing is created carrying a provider-owned fact; the
 // provider writes it afterwards, as itself.

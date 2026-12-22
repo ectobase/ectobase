@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 
 	"github.com/ectobase/ectobase/api/networking"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
@@ -30,6 +31,8 @@ var (
 	groupOnly  = &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{providerprincipal.PrincipalGroup}}
 	broker     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
 	admin      = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
+	// installer may update the registrations named "installed", and no other.
+	installer = &user.DefaultInfo{Name: "system:serviceaccount:installers:evpn"}
 )
 
 // lookup is the stored provider objects: VolumePool ceph-a (UID pool-a)
@@ -68,6 +71,12 @@ func (l *lookup) Obligations(context.Context, runtimeapi.ProviderKind, string) (
 func plugin(l *lookup) *providerprincipal.Plugin {
 	p := providerprincipal.New()
 	providerprincipal.Initializer{Lookup: l}.Initialize(p)
+	p.SetAuthorizer(authorizer.AuthorizerFunc(func(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
+		if a.GetVerb() == "update" && a.IsResourceRequest() && (a.GetUser().GetName() == admin.Name || a.GetName() == "installed") {
+			return authorizer.DecisionAllow, "", nil
+		}
+		return authorizer.DecisionNoOpinion, "", nil
+	}))
 	if err := p.ValidateInitialization(); err != nil {
 		panic(err)
 	}
@@ -241,6 +250,64 @@ func TestPoolAndPlugin(t *testing.T) {
 		{"another provider reports the plugin", cephA, admission.Update, "status", plugReady, plug, false},
 		{"the plugin's provider writes its registration", evpn, admission.Update, "", plug, plug, false},
 		{"an operator creates a plugin", admin, admission.Create, "", plug, nil, true},
+	})
+}
+
+// TestRegistration: a registration is created only by who may update the one
+// of its name: an installer registers its own provider and no other, and a
+// provider none.
+func TestRegistration(t *testing.T) {
+	pool := func(name string) *storage.VolumePool {
+		return &storage.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	}
+	plug := func(name string) *networking.NetworkPlugin {
+		return &networking.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	}
+	check(t, plugin(newLookup()), []row{
+		{"an installer registers its pool", installer, admission.Create, "", pool("installed"), nil, true},
+		{"an installer registers another pool", installer, admission.Create, "", pool("other"), nil, false},
+		{"an installer registers its plugin", installer, admission.Create, "", plug("installed"), nil, true},
+		{"an installer registers another plugin", installer, admission.Create, "", plug("other"), nil, false},
+		{"an installer creates a pool without a name", installer, admission.Create, "", pool(""), nil, false},
+		{"a provider registers a pool it may update", cephA, admission.Create, "", pool("installed"), nil, false},
+	})
+	bare := providerprincipal.New()
+	providerprincipal.Initializer{Lookup: newLookup()}.Initialize(bare)
+	if bare.ValidateInitialization() == nil {
+		t.Error("the plugin starts without an authorizer")
+	}
+}
+
+// TestFirstApply: a registration stored without managed fields takes its
+// provider's first server-side apply of the labels, at which the server
+// records what is stored as managed by before-first-apply; that manager
+// appears in no other write.
+func TestFirstApply(t *testing.T) {
+	stored := &storage.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: "ceph-a", UID: "pool-a"},
+		Spec: storage.VolumePoolSpec{IdentityRef: &storage.ProviderIdentityReference{Name: "ceph-a", UID: "sa-ceph-a"}}}
+	entry := func(manager string, op metav1.ManagedFieldsOperationType, fields string) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{Manager: manager, Operation: op, APIVersion: "storage.ectobase.dev/v1alpha1",
+			FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(fields)}
+	}
+	spec := `{"f:spec":{"f:identityRef":{"f:name":{},"f:uid":{}}}}`
+	mine := entry("ectobase-volumeprovider", metav1.ManagedFieldsOperationApply, `{"f:metadata":{"f:labels":{"f:zone":{}}}}`)
+	with := func(entries ...metav1.ManagedFieldsEntry) *storage.VolumePool {
+		p := stored.DeepCopy()
+		p.Labels = map[string]string{"zone": "a"}
+		p.ManagedFields = entries
+		return p
+	}
+	first := entry("before-first-apply", metav1.ManagedFieldsOperationUpdate, spec)
+	owned := stored.DeepCopy()
+	owned.ManagedFields = []metav1.ManagedFieldsEntry{entry("kubectl", metav1.ManagedFieldsOperationUpdate, spec)}
+	changed := with(first, mine)
+	changed.Spec.IdentityRef.UID = "sa-other"
+	check(t, plugin(newLookup()), []row{
+		{"the first apply", cephA, admission.Update, "", with(first, mine), stored, true},
+		{"the first apply, taking the spec", cephA, admission.Update, "", with(first, entry("ectobase-volumeprovider", metav1.ManagedFieldsOperationApply, spec)), stored, false},
+		{"the first apply, changing the spec", cephA, admission.Update, "", changed, stored, false},
+		{"another manager's name", cephA, admission.Update, "", with(entry("someone", metav1.ManagedFieldsOperationUpdate, spec), mine), stored, false},
+		{"over a managed spec", cephA, admission.Update, "", with(first, mine), owned, false},
 	})
 }
 
