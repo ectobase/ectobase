@@ -171,6 +171,9 @@ rules:
     resources: ["machineinstances/status", "networkattachments/status"]
     verbs: ["get", "update", "patch"]
   - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["volumeattachments/status"]
+    verbs: ["patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
     resources: ["hostproviderstatuses"]
     verbs: ["get", "list", "watch"]
 

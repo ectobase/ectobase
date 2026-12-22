@@ -19,7 +19,10 @@
 //     changes; status.providers and the central conditions (Lost among
 //     them) are central's.
 //   - MachineInstance status: the reflected fields and conditions;
-//     NetworkAttachment status: status.binding; no VolumeAttachment status.
+//     NetworkAttachment status: status.binding and status.hostBinding;
+//     VolumeAttachment status: status.hostBinding. A hostBinding names a
+//     host incarnation the cell lists (its ComputeCell's status.hosts), and
+//     each other one is the next revision (see hostBinding).
 //   - Grants: the broker's finalizer, added or removed (it holds a grant
 //     while the cell has its copy). On a volume grant being deleted that
 //     the broker holds, the holder-released record ("true", never
@@ -155,17 +158,55 @@ func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur,
 		case "":
 			return brokerFinalizer(o, c)
 		case "status":
+			if err := hostBinding(scope, o.Status.HostBinding, c.Status.HostBinding); err != nil {
+				return err
+			}
 			want := o.DeepCopy()
-			want.Status.Binding = c.Status.Binding
-			return same(want, c, o, fieldallow.Path("status", "binding"))
+			want.Status.Binding, want.Status.HostBinding = c.Status.Binding, c.Status.HostBinding
+			return same(want, c, o, fieldallow.Path("status", "binding"), fieldallow.Path("status", "hostBinding"))
 		}
 	case *runtimeapi.VolumeAttachment:
 		o, ok := old.(*runtimeapi.VolumeAttachment)
-		if ok && sub == "" {
+		if !ok {
+			return errors.New("the stored object is no VolumeAttachment")
+		}
+		switch sub {
+		case "":
 			return brokerVolumeGrant(o, c)
+		case "status":
+			if err := hostBinding(scope, o.Status.HostBinding, c.Status.HostBinding); err != nil {
+				return err
+			}
+			want := o.DeepCopy()
+			want.Status.HostBinding = c.Status.HostBinding
+			return same(want, c, o, fieldallow.Path("status", "hostBinding"))
 		}
 	}
 	return fmt.Errorf("may not write this %T", cur)
+}
+
+// hostBinding admits a cell's write of a grant's status.hostBinding, cur in
+// place of old: it stays, or it is the next revision, on a host incarnation
+// the cell lists. The storage boundary decided that the grant is the
+// cell's (spec.cellRef); that a binding is never removed, and is its
+// grant's instance's, is the API's validation.
+func hostBinding(scope centralcell.Scope, old, cur *runtimeapi.HostBinding) error {
+	if cur == nil || old != nil && *cur == *old {
+		return nil
+	}
+	next := int64(1)
+	if old != nil {
+		next = old.Revision + 1
+	}
+	if cur.Revision != next {
+		return fmt.Errorf("host binding revision %d: the next is %d", cur.Revision, next)
+	}
+	if !slices.ContainsFunc(scope.Hosts, func(h computev1alpha1.CellHost) bool {
+		return h.Name == cur.HostRef.Name && h.UID == cur.HostRef.UID
+	}) {
+		return fmt.Errorf("binds a grant to host %s (%s), which its ComputeCell does not list", cur.HostRef.Name, cur.HostRef.UID)
+	}
+	return nil
 }
 
 // object is what the rules compare: a runtime object with metadata.

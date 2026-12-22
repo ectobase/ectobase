@@ -103,6 +103,39 @@ func TestVolumeAuthorization(t *testing.T) {
 	}
 }
 
+// TestVolumeAuthorizationOfACellCopy: a cell copy shows no hostBinding. It
+// never goes back to an earlier revision's authorization, and is never
+// labelled for one host, which is what shows it to that host, while it
+// carries another's credential.
+func TestVolumeAuthorizationOfACellCopy(t *testing.T) {
+	labelled := func(host, uid string, a *VolumeAuthorization) *VolumeAttachment {
+		va := boundVolume(nil, a)
+		if host != "" {
+			va.Labels, va.Annotations = map[string]string{LabelHost: host}, map[string]string{AnnotationHostUID: uid}
+		}
+		return va
+	}
+	for _, tt := range []struct {
+		name     string
+		old, cur *VolumeAttachment
+		wantErr  string
+	}{
+		{name: "delivered to its host", old: labelled("host-1", "uid-1", nil), cur: labelled("host-1", "uid-1", authorization(1, "host-1"))},
+		{name: "delivered before the label", old: labelled("", "", nil), cur: labelled("", "", authorization(1, "host-1"))},
+		{name: "then labelled", old: labelled("", "", authorization(1, "host-1")), cur: labelled("host-1", "uid-1", authorization(1, "host-1"))},
+		{name: "delivered to another host", old: labelled("host-2", "uid-1", nil), cur: labelled("host-2", "uid-1", authorization(1, "host-1")), wantErr: "status.authorization.hostRef: Forbidden"},
+		{name: "labelled for another host", old: labelled("", "", authorization(1, "host-1")), cur: labelled("host-2", "uid-1", authorization(1, "host-1")), wantErr: "status.authorization.hostRef: Forbidden"},
+		{name: "labelled for the host recreated", old: labelled("", "", authorization(1, "host-1")), cur: labelled("host-1", "uid-2", authorization(1, "host-1")), wantErr: "status.authorization.hostRef: Forbidden"},
+		{name: "labelled without the host's UID", old: labelled("", "", authorization(1, "host-1")), cur: labelled("host-1", "", authorization(1, "host-1")), wantErr: "status.authorization.hostRef: Forbidden"},
+		{name: "a newer one", old: labelled("host-1", "uid-1", authorization(1, "host-1")), cur: labelled("host-1", "uid-1", authorization(2, "host-1"))},
+		{name: "an earlier one again", old: labelled("host-1", "uid-1", authorization(2, "host-1")), cur: labelled("host-1", "uid-1", authorization(1, "host-1")), wantErr: "status.authorization.bindingRevision: Invalid value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wantError(t, tt.cur.ValidateUpdate(context.Background(), tt.old).ToAggregate(), tt.wantErr)
+		})
+	}
+}
+
 // TestPluginRefIsSetOnce: a network grant's provider, by name and UID.
 func TestPluginRefIsSetOnce(t *testing.T) {
 	grant := func(ref *NetworkPluginReference) *NetworkAttachment {

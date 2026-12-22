@@ -39,6 +39,9 @@ type Scope struct {
 	// recreated since is not the principal's, and neither is anything
 	// assigned to an earlier cell of the name.
 	CellUID types.UID
+	// Hosts are the Host incarnations the cell lists (status.hosts): what
+	// it may name in a grant's status.hostBinding. Shared, read only.
+	Hosts []computev1alpha1.CellHost
 }
 
 // Index decides a principal's classification from the fenced state.
@@ -116,7 +119,7 @@ func (x *Index) classify(name string, uid types.UID) (Scope, error) {
 	case retiredAndEmpty(cell):
 		return Scope{}, ErrRetired
 	}
-	s := Scope{Cell: name, CellUID: cell.UID}
+	s := Scope{Cell: name, CellUID: cell.UID, Hosts: cell.Status.Hosts}
 	if reg := cell.Status.Registration; reg != nil {
 		if reg.PrincipalUID != uid {
 			return Scope{}, ErrPrincipalMismatch

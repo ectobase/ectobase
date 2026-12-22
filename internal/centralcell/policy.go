@@ -113,9 +113,9 @@ func scopeRule(s Scope, a authorizer.Attributes) bool {
 			case sub == "" && collection:
 				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)
 			}
-		case "volumeattachments": // no status path (no status to write); get, list and watch of the main resource return status.context, which the cell needs
+		case "volumeattachments": // get, list and watch of the main resource return the status, which the cell needs; the status path only applies status.hostBinding
 			switch {
-			case sub == "" && (read || write):
+			case sub == "" && (read || write), sub == "status" && verb == "patch":
 				return true
 			case sub == "" && collection:
 				return fieldallow.LabelSelects(a, runtimev1alpha1.LabelCell, s.Cell)

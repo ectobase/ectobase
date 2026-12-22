@@ -367,11 +367,11 @@ func (s *Store) disagreement(name string) error {
 
 // readable reports whether the principal may read this subresource: the
 // main resource, and status except of a VolumeAttachment or a
-// MachineClass, which have no status path in the scope table. This
+// MachineClass, which the scope table lets no cell read there. This
 // withholds nothing: the main resource carries the status, and a
-// VolumeAttachment's status.context (the ERI VolumeConnection, which may
-// carry credentials) is what the cell's broker reads and copies to its
-// cell, by design. Isolation keeps it to the cell it is assigned to.
+// VolumeAttachment's status.authorization (the credential of one host
+// binding) is what the cell's broker reads and copies to its cell, by
+// design. Isolation keeps it to the cell it is assigned to.
 func (s *Store) readable() bool {
 	return s.sub == "" || (s.sub == "status" && s.kind != kindVolume && s.kind != kindClass && s.kind != kindReport)
 }
@@ -615,16 +615,13 @@ func (s *Store) judgeEventWith(ctx context.Context, scope Scope, t watch.EventTy
 
 // writable reports whether a principal may write this path: its cell's
 // status, and the instances and grants (main: the broker's
-// finalizer; status: what it reflects), but not a VolumeAttachment's
-// status.
+// finalizer; status: what it reflects).
 func (s *Store) writable() bool {
 	switch s.kind {
 	case kindCell:
 		return s.sub == "status"
-	case kindInstance, kindNetwork:
+	case kindInstance, kindNetwork, kindVolume:
 		return s.sub == "" || s.sub == "status"
-	case kindVolume:
-		return s.sub == ""
 	}
 	return false
 }

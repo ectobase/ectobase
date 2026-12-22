@@ -40,7 +40,7 @@ func plugin(classify func(context.Context, string, types.UID) (centralcell.Scope
 }
 
 func valid(context.Context, string, types.UID) (centralcell.Scope, error) {
-	return centralcell.Scope{Cell: "cell-a", CellUID: "c1", Registered: true}, nil
+	return centralcell.Scope{Cell: "cell-a", CellUID: "c1", Registered: true, Hosts: []computev1alpha1.CellHost{{Name: "h1", UID: "u1"}, {Name: "h2", UID: "u2"}}}, nil
 }
 
 func attrs(u user.Info, sub string, cur, old runtime.Object) admission.Attributes {
@@ -316,7 +316,7 @@ func TestGrants(t *testing.T) {
 		}(), true},
 		{"volume spec", "", va(), func() runtime.Object { g := va(); g.Spec.InstanceName = "x"; return g }(), false},
 		{"volume status", "status", va(), func() runtime.Object { g := va(); g.Status.Phase = "Ready"; return g }(), false},
-		{"volume status unchanged", "status", va(), va(), false},
+		{"volume status unchanged", "status", va(), va(), true},
 		// Live-migration plan LM5: the holder-released record, on a grant
 		// being deleted that the broker still holds, in the write that
 		// drops its hold or before; never changed or removed.
@@ -364,6 +364,52 @@ func TestGrants(t *testing.T) {
 				t.Fatalf("err %v", err)
 			}
 		})
+	}
+}
+
+// TestHostBinding: a cell records, on its volume and network grants alike,
+// the next binding to a host incarnation it lists, and nothing else.
+func TestHostBinding(t *testing.T) {
+	p := plugin(valid)
+	at := func(revision int64, host, uid string) *runtimeapi.HostBinding {
+		return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: host, UID: types.UID(uid)}, InstanceUID: "i1", MachineEpoch: 1}
+	}
+	for _, tc := range []struct {
+		name     string
+		old, cur *runtimeapi.HostBinding
+		admit    bool
+	}{
+		{"the first", nil, at(1, "h1", "u1"), true},
+		{"the first, not at 1", nil, at(2, "h1", "u1"), false},
+		{"the next", at(1, "h1", "u1"), at(2, "h2", "u2"), true},
+		{"a revision skipped", at(1, "h1", "u1"), at(3, "h2", "u2"), false},
+		{"another host at the revision", at(1, "h1", "u1"), at(1, "h2", "u2"), false},
+		{"an earlier one", at(2, "h2", "u2"), at(1, "h1", "u1"), false},
+		{"a host the cell does not list", nil, at(1, "h3", "u3"), false},
+		{"an earlier incarnation of a listed host", nil, at(1, "h1", "u0"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			volume := func(b *runtimeapi.HostBinding) *runtimeapi.VolumeAttachment {
+				return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va"}, Status: runtimeapi.VolumeAttachmentStatus{HostBinding: b}}
+			}
+			if err := validate(p, attrs(cellA, "status", volume(tc.cur), volume(tc.old))); (err == nil) != tc.admit {
+				t.Errorf("volume grant: err %v", err)
+			}
+			network := func(b *runtimeapi.HostBinding) *runtimeapi.NetworkAttachment {
+				return &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "na"}, Status: runtimeapi.NetworkAttachmentStatus{HostBinding: b}}
+			}
+			if err := validate(p, attrs(cellA, "status", network(tc.cur), network(tc.old))); (err == nil) != tc.admit {
+				t.Errorf("network grant: err %v", err)
+			}
+		})
+	}
+	authorized := func(credential string) *runtimeapi.VolumeAttachment {
+		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va"}, Status: runtimeapi.VolumeAttachmentStatus{
+			HostBinding:   at(1, "h1", "u1"),
+			Authorization: &runtimeapi.VolumeAuthorization{BindingRevision: 1, HostRef: runtimeapi.HostReference{Name: "h1", UID: "u1"}, Credential: []byte(credential)}}}
+	}
+	if err := validate(p, attrs(cellA, "status", authorized("mine"), authorized("theirs"))); err == nil {
+		t.Error("a cell writes an authorization")
 	}
 }
 

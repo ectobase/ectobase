@@ -51,13 +51,20 @@ func validateHostBindingUpdate(cur, old *HostBinding) field.ErrorList {
 
 // validateAuthorization checks a volume grant's status.authorization:
 // complete, and of a revision the grant's hostBinding reached. A cell copy
-// carries no hostBinding.
-func validateAuthorization(a *VolumeAuthorization, b *HostBinding) field.ErrorList {
+// carries no hostBinding; while it is labelled for a host, which is what
+// shows it to that host, it carries no other host's authorization: neither
+// the label nor the authorization is written until the other is gone.
+func validateAuthorization(o *VolumeAttachment) field.ErrorList {
+	a, b := o.Status.Authorization, o.Status.HostBinding
 	if a == nil {
 		return nil
 	}
 	p := field.NewPath("status", "authorization")
 	errs := validateHostRef(a.HostRef, p.Child("hostRef"))
+	if host := o.Labels[LabelHost]; host != "" && (a.HostRef.Name != host || string(a.HostRef.UID) != o.Annotations[AnnotationHostUID]) {
+		errs = append(errs, field.Forbidden(p.Child("hostRef"),
+			fmt.Sprintf("is host %s (%s): the copy is labelled for host %s (%s)", a.HostRef.Name, a.HostRef.UID, host, o.Annotations[AnnotationHostUID])))
+	}
 	switch {
 	case a.BindingRevision < 1:
 		errs = append(errs, field.Invalid(p.Child("bindingRevision"), a.BindingRevision, "must be at least 1"))
@@ -70,13 +77,19 @@ func validateAuthorization(a *VolumeAuthorization, b *HostBinding) field.ErrorLi
 // validateAuthorizationUpdate: an authorization is written only for the
 // hostBinding the same object shows, so a delayed answer for an earlier
 // binding never lands on a newer one. One written before stays valid to
-// keep, or to remove, when the hostBinding moves on.
+// keep, or to remove, when the hostBinding moves on. A cell copy, which
+// shows no hostBinding, never goes back to an earlier revision's.
 func validateAuthorizationUpdate(cur, old *VolumeAuthorization, b *HostBinding) field.ErrorList {
-	if cur == nil || b == nil || apiequality.Semantic.DeepEqual(cur, old) {
+	p := field.NewPath("status", "authorization")
+	switch {
+	case cur == nil || apiequality.Semantic.DeepEqual(cur, old):
 		return nil
-	}
-	if cur.BindingRevision != b.Revision || cur.HostRef != b.HostRef {
-		return field.ErrorList{field.Forbidden(field.NewPath("status", "authorization"),
+	case b == nil:
+		if old != nil && cur.BindingRevision < old.BindingRevision {
+			return field.ErrorList{field.Invalid(p.Child("bindingRevision"), cur.BindingRevision, fmt.Sprintf("may not decrease below %d", old.BindingRevision))}
+		}
+	case cur.BindingRevision != b.Revision || cur.HostRef != b.HostRef:
+		return field.ErrorList{field.Forbidden(p,
 			fmt.Sprintf("is of binding revision %d on host %s (%s); the grant is bound at revision %d to host %s (%s)",
 				cur.BindingRevision, cur.HostRef.Name, cur.HostRef.UID, b.Revision, b.HostRef.Name, b.HostRef.UID))}
 	}

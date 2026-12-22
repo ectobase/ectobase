@@ -22,7 +22,7 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 	errs = append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
 	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
-	errs = append(errs, validateAuthorization(o.Status.Authorization, o.Status.HostBinding)...)
+	errs = append(errs, validateAuthorization(o)...)
 	prev, ok := old.(*VolumeAttachment)
 	if !ok {
 		return errs
@@ -45,7 +45,7 @@ func (o *VolumeAttachment) Validate(_ context.Context) field.ErrorList {
 	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
 	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
-	errs = append(errs, validateAuthorization(o.Status.Authorization, o.Status.HostBinding)...)
+	errs = append(errs, validateAuthorization(o)...)
 	return append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
 }
 
