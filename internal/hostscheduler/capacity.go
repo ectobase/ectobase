@@ -14,6 +14,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -31,6 +32,9 @@ type HostInfo struct {
 	Name string
 	// UID is the Host's incarnation.
 	UID types.UID
+	// NotReady is set if the Host is not Ready: its machine runtime fails
+	// its check, so ProviderFit refuses it.
+	NotReady bool
 	// Capacity is the host's spec.resources.
 	Capacity corev1.ResourceList
 	// Used sums spec.class.resources over the instances bound to the host.
@@ -148,6 +152,14 @@ func LiveHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used
 // (lostQuarantineUntil; hosteligibility.Eligible).
 func LiveRecordedHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation,
 	used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
+	return slices.DeleteFunc(inServiceHosts(hosts, leases, records, used, live, now, cfg), func(h HostInfo) bool { return h.NotReady })
+}
+
+// inServiceHosts is LiveRecordedHosts with the hosts that are not Ready, so
+// marked (hosteligibility.InService): the scheduler tells of one that would
+// take an instance but for its machine runtime.
+func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation,
+	used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
 		byName[leases[i].Name] = &leases[i]
@@ -155,10 +167,10 @@ func LiveRecordedHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lea
 	var infos []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		if !hosteligibility.Eligible(h, byName[h.Name], records[h.Name], live, now, cfg) {
+		if !hosteligibility.InService(h, byName[h.Name], records[h.Name], live, now, cfg) {
 			continue
 		}
-		info := HostInfo{Name: h.Name, UID: h.UID, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}
+		info := HostInfo{Name: h.Name, UID: h.UID, NotReady: !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady), Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}
 		for _, p := range h.Status.NetworkPlugins {
 			info.NetworkPlugins = append(info.NetworkPlugins, netclass.FromHost(p))
 			if !p.Ready {

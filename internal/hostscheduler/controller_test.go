@@ -230,6 +230,7 @@ var _ = Describe("host scheduler", func() {
 		renew(h)
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Consistently(hostOf).WithArguments("web").WithTimeout(3*time.Second).Should(BeEmpty(), "its Lease is live, but it is not Ready")
+		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonProviderIneligible))
 
 		By("its computelet reporting it Ready")
 		setReady(h, metav1.ConditionTrue)

@@ -92,6 +92,30 @@ func TestProviderFit(t *testing.T) {
 
 // TestProviderNeedsAreOrdered: the first need that blocks is the one
 // HostScheduled names, so the order may not change from pass to pass.
+// A Host that is not Ready is a misfit naming its machine runtime, even while
+// its report still says Ready.
+func TestProviderFitHostNotReady(t *testing.T) {
+	report := runtimev1alpha1.HostProviderStatus{
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
+		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"},
+			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: runtimev1alpha1.MachineRuntimeProvider, UID: "u1"}},
+		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: "u1", ObservedGeneration: 1, ExclusionGuarantee: runtimev1alpha1.ExclusionProvided,
+			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue}, {Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionTrue}}},
+	}
+	for _, notReady := range []bool{false, true} {
+		fit, misfits := ProviderFit([]HostInfo{{Name: "h1", UID: "u1", NotReady: notReady}}, nil, nil, []runtimev1alpha1.HostProviderStatus{report})
+		if !notReady {
+			if len(fit) != 1 || len(misfits) != 0 {
+				t.Errorf("a Ready host: fit %v, misfits %v", fit, misfits)
+			}
+			continue
+		}
+		if len(fit) != 0 || len(misfits) != 1 || !strings.Contains(misfits[0].Reason, "MachineRuntime "+runtimev1alpha1.MachineRuntimeProvider) {
+			t.Errorf("a host that is not Ready: fit %v, misfits %v", fit, misfits)
+		}
+	}
+}
+
 func TestProviderNeedsAreOrdered(t *testing.T) {
 	vols, nets := map[string]*runtimev1alpha1.VolumeAttachment{}, map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, n := range []string{"c", "a", "b", "e", "d"} {

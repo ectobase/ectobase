@@ -648,11 +648,12 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	return nets, vols, nil
 }
 
-// candidates returns the cell's eligible hosts (LiveRecordedHosts: a Lease seen
-// renewed) that their allocation records, as the cache shows them, give
-// room (FromRecords), with each record's capacity and usage; the records by
-// host name; why the others were left out; and how long until the first of
-// the hosts in quarantine leaves it (see
+// candidates returns the cell's hosts in service (inServiceHosts: a Lease seen
+// renewed; one that is not Ready is marked, for ProviderFit to refuse) that
+// their allocation records, as the cache shows them, give room
+// (FromRecords), with each record's capacity and usage; the records by host
+// name; why the others were left out; and how long until the first of the
+// hosts in quarantine leaves it (see
 // hosteligibility.NextQuarantineEnd). The cache only proposes: each
 // placement reads its host's record and Host again (place).
 func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellConfigurationSpec, self types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, time.Duration, error) {
@@ -677,8 +678,8 @@ func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellCon
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-	eligible := LiveRecordedHosts(hosts.Items, leases.Items, records, nil, live, now, cfg)
-	roomy, misfits := FromRecords(eligible, records, self)
+	inService := inServiceHosts(hosts.Items, leases.Items, records, nil, live, now, cfg)
+	roomy, misfits := FromRecords(inService, records, self)
 	next := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now))
 	return roomy, records, misfits, next, nil
 }
