@@ -110,6 +110,9 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 
 // VolumeAttachmentReplica returns the pool-cluster copy of a central
 // VolumeAttachment, owned by the pool-local instance, and the status to copy onto it.
+// The copy carries the broker's finalizer: once it is being deleted, it stays
+// until the broker carried what its holder recorded on it to central (see
+// Reconciler.settleVolumeCopies).
 func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID types.UID) (obj, status *runtimeac.VolumeAttachmentApplyConfiguration, err error) {
 	spec := &runtimeac.VolumeAttachmentSpecApplyConfiguration{}
 	if err := convert(va.Spec, spec); err != nil {
@@ -118,6 +121,7 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 	obj = runtimeac.VolumeAttachment(va.Name, va.Namespace).
 		WithLabels(replicaLabels(va.Labels, va.UID)).
 		WithOwnerReferences(instanceOwner(va.Spec.InstanceName, instanceUID)).
+		WithFinalizers(runtimev1alpha1.FinalizerBroker).
 		WithSpec(spec)
 	status = runtimeac.VolumeAttachment(va.Name, va.Namespace).
 		WithStatus(runtimeac.VolumeAttachmentStatus().

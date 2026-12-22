@@ -43,8 +43,10 @@ var copyResources = []string{"machineinstances", "networkattachments", "volumeat
 // a copy's spec, labels, annotations, owner references and a grant copy's
 // delivered status, deletes copies, creates the CellIdentity and writes its
 // status, and renews its election Lease. The binding (spec.hostRef, the
-// host label, the rejected-hosts annotation), finalizers, an instance
-// copy's status and a network grant's status.binding are others'.
+// host label, the rejected-hosts annotation), a volume grant copy's
+// holder-released annotation, the finalizers but its own on a volume grant
+// copy, an instance copy's status and a network grant's status.binding are
+// others'.
 func (p *Plugin) broker(a admission.Attributes) error {
 	if a.GetOperation() == admission.Delete {
 		if a.GetSubresource() == "" && slices.Contains(copyResources, a.GetResource().Resource) {
@@ -144,18 +146,30 @@ func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment)
 	want := old.DeepCopy()
 	var paths []fieldpath.Path
 	if a.GetSubresource() == "" {
+		// The broker's own finalizer (runtimev1alpha1.FinalizerBroker)
+		// keeps a copy being deleted until the broker carried its holder's
+		// last word to central; every other finalizer is another's.
+		if f, ok := fieldallow.Twice(cur.Finalizers); ok {
+			return fmt.Errorf("finalizer %s given twice", f)
+		}
+		if _, ok := fieldallow.OnlyFinalizer(old.Finalizers, cur.Finalizers, runtimev1alpha1.FinalizerBroker); !ok {
+			return fmt.Errorf("the broker changes no volume grant copy's finalizer but %s", runtimev1alpha1.FinalizerBroker)
+		}
+		want.Finalizers = cur.Finalizers
 		want.Spec = *cur.Spec.DeepCopy()
 		want.Labels = withKeys(cur.Labels, old.Labels, runtimev1alpha1.LabelHost)
-		want.Annotations = withKeys(cur.Annotations, old.Annotations, runtimev1alpha1.AnnotationHostUID)
+		want.Annotations = withKeys(cur.Annotations, old.Annotations, runtimev1alpha1.AnnotationHostUID, runtimev1alpha1.AnnotationHolderReleased)
 		want.OwnerReferences = cur.OwnerReferences
-		paths = mainPaths(volumeSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, []string{runtimev1alpha1.AnnotationHostUID})
+		paths = append(mainPaths(volumeSpecFields, old, cur, []string{runtimev1alpha1.LabelHost},
+			[]string{runtimev1alpha1.AnnotationHostUID, runtimev1alpha1.AnnotationHolderReleased}),
+			fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker))
 	}
 	if a.GetSubresource() == "status" || created {
 		want.Status = *cur.Status.DeepCopy()
 		paths = append(paths, fieldPaths("status", volumeStatusFields)...)
 	}
-	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations but host-uid, "+
-		"owner references and its status, never its finalizers"); err != nil {
+	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations but host-uid and "+
+		"holder-released, owner references, its own finalizer and its status"); err != nil {
 		return err
 	}
 	return ownership("the broker", old, cur, paths)

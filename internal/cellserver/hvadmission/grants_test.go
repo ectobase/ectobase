@@ -233,3 +233,53 @@ func TestOwnerReadFailureDisclosesNothing(t *testing.T) {
 		}
 	}
 }
+
+// Live-migration plan LM5: a host records that it released a volume grant
+// copy (AnnotationHolderReleased) only in the write that drops its own
+// finalizer, as "true", and never changes or removes it afterwards; it
+// takes no released copy again.
+func TestVolumeGrantHolderReleased(t *testing.T) {
+	const key = runtimev1alpha1.AnnotationHolderReleased
+	owner := boundInstance("a")
+	holding := func() *runtimeapi.VolumeAttachment { g := volGrant(owner); g.Finalizers = []string{fin}; return g }
+	released := func() *runtimeapi.VolumeAttachment {
+		g := volGrant(owner)
+		g.Annotations = map[string]string{key: "true"}
+		return g
+	}
+	for _, tt := range []struct {
+		name   string
+		old    *runtimeapi.VolumeAttachment
+		mutate func(*runtimeapi.VolumeAttachment)
+		admit  bool
+	}{
+		{"the finalizer dropped with the record", holding(), func(g *runtimeapi.VolumeAttachment) {
+			g.Finalizers = nil
+			g.Annotations = map[string]string{key: "true"}
+		}, true},
+		{"the finalizer dropped alone", holding(), func(g *runtimeapi.VolumeAttachment) { g.Finalizers = nil }, true},
+		{"the record without dropping the finalizer", holding(), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{key: "true"}
+		}, false},
+		{"the record on a copy the host does not hold", volGrant(owner), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{key: "true"}
+		}, false},
+		{"another value", holding(), func(g *runtimeapi.VolumeAttachment) {
+			g.Finalizers = nil
+			g.Annotations = map[string]string{key: "yes"}
+		}, false},
+		{"another change with the record", holding(), func(g *runtimeapi.VolumeAttachment) {
+			g.Finalizers = nil
+			g.Annotations = map[string]string{key: "true", "other": "x"}
+		}, false},
+		{"the record removed", released(), func(g *runtimeapi.VolumeAttachment) { g.Annotations = nil }, false},
+		{"a released copy taken again", released(), func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{fin} }, false},
+	} {
+		cur := tt.old.DeepCopy()
+		cur.ResourceVersion = "99"
+		tt.mutate(cur)
+		if err := validate(testPlugin(owner), attrs(hypervisor("a"), admission.Update, "", cur, tt.old)); (err == nil) != tt.admit {
+			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.admit)
+		}
+	}
+}

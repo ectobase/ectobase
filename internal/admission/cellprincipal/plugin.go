@@ -31,6 +31,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -156,7 +158,7 @@ func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur,
 	case *runtimeapi.VolumeAttachment:
 		o, ok := old.(*runtimeapi.VolumeAttachment)
 		if ok && sub == "" {
-			return brokerFinalizer(o, c)
+			return brokerVolumeGrant(o, c)
 		}
 	}
 	return fmt.Errorf("may not write this %T", cur)
@@ -190,6 +192,40 @@ func brokerFinalizer[T object](old, cur T) error {
 	want := old.DeepCopyObject().(T)
 	want.SetFinalizers(cur.GetFinalizers())
 	return same(want, cur, old, fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker))
+}
+
+// brokerVolumeGrant admits brokerFinalizer's writes on a central volume
+// grant, and the one other the cell makes on it: recording that its holder
+// confirmed the grant's teardown (runtimev1alpha1.AnnotationHolderReleased,
+// "true"), on a grant being deleted that its broker still holds, so the
+// record precedes the release. It is never changed or removed once set.
+func brokerVolumeGrant(old, cur *runtimeapi.VolumeAttachment) error {
+	key := runtimev1alpha1.AnnotationHolderReleased
+	was, is := old.Annotations[key], cur.Annotations[key]
+	switch {
+	case was == is:
+		return brokerFinalizer(old, cur)
+	case was != "":
+		return fmt.Errorf("%s does not change once recorded", key)
+	case is != "true":
+		return fmt.Errorf("%s is recorded as \"true\"", key)
+	case old.DeletionTimestamp == nil || !slices.Contains(old.Finalizers, runtimev1alpha1.FinalizerBroker):
+		return fmt.Errorf("%s is recorded only on a grant being deleted that the broker still holds", key)
+	}
+	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
+		return fmt.Errorf("finalizer %s given twice", f)
+	}
+	if _, ok := fieldallow.OnlyFinalizer(old.Finalizers, cur.Finalizers, runtimev1alpha1.FinalizerBroker); !ok {
+		return fmt.Errorf("changes a finalizer other than %s", runtimev1alpha1.FinalizerBroker)
+	}
+	want := old.DeepCopy()
+	want.Finalizers = cur.Finalizers
+	want.Annotations = maps.Clone(old.Annotations)
+	if want.Annotations == nil {
+		want.Annotations = map[string]string{}
+	}
+	want.Annotations[key] = is
+	return same(want, cur, old, fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker), fieldallow.Path("metadata", "annotations", key))
 }
 
 // instanceConditions are the instance conditions a cell reflects.

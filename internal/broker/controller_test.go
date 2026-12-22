@@ -181,7 +181,7 @@ var _ = Describe("broker", func() {
 		Expect(centralVA.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(vol.UID)))
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, centralVA.Labels[storagev1alpha1.LabelVolumeUID]))
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, "vpool-broker"))
-		Expect(va.Finalizers).To(BeEmpty(), "the volumeprovider's finalizer stays in central")
+		Expect(va.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerBroker), "the volumeprovider's finalizer stays in central; the broker holds the copy")
 		conn := &corev1alpha1.VolumeConnection{}
 		Expect(proto.Unmarshal(va.Status.Context, conn)).To(Succeed(), "a volume context is an encoded ERI VolumeConnection")
 		Expect(conn.GetDriver()).To(Equal("fake"))
@@ -494,7 +494,7 @@ var _ = Describe("broker", func() {
 			By("letting the copy go, after which the central grant is released")
 			Eventually(func(g Gomega) {
 				g.Expect(pool.Get(ctx, key(name), copied)).To(Succeed())
-				copied.SetFinalizers(nil)
+				copied.SetFinalizers(slices.DeleteFunc(copied.GetFinalizers(), func(f string) bool { return f == hold }))
 				g.Expect(pool.Update(ctx, copied)).To(Succeed())
 			}).Should(Succeed())
 			Eventually(func(g Gomega) {

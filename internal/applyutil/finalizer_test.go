@@ -249,3 +249,59 @@ func TestDropFinalizerIfUnchanged(t *testing.T) {
 		}
 	})
 }
+
+const note = "example.ectobase.dev/released"
+
+// The annotation goes on in the patch that drops the finalizer, next to
+// the annotations the object has, and only once.
+func TestDropFinalizerWithAnnotation(t *testing.T) {
+	cm := configMap("cm", "u1", theirs, ours)
+	cm.Annotations = map[string]string{"keep": "me"}
+	env := newDropEnv(t, cm)
+	got := env.get(t, "cm")
+	if err := DropFinalizer(context.Background(), env.c, env.c, got, ours, WithAnnotation(note, "true")); err != nil {
+		t.Fatalf("DropFinalizer: %v", err)
+	}
+	live := env.get(t, "cm")
+	if len(live.Finalizers) != 1 || live.Finalizers[0] != theirs {
+		t.Fatalf("finalizers = %v, want [%s]", live.Finalizers, theirs)
+	}
+	if live.Annotations[note] != "true" || live.Annotations["keep"] != "me" {
+		t.Fatalf("annotations = %v, want %s=true next to keep=me", live.Annotations, note)
+	}
+	if got.Annotations[note] != "true" || env.patches != 1 {
+		t.Fatalf("the caller's object shows %v after %d patches", got.Annotations, env.patches)
+	}
+}
+
+// An object read without annotations gets the map; one whose annotations
+// appeared since the read keeps them: the patch fails its test, and the
+// retry adds the key alone.
+func TestDropFinalizerWithAnnotationNeverReplacesTheMap(t *testing.T) {
+	env := newDropEnv(t, configMap("cm", "u1", ours))
+	stale := env.get(t, "cm")
+	live := env.get(t, "cm")
+	live.Annotations = map[string]string{"keep": "me"}
+	if err := env.c.Update(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	if err := DropFinalizer(context.Background(), env.c, env.c, stale, ours, WithAnnotation(note, "true")); err != nil {
+		t.Fatalf("DropFinalizer: %v", err)
+	}
+	got := env.get(t, "cm")
+	if len(got.Finalizers) != 0 || got.Annotations[note] != "true" || got.Annotations["keep"] != "me" {
+		t.Fatalf("finalizers %v, annotations %v: want none, and %s=true next to keep=me", got.Finalizers, got.Annotations, note)
+	}
+	if env.patches != 2 {
+		t.Fatalf("patches = %d, want a failed one and its retry", env.patches)
+	}
+
+	fresh := configMap("bare", "u2", ours)
+	env = newDropEnv(t, fresh)
+	if err := DropFinalizer(context.Background(), env.c, env.c, env.get(t, "bare"), ours, WithAnnotation(note, "true")); err != nil {
+		t.Fatalf("DropFinalizer: %v", err)
+	}
+	if got := env.get(t, "bare"); got.Annotations[note] != "true" || len(got.Finalizers) != 0 {
+		t.Fatalf("finalizers %v, annotations %v", got.Finalizers, got.Annotations)
+	}
+}

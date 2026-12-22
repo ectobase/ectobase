@@ -46,6 +46,12 @@ var (
 	central  client.Client
 	pool     client.Client
 	provider *fakes.Provider
+	// storage is central's storage: its fake VolumeRuntime records what the
+	// volumeprovider unpublished.
+	storage *teststorage.Storage
+	// cellEnv is the served cell: specs act as its hosts and its controller
+	// manager through it.
+	cellEnv *testenv.Cell
 	// refusals are the suite broker's refused deliveries (B-frozen).
 	refusals = &broker.DeliveryRefusals{}
 
@@ -124,7 +130,7 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 	provider = &fakes.Provider{Client: mgr.GetClient()}
 	Expect(provider.SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
-	teststorage.Start(context.Background(), c, cfg, scheme, "vpool-broker")
+	storage = teststorage.Start(context.Background(), c, cfg, scheme, "vpool-broker")
 	return cfg
 }
 
@@ -133,6 +139,7 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 func startPool(scheme *runtime.Scheme) *rest.Config {
 	c, cell := testenv.StartCellClient(scheme)
 	pool = c
+	cellEnv = cell
 	return cell.BrokerConfig()
 }
 

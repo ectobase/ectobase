@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -96,11 +98,56 @@ func (p *Plugin) volumeAttachment(ctx context.Context, host string, a admission.
 	if err != nil {
 		return ownerReadFailed(host, err)
 	}
-	return finalizersOnly(old, cur, bound, func() runtime.Object {
-		want := old.DeepCopy()
-		want.Finalizers = cur.Finalizers
-		return want
-	})
+	released, err := holderReleased(old, cur)
+	if err != nil {
+		return err
+	}
+	if !released {
+		return finalizersOnly(old, cur, bound, func() runtime.Object {
+			want := old.DeepCopy()
+			want.Finalizers = cur.Finalizers
+			return want
+		})
+	}
+	if f, ok := fieldallow.Twice(cur.Finalizers); ok {
+		return fmt.Errorf("finalizer %s given twice", f)
+	}
+	want := old.DeepCopy()
+	want.Finalizers = cur.Finalizers
+	want.Annotations = maps.Clone(old.Annotations)
+	if want.Annotations == nil {
+		want.Annotations = map[string]string{}
+	}
+	want.Annotations[runtimev1alpha1.AnnotationHolderReleased] = "true"
+	if !fieldallow.SameAfter(want, cur) {
+		return fmt.Errorf("a host records %s only as it drops the finalizer %s, and changes nothing else", runtimev1alpha1.AnnotationHolderReleased, runtimev1alpha1.FinalizerComputelet)
+	}
+	return ownership(old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet),
+		fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationHolderReleased)})
+}
+
+// holderReleased judges a host's write of AnnotationHolderReleased on a
+// volume grant copy, and reports whether the write records it: set to
+// "true" only in the write that drops the computelet's finalizer (the
+// holder's last word on the copy), never changed or removed afterwards,
+// and no finalizer of the computelet's is added to a copy that carries it
+// (no holder takes a released copy again).
+func holderReleased(old, cur *runtimeapi.VolumeAttachment) (bool, error) {
+	was, is := old.Annotations[runtimev1alpha1.AnnotationHolderReleased], cur.Annotations[runtimev1alpha1.AnnotationHolderReleased]
+	added, ok := fieldallow.OnlyFinalizer(old.Finalizers, cur.Finalizers, runtimev1alpha1.FinalizerComputelet)
+	switch {
+	case was != "" && is != was:
+		return false, fmt.Errorf("%s does not change once recorded", runtimev1alpha1.AnnotationHolderReleased)
+	case was != "" && added:
+		return false, fmt.Errorf("a host acquires no grant copy whose holder released it (%s)", runtimev1alpha1.AnnotationHolderReleased)
+	case was != "" || is == "":
+		return false, nil
+	case is != "true":
+		return false, fmt.Errorf("%s is recorded as \"true\"", runtimev1alpha1.AnnotationHolderReleased)
+	case !ok || !slices.Contains(old.Finalizers, runtimev1alpha1.FinalizerComputelet) || slices.Contains(cur.Finalizers, runtimev1alpha1.FinalizerComputelet):
+		return false, fmt.Errorf("a host records %s only in the write that drops its finalizer %s", runtimev1alpha1.AnnotationHolderReleased, runtimev1alpha1.FinalizerComputelet)
+	}
+	return true, nil
 }
 
 // ownerReadFailed refuses a host's write whose grant owner could not be

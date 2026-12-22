@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -168,7 +169,12 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 				case *runtimev1alpha1.NetworkAttachment:
 					return apply(runtimeac.NetworkAttachment(o.Name, o.Namespace))
 				case *runtimev1alpha1.VolumeAttachment:
-					return apply(runtimeac.VolumeAttachment(o.Name, o.Namespace))
+					// A holder's release records itself in the same patch.
+					ac := runtimeac.VolumeAttachment(o.Name, o.Namespace)
+					if raw, err := patch.Data(obj); err == nil && strings.Contains(string(raw), "holder-released") {
+						ac.WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"})
+					}
+					return apply(ac)
 				default:
 					return fmt.Errorf("unexpected patch of %T", obj)
 				}
@@ -884,4 +890,20 @@ func (h *harness) setAuthority(a *runtimev1alpha1.CellAuthority) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.authority = a
+}
+
+// holderReleaseRecorded reports whether the last finalizer drop of the
+// volume grant copy name recorded the holder's release (see
+// releaseVolume).
+func (h *harness) holderReleaseRecorded(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	recorded := false
+	for _, obj := range h.applied {
+		if va, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && va.Name != nil && *va.Name == name &&
+			!slices.Contains(va.Finalizers, runtimev1alpha1.FinalizerComputelet) {
+			recorded = va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true"
+		}
+	}
+	return recorded
 }

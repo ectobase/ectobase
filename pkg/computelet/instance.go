@@ -861,10 +861,15 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	}
 	for i := range vols.Items {
 		if va := &vols.Items[i]; heldVolume(inst, va) {
-			if err := r.unstage(ctx, va); err != nil {
+			unstaged, err := r.unstage(ctx, va)
+			if err != nil {
 				return err
 			}
-			if err := r.setFinalizer(ctx, va, false); err != nil {
+			// No holder takes a copy of an instance being deleted again (see
+			// releaseVolume); a rejected instance's copies go with it to its
+			// next host.
+			final := !inst.DeletionTimestamp.IsZero() || !va.DeletionTimestamp.IsZero()
+			if err := r.releaseVolume(ctx, va, unstaged && final); err != nil {
 				return err
 			}
 		}
@@ -965,13 +970,15 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 				continue
 			}
 		}
-		if err := r.unstage(ctx, va); err != nil {
+		unstaged, err := r.unstage(ctx, va)
+		if err != nil {
 			if held == nil || held.Reason != runtimev1alpha1.ReasonBootVolumeInUse {
 				held = detachFailed(err)
 			}
 			continue
 		}
-		if err := r.setFinalizer(ctx, va, false); err != nil {
+		// Only a copy being deleted is never taken again (see releaseVolume).
+		if err := r.releaseVolume(ctx, va, unstaged && !va.DeletionTimestamp.IsZero()); err != nil {
 			return nil, err
 		}
 	}
@@ -1111,20 +1118,42 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 // done. Without a VolumePlugin nothing was staged; nor was anything under a
 // copy whose ids are missing (StageRequest refused it), which is logged and
 // skipped, as holding its finalizer would hold it forever.
-func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
+func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
 	if r.volumePlugin == nil {
-		return nil
+		return false, nil
 	}
 	req, err := UnstageRequest(va)
 	switch {
 	case errors.Is(err, ErrInvalid):
 		ctrl.LoggerFrom(ctx).Info("unstaging nothing: the volume grant copy has no ids", "volume", va.Spec.Volume, "reason", err.Error())
-		return nil
+		return false, nil
 	case err != nil:
-		return err
+		return false, err
 	}
 	if _, err := eriCall(ctx, r, endpointVolumePlugin, r.volumePlugin.Unstage, req); ignoreERINotFound(err) != nil {
-		return fmt.Errorf("unstaging volume %s: %w", va.Spec.Volume, err)
+		return false, fmt.Errorf("unstaging volume %s: %w", va.Spec.Volume, err)
+	}
+	return true, nil
+}
+
+// releaseVolume drops the computelet's finalizer from the volume grant copy
+// va. With unstaged, the host deleted the machine or unplugged the disk and
+// its VolumePlugin answered Unstage, and va is a copy no holder takes again
+// (its instance, or va itself, is being deleted): the same write then
+// records that its holder released it (AnnotationHolderReleased), which the
+// broker carries to the central grant and the volume provider to its
+// Unpublish (holder_released). Every other release drops the finalizer
+// alone, as the forced release of a lost host's copies does.
+func (r *instanceReconciler) releaseVolume(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, unstaged bool) error {
+	if !unstaged {
+		return r.setFinalizer(ctx, va, false)
+	}
+	if !controllerutil.ContainsFinalizer(va, runtimev1alpha1.FinalizerComputelet) {
+		return nil
+	}
+	if err := applyutil.DropFinalizer(ctx, r.Client, r.reader, va, runtimev1alpha1.FinalizerComputelet,
+		applyutil.WithAnnotation(runtimev1alpha1.AnnotationHolderReleased, "true")); err != nil {
+		return fmt.Errorf("releasing the volume grant copy %s: %w", va.Name, err)
 	}
 	return nil
 }
@@ -1175,10 +1204,11 @@ func readyAt(grant metav1.Object, phase runtimev1alpha1.GrantPhase, grantEpoch, 
 // volume's, taken from the Volume's counter in central, not the instance's,
 // so the copy is matched to inst by its instanceName instead, which names
 // inst at its epoch. A Machine re-created under its name reuses that name,
-// so the copy must also be owned by inst (see grantOf).
+// so the copy must also be owned by inst (see grantOf). A copy its holder
+// released for good (AnnotationHolderReleased) is never taken again.
 func volumeReadyFor(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance) bool {
 	return va.DeletionTimestamp.IsZero() && va.Status.Phase == runtimev1alpha1.GrantPhaseReady &&
-		va.Spec.InstanceName == inst.Name && grantOf(va, inst)
+		va.Spec.InstanceName == inst.Name && grantOf(va, inst) && va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == ""
 }
 
 // grantOf reports whether the grant copy belongs to inst: an owner reference

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -353,9 +354,15 @@ func centralGrantHold(grant client.Object) (runtime.ApplyConfiguration, error) {
 // releaseCentralGrants lets go of the central grants of the instance named
 // instance that are being deleted: each one's copy is deleted, and once the
 // pool cluster no longer has it, the broker's finalizer is dropped from the
-// grant (see releaseCentralGrant). It runs on every reconcile, whatever
-// became of the instance: its grants may outlive it.
+// grant (see releaseCentralGrant). A volume grant's copy is held by the
+// broker's own finalizer: once its host let it go, settleVolumeCopies lets
+// the grant go first, with what the holder recorded, then the copy. It runs
+// on every reconcile, whatever became of the instance: its grants may
+// outlive it.
 func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instance string) error {
+	if err := r.settleVolumeCopies(ctx, namespace, instance); err != nil {
+		return err
+	}
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
 	if err := r.Central.List(ctx, nets, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("listing central network attachments: %w", err)
@@ -427,6 +434,71 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 	return nil
 }
 
+// settleVolumeCopies ends the broker's hold on the volume grant copies of
+// the instance named instance that are being deleted and that nothing else
+// holds any more (the computelet's finalizer is gone: its host released
+// the copy, or hostwatch's forced release did, for a lost host). Each
+// copy's central original, when the copy's central UID names it and it is
+// being deleted with the broker's finalizer, is let go first, in one write
+// that also records AnnotationHolderReleased when the copy carries it: only
+// the holder's own release puts it there (computelet.releaseVolume), so a
+// forced release never does. Then the copy's own finalizer goes. A crash
+// in between repeats the step that did not happen: the first is skipped
+// once the original no longer carries the finalizer, and no record is
+// made on it afterwards.
+//
+// The cache suffices: a copy being deleted gains no finalizer, so one the
+// cache shows held by the broker alone is released for good, and its
+// annotation, written in the same write as that release, is final.
+func (r *Reconciler) settleVolumeCopies(ctx context.Context, namespace, instance string) error {
+	copies := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.Pool.List(ctx, copies, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing volume attachment copies: %w", err)
+	}
+	for i := range copies.Items {
+		va := &copies.Items[i]
+		if va.Spec.InstanceName != instance || va.DeletionTimestamp.IsZero() ||
+			!controllerutil.ContainsFinalizer(va, runtimev1alpha1.FinalizerBroker) || heldBeyondBroker(va) {
+			continue
+		}
+		if err := r.releaseOriginalOf(ctx, va); err != nil {
+			return err
+		}
+		if err := applyutil.DropFinalizer(ctx, r.Pool, r.PoolReader, va, runtimev1alpha1.FinalizerBroker); err != nil {
+			return fmt.Errorf("releasing the copy %s: %w", va.Name, err)
+		}
+	}
+	return nil
+}
+
+// releaseOriginalOf drops the broker's finalizer from the central original
+// of copied, a released volume grant copy, if a live read shows it the
+// copy's original (its central UID), being deleted and held by the broker;
+// with AnnotationHolderReleased when copied carries it (see
+// settleVolumeCopies).
+func (r *Reconciler) releaseOriginalOf(ctx context.Context, copied *runtimev1alpha1.VolumeAttachment) error {
+	original := &runtimev1alpha1.VolumeAttachment{}
+	if err := r.CentralReader.Get(ctx, client.ObjectKeyFromObject(copied), original); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("reading the central original of %s: %w", copied.Name, err)
+	}
+	if string(original.UID) != copied.Labels[runtimev1alpha1.LabelCentralUID] || original.DeletionTimestamp.IsZero() ||
+		!controllerutil.ContainsFinalizer(original, runtimev1alpha1.FinalizerBroker) {
+		return nil
+	}
+	var opts []applyutil.DropOption
+	if copied.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true" {
+		opts = append(opts, applyutil.WithAnnotation(runtimev1alpha1.AnnotationHolderReleased, "true"))
+	}
+	if err := applyutil.DropFinalizer(ctx, r.Central, r.CentralReader, original, runtimev1alpha1.FinalizerBroker, opts...); err != nil {
+		return fmt.Errorf("releasing central grant %s: %w", original.Name, err)
+	}
+	log.FromContext(ctx).Info("released a central volume grant", "grant", original.Name, "holderReleased", len(opts) > 0)
+	return nil
+}
+
 // replaceStaleGrant reads the pool copy of the central grant original into
 // copied, and reports whether it is the copy of an earlier incarnation: its
 // central-uid label is not the original's UID, or it is controlled by
@@ -438,7 +510,9 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 // computelet may still hold by its finalizer, attached under the old id. It is
 // deleted instead (guarded by its UID), and nothing is applied while it
 // exists. Its deletion, once its finalizers are gone, re-enqueues the
-// instance, and the next sync delivers the new incarnation.
+// instance, and the next sync delivers the new incarnation. The current
+// incarnation's copy being deleted is not applied onto either, and reports
+// true as well.
 func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied client.Object, owner types.UID) (bool, error) {
 	if err := r.Pool.Get(ctx, client.ObjectKeyFromObject(original), copied); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -448,7 +522,9 @@ func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied cli
 	}
 	if copied.GetLabels()[runtimev1alpha1.LabelCentralUID] == string(original.GetUID()) {
 		if c := metav1.GetControllerOfNoCopy(copied); c == nil || c.UID == owner {
-			return false, nil
+			// A copy being deleted takes no apply (its finalizers stay as
+			// they are); its release re-enqueues the instance.
+			return !copied.GetDeletionTimestamp().IsZero(), nil
 		}
 	}
 	if copied.GetDeletionTimestamp().IsZero() {
@@ -737,4 +813,10 @@ func instanceRequest(namespace, name string) []reconcile.Request {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}}}
+}
+
+// heldBeyondBroker reports whether a finalizer other than the broker's
+// holds obj: its host's (the computelet's), or any other party's.
+func heldBeyondBroker(obj metav1.Object) bool {
+	return slices.ContainsFunc(obj.GetFinalizers(), func(f string) bool { return f != runtimev1alpha1.FinalizerBroker })
 }

@@ -118,6 +118,30 @@ func TestBroker(t *testing.T) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 		})), false},
 
+		// A volume grant copy carries the broker's own finalizer; the
+		// holder-released record is its host's (live-migration plan LM5).
+		{"create a volume grant copy with its own finalizer", create(broker, with(volGrant(""), func(g *runtimeapi.VolumeAttachment) {
+			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
+		})), true},
+		{"add its finalizer to a volume grant copy", update(broker, "", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet, runtimev1alpha1.FinalizerBroker}
+		}), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet} })), true},
+		{"drop its finalizer from a released volume grant copy", update(broker, "", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+		}), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
+		})), true},
+		{"drop its finalizer and the computelet's", update(broker, "", volGrant("a"), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet, runtimev1alpha1.FinalizerBroker}
+		})), false},
+		{"record a volume grant copy's holder release", update(broker, "", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+		}), volGrant("a")), false},
+		{"remove a volume grant copy's holder release", update(broker, "", volGrant("a"), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+		})), false},
+
 		// Deletes of copies, and nothing else.
 		{"delete an instance copy", del(broker, b), true},
 		{"delete a grant copy", del(broker, netGrant("a")), true},

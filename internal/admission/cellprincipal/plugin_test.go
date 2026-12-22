@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -283,6 +284,12 @@ func TestGrants(t *testing.T) {
 		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va", Labels: map[string]string{runtimev1alpha1.LabelCell: "cell-a"}},
 			Spec: runtimeapi.VolumeAttachmentSpec{CellRef: &runtimeapi.CellObjectReference{Name: "cell-a", UID: "c1"}, InstanceName: "web", InstanceUID: "i1"}}
 	}
+	deletingHeld := func() *runtimeapi.VolumeAttachment {
+		g := va()
+		g.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
+		g.Finalizers = []string{runtimev1alpha1.FinalizerBroker, "other"}
+		return g
+	}
 	for _, tc := range []struct {
 		name     string
 		sub      string
@@ -310,6 +317,47 @@ func TestGrants(t *testing.T) {
 		{"volume spec", "", va(), func() runtime.Object { g := va(); g.Spec.InstanceName = "x"; return g }(), false},
 		{"volume status", "status", va(), func() runtime.Object { g := va(); g.Status.Phase = "Ready"; return g }(), false},
 		{"volume status unchanged", "status", va(), va(), false},
+		// Live-migration plan LM5: the holder-released record, on a grant
+		// being deleted that the broker still holds, in the write that
+		// drops its hold or before; never changed or removed.
+		{"volume holder released, as the hold goes", "", deletingHeld(), func() runtime.Object {
+			g := deletingHeld()
+			g.Finalizers = []string{"other"}
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			return g
+		}(), true},
+		{"volume holder released, the hold kept", "", deletingHeld(), func() runtime.Object {
+			g := deletingHeld()
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			return g
+		}(), true},
+		{"volume holder released, another value", "", deletingHeld(), func() runtime.Object {
+			g := deletingHeld()
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "yes"}
+			return g
+		}(), false},
+		{"volume holder released, not being deleted", "", func() runtime.Object { g := va(); g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}; return g }(), func() runtime.Object {
+			g := va()
+			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			return g
+		}(), false},
+		{"volume holder released, after the hold went", "", func() runtime.Object { g := deletingHeld(); g.Finalizers = []string{"other"}; return g }(), func() runtime.Object {
+			g := deletingHeld()
+			g.Finalizers = []string{"other"}
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			return g
+		}(), false},
+		{"volume holder released, with another change", "", deletingHeld(), func() runtime.Object {
+			g := deletingHeld()
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true", "x": "y"}
+			return g
+		}(), false},
+		{"volume holder release removed", "", func() runtime.Object {
+			g := deletingHeld()
+			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			return g
+		}(), deletingHeld(), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := validate(p, attrs(cellA, tc.sub, tc.cur, tc.old)); (err == nil) != tc.admit {
