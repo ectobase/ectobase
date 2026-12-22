@@ -6358,7 +6358,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref common.Refere
 					},
 					"storageProviderRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "StorageProviderRef is the VolumePool that serves the grant, by name and UID: set once, when the Volume is placed, and immutable. A cell reads the provider of a delivered grant from it, never from a label (design §4.26).",
+							Description: "StorageProviderRef is the VolumePool that serves the grant, by name and UID: set once, when the Volume is placed and the pool registered, and immutable. A cell reads the provider of a delivered grant from it, never from a label (design §4.26); a grant without one fits no host.",
 							Ref:         ref(runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()),
 						},
 					},

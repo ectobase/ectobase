@@ -13,21 +13,29 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
 // ProviderNeeds are the providers a placement on the Host incarnation host
 // needs (design §4.26 item 4): the host's machine runtime, then the storage
-// provider of each volume grant copy that names one
-// (spec.storageProviderRef) and the plugin registration of each network
-// grant copy, sorted, so that the first misfit, which HostScheduled names,
-// is the same in every pass.
+// provider of each volume grant copy (spec.storageProviderRef) and the
+// plugin registration of each network grant copy, sorted, so that the first
+// misfit, which HostScheduled names, is the same in every pass. A volume
+// grant without a storage provider, whose VolumePool is not registered, is
+// a need no host meets: it names the pool by the grant's label, or else the
+// Volume. A network grant without a plugin never gets here: it fits no host
+// (netclass.Fit).
 func ProviderNeeds(host types.UID, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) []hosteligibility.ProviderNeed {
 	var grants []hosteligibility.ProviderNeed
 	for _, va := range vols {
+		need := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderVolumePool}
 		if ref := va.Spec.StorageProviderRef; ref != nil {
-			grants = append(grants, hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderVolumePool, Name: ref.Name, UID: ref.UID})
+			need.Name, need.UID = ref.Name, ref.UID
+		} else if need.Name = va.Labels[storagev1alpha1.LabelVolumePool]; need.Name == "" {
+			need.Name = "of volume " + va.Spec.VolumeRef.Name
 		}
+		grants = append(grants, need)
 	}
 	for _, na := range nets {
 		if ref := na.Spec.PluginRef; ref != nil {

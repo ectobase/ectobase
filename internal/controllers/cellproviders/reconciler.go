@@ -57,7 +57,8 @@ type Inputs struct {
 //   - every VolumePool whose reachableFrom selects the cell's labels;
 //   - every network plugin a profile of the cell lists;
 //   - the storage provider of every volume grant assigned to the cell (by
-//     its spec.storageProviderRef; a grant without one needs none), and
+//     its spec.storageProviderRef; a grant without one fits no host until
+//     its pool is registered and named), and
 //     the plugin of every network grant assigned to it;
 //   - every enforcer of a Fence of an instance of the cell, until the Fence
 //     is gone: an obligation keeps its provider discoverable, whatever the

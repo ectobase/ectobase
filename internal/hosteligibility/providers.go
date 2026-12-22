@@ -17,7 +17,8 @@ import (
 // item 4): the host's machine runtime, the storage provider of each volume
 // grant (its spec.storageProviderRef), the plugin of each network grant.
 // UID is the provider's registration: a VolumePool's, a NetworkPlugin's, or,
-// for the machine runtime, the Host's.
+// for the machine runtime, the Host's. A need without one, of a grant that
+// names no registered provider, is met by no host.
 type ProviderNeed struct {
 	Kind runtimev1alpha1.ProviderKind
 	Name string
@@ -41,6 +42,7 @@ func (m *Misfit) Error() string { return fmt.Sprintf("%s: %s: %s", m.Need, m.Rea
 
 // Reasons a provider makes a host a misfit.
 const (
+	ReasonNotRegistered    = "ProviderNotRegistered"
 	ReasonNoReport         = "NoProviderReport"
 	ReasonStaleReport      = "StaleProviderReport"
 	ReasonProviderNotReady = "ProviderNotReady"
@@ -60,12 +62,16 @@ const (
 // (by name, spec and observed UID), at its spec's generation. Its provider's
 // declaration decides whether fence integrity applies: Provided needs
 // FenceIntegrityHealthy=True, NotProvided needs none (unless the workload
-// requires an exclusion guarantee), and no declaration fails closed. Ready
+// requires an exclusion guarantee), and no declaration fails closed. A need
+// without a registration has no report to look for and blocks too. Ready
 // must be True: False, Unknown (ReflectionLost, ProviderUnavailable) and
 // missing all block. reports holds the host's reports by name. It returns
 // nil when every need holds, else the first misfit.
 func ProvidersEligible(host *runtimev1alpha1.Host, needs []ProviderNeed, reports map[string]*runtimev1alpha1.HostProviderStatus) *Misfit {
 	for _, n := range needs {
+		if n.UID == "" {
+			return &Misfit{Need: n, Reason: ReasonNotRegistered, Message: "the provider is not registered, or the grant does not name its registration yet"}
+		}
 		r := reports[runtimev1alpha1.HostProviderStatusName(host.UID, n.Kind, n.UID)]
 		if r == nil {
 			return &Misfit{Need: n, Reason: ReasonNoReport, Message: "no report of the provider for this host incarnation"}

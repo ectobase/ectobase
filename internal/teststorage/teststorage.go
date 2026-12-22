@@ -75,10 +75,17 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 	backend.Capabilities[volumeprovider.CapabilityVolumeWriterHandoff] = "true"
 	// The pool is registered with its own provider identity, which the
 	// volumeprovider runs as (design §4.26).
-	providerCfg := testenv.RegisterVolumePool(ctx, central, cfg, pool, pool)
+	Serve(testenv.RegisterVolumePool(ctx, central, cfg, pool, pool), pool, Provisioner, backend)
+	return &Storage{Pool: pool, Backend: backend}
+}
+
+// Serve runs a volumeprovider serving pool on backend as providerCfg's
+// identity, without leader election and with a 1s resync, until the suite,
+// or the spec that called it, ends.
+func Serve(providerCfg *rest.Config, pool, provisioner string, backend *fake.VolumeRuntime) {
 	p, err := volumeprovider.New(volumeprovider.Options{
 		Pool:                  pool,
-		Provisioner:           Provisioner,
+		Provisioner:           provisioner,
 		Capacity:              resource.MustParse("1Ti"),
 		Config:                providerCfg,
 		VolumeRuntime:         fake.Serve(ginkgo.GinkgoT(), backend.Register),
@@ -97,7 +104,6 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 		cancel()
 		<-done
 	})
-	return &Storage{Pool: pool, Backend: backend}
 }
 
 // NewVolume creates a 1Gi Volume of Class named name in namespace.

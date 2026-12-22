@@ -74,7 +74,9 @@ var _ = Describe("provider readiness", func() {
 	}
 
 	// newInstance creates the instance copy name, with an interface on evpn
-	// if network, and a volume of each of pools, every grant copy Ready.
+	// if network, and a volume of each of pools, every grant copy Ready. The
+	// grant of a pool without a UID names no storage provider, as central
+	// makes it while the pool is not registered.
 	newInstance := func(name string, network bool, pools ...runtimev1alpha1.ProviderReference) {
 		GinkgoHelper()
 		inst := &runtimev1alpha1.MachineInstance{
@@ -119,6 +121,9 @@ var _ = Describe("provider readiness", func() {
 				CellRef:            inst.Spec.CellRef, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			}}
 			va.Labels = map[string]string{storagev1alpha1.LabelVolumePool: p.Name}
+			if p.UID == "" {
+				va.Spec.StorageProviderRef = nil
+			}
 			Expect(pool.Create(ctx, va)).To(Succeed())
 			va.Status = runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
 			Expect(pool.Status().Update(ctx, va)).To(Succeed())
@@ -203,6 +208,29 @@ var _ = Describe("provider readiness", func() {
 		newInstance("on-both-2", false, poolA, poolB)
 		placed("diskless-2", "on-b-2")
 		blocked("VolumePool pool-a", "NoProviderReport", "on-a-2", "on-both-2")
+	})
+
+	It("refuses an instance whose volume's pool is not registered, naming the pool, until the grant copy names it", func() {
+		newHost()
+		late := runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "pool-late"}
+		newInstance("early", false, late)
+		blocked("VolumePool pool-late", "not registered", "early")
+
+		By("the pool registered, and its report Ready: the grant copy does not name it yet")
+		late.UID = "pool-late-uid"
+		setReport(late, metav1.ConditionTrue, "Ready")
+		Consistently(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(pool.Get(ctx, key("early"), inst)).To(Succeed())
+			g.Expect(inst.Spec.HostRef).To(BeNil())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		By("the reference delivered: it alone wakes the instance")
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Expect(pool.Get(ctx, key("early.pool-late"), va)).To(Succeed())
+		va.Spec.StorageProviderRef = &runtimev1alpha1.StorageProviderReference{Name: late.Name, UID: late.UID}
+		Expect(pool.Update(ctx, va)).To(Succeed())
+		placed("early")
 	})
 
 	It("blocks every placement while the host's machine runtime is not Ready", func() {

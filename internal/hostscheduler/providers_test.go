@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 // TestProviderFit (design §4.26): a host is kept only with a current,
@@ -90,8 +91,6 @@ func TestProviderFit(t *testing.T) {
 	}
 }
 
-// TestProviderNeedsAreOrdered: the first need that blocks is the one
-// HostScheduled names, so the order may not change from pass to pass.
 // A Host that is not Ready is a misfit naming its machine runtime, even while
 // its report still says Ready.
 func TestProviderFitHostNotReady(t *testing.T) {
@@ -116,6 +115,30 @@ func TestProviderFitHostNotReady(t *testing.T) {
 	}
 }
 
+// A volume grant without a storage provider fits no host, whatever reports
+// there are, and the misfit names its pool, or else its volume.
+func TestProviderFitUnregisteredPool(t *testing.T) {
+	report := runtimev1alpha1.HostProviderStatus{
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
+		Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}},
+		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: "u1", ObservedGeneration: 1, ExclusionGuarantee: runtimev1alpha1.ExclusionNotProvided,
+			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue}}},
+	}
+	for want, labels := range map[string]map[string]string{
+		"provider VolumePool ceph-late: ProviderNotRegistered":      {storagev1alpha1.LabelVolumePool: "ceph-late"},
+		"provider VolumePool of volume data: ProviderNotRegistered": nil,
+	} {
+		vols := map[string]*runtimev1alpha1.VolumeAttachment{"web.data": {ObjectMeta: metav1.ObjectMeta{Labels: labels},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}}}}
+		fit, misfits := ProviderFit([]HostInfo{{Name: "h1", UID: "u1"}}, nil, vols, []runtimev1alpha1.HostProviderStatus{report})
+		if len(fit) != 0 || len(misfits) != 1 || !strings.HasPrefix(misfits[0].Reason, want) {
+			t.Errorf("want %q: fit %v, misfits %v", want, fit, misfits)
+		}
+	}
+}
+
+// TestProviderNeedsAreOrdered: the first need that blocks is the one
+// HostScheduled names, so the order may not change from pass to pass.
 func TestProviderNeedsAreOrdered(t *testing.T) {
 	vols, nets := map[string]*runtimev1alpha1.VolumeAttachment{}, map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, n := range []string{"c", "a", "b", "e", "d"} {

@@ -26,9 +26,10 @@ type VolumeAttachmentSpecApplyConfiguration struct {
 	Epoch       *int64                                 `json:"epoch,omitempty"`
 	Mode        *runtimev1alpha1.GrantMode             `json:"mode,omitempty"`
 	// StorageProviderRef is the VolumePool that serves the grant, by name
-	// and UID: set once, when the Volume is placed, and immutable. A cell
-	// reads the provider of a delivered grant from it, never from a label
-	// (design §4.26).
+	// and UID: set once, when the Volume is placed and the pool registered,
+	// and immutable. A cell reads the provider of a delivered grant from
+	// it, never from a label (design §4.26); a grant without one fits no
+	// host.
 	StorageProviderRef *StorageProviderReferenceApplyConfiguration `json:"storageProviderRef,omitempty"`
 }
 
