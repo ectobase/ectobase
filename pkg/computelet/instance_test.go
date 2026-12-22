@@ -1893,7 +1893,7 @@ var _ = Describe("instance reconciler", func() {
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNetworkRebind))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonBindingChanged))
 			g.Expect(c.Message).To(SatisfyAll(ContainSubstring("eth0"), ContainSubstring("vtep-before"), ContainSubstring(h.network.Node)))
 			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation))
 		}).Should(Succeed())

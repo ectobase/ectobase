@@ -40,10 +40,10 @@ func TestValidateFence(t *testing.T) {
 		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonCellLost }},
 		{name: "manual", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }},
 		{name: "terminated", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonTerminated }},
-		{name: "network rebind", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonNetworkRebind }},
+		{name: "network rebind", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonBindingChanged }},
 		{
-			name:    "host addresses on a NetworkRebind Fence",
-			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostAddresses = FenceReasonNetworkRebind, []string{"10.0.0.1"} },
+			name:    "host addresses on a BindingChanged Fence",
+			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostAddresses = FenceReasonBindingChanged, []string{"10.0.0.1"} },
 			wantErr: "spec.hostAddresses: Forbidden",
 		},
 		{

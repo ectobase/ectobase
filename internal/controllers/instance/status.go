@@ -146,7 +146,7 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 //
 // The interfaces are named, in the order given. The computelet asks for the
 // Machine's recovery when its host rebinds an interface
-// (RecoveryRequested=NetworkRebind); this shows a conflict whatever caused
+// (RecoveryRequested=BindingChanged); this shows a conflict whatever caused
 // it.
 func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
 	var conflicts, unserved []string

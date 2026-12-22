@@ -153,7 +153,7 @@ func TestInstanceStatus(t *testing.T) {
 			setCondition(condition(runtimev1alpha1.ConditionPromoted, metav1.ConditionTrue, runtimev1alpha1.ReasonPromoted))(i)
 		}, true},
 		{"RecoveryRequested Terminated", hypervisor("a"), boundInstance("a"), setCondition(recovery(runtimev1alpha1.ReasonTerminated)), true},
-		{"RecoveryRequested NetworkRebind", hypervisor("a"), boundInstance("a"), setCondition(recovery(runtimev1alpha1.ReasonNetworkRebind)), true},
+		{"RecoveryRequested BindingChanged", hypervisor("a"), boundInstance("a"), setCondition(recovery(runtimev1alpha1.ReasonBindingChanged)), true},
 		{"RecoveryRequested HostLost", hypervisor("a"), boundInstance("a"), setCondition(recovery(runtimev1alpha1.ReasonHostLost)), false},
 		{"RecoveryRequested with an unknown reason", hypervisor("a"), boundInstance("a"), setCondition(recovery("Whatever")), false},
 		{"overwrite HostLost with Terminated", hypervisor("a"), withCondition(boundInstance("a"), recovery(runtimev1alpha1.ReasonHostLost)),

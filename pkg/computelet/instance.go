@@ -560,7 +560,7 @@ func (r *instanceReconciler) pluginFor(iface string, na *runtimev1alpha1.Network
 //
 // A binding the copy shows at the epoch is never overwritten with another
 // node or mac (see Rebound): the backend keeps the one it committed. An
-// Active instance then asks central to recover it (RebindRequest), which
+// Active instance then asks central to recover it (BindingChangedRequest), which
 // moves the Machine to a new epoch with new grants.
 //
 // Nothing here stops the instance's pass: a write that fails is logged,
@@ -599,7 +599,7 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 		log.Info("a migration target's host reported another binding; leaving it to its attempt", "rebound", msg)
 		return
 	}
-	obj := RebindRequest(inst, msg, metav1.Now())
+	obj := BindingChangedRequest(inst, msg, metav1.Now())
 	if obj == nil {
 		return
 	}

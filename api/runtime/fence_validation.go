@@ -63,10 +63,10 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
 	switch f.Spec.Reason {
-	case FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind:
+	case FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
-			[]FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonNetworkRebind}))
+			[]FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged}))
 	}
 	// A lost host is fenced at its addresses; a live one never is: a Manual,
 	// Migration or Terminated Fence runs while the host is alive, and fencing

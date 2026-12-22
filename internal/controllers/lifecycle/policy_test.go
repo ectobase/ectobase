@@ -119,7 +119,7 @@ func TestTrigger(t *testing.T) {
 		{name: "the host loss outranks the cell loss", m: machine(1, ""), inst: requested, cellLost: true, want: runtimev1alpha1.FenceReasonHostLost},
 		{name: "the cell is lost", m: machine(1, ""), inst: notRequested, cellLost: true, want: runtimev1alpha1.FenceReasonCellLost},
 		{name: "the machine terminated", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), want: runtimev1alpha1.FenceReasonTerminated},
-		{name: "an interface was rebound", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonNetworkRebind), want: runtimev1alpha1.FenceReasonNetworkRebind},
+		{name: "an interface was rebound", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonBindingChanged), want: runtimev1alpha1.FenceReasonBindingChanged},
 		{name: "the machine terminated, and the cell is lost", m: machine(1, ""), inst: requestedFor(runtimev1alpha1.ReasonTerminated), cellLost: true, want: runtimev1alpha1.FenceReasonTerminated},
 		{name: "a committed, unpromoted target whose received execution state is lost asks for Terminated recovery, not HostLost", m: machine(2, ""),
 			inst: lostTarget, want: runtimev1alpha1.FenceReasonTerminated},

@@ -93,11 +93,11 @@ const (
 	// ReasonTerminated: the instance's machine terminated (its VM died) while
 	// it should run, on a host that is alive. Its computelet sets it.
 	ReasonTerminated = "Terminated"
-	// ReasonNetworkRebind: the host that runs the instance reported another
+	// ReasonBindingChanged: the host that runs the instance reported another
 	// node or mac for one of its interfaces than the binding it wrote at the
 	// epoch; the network backend keeps the first, so the Machine moves to a
 	// new epoch with new grants. Its computelet sets it.
-	ReasonNetworkRebind = "NetworkRebind"
+	ReasonBindingChanged = "BindingChanged"
 
 	// ReasonAllocationMissing (Ready False): a gated operation is not made
 	// (cell allocation and fencing design §4.8): the host's record of its

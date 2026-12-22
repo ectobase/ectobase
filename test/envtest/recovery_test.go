@@ -455,10 +455,10 @@ var _ = Describe("recovery", func() {
 		Expect(host.network.Rebind(string(grant.UID), "vtep-rebound")).To(BeTrue())
 
 		m = waitRunning(m, 2)
-		expectFenced(ns.Name, "rebind.e1", runtimev1alpha1.FenceReasonNetworkRebind, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(ns.Name, "rebind.e1", runtimev1alpha1.FenceReasonBindingChanged, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(network.Fenced()).To(ContainElement(SatisfyAll(
 			HaveField("Subject.MachineId", string(m.UID)), HaveField("Subject.Interface", "eth0"),
-			HaveField("UpToEpoch", int64(1)), HaveField("Reason", string(runtimev1alpha1.FenceReasonNetworkRebind)),
+			HaveField("UpToEpoch", int64(1)), HaveField("Reason", string(runtimev1alpha1.FenceReasonBindingChanged)),
 			HaveField("HostAddresses", BeEmpty()),
 		)), "the network backend fenced the rebound epoch's interface, at no address: its host is alive")
 		expectRoute(m, 2)

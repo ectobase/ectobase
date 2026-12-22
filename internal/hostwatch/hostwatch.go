@@ -321,7 +321,7 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 // with the copy's generation so the broker reflects it; msg says why. A copy
 // that shows it already, at its generation, is left alone. Any other
 // request is upgraded to it, whatever its reason or status: the
-// computelet's Terminated or NetworkRebind (central fences those without
+// computelet's Terminated or BindingChanged (central fences those without
 // the host's storage-network addresses, which a lost host needs fenced) or
 // a False holding recovery back, and a stale generation is stamped anew.
 // The cell admits the upgrade only for a Host that is gone or Lost

@@ -334,7 +334,7 @@ func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string
 // epoch: "" when it does not (no binding, one of another epoch, or the same
 // node and mac). Node and mac are part of the attachment (ERI §7.6): the
 // backend keeps the binding it committed, so the instance must move on to
-// a new epoch (see RebindRequest).
+// a new epoch (see BindingChangedRequest).
 func Rebound(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) string {
 	b := na.Status.Binding
 	if b == nil || b.Epoch != epoch || attached.GetNode() == "" || attached.GetMac() == "" ||

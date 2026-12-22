@@ -17,10 +17,10 @@ const (
 	FenceReasonManual     FenceReason = "Manual"
 	FenceReasonMigration  FenceReason = "Migration"
 	FenceReasonTerminated FenceReason = "Terminated"
-	// FenceReasonNetworkRebind: the host that runs the instance reported
+	// FenceReasonBindingChanged: the host that runs the instance reported
 	// another node or mac for an attachment it had bound at the epoch; its
 	// cell asked. The host is alive: its addresses are never fenced.
-	FenceReasonNetworkRebind FenceReason = "NetworkRebind"
+	FenceReasonBindingChanged FenceReason = "BindingChanged"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.

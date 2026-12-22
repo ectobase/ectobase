@@ -723,7 +723,7 @@ var _ = Describe("hostwatch", func() {
 	}
 
 	// Central fences a host's storage-network addresses only for HostLost
-	// (or CellLost): a Terminated or NetworkRebind request of a copy on a
+	// (or CellLost): a Terminated or BindingChanged request of a copy on a
 	// lost host would leave them unfenced, so the hostwatch upgrades it.
 	It("upgrades another writer's recovery request to HostLost and releases a deleted Host's copies", func() {
 		h := newHost("q")
@@ -733,7 +733,7 @@ var _ = Describe("hostwatch", func() {
 		heldBack := newCopy("held.e1", h)
 		inst := newCopy("web.e1", h)
 		requestedBy(terminated, metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated)
-		requestedBy(rebind, metav1.ConditionTrue, runtimev1alpha1.ReasonNetworkRebind)
+		requestedBy(rebind, metav1.ConditionTrue, runtimev1alpha1.ReasonBindingChanged)
 		requestedBy(heldBack, metav1.ConditionFalse, runtimev1alpha1.ReasonTerminated)
 
 		By("deleting the Host")
