@@ -39,8 +39,12 @@ var _ = Describe("migration reflection", func() {
 				Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
 			},
 		})).To(Succeed())
+		// The broker copies an instance before its grants, and the host
+		// scheduler binds it once it has them all: Bind drops an interface
+		// whose grant copy is missing, which the next sync puts back.
 		copied := &runtimev1alpha1.MachineInstance{}
-		Eventually(pool.Get).WithArguments(ctx, key, copied).Should(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, client.ObjectKey{Namespace: ns.Name, Name: "web.e1.eth0"}, &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		Expect(pool.Get(ctx, key, copied)).To(Succeed())
 
 		By("binding the copy to a draining live-migration host of group g1, as the host scheduler would")
 		host := &runtimev1alpha1.Host{
