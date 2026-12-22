@@ -132,6 +132,9 @@ type fakeHost struct {
 	// the computelet runs with the host's own certificate of cell.
 	client client.Client
 	cell   *testenv.Cell
+	// lease is the Host's Lease duration, hostLease unless a spec sets
+	// another before start.
+	lease time.Duration
 	// stop stops the host's computelet; start runs a new one.
 	stop func()
 }
@@ -334,6 +337,7 @@ func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 		rt:               machines,
 		client:           c,
 		cell:             cell,
+		lease:            hostLease,
 		volumePlugin:     fake.NewVolumePlugin(),
 		stagings:         &stagings{connections: map[string]*corev1alpha1.VolumeConnection{}, volumes: map[string]string{}},
 	}
@@ -361,7 +365,7 @@ func (h *fakeHost) start() {
 		Plugins:          []computelet.PluginEndpoint{{Endpoint: "evpn", Conn: h.networkConn}, {Endpoint: "volumes", Conn: h.volumePluginConn}},
 		StorageAddresses: h.storageAddresses,
 		ResyncInterval:   time.Second,
-		LeaseDuration:    hostLease,
+		LeaseDuration:    h.lease,
 		TerminatedGrace:  terminatedGrace,
 	}
 	pl, err := computelet.New(opts)

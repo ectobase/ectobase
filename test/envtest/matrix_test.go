@@ -5,9 +5,12 @@ package envtest_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,6 +20,9 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -40,14 +46,15 @@ var matrixWorkloads = []matrixWorkload{
 // Machine that needs it is refused, its HostScheduled naming the provider in
 // the cell, in central and on the Machine; one that does not need it runs;
 // running Machines notice nothing; and once the provider is back, the
-// refused ones run without anyone's help.
+// refused ones run without anyone's help. A provider is unavailable where its
+// backend is, or where a host's own plugin fails its check.
 //
-//	workload              Ceph unavailable   EVPN unavailable
-//	diskless networkless  runs               runs
-//	diskless + EVPN       runs               refused, naming evpn
-//	Ceph, no network      refused, naming    runs
-//	                      the pool
-//	Ceph + EVPN           refused            refused
+//	workload              Ceph, or its    EVPN, or its    MachineRuntime
+//	                      host plugin     host plugin
+//	diskless networkless  runs            runs            refused
+//	diskless + EVPN       runs            refused         refused
+//	Ceph, no network      refused         runs            refused
+//	Ceph + EVPN           refused         refused         refused
 var _ = Describe("the readiness matrix", Ordered, func() {
 	ctx := context.Background()
 	const class = "matrix"
@@ -80,9 +87,9 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 		return meta.FindStatusCondition(conds, runtimev1alpha1.ConditionHostScheduled)
 	}
 
-	// refused waits until m is refused for provider, for why, in the cell,
-	// in central and on the Machine, with one reason and message.
-	refused := func(m *computev1alpha1.Machine, provider, why string) {
+	// refused waits until m is refused for reason, naming names, in the
+	// cell, in central and on the Machine, with one reason and message.
+	refused := func(m *computev1alpha1.Machine, reason string, names ...string) {
 		GinkgoHelper()
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
@@ -91,8 +98,10 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 			in := hostScheduled(inst.Status.Conditions)
 			g.Expect(in).NotTo(BeNil())
 			g.Expect(in.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(in.Reason).To(Equal(runtimev1alpha1.ReasonProviderIneligible))
-			g.Expect(in.Message).To(And(ContainSubstring(provider), ContainSubstring(why)))
+			g.Expect(in.Reason).To(Equal(reason), in.Message)
+			for _, n := range names {
+				g.Expect(in.Message).To(ContainSubstring(n))
+			}
 
 			g.Expect(central.Get(ctx, key(m.Name+".e1"), inst)).To(Succeed())
 			got := &computev1alpha1.Machine{}
@@ -177,60 +186,80 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 		}).Should(Succeed())
 	}
 
-	type column struct {
-		// kind and backend are the provider that is unavailable, provider its
-		// name in a refusal.
-		kind     runtimev1alpha1.ProviderKind
-		backend  func() *fake.Bindings
-		provider func() string
-		needs    func(matrixWorkload) bool
-		// amid, if set, runs while the provider is unavailable, with the
-		// refused Machines; restore, if set, undoes what it did.
-		amid    func([]*computev1alpha1.Machine)
-		restore func()
+	// cephBackend and evpnBackend make a provider's backend Ready, or not, on
+	// the golden hosts, and wait until the cell shows it.
+	cephBackend := func(ready bool) {
+		GinkgoHelper()
+		setReady(storage.Backend.Hosts, ready)
+		shown(runtimev1alpha1.ProviderVolumePool, ready)
 	}
-	needsStorage := func(w matrixWorkload) bool { return w.storage }
-	needsNetwork := func(w matrixWorkload) bool { return w.network }
-
-	DescribeTable("a provider unavailable", func(prefix string, c column) {
-		setReady(c.backend(), false)
-		DeferCleanup(func() { setReady(c.backend(), true) })
-		shown(c.kind, false)
-
-		var fresh, waiting []*computev1alpha1.Machine
-		for _, w := range matrixWorkloads {
-			m := create(prefix, w)
-			fresh = append(fresh, m)
-			if c.needs(w) {
-				waiting = append(waiting, m)
+	evpnBackend := func(ready bool) {
+		GinkgoHelper()
+		setReady(network.Backend.Hosts, ready)
+		shown(runtimev1alpha1.ProviderNetworkPlugin, ready)
+	}
+	// serves makes a host's endpoint pass its contract check, or fail it: it
+	// serves nothing, from another process.
+	serves := func(id *fake.Identity, service string, ok bool) {
+		var services []string
+		if ok {
+			services = []string{service}
+		}
+		id.SetIdentity(id.Provider, services)
+		id.Restart()
+	}
+	// cephPlugin and evpnPlugin make the golden hosts' own plugin pass its
+	// check, or fail it, and wait until each Host says so.
+	cephPlugin := func(ready bool) {
+		GinkgoHelper()
+		for _, h := range hosts {
+			serves(&h.volumePlugin.Identity, volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName, ready)
+		}
+		Eventually(func(g Gomega) {
+			for _, h := range hosts {
+				host := &runtimev1alpha1.Host{}
+				g.Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+				g.Expect(host.Status.VolumePlugins).To(HaveLen(1), h.name)
+				g.Expect(host.Status.VolumePlugins[0].Ready).To(Equal(ready), h.name)
 			}
+		}).Should(Succeed())
+	}
+	evpnPlugin := func(ready bool) {
+		GinkgoHelper()
+		for _, h := range hosts {
+			serves(&h.network.Identity, networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName, ready)
 		}
-		for i, w := range matrixWorkloads {
-			if c.needs(w) {
-				refused(fresh[i], c.provider(), runtimev1alpha1.ReasonProviderUnavailable)
-			} else {
-				waitRunning(fresh[i], 1)
+		Eventually(func(g Gomega) {
+			for _, h := range hosts {
+				host := &runtimev1alpha1.Host{}
+				g.Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+				g.Expect(host.Status.NetworkPlugins).To(HaveLen(1), h.name)
+				g.Expect(host.Status.NetworkPlugins[0].Ready).To(Equal(ready), h.name)
 			}
-		}
-		if c.amid != nil {
-			c.amid(waiting)
-		}
-		// Past several assessments: the refusal holds, and nothing that ran
-		// before moves.
+		}).Should(Succeed())
+	}
+	// hold checks that for a while, past several assessments and beats,
+	// nothing that ran before moves and none of waiting is bound.
+	hold := func(waiting []*computev1alpha1.Machine) {
+		GinkgoHelper()
+		Eventually(undisturbed).Should(Succeed())
 		Consistently(func(g Gomega) {
 			undisturbed(g)
 			for _, m := range waiting {
 				inst := &runtimev1alpha1.MachineInstance{}
-				g.Expect(golden.Get(ctx, key(m.Name+".e1"), inst)).To(Succeed())
+				err := golden.Get(ctx, key(m.Name+".e1"), inst)
+				if apierrors.IsNotFound(err) {
+					continue // central has placed it in no cell
+				}
+				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(inst.Spec.HostRef).To(BeNil(), m.Name)
 			}
 		}).WithTimeout(4 * time.Second).Should(Succeed())
-
-		By("the provider back: the refused Machines run, and no longer say why they did not")
-		setReady(c.backend(), true)
-		if c.restore != nil {
-			c.restore()
-		}
+	}
+	// recovered waits until the refused Machines run, and no longer say why
+	// they did not, then releases every fresh one.
+	recovered := func(waiting, fresh []*computev1alpha1.Machine) {
+		GinkgoHelper()
 		for _, m := range waiting {
 			got := waitRunning(m, 1)
 			Eventually(func(g Gomega) {
@@ -242,44 +271,208 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 		for _, m := range fresh {
 			releaseMachine(m, 1, golden, hosts)
 		}
+	}
+
+	type column struct {
+		// set makes the provider available, or not.
+		set   func(ready bool)
+		needs func(matrixWorkload) bool
+		// reason is that of a refusal, and names what its message names.
+		reason string
+		names  func() []string
+		// amid, if set, runs while the provider is unavailable, with the
+		// refused Machines; restore, if set, undoes what it did.
+		amid    func([]*computev1alpha1.Machine)
+		restore func()
+	}
+	needsStorage := func(w matrixWorkload) bool { return w.storage }
+	needsNetwork := func(w matrixWorkload) bool { return w.network }
+
+	DescribeTable("a provider unavailable", func(prefix string, c column) {
+		DeferCleanup(c.set, true)
+		c.set(false)
+
+		var fresh, waiting []*computev1alpha1.Machine
+		for _, w := range matrixWorkloads {
+			m := create(prefix, w)
+			fresh = append(fresh, m)
+			if c.needs(w) {
+				waiting = append(waiting, m)
+			}
+		}
+		for i, w := range matrixWorkloads {
+			if c.needs(w) {
+				refused(fresh[i], c.reason, c.names()...)
+			} else {
+				waitRunning(fresh[i], 1)
+			}
+		}
+		if c.amid != nil {
+			c.amid(waiting)
+		}
+		hold(waiting)
+
+		By("the provider back: the refused Machines run, and no longer say why they did not")
+		if c.restore != nil {
+			c.restore()
+		}
+		c.set(true)
+		recovered(waiting, fresh)
 	},
 		Entry("Ceph unavailable", "ceph-out", column{
-			kind:     runtimev1alpha1.ProviderVolumePool,
-			backend:  func() *fake.Bindings { return storage.Backend.Hosts },
-			provider: func() string { return "VolumePool " + storage.Pool },
-			needs:    needsStorage,
+			set: cephBackend, needs: needsStorage, reason: runtimev1alpha1.ReasonProviderIneligible,
+			names: func() []string {
+				return []string{"VolumePool " + storage.Pool, runtimev1alpha1.ReasonProviderUnavailable}
+			},
 		}),
 		Entry("EVPN unavailable", "evpn-out", column{
-			kind:     runtimev1alpha1.ProviderNetworkPlugin,
-			backend:  func() *fake.Bindings { return network.Backend.Hosts },
-			provider: func() string { return "NetworkPlugin " + network.Plugin },
-			needs:    needsNetwork,
+			set: evpnBackend, needs: needsNetwork, reason: runtimev1alpha1.ReasonProviderIneligible,
+			names: func() []string {
+				return []string{"NetworkPlugin " + network.Plugin, runtimev1alpha1.ReasonProviderUnavailable}
+			},
 		}),
 		// The process dies too, so its last reports, whatever they say, turn
 		// stale; and it comes back.
 		Entry("EVPN's networkprovider dead", "evpn-dead", column{
-			kind:     runtimev1alpha1.ProviderNetworkPlugin,
-			backend:  func() *fake.Bindings { return network.Backend.Hosts },
-			provider: func() string { return "NetworkPlugin " + network.Plugin },
-			needs:    needsNetwork,
+			set: evpnBackend, needs: needsNetwork, reason: runtimev1alpha1.ReasonProviderIneligible,
+			names: func() []string {
+				return []string{"NetworkPlugin " + network.Plugin, runtimev1alpha1.ReasonProviderUnavailable}
+			},
 			amid: func(waiting []*computev1alpha1.Machine) {
 				network.Stop()
 				DeferCleanup(network.Restart)
 				// Its backend is well: only its absence blocks.
 				setReady(network.Backend.Hosts, true)
 				for _, m := range waiting {
-					refused(m, "NetworkPlugin "+network.Plugin, "StaleProviderReport")
+					refused(m, runtimev1alpha1.ReasonProviderIneligible, "NetworkPlugin "+network.Plugin, "StaleProviderReport")
 				}
 			},
 			restore: func() { network.Restart() },
 		}),
-		// Host.status.volumePlugins and the volume fit are T3's: with a
-		// host's Ceph plugin gone, bare and evpn run, and ceph and both are
-		// refused, NoFit naming the missing driver.
-		PEntry("Ceph host plugin unavailable (needs T3)", "ceph-plugin-out", column{}),
-		// Until T3 the runtime's failure is the Host's Ready, which leaves
-		// the host out before its providers are asked: every workload is
-		// refused, ProviderIneligible naming the machine runtime.
-		PEntry("MachineRuntime unavailable (needs T3)", "runtime-out", column{}),
+		// The pool is well, but no host has a working plugin for its driver.
+		Entry("Ceph host plugin unavailable", "ceph-plugin-out", column{
+			set: cephPlugin, needs: needsStorage, reason: runtimev1alpha1.ReasonNoFit,
+			names: func() []string {
+				return []string{"volume data: volume plugin " + hosts[0].volumePlugin.Provider + ", which serves driver fake, fails its check"}
+			},
+		}),
 	)
+
+	// waitingFor creates the Machines <prefix>-<workload> of ws while the
+	// backends are down, so central has placed them in the cell, whose
+	// scheduler alone then says why they do not run.
+	waitingFor := func(prefix string, ws ...matrixWorkload) []*computev1alpha1.Machine {
+		GinkgoHelper()
+		DeferCleanup(func() { cephBackend(true); evpnBackend(true) })
+		cephBackend(false)
+		evpnBackend(false)
+		var out []*computev1alpha1.Machine
+		for _, w := range ws {
+			out = append(out, create(prefix, w))
+		}
+		for _, m := range out {
+			refused(m, runtimev1alpha1.ReasonProviderIneligible, runtimev1alpha1.ReasonProviderUnavailable)
+		}
+		return out
+	}
+
+	// The provider is well, but the hosts' own plugin fails its check. The
+	// NICs on it stay, and so do its slots: the host is not Overcommitted, so
+	// it takes what does not need the plugin and keeps its Machines running.
+	It("EVPN host plugin unavailable, on a host with a running NIC on it", func() {
+		bare, evpn, ceph, both := matrixWorkloads[0], matrixWorkloads[1], matrixWorkloads[2], matrixWorkloads[3]
+		waiting := waitingFor("evpn-plugin-out", evpn, both)
+		DeferCleanup(evpnPlugin, true)
+		evpnPlugin(false)
+		cephBackend(true)
+		evpnBackend(true)
+		for _, m := range waiting {
+			refused(m, runtimev1alpha1.ReasonNoFit, "interface eth0: network plugin evpn fails its check")
+		}
+
+		before := running["before-evpn"]
+		h := hostNamed(hosts, before.Status.Host)
+		By("Machines that do not need it run, on " + h.name + " too, which has a NIC on it")
+		fresh := append([]*computev1alpha1.Machine{}, waiting...)
+		c := create("evpn-plugin-out", ceph)
+		fresh = append(fresh, c)
+		there := waitRunning(c, 1).Status.Host == h.name
+		for i := 0; i < 6 && !there; i++ {
+			m := create(fmt.Sprintf("evpn-plugin-out-%d", i), bare)
+			fresh = append(fresh, m)
+			there = waitRunning(m, 1).Status.Host == h.name
+		}
+		Expect(there).To(BeTrue(), "none of %d Machines was placed there", len(fresh)-len(waiting))
+		rec := &runtimev1alpha1.HostAllocation{}
+		Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, rec)).To(Succeed())
+		Expect(meta.IsStatusConditionTrue(rec.Status.Conditions, runtimev1alpha1.ConditionOvercommitted)).To(BeFalse())
+
+		By("a power-off of the running Machine is corrected")
+		resp, err := h.machines.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		i := slices.IndexFunc(resp.GetMachines(), func(m *machinev1alpha1.Machine) bool { return m.GetRef().GetMachineId() == string(before.UID) })
+		Expect(i).To(BeNumerically(">=", 0))
+		ref := resp.GetMachines()[i].GetRef()
+		_, err = h.machines.UpdatePower(ctx, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: machinev1alpha1.Power_POWER_OFF})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			resp, err := h.machines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(resp.GetMachine().GetPower()).To(Equal(machinev1alpha1.Power_POWER_ON))
+		}).Should(Succeed())
+		hold(waiting)
+
+		By("the plugin back: the refused Machines run")
+		evpnPlugin(true)
+		recovered(waiting, fresh)
+	})
+
+	// A host whose machine runtime fails renews no Lease: the hosts get one
+	// that outlasts the spec, so none is declared Lost meanwhile.
+	It("MachineRuntime unavailable: nothing is placed", func() {
+		rerun := func(lease time.Duration) {
+			for _, h := range hosts {
+				h.stop()
+				h.lease = lease
+				h.start()
+			}
+		}
+		runtime := func(ready bool) {
+			GinkgoHelper()
+			for _, h := range hosts {
+				serves(&h.rt.Identity, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName, ready)
+			}
+			shown(runtimev1alpha1.ProviderMachineRuntime, ready)
+		}
+		DeferCleanup(rerun, hostLease)
+		rerun(time.Minute)
+		waiting := waitingFor("runtime-out", matrixWorkloads[1:]...)
+		DeferCleanup(runtime, true)
+		runtime(false)
+		cephBackend(true)
+		evpnBackend(true)
+		for _, m := range waiting {
+			refused(m, runtimev1alpha1.ReasonProviderIneligible, "MachineRuntime "+runtimev1alpha1.MachineRuntimeProvider, runtimev1alpha1.ReasonEndpointsUnavailable)
+		}
+
+		By("a Machine that needs nothing else: central places nothing in a cell without a schedulable host")
+		Eventually(func(g Gomega) {
+			g.Expect(meta.IsStatusConditionFalse(goldenCell(g).Status.Conditions, computev1alpha1.ConditionSchedulingReady)).To(BeTrue())
+		}).Should(Succeed())
+		bare := create("runtime-out", matrixWorkloads[0])
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key(bare.Name+".e1"), inst)).To(Succeed())
+			sched := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+			g.Expect(sched).NotTo(BeNil())
+			g.Expect(sched.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
+			g.Expect(sched.Message).To(ContainSubstring("is not SchedulingReady"))
+		}).Should(Succeed())
+		waiting = append(waiting, bare)
+		hold(waiting)
+
+		By("the machine runtime back: every one runs")
+		runtime(true)
+		recovered(waiting, waiting)
+	})
 })
