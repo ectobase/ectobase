@@ -210,8 +210,8 @@ func TestBrokerPathsCoverTheTypes(t *testing.T) {
 		{runtimev1alpha1.MachineInstanceSpec{}, instanceSpecFields, []string{"hostRef"}},
 		{runtimev1alpha1.NetworkAttachmentSpec{}, networkSpecFields, nil},
 		{runtimev1alpha1.VolumeAttachmentSpec{}, volumeSpecFields, nil},
-		{runtimev1alpha1.NetworkAttachmentStatus{}, networkStatusFields, []string{"binding"}},
-		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, nil},
+		{runtimev1alpha1.NetworkAttachmentStatus{}, networkStatusFields, []string{"binding", "hostBinding"}},
+		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, []string{"authorization", "hostBinding"}},
 	} {
 		typ := reflect.TypeOf(tt.typ)
 		got := slices.Sorted(slices.Values(slices.Concat(tt.listed, tt.excluded)))

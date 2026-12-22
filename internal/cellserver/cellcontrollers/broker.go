@@ -28,11 +28,12 @@ var (
 	instanceSpecFields = []string{"machineRef", "epoch", "role", "power", "class", "cellSelector", "cellRef", "previousCellRef",
 		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes"} // not hostRef: the cell scheduler's
 	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "cellRef",
-		"epoch", "mode", "plugin", "selectors", "deviceKinds", "liveMigration"}
+		"epoch", "mode", "plugin", "pluginRef", "selectors", "deviceKinds", "liveMigration"}
 	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef"}
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
-		"committedBinding", "conditions"} // not binding: the computelet's
-	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch", "conditions"}
+		"committedBinding", "conditions"} // not binding: the computelet's; not hostBinding: central's only
+	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch",
+		"conditions"} // not hostBinding: central's only; not authorization: nothing delivers it yet
 )
 
 // copyResources are the copies the broker delivers and deletes.
