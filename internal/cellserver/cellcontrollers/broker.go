@@ -28,7 +28,7 @@ var (
 	instanceSpecFields = []string{"machineRef", "epoch", "role", "power", "class", "cellSelector", "cellRef", "previousCellRef",
 		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes"} // not hostRef: the cell scheduler's
 	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "cellRef",
-		"epoch", "mode", "pluginRef", "selectors", "deviceKinds", "liveMigration"}
+		"epoch", "mode", "pluginRef", "selectors", "deviceKinds", "liveMigration", "hostFencing"}
 	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef"}
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"committedBinding", "conditions"} // not binding: the computelet's; not hostBinding: central's only

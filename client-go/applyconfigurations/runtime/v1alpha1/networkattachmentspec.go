@@ -48,6 +48,9 @@ type NetworkAttachmentSpecApplyConfiguration struct {
 	// migrates live only if this and the provider's status.liveMigration
 	// are both true. Immutable.
 	LiveMigration *bool `json:"liveMigration,omitempty"`
+	// HostFencing is the class's, pinned with PluginRef; empty means
+	// Required. Immutable.
+	HostFencing *runtimev1alpha1.HostFencing `json:"hostFencing,omitempty"`
 }
 
 // NetworkAttachmentSpecApplyConfiguration constructs a declarative configuration of the NetworkAttachmentSpec type for use with
@@ -164,5 +167,13 @@ func (b *NetworkAttachmentSpecApplyConfiguration) WithDeviceKinds(values ...runt
 // If called multiple times, the LiveMigration field is set to the value of the last call.
 func (b *NetworkAttachmentSpecApplyConfiguration) WithLiveMigration(value bool) *NetworkAttachmentSpecApplyConfiguration {
 	b.LiveMigration = &value
+	return b
+}
+
+// WithHostFencing sets the HostFencing field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostFencing field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithHostFencing(value runtimev1alpha1.HostFencing) *NetworkAttachmentSpecApplyConfiguration {
+	b.HostFencing = &value
 	return b
 }

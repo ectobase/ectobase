@@ -1971,7 +1971,7 @@ func schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref comm
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkAttachmentClassSpec says which network plugin realizes the interfaces of the class, on which hosts, with which device kinds, and whether they may migrate live. A change of selectors, liveMigration or deviceKinds affects only grants created after it: a grant pins them.",
+				Description: "NetworkAttachmentClassSpec says which network plugin realizes the interfaces of the class, on which hosts, with which device kinds, and whether they may migrate live and need a provider that can cut off a lost host. A change of selectors, liveMigration, hostFencing or deviceKinds affects only grants created after it: a grant pins them.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"plugin": {
@@ -2004,6 +2004,13 @@ func schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref comm
 						SchemaProps: spec.SchemaProps{
 							Description: "LiveMigration is the class's policy: its interfaces migrate live only if it is true and their provider allows it too.",
 							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"hostFencing": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostFencing is Required or NotRequired; empty means Required: no grant of the class is created while its plugin does not declare address-fencing.",
+							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
@@ -5582,6 +5589,13 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 						SchemaProps: spec.SchemaProps{
 							Description: "LiveMigration is the class's policy, pinned with PluginRef: the grant migrates live only if this and the provider's status.liveMigration are both true. Immutable.",
 							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"hostFencing": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostFencing is the class's, pinned with PluginRef; empty means Required. Immutable.",
+							Type:        []string{"string"},
 							Format:      "",
 						},
 					},

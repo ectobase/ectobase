@@ -36,8 +36,8 @@ func (o *NetworkAttachmentClass) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater: the plugin is
-// immutable; selectors, liveMigration and deviceKinds may change (grants
-// pinned the old ones).
+// immutable; selectors, liveMigration, hostFencing and deviceKinds may change
+// (grants pinned the old ones).
 func (o *NetworkAttachmentClass) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	errs := validateClass(o)
 	if prev, ok := old.(*NetworkAttachmentClass); ok {
@@ -72,6 +72,7 @@ func validateClass(c *NetworkAttachmentClass) field.ErrorList {
 			}
 		}
 	}
+	errs = append(errs, netplugin.ValidateHostFencing(c.Spec.HostFencing, spec.Child("hostFencing"))...)
 	errs = append(errs, netplugin.ValidateDeviceKinds(c.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	return errs
 }

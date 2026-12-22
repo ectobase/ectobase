@@ -14,8 +14,9 @@ import (
 //
 // NetworkAttachmentClassSpec says which network plugin realizes the
 // interfaces of the class, on which hosts, with which device kinds, and
-// whether they may migrate live. A change of selectors, liveMigration or
-// deviceKinds affects only grants created after it: a grant pins them.
+// whether they may migrate live and need a provider that can cut off a lost
+// host. A change of selectors, liveMigration, hostFencing or deviceKinds
+// affects only grants created after it: a grant pins them.
 type NetworkAttachmentClassSpecApplyConfiguration struct {
 	// Plugin is the plugin name hosts advertise (a DNS-1123 subdomain of
 	// at most 63 characters). Immutable.
@@ -25,6 +26,10 @@ type NetworkAttachmentClassSpecApplyConfiguration struct {
 	// LiveMigration is the class's policy: its interfaces migrate live only
 	// if it is true and their provider allows it too.
 	LiveMigration *bool `json:"liveMigration,omitempty"`
+	// HostFencing is Required or NotRequired; empty means Required: no grant
+	// of the class is created while its plugin does not declare
+	// address-fencing.
+	HostFencing *networkingv1alpha1.HostFencing `json:"hostFencing,omitempty"`
 	// DeviceKinds restrict the device kinds; empty allows any kind the
 	// plugin and the host's MachineRuntime share.
 	DeviceKinds []networkingv1alpha1.DeviceKind `json:"deviceKinds,omitempty"`
@@ -62,6 +67,14 @@ func (b *NetworkAttachmentClassSpecApplyConfiguration) WithSelectors(values ...*
 // If called multiple times, the LiveMigration field is set to the value of the last call.
 func (b *NetworkAttachmentClassSpecApplyConfiguration) WithLiveMigration(value bool) *NetworkAttachmentClassSpecApplyConfiguration {
 	b.LiveMigration = &value
+	return b
+}
+
+// WithHostFencing sets the HostFencing field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostFencing field is set to the value of the last call.
+func (b *NetworkAttachmentClassSpecApplyConfiguration) WithHostFencing(value networkingv1alpha1.HostFencing) *NetworkAttachmentClassSpecApplyConfiguration {
+	b.HostFencing = &value
 	return b
 }
 

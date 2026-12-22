@@ -86,3 +86,12 @@ func ValidateDeviceKinds[K ~string](kinds []K, p *field.Path) field.ErrorList {
 	}
 	return errs
 }
+
+// ValidateHostFencing checks a hostFencing: Required, NotRequired, or empty,
+// which means Required.
+func ValidateHostFencing[F ~string](f F, p *field.Path) field.ErrorList {
+	if f == "" || f == "Required" || f == "NotRequired" {
+		return nil
+	}
+	return field.ErrorList{field.NotSupported(p, f, []F{"Required", "NotRequired"})}
+}

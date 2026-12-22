@@ -21,7 +21,7 @@ func (o *NetworkAttachment) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update). The pinned selectors, device kinds and liveMigration are
+// status update). The pinned selectors, device kinds, liveMigration and hostFencing are
 // immutable, and spec.pluginRef and spec.cellRef are set once.
 func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := o.validate()
@@ -33,6 +33,7 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.HostFencing, prev.Spec.HostFencing, spec.Child("hostFencing"))...)
 	if p := prev.Spec.PluginRef; p != nil && (o.Spec.PluginRef == nil || *o.Spec.PluginRef != *p) {
 		errs = append(errs, field.Forbidden(spec.Child("pluginRef"), "is set once and never changes"))
 	}
@@ -52,8 +53,8 @@ func (o *NetworkAttachment) validate() field.ErrorList {
 // validatePins checks what the grant pinned of its class: a plugin by
 // name and UID (optional: a grant without one fits no host), at most
 // netplugin.MaxSelectors selectors with a CEL expression each of at most
-// netplugin.MaxExpressionLength, and known device kinds without
-// duplicates: the class's bounds. The expressions compiled when their
+// netplugin.MaxExpressionLength, a known hostFencing, and known device
+// kinds without duplicates: the class's bounds. The expressions compiled when their
 // class was written; they are not compiled again here.
 func (o *NetworkAttachment) validatePins() field.ErrorList {
 	var errs field.ErrorList
@@ -80,6 +81,7 @@ func (o *NetworkAttachment) validatePins() field.ErrorList {
 			errs = append(errs, field.TooLong(p.Child("expression"), "", netplugin.MaxExpressionLength))
 		}
 	}
+	errs = append(errs, netplugin.ValidateHostFencing(o.Spec.HostFencing, spec.Child("hostFencing"))...)
 	errs = append(errs, netplugin.ValidateDeviceKinds(o.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	return errs
 }

@@ -43,8 +43,11 @@ func TestValidateNetworkAttachmentClass(t *testing.T) {
 				c.Spec.Selectors = append(c.Spec.Selectors, c.Spec.Selectors[0])
 			}
 		}, wantErr: "spec.selectors: Too many"},
-		"unknown kind":   {mutate: func(c *NetworkAttachmentClass) { c.Spec.DeviceKinds = []DeviceKind{"tap"} }, wantErr: "spec.deviceKinds[0]: Unsupported value"},
-		"duplicate kind": {mutate: func(c *NetworkAttachmentClass) { c.Spec.DeviceKinds = []DeviceKind{"TAP", "TAP"} }, wantErr: "spec.deviceKinds[1]: Duplicate value"},
+		"host fencing not required": {mutate: func(c *NetworkAttachmentClass) { c.Spec.HostFencing = HostFencingNotRequired }},
+		"host fencing required":     {mutate: func(c *NetworkAttachmentClass) { c.Spec.HostFencing = HostFencingRequired }},
+		"unknown host fencing":      {mutate: func(c *NetworkAttachmentClass) { c.Spec.HostFencing = "Preferred" }, wantErr: "spec.hostFencing: Unsupported value"},
+		"unknown kind":              {mutate: func(c *NetworkAttachmentClass) { c.Spec.DeviceKinds = []DeviceKind{"tap"} }, wantErr: "spec.deviceKinds[0]: Unsupported value"},
+		"duplicate kind":            {mutate: func(c *NetworkAttachmentClass) { c.Spec.DeviceKinds = []DeviceKind{"TAP", "TAP"} }, wantErr: "spec.deviceKinds[1]: Duplicate value"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := validClass()
@@ -64,9 +67,9 @@ func TestNetworkAttachmentClassPluginIsImmutable(t *testing.T) {
 		t.Fatalf("plugin change: %v", errs)
 	}
 	edited := validClass()
-	edited.Spec.Selectors, edited.Spec.LiveMigration, edited.Spec.DeviceKinds = nil, false, nil
+	edited.Spec.Selectors, edited.Spec.LiveMigration, edited.Spec.DeviceKinds, edited.Spec.HostFencing = nil, false, nil, HostFencingNotRequired
 	if errs := edited.ValidateUpdate(context.Background(), validClass()); len(errs) != 0 {
-		t.Fatalf("selectors, liveMigration and deviceKinds may change: %v", errs)
+		t.Fatalf("selectors, liveMigration, deviceKinds and hostFencing may change: %v", errs)
 	}
 	broken := validClass()
 	broken.Spec.Selectors[0].CEL.Expression = "plugin.nope == 1"

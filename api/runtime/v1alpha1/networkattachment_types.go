@@ -11,6 +11,19 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 )
 
+// HostFencing says whether a grant needs a network provider that can cut off
+// a lost host: its class's hostFencing.
+type HostFencing string
+
+const (
+	// HostFencingRequired: a Fence of a lost host is Enforced for the grant only
+	// once its plugin cut the host off by its addresses.
+	HostFencingRequired HostFencing = "Required"
+	// HostFencingNotRequired: a plugin that does not declare
+	// address-fencing enforces such a Fence without cutting the host off.
+	HostFencingNotRequired HostFencing = "NotRequired"
+)
+
 // NetworkAttachmentSpec is a grant of network access for one interface of one instance.
 type NetworkAttachmentSpec struct {
 	// ClassName selects the network provider.
@@ -54,6 +67,16 @@ type NetworkAttachmentSpec struct {
 	// are both true. Immutable.
 	// +optional
 	LiveMigration bool `json:"liveMigration,omitempty"`
+	// HostFencing is the class's, pinned with PluginRef; empty means
+	// Required. Immutable.
+	// +optional
+	HostFencing HostFencing `json:"hostFencing,omitempty"`
+}
+
+// RequiresHostFencing reports whether the grant needs a plugin that can cut
+// off a lost host: any hostFencing but NotRequired.
+func (s *NetworkAttachmentSpec) RequiresHostFencing() bool {
+	return s.HostFencing != HostFencingNotRequired
 }
 
 // PluginName is the name of the plugin that serves the grant, "" when it

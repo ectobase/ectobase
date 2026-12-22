@@ -30,10 +30,26 @@ type CELSelector struct {
 	Expression string
 }
 
+// HostFencing says whether the interfaces of a class need a network
+// provider that can cut off a lost host.
+type HostFencing string
+
+const (
+	// HostFencingRequired: only a plugin that declares address-fencing
+	// (NetworkPlugin.status.capabilities) serves the class. A lost host is
+	// cut off at the network before its Machines run elsewhere.
+	HostFencingRequired HostFencing = "Required"
+	// HostFencingNotRequired: any plugin serves the class. With one that does
+	// not declare address-fencing, a lost host is not cut off: one that still
+	// runs may use the same addresses as the Machine recovered elsewhere.
+	HostFencingNotRequired HostFencing = "NotRequired"
+)
+
 // NetworkAttachmentClassSpec says which network plugin realizes the
 // interfaces of the class, on which hosts, with which device kinds, and
-// whether they may migrate live. A change of selectors, liveMigration or
-// deviceKinds affects only grants created after it: a grant pins them.
+// whether they may migrate live and need a provider that can cut off a lost
+// host. A change of selectors, liveMigration, hostFencing or deviceKinds
+// affects only grants created after it: a grant pins them.
 type NetworkAttachmentClassSpec struct {
 	// Plugin is the plugin name hosts advertise. Immutable.
 	Plugin string
@@ -42,6 +58,10 @@ type NetworkAttachmentClassSpec struct {
 	// LiveMigration is the class's policy: its interfaces migrate live only
 	// if it is true and their provider allows it too.
 	LiveMigration bool
+	// HostFencing is Required or NotRequired; empty means Required: no grant
+	// of the class is created while its plugin does not declare
+	// address-fencing.
+	HostFencing HostFencing
 	// DeviceKinds restrict the device kinds; empty allows any kind the
 	// plugin and the host's MachineRuntime share.
 	DeviceKinds []DeviceKind
