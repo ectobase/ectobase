@@ -127,7 +127,7 @@ var _ = Describe("switch-over and release", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-web"}},
 			Spec: runtimev1alpha1.FenceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
-				Epoch:      1, Reason: runtimev1alpha1.FenceReasonHostLost,
+				Epoch:      1, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: []string{"10.0.0.1"},
 				Network:   &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", UpToEpoch: 1, Interfaces: []string{"eth0"}},
 				Enforcers: []string{b.plugin},
 			},

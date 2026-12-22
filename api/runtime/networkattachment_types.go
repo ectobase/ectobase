@@ -14,11 +14,12 @@ import (
 type HostFencing string
 
 const (
-	// HostFencingRequired: a Fence of a lost host is Enforced for the grant only
-	// once its plugin cut the host off by its addresses.
+	// HostFencingRequired: a HostLost Fence is Enforced for the grant only once
+	// its plugin cut the host off by its addresses. A CellLost Fence does not
+	// wait for that: the operator confirmed the exclusion of the cell.
 	HostFencingRequired HostFencing = "Required"
-	// HostFencingNotRequired: a plugin that does not declare
-	// address-fencing enforces such a Fence without cutting the host off.
+	// HostFencingNotRequired: such a Fence is Enforced though the host was not
+	// cut off, which its enforcer entry then says.
 	HostFencingNotRequired HostFencing = "NotRequired"
 )
 

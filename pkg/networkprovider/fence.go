@@ -90,11 +90,9 @@ func (l *machineLocks) lock(uid types.UID) func() {
 // the error, and retries after the resync interval. So does a Fence that
 // covers a grant another registration of the plugin may still hold (see
 // unconfirmed): this provider's backend cannot fence it. And so does the
-// Fence of a lost host that names its addresses, while the backend does not
-// declare address-fencing and an interface needs the host cut off (see
-// requiresHostFencing): the interfaces are fenced as they can be, and the
-// recovery waits. Without such an interface the Fence is Enforced, and its
-// message says that the host was not cut off.
+// HostLost Fence that did not cut the host off at the network, for whatever
+// reason, while an interface needs it (see notCutOff): the interfaces are
+// fenced as they can be, and the recovery waits.
 func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	f := &runtimev1alpha1.Fence{}
 	err := r.Get(ctx, req.NamespacedName, f)
@@ -144,19 +142,42 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, err.Error())
 	}
 	message := fmt.Sprintf("fenced %d interface(s) of machine %s", len(Interfaces(f, r.plugin)), f.Spec.MachineRef.Name)
-	switch {
-	// No host to cut off, or cut off by its addresses.
-	case !lifecycle.HostIsLost(f.Spec.Reason) || addresses && len(f.Spec.HostAddresses) > 0:
-	case addresses:
-		message += "; the lost host was not cut off at the network: the Fence names no address of it"
-	default:
-		message += fmt.Sprintf("; the lost host was not cut off at the network: network plugin %s does not declare address-fencing", r.plugin)
-		if required := requiresHostFencing(f, r.plugin, grants); len(required) > 0 && len(f.Spec.HostAddresses) > 0 {
-			message += fmt.Sprintf(", which interface(s) %s require (hostFencing)", strings.Join(required, ", "))
+	if why := notCutOff(f, r.plugin, addresses); why != "" {
+		message += "; " + why
+		if required := requiresHostFencing(f, r.plugin, grants); len(required) > 0 && f.Spec.Reason != runtimev1alpha1.FenceReasonCellLost {
+			message += fmt.Sprintf(". Its interface(s) %s require that (hostFencing). To recover by hand: make sure that the host is off, annotate the Machine %s=%d, then delete this Fence",
+				strings.Join(required, ", "), computev1alpha1.AnnotationRecover, f.Spec.Epoch)
 			return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, message)
 		}
 	}
 	return res, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced, message)
+}
+
+// notCutOff says that f, the Fence of a lost host, did not cut the host off
+// at the network, and why: the backend of plugin does not fence by address
+// (addressFencing), or f names no address. It is "" when f did, or when its
+// host is not lost.
+//
+// A CellLost Fence exists only once the operator confirmed the exclusion of
+// the cell for that loss (the lifecycle controller's createFence). That
+// confirmation stands for the network's cut, so such a Fence never waits
+// for one.
+func notCutOff(f *runtimev1alpha1.Fence, plugin string, addressFencing bool) string {
+	var why []string
+	if !addressFencing {
+		why = append(why, fmt.Sprintf("network plugin %s does not declare address-fencing", plugin))
+	}
+	if len(f.Spec.HostAddresses) == 0 {
+		why = append(why, "the Fence names no address of the host (it reported none, or a host that is not lost reports them too)")
+	}
+	if !lifecycle.HostIsLost(f.Spec.Reason) || len(why) == 0 {
+		return ""
+	}
+	msg := "the lost host was not cut off at the network: " + strings.Join(why, ", and ")
+	if f.Spec.Reason == runtimev1alpha1.FenceReasonCellLost {
+		msg += "; the operator's confirmation of the cell's exclusion stands for it"
+	}
+	return msg
 }
 
 // fence makes the plugin's Fence calls of f. For the Fence of a lost host it

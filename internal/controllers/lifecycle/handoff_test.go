@@ -115,7 +115,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 	It("rolls an attempt whose target's host is lost forward when the source reports Succeeded, then recovers the new epoch", func() {
 		m := newMachine("small")
 		handedOff(m, nil)
-		reflectOnto("web.e2", reflection{host: "host-2", migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web.e2"},
+		reflectOnto("web.e2", reflection{host: "host-2", addresses: []string{hostAddress}, migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web.e2"},
 			conditions: []*metav1ac.ConditionApplyConfiguration{
 				condition("web.e2", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
 			}})

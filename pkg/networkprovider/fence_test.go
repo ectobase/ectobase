@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
@@ -176,7 +177,7 @@ var _ = Describe("fences", func() {
 		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
 		grant(b, ns, 3, "eth1", "") // empty means Required
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1"}, b.plugin)
-		failed(f, b.plugin, "the lost host was not cut off", b.plugin+" does not declare address-fencing", "interface(s) eth1 require")
+		failed(f, b.plugin, "the lost host was not cut off", b.plugin+" does not declare address-fencing", "interface(s) eth1 require", "annotate the Machine "+computev1alpha1.AnnotationRecover+"=3, then delete this Fence")
 		withoutAddress(b)
 		Consistently(func(g Gomega) {
 			g.Expect(entryOf(g, f, b.plugin).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
@@ -197,11 +198,58 @@ var _ = Describe("fences", func() {
 		ns := newNamespace()
 		b.start()
 		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
-		f := newFence(ns, 3, runtimev1alpha1.FenceReasonCellLost, []string{"10.0.0.1"}, b.plugin)
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1"}, b.plugin)
 		failed(f, b.plugin, "interface(s) eth1 require")
 	})
 
-	It("enforces a Fence without host addresses, whatever its grants require, and says so for a lost host", func() {
+	It("reports Failed for a lost host the Fence names no address of, while a grant requires host fencing, though the backend declares it", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
+		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingRequired)
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, nil, b.plugin)
+		failed(f, b.plugin, "the lost host was not cut off", "names no address of the host", "interface(s) eth1 require",
+			"annotate the Machine "+computev1alpha1.AnnotationRecover+"=3, then delete this Fence")
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).NotTo(ContainSubstring("does not declare"))
+		Consistently(func(g Gomega) {
+			g.Expect(entryOf(g, f, b.plugin).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		withoutAddress(b)
+	})
+
+	It("enforces the Fence of a lost host without an address for grants that do not require host fencing, and says that it was not cut off", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
+		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingNotRequired)
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, nil, b.plugin)
+		enforced(f, b.plugin)
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(And(
+			ContainSubstring("the lost host was not cut off"), ContainSubstring("names no address of the host")))
+	})
+
+	DescribeTable("enforces a CellLost Fence that cut no host off, on the operator's confirmation, though its grants require host fencing",
+		func(declared bool, addresses []string, cause string) {
+			b := newBackend()
+			if !declared {
+				delete(b.network.Capabilities, capability.AddressFencing)
+			}
+			ns := newNamespace()
+			b.start()
+			grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
+			f := newFence(ns, 3, runtimev1alpha1.FenceReasonCellLost, addresses, b.plugin)
+			enforced(f, b.plugin)
+			Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(And(ContainSubstring("the lost host was not cut off"),
+				ContainSubstring(cause), ContainSubstring("the operator's confirmation of the cell's exclusion stands for it")))
+			withoutAddress(b)
+		},
+		Entry("a backend that does not declare address-fencing", false, []string{"10.0.0.1"}, "does not declare address-fencing"),
+		Entry("no address in the Fence", true, nil, "names no address of the host"),
+	)
+
+	It("says nothing of a host for a Fence of no lost host", func() {
 		b := newBackend()
 		delete(b.network.Capabilities, capability.AddressFencing)
 		ns := newNamespace()
@@ -209,9 +257,6 @@ var _ = Describe("fences", func() {
 		manual := newFence(ns, 2, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
 		enforced(manual, b.plugin)
 		Expect(runtimev1alpha1.EnforcerStatus(manual, b.plugin).Message).NotTo(ContainSubstring("not cut off"))
-		lost := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, nil, b.plugin)
-		enforced(lost, b.plugin)
-		Expect(runtimev1alpha1.EnforcerStatus(lost, b.plugin).Message).To(ContainSubstring("the lost host was not cut off"))
 	})
 
 	It("leaves alone a Fence that does not name it", func() {

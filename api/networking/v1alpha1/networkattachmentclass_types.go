@@ -38,10 +38,12 @@ type HostFencing string
 const (
 	// HostFencingRequired: only a plugin that declares address-fencing
 	// (NetworkPlugin.status.capabilities) serves the class. A lost host is
-	// cut off at the network before its Machines run elsewhere.
+	// cut off at the network before its Machines run elsewhere; where it cannot
+	// be, automatic recovery waits for the operator.
 	HostFencingRequired HostFencing = "Required"
-	// HostFencingNotRequired: any plugin serves the class. With one that does
-	// not declare address-fencing, a lost host is not cut off: one that still
+	// HostFencingNotRequired: any plugin serves the class. Machines are
+	// recovered though their lost host was not cut off (its plugin does not
+	// declare address-fencing, or its addresses are not known): one that still
 	// runs may use the same addresses as the Machine recovered elsewhere.
 	HostFencingNotRequired HostFencing = "NotRequired"
 )

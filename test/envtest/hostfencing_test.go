@@ -82,7 +82,8 @@ var _ = Describe("host fencing", func() {
 			c := condition(g, m, computev1alpha1.ConditionRecovery)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-			g.Expect(c.Message).To(ContainSubstring("does not declare address-fencing"))
+			g.Expect(c.Message).To(And(ContainSubstring("does not declare address-fencing"),
+				ContainSubstring("annotate the Machine "+computev1alpha1.AnnotationRecover+"=1, then delete this Fence")))
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
@@ -162,6 +163,7 @@ var _ = Describe("host fencing", func() {
 		addressFencing(false)
 		lostHost, back := waits(m)
 
+		// As the Recovery condition says (see waits).
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 			metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")

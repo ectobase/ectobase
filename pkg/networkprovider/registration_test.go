@@ -60,7 +60,7 @@ var _ = Describe("a grant's registration", func() {
 				runtimev1alpha1.LabelMachineUID: uid}},
 			Spec: runtimev1alpha1.FenceSpec{
 				MachineRef: runtimev1alpha1.MachineReference{Name: na.Labels[runtimev1alpha1.LabelMachine], UID: machineUID(na)},
-				Epoch:      na.Spec.Epoch, Reason: runtimev1alpha1.FenceReasonHostLost, Enforcers: []string{plugin},
+				Epoch:      na.Spec.Epoch, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: []string{"10.0.0.1"}, Enforcers: []string{plugin},
 				Network: &runtimev1alpha1.FenceNetwork{MachineUID: machineUID(na), UpToEpoch: na.Spec.Epoch, Interfaces: []string{na.Spec.Interface}},
 			},
 		}

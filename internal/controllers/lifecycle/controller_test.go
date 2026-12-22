@@ -546,4 +546,46 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "the annotation names an epoch the Machine left")
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
+
+	DescribeTable("holds the recovery of a lost host the network cannot cut off, and lets the operator recover it by hand",
+		func(before func() []string, cause string) {
+			addresses := before()
+			m := newMachine("small") // of class evpn, which requires host fencing
+			requestRecoveryOn("web.e1", "host-1", addresses...)
+			held := func(g Gomega) {
+				e := runtimev1alpha1.EnforcerStatus(fenceOf(g, "web.e1"), "evpn")
+				g.Expect(e).NotTo(BeNil())
+				g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+				c := recoveryOf(g, m)
+				g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
+				g.Expect(c.Message).To(And(ContainSubstring("the lost host was not cut off"), ContainSubstring(cause),
+					ContainSubstring("annotate the Machine "+computev1alpha1.AnnotationRecover+"=1, then delete this Fence")))
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}
+			Eventually(held).Should(Succeed())
+			Consistently(held).WithTimeout(2 * time.Second).Should(Succeed())
+
+			By("doing what the condition says")
+			first := fenceOf(Default, "web.e1")
+			annotate(m, "1")
+			Consistently(held).WithTimeout(2*time.Second).Should(Succeed(), "the annotation alone overrides no Fence")
+			Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.UID).NotTo(Equal(first.UID))
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+				g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			}).Should(Succeed())
+			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+			runs("web.e2")
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
+		},
+		Entry("its host reported no address", func() []string { return nil }, "names no address"),
+		Entry("a host that is not lost reports its only address too", func() []string {
+			newMachineNamed("neighbour", "small")
+			asBroker("neighbour.e1", runtimeac.MachineInstanceStatus().WithHost("host-2").WithHostAddresses(hostAddress))
+			return []string{hostAddress}
+		}, "names no address"),
+	)
 })
