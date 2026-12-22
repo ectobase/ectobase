@@ -24,7 +24,7 @@ a name inherits nothing. Host groupings inside a cell stay the cell's own
 until a capability contract exposes them (a cell-local resource such as a
 host group, if ever needed).
 
-## M2: disconnected operation
+## M2: disconnected operation (done)
 
 A cell gets the minimal execution authority it needs while central is
 unreachable: it keeps guests running, observes and cleans up, and refuses
@@ -38,14 +38,20 @@ its broker is synchronized with central, gates every binding and
 activation in the cell; central declares a cell's loss by a marker on its
 heartbeat Lease; a Lost cell's Machines wait for the operator's
 confirmation of that loss, and its readmission is explicit. The
-end-to-end scenarios follow.
+end-to-end suite demonstrates it (CentralLoss, CellDisconnect).
 
-## M3: cell assignment
+## M3: cell assignment and delivery boundary (done)
 
-Central assigns each Machine to a cell explicitly, and the boundary of
-what central delivers to a cell is clear: which objects, under which
-authority, and what the cell reports back. Today the assignment is the
-committed `spec.cellRef` of each instance and grant.
+The committed, immutable `spec.cellRef` of each MachineInstance (the
+cell's name and UID) is the authoritative cell assignment, and grants
+follow it; there is no separate assignment resource. Central enforces
+the contract (only central commits, nothing changes a commitment, a move
+is a new instance at the next epoch, a recreated cell inherits nothing,
+and an assignment alone authorizes no execution), and the boundary of
+what the broker delivers to a cell and reflects back is documented and
+held by central's admission and storage boundary (architecture,
+Sections 4.2 and 7.3). The end-to-end suite checks the isolation with
+the broker's own credential, across a cross-cell move too.
 
 ## M4: provider modularity
 
@@ -61,6 +67,14 @@ The cell runs its own lifecycle: a cell-owned lifecycle record, the
 Reserve/Commit allocation protocol, and stronger execution authority, so
 that a cell can recover and move Machines within its assignment without
 central (architecture, Sections 7.1 to 7.4).
+
+Revisit a separate cell assignment resource (a `CellAssignment`) only if
+autonomous cell-local lifecycle needs an ownership lifetime independent
+of a MachineInstance: ownership across several local instance epochs, a
+delegated budget or set of permitted operations, autonomous host
+recovery without a central replacement instance, or a durable cross-cell
+transfer record. Even then, consider extending Machine or MachineInstance
+first.
 
 ## M6: engineering preview
 

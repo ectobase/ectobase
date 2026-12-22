@@ -1,7 +1,3 @@
-
-M2 changes what CellLoss shows: core no longer recovers a Lost cell's
-Machines on its own (see the known limitations); the end-to-end suite
-follows with a disconnected-cell scenario.
 # The cell PoC
 
 Ectobase is a proof of concept. Milestone M1, the cell PoC, runs the
@@ -14,18 +10,18 @@ says what works, how to run it, and what does not work yet. The
 ## What works
 
 The end-to-end suite, [ectobase-e2e](https://github.com/ectobase/ectobase-e2e),
-is M1's acceptance test. Its scenarios run in order on one environment:
+is the PoC's acceptance test (milestones M1 to M3). Its scenarios run in order on one environment:
 
 | Scenario | What it shows |
 |---|---|
 | Environment | Every host is Ready through its cell. Each cell reaches only its own cell-apiserver and central's external endpoint: not the Kubernetes that hosts it, not central's in-cluster Services, not the other cell. |
 | GoldenPath | A Machine with a Network, a boot Volume imported from an OCI disk artifact, DHCP, host binding and ping; its data survives a power cycle. |
-| CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell's principal reads and writes only the objects assigned to its own cell. |
+| CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell's principal, with the token its broker uses, reads and writes only the objects assigned to its own cell: not another cell's grants or the volume credentials in them, and no cell changes a committed assignment. |
 | DrainOffline | A Machine moves offline to another host, and a host drain moves a Machine offline. |
 | OfflineMigration | A data volume added to a running VM is staged (not hot-plugged), is present after an offline move, and is then hot-unplugged. |
-| CentralLoss | Central's apiserver and controller manager are down for three minutes. The VMs keep running, a cell's broker and a computelet restart meanwhile, reconciliation resumes afterwards, and nothing moves. |
+| CentralLoss | Central as a whole is down for five minutes (its endpoint, apiserver and controller manager). The VMs keep running, a cell's broker and a computelet restart meanwhile, every cell's execution authority runs out and comes back on its own afterwards, reconciliation resumes, nothing moves, and a power cycle completes. |
 | HostLoss | A host loses its cell-apiserver (a partition): it is fenced, its Machine recovers elsewhere, and the VM left on it is cut off. |
-| CellLoss | An offline move across cells, then the loss of cell-b (its broker stopped) and recovery into cell-a. |
+| CellDisconnect | An offline move across cells to cell-b, after which the moved instance and its grants are cell-b's alone and the retired ones are gone for cell-a; then cell-b is partitioned from central past its grace: it is Lost, its VM runs on, nothing recovers until an operator confirms the loss, and a readmission gives cell-b its authority back. |
 | Cleanup | No leaked holders in central, the cells' allocation records, Ceph or the hosts. |
 
 Placement is direct (M1.5): central selects a `ComputeCell` by its labels,
@@ -33,6 +29,20 @@ the Machine's `cellSelector`, its grants' allowed topology, the cell's
 network profiles and its capacity per class, and commits the Machine's
 instance and grants to it by name and UID; the cell selects the host.
 There is no `MachinePool`.
+
+## Cell assignment and the delivery boundary
+
+The committed `spec.cellRef` of a Machine's instance (name and UID) is
+its cell assignment (M3; [architecture, Section 7.3](architecture.md#cell-assignment)).
+Central alone commits it, and nobody changes it: a move is a new instance
+at the next epoch. The instance's grants follow it to the same cell. A cell
+reaches in central exactly what is committed to it, reads its instances
+and writes only their status, and a cell recreated under a name inherits
+nothing. An assignment starts nothing by itself: the cell also needs its
+execution authority, the instance's epoch and role, and Ready grants.
+What the broker delivers to a cell and reflects back is the table in
+[Section 4.2](architecture.md#delivery-boundary). There is no separate
+assignment resource.
 
 ## Running it
 
