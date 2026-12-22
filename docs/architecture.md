@@ -764,10 +764,36 @@ The runtime API persists desired work and observed results. ERI is the gRPC cont
 | NetworkPlugin | Computelet to the network host agent for a compatible network device. Its requests name the host | `Attach`, `Promote`, `Detach` |
 | NetworkRuntime | [The network provider library](../pkg/networkprovider/doc.go) to provider authority after host binding, during transfer and at release, and per-host readiness | `Commit`, `Withdraw`, `Promote`, `Fence`, `Unfence`, `AssessHosts` |
 | VolumePlugin | Computelet to the storage host agent for a usable disk. Its requests name the host | `Stage`, `Promote`, `Unstage` |
-| VolumeRuntime | [The volume provider library](../pkg/volumeprovider/doc.go) to storage authority for durable data and grants, and per-host readiness | `CreateVolume`, `ExpandVolume`, `DeleteVolume`, `Publish`, `Unpublish`, `Promote`, `Fence`, `Unfence`, `AssessHosts` |
+| VolumeRuntime | [The volume provider library](../pkg/volumeprovider/doc.go) to storage authority for durable data and grants, and per-host readiness | `CreateVolume`, `ExpandVolume`, `DeleteVolume`, `Publish`, `AuthorizeHost` (not implemented yet), `Unpublish`, `Promote`, `Fence`, `Unfence`, `AssessHosts` |
 | KeyManagement | Contract for wrapped keys and holder lifecycle. End-to-end encryption support still needs provider integration | `WrapKey`, `UnwrapKey`, `Promote`, `ReleaseKey`, `Fence`, `Unfence` |
 
 **Identity across retries.** [Computelet requests](../pkg/computelet/requests.go) use the central MachineInstance UID for the runtime ID and the Machine UID for stable identity. Attachment IDs are original grant UIDs. The network subject is (Machine UID, interface name) at the Machine epoch. The storage subject is the Volume UID with a [separately allocated attachment epoch](../internal/controllers/instance/allocate.go). A disk can outlive a Machine. Never order disk access by comparing epochs from different Machines. Keep the same IDs on retries, reject conflicting reuse and retain stale-holder tombstones across restarts. `Unfence` must never resurrect a retired holder.
+
+**Identity lifetimes.** Each identity in the contract names one thing for one lifetime. None stands in for another.
+
+| Identity | Names | Ends when | Carried by |
+|---|---|---|---|
+| Provider registration UID | One logical provider installation | Its `VolumePool` or `NetworkPlugin` is deleted. Registered again under the name, it is another provider | `spec.storageProviderRef`, `spec.pluginRef`, a report's `spec.providerRef` |
+| Provider process instance ID | One process lifetime of an endpoint | The process exits | `GetInfoResponse.instance_id`, `ProbeResponse.instance_id` |
+| Host UID | One host incarnation | The `Host` is deleted. A host recreated under its name and address is another one | `hostRef.uid`, `HostIncarnation.uid` |
+| Attachment ID | One logical attachment: the central grant's UID | The grant is released | `attachment_id` |
+| Binding revision | One committed binding of an attachment to a host | Never reused: another binding takes a higher revision | `status.hostBinding.revision`, `authorization.bindingRevision`, `binding_revision` |
+
+A provider process restart invalidates no attachment, binding or authorization, so none of them is keyed on an instance ID or compared with one. An instance ID has two uses: a caller that cached a `GetInfo` answer reads it again, and an operator sees that a process restarted.
+
+**Capability, readiness, authorization.** These are three separate answers, and no field gives two of them. A capability (Identity capabilities, `status.capabilities`, a plugin's drivers) is what an implementation supports, and losing a backend never removes one. Readiness (`Probe`, `AssessHosts`, a `Ready` condition) is whether it can provide that now. An authorization (`AuthorizeHost`, the `Authorized` condition, the host-scoped refusals) is whether one operation is permitted. A provider that is not ready may refuse an operation for that reason, but a refusal makes the provider neither unready nor less capable.
+
+**Host-scoped authorization (defined, not implemented yet).** The contract separates preparing a volume grant from permitting its use. `Publish` prepares it. The cell commits the instance to a host, and its broker records that on the central grant as `status.hostBinding`, with a revision that increases with every other binding. The volume provider then calls `AuthorizeHost` for exactly that binding, and stores the answer as `status.authorization` only while the grant still shows the binding it asked for. The API server refuses any other write, so a delayed answer cannot replace a newer binding's.
+
+| `AuthorizeHost` request, against the provider's record | Answer |
+|---|---|
+| Same revision, host and intent | The same credential |
+| Older revision | `STALE_BINDING_REVISION` |
+| Same revision, another host or intent | `BINDING_REVISION_CONFLICT` |
+| Newer revision, previous credential revoked and its sessions excluded | A new credential |
+| Newer revision, before that | `PREVIOUS_BINDING_NOT_REVOKED`, and the caller repeats |
+
+The request carries the Machine epoch and the volume epoch as separate fields, each compared only with its own resource. Central trusts the cell's authenticated broker for the committed binding, and checks that the host is one that the cell lists. A backend that scopes a credential by network address (Ceph's `/32` or `/128`) scopes a source and not a Host UID: it cannot tell two incarnations at one address apart. Credentials are therefore unique per attachment and binding, a rebind revokes and excludes the previous one first, and the cell authorizer delivers one only to the incarnation it was given for. A credential that may have been used needs the backend's exclusion before the volume is reassigned; a refusal alone never interrupts a running workload.
 
 **Device negotiation.** Compare Identity capabilities with the actual grant and host. ERI can describe TAP, vhost-user, VF, vDPA and macvtap, plus block paths, vhost-user block sockets, native storage connections and empty disks. The [Cloud Hypervisor provider](https://github.com/ectobase/ectobase-provider-cloud-hypervisor#readme) supports a subset. Its Ceph path uses [krbd](https://github.com/ectobase/ectobase-provider-ceph#readme) block devices. Exclude unsupported combinations before binding and handle `UNSUPPORTED` at execution. The DevicePlugin sketch above is an extension.
 
