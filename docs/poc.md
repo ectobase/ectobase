@@ -88,7 +88,8 @@ Central admits a provider's facts only from the identity an operator
 registered for it ([Provider identities](deployment.md#provider-identities)):
 a ServiceAccount in `ectobase-providers`, by name and UID, named in the
 `spec.identityRef` of the provider's VolumePool (Ceph) or NetworkPlugin
-(evpn, `evpn.ectobase.dev`). The suite creates the ServiceAccounts and
+(evpn, `evpn.ectobase.dev`). Core's chart brings the namespace and the
+providers' rights. The suite creates the ServiceAccounts and
 the registrations before it installs the provider charts; neither chart
 does it yet. The Cloud Hypervisor runtime runs inside the cell, on each
 host, and has no central identity.
@@ -110,31 +111,48 @@ on the target. Scratch disks (`emptyDisk`) do not survive a move.
   (cloud-hypervisor#9463; see the provider's operations guide, *Known
   issue: the device_tree deadlock*). Ceph's writer handoff and evpn's
   identity transfer are not qualified either.
-- **Provider readiness is opt-in and no provider implements it.** Core
-  checks per-host provider reports only for a VolumePool or NetworkPlugin
-  with `spec.hostReadiness: Required`
-  ([Provider readiness and placement](deployment.md#provider-readiness-and-placement)).
-  No provider implements `AssessHosts`, so leave it unset; the machine
-  runtime's readiness takes no part in placement.
+- **Core and the providers change together.** Core's M4 contracts have no
+  compatibility with older providers: a provider must implement
+  `AssessHosts` or nothing that uses it is placed
+  ([Provider readiness and placement](deployment.md#provider-readiness-and-placement)),
+  a volume provider must implement `AuthorizeHost` and return no
+  credential from `Publish`, and a network provider must declare
+  `eri.ectobase.dev/address-fencing` or its class must say
+  `hostFencing: NotRequired`. Each provider's repository says which core
+  it needs.
+- **A refusal does not always name the provider.** When a provider is out
+  on every host of a cell, central refuses the cell without saying which
+  one it is.
 - **Uncertain operations need an operator.** No provider declares
   `eri.ectobase.dev/safe-retry`. A call whose outcome the computelet does
   not know (for example a `CreateMachine` whose answer was lost) keeps
   the host quarantined until it resolves on its own or an operator runs
   `ectobase-computelet journal resolve`
   ([Uncertain operations](operations.md#uncertain-operations-and-foreign-machines)).
-- **Ceph issues credentials at Publish, before Stage.** A host that was
-  given a volume's cephx key can still map the image after an integrity
-  incident opens, until Stage refuses it. Deferred authorization is not
-  built; host-wide fences are still enforced through the cluster-wide
-  blocklist.
+- **An authorized host keeps its credential.** The volume credential is
+  issued only for the host an instance is bound to
+  ([Host authorization](deployment.md#host-authorization)). A later
+  refusal takes it out of the API, not away from a host that already used
+  it: only the storage backend's exclusion does that. What Ceph does is in
+  the Ceph provider's operations guide.
+- **Providers of one kind are not separated from each other.** They share
+  one ClusterRole, so a volume provider can read another pool's grants,
+  credentials included, and write their status; the same holds for network
+  providers' grants. A volume provider does not check that a grant is of
+  its pool's present registration either: do not recreate a VolumePool that
+  has volumes.
+- **A lost host is not always cut off at the network.** With
+  `hostFencing: NotRequired`, a lost host that still runs may use the same
+  MAC and IP address as the recovered Machine
+  ([Host fencing at the network](deployment.md#host-fencing-at-the-network)).
 - **evpn fences the control plane, not the data plane.** A Fence
   withdraws routes, but a lost host can still send VXLAN frames to MACs it
   knows (there are no underlay ACLs), and a stale route can stay at the
   reflectors for up to 30 s after a leader handover (the evpn provider's
   operations guide, *Known gaps*).
-- **Host-scoped ERI fields are not enforced.** The computelet sends its
-  host on evpn's Attach/Promote and Ceph's Stage/Promote; the providers
-  accept and ignore it, since they do not learn the committed host binding.
+- **Core does not check a network binding against its host.** It passes the
+  binding and the committed host to the network provider, and checking one
+  against the other is the provider's part.
 - **Lost-host readmission is manual.** A lost host's record stays
   quarantined until `spec.lostQuarantineUntil` passes or a cell admin
   lowers it after checking that the old incarnation is fenced
@@ -144,10 +162,6 @@ on the target. Scratch disks (`emptyDisk`) do not survive a move.
   one host satisfies every capability an instance asks for at once. Such
   an instance is placed on the cell and then waits there unbound
   (`HostScheduled=False`).
-- **A VolumePool must be created with its `identityRef`.** Registering
-  the identity in a later update of a pool created without it leaves the
-  provider's first apply owning the field, central refuses it, and the
-  pool's status is never reported. The same holds for a NetworkPlugin.
 - **Disconnected operation is minimal (M2).** Without central, running
   VMs keep running, and a cell's broker and computelets restart without
   disturbing them. A cell starts new execution only under the execution
