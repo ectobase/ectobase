@@ -122,6 +122,14 @@ func grantRows[S any](t *testing.T, g grants[S]) {
 			// so a target needs an active holder at a lower epoch.
 			reason(t, g.newSubject(t), unique("b"), 2, target, eristatus.ReasonModeConflict, acq+" b@2 MIGRATION_TARGET with no active holder")
 		})
+		t.Run("an unpromoted MIGRATION_TARGET's re-"+acq+" as ACTIVE is CONFLICT", func(t *testing.T) {
+			// ERI spec §3 rule 4: an ACTIVE acquire accepted at a target's
+			// epoch proves its Promote, which core promotes the guest on.
+			s, b := g.newSubject(t), unique("b")
+			ok(t, s, unique("a"), 1, active, acq+" a@1 ACTIVE")
+			ok(t, s, b, 2, target, acq+" b@2 MIGRATION_TARGET")
+			reason(t, s, b, 2, active, eristatus.ReasonConflict, "re-"+acq+" of the unpromoted b@2 as ACTIVE")
+		})
 	}
 
 	t.Run("a second MIGRATION_TARGET is CONFLICT", func(t *testing.T) {
