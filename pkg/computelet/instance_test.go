@@ -119,7 +119,8 @@ var _ = Describe("instance reconciler", func() {
 			Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
 			// Ready as an active holder's: its provider handed it over (see
 			// handoffPending).
-			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context"), Conditions: handedOverNow()}
+			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context"), Conditions: handedOverNow(),
+				CommittedEpoch: inst.Spec.Epoch}
 			Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		}
 		for _, vol := range inst.Spec.Volumes {

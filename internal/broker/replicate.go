@@ -105,6 +105,9 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 	st := runtimeac.NetworkAttachmentStatus().
 		WithPhase(na.Status.Phase).
 		WithContext(na.Status.Context...)
+	if na.Status.CommittedEpoch > 0 {
+		st.WithCommittedEpoch(na.Status.CommittedEpoch)
+	}
 	if c := readyCondition(na.Status.Conditions); c != nil {
 		st.WithConditions(c)
 	}

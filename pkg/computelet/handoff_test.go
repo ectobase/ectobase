@@ -26,6 +26,18 @@ func TestPromoteWaitsForTheProvidersHandoff(t *testing.T) {
 		"a volume whose Ready is False": func(h *harness) {
 			setVolumeReady(t, h, "web.root", runtimev1alpha1.ReasonConflict)
 		},
+		// Ready, reason Ready, as its provider reports a grant it prepared,
+		// before any Commit: no ACTIVE Commit at its epoch yet.
+		"an interface prepared, not committed at its epoch": func(h *harness) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			if err := h.r.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.eth0"}, na); err != nil {
+				t.Fatal(err)
+			}
+			na.Status.CommittedEpoch = 0
+			if err := h.r.Status().Update(t.Context(), na); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"an interface still a target's": func(h *harness) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			if err := h.r.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.eth0"}, na); err != nil {
@@ -56,6 +68,10 @@ func TestPromoteWaitsForTheProvidersHandoff(t *testing.T) {
 			}
 			na.Spec.Mode = runtimev1alpha1.GrantModeActive
 			if err := h.r.Update(t.Context(), na); err != nil {
+				t.Fatal(err)
+			}
+			na.Status.CommittedEpoch = 2
+			if err := h.r.Status().Update(t.Context(), na); err != nil {
 				t.Fatal(err)
 			}
 			h.reconcileOK(t)

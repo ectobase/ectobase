@@ -922,7 +922,10 @@ var errHandoffPending = errors.New("waiting for the providers' handoff")
 // grant reports MigrationTarget until its provider's ACTIVE Publish (a
 // volume) or Commit (a network) succeeded, which follows the provider's
 // own Promote of a held target: the writer handoff of a volume (§4.24),
-// the identity transfer of a network attachment. Partial handoff keeps the
+// the identity transfer of a network attachment. A network grant must also
+// show its committedEpoch at its epoch, which the ACTIVE Commit writes with
+// that Ready: its provider reports Ready, reason Ready, already once it
+// prepared the grant, before any Commit. Partial handoff keeps the
 // guest paused: no plugin and no runtime Promote is issued.
 func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) string {
 	var pending []string
@@ -931,7 +934,10 @@ func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runt
 		return mode == runtimev1alpha1.GrantModeActive && ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == runtimev1alpha1.ReasonReady
 	}
 	for _, iface := range inst.Spec.Interfaces {
-		if na := nets[iface.AttachmentName]; !handedOver(na.Spec.Mode, na.Status.Conditions) {
+		// A network grant is Ready with reason Ready once prepared, before any
+		// Commit (networkprovider's prepared): only its committedEpoch, written
+		// with the Ready of its ACTIVE Commit, shows the handoff.
+		if na := nets[iface.AttachmentName]; !handedOver(na.Spec.Mode, na.Status.Conditions) || na.Status.CommittedEpoch != na.Spec.Epoch {
 			pending = append(pending, "interface "+iface.Name)
 		}
 	}

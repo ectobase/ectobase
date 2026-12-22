@@ -90,6 +90,9 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 	for _, m := range mutate {
 		m(na)
 	}
+	if na.Status.CommittedEpoch == 0 {
+		na.Status.CommittedEpoch = na.Spec.Epoch // committed at its epoch (see handoffPending)
+	}
 	return na
 }
 
