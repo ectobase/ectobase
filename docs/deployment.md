@@ -1101,11 +1101,18 @@ An instance that waits shows `HostScheduled=False` on its Machine:
 The reasons a message gives for a provider are `ProviderNotRegistered`,
 `NoProviderReport`, `StaleProviderReport`, `ProviderNotReady`,
 `ExclusionUndeclared` and `FenceIntegrityUnhealthy`.
-The instance is placed once a report changes for the better. Running
+A volume grant whose VolumePool is not registered fits no host either:
+`ProviderIneligible` with `ProviderNotRegistered`, naming the pool.
+The instance is placed on its own once a report changes for the better, or
+once the pool is registered and its provider has assessed the hosts. Running
 instances are never disturbed. When a provider is out on every host of a
 cell, central can refuse the cell without naming that provider; the
 reports show it (`kubectl get hostproviderstatuses`). Lost-host readmission
 stays manual wherever storage eligibility cannot be established.
+
+Central projects, on each ComputeCell's `status.providers`, the providers
+that apply to the cell (reachable VolumePools, the network plugins of its profiles, the providers of its grants and of the Fences of its instances);
+a cell's broker reads them there and reads no provider object.
 
 ### Host authorization
 
@@ -1142,13 +1149,23 @@ declaring the capability afterwards, the recovery of a Machine that
 requires it waits ([A recovery that waits for the
 network](operations.md#a-recovery-that-waits-for-the-network)).
 
-A host is cut off by its storage addresses. A lost host that reported none
-(`--storage-address`) is not cut off at the network, whatever the class
-says; the Fence is `Enforced` and says so.
+How far the cut goes is the provider's to say. evpn withdraws the lost
+host's routes, but does not stop it from sending ([The cell
+PoC](poc.md#known-limitations)). The provider knows the host by the
+addresses in its `--storage-address`, which for evpn must include the
+host's VTEP address. The Fence names none if the host reported none, or
+only addresses that a host which is not lost reports too: nothing is cut
+off then, and with `Required` the recovery waits.
 
-Central projects, on each ComputeCell's `status.providers`, the providers
-that apply to the cell (reachable VolumePools, the network plugins of its profiles, the providers of its grants and of the Fences of its instances);
-a cell's broker reads them there and reads no provider object.
+The loss of a whole cell (`CellLost`) waits for no cut: the operator's
+[confirmation of its exclusion](#execution-authority-and-a-cells-loss)
+stands for it, and the Fence says so. Nor does a recovery an operator asks
+for by hand: its `Manual` Fence cuts the host off if it is known to be lost,
+and is `Enforced` either way.
+
+A host that a provider cut off is not Ready for that provider until its
+fence ends: it takes no new Machine that needs the provider, even once it is
+back. When the fence ends is the provider's to say.
 
 ## RBAC
 
