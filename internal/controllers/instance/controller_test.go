@@ -572,6 +572,30 @@ var _ = Describe("instance controller", func() {
 		}).Should(Succeed())
 	})
 
+	It("names the storage provider of a grant whose pool is registered only later, woken by the registration", func() {
+		poolName := "late-" + ns.Name
+		place := storageac.Volume("web-0-root", ns.Name).WithStatus(storageac.VolumeStatus().
+			WithVolumePoolRef(storageac.LocalObjectReference().WithName(poolName)))
+		Expect(k8sClient.Status().Apply(ctx, place, client.FieldOwner("test-volume-scheduler"), client.ForceOwnership)).To(Succeed())
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web-0.e1.root"), va)).To(Succeed())
+			g.Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumePool, poolName))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web-0.e1.root"), va)).To(Succeed())
+			g.Expect(va.Spec.StorageProviderRef).To(BeNil(), "the pool is not registered")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		pool := &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: poolName}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, pool)
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web-0.e1.root"), va)).To(Succeed())
+			g.Expect(va.Spec.StorageProviderRef).To(Equal(&runtimev1alpha1.StorageProviderReference{Name: poolName, UID: pool.UID}))
+		}).Should(Succeed())
+	})
+
 	It("shows a binding conflict of a current-epoch network grant on the Machine, until it is gone", func() {
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web-0.e1.eth1"), na).Should(Succeed())

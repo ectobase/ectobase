@@ -574,7 +574,8 @@ func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoc
 // every Machine with an interface of it (a class created late clears
 // NetworkReady=False/ClassNotFound). A NetworkPlugin registered maps to every
 // Machine with an interface of a class it serves (NetworkReady=False/
-// NoProvider).
+// NoProvider). A VolumePool registered maps to every Machine with a grant
+// that waits for it (HostScheduled=False).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
@@ -665,6 +666,23 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return classUsers(ctx, classes)
 	})
+	// A VolumePool registered maps to the Machines whose grants wait for it
+	// to name their storage provider (see storageProviders): without one they
+	// fit no host. A grant the cache does not show yet enqueues its Machine
+	// itself.
+	volumePoolToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		vas := &runtimev1alpha1.VolumeAttachmentList{}
+		if err := r.List(ctx, vas, client.MatchingLabels{storagev1alpha1.LabelVolumePool: obj.GetName()}); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range vas.Items {
+			if vas.Items[i].Spec.StorageProviderRef == nil {
+				reqs = append(reqs, machineOf(&vas.Items[i])...)
+			}
+		}
+		return reqs
+	})
 	// Only its registration matters, never its status.
 	registered := builder.WithPredicates(predicate.Funcs{
 		UpdateFunc: func(event.UpdateEvent) bool { return false },
@@ -681,6 +699,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&computev1alpha1.MachineClass{}, classToMachines).
 		Watches(&networkingv1alpha1.NetworkAttachmentClass{}, networkClassToMachines).
 		Watches(&networkingv1alpha1.NetworkPlugin{}, networkPluginToMachines, registered).
+		Watches(&storagev1alpha1.VolumePool{}, volumePoolToMachines, registered).
 		Complete(r)
 }
 
