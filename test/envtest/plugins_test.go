@@ -488,7 +488,8 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(err.Error()).To(ContainSubstring(`"slice-nope"`))
 	})
 
-	It("reports NoProvider for a grant whose plugin no networkprovider serves", func() {
+	It("reports NoProvider for a grant whose plugin is registered and no networkprovider serves", func() {
+		testenv.RegisterNetworkPlugin(ctx, central, centralCfg, "ghost.test", "ghost.test")
 		newClass("slice-ghost", "ghost.test")
 		m := newMachine("ghosted", "slice-ghost")
 		Eventually(func(g Gomega) {
