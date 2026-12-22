@@ -5556,16 +5556,9 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							Format:  "",
 						},
 					},
-					"plugin": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Plugin is the network plugin that realizes the grant on a host, pinned from the interface's NetworkAttachmentClass at its first grant, and from its previous grant at later epochs. Immutable.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 					"pluginRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PluginRef is the NetworkPlugin that serves the grant, by name (that of Plugin) and UID: set once and immutable, as a volume grant's storageProviderRef.",
+							Description: "PluginRef is the NetworkPlugin that serves the grant, by name (the plugin that realizes it on a host) and UID. It is pinned from the interface's NetworkAttachmentClass at its first grant, and from its previous grant at later epochs. Set once and immutable, as a volume grant's storageProviderRef; a grant without one fits no host.",
 							Ref:         ref(runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName()),
 						},
 					},
@@ -5576,7 +5569,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Selectors are the class's CEL selectors, pinned with Plugin: every one must be true for the host's plugin. Immutable.",
+							Description: "Selectors are the class's CEL selectors, pinned with PluginRef: every one must be true for the host's plugin. Immutable.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -5594,7 +5587,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "DeviceKinds restrict the device kinds, pinned with Plugin; empty allows any kind the plugin and the host's MachineRuntime share. Immutable.",
+							Description: "DeviceKinds restrict the device kinds, pinned with PluginRef; empty allows any kind the plugin and the host's MachineRuntime share. Immutable.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -5608,7 +5601,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 					},
 					"liveMigration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LiveMigration is the class's policy, pinned with Plugin: the grant migrates live only if this and the provider's status.liveMigration are both true. Immutable.",
+							Description: "LiveMigration is the class's policy, pinned with PluginRef: the grant migrates live only if this and the provider's status.liveMigration are both true. Immutable.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

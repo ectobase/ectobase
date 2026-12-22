@@ -285,14 +285,14 @@ func (r *Reconciler) growNICs(ctx context.Context, inst *runtimev1alpha1.Machine
 	}
 	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, g := range grants {
-		if na, ok := g.(*runtimev1alpha1.NetworkAttachment); ok && na.Spec.Plugin != "" {
+		if na, ok := g.(*runtimev1alpha1.NetworkAttachment); ok && na.Spec.PluginName() != "" {
 			nets[na.Name] = na
 		}
 	}
 	var want []runtimev1alpha1.AllocationInterface
 	for _, f := range inst.Spec.Interfaces {
 		if na := nets[f.AttachmentName]; na != nil {
-			want = append(want, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.Plugin})
+			want = append(want, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.PluginName()})
 		}
 	}
 	defer r.Records.Lock(host.Name)()
@@ -494,7 +494,7 @@ func (r *Reconciler) entryOf(inst *runtimev1alpha1.MachineInstance, nets map[str
 		if !ok {
 			return e, false
 		}
-		e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.Plugin})
+		e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.PluginName()})
 	}
 	return e, true
 }

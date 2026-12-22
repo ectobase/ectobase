@@ -145,8 +145,8 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 //     backend refused its binding
 //
 // The interfaces are named, in the order given. The computelet asks for the
-// Machine's recovery when its host rebinds an interface
-// (RecoveryRequested=BindingChanged); this shows a conflict whatever caused
+// Machine's recovery when its host answers another binding
+// for an interface (RecoveryRequested=BindingChanged); this shows a conflict whatever caused
 // it.
 func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
 	var conflicts, unserved []string
@@ -172,14 +172,22 @@ func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
 }
 
 // ClassNotFound returns the Machine's NetworkReady condition while err names
-// interfaces that have no grant to copy and no NetworkAttachmentClass:
-// False/ClassNotFound, naming each interface and its class. It goes before
+// interfaces that have no grant to copy and no NetworkAttachmentClass, or
+// one whose plugin is not registered: False/ClassNotFound, or
+// False/NoProvider when only plugins are missing, naming each interface with
+// its class or plugin. It goes before
 // what the grants report (see NetworkReady): the pass created none.
 func ClassNotFound(err *ClassNotFoundError) *metav1.Condition {
+	reason := computev1alpha1.ReasonNoProvider
 	msgs := make([]string, 0, len(err.Missing))
 	for _, mc := range err.Missing {
+		if mc.Plugin != "" {
+			msgs = append(msgs, fmt.Sprintf("interface %s: no NetworkPlugin %q is registered, which NetworkAttachmentClass %q names", mc.Interface, mc.Plugin, mc.Class))
+			continue
+		}
+		reason = computev1alpha1.ReasonClassNotFound
 		msgs = append(msgs, fmt.Sprintf("interface %s: NetworkAttachmentClass %q not found, and no earlier grant to copy", mc.Interface, mc.Class))
 	}
 	return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
-		Reason: computev1alpha1.ReasonClassNotFound, Message: strings.Join(msgs, "; ")}
+		Reason: reason, Message: strings.Join(msgs, "; ")}
 }

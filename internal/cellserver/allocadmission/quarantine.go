@@ -152,14 +152,14 @@ func (p *Plugin) consistent(ctx context.Context, rec *runtimeapi.HostAllocation)
 			if g == nil || g.Labels[runtimeapi.LabelHost] == "" {
 				continue
 			}
-			want := runtimeapi.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: g.Spec.Plugin}
+			want := runtimeapi.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: g.Spec.PluginName()}
 			found := false
 			for _, ef := range e.Interfaces {
 				found = found || ef == want
 			}
 			if !found {
 				return fmt.Errorf("interface %s of instance %s/%s, whose grant copy is labelled, is not in its entry on plugin %s",
-					f.Name, inst.Namespace, inst.Name, g.Spec.Plugin)
+					f.Name, inst.Namespace, inst.Name, g.Spec.PluginName())
 			}
 		}
 	}

@@ -36,8 +36,8 @@ func NoProvider(na *runtimev1alpha1.NetworkAttachment, served bool, namespace st
 		return nil
 	}
 	msg := "the grant names no network plugin"
-	if na.Spec.Plugin != "" {
-		msg = fmt.Sprintf("no networkprovider serves plugin %q: no live Lease %s/%s", na.Spec.Plugin, namespace, runtimev1alpha1.ProviderLeaseName(na.Spec.Plugin))
+	if na.Spec.PluginName() != "" {
+		msg = fmt.Sprintf("no networkprovider serves plugin %q: no live Lease %s/%s", na.Spec.PluginName(), namespace, runtimev1alpha1.ProviderLeaseName(na.Spec.PluginName()))
 	}
 	return &metav1.Condition{Type: runtimev1alpha1.ConditionProviderAvailable, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: msg}
 }
@@ -67,9 +67,9 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	now := r.now()
 	served, again := false, time.Duration(0)
-	if na.Spec.Plugin != "" {
+	if na.Spec.PluginName() != "" {
 		lease := &coordinationv1.Lease{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: r.namespace(), Name: runtimev1alpha1.ProviderLeaseName(na.Spec.Plugin)}, lease)
+		err := r.Get(ctx, client.ObjectKey{Namespace: r.namespace(), Name: runtimev1alpha1.ProviderLeaseName(na.Spec.PluginName())}, lease)
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:

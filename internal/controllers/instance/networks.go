@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -17,18 +18,19 @@ import (
 )
 
 // NetworkResolution is what a network grant pins of its interface's
-// NetworkAttachmentClass (network-plugins spec §3.3): the plugin, its
-// selectors, the device kinds and the live-migration policy.
+// NetworkAttachmentClass (network-plugins spec §3.3): the plugin, by the name
+// and UID of its NetworkPlugin, its selectors, the device kinds and the live-migration policy.
 type NetworkResolution struct {
-	Plugin        string
+	PluginRef     runtimev1alpha1.NetworkPluginReference
 	Selectors     []runtimev1alpha1.NetworkPluginSelector
 	DeviceKinds   []runtimev1alpha1.DeviceKind
 	LiveMigration bool
 }
 
-// ResolutionOfClass is what an interface's first grant pins of class.
-func ResolutionOfClass(c *networkingv1alpha1.NetworkAttachmentClass) NetworkResolution {
-	r := NetworkResolution{Plugin: c.Spec.Plugin, LiveMigration: c.Spec.LiveMigration}
+// ResolutionOfClass is what an interface's first grant pins of class, whose
+// plugin is registered with pluginUID.
+func ResolutionOfClass(c *networkingv1alpha1.NetworkAttachmentClass, pluginUID types.UID) NetworkResolution {
+	r := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: c.Spec.Plugin, UID: pluginUID}, LiveMigration: c.Spec.LiveMigration}
 	for _, s := range c.Spec.Selectors {
 		sel := runtimev1alpha1.NetworkPluginSelector{}
 		if s.CEL != nil {
@@ -42,23 +44,25 @@ func ResolutionOfClass(c *networkingv1alpha1.NetworkAttachmentClass) NetworkReso
 	return r
 }
 
-// ResolutionOfGrant is what na pinned: the next epoch of its interface
-// copies it.
+// ResolutionOfGrant is what na, a grant with a pluginRef, pinned: the next
+// epoch of its interface copies it, the plugin's UID included. A plugin
+// registered again under its name is another provider, which takes over no
+// interface.
 func ResolutionOfGrant(na *runtimev1alpha1.NetworkAttachment) NetworkResolution {
 	spec := na.Spec.DeepCopy()
-	return NetworkResolution{Plugin: spec.Plugin, Selectors: spec.Selectors, DeviceKinds: spec.DeviceKinds, LiveMigration: spec.LiveMigration}
+	return NetworkResolution{PluginRef: *spec.PluginRef, Selectors: spec.Selectors, DeviceKinds: spec.DeviceKinds, LiveMigration: spec.LiveMigration}
 }
 
 // ResolveNetworks returns, by interface name, what each of m's interfaces
 // pins at epoch: what its grant at epoch pinned, so an existing grant is
 // never asked to change; else what its grant of the highest epoch below
 // pinned, of the same class (an interface re-added under its name with
-// another class starts over); else its class's, from classes. A running
+// another class starts over); else its class's, from classes, by class name. A running
 // Machine's network resolution therefore never changes under it, and its
 // recovery needs neither the class nor an unchanged one. grants are network
 // grants of any epoch; only m's (by machine UID) with a plugin count. An
 // interface with neither a grant to copy nor a class is in missing.
-func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1alpha1.NetworkAttachment, classes map[string]*networkingv1alpha1.NetworkAttachmentClass) (map[string]NetworkResolution, []string) {
+func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1alpha1.NetworkAttachment, classes map[string]NetworkResolution) (map[string]NetworkResolution, []string) {
 	resolved := map[string]NetworkResolution{}
 	var missing []string
 	for _, iface := range m.Spec.Interfaces {
@@ -66,7 +70,7 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 		for i := range grants {
 			na := &grants[i]
 			if !ownedBy(na, m.UID) || na.Spec.Interface != iface.Name || na.Spec.ClassName != iface.Attachment.ClassName ||
-				na.Spec.Plugin == "" || na.Spec.Epoch > epoch {
+				na.Spec.PluginRef == nil || na.Spec.Epoch > epoch {
 				continue
 			}
 			if best == nil || na.Spec.Epoch > best.Spec.Epoch {
@@ -77,7 +81,7 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 		case best != nil:
 			resolved[iface.Name] = ResolutionOfGrant(best)
 		case ok:
-			resolved[iface.Name] = ResolutionOfClass(class)
+			resolved[iface.Name] = class
 		default:
 			missing = append(missing, iface.Name)
 		}
@@ -88,9 +92,10 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 // networks resolves m's interfaces at epoch (see ResolveNetworks): its
 // network grants are read past the cache (the one at epoch may have been
 // created a moment ago), its classes (see networkClass) only for the
-// interfaces no grant resolves. An interface whose class does not exist
-// and that has no grant to copy is a *ClassNotFoundError naming every such
-// interface.
+// interfaces no grant resolves, and with a class its NetworkPlugin, for its
+// UID. An interface that has no grant to copy, and whose class does not
+// exist or names a plugin that is not registered, is a *ClassNotFoundError
+// naming every such interface.
 //
 // The grants at epoch and at the epoch below are read by name first: a GET
 // past the cache is served from storage, while a List past the cache waits
@@ -131,25 +136,42 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 	if len(missing) == 0 {
 		return resolved, nil
 	}
-	// Each class is read once; nil records one that does not exist.
-	classes := map[string]*networkingv1alpha1.NetworkAttachmentClass{}
+	// Each class is read once.
+	classes := map[string]NetworkResolution{}
+	unresolved := map[string]MissingClass{}
 	var gone []MissingClass
 	for _, iface := range m.Spec.Interfaces {
 		if !slices.Contains(missing, iface.Name) {
 			continue
 		}
 		name := iface.Attachment.ClassName
-		class, read := classes[name]
-		if !read {
-			var err error
-			if class, err = r.networkClass(ctx, name); err != nil {
-				return nil, err
+		if _, ok := classes[name]; ok {
+			continue
+		}
+		if mc, ok := unresolved[name]; ok {
+			mc.Interface = iface.Name
+			gone = append(gone, mc)
+			continue
+		}
+		mc := MissingClass{Interface: iface.Name, Class: name}
+		class := &networkingv1alpha1.NetworkAttachmentClass{}
+		found, err := r.registered(ctx, class, name)
+		if err != nil {
+			return nil, fmt.Errorf("getting network attachment class %q: %w", name, err)
+		}
+		if found {
+			plugin := &networkingv1alpha1.NetworkPlugin{}
+			if found, err = r.registered(ctx, plugin, class.Spec.Plugin); err != nil {
+				return nil, fmt.Errorf("getting network plugin %q: %w", class.Spec.Plugin, err)
 			}
-			classes[name] = class
+			if found {
+				classes[name] = ResolutionOfClass(class, plugin.UID)
+				continue
+			}
+			mc.Plugin = class.Spec.Plugin
 		}
-		if class == nil {
-			gone = append(gone, MissingClass{Interface: iface.Name, Class: name})
-		}
+		unresolved[name] = mc
+		gone = append(gone, mc)
 	}
 	if len(gone) > 0 {
 		return nil, &ClassNotFoundError{Missing: gone}
@@ -158,42 +180,38 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 	return resolved, nil
 }
 
-// networkClass reads the NetworkAttachmentClass name from the cache, and
-// past it when the cache does not show it: a class created a moment ago
-// would otherwise wait for the next retry. It returns nil when the class
-// does not exist.
-func (r *Reconciler) networkClass(ctx context.Context, name string) (*networkingv1alpha1.NetworkAttachmentClass, error) {
-	class := &networkingv1alpha1.NetworkAttachmentClass{}
-	ok, err := r.lookup(ctx, class, client.ObjectKey{Name: name})
+// registered reads the cluster-scoped object name into obj from the cache,
+// and past it when the cache does not show it: one created a moment ago
+// would otherwise wait for the next retry. It reports whether it exists.
+func (r *Reconciler) registered(ctx context.Context, obj client.Object, name string) (bool, error) {
+	ok, err := r.lookup(ctx, obj, client.ObjectKey{Name: name})
 	if err == nil && !ok {
-		ok, err = lookupIn(ctx, r.APIReader, class, client.ObjectKey{Name: name})
+		ok, err = lookupIn(ctx, r.APIReader, obj, client.ObjectKey{Name: name})
 	}
-	switch {
-	case err != nil:
-		return nil, fmt.Errorf("getting network attachment class %q: %w", name, err)
-	case !ok:
-		return nil, nil
-	}
-	return class, nil
+	return ok, err
 }
 
 // MissingClass is an interface that has no grant to copy and whose
-// NetworkAttachmentClass does not exist.
+// NetworkAttachmentClass does not exist, or, with Plugin set, names that
+// plugin, which no NetworkPlugin registers.
 type MissingClass struct {
 	Interface string
 	Class     string
+	Plugin    string
 }
 
 // ClassNotFoundError is networks' error while an interface has no grant to
 // copy and no class: admission rejects such an interface, so its class was
 // deleted before its first grant (or before it was re-added under another
-// class). The Machine shows it (see ClassNotFound) and waits for the class.
+// class). A class whose plugin is not registered resolves none either: a
+// grant pins the registration's UID. The Machine shows it (see
+// ClassNotFound) and waits for the class or the plugin.
 type ClassNotFoundError struct {
 	Missing []MissingClass
 }
 
 func (e *ClassNotFoundError) Error() string {
-	return "no NetworkAttachmentClass and no earlier grant to resolve " + e.interfaces()
+	return "no NetworkAttachmentClass with a registered plugin and no earlier grant to resolve " + e.interfaces()
 }
 
 // interfaces names the missing interfaces and their classes, in the
@@ -201,6 +219,10 @@ func (e *ClassNotFoundError) Error() string {
 func (e *ClassNotFoundError) interfaces() string {
 	names := make([]string, 0, len(e.Missing))
 	for _, mc := range e.Missing {
+		if mc.Plugin != "" {
+			names = append(names, fmt.Sprintf("interface %s (class %q, plugin %q)", mc.Interface, mc.Class, mc.Plugin))
+			continue
+		}
 		names = append(names, fmt.Sprintf("interface %s (class %q)", mc.Interface, mc.Class))
 	}
 	return strings.Join(names, ", ")

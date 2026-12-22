@@ -109,7 +109,7 @@ func TestPluginRefIsSetOnce(t *testing.T) {
 		return &NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e5.eth0"},
 			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e5", InstanceUID: "i1", Interface: "eth0",
-				Epoch: 5, Mode: GrantModeActive, Plugin: "evpn", PluginRef: ref},
+				Epoch: 5, Mode: GrantModeActive, PluginRef: ref},
 		}
 	}
 	ref := &NetworkPluginReference{Name: "evpn", UID: "p1"}
@@ -123,7 +123,8 @@ func TestPluginRefIsSetOnce(t *testing.T) {
 		{name: "removed", old: ref, wantErr: "spec.pluginRef: Forbidden"},
 		{name: "the plugin registered again", old: ref, cur: &NetworkPluginReference{Name: "evpn", UID: "p2"}, wantErr: "spec.pluginRef: Forbidden"},
 		{name: "no UID", cur: &NetworkPluginReference{Name: "evpn"}, wantErr: "spec.pluginRef.uid: Required value"},
-		{name: "another plugin", cur: &NetworkPluginReference{Name: "bridge", UID: "p1"}, wantErr: "spec.pluginRef.name: Invalid value"},
+		{name: "another plugin", old: ref, cur: &NetworkPluginReference{Name: "bridge", UID: "p1"}, wantErr: "spec.pluginRef: Forbidden"},
+		{name: "a bad name", cur: &NetworkPluginReference{Name: "Evpn", UID: "p1"}, wantErr: "spec.pluginRef.name: Invalid value"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			wantError(t, grant(tt.cur).ValidateUpdate(context.Background(), grant(tt.old)).ToAggregate(), tt.wantErr)

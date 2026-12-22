@@ -287,7 +287,7 @@ func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t", UID: "c-uid"},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "central-inst-uid", Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
-			Plugin: "evpn.ectobase.dev", LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP},
+			PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP},
 			Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "plugin.name != ''"}}}},
 	}
 	obj, _, err := NetworkAttachmentReplica(na, "i-uid")
@@ -295,7 +295,7 @@ func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := obj.Spec
-	if ptr.Deref(s.Plugin, "") != "evpn.ectobase.dev" || !ptr.Deref(s.LiveMigration, false) || len(s.DeviceKinds) != 1 || s.DeviceKinds[0] != runtimev1alpha1.DeviceKindTAP ||
+	if s.PluginRef == nil || *s.PluginRef.Name != "evpn.ectobase.dev" || *s.PluginRef.UID != "plugin-uid" || !ptr.Deref(s.LiveMigration, false) || len(s.DeviceKinds) != 1 || s.DeviceKinds[0] != runtimev1alpha1.DeviceKindTAP ||
 		len(s.Selectors) != 1 || s.Selectors[0].CEL == nil || ptr.Deref(s.Selectors[0].CEL.Expression, "") != "plugin.name != ''" {
 		t.Fatalf("the pool copy loses what the grant pinned: %+v", s)
 	}
@@ -308,7 +308,7 @@ func TestNetworkAttachmentReplicaKeepsThePins(t *testing.T) {
 		t.Fatal(err)
 	}
 	s = obj.Spec
-	if ptr.Deref(s.Plugin, "") != "evpn.ectobase.dev" || ptr.Deref(s.LiveMigration, false) || len(s.DeviceKinds) != 0 || len(s.Selectors) != 0 {
+	if s.PluginRef == nil || *s.PluginRef.Name != "evpn.ectobase.dev" || *s.PluginRef.UID != "plugin-uid" || ptr.Deref(s.LiveMigration, false) || len(s.DeviceKinds) != 0 || len(s.Selectors) != 0 {
 		t.Fatalf("the pool copy of a grant without live migration, selectors or device kinds: %+v", s)
 	}
 }

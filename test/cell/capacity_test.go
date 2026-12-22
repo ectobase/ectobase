@@ -202,7 +202,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: inst.Name + "." + iface, Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c-" + inst.Name + "." + iface}, OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: plugin,
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"},
 				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(admin.Create(ctx, na)).To(Succeed())
@@ -314,7 +314,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			if err := admin.Get(ctx, client.ObjectKey{Namespace: cur.Namespace, Name: f.AttachmentName}, na); err != nil {
 				return err
 			}
-			e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.Plugin})
+			e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: na.Spec.PluginName()})
 		}
 		rec.Spec.Entries = append(rec.Spec.Entries, e)
 		return admin.Update(ctx, rec)

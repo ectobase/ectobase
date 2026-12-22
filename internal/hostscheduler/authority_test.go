@@ -74,7 +74,7 @@ var _ = Describe("the host scheduler without execution authority", Serial, func(
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.eth0", OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 				}}},
-				Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn",
+				Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
 					CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 			}
 			Expect(pool.Create(ctx, na)).To(Succeed())

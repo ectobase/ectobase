@@ -246,8 +246,8 @@ func (p *Plugin) nicDelta(ctx context.Context, old, cur *runtimeapi.HostAllocati
 		switch {
 		case g == nil || !controlledBy(g, inst):
 			return false, fmt.Errorf("interface %s has no grant copy %s the instance owns", f.Name, f.Attachment)
-		case g.Spec.Plugin != f.Plugin:
-			return false, fmt.Errorf("interface %s's grant copy is of plugin %q, not %q", f.Name, g.Spec.Plugin, f.Plugin)
+		case g.Spec.PluginName() != f.Plugin:
+			return false, fmt.Errorf("interface %s's grant copy is of plugin %q, not %q", f.Name, g.Spec.PluginName(), f.Plugin)
 		}
 	}
 	return true, nil

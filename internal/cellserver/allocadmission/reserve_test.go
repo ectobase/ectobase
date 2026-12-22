@@ -104,17 +104,17 @@ func TestReserve(t *testing.T) {
 			r.Spec.ForeignUsage = runtimeapi.ForeignUsage{NICs: map[string]int64{"evpn": 2}, InventorySession: "s1", InventorySequence: 4}
 		}), reserved), "capacity"},
 		{"an Overcommitted record, though the reservation fits on its own", reserveCell(func(c *cell) {
-			c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "sriov"
+			c.nets["tenant-a/web1.e1.eth0"].Spec.PluginRef.Name = "sriov"
 		}), with(func(r *runtimeapi.HostAllocation) {
 			r.Spec.ForeignUsage = runtimeapi.ForeignUsage{NICs: map[string]int64{"evpn": 3}, InventorySession: "s1", InventorySequence: 4}
 		}), plus(with(func(r *runtimeapi.HostAllocation) {
 			r.Spec.ForeignUsage = runtimeapi.ForeignUsage{NICs: map[string]int64{"evpn": 3}, InventorySession: "s1", InventorySequence: 4}
 		}), entryOf(inst, runtimeapi.AllocationReserved, "sriov")), "Overcommitted"},
-		{"an unlimited plugin always has room", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "sriov" }),
+		{"an unlimited plugin always has room", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.PluginRef.Name = "sriov" }),
 			plus(stored, filler(1, "1", "1Gi", "sriov", "sriov", "sriov")), plus(stored, filler(1, "1", "1Gi", "sriov", "sriov", "sriov"),
 				entryOf(inst, runtimeapi.AllocationReserved, "sriov")), ""},
 		// B7.4b review, I5: a finite plugin of 0 slots has none.
-		{"a plugin of 0 slots has no room", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "vf" }),
+		{"a plugin of 0 slots has no room", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.PluginRef.Name = "vf" }),
 			with(func(r *runtimeapi.HostAllocation) { r.Spec.Capacity.NICs["vf"] = 0 }),
 			plus(with(func(r *runtimeapi.HostAllocation) { r.Spec.Capacity.NICs["vf"] = 0 }), entryOf(inst, runtimeapi.AllocationReserved, "vf")), "capacity"},
 		{"the entry cap", reserveCell(), func() *runtimeapi.HostAllocation {
@@ -141,7 +141,7 @@ func TestReserve(t *testing.T) {
 			e.MachineUID = "m1"
 			return e
 		}(), reserved), "Machine"},
-		{"an interface on a plugin the host lacks", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "vdpa" }),
+		{"an interface on a plugin the host lacks", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.PluginRef.Name = "vdpa" }),
 			stored, plus(stored, entryOf(inst, runtimeapi.AllocationReserved, "vdpa")), "plugin"},
 		{"the Host Lost", reserveCell(func(c *cell) {
 			c.hosts["h1"].Status.Conditions = []metav1.Condition{{Type: "Lost", Status: metav1.ConditionTrue}}
@@ -160,7 +160,7 @@ func TestReserve(t *testing.T) {
 		{"a machine-uid label other than machineRef.uid", reserveCell(func(c *cell) { c.instances[0].Labels[runtimeapi.LabelMachineUID] = "m9" }),
 			stored, plus(stored, reserved), "machine-uid"},
 		{"a missing grant", reserveCell(func(c *cell) { c.nets = nil }), stored, plus(stored, reserved), "grant"},
-		{"a grant of another plugin", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "sriov" }), stored, plus(stored, reserved), "interfaces"},
+		{"a grant of another plugin", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.PluginRef.Name = "sriov" }), stored, plus(stored, reserved), "interfaces"},
 		{"a grant not the instance's", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].OwnerReferences[0].UID = "i9" }),
 			stored, plus(stored, reserved), "grant"},
 		{"a Host read error", reserveCell(func(c *cell) { c.err = fmt.Errorf("etcd down") }), stored, plus(stored, reserved), "could not read"},
@@ -174,7 +174,7 @@ func TestReserve(t *testing.T) {
 		}), plus(stored, reserved), plus(stored, entryWith(func(e *runtimeapi.AllocationEntry) { e.InstanceResourceVersion = "501" })), "resources"},
 		{"a re-reserve with changed interfaces", reserveCell(func(c *cell) {
 			c.instances[0].ResourceVersion = "501"
-			c.nets["tenant-a/web1.e1.eth0"].Spec.Plugin = "sriov"
+			c.nets["tenant-a/web1.e1.eth0"].Spec.PluginRef.Name = "sriov"
 		}), plus(stored, reserved), plus(stored, entryWith(func(e *runtimeapi.AllocationEntry) { e.InstanceResourceVersion = "501" })), "interfaces"},
 		// A changed demand is a release, then a fresh reservation (N3),
 		// which is capacity-checked.
@@ -285,7 +285,7 @@ func TestNICDelta(t *testing.T) {
 				e.Interfaces[1].Plugin = "sriov"
 				return e
 			}()), ""},
-		{"a replace onto a full plugin", cellWith("evpn", func(c *cell) { c.nets["tenant-a/web1.e1.eth1"].Spec.Plugin = "vf" }),
+		{"a replace onto a full plugin", cellWith("evpn", func(c *cell) { c.nets["tenant-a/web1.e1.eth1"].Spec.PluginRef.Name = "vf" }),
 			recWith(func(r *runtimeapi.HostAllocation) { r.Spec.Capacity.NICs["vf"] = 1 }, two, filler(1, "1", "1Gi", "vf")),
 			recWith(func(r *runtimeapi.HostAllocation) { r.Spec.Capacity.NICs["vf"] = 1 }, func() runtimeapi.AllocationEntry {
 				e := entryOf(inst, runtimeapi.AllocationBound, "evpn")

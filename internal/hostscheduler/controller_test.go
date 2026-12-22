@@ -139,7 +139,7 @@ var _ = Describe("host scheduler", func() {
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn",
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
 				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				Epoch:   epoch, Mode: runtimev1alpha1.GrantModeActive,
 			},
@@ -905,7 +905,7 @@ var _ = Describe("host scheduler", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name + "." + iface, OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: "evpn",
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
 				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(pool.Create(ctx, na)).To(Succeed())
@@ -1056,7 +1056,7 @@ var _ = Describe("host scheduler", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth1", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: "an-earlier-incarnation", Controller: ptr.To(true),
 			}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(pool.Create(ctx, stray)).To(Succeed())
 		Consistently(labelOf).WithArguments(stray.Name).WithTimeout(2 * time.Second).Should(BeEmpty())

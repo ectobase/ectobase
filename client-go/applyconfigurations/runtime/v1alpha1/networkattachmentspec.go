@@ -31,22 +31,20 @@ type NetworkAttachmentSpecApplyConfiguration struct {
 	CellRef    *CellObjectReferenceApplyConfiguration `json:"cellRef,omitempty"`
 	Epoch      *int64                                 `json:"epoch,omitempty"`
 	Mode       *runtimev1alpha1.GrantMode             `json:"mode,omitempty"`
-	// Plugin is the network plugin that realizes the grant on a host,
-	// pinned from the interface's NetworkAttachmentClass at its first
-	// grant, and from its previous grant at later epochs. Immutable.
-	Plugin *string `json:"plugin,omitempty"`
-	// PluginRef is the NetworkPlugin that serves the grant, by name (that of
-	// Plugin) and UID: set once and immutable, as a volume grant's
-	// storageProviderRef.
+	// PluginRef is the NetworkPlugin that serves the grant, by name (the
+	// plugin that realizes it on a host) and UID. It is pinned from the
+	// interface's NetworkAttachmentClass at its first grant, and from its
+	// previous grant at later epochs. Set once and immutable, as a volume
+	// grant's storageProviderRef; a grant without one fits no host.
 	PluginRef *NetworkPluginReferenceApplyConfiguration `json:"pluginRef,omitempty"`
-	// Selectors are the class's CEL selectors, pinned with Plugin: every
+	// Selectors are the class's CEL selectors, pinned with PluginRef: every
 	// one must be true for the host's plugin. Immutable.
 	Selectors []NetworkPluginSelectorApplyConfiguration `json:"selectors,omitempty"`
-	// DeviceKinds restrict the device kinds, pinned with Plugin; empty
+	// DeviceKinds restrict the device kinds, pinned with PluginRef; empty
 	// allows any kind the plugin and the host's MachineRuntime share.
 	// Immutable.
 	DeviceKinds []runtimev1alpha1.DeviceKind `json:"deviceKinds,omitempty"`
-	// LiveMigration is the class's policy, pinned with Plugin: the grant
+	// LiveMigration is the class's policy, pinned with PluginRef: the grant
 	// migrates live only if this and the provider's status.liveMigration
 	// are both true. Immutable.
 	LiveMigration *bool `json:"liveMigration,omitempty"`
@@ -127,14 +125,6 @@ func (b *NetworkAttachmentSpecApplyConfiguration) WithEpoch(value int64) *Networ
 // If called multiple times, the Mode field is set to the value of the last call.
 func (b *NetworkAttachmentSpecApplyConfiguration) WithMode(value runtimev1alpha1.GrantMode) *NetworkAttachmentSpecApplyConfiguration {
 	b.Mode = &value
-	return b
-}
-
-// WithPlugin sets the Plugin field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Plugin field is set to the value of the last call.
-func (b *NetworkAttachmentSpecApplyConfiguration) WithPlugin(value string) *NetworkAttachmentSpecApplyConfiguration {
-	b.Plugin = &value
 	return b
 }
 

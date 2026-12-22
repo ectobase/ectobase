@@ -59,7 +59,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + ".eth0",
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: "c1", Interface: "eth0", Plugin: "evpn",
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: "c1", Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
 				Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
 		Expect(broker.Create(ctx, na, client.FieldOwner("ectobase-broker"))).To(Succeed())
 		// The scheduler binds a reservation of the instance (B-bind), whose

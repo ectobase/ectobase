@@ -27,6 +27,14 @@ var _ = Describe("network classes", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+	// register creates NetworkPlugin name, which nobody serves, for the spec.
+	register := func(name string) *networkingv1alpha1.NetworkPlugin {
+		p := &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: networkingv1alpha1.NetworkPluginSpec{IdentityRef: networkingv1alpha1.ProviderIdentityReference{Name: "nobody", UID: "nobody"}}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(k8sClient.Delete(ctx, p)) })
+		return p
+	}
 	deleteClass := func(class *networkingv1alpha1.NetworkAttachmentClass) error {
 		return client.IgnoreNotFound(k8sClient.Delete(ctx, class))
 	}
@@ -43,6 +51,7 @@ var _ = Describe("network classes", func() {
 	})
 
 	It("pins the class at an interface's first grant, copies the previous grant at later epochs, and labels the grant with its plugin", func() {
+		plugin := register("pin.test")
 		class := &networkingv1alpha1.NetworkAttachmentClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "pinned-" + ns.Name},
 			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{
@@ -65,7 +74,7 @@ var _ = Describe("network classes", func() {
 
 		first := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), first).Should(Succeed())
-		Expect(first.Spec.Plugin).To(Equal("pin.test"))
+		Expect(first.Spec.PluginRef).To(Equal(&runtimev1alpha1.NetworkPluginReference{Name: "pin.test", UID: plugin.UID}))
 		Expect(first.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelProvider, "pin.test"))
 		Expect(first.Spec.LiveMigration).To(BeFalse())
 		Expect(first.Spec.DeviceKinds).To(ConsistOf(runtimev1alpha1.DeviceKindTAP))
@@ -95,19 +104,21 @@ var _ = Describe("network classes", func() {
 		setEpoch(m, 2)
 		second := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), second).Should(Succeed())
-		Expect(second.Spec.Plugin).To(Equal("pin.test"))
+		Expect(second.Spec.PluginName()).To(Equal("pin.test"))
 		Expect(second.Spec.LiveMigration).To(BeFalse())
 		Expect(second.Spec.Selectors).To(Equal(first.Spec.Selectors))
 		Expect(second.Spec.DeviceKinds).To(Equal(first.Spec.DeviceKinds))
 
-		By("deleting the class, then advancing the epoch as a recovery does: the grants copy the previous ones")
+		By("deleting the class and registering its plugin again, then advancing the epoch as a recovery does: the grants copy the previous ones, the first registration's UID too")
+		Expect(k8sClient.Delete(ctx, plugin)).To(Succeed())
+		Expect(register("pin.test").UID).NotTo(Equal(plugin.UID))
 		secondEth1 := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth1"), secondEth1).Should(Succeed())
 		Expect(k8sClient.Delete(ctx, class)).To(Succeed())
 		setEpoch(m, 3)
 		next := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3.eth0"), next).Should(Succeed())
-		Expect(next.Spec.Plugin).To(Equal("pin.test"))
+		Expect(next.Spec.PluginRef).To(Equal(first.Spec.PluginRef))
 		Expect(next.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelProvider, "pin.test"))
 		Expect(next.Spec.LiveMigration).To(BeFalse())
 		Expect(next.Spec.Selectors).To(Equal(first.Spec.Selectors))
@@ -161,12 +172,23 @@ var _ = Describe("network classes", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 		Expect(vol.Status.AttachmentEpoch).To(BeZero(), "a pass that grants nothing takes no volume epoch")
 
-		By("creating the class: its watch expands the Machine")
+		By("creating the class: its plugin is not registered")
 		Expect(k8sClient.Create(ctx, &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: netClass},
 			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: "late.test"}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			c := networkReady(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonNoProvider))
+			g.Expect(c.Message).To(And(ContainSubstring("interface eth0"), ContainSubstring("late.test")))
+		}).Should(Succeed())
+		Expect(k8sClient.Get(ctx, key("late.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+
+		By("registering the plugin: its watch expands the Machine")
+		plugin := register("late.test")
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("late.e1.eth0"), na).Should(Succeed())
-		Expect(na.Spec.Plugin).To(Equal("late.test"))
+		Expect(na.Spec.PluginRef).To(Equal(&runtimev1alpha1.NetworkPluginReference{Name: "late.test", UID: plugin.UID}))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("late.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
 		Eventually(func(g Gomega) { g.Expect(networkReady(g)).To(BeNil()) }).Should(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())

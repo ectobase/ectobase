@@ -30,7 +30,9 @@ var promoteInterface = networkpluginv1alpha1.NetworkPlugin_Promote_FullMethodNam
 
 // onPlugin pins web.eth0 to plugin.
 func onPlugin(plugin string) func(*runtimev1alpha1.NetworkAttachment) {
-	return func(na *runtimev1alpha1.NetworkAttachment) { na.Spec.Plugin = plugin }
+	return func(na *runtimev1alpha1.NetworkAttachment) {
+		na.Spec.PluginRef = &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}
+	}
 }
 
 // lastReady is the last Ready the reconciler applied, or nil.
@@ -53,7 +55,7 @@ func (h *harness) lastReady() *metav1ac.ConditionApplyConfiguration {
 // A grant that pins no plugin names no socket: the instance is Invalid, and
 // nothing is attached.
 func TestGrantPinningNoPluginIsInvalid(t *testing.T) {
-	h := newHarness(t, boundInstance(), boundGrant(onPlugin("")))
+	h := newHarness(t, boundInstance(), boundGrant(func(na *runtimev1alpha1.NetworkAttachment) { na.Spec.PluginRef = nil }))
 	h.reconcileOK(t)
 	ready := h.lastReady()
 	if ready == nil || *ready.Reason != runtimev1alpha1.ReasonInvalid || !strings.Contains(*ready.Message, "grant pins no network plugin") {

@@ -45,14 +45,14 @@ func PluginUsage(instances []runtimev1alpha1.MachineInstance, nets map[types.Nam
 		}
 		for _, iface := range inst.Spec.Interfaces {
 			na, ok := nets[types.NamespacedName{Namespace: inst.Namespace, Name: iface.AttachmentName}]
-			if !ok || na.Spec.Plugin == "" || !grantOf(na, inst) {
+			if !ok || na.Spec.PluginName() == "" || !grantOf(na, inst) {
 				continue
 			}
 			host := inst.Spec.HostRef.Name
 			if used[host] == nil {
 				used[host] = map[string]int64{}
 			}
-			used[host][na.Spec.Plugin]++
+			used[host][na.Spec.PluginName()]++
 		}
 	}
 	return used

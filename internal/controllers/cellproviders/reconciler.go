@@ -111,7 +111,7 @@ func Providers(in Inputs) []computev1alpha1.CellProvider {
 		}
 	}
 	for _, na := range in.Nets {
-		addPlugin(na.Spec.Plugin)
+		addPlugin(na.Spec.PluginName())
 	}
 	for _, f := range in.Fences {
 		for _, e := range f.Spec.Enforcers {

@@ -21,7 +21,7 @@ func TestFromHostAndGrant(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("FromHost = %+v, want %+v", got, want)
 	}
-	nic := FromGrant(&runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth1", Plugin: "routed.test",
+	nic := FromGrant(&runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth1", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "routed.test", UID: "plugin-uid"},
 		DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindVF},
 		Selectors:   []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "true"}}, {}}}})
 	if !reflect.DeepEqual(nic, NIC{Interface: "eth1", Plugin: "routed.test", Selectors: []string{"true"}, DeviceKinds: []string{"VF"}}) {

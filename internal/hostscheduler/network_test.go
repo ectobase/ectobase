@@ -117,7 +117,7 @@ func TestPluginUsageAndNICs(t *testing.T) {
 	na := func(name, plugin string, owner types.UID) *runtimev1alpha1.NetworkAttachment {
 		return &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: name,
 			OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: strings.Split(name, ".")[0], UID: owner}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: strings.Split(name, ".")[1], Plugin: plugin}}
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: strings.Split(name, ".")[1], PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}}}
 	}
 	nets := map[types.NamespacedName]*runtimev1alpha1.NetworkAttachment{
 		{Namespace: "t", Name: "a.eth0"}: na("a.eth0", "evpn.test", "uid-a"),

@@ -48,7 +48,7 @@ func sweepInstance(name string, mutate ...func(*runtimev1alpha1.MachineInstance)
 func sweepGrant(inst runtimev1alpha1.MachineInstance) runtimev1alpha1.NetworkAttachment {
 	return runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Name + ".eth0",
 		Labels: map[string]string{runtimev1alpha1.LabelHost: "h1"}},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: inst.Name, Interface: "eth0", Plugin: "evpn", Epoch: 1}}
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: inst.Name, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1}}
 }
 
 // sweepEntry is inst's Bound entry, eth0 on evpn.

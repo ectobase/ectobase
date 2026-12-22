@@ -23,7 +23,7 @@ import (
 )
 
 func TestNoProvider(t *testing.T) {
-	pending := &runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Plugin: "ghost.test"}}
+	pending := &runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "ghost.test", UID: "plugin-uid"}}}
 	c := NoProvider(pending, false, "leases")
 	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonNoProvider || c.Message != `no networkprovider serves plugin "ghost.test": no live Lease leases/network-plugin.ghost.test` {
 		t.Fatalf("NoProvider(pending, not served) = %+v", c)
@@ -57,7 +57,7 @@ func networkGrant(name string, phase runtimev1alpha1.GrantPhase, conditions ...m
 	return &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, UID: types.UID("uid-" + name),
 			Labels: map[string]string{runtimev1alpha1.LabelProvider: "evpn.test"}},
-		Spec:   runtimev1alpha1.NetworkAttachmentSpec{Plugin: "evpn.test"},
+		Spec:   runtimev1alpha1.NetworkAttachmentSpec{PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn.test", UID: "plugin-uid"}},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: phase, Conditions: conditions},
 	}
 }

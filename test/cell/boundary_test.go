@@ -115,7 +115,7 @@ func grantForIn(ctx context.Context, admin client.Client, inst *runtimev1alpha1.
 		Annotations: map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)},
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 			Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
 	Expect(testenv.CreateGrant(ctx, admin, na)).To(Succeed())
 	return na
 }

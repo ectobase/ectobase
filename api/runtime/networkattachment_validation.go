@@ -21,8 +21,8 @@ func (o *NetworkAttachment) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update). The pinned plugin, selectors, device kinds and
-// liveMigration are immutable, and spec.cellRef is set once.
+// status update). The pinned selectors, device kinds and liveMigration are
+// immutable, and spec.pluginRef and spec.cellRef are set once.
 func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := o.validate()
 	prev, ok := old.(*NetworkAttachment)
@@ -30,7 +30,6 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 		return errs
 	}
 	spec := field.NewPath("spec")
-	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Plugin, prev.Spec.Plugin, spec.Child("plugin"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
@@ -59,14 +58,9 @@ func (o *NetworkAttachment) validate() field.ErrorList {
 func (o *NetworkAttachment) validatePins() field.ErrorList {
 	var errs field.ErrorList
 	spec := field.NewPath("spec")
-	if o.Spec.Plugin != "" {
-		if err := capability.ValidName(o.Spec.Plugin); err != nil {
-			errs = append(errs, field.Invalid(spec.Child("plugin"), o.Spec.Plugin, err.Error()))
-		}
-	}
 	if ref := o.Spec.PluginRef; ref != nil {
-		if ref.Name != o.Spec.Plugin {
-			errs = append(errs, field.Invalid(spec.Child("pluginRef", "name"), ref.Name, "must name spec.plugin, "+o.Spec.Plugin))
+		if err := capability.ValidName(ref.Name); err != nil {
+			errs = append(errs, field.Invalid(spec.Child("pluginRef", "name"), ref.Name, err.Error()))
 		}
 		if ref.UID == "" {
 			errs = append(errs, field.Required(spec.Child("pluginRef", "uid"), "the NetworkPlugin's UID"))

@@ -146,7 +146,7 @@ func freshInstance() (*runtimev1alpha1.MachineInstance, *runtimev1alpha1.Network
 	}
 	na := &runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "g1"},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web", InstanceUID: "i1", Interface: "eth0", Epoch: 1, Plugin: "evpn",
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web", InstanceUID: "i1", Interface: "eth0", Epoch: 1, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
 			Mode: runtimev1alpha1.GrantModeActive, CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseConstrained},
 	}

@@ -111,7 +111,7 @@ var _ = Describe("instance reconciler", func() {
 					runtimev1alpha1.LabelHost:       inst.Spec.HostRef.Name,
 				}, Annotations: testenv.HostUIDAnnotation(inst), OwnerReferences: grantOwner(inst)},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{
-					ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, Plugin: plugin,
+					ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"},
 					CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 					Epoch:   inst.Spec.Epoch, Mode: runtimev1alpha1.GrantModeActive,
 				},
@@ -311,7 +311,7 @@ var _ = Describe("instance reconciler", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: iface.AttachmentName, Labels: map[string]string{runtimev1alpha1.LabelHost: h.name},
 				Annotations: testenv.HostUIDAnnotation(inst), OwnerReferences: grantOwner(inst)},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, Plugin: "evpn",
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface.Name, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
 				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"}, Epoch: 2, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		err := pool.Create(ctx, na.DeepCopy())
@@ -884,7 +884,7 @@ var _ = Describe("instance reconciler", func() {
 			// Labelled with its owner, below: a labelled copy keeps its controller.
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", Plugin: "evpn",
+				ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"},
 				CellRef: &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
 				Epoch:   1, Mode: runtimev1alpha1.GrantModeActive,
 			},

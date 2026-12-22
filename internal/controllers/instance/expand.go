@@ -184,7 +184,7 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 			WithInterface(iface.Name).
 			WithEpoch(epoch).
 			WithMode(mode).
-			WithPlugin(res.Plugin).
+			WithPluginRef(runtimeac.NetworkPluginReference().WithName(res.PluginRef.Name).WithUID(res.PluginRef.UID)).
 			WithDeviceKinds(res.DeviceKinds...)
 		for _, s := range res.Selectors {
 			sel := runtimeac.NetworkPluginSelector()
@@ -209,7 +209,7 @@ func ExpandGrantsWith(m *computev1alpha1.Machine, epoch int64, instanceUID types
 		}
 
 		labels := Labels(m, epoch)
-		labels[runtimev1alpha1.LabelProvider] = res.Plugin
+		labels[runtimev1alpha1.LabelProvider] = res.PluginRef.Name
 		nets = append(nets, runtimeac.NetworkAttachment(GrantName(m, epoch, iface.Name), m.Namespace).
 			WithLabels(labels).
 			WithOwnerReferences(owner).

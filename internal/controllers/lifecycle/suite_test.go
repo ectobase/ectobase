@@ -84,7 +84,6 @@ var _ = BeforeSuite(func() {
 	scheme := testenv.Scheme()
 	c, cfg := testenv.Start(scheme)
 	k8sClient = c
-	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn")
 	testenv.CreateCellNamespaces(ctx, k8sClient, "ectobase-cell")
 	for name, policy := range map[string]computev1alpha1.RecoveryPolicy{
 		"small": "", "careful": computev1alpha1.RecoveryPolicyWait, "manual": computev1alpha1.RecoveryPolicyManual,
@@ -136,6 +135,7 @@ var _ = BeforeSuite(func() {
 	// The network provider of every Machine's interfaces, and the enforcer of
 	// their Fences.
 	network = testnetwork.Start(k8sClient, cfg, "evpn")
+	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn")
 	// The CellReconciler declares nothing Lost for a grace period after it starts.
 	time.Sleep(cellGrace)
 })

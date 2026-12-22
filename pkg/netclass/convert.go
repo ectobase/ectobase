@@ -29,7 +29,7 @@ func FromHost(p runtimev1alpha1.NetworkPlugin) Plugin {
 // FromGrant is what a network grant (central, or its pool copy) asks of a
 // host's plugin: what it pinned of its class.
 func FromGrant(na *runtimev1alpha1.NetworkAttachment) NIC {
-	nic := NIC{Interface: na.Spec.Interface, Plugin: na.Spec.Plugin}
+	nic := NIC{Interface: na.Spec.Interface, Plugin: na.Spec.PluginName()}
 	for _, s := range na.Spec.Selectors {
 		if s.CEL != nil {
 			nic.Selectors = append(nic.Selectors, s.CEL.Expression)

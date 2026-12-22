@@ -114,7 +114,7 @@ var _ = Describe("hostwatch", func() {
 		na := &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: copyMeta(inst.Name + ".eth0"),
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
 		va := &runtimev1alpha1.VolumeAttachment{
@@ -778,7 +778,7 @@ var _ = Describe("hostwatch", func() {
 				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
 		// Labelled once its owner's entry holds its slot (G-label).

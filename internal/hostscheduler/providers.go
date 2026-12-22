@@ -31,8 +31,8 @@ func ProviderNeeds(nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[
 		}
 	}
 	for _, na := range nets {
-		if na.Spec.Plugin != "" {
-			add(hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: na.Spec.Plugin})
+		if ref := na.Spec.PluginRef; ref != nil {
+			add(hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: ref.Name, UID: ref.UID})
 		}
 	}
 	return needs

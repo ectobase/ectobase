@@ -43,7 +43,7 @@ func (p *Plugin) demandOf(ctx context.Context, inst *runtimeapi.MachineInstance)
 		if g == nil || !controlledBy(g, inst) {
 			return demand{}, fmt.Errorf("interface %s of instance %s/%s has no grant copy %s it owns", f.Name, inst.Namespace, inst.Name, f.AttachmentName)
 		}
-		d.interfaces = append(d.interfaces, runtimeapi.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: g.Spec.Plugin})
+		d.interfaces = append(d.interfaces, runtimeapi.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: g.Spec.PluginName()})
 	}
 	sortInterfaces(d.interfaces)
 	return d, nil

@@ -31,7 +31,9 @@ const (
 	// its attachment is committed with another node or mac.
 	ReasonBindingConflict = "BindingConflict"
 	// ReasonNoProvider: a network grant of the Machine's current epoch has
-	// no networkprovider serving its plugin.
+	// no networkprovider serving its plugin, or the plugin of an interface's
+	// class is not registered (no NetworkPlugin of its name) and no grant of
+	// the epoch is created until it is.
 	ReasonNoProvider = "NoProvider"
 
 	// ConditionHostScheduled reports, while it is False, that no host of its

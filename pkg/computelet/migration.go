@@ -795,7 +795,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	}
 	cond := completionConditions(inst, nets, vols, a, ReceivedAttempt(observed))
 	for _, iface := range inst.Spec.Interfaces {
-		if refusal := a.check(inst, opPromote, iface.Name, nets[iface.AttachmentName].Spec.Plugin); refusal != nil {
+		if refusal := a.check(inst, opPromote, iface.Name, nets[iface.AttachmentName].Spec.PluginName()); refusal != nil {
 			return refusal
 		}
 	}

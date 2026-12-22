@@ -26,7 +26,7 @@ func testMachine() *computev1alpha1.Machine {
 func network(iface, provider, plugin string) runtimev1alpha1.NetworkAttachment {
 	na := runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web.e2." + iface, Labels: map[string]string{}},
-		Spec:       runtimev1alpha1.NetworkAttachmentSpec{ClassName: "class-" + plugin, Plugin: plugin, Interface: iface, Epoch: 2},
+		Spec:       runtimev1alpha1.NetworkAttachmentSpec{ClassName: "class-" + plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}, Interface: iface, Epoch: 2},
 	}
 	if provider != "" {
 		na.Labels[runtimev1alpha1.LabelProvider] = provider

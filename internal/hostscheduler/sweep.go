@@ -288,8 +288,8 @@ func entryDiffers(e *runtimev1alpha1.AllocationEntry, inst *runtimev1alpha1.Mach
 		if i < 0 {
 			return "labelled interface " + iface.Name + " has no slot"
 		}
-		if e.Interfaces[i].Plugin != g.Spec.Plugin {
-			return "interface " + iface.Name + " is on plugin " + e.Interfaces[i].Plugin + ", its grant on " + g.Spec.Plugin
+		if e.Interfaces[i].Plugin != g.Spec.PluginName() {
+			return "interface " + iface.Name + " is on plugin " + e.Interfaces[i].Plugin + ", its grant on " + g.Spec.PluginName()
 		}
 	}
 	return ""

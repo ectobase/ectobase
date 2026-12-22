@@ -601,7 +601,7 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		return &NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Name: "web.e1.eth0", Namespace: "t"},
 			Spec: NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e1", InstanceUID: "i1", Interface: "eth0", Epoch: 1, Mode: GrantModeActive,
-				Plugin: "evpn.ectobase.dev", Selectors: []NetworkPluginSelector{{CEL: &CELSelector{Expression: "plugin.name != ''"}}},
+				PluginRef: &NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, Selectors: []NetworkPluginSelector{{CEL: &CELSelector{Expression: "plugin.name != ''"}}},
 				DeviceKinds: []DeviceKind{DeviceKindTAP}, LiveMigration: true},
 		}
 	}
@@ -611,8 +611,8 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid", mutate: func(*NetworkAttachment) {}},
-		{name: "no plugin is valid", mutate: func(na *NetworkAttachment) { na.Spec.Plugin = "" }},
-		{name: "bad plugin", mutate: func(na *NetworkAttachment) { na.Spec.Plugin = "Evpn" }, wantErr: "spec.plugin: Invalid value"},
+		{name: "no plugin is valid", mutate: func(na *NetworkAttachment) { na.Spec.PluginRef = nil }},
+		{name: "bad plugin", mutate: func(na *NetworkAttachment) { na.Spec.PluginRef.Name = "Evpn" }, wantErr: "spec.pluginRef.name: Invalid value"},
 		{name: "selector without cel", mutate: func(na *NetworkAttachment) { na.Spec.Selectors[0].CEL = nil }, wantErr: "spec.selectors[0].cel: Required value"},
 		{name: "empty expression", mutate: func(na *NetworkAttachment) { na.Spec.Selectors[0].CEL.Expression = "" }, wantErr: "spec.selectors[0].cel.expression: Required value"},
 		{name: "unknown kind", mutate: func(na *NetworkAttachment) { na.Spec.DeviceKinds = []DeviceKind{"tap"} }, wantErr: "spec.deviceKinds[0]: Unsupported value"},
@@ -633,7 +633,6 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		})
 	}
 	for field, mutate := range map[string]func(na *NetworkAttachment){
-		"spec.plugin":        func(na *NetworkAttachment) { na.Spec.Plugin = "routed.test" },
 		"spec.selectors":     func(na *NetworkAttachment) { na.Spec.Selectors = nil },
 		"spec.deviceKinds":   func(na *NetworkAttachment) { na.Spec.DeviceKinds = []DeviceKind{DeviceKindVF} },
 		"spec.liveMigration": func(na *NetworkAttachment) { na.Spec.LiveMigration = false },
@@ -648,9 +647,9 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 	// A grant without pins (created before classes pinned them) can never
 	// receive them: the pins are immutable from empty to set, too.
 	unpinned := grant()
-	unpinned.Spec.Plugin, unpinned.Spec.Selectors, unpinned.Spec.DeviceKinds, unpinned.Spec.LiveMigration = "", nil, nil, false
+	unpinned.Spec.Selectors, unpinned.Spec.DeviceKinds, unpinned.Spec.LiveMigration = nil, nil, false
 	errs := grant().ValidateUpdate(context.Background(), unpinned)
-	for _, field := range []string{"spec.plugin", "spec.selectors", "spec.deviceKinds", "spec.liveMigration"} {
+	for _, field := range []string{"spec.selectors", "spec.deviceKinds", "spec.liveMigration"} {
 		if errs == nil || !strings.Contains(fmt.Sprint(errs), field+": Invalid value") {
 			t.Errorf("pinning %s on an unpinned grant: %v, want it rejected as immutable", field, errs)
 		}
@@ -1015,7 +1014,7 @@ func TestGrantHostUIDFrozenWhileLabelled(t *testing.T) {
 		return m
 	}
 	na := func(label, uid, plugin string) *NetworkAttachment {
-		return &NetworkAttachment{ObjectMeta: meta(label, uid), Spec: NetworkAttachmentSpec{InstanceName: "i", InstanceUID: "iu", Plugin: plugin}}
+		return &NetworkAttachment{ObjectMeta: meta(label, uid), Spec: NetworkAttachmentSpec{InstanceName: "i", InstanceUID: "iu", PluginRef: &NetworkPluginReference{Name: plugin, UID: "plugin-uid"}}}
 	}
 	va := func(label, uid string) *VolumeAttachment {
 		return &VolumeAttachment{ObjectMeta: meta(label, uid), Spec: VolumeAttachmentSpec{InstanceName: "i", InstanceUID: "iu", Epoch: 1}}

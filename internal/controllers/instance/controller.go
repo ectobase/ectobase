@@ -16,8 +16,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -39,8 +42,8 @@ const foreignRetry = 5 * time.Second
 const epochRetry = time.Second
 
 // classRetry is how soon a Machine is reconciled again while an interface
-// has no NetworkAttachmentClass to resolve it. The class's watch brings the
-// pass that follows its creation; this is the fallback.
+// has no NetworkAttachmentClass, or no registered plugin, to resolve it. The
+// watch of either brings the pass that follows its creation; this is the fallback.
 const classRetry = time.Minute
 
 // EpochFieldManager is the field manager under which the instance controller
@@ -204,7 +207,7 @@ func classNotFound(ctx context.Context, err error) *ClassNotFoundError {
 	if !errors.As(err, &noClass) {
 		return nil
 	}
-	ctrl.LoggerFrom(ctx).Info("waiting for a NetworkAttachmentClass", "reason", noClass.Error())
+	ctrl.LoggerFrom(ctx).Info("waiting for a NetworkAttachmentClass or its NetworkPlugin", "reason", noClass.Error())
 	return noClass
 }
 
@@ -569,7 +572,9 @@ func (r *Reconciler) prune(ctx context.Context, m *computev1alpha1.Machine, epoc
 //
 // A MachineClass maps to every Machine of it, and a NetworkAttachmentClass to
 // every Machine with an interface of it (a class created late clears
-// NetworkReady=False/ClassNotFound).
+// NetworkReady=False/ClassNotFound). A NetworkPlugin registered maps to every
+// Machine with an interface of a class it serves (NetworkReady=False/
+// NoProvider).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
@@ -629,7 +634,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// A NetworkAttachmentClass created (or re-created) lets a Machine whose
 	// interface waits for it expand: every Machine with an interface of the
 	// class is enqueued.
-	networkClassToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+	classUsers := func(ctx context.Context, classes sets.Set[string]) []reconcile.Request {
 		machines := &computev1alpha1.MachineList{}
 		if err := r.List(ctx, machines); err != nil {
 			return nil
@@ -637,12 +642,33 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		var reqs []reconcile.Request
 		for i := range machines.Items {
 			if slices.ContainsFunc(machines.Items[i].Spec.Interfaces, func(iface computev1alpha1.MachineInterface) bool {
-				return iface.Attachment.ClassName == obj.GetName()
+				return classes.Has(iface.Attachment.ClassName)
 			}) {
 				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
 			}
 		}
 		return reqs
+	}
+	networkClassToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		return classUsers(ctx, sets.New(obj.GetName()))
+	})
+	networkPluginToMachines := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		list := &networkingv1alpha1.NetworkAttachmentClassList{}
+		if err := r.List(ctx, list); err != nil {
+			return nil
+		}
+		classes := sets.New[string]()
+		for i := range list.Items {
+			if list.Items[i].Spec.Plugin == obj.GetName() {
+				classes.Insert(list.Items[i].Name)
+			}
+		}
+		return classUsers(ctx, classes)
+	})
+	// Only its registration matters, never its status.
+	registered := builder.WithPredicates(predicate.Funcs{
+		UpdateFunc: func(event.UpdateEvent) bool { return false },
+		DeleteFunc: func(event.DeleteEvent) bool { return false },
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -654,6 +680,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&storagev1alpha1.Volume{}, volumeToMachines).
 		Watches(&computev1alpha1.MachineClass{}, classToMachines).
 		Watches(&networkingv1alpha1.NetworkAttachmentClass{}, networkClassToMachines).
+		Watches(&networkingv1alpha1.NetworkPlugin{}, networkPluginToMachines, registered).
 		Complete(r)
 }
 

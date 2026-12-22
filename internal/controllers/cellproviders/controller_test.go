@@ -85,7 +85,7 @@ var _ = Describe("a recreated cell's providers", func() {
 			uid := testenv.EnsureInstance(ctx, central, ns.Name, inst, ref)
 			Expect(central.Create(ctx, &runtimev1alpha1.NetworkAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst + ".eth0"},
-				Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, Plugin: plugin, InstanceName: inst, InstanceUID: uid,
+				Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}, InstanceName: inst, InstanceUID: uid,
 					Interface: "eth0", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, CellRef: ref},
 			})).To(Succeed())
 		}

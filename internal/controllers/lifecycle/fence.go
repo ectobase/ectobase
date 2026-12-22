@@ -41,7 +41,7 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     highest volume epoch of the grants of that volume in that pool: a
 //     volume whose grants name two pools is fenced in both
 //   - enforcers: each network grant's provider label, its plugin
-//     (spec.plugin when it has none), and volumepool/<pool> for every
+//     (spec.pluginRef.name when it has none), and volumepool/<pool> for every
 //     volume's pool
 //   - network.plugins: each network enforcer's interfaces, those it has a
 //     grant on, so a plugin fences only its own; an interface whose plugin
@@ -66,7 +66,7 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			interfaces.Insert(nets[i].Spec.Interface)
 			provider := nets[i].Labels[runtimev1alpha1.LabelProvider]
 			if provider == "" {
-				provider = nets[i].Spec.Plugin
+				provider = nets[i].Spec.PluginName()
 			}
 			enforcers.Insert(provider)
 			if byPlugin[provider] == nil {

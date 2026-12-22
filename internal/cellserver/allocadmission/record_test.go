@@ -335,7 +335,7 @@ func grantOf(inst *runtimeapi.MachineInstance, iface, plugin string, labelled bo
 	g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Name + "." + iface,
 		OwnerReferences: []metav1.OwnerReference{{APIVersion: "runtime.ectobase.dev/v1alpha1", Kind: "MachineInstance",
 			Name: inst.Name, UID: inst.UID, Controller: new(true)}}},
-		Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, Plugin: plugin, Epoch: inst.Spec.Epoch}}
+		Spec: runtimeapi.NetworkAttachmentSpec{InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimeapi.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}, Epoch: inst.Spec.Epoch}}
 	if labelled && inst.Spec.HostRef != nil {
 		g.Labels = map[string]string{runtimeapi.LabelHost: inst.Spec.HostRef.Name}
 		g.Annotations = map[string]string{runtimeapi.AnnotationHostUID: string(inst.Spec.HostRef.UID)}

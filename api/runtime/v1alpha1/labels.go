@@ -13,7 +13,7 @@ const (
 	// LabelEpoch carries the realization epoch.
 	LabelEpoch = "runtime.ectobase.dev/epoch"
 	// LabelProvider carries the network plugin of a network grant (its
-	// spec.plugin); a networkprovider selects its grants by it.
+	// spec.pluginRef.name); a networkprovider selects its grants by it.
 	LabelProvider = "runtime.ectobase.dev/provider"
 	// LabelCell carries the name of the cell an instance or grant is placed
 	// on (spec.cellRef's); brokers select by it.

@@ -52,7 +52,7 @@ func TestProviders(t *testing.T) {
 	// a pool and a plugin the cell no longer reaches.
 	in.Volumes = []runtimev1alpha1.VolumeAttachment{{Spec: runtimev1alpha1.VolumeAttachmentSpec{
 		StorageProviderRef: &runtimev1alpha1.StorageProviderReference{Name: "ceph-moved", UID: "uid-pool-ceph-moved"}}}}
-	in.Nets = []runtimev1alpha1.NetworkAttachment{{Spec: runtimev1alpha1.NetworkAttachmentSpec{Plugin: "routed"}}}
+	in.Nets = []runtimev1alpha1.NetworkAttachment{{Spec: runtimev1alpha1.NetworkAttachmentSpec{PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "routed", UID: "plugin-uid"}}}}
 	in.Fences = []runtimev1alpha1.Fence{{Spec: runtimev1alpha1.FenceSpec{Enforcers: []string{"volumepool/ceph-old", "evpn", "gone"}}}}
 	want = []computev1alpha1.CellProvider{
 		{Kind: KindNetworkPlugin, Name: "evpn", UID: "uid-plugin-evpn"},

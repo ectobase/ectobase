@@ -412,8 +412,8 @@ func entryOf(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 			}
 			return e, nil, err
 		}
-		e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: g.Spec.Plugin})
-		plugins = append(plugins, g.Spec.Plugin)
+		e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: g.Spec.PluginName()})
+		plugins = append(plugins, g.Spec.PluginName())
 	}
 	return e, plugins, nil
 }

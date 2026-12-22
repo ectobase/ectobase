@@ -133,7 +133,7 @@ func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1
 			runtimev1alpha1.LabelEpoch:      fmt.Sprint(epoch),
 		}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: b.plugin, Plugin: b.plugin, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
+			ClassName: b.plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: "plugin-uid"}, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
 			Epoch: epoch, Mode: mode,
 		},
 	}

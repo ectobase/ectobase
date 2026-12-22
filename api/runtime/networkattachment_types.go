@@ -27,25 +27,32 @@ type NetworkAttachmentSpec struct {
 	CellRef    *CellObjectReference
 	Epoch      int64
 	Mode       GrantMode
-	// Plugin is the network plugin that realizes the grant on a host,
-	// pinned from the interface's NetworkAttachmentClass at its first
-	// grant, and from its previous grant at later epochs. Immutable.
-	Plugin string
-	// PluginRef is the NetworkPlugin that serves the grant, by name (that of
-	// Plugin) and UID: set once and immutable, as a volume grant's
-	// storageProviderRef.
+	// PluginRef is the NetworkPlugin that serves the grant, by name (the
+	// plugin that realizes it on a host) and UID. It is pinned from the
+	// interface's NetworkAttachmentClass at its first grant, and from its
+	// previous grant at later epochs. Set once and immutable, as a volume
+	// grant's storageProviderRef; a grant without one fits no host.
 	PluginRef *NetworkPluginReference
-	// Selectors are the class's CEL selectors, pinned with Plugin: every
+	// Selectors are the class's CEL selectors, pinned with PluginRef: every
 	// one must be true for the host's plugin. Immutable.
 	Selectors []NetworkPluginSelector
-	// DeviceKinds restrict the device kinds, pinned with Plugin; empty
+	// DeviceKinds restrict the device kinds, pinned with PluginRef; empty
 	// allows any kind the plugin and the host's MachineRuntime share.
 	// Immutable.
 	DeviceKinds []DeviceKind
-	// LiveMigration is the class's policy, pinned with Plugin: the grant
+	// LiveMigration is the class's policy, pinned with PluginRef: the grant
 	// migrates live only if this and the provider's status.liveMigration
 	// are both true. Immutable.
 	LiveMigration bool
+}
+
+// PluginName is the name of the plugin that serves the grant, "" when it
+// pins none.
+func (s *NetworkAttachmentSpec) PluginName() string {
+	if s.PluginRef == nil {
+		return ""
+	}
+	return s.PluginRef.Name
 }
 
 // MaxNetworkBindingSize bounds NetworkBinding.Data, in bytes.

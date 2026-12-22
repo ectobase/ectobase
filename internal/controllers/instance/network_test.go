@@ -34,7 +34,7 @@ func TestNetworkReady(t *testing.T) {
 		c.Reason != computev1alpha1.ReasonBindingConflict || c.Message != "interface eth1: eth1 refused" {
 		t.Errorf("NetworkReady = %+v", c)
 	}
-	noProvider := runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth2", Plugin: "ghost.test"},
+	noProvider := runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth2", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "ghost.test", UID: "plugin-uid"}},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderAvailable,
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: "no networkprovider serves plugin ghost.test"}}}}
 	c = NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth1", runtimev1alpha1.ReasonBindingConflict), noProvider})

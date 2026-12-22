@@ -418,7 +418,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		actx := ctx
 		if !own || !slices.ContainsFunc(existing.GetInterfaces(), func(m *machinev1alpha1.Interface) bool { return m.GetName() == iface.Name }) {
 			var err error
-			if actx, err = g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.Plugin); err != nil {
+			if actx, err = g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.PluginName()); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -537,17 +537,17 @@ var errPluginUnavailable = errors.New("network plugin unavailable")
 // its Attach accepts (see AcceptedKinds). A grant that pins no plugin names
 // no socket, and is ErrInvalid.
 func (r *instanceReconciler) pluginFor(iface string, na *runtimev1alpha1.NetworkAttachment) (pluginConn, []corev1alpha1.DeviceKind, error) {
-	if na.Spec.Plugin == "" {
+	if na.Spec.PluginName() == "" {
 		return pluginConn{}, nil, fmt.Errorf("%w: interface %s: its grant pins no network plugin", ErrInvalid, iface)
 	}
-	p, ok := r.eps.Plugin(na.Spec.Plugin)
+	p, ok := r.eps.Plugin(na.Spec.PluginName())
 	if !ok {
-		return pluginConn{}, nil, fmt.Errorf("%w: interface %s needs network plugin %q, which host %s does not have", errPluginUnavailable, iface, na.Spec.Plugin, r.host)
+		return pluginConn{}, nil, fmt.Errorf("%w: interface %s needs network plugin %q, which host %s does not have", errPluginUnavailable, iface, na.Spec.PluginName(), r.host)
 	}
 	kinds := AcceptedKinds(p.kinds, na.Spec.DeviceKinds)
 	if len(kinds) == 0 {
 		return pluginConn{}, nil, fmt.Errorf("%w: interface %s: host %s realizes device kinds %v through network plugin %q, and its grant accepts %v",
-			errPluginUnavailable, iface, r.host, p.kinds, na.Spec.Plugin, na.Spec.DeviceKinds)
+			errPluginUnavailable, iface, r.host, p.kinds, na.Spec.PluginName(), na.Spec.DeviceKinds)
 	}
 	return p, kinds, nil
 }
@@ -1100,11 +1100,11 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 	case err != nil:
 		return err
 	default:
-		p, ok := r.eps.Plugin(na.Spec.Plugin)
+		p, ok := r.eps.Plugin(na.Spec.PluginName())
 		switch {
 		case !ok && held:
 			return fmt.Errorf("%w: interface %s was attached through network plugin %q, which host %s does not serve now, and it is only ever detached through it: restore the plugin's socket on the host, or remove the finalizer %s from grant copy %s by hand to forget the attachment",
-				errPluginGone, iface, na.Spec.Plugin, r.host, runtimev1alpha1.FinalizerComputelet, na.Name)
+				errPluginGone, iface, na.Spec.PluginName(), r.host, runtimev1alpha1.FinalizerComputelet, na.Name)
 		case !ok:
 			// Not held, and its plugin is not here: nothing was attached under it.
 		default:

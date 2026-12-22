@@ -173,9 +173,9 @@ func (p *Plugin) grantSlot(ctx context.Context, old, cur runtime.Object) error {
 	}
 	e := entryFor(rec, owner.UID, g.Spec.Epoch)
 	if e == nil || !slices.ContainsFunc(e.Interfaces, func(f runtimeapi.AllocationInterface) bool {
-		return f.Attachment == g.Name && f.Plugin == g.Spec.Plugin
+		return f.Attachment == g.Name && f.Plugin == g.Spec.PluginName()
 	}) {
-		return fmt.Errorf("the grant's owner holds no NIC slot for it on plugin %q in host %s's record: grow its entry first", g.Spec.Plugin, to.Name)
+		return fmt.Errorf("the grant's owner holds no NIC slot for it on plugin %q in host %s's record: grow its entry first", g.Spec.PluginName(), to.Name)
 	}
 	return nil
 }

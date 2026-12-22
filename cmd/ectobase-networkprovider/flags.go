@@ -30,7 +30,7 @@ func parseFlags(args []string) (*config, error) {
 	c := &config{}
 	var leaderElect bool
 	fs.StringVar(&c.kubeconfig, "kubeconfig", "", "Kubeconfig of central; empty uses the in-cluster config or $KUBECONFIG.")
-	fs.StringVar(&c.options.Plugin, "plugin", "", "Network plugin served: the runtime.ectobase.dev/provider label (spec.plugin) of its NetworkAttachments, its Fence enforcer name and its provider Lease (required).")
+	fs.StringVar(&c.options.Plugin, "plugin", "", "Network plugin served: the runtime.ectobase.dev/provider label (spec.pluginRef.name) of its NetworkAttachments, its Fence enforcer name and its provider Lease (required).")
 	fs.StringVar(&c.networkRuntime, "network-runtime-endpoint", "unix:///run/ectobase/network-runtime.sock", "NetworkRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", networkprovider.DefaultResyncInterval, "How often the endpoint is checked and each Ready grant committed again.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", networkprovider.DefaultCallTimeout, "How long one ERI call may take.")

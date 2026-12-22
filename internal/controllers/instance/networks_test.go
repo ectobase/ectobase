@@ -23,7 +23,7 @@ import (
 func pinned(m *computev1alpha1.Machine, epoch int64, iface, class, plugin string, live bool) runtimev1alpha1.NetworkAttachment {
 	return runtimev1alpha1.NetworkAttachment{
 		ObjectMeta: metav1.ObjectMeta{Name: GrantName(m, epoch, iface), Labels: Labels(m, epoch)},
-		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: class, Interface: iface, Epoch: epoch, Plugin: plugin, LiveMigration: live,
+		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: class, Interface: iface, Epoch: epoch, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"}, LiveMigration: live,
 			Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "plugin.name == '" + plugin + "'"}}}},
 	}
 }
@@ -34,10 +34,10 @@ func TestResolveNetworks(t *testing.T) {
 		Plugin: "evpn.ectobase.dev", LiveMigration: true, DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"},
 		Selectors: []networkingv1alpha1.NetworkPluginSelector{{CEL: &networkingv1alpha1.CELSelector{Expression: "now"}}},
 	}}
-	classes := map[string]*networkingv1alpha1.NetworkAttachmentClass{"evpn": class}
+	classes := map[string]NetworkResolution{"evpn": ResolutionOfClass(class, "p1")}
 
 	got, missing := ResolveNetworks(m, 1, nil, classes)
-	want := NetworkResolution{Plugin: "evpn.ectobase.dev", LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{"TAP"},
+	want := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "p1"}, LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{"TAP"},
 		Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "now"}}}}
 	if len(missing) != 0 || !reflect.DeepEqual(got["eth0"], want) || !reflect.DeepEqual(got["eth1"], want) {
 		t.Fatalf("first grants from the class: %+v, missing %v", got, missing)
@@ -50,7 +50,7 @@ func TestResolveNetworks(t *testing.T) {
 		pinned(m, 2, "eth1", "evpn", "stale.test", false),
 	}
 	got, missing = ResolveNetworks(m, 3, grants, nil)
-	if len(missing) != 0 || got["eth0"].Plugin != "older.test" || got["eth0"].LiveMigration || got["eth1"].Plugin != "current.test" {
+	if len(missing) != 0 || got["eth0"].PluginRef.Name != "older.test" || got["eth0"].LiveMigration || got["eth1"].PluginRef.Name != "current.test" {
 		t.Fatalf("later epochs copy the grants: %+v, missing %v", got, missing)
 	}
 
@@ -83,6 +83,9 @@ func TestNetworksReads(t *testing.T) {
 	class := func(plugin string) client.Object {
 		return &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "evpn"}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin}}
 	}
+	plugin := func(name string) client.Object {
+		return &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "plugin-uid"}}
+	}
 	get := func(name string) string { return "get " + name }
 	const list = "list grants"
 
@@ -98,7 +101,7 @@ func TestNetworksReads(t *testing.T) {
 	}{{
 		name:   "the grants at the epoch",
 		stored: []client.Object{grant(3, "eth0", "evpn", "at.test"), grant(3, "eth1", "evpn", "at.test"), grant(2, "eth0", "evpn", "below.test")},
-		cached: []client.Object{class("class.test")},
+		cached: []client.Object{class("class.test"), plugin("class.test")},
 		epoch:  3,
 		want:   map[string]string{"eth0": "at.test", "eth1": "at.test"},
 		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1")},
@@ -111,29 +114,35 @@ func TestNetworksReads(t *testing.T) {
 	}, {
 		name:   "an epoch gap falls through to the list",
 		stored: []client.Object{grant(1, "eth0", "evpn", "gap.test"), grant(1, "eth1", "evpn", "gap.test")},
-		cached: []client.Object{class("class.test")},
+		cached: []client.Object{class("class.test"), plugin("class.test")},
 		epoch:  3,
 		want:   map[string]string{"eth0": "gap.test", "eth1": "gap.test"},
 		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1"), list},
 	}, {
 		name:   "a class change falls through to the class",
 		stored: []client.Object{grant(2, "eth0", "routed", "routed.test"), grant(2, "eth1", "evpn", "below.test")},
-		cached: []client.Object{class("class.test")},
+		cached: []client.Object{class("class.test"), plugin("class.test")},
 		epoch:  3,
 		want:   map[string]string{"eth0": "class.test", "eth1": "below.test"},
-		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1"), list, "cached get evpn"},
+		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1"), list, "cached get evpn", "cached get class.test"},
 	}, {
 		name:   "the first grants at epoch 1 read the class",
-		cached: []client.Object{class("class.test")},
+		cached: []client.Object{class("class.test"), plugin("class.test")},
 		epoch:  1,
 		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
-		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn"},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", "cached get class.test"},
 	}, {
 		name:   "a class the cache does not show yet is read past it",
-		stored: []client.Object{class("stored.test")},
+		stored: []client.Object{class("stored.test"), plugin("stored.test")},
 		epoch:  1,
 		want:   map[string]string{"eth0": "stored.test", "eth1": "stored.test"},
-		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("evpn")},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("evpn"), "cached get stored.test", get("stored.test")},
+	}, {
+		name:    "a class whose plugin is not registered",
+		cached:  []client.Object{class("ghost.test")},
+		epoch:   1,
+		missing: []MissingClass{{Interface: "eth0", Class: "evpn", Plugin: "ghost.test"}, {Interface: "eth1", Class: "evpn", Plugin: "ghost.test"}},
+		reads:   []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", "cached get ghost.test", get("ghost.test")},
 	}, {
 		name:    "an interface with neither a grant to copy nor a class",
 		stored:  []client.Object{grant(2, "eth1", "evpn", "below.test")},
@@ -183,7 +192,7 @@ func TestNetworksReads(t *testing.T) {
 			}
 			plugins := map[string]string{}
 			for iface, res := range got {
-				plugins[iface] = res.Plugin
+				plugins[iface] = res.PluginRef.Name
 			}
 			if !reflect.DeepEqual(plugins, tc.want) {
 				t.Errorf("networks = %v, want %v", plugins, tc.want)

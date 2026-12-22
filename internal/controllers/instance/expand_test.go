@@ -136,7 +136,7 @@ func testVolumes() map[string]VolumeGrant {
 // testNetworks is what testMachine's interfaces pin: plugin
 // evpn.ectobase.dev, its fabric selector, live migration.
 func testNetworks() map[string]NetworkResolution {
-	res := NetworkResolution{Plugin: "evpn.ectobase.dev", LiveMigration: true,
+	res := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "plugin-uid"}, LiveMigration: true,
 		Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: `plugin.attributes["evpn.ectobase.dev/fabric"].string == "default"`}}}}
 	return map[string]NetworkResolution{"eth0": res, "eth1": res}
 }
@@ -178,7 +178,7 @@ func TestExpandGrants(t *testing.T) {
 			"backendRef": {"apiGroup": "evpn.ectobase.dev", "kind": "FabricNIC", "name": "web-0-eth0"},
 			"epoch": 2,
 			"mode": "Active",
-			"plugin": "evpn.ectobase.dev",
+			"pluginRef": {"name": "evpn.ectobase.dev", "uid": "plugin-uid"},
 			"selectors": [{"cel": {"expression": "plugin.attributes[\"evpn.ectobase.dev/fabric\"].string == \"default\""}}],
 			"liveMigration": true
 		}
@@ -192,7 +192,7 @@ func TestExpandGrants(t *testing.T) {
 		"parameters": {"vni": 42},
 		"epoch": 2,
 		"mode": "Active",
-		"plugin": "evpn.ectobase.dev",
+		"pluginRef": {"name": "evpn.ectobase.dev", "uid": "plugin-uid"},
 		"selectors": [{"cel": {"expression": "plugin.attributes[\"evpn.ectobase.dev/fabric\"].string == \"default\""}}],
 		"liveMigration": true
 	}`)

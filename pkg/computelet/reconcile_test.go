@@ -86,7 +86,7 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 			runtimev1alpha1.LabelHost:       testHost,
 		}, OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "pool-web"}}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
+			ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx"), Conditions: handedOver()},
 	}
@@ -868,7 +868,7 @@ func (h *harness) allocationView(ctx context.Context, c client.WithWatch, key cl
 			for _, iface := range inst.Spec.Interfaces {
 				na := &runtimev1alpha1.NetworkAttachment{}
 				if err := c.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na); err == nil {
-					e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: iface.Name, Plugin: na.Spec.Plugin})
+					e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: iface.Name, Plugin: na.Spec.PluginName()})
 				}
 			}
 			rec.Spec.Entries = append(rec.Spec.Entries, e)
