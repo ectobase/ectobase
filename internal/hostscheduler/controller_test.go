@@ -506,6 +506,7 @@ var _ = Describe("host scheduler", func() {
 		})
 		// Past the first renewal's second, so only renewing keeps it live.
 		time.Sleep(2 * time.Second)
+		Expect(testenv.ReportReady(ctx, pool, h, "evpn")).To(Succeed())
 		Expect(testenv.ReportInventory(ctx, pool, h)).To(Succeed())
 		Eventually(func(g Gomega) {
 			rec := &runtimev1alpha1.HostAllocation{}

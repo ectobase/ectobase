@@ -81,8 +81,6 @@ type CellProvider struct {
 	Kind string
 	Name string
 	UID  types.UID
-	// ReadinessRequired: the provider's registration requires readiness.
-	ReadinessRequired bool
 }
 
 // CellRegistration binds the cell's CellIdentity and its principal

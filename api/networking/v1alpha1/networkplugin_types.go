@@ -34,18 +34,7 @@ type NetworkPluginSpec struct {
 	// replica of the provider shares it. Changing it replaces the
 	// provider's identity, and the old one is refused from then on.
 	IdentityRef ProviderIdentityReference `json:"identityRef"`
-	// HostReadiness Required makes the plugin's per-host readiness a
-	// placement requirement, from then on (as a VolumePool's).
-	// +optional
-	HostReadiness HostReadinessPolicy `json:"hostReadiness,omitempty"`
 }
-
-// HostReadinessPolicy is whether a provider's per-host readiness is a
-// placement requirement.
-type HostReadinessPolicy string
-
-// HostReadinessRequired: the provider's readiness reports gate placement.
-const HostReadinessRequired HostReadinessPolicy = "Required"
 
 // ProviderIdentityReference names a provider's identity: a ServiceAccount
 // of the providers' namespace, by name and UID, so a ServiceAccount

@@ -13,9 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/providerreport"
 
@@ -33,24 +31,8 @@ var _ = Describe("a provider whose assessments stall", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "stall-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
 
-		By("both providers' readiness required for placement")
-		require := func(plugin networkingv1alpha1.HostReadinessPolicy, pool storagev1alpha1.HostReadinessPolicy) {
-			Eventually(func(g Gomega) {
-				p := &networkingv1alpha1.NetworkPlugin{}
-				g.Expect(central.Get(ctx, client.ObjectKey{Name: network.Plugin}, p)).To(Succeed())
-				p.Spec.HostReadiness = plugin
-				g.Expect(central.Update(ctx, p)).To(Succeed())
-				v := &storagev1alpha1.VolumePool{}
-				g.Expect(central.Get(ctx, client.ObjectKey{Name: storage.Pool}, v)).To(Succeed())
-				v.Spec.HostReadiness = pool
-				g.Expect(central.Update(ctx, v)).To(Succeed())
-			}).Should(Succeed())
-		}
-		DeferCleanup(require, networkingv1alpha1.HostReadinessPolicy(""), storagev1alpha1.HostReadinessPolicy(""))
-		require(networkingv1alpha1.HostReadinessRequired, storagev1alpha1.HostReadinessRequired)
-
-		// current returns whether every copy of the golden cell's reports of
-		// provider kind is required, and the ones that are current and Ready.
+		// current counts the golden cell's copies of the reports of kind, and those
+		// that are current and Ready.
 		current := func(g Gomega, kind runtimev1alpha1.ProviderKind) (ready, all int) {
 			l := &runtimev1alpha1.HostProviderStatusList{}
 			g.Expect(golden.List(ctx, l)).To(Succeed())
@@ -58,7 +40,6 @@ var _ = Describe("a provider whose assessments stall", func() {
 				if r.Spec.ProviderRef.Kind != kind {
 					continue
 				}
-				g.Expect(r.Spec.ReadinessRequired).To(BeTrue(), r.Name)
 				all++
 				if r.Status.ObservedGeneration == r.Generation && meta.IsStatusConditionTrue(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady) {
 					ready++
@@ -108,6 +89,7 @@ var _ = Describe("a provider whose assessments stall", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Message).To(And(ContainSubstring("NetworkPlugin "+network.Plugin), ContainSubstring("StaleProviderReport")))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonProviderIneligible))
 		}).Should(Succeed())
 
 		By("a Machine that needs only the pool running meanwhile")
@@ -136,11 +118,8 @@ var _ = Describe("a provider whose assessments stall", func() {
 		By("the assessments resuming: fresh reports, and the Machine placed")
 		network.ResumeAssessments()
 		allCurrent(runtimev1alpha1.ProviderNetworkPlugin)
-		// The host scheduler reads the reports but does not watch them: a
-		// report that is current again wakes no waiting instance by itself.
-		// An instance deleted in the cell does.
-		releaseMachine(free, 1, golden, hosts)
 		blocked = waitRunning(blocked, 1)
+		releaseMachine(free, 1, golden, hosts)
 		Eventually(func(g Gomega) {
 			g.Expect(providerreport.Sequence(lease(g))).To(BeNumerically(">", providerreport.Sequence(stalled)))
 		}).Should(Succeed())

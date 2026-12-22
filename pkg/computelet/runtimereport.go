@@ -16,10 +16,6 @@ import (
 	"github.com/ectobase/ectobase/eri/capability"
 )
 
-// MachineRuntimeProvider is the provider name of a host's machine runtime
-// report; its UID is the Host's.
-const MachineRuntimeProvider = "machineruntime"
-
 // RuntimeExclusion is the machine runtime's declaration (design §4.26):
 // Provided when it advertises an exclusion guarantee, NotProvided
 // otherwise (Cloud Hypervisor today holds no fence).
@@ -43,7 +39,7 @@ func (h *heartbeat) applyRuntimeReport(ctx context.Context, ready metav1.Conditi
 	name := runtimev1alpha1.HostProviderStatusName(h.hostUID, runtimev1alpha1.ProviderMachineRuntime, h.hostUID)
 	spec := runtimeac.HostProviderStatus(name).WithSpec(runtimeac.HostProviderStatusSpec().
 		WithHostRef(runtimeac.HostReference().WithName(h.opts.HostName).WithUID(h.hostUID)).
-		WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderMachineRuntime).WithName(MachineRuntimeProvider).WithUID(h.hostUID)))
+		WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderMachineRuntime).WithName(runtimev1alpha1.MachineRuntimeProvider).WithUID(h.hostUID)))
 	if err := h.client.Apply(ctx, spec, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("applying the machine runtime's report: %w", err)
 	}

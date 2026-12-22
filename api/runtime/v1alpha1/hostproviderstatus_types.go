@@ -19,6 +19,10 @@ const (
 	ProviderMachineRuntime ProviderKind = ProviderKind(runtimeapi.ProviderMachineRuntime)
 )
 
+// MachineRuntimeProvider is the provider name of a host's machine runtime
+// report; its UID is the Host's.
+const MachineRuntimeProvider = "machineruntime"
+
 // The conditions of a HostProviderStatus and their reasons (runtimeapi).
 const (
 	ConditionProviderReady         = runtimeapi.ConditionProviderReady
@@ -26,6 +30,7 @@ const (
 	ReasonOutstandingHostFence     = runtimeapi.ReasonOutstandingHostFence
 	ReasonProviderUnavailable      = runtimeapi.ReasonProviderUnavailable
 	ReasonReflectionLost           = runtimeapi.ReasonReflectionLost
+	ReasonAssessmentUnimplemented  = runtimeapi.ReasonAssessmentUnimplemented
 	ReasonFenceIncident            = runtimeapi.ReasonFenceIncident
 )
 
@@ -75,11 +80,6 @@ type HostProviderStatusSpec struct {
 	// +optional
 	// +listType=atomic
 	Addresses []string `json:"addresses,omitempty"`
-	// ReadinessRequired: central copies the provider registration's
-	// requirement; a report of a provider that requires readiness gates
-	// placement (missing, stale or unhealthy: ineligible).
-	// +optional
-	ReadinessRequired bool `json:"readinessRequired,omitempty"`
 	// LivenessEpoch moves the report's generation when central finds the
 	// provider not live: its Lease expired, or its assessment sequence
 	// stands still. Central's report reconciler increments it, so the last

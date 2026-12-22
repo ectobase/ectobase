@@ -48,6 +48,9 @@ const (
 	// ReasonProviderUnavailable (Ready False or Unknown): the provider
 	// cannot say, or cannot serve anyone.
 	ReasonProviderUnavailable = "ProviderUnavailable"
+	// ReasonAssessmentUnimplemented (Ready False): the provider does not
+	// implement AssessHosts, so nothing says that it serves the host.
+	ReasonAssessmentUnimplemented = "AssessmentUnimplemented"
 	// ReasonReflectionLost (Ready Unknown, on a cell's copy): the broker can
 	// no longer refresh the copy from central.
 	ReasonReflectionLost = "ReflectionLost"
@@ -92,10 +95,6 @@ type HostProviderStatusSpec struct {
 	// Addresses are the Host's storage-network addresses, what a host-wide
 	// fence is judged against.
 	Addresses []string
-	// ReadinessRequired: central copies the provider registration's
-	// requirement; a report of a provider that requires readiness gates
-	// placement (missing, stale or unhealthy: ineligible).
-	ReadinessRequired bool
 	// LivenessEpoch moves the report's generation when central finds the
 	// provider not live: its Lease expired, or its assessment sequence
 	// stands still. Central's report reconciler increments it, so the last

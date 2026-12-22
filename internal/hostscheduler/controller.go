@@ -173,16 +173,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// Every volume's driver must be served by one ready volume plugin.
 		fit, volumeMisfits := VolumeFit(fit, VolumeNeeds(inst, vols))
 		unfit = append(unfit, volumeMisfits...)
-		// Every provider the placement needs that requires readiness must be
-		// eligible on the host, read uncached (design §4.26).
+		// Every provider the placement needs, the host's machine runtime
+		// included, must be eligible on the host, read uncached (design
+		// §4.26).
 		reports, err := r.providerReports(ctx)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		fit, providerMisfits := ProviderFit(fit, ProviderNeeds(nets, vols), reports)
-		unfit = append(unfit, providerMisfits...)
-		name, ok := Place(fit, inst, siblings)
-		if held := reservedOn(records, inst); held != "" && slices.ContainsFunc(fit, func(h HostInfo) bool { return h.Name == held }) {
+		ready, providerMisfits := ProviderFit(fit, nets, vols, reports)
+		name, ok := Place(ready, inst, siblings)
+		if held := reservedOn(records, inst); held != "" && slices.ContainsFunc(ready, func(h HostInfo) bool { return h.Name == held }) {
 			// A reservation of an earlier pass is bound against, not
 			// duplicated (design §4.6 step 3, Adopt).
 			name, ok = held, true
@@ -193,12 +193,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// bindable unbound instances. A quarantine ending makes no event:
 			// look again when the first ends.
 			reason := runtimev1alpha1.ReasonNoFit
+			unfit = append(unfit, misfits...)
+			if _, fits := Place(fit, inst, siblings); fits {
+				// A host takes it but for the readiness of a provider: only
+				// those hosts' reasons are told, and each names its provider.
+				reason, unfit = runtimev1alpha1.ReasonProviderIneligible, providerMisfits
+			}
 			if RejectedHosts(inst).Len() > 0 {
 				// Hosts that rejected it never take it at this epoch: the
 				// operator is told (see UnplacedMessage), and central shows it.
 				reason = runtimev1alpha1.ReasonRejected
 			}
-			msg := UnplacedMessage(inst, cell, append(unfit, misfits...))
+			msg := UnplacedMessage(inst, cell, unfit)
 			// A live target no host can receive at all is told which host
 			// lacks what (design §4.24), its own host aside.
 			if live := LiveTargetMessage(slices.DeleteFunc(slices.Clone(hosts), func(h HostInfo) bool { return siblings.Has(h.Name) }), inst); live != "" {
@@ -1049,9 +1055,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	// A change that may make room wakes the cell's instances waiting for
 	// room: a Host added, changed or removed, a Lease going live, a record
-	// changing, an instance deleted, or a change of the cell's
-	// configuration (a quarantine shortened or lengthened, the
-	// configuration created at last).
+	// changing, an instance deleted, a provider's report changing, or a
+	// change of the cell's configuration (a quarantine shortened or
+	// lengthened, the configuration created at last).
 	waiting := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		return r.unbound(ctx)
 	})
@@ -1093,6 +1099,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A record that changes (cleared, released, its capacity) may make
 		// room on its host.
 		Watches(&runtimev1alpha1.HostAllocation{}, waiting).
+		// A report that changes may make its host eligible again.
+		Watches(&runtimev1alpha1.HostProviderStatus{}, waiting).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r.tracked())
 }

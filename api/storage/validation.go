@@ -148,9 +148,6 @@ func validateVolumePool(p *VolumePool) field.ErrorList {
 	if ref := p.Spec.IdentityRef; ref != nil {
 		errs = append(errs, ValidateProviderIdentity(ref.Name, ref.UID, field.NewPath("spec", "identityRef"))...)
 	}
-	if r := p.Spec.HostReadiness; r != "" && r != HostReadinessRequired {
-		errs = append(errs, field.NotSupported(field.NewPath("spec", "hostReadiness"), r, []HostReadinessPolicy{HostReadinessRequired}))
-	}
 	status := field.NewPath("status")
 	seen := sets.New[string]()
 	for i, c := range p.Status.Classes {

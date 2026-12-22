@@ -161,7 +161,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	}
 	record := func(ctx context.Context, g Gomega) *runtimev1alpha1.HostAllocation { return recordOf(ctx, g, host) }
 	// placeable waits until H's record is cleared, follows H's resources
-	// and holds memory m.
+	// and holds memory m, and H has a Ready report of p.
 	placeable := func(ctx context.Context, m string) {
 		GinkgoHelper()
 		select {
@@ -178,6 +178,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			g.Expect(rec.Spec.Quarantine).To(BeNil())
 			g.Expect(rec.Spec.Capacity.Memory.Cmp(resource.MustParse(m))).To(BeZero())
 		}).WithTimeout(time.Minute).Should(Succeed())
+		Expect(testenv.SetReport(ctx, admin, host, runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: "p", UID: testenv.PluginUID}, nil)).To(Succeed())
 	}
 	// shrink runs H's computelet again reporting memory m, and waits until
 	// H's record holds it.

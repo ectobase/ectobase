@@ -795,13 +795,6 @@ func schema_ectobase_api_compute_v1alpha1_CellProvider(ref common.ReferenceCallb
 							Format:  "",
 						},
 					},
-					"readinessRequired": {
-						SchemaProps: spec.SchemaProps{
-							Description: "ReadinessRequired: the provider's registration requires readiness.",
-							Type:        []string{"boolean"},
-							Format:      "",
-						},
-					},
 				},
 				Required: []string{"kind", "name", "uid"},
 			},
@@ -2171,13 +2164,6 @@ func schema_ectobase_api_networking_v1alpha1_NetworkPluginSpec(ref common.Refere
 							Description: "IdentityRef is the plugin's provider: the ServiceAccount ectobase-providers/<name> of UID uid, the one identity central admits as the plugin's provider (its Fence entries and its reports). Every replica of the provider shares it. Changing it replaces the provider's identity, and the old one is refused from then on.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(networkingv1alpha1.ProviderIdentityReference{}.OpenAPIModelName()),
-						},
-					},
-					"hostReadiness": {
-						SchemaProps: spec.SchemaProps{
-							Description: "HostReadiness Required makes the plugin's per-host readiness a placement requirement, from then on (as a VolumePool's).",
-							Type:        []string{"string"},
-							Format:      "",
 						},
 					},
 				},
@@ -4374,13 +4360,6 @@ func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusSpec(ref common.Refe
 									},
 								},
 							},
-						},
-					},
-					"readinessRequired": {
-						SchemaProps: spec.SchemaProps{
-							Description: "ReadinessRequired: central copies the provider registration's requirement; a report of a provider that requires readiness gates placement (missing, stale or unhealthy: ineligible).",
-							Type:        []string{"boolean"},
-							Format:      "",
 						},
 					},
 					"livenessEpoch": {
@@ -7081,13 +7060,6 @@ func schema_ectobase_api_storage_v1alpha1_VolumePoolSpec(ref common.ReferenceCal
 						SchemaProps: spec.SchemaProps{
 							Description: "IdentityRef registers the pool's provider: the ServiceAccount ectobase-providers/<name> of UID uid, the one identity central admits as the pool's provider (its status, its Fence entries, its reports and its Volumes' integrity condition). Unset, no identity is the pool's provider. Set by an operator; changing it replaces the provider's identity, and the old one is refused from then on.",
 							Ref:         ref(storagev1alpha1.ProviderIdentityReference{}.OpenAPIModelName()),
-						},
-					},
-					"hostReadiness": {
-						SchemaProps: spec.SchemaProps{
-							Description: "HostReadiness Required makes the pool's per-host readiness a placement requirement in every cell it applies to, from then on: a report missing, stale or unhealthy blocks a placement needing the pool, whatever the provider answers or fails to answer. Unset, its reports do not take part in placement (a provider without AssessHosts). Set by an operator, never derived from a live call.",
-							Type:        []string{"string"},
-							Format:      "",
 						},
 					},
 				},

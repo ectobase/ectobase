@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -124,4 +125,62 @@ func registerProvider(ctx context.Context, c client.Client, obj client.Object, s
 		set(cur)
 		g.Expect(c.Update(ctx, cur)).To(gomega.Succeed())
 	}).Should(gomega.Succeed())
+}
+
+// PluginUID is the registration UID the suites without central give the
+// network plugins their grant copies name.
+const PluginUID types.UID = "plugin-uid"
+
+// ReportReady creates, for the current incarnation of Host host, the
+// reports of its machine runtime and of the network plugins plugins (of
+// registration PluginUID) that it lacks, each assessed and Ready, as its
+// computelet and the cell's broker would. One that exists is left alone:
+// its writer, or a spec, decides what it says (SetReport).
+func ReportReady(ctx context.Context, c client.Client, host string, plugins ...string) error {
+	providers := []runtimev1alpha1.ProviderReference{{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: runtimev1alpha1.MachineRuntimeProvider}}
+	for _, p := range plugins {
+		providers = append(providers, runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: p, UID: PluginUID})
+	}
+	for _, p := range providers {
+		if err := SetReport(ctx, c, host, p, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetReport sets the Ready condition of host's report of provider, assessed
+// at its current generation, to ready; the report is created if there is
+// none. With ready nil it only creates a missing one, Ready. A machine
+// runtime's UID is the Host's, whatever provider says.
+func SetReport(ctx context.Context, c client.Client, host string, provider runtimev1alpha1.ProviderReference, ready *metav1.Condition) error {
+	return retry(ctx, func(ctx context.Context) error {
+		h := &runtimev1alpha1.Host{}
+		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+			return err
+		}
+		if provider.Kind == runtimev1alpha1.ProviderMachineRuntime {
+			provider.UID = h.UID
+		}
+		rep := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(h.UID, provider.Kind, provider.UID)},
+			Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, ProviderRef: provider}}
+		err := c.Get(ctx, client.ObjectKeyFromObject(rep), rep)
+		if apierrors.IsNotFound(err) {
+			err = c.Create(ctx, rep)
+		}
+		if err != nil {
+			return err
+		}
+		want := metav1.Condition{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue, Reason: "Ready"}
+		if ready != nil {
+			want = *ready
+			want.Type = runtimev1alpha1.ConditionProviderReady
+		} else if rep.Status.ObservedGeneration != 0 {
+			return nil
+		}
+		rep.Status.ObservedHostUID, rep.Status.ObservedGeneration = h.UID, rep.Generation
+		rep.Status.ExclusionGuarantee = runtimev1alpha1.ExclusionNotProvided
+		meta.SetStatusCondition(&rep.Status.Conditions, want)
+		return c.Status().Update(ctx, rep, client.FieldOwner("testenv-reports"))
+	})
 }

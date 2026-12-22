@@ -78,9 +78,13 @@ var errNotYet = errors.New("not yet")
 // a live Lease (writing one if a computelet does not hold it), and clears
 // the record as the scheduler would, unless one did. A Host whose Lease a
 // live computelet holds is left to it: its own inventory clears the
-// record.
+// record. It also gives the Host a Ready report of its machine runtime and
+// of the network plugins evpn and plugins, where it has none (ReportReady).
 func ReadyHost(ctx context.Context, c client.Client, host string, plugins ...string) error {
 	if err := advertise(ctx, c, host, plugins); err != nil {
+		return err
+	}
+	if err := ReportReady(ctx, c, host, append([]string{"evpn"}, plugins...)...); err != nil {
 		return err
 	}
 	return retry(ctx, func(ctx context.Context) error {

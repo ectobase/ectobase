@@ -30,7 +30,7 @@ import (
 func report(host string) *runtimev1alpha1.HostProviderStatus {
 	return &runtimev1alpha1.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: host + ".volumepool.pool-a", Labels: map[string]string{"p": "a"}, Generation: 1},
-		Spec: runtimev1alpha1.HostProviderStatusSpec{ReadinessRequired: true,
+		Spec: runtimev1alpha1.HostProviderStatusSpec{
 			HostRef:     runtimev1alpha1.HostReference{Name: "h-" + host, UID: types.UID(host)},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-a"}},
 	}
@@ -74,7 +74,7 @@ func TestRounds(t *testing.T) {
 			return nil, status.FromContextError(ctx.Err()).Err()
 		}},
 		{name: "the backend's own deadline", assess: fails(status.Error(codes.DeadlineExceeded, "slow")), writes: 2},
-		{name: "unimplemented", assess: fails(status.Error(codes.Unimplemented, "no AssessHosts"))},
+		{name: "unimplemented", writes: 2, assess: fails(status.Error(codes.Unimplemented, "no AssessHosts"))},
 		{name: "a host left out", writes: 1, assess: func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
 			return []*corev1alpha1.HostReadiness{ready("u1")}, nil
 		}},
@@ -159,5 +159,18 @@ func TestOutageChangesOnlyReady(t *testing.T) {
 	// Never assessed: nothing to keep, so no guarantee is made up.
 	if s := providerreport.Status(report("u2"), nil, errors.New("unreachable"), before); s.ExclusionGuarantee != nil || len(s.Conditions) != 1 {
 		t.Errorf("status of an unassessed report %+v, want only Ready", s)
+	}
+}
+
+// TestUnimplementedIsNotReady: a provider without AssessHosts is not ready,
+// and its reports say why; it is never taken for one that needs no
+// readiness.
+func TestUnimplementedIsNotReady(t *testing.T) {
+	s := providerreport.Status(report("u1"), nil, status.Error(codes.Unimplemented, "unknown method"), metav1.Now())
+	if len(s.Conditions) != 1 || *s.Conditions[0].Status != metav1.ConditionFalse || *s.Conditions[0].Reason != runtimev1alpha1.ReasonAssessmentUnimplemented {
+		t.Fatalf("conditions %+v, want Ready=False/%s", s.Conditions, runtimev1alpha1.ReasonAssessmentUnimplemented)
+	}
+	if s.ObservedGeneration == nil || *s.ObservedGeneration != 1 {
+		t.Errorf("observedGeneration = %v, want 1: the reason is current", s.ObservedGeneration)
 	}
 }

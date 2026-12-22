@@ -111,9 +111,6 @@ func validatePlugin(o *NetworkPlugin) field.ErrorList {
 	if o.Spec.IdentityRef.UID == "" {
 		errs = append(errs, field.Required(ref.Child("uid"), "the ServiceAccount's UID: one recreated under the name is another identity"))
 	}
-	if r := o.Spec.HostReadiness; r != "" && r != HostReadinessRequired {
-		errs = append(errs, field.NotSupported(field.NewPath("spec", "hostReadiness"), r, []HostReadinessPolicy{HostReadinessRequired}))
-	}
 	seen := sets.New[string]()
 	for i, c := range o.Status.Capabilities {
 		p := field.NewPath("status", "capabilities").Index(i)

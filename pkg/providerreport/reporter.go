@@ -6,8 +6,9 @@
 // provider's backend assesses each host incarnation through the ERI
 // (AssessHosts), and the reporter writes the assessment on the host's
 // report as given, under the provider's identity. It computes nothing: a
-// failed assessment is Ready=Unknown/ProviderUnavailable, which blocks
-// every placement needing the provider, as an undeclared exclusion
+// failed assessment is Ready=Unknown/ProviderUnavailable, and one the
+// provider does not implement Ready=False/AssessmentUnimplemented; each
+// blocks every placement needing the provider, as an undeclared exclusion
 // guarantee does.
 //
 // It also keeps the provider's Lease (Lease), by which central tells three
@@ -126,15 +127,9 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 	}
 	actx, cancel := context.WithTimeout(ctx, min(r.CallTimeout, MaxCallTimeout))
 	assessed, err := r.Assess(actx, targets)
-	unanswered := err != nil && (actx.Err() != nil || status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Canceled)
+	unanswered := err != nil && (actx.Err() != nil || status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Canceled ||
+		status.Code(err) == codes.Unimplemented)
 	cancel()
-	if status.Code(err) == codes.Unimplemented {
-		// The provider does not support readiness (state 1): it writes no
-		// report. Whether a placement needs one is the registration's
-		// HostReadiness, never this answer: a required provider's reports
-		// stay unassessed, and block.
-		return false, nil
-	}
 	byUID := map[string]*corev1alpha1.HostReadiness{}
 	for _, a := range assessed {
 		byUID[a.GetHost().GetUid()] = a
@@ -163,22 +158,28 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 // assessment err: the Host incarnation and generation the provider
 // assessed, Ready with its reason, the declaration, and, when the provider
 // gives an exclusion guarantee, FenceIntegrityHealthy with the open
-// incidents. A failed assessment changes only Ready, to Unknown: the
-// declaration is what the provider supports, whatever its backend does now,
-// and the incidents stay open until the provider says otherwise. A
-// condition keeps its transition time while its status holds.
+// incidents. A failed assessment changes only Ready, to Unknown, or to
+// False when the provider does not implement AssessHosts: the declaration
+// is what the provider supports, whatever its backend does now, and the
+// incidents stay open until the provider says otherwise. A condition keeps
+// its transition time while its status holds.
 func Status(rep *runtimev1alpha1.HostProviderStatus, a *corev1alpha1.HostReadiness, err error, now metav1.Time) *runtimeac.HostProviderStatusStatusApplyConfiguration {
 	s := runtimeac.HostProviderStatusStatus().WithObservedHostUID(rep.Spec.HostRef.UID).WithObservedGeneration(rep.Generation)
-	condition := func(typ string, status metav1.ConditionStatus, reason, message string) *metav1ac.ConditionApplyConfiguration {
+	condition := func(typ string, st metav1.ConditionStatus, reason, message string) *metav1ac.ConditionApplyConfiguration {
 		since := now
-		if c := meta.FindStatusCondition(rep.Status.Conditions, typ); c != nil && c.Status == status {
+		if c := meta.FindStatusCondition(rep.Status.Conditions, typ); c != nil && c.Status == st {
 			since = c.LastTransitionTime
 		}
-		return metav1ac.Condition().WithType(typ).WithStatus(status).WithReason(reason).WithMessage(message).WithLastTransitionTime(since)
+		return metav1ac.Condition().WithType(typ).WithStatus(st).WithReason(reason).WithMessage(message).WithLastTransitionTime(since)
 	}
 	if err != nil {
-		s.WithConditions(condition(runtimev1alpha1.ConditionProviderReady, metav1.ConditionUnknown,
-			runtimev1alpha1.ReasonProviderUnavailable, fmt.Sprintf("the provider could not assess the host: %v", err)))
+		if status.Code(err) == codes.Unimplemented {
+			s.WithConditions(condition(runtimev1alpha1.ConditionProviderReady, metav1.ConditionFalse, runtimev1alpha1.ReasonAssessmentUnimplemented,
+				"the provider does not implement AssessHosts, so nothing says that it serves the host"))
+		} else {
+			s.WithConditions(condition(runtimev1alpha1.ConditionProviderReady, metav1.ConditionUnknown,
+				runtimev1alpha1.ReasonProviderUnavailable, fmt.Sprintf("the provider could not assess the host: %v", err)))
+		}
 		if g := rep.Status.ExclusionGuarantee; g != "" {
 			s.WithExclusionGuarantee(g)
 		}

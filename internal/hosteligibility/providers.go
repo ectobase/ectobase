@@ -16,8 +16,8 @@ import (
 // ProviderNeed is a provider a placement needs on a host (design §4.26
 // item 4): the host's machine runtime, the storage provider of each volume
 // grant (its spec.storageProviderRef), the plugin of each network grant.
-// UID is empty only for a network plugin, which a network grant names by
-// name: every report of the host naming that plugin must then hold.
+// UID is the provider's registration: a VolumePool's, a NetworkPlugin's, or,
+// for the machine runtime, the Host's.
 type ProviderNeed struct {
 	Kind runtimev1alpha1.ProviderKind
 	Name string
@@ -66,25 +66,12 @@ const (
 // nil when every need holds, else the first misfit.
 func ProvidersEligible(host *runtimev1alpha1.Host, needs []ProviderNeed, reports map[string]*runtimev1alpha1.HostProviderStatus) *Misfit {
 	for _, n := range needs {
-		var candidates []*runtimev1alpha1.HostProviderStatus
-		if n.UID != "" {
-			if r := reports[runtimev1alpha1.HostProviderStatusName(host.UID, n.Kind, n.UID)]; r != nil {
-				candidates = append(candidates, r)
-			}
-		} else {
-			for _, r := range reports {
-				if r.Spec.ProviderRef.Kind == n.Kind && r.Spec.ProviderRef.Name == n.Name && r.Spec.HostRef.UID == host.UID {
-					candidates = append(candidates, r)
-				}
-			}
-		}
-		if len(candidates) == 0 {
+		r := reports[runtimev1alpha1.HostProviderStatusName(host.UID, n.Kind, n.UID)]
+		if r == nil {
 			return &Misfit{Need: n, Reason: ReasonNoReport, Message: "no report of the provider for this host incarnation"}
 		}
-		for _, r := range candidates {
-			if m := reportEligible(host, n, r); m != nil {
-				return m
-			}
+		if m := reportEligible(host, n, r); m != nil {
+			return m
 		}
 	}
 	return nil

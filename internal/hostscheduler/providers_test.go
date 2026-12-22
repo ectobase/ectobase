@@ -5,6 +5,7 @@ package hostscheduler
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -13,24 +14,21 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// TestProviderFitStates (design §4.26; the PoC's three states): a provider
-// whose registration does not require readiness never blocks, whatever its
-// reports say (state 1); one that does is eligible on a host with a
-// current, Ready, healthy report (state 2), and blocks on a host whose
-// report is missing, stale or unhealthy (state 3), including when its
-// provider stopped answering: the requirement is the registration's, not a
-// live answer, so it never falls back to state 1.
-func TestProviderFitStates(t *testing.T) {
+// TestProviderFit (design §4.26): a host is kept only with a current,
+// Ready, healthy report of its machine runtime and of every provider the
+// grants name; a provider without a report blocks as an unhealthy one does.
+func TestProviderFit(t *testing.T) {
 	hosts := []HostInfo{{Name: "h1", UID: "u1"}, {Name: "h2", UID: "u2"}, {Name: "h3", UID: "u3"}}
 	vols := map[string]*runtimev1alpha1.VolumeAttachment{"root": {Spec: runtimev1alpha1.VolumeAttachmentSpec{
 		StorageProviderRef: &runtimev1alpha1.StorageProviderReference{Name: "ceph-a", UID: "pool-a"}}}}
-	needs := ProviderNeeds(nil, vols)
-	report := func(host types.UID, required bool, conds ...metav1.Condition) runtimev1alpha1.HostProviderStatus {
+	nets := map[string]*runtimev1alpha1.NetworkAttachment{"eth0": {Spec: runtimev1alpha1.NetworkAttachmentSpec{
+		PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-1"}}}}
+	report := func(host types.UID, kind runtimev1alpha1.ProviderKind, name string, uid types.UID, conds ...metav1.Condition) runtimev1alpha1.HostProviderStatus {
 		return runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderVolumePool, "pool-a"), Generation: 1},
-			Spec: runtimev1alpha1.HostProviderStatusSpec{ReadinessRequired: required,
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, kind, uid), Generation: 1},
+			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: host},
-				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-a"}},
+				ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid}},
 			Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: host, ObservedGeneration: 1,
 				ExclusionGuarantee: runtimev1alpha1.ExclusionProvided, Conditions: conds},
 		}
@@ -38,40 +36,76 @@ func TestProviderFitStates(t *testing.T) {
 	ready := metav1.Condition{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue}
 	healthy := metav1.Condition{Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionTrue}
 	unreachable := metav1.Condition{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionUnknown, Reason: runtimev1alpha1.ReasonProviderUnavailable}
-	names := func(hs []HostInfo) []string {
-		var out []string
-		for _, h := range hs {
-			out = append(out, h.Name)
+	machineRuntime := func(host types.UID, conds ...metav1.Condition) runtimev1alpha1.HostProviderStatus {
+		return report(host, runtimev1alpha1.ProviderMachineRuntime, runtimev1alpha1.MachineRuntimeProvider, host, conds...)
+	}
+	ceph := func(host types.UID, conds ...metav1.Condition) runtimev1alpha1.HostProviderStatus {
+		return report(host, runtimev1alpha1.ProviderVolumePool, "ceph-a", "pool-a", conds...)
+	}
+	evpn := func(host types.UID, conds ...metav1.Condition) runtimev1alpha1.HostProviderStatus {
+		return report(host, runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-1", conds...)
+	}
+	runtimes := []runtimev1alpha1.HostProviderStatus{machineRuntime("u1", ready, healthy), machineRuntime("u2", ready, healthy), machineRuntime("u3", ready, healthy)}
+	with := func(more ...runtimev1alpha1.HostProviderStatus) []runtimev1alpha1.HostProviderStatus {
+		return append(slices.Clone(runtimes), more...)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		nets    map[string]*runtimev1alpha1.NetworkAttachment
+		vols    map[string]*runtimev1alpha1.VolumeAttachment
+		reports []runtimev1alpha1.HostProviderStatus
+		fit     []string
+		names   string // what every misfit names
+	}{
+		{name: "no grants: the runtimes alone", reports: runtimes, fit: []string{"h1", "h2", "h3"}},
+		{name: "no grants, one runtime not ready", reports: []runtimev1alpha1.HostProviderStatus{machineRuntime("u1", ready, healthy), machineRuntime("u2", unreachable)},
+			fit: []string{"h1"}, names: "MachineRuntime machineruntime"},
+		{name: "no report at all", names: "MachineRuntime machineruntime"},
+		{name: "a pool ready on h1, unreachable from h2, without a report of h3", vols: vols, reports: with(ceph("u1", ready, healthy), ceph("u2", unreachable)),
+			fit: []string{"h1"}, names: "VolumePool ceph-a"},
+		{name: "a pool nobody reported on", vols: vols, reports: runtimes, names: "VolumePool ceph-a"},
+		{name: "another provider's outage", nets: nets, reports: with(evpn("u1", ready, healthy), ceph("u1", unreachable)), fit: []string{"h1"}, names: "NetworkPlugin evpn"},
+		{name: "both, the pool not ready", nets: nets, vols: vols, reports: with(evpn("u1", ready, healthy), ceph("u1", unreachable), evpn("u2", ready, healthy), evpn("u3", ready, healthy)),
+			names: "VolumePool ceph-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fit, misfits := ProviderFit(hosts, tc.nets, tc.vols, tc.reports)
+			var got []string
+			for _, h := range fit {
+				got = append(got, h.Name)
+			}
+			if !slices.Equal(got, tc.fit) {
+				t.Errorf("fit %v, want %v", got, tc.fit)
+			}
+			if len(misfits) != len(hosts)-len(tc.fit) {
+				t.Errorf("misfits %v, want one per host left out", misfits)
+			}
+			for _, m := range misfits {
+				if !strings.Contains(m.Reason, tc.names) {
+					t.Errorf("misfit of %s: %q, want it to name %s", m.Host, m.Reason, tc.names)
+				}
+			}
+		})
+	}
+}
+
+// TestProviderNeedsAreOrdered: the first need that blocks is the one
+// HostScheduled names, so the order may not change from pass to pass.
+func TestProviderNeedsAreOrdered(t *testing.T) {
+	vols, nets := map[string]*runtimev1alpha1.VolumeAttachment{}, map[string]*runtimev1alpha1.NetworkAttachment{}
+	for _, n := range []string{"c", "a", "b", "e", "d"} {
+		vols[n] = &runtimev1alpha1.VolumeAttachment{Spec: runtimev1alpha1.VolumeAttachmentSpec{StorageProviderRef: &runtimev1alpha1.StorageProviderReference{Name: n, UID: types.UID(n)}}}
+		vols[n+"-2"] = vols[n]
+		nets[n] = &runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: n, UID: types.UID(n)}}}
+	}
+	for range 20 {
+		var got []string
+		for _, n := range ProviderNeeds("u1", nets, vols) {
+			got = append(got, string(n.Kind)[:1]+n.Name)
 		}
-		return out
-	}
-
-	// State 1: not required; reports unhealthy or missing take no part.
-	if fit, _ := ProviderFit(hosts, needs, []runtimev1alpha1.HostProviderStatus{report("u1", false, unreachable)}); len(fit) != 3 {
-		t.Fatalf("state 1: %v", names(fit))
-	}
-	if fit, _ := ProviderFit(hosts, needs, nil); len(fit) != 3 {
-		t.Fatalf("state 1, no report at all: %v", names(fit))
-	}
-
-	// Required: h1 current and healthy (state 2); h2 unhealthy because its
-	// provider cannot be reached (state 3, never back to 1); h3 no report.
-	reports := []runtimev1alpha1.HostProviderStatus{report("u1", true, ready, healthy), report("u2", true, unreachable)}
-	fit, misfits := ProviderFit(hosts, needs, reports)
-	if got := names(fit); !slices.Equal(got, []string{"h1"}) {
-		t.Fatalf("required: fit %v, want h1", got)
-	}
-	if len(misfits) != 2 {
-		t.Fatalf("misfits %v, want h2 and h3", misfits)
-	}
-	// A report the provider never assessed (no declaration) blocks too.
-	stale := report("u1", true)
-	stale.Status = runtimev1alpha1.HostProviderStatusStatus{}
-	if fit, _ := ProviderFit(hosts[:1], needs, []runtimev1alpha1.HostProviderStatus{stale}); len(fit) != 0 {
-		t.Fatalf("an unassessed required report: %v", names(fit))
-	}
-	// A placement needing no provider is never blocked.
-	if fit, _ := ProviderFit(hosts, nil, reports); len(fit) != 3 {
-		t.Fatalf("no needs: %v", names(fit))
+		if s := strings.Join(got, " "); s != "Mmachineruntime Na Nb Nc Nd Ne Va Vb Vc Vd Ve" {
+			t.Fatalf("needs %s", s)
+		}
 	}
 }

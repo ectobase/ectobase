@@ -16,10 +16,6 @@ type HostProviderStatusSpecApplyConfiguration struct {
 	// Addresses are the Host's storage-network addresses, what a host-wide
 	// fence is judged against.
 	Addresses []string `json:"addresses,omitempty"`
-	// ReadinessRequired: central copies the provider registration's
-	// requirement; a report of a provider that requires readiness gates
-	// placement (missing, stale or unhealthy: ineligible).
-	ReadinessRequired *bool `json:"readinessRequired,omitempty"`
 	// LivenessEpoch moves the report's generation when central finds the
 	// provider not live: its Lease expired, or its assessment sequence
 	// stands still. Central's report reconciler increments it, so the last
@@ -58,14 +54,6 @@ func (b *HostProviderStatusSpecApplyConfiguration) WithAddresses(values ...strin
 	for i := range values {
 		b.Addresses = append(b.Addresses, values[i])
 	}
-	return b
-}
-
-// WithReadinessRequired sets the ReadinessRequired field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the ReadinessRequired field is set to the value of the last call.
-func (b *HostProviderStatusSpecApplyConfiguration) WithReadinessRequired(value bool) *HostProviderStatusSpecApplyConfiguration {
-	b.ReadinessRequired = &value
 	return b
 }
 

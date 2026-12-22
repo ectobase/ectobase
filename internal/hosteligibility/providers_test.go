@@ -39,7 +39,7 @@ func TestProvidersEligible(t *testing.T) {
 	healthy := cond(runtimev1alpha1.ConditionFenceIntegrityHealthy, metav1.ConditionTrue, "Healthy")
 	runtimeNeed := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: "machineruntime", UID: "hu1"}
 	cephNeed := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-a"}
-	netNeed := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: "evpn"}
+	netNeed := hosteligibility.ProviderNeed{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: "evpn", UID: "plugin-1"}
 
 	for _, tc := range []struct {
 		name    string
@@ -81,13 +81,11 @@ func TestProvidersEligible(t *testing.T) {
 			}()}, hosteligibility.ReasonStaleReport},
 		{"a workload needing an exclusion guarantee on a provider without one", []hosteligibility.ProviderNeed{{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: "machineruntime", UID: "hu1", RequireExclusion: true}},
 			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderMachineRuntime, "machineruntime", "hu1", runtimev1alpha1.ExclusionNotProvided, ready)}, hosteligibility.ReasonNoExclusion},
-		{"a network plugin by name, every report of it holding", []hosteligibility.ProviderNeed{netNeed},
-			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-1", runtimev1alpha1.ExclusionProvided, ready, healthy)}, ""},
-		{"a network plugin with one report unhealthy", []hosteligibility.ProviderNeed{netNeed},
-			[]*runtimev1alpha1.HostProviderStatus{
-				providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-1", runtimev1alpha1.ExclusionProvided, ready, healthy),
-				providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-2", runtimev1alpha1.ExclusionProvided, ready),
-			}, hosteligibility.ReasonIntegrity},
+		{"a network plugin, whatever the report of its earlier registration says", []hosteligibility.ProviderNeed{netNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-1", runtimev1alpha1.ExclusionProvided, ready, healthy),
+				providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-0", runtimev1alpha1.ExclusionProvided, ready)}, ""},
+		{"a network plugin with only a report of its earlier registration", []hosteligibility.ProviderNeed{netNeed},
+			[]*runtimev1alpha1.HostProviderStatus{providerReport("hu1", runtimev1alpha1.ProviderNetworkPlugin, "evpn", "plugin-0", runtimev1alpha1.ExclusionProvided, ready, healthy)}, hosteligibility.ReasonNoReport},
 		{"an unrelated provider unhealthy: eligible", []hosteligibility.ProviderNeed{runtimeNeed},
 			[]*runtimev1alpha1.HostProviderStatus{
 				providerReport("hu1", runtimev1alpha1.ProviderMachineRuntime, "machineruntime", "hu1", runtimev1alpha1.ExclusionNotProvided, ready),

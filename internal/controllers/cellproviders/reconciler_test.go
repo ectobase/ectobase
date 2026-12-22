@@ -74,19 +74,17 @@ func TestProviders(t *testing.T) {
 	}
 }
 
-// TestProvidersCarryTheRequirement: a provider registered with
-// HostReadiness Required is projected so, and only it; a volume grant
-// without a storage provider names none (no label fallback).
-func TestProvidersCarryTheRequirement(t *testing.T) {
+// TestProvidersIgnoreAGrantWithoutOne: a volume grant without a storage
+// provider names none (no label fallback).
+func TestProvidersIgnoreAGrantWithoutOne(t *testing.T) {
 	a, b := volumePool("ceph-a", "a"), volumePool("ceph-b", "a")
-	a.Spec.HostReadiness = storagev1alpha1.HostReadinessRequired
 	in := Inputs{
 		Cell:    &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", Labels: map[string]string{"zone": "a"}}},
 		Pools:   []storagev1alpha1.VolumePool{a, b, volumePool("ceph-c", "z")},
 		Volumes: []runtimev1alpha1.VolumeAttachment{{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{storagev1alpha1.LabelVolumePool: "ceph-c"}}}},
 	}
 	want := []computev1alpha1.CellProvider{
-		{Kind: KindVolumePool, Name: "ceph-a", UID: "uid-pool-ceph-a", ReadinessRequired: true},
+		{Kind: KindVolumePool, Name: "ceph-a", UID: "uid-pool-ceph-a"},
 		{Kind: KindVolumePool, Name: "ceph-b", UID: "uid-pool-ceph-b"},
 	}
 	if got := Providers(in); !reflect.DeepEqual(got, want) {
