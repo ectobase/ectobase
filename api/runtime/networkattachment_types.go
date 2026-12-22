@@ -31,6 +31,10 @@ type NetworkAttachmentSpec struct {
 	// pinned from the interface's NetworkAttachmentClass at its first
 	// grant, and from its previous grant at later epochs. Immutable.
 	Plugin string
+	// PluginRef is the NetworkPlugin that serves the grant, by name (that of
+	// Plugin) and UID: set once and immutable, as a volume grant's
+	// storageProviderRef.
+	PluginRef *NetworkPluginReference
 	// Selectors are the class's CEL selectors, pinned with Plugin: every
 	// one must be true for the host's plugin. Immutable.
 	Selectors []NetworkPluginSelector
@@ -44,6 +48,9 @@ type NetworkAttachmentSpec struct {
 	LiveMigration bool
 }
 
+// MaxNetworkBindingSize bounds NetworkBinding.Data, in bytes.
+const MaxNetworkBindingSize = 4096
+
 // NetworkBinding is where a host plumbed a network grant: the computelet writes
 // it on the cell copy once its machine is created, and the broker reflects
 // it onto the central grant. The network provider commits the grant with it
@@ -53,6 +60,10 @@ type NetworkBinding struct {
 	Node string
 	// Mac is the interface's MAC address, NetworkPlugin.Attach's mac.
 	Mac string
+	// Data is NetworkPlugin.Attach's binding, opaque to core and compared
+	// byte by byte: at most MaxNetworkBindingSize bytes, empty when the
+	// plugin answered none.
+	Data []byte
 	// Epoch is the epoch the grant was attached at: its spec.epoch.
 	Epoch int64
 }
@@ -79,6 +90,10 @@ type NetworkAttachmentStatus struct {
 	PromotedEpoch int64
 	// Binding is where the host plumbed the grant.
 	Binding *NetworkBinding
+	// HostBinding is the host the cell committed the grant to, written by
+	// the cell's broker on the central grant only. It is never removed, only
+	// replaced by a higher revision, so that no revision is used twice.
+	HostBinding *HostBinding
 	// CommittedEpoch is the epoch at which the provider last committed the
 	// grant with its binding.
 	CommittedEpoch int64

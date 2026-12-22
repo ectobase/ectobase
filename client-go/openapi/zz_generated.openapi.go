@@ -101,6 +101,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.HostAllocationList{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostAllocationList(ref),
 		runtimev1alpha1.HostAllocationSpec{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostAllocationSpec(ref),
 		runtimev1alpha1.HostAllocationStatus{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_HostAllocationStatus(ref),
+		runtimev1alpha1.HostBinding{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_HostBinding(ref),
 		runtimev1alpha1.HostInventory{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_HostInventory(ref),
 		runtimev1alpha1.HostList{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostList(ref),
 		runtimev1alpha1.HostProviderStatus{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostProviderStatus(ref),
@@ -132,6 +133,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.NetworkBinding{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref),
 		runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref),
 		runtimev1alpha1.NetworkPluginAttribute{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref),
+		runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_NetworkPluginReference(ref),
 		runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref),
 		runtimev1alpha1.ProviderIncident{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_ProviderIncident(ref),
 		runtimev1alpha1.ProviderReference{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ProviderReference(ref),
@@ -145,6 +147,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.VolumeAttachmentList{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentList(ref),
 		runtimev1alpha1.VolumeAttachmentSpec{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref),
 		runtimev1alpha1.VolumeAttachmentStatus{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref),
+		runtimev1alpha1.VolumeAuthorization{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_VolumeAuthorization(ref),
+		runtimev1alpha1.VolumePlugin{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_VolumePlugin(ref),
 		storagev1alpha1.LocalObjectReference{}.OpenAPIModelName():          schema_ectobase_api_storage_v1alpha1_LocalObjectReference(ref),
 		storagev1alpha1.OCIImageSource{}.OpenAPIModelName():                schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref),
 		storagev1alpha1.ProviderIdentityReference{}.OpenAPIModelName():     schema_ectobase_api_storage_v1alpha1_ProviderIdentityReference(ref),
@@ -2192,6 +2196,25 @@ func schema_ectobase_api_networking_v1alpha1_NetworkPluginStatus(ref common.Refe
 				Description: "NetworkPluginStatus is written by the plugin's provider.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"capabilities": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Capabilities are what the plugin's NetworkRuntime supports, as it advertises it: address-fencing (NetworkPluginCapabilityAddressFencing). They do not change with its readiness: one that cannot be reached keeps the last it advertised.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -3979,6 +4002,53 @@ func schema_ectobase_api_runtime_v1alpha1_HostAllocationStatus(ref common.Refere
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_HostBinding(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostBinding is the host its cell committed a grant to, as central records it: the cell's broker reports it from the cell copy's committed binding, and central admits it only from the assigned cell (spec.cellRef) and only for a host incarnation that cell lists (ComputeCell status.hosts). Central trusts the authenticated broker for the binding itself. A provider learns the host from here, never from the host.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"revision": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Revision counts the grant's committed host bindings: 1 for the first, and higher with every other one. One revision is one binding: nothing else of it changes while the revision stands, and no revision is used again. It is ordered against no epoch.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"hostRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostRef is the host incarnation: another UID is another host.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
+					"instanceUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InstanceUID is the UID of the central instance that holds the grant: its spec.instanceUID.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"machineEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "MachineEpoch is that instance's spec.epoch, the Machine's. A volume grant's own spec.epoch is its Volume's counter: the two are never compared.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+				},
+				Required: []string{"revision", "hostRef", "instanceUID", "machineEpoch"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_HostInventory(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -4313,6 +4383,13 @@ func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusSpec(ref common.Refe
 							Format:      "",
 						},
 					},
+					"livenessEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LivenessEpoch moves the report's generation when central finds the provider not live: its Lease expired, or its assessment sequence stands still. Central's report reconciler increments it, so the last assessment, of an older generation, is no longer current and blocks until the provider assesses the host again. It never decreases, and is no epoch of a grant.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 				},
 				Required: []string{"hostRef", "providerRef"},
 			},
@@ -4512,6 +4589,27 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 							},
 						},
 					},
+					"volumePlugins": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "VolumePlugins are the volume plugins the host has, written by its computelet: one per plugin name, and none whose name two sockets report. The host serves a driver when exactly one entry supports it, is Ready and does not list it ambiguous.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.VolumePlugin{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 					"lostAt": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LostAt is when the hostwatch last declared the host Lost, by its clock. It outlives the Lost condition: the host scheduler binds nothing to the host until LostAt plus the lost-host quarantine (the cell's CellConfiguration spec.lostHostQuarantine), even once an operator cleared Lost and the host is Ready again. A storage backend may still blocklist the lost host's addresses until then, and fencing does not lift that.",
@@ -4554,7 +4652,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostInventory{}.OpenAPIModelName(), runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.HostInventory{}.OpenAPIModelName(), runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), runtimev1alpha1.VolumePlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -5465,6 +5563,12 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							Format:      "",
 						},
 					},
+					"pluginRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PluginRef is the NetworkPlugin that serves the grant, by name (that of Plugin) and UID: set once and immutable, as a volume grant's storageProviderRef.",
+							Ref:         ref(runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName()),
+						},
+					},
 					"selectors": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -5514,7 +5618,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 
@@ -5577,6 +5681,12 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							Ref:         ref(runtimev1alpha1.NetworkBinding{}.OpenAPIModelName()),
 						},
 					},
+					"hostBinding": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostBinding is the host the cell committed the grant to, written by the cell's broker on the central grant only. It is never removed, only replaced by a higher revision, so that no revision is used twice.",
+							Ref:         ref(runtimev1alpha1.HostBinding{}.OpenAPIModelName()),
+						},
+					},
 					"committedEpoch": {
 						SchemaProps: spec.SchemaProps{
 							Description: "CommittedEpoch is the epoch at which the provider last committed the grant with its binding.",
@@ -5615,7 +5725,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.NetworkBinding{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.HostBinding{}.OpenAPIModelName(), runtimev1alpha1.NetworkBinding{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -5640,6 +5750,13 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"data": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Data is NetworkPlugin.Attach's binding, opaque to core and compared byte by byte: at most MaxNetworkBindingSize bytes, empty when the plugin answered none.",
+							Type:        []string{"string"},
+							Format:      "byte",
 						},
 					},
 					"epoch": {
@@ -5771,6 +5888,34 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPluginAttribute(ref common.Refe
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_NetworkPluginReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkPluginReference names the NetworkPlugin serving a network grant, by name and UID: the UID is one installation of the provider, so a plugin registered again under the name is another provider. A restart of the provider's process changes neither.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -5824,7 +5969,7 @@ func schema_ectobase_api_runtime_v1alpha1_ProviderReference(ref common.Reference
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "ProviderReference names a provider: a VolumePool (its UID), a network plugin (its provider Lease's UID), or the host's machine runtime (by its Identity name; the Host's UID).",
+				Description: "ProviderReference names a provider: a VolumePool (its UID), a network plugin (its NetworkPlugin's UID), or the host's machine runtime (by its Identity name; the Host's UID).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -6322,6 +6467,18 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 							Format:      "int64",
 						},
 					},
+					"hostBinding": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostBinding is the host the cell committed the grant to, written by the cell's broker on the central grant only. It is never removed, only replaced by a higher revision, so that no revision is used twice.",
+							Ref:         ref(runtimev1alpha1.HostBinding{}.OpenAPIModelName()),
+						},
+					},
+					"authorization": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Authorization is the provider's permission for the current hostBinding, written by the volumeprovider on the central grant only for the binding revision it shows, and delivered by the broker to the cell copy. Absent while nothing is authorized; Authorized says why.",
+							Ref:         ref(runtimev1alpha1.VolumeAuthorization{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -6332,7 +6489,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds Ready: whether the grant is published.",
+							Description: "Conditions holds Ready, whether the grant is published, and, once it has a hostBinding, Authorized, whether its provider permits that binding. Neither implies the other.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -6347,7 +6504,120 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 			},
 		},
 		Dependencies: []string{
-			metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.HostBinding{}.OpenAPIModelName(), runtimev1alpha1.VolumeAuthorization{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_VolumeAuthorization(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "VolumeAuthorization is a provider's permission for one committed host binding of a volume grant to use the volume, with the credential that binding uses.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"bindingRevision": {
+						SchemaProps: spec.SchemaProps{
+							Description: "BindingRevision is the status.hostBinding revision it was given for.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"hostRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostRef is that binding's host incarnation. Its computelet stages the volume only when both are its Host's.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
+					"credential": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Credential is the backend's credential of this grant and binding; empty when the backend uses none. It is secret: never logged, and delivered only to the cell, and there to the host, it was given for.",
+							Type:        []string{"string"},
+							Format:      "byte",
+						},
+					},
+				},
+				Required: []string{"bindingRevision", "hostRef"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_VolumePlugin(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "VolumePlugin is a volume plugin a host has, as its computelet found it. An entry stays while the plugin fails its check: Ready says so, and what the plugin supports does not change with it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the plugin name, the socket's Identity provider.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"drivers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Drivers are the volume connection drivers the plugin supports (eri.ectobase.dev/volume-drivers).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"ambiguousDrivers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "AmbiguousDrivers are those of Drivers that another plugin of the host claims too. No volume is dispatched to either plugin by such a driver. An attachment made before keeps the plugin that made it, by name.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"ready": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Ready: the plugin passed its last check.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"instanceID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InstanceID is the plugin's process (Identity instance_id) at its last answer, for diagnosis. Another one is a restart, which invalidates no attachment: nothing is keyed on it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name", "drivers", "ready"},
+			},
+		},
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -252,7 +253,7 @@ func NetworkBindingStatus(central, copied *runtimev1alpha1.NetworkAttachment) *r
 		return nil
 	}
 	b := copied.Status.Binding
-	if central.Status.Binding != nil && *central.Status.Binding == *b {
+	if equality.Semantic.DeepEqual(central.Status.Binding, b) {
 		return nil
 	}
 	return runtimeac.NetworkAttachment(central.Name, central.Namespace).

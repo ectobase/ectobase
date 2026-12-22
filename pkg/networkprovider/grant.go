@@ -158,7 +158,7 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 	if err != nil {
 		return r.fail(ctx, na, err, facts)
 	}
-	facts.committedEpoch, facts.committedBinding = na.Spec.Epoch, *na.Status.Binding
+	facts.committedEpoch, facts.committedBinding = na.Spec.Epoch, na.Status.Binding
 	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context, committed(na), facts)
 }
 
@@ -181,7 +181,7 @@ func (r *grantReconciler) fail(ctx context.Context, na *runtimev1alpha1.NetworkA
 	}
 	outcome := computelet.Classify(err)
 	if outcome == computelet.Transient {
-		if ready := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && facts != factsOf(na) {
+		if ready := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && !facts.equal(factsOf(na)) {
 			if serr := r.setStatus(ctx, na, phase, na.Status.AllowedTopology, na.Status.Context, *ready, facts); serr != nil {
 				return ctrl.Result{}, errors.Join(err, serr)
 			}
@@ -231,10 +231,7 @@ func (r *grantReconciler) setStatus(ctx context.Context, na *runtimev1alpha1.Net
 	na.Status.Context = grantContext
 	meta.SetStatusCondition(&na.Status.Conditions, written)
 	na.Status.LiveMigration, na.Status.PromotedEpoch, na.Status.CommittedEpoch = facts.liveMigration, facts.promotedEpoch, facts.committedEpoch
-	na.Status.CommittedBinding = nil
-	if b := facts.committedBinding; b != (runtimev1alpha1.NetworkBinding{}) {
-		na.Status.CommittedBinding = &b
-	}
+	na.Status.CommittedBinding = facts.committedBinding
 	return nil
 }
 

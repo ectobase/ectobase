@@ -51,7 +51,18 @@ type VolumeAttachmentStatus struct {
 	// PromotedEpoch is the epoch at which the provider promoted the grant
 	// from a migration target to active.
 	PromotedEpoch int64
-	// Conditions holds Ready: whether the grant is published.
+	// HostBinding is the host the cell committed the grant to, written by
+	// the cell's broker on the central grant only. It is never removed, only
+	// replaced by a higher revision, so that no revision is used twice.
+	HostBinding *HostBinding
+	// Authorization is the provider's permission for the current
+	// hostBinding, written by the volumeprovider on the central grant only
+	// for the binding revision it shows, and delivered by the broker to the
+	// cell copy. Absent while nothing is authorized; Authorized says why.
+	Authorization *VolumeAuthorization
+	// Conditions holds Ready, whether the grant is published, and, once it
+	// has a hostBinding, Authorized, whether its provider permits that
+	// binding. Neither implies the other.
 	Conditions []metav1.Condition
 }
 

@@ -35,6 +35,10 @@ type NetworkAttachmentStatusApplyConfiguration struct {
 	PromotedEpoch *int64 `json:"promotedEpoch,omitempty"`
 	// Binding is where the host plumbed the grant.
 	Binding *NetworkBindingApplyConfiguration `json:"binding,omitempty"`
+	// HostBinding is the host the cell committed the grant to, written by
+	// the cell's broker on the central grant only. It is never removed, only
+	// replaced by a higher revision, so that no revision is used twice.
+	HostBinding *HostBindingApplyConfiguration `json:"hostBinding,omitempty"`
 	// CommittedEpoch is the epoch at which the provider last committed the
 	// grant with its binding.
 	CommittedEpoch *int64 `json:"committedEpoch,omitempty"`
@@ -107,6 +111,14 @@ func (b *NetworkAttachmentStatusApplyConfiguration) WithPromotedEpoch(value int6
 // If called multiple times, the Binding field is set to the value of the last call.
 func (b *NetworkAttachmentStatusApplyConfiguration) WithBinding(value *NetworkBindingApplyConfiguration) *NetworkAttachmentStatusApplyConfiguration {
 	b.Binding = value
+	return b
+}
+
+// WithHostBinding sets the HostBinding field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostBinding field is set to the value of the last call.
+func (b *NetworkAttachmentStatusApplyConfiguration) WithHostBinding(value *HostBindingApplyConfiguration) *NetworkAttachmentStatusApplyConfiguration {
+	b.HostBinding = value
 	return b
 }
 

@@ -5,6 +5,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -69,6 +70,9 @@ func (o *HostProviderStatus) ValidateUpdate(_ context.Context, old kruntime.Obje
 		if o.Spec.ProviderRef != prev.Spec.ProviderRef {
 			errs = append(errs, field.Forbidden(spec.Child("providerRef"), "is immutable"))
 		}
+		if o.Spec.LivenessEpoch < prev.Spec.LivenessEpoch {
+			errs = append(errs, field.Invalid(spec.Child("livenessEpoch"), o.Spec.LivenessEpoch, fmt.Sprintf("may not decrease below %d", prev.Spec.LivenessEpoch)))
+		}
 	}
 	return errs
 }
@@ -98,6 +102,10 @@ func validateHostProviderStatus(o *HostProviderStatus) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, "must be "+want+": <host UID>.<provider kind, lowercase>.<provider UID>"))
 	}
 	errs = append(errs, validateHostAddresses(o.Spec.Addresses, spec.Child("addresses"))...)
+
+	if o.Spec.LivenessEpoch < 0 {
+		errs = append(errs, field.Invalid(spec.Child("livenessEpoch"), o.Spec.LivenessEpoch, "must not be negative"))
+	}
 
 	status := field.NewPath("status")
 	if o.Status.ObservedHostUID != "" && o.Status.ObservedHostUID != o.Spec.HostRef.UID {

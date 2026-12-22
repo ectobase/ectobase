@@ -35,6 +35,7 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -144,7 +145,7 @@ func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networkplugi
 		return nil
 	}
 	want := runtimev1alpha1.NetworkBinding{Node: attached.GetNode(), Mac: attached.GetMac(), Epoch: epoch}
-	if b := na.Status.Binding; b != nil && *b == want {
+	if b := na.Status.Binding; b != nil && equality.Semantic.DeepEqual(*b, want) {
 		return nil
 	}
 	return runtimeac.NetworkAttachment(na.Name, na.Namespace).

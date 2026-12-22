@@ -964,7 +964,7 @@ func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runt
 // binding when the binding changed and the provider has not seen it.
 func committedAsBound(na *runtimev1alpha1.NetworkAttachment) bool {
 	bound, committed := na.Status.Binding, na.Status.CommittedBinding
-	return bound != nil && committed != nil && *committed == *bound && committed.Epoch == na.Spec.Epoch
+	return bound != nil && committed != nil && apiequality.Semantic.DeepEqual(committed, bound) && committed.Epoch == na.Spec.Epoch
 }
 
 // errPromoteUnconfirmed: the Promote was answered, but the machine it

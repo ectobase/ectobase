@@ -80,10 +80,18 @@ type HostProviderStatusSpec struct {
 	// placement (missing, stale or unhealthy: ineligible).
 	// +optional
 	ReadinessRequired bool `json:"readinessRequired,omitempty"`
+	// LivenessEpoch moves the report's generation when central finds the
+	// provider not live: its Lease expired, or its assessment sequence
+	// stands still. Central's report reconciler increments it, so the last
+	// assessment, of an older generation, is no longer current and blocks
+	// until the provider assesses the host again. It never decreases, and
+	// is no epoch of a grant.
+	// +optional
+	LivenessEpoch int64 `json:"livenessEpoch,omitempty"`
 }
 
 // ProviderReference names a provider: a VolumePool (its UID), a network
-// plugin (its provider Lease's UID), or the host's machine runtime (by its
+// plugin (its NetworkPlugin's UID), or the host's machine runtime (by its
 // Identity name; the Host's UID).
 type ProviderReference struct {
 	Kind ProviderKind `json:"kind"`

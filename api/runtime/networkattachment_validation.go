@@ -34,6 +34,10 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
+	if p := prev.Spec.PluginRef; p != nil && (o.Spec.PluginRef == nil || *o.Spec.PluginRef != *p) {
+		errs = append(errs, field.Forbidden(spec.Child("pluginRef"), "is set once and never changes"))
+	}
+	errs = append(errs, validateHostBindingUpdate(o.Status.HostBinding, prev.Status.HostBinding)...)
 	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, spec.Child("cellRef"))...)
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
 	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)
@@ -58,6 +62,14 @@ func (o *NetworkAttachment) validatePins() field.ErrorList {
 	if o.Spec.Plugin != "" {
 		if err := capability.ValidName(o.Spec.Plugin); err != nil {
 			errs = append(errs, field.Invalid(spec.Child("plugin"), o.Spec.Plugin, err.Error()))
+		}
+	}
+	if ref := o.Spec.PluginRef; ref != nil {
+		if ref.Name != o.Spec.Plugin {
+			errs = append(errs, field.Invalid(spec.Child("pluginRef", "name"), ref.Name, "must name spec.plugin, "+o.Spec.Plugin))
+		}
+		if ref.UID == "" {
+			errs = append(errs, field.Required(spec.Child("pluginRef", "uid"), "the NetworkPlugin's UID"))
 		}
 	}
 	if len(o.Spec.Selectors) > netplugin.MaxSelectors {
@@ -85,6 +97,7 @@ func (o *NetworkAttachment) validateStatus() field.ErrorList {
 	status := field.NewPath("status")
 	errs := validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch)
 	errs = append(errs, validateGrantEpoch(status.Child("committedEpoch"), o.Status.CommittedEpoch, o.Spec.Epoch)...)
+	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
 	if b := o.Status.CommittedBinding; b != nil {
 		errs = append(errs, validateGrantEpoch(status.Child("committedBinding", "epoch"), b.Epoch, o.Spec.Epoch)...)
 	}
@@ -95,6 +108,9 @@ func (o *NetworkAttachment) validateStatus() field.ErrorList {
 		}
 		if b.Mac == "" {
 			errs = append(errs, field.Required(p.Child("mac"), "the interface's mac Attach reported"))
+		}
+		if len(b.Data) > MaxNetworkBindingSize {
+			errs = append(errs, field.TooLong(p.Child("data"), "", MaxNetworkBindingSize))
 		}
 		if b.Epoch != o.Spec.Epoch {
 			errs = append(errs, field.Invalid(p.Child("epoch"), b.Epoch, fmt.Sprintf("must equal spec.epoch %d", o.Spec.Epoch)))

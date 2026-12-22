@@ -189,6 +189,11 @@ func (in HostAllocationStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostBinding) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostBinding"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HostInventory) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.HostInventory"
 }
@@ -344,6 +349,11 @@ func (in NetworkPluginAttribute) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkPluginReference) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.NetworkPluginReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkPluginSelector) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.NetworkPluginSelector"
 }
@@ -406,4 +416,14 @@ func (in VolumeAttachmentSpec) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in VolumeAttachmentStatus) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.VolumeAttachmentStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VolumeAuthorization) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.VolumeAuthorization"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VolumePlugin) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.VolumePlugin"
 }

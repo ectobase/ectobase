@@ -33,6 +33,19 @@ const (
 	// ReasonNoProvider: a network grant of the Machine's current epoch has
 	// no networkprovider serving its plugin.
 	ReasonNoProvider = "NoProvider"
+
+	// ConditionHostScheduled reports, while it is False, that no host of its
+	// cell takes the Machine's current epoch; it is absent otherwise. Its
+	// reason and message are those of the epoch's instance
+	// (HostScheduled=False), unchanged: ProviderIneligible names the
+	// provider whose readiness blocks it.
+	ConditionHostScheduled = "HostScheduled"
+	// ConditionVolumesAuthorized reports, while it is False, that the
+	// provider of a volume of the Machine's current epoch refuses the host
+	// it is bound to; it is absent otherwise. Its reason is that of the
+	// grant (Authorized=False), and its message names the volume. It is
+	// apart from VolumesReady, which a refusal does not change.
+	ConditionVolumesAuthorized = "VolumesAuthorized"
 )
 
 const (

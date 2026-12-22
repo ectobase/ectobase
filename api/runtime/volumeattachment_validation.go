@@ -21,10 +21,14 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
 	errs = append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
+	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
+	errs = append(errs, validateAuthorization(o.Status.Authorization, o.Status.HostBinding)...)
 	prev, ok := old.(*VolumeAttachment)
 	if !ok {
 		return errs
 	}
+	errs = append(errs, validateHostBindingUpdate(o.Status.HostBinding, prev.Status.HostBinding)...)
+	errs = append(errs, validateAuthorizationUpdate(o.Status.Authorization, prev.Status.Authorization, o.Status.HostBinding)...)
 	spec := field.NewPath("spec")
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
 	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, spec.Child("cellRef"))...)
@@ -40,6 +44,8 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 func (o *VolumeAttachment) Validate(_ context.Context) field.ErrorList {
 	errs := append(validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch), validateInstanceUID(o.Spec.InstanceUID)...)
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
+	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
+	errs = append(errs, validateAuthorization(o.Status.Authorization, o.Status.HostBinding)...)
 	return append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
 }
 

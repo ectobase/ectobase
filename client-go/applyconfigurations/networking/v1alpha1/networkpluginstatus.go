@@ -14,6 +14,11 @@ import (
 //
 // NetworkPluginStatus is written by the plugin's provider.
 type NetworkPluginStatusApplyConfiguration struct {
+	// Capabilities are what the plugin's NetworkRuntime supports, as it
+	// advertises it: address-fencing (NetworkPluginCapabilityAddressFencing).
+	// They do not change with its readiness: one that cannot be reached keeps
+	// the last it advertised.
+	Capabilities []string `json:"capabilities,omitempty"`
 	// Conditions holds Ready.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
@@ -22,6 +27,16 @@ type NetworkPluginStatusApplyConfiguration struct {
 // apply.
 func NetworkPluginStatus() *NetworkPluginStatusApplyConfiguration {
 	return &NetworkPluginStatusApplyConfiguration{}
+}
+
+// WithCapabilities adds the given value to the Capabilities field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Capabilities field.
+func (b *NetworkPluginStatusApplyConfiguration) WithCapabilities(values ...string) *NetworkPluginStatusApplyConfiguration {
+	for i := range values {
+		b.Capabilities = append(b.Capabilities, values[i])
+	}
+	return b
 }
 
 // WithConditions adds the given value to the Conditions field in the declarative configuration

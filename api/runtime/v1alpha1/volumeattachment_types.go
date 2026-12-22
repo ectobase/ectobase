@@ -59,7 +59,20 @@ type VolumeAttachmentStatus struct {
 	// from a migration target to active.
 	// +optional
 	PromotedEpoch int64 `json:"promotedEpoch,omitempty"`
-	// Conditions holds Ready: whether the grant is published.
+	// HostBinding is the host the cell committed the grant to, written by
+	// the cell's broker on the central grant only. It is never removed, only
+	// replaced by a higher revision, so that no revision is used twice.
+	// +optional
+	HostBinding *HostBinding `json:"hostBinding,omitempty"`
+	// Authorization is the provider's permission for the current
+	// hostBinding, written by the volumeprovider on the central grant only
+	// for the binding revision it shows, and delivered by the broker to the
+	// cell copy. Absent while nothing is authorized; Authorized says why.
+	// +optional
+	Authorization *VolumeAuthorization `json:"authorization,omitempty"`
+	// Conditions holds Ready, whether the grant is published, and, once it
+	// has a hostBinding, Authorized, whether its provider permits that
+	// binding. Neither implies the other.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

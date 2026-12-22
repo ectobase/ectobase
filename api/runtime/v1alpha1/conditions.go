@@ -187,6 +187,70 @@ const (
 	ConditionProviderAvailable = "ProviderAvailable"
 	// ReasonNoProvider: no live provider Lease names the grant's plugin.
 	ReasonNoProvider = "NoProvider"
+
+	// ConditionVolumePluginsReady reports, on a Host, whether every volume
+	// plugin socket passed its check and every volume driver is claimed by
+	// one plugin. It never flips the Host's Ready. False with
+	// PluginUnavailable, DuplicatePlugin or AmbiguousDriver.
+	ConditionVolumePluginsReady = "VolumePluginsReady"
+	// ReasonVolumePluginsReady: every socket passed, and no driver is
+	// ambiguous.
+	ReasonVolumePluginsReady = "VolumePluginsReady"
+	// ReasonAmbiguousDriver: two plugins claim one volume driver, and no
+	// volume is dispatched by it.
+	ReasonAmbiguousDriver = "AmbiguousDriver"
+
+	// ReasonProviderIneligible (HostScheduled False): no host takes the
+	// instance, and a host that otherwise fits it is refused for a provider
+	// the instance needs, by the provider's readiness report. The message
+	// names the provider. ReasonRejected goes before it.
+	ReasonProviderIneligible = "ProviderIneligible"
+
+	// ReasonWaitingForAuthorization (Ready False, on an instance): its
+	// machine is not started, because a volume grant copy carries no
+	// authorization for its host incarnation yet.
+	ReasonWaitingForAuthorization = "WaitingForAuthorization"
+)
+
+// ConditionAuthorized reports, on a VolumeAttachment with a
+// status.hostBinding, whether its provider permits that binding (the ERI
+// VolumeRuntime.AuthorizeHost); absent before the first answer. The
+// volumeprovider writes it. It says nothing of Ready, and Ready nothing of
+// it: a grant refused here stays published, and a live migration's handoff
+// reads Ready only, so none of the reasons below is ever one of Ready's True
+// reasons (Ready, MigrationTarget).
+//
+// While it is False, status.authorization is absent. A call without a
+// definitive answer changes neither. Besides the reasons below, it is False
+// with Superseded (the volume epoch is stale or fenced), Conflict (the
+// provider holds the grant in another mode) and Invalid.
+const (
+	ConditionAuthorized = "Authorized"
+	// ReasonAuthorized (True): status.authorization is the current
+	// binding's.
+	ReasonAuthorized = "Authorized"
+	// ReasonHostNotAuthorized: a host-wide fence excludes the host
+	// (HOST_NOT_AUTHORIZED).
+	ReasonHostNotAuthorized = "HostNotAuthorized"
+	// ReasonStaleHostIncarnation: the provider knows a later incarnation of
+	// the host (STALE_HOST_INCARNATION).
+	ReasonStaleHostIncarnation = "StaleHostIncarnation"
+	// ReasonProviderNotReady: the refusal's cause is the provider's
+	// readiness for the host (PROVIDER_NOT_READY).
+	ReasonProviderNotReady = "ProviderNotReady"
+	// ReasonIntegrityIncident: an open integrity incident covers the volume,
+	// the host or the provider (INTEGRITY_INCIDENT).
+	ReasonIntegrityIncident = "IntegrityIncident"
+	// ReasonStaleBindingRevision: the provider has a newer binding of the
+	// grant on record (STALE_BINDING_REVISION).
+	ReasonStaleBindingRevision = "StaleBindingRevision"
+	// ReasonBindingRevisionConflict: the provider has the revision on record
+	// for another host or intent (BINDING_REVISION_CONFLICT).
+	ReasonBindingRevisionConflict = "BindingRevisionConflict"
+	// ReasonPreviousBindingNotRevoked: the previous binding's credential is
+	// not revoked, or its sessions are not excluded, yet
+	// (PREVIOUS_BINDING_NOT_REVOKED); it is tried again.
+	ReasonPreviousBindingNotRevoked = "PreviousBindingNotRevoked"
 )
 
 // ConditionIdentityConflict reports, on a CellIdentity, that the broker

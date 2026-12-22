@@ -24,17 +24,24 @@ import (
 type grantFacts struct {
 	liveMigration                 bool
 	promotedEpoch, committedEpoch int64
-	// committedBinding is the binding it was committed with, zero for none.
-	committedBinding runtimev1alpha1.NetworkBinding
+	// committedBinding is the binding it was committed with, nil for none.
+	committedBinding *runtimev1alpha1.NetworkBinding
+}
+
+// equal reports whether f and o say the same.
+func (f grantFacts) equal(o grantFacts) bool {
+	return f.liveMigration == o.liveMigration && f.promotedEpoch == o.promotedEpoch && f.committedEpoch == o.committedEpoch &&
+		equality.Semantic.DeepEqual(f.committedBinding, o.committedBinding)
 }
 
 // factsOf returns the facts na shows.
 func factsOf(na *runtimev1alpha1.NetworkAttachment) grantFacts {
-	facts := grantFacts{liveMigration: na.Status.LiveMigration, promotedEpoch: na.Status.PromotedEpoch, committedEpoch: na.Status.CommittedEpoch}
-	if b := na.Status.CommittedBinding; b != nil {
-		facts.committedBinding = *b
+	return grantFacts{
+		liveMigration:    na.Status.LiveMigration,
+		promotedEpoch:    na.Status.PromotedEpoch,
+		committedEpoch:   na.Status.CommittedEpoch,
+		committedBinding: na.Status.CommittedBinding,
 	}
-	return facts
 }
 
 // pending is an unplaced grant's Ready condition.
@@ -99,7 +106,7 @@ func GrantStatus(na *runtimev1alpha1.NetworkAttachment, phase runtimev1alpha1.Gr
 	sameTopology := len(na.Status.AllowedTopology) == len(topology) &&
 		(len(topology) == 0 || equality.Semantic.DeepEqual(na.Status.AllowedTopology, topology))
 	if stamp(&ready, prev, na.Generation, now) && na.Status.Phase == phase && sameTopology &&
-		bytes.Equal(na.Status.Context, grantContext) && factsOf(na) == facts {
+		bytes.Equal(na.Status.Context, grantContext) && facts.equal(factsOf(na)) {
 		return nil
 	}
 	status := runtimeac.NetworkAttachmentStatus().
@@ -126,7 +133,7 @@ func GrantStatus(na *runtimev1alpha1.NetworkAttachment, phase runtimev1alpha1.Gr
 	if facts.committedEpoch > 0 {
 		status.WithCommittedEpoch(facts.committedEpoch)
 	}
-	if b := facts.committedBinding; b != (runtimev1alpha1.NetworkBinding{}) {
+	if b := facts.committedBinding; b != nil {
 		status.WithCommittedBinding(runtimeac.NetworkBinding().WithNode(b.Node).WithMac(b.Mac).WithEpoch(b.Epoch))
 	}
 	apply := runtimeac.NetworkAttachment(na.Name, na.Namespace).

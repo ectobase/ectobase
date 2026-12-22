@@ -14,7 +14,7 @@ import (
 // with apply.
 //
 // ProviderReference names a provider: a VolumePool (its UID), a network
-// plugin (its provider Lease's UID), or the host's machine runtime (by its
+// plugin (its NetworkPlugin's UID), or the host's machine runtime (by its
 // Identity name; the Host's UID).
 type ProviderReferenceApplyConfiguration struct {
 	Kind *runtimev1alpha1.ProviderKind `json:"kind,omitempty"`

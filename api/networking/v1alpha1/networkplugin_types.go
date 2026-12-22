@@ -11,6 +11,19 @@ import (
 // ConditionNetworkPluginReady: the plugin's networkprovider serves it.
 const ConditionNetworkPluginReady = "Ready"
 
+const (
+	// ReasonReady: the plugin's NetworkRuntime endpoint passed its probe and
+	// contract check.
+	ReasonReady = "Ready"
+	// ReasonEndpointsUnavailable: it did not.
+	ReasonEndpointsUnavailable = "EndpointsUnavailable"
+)
+
+// NetworkPluginCapabilityAddressFencing is the capability of a plugin whose
+// NetworkRuntime advertises eri.ectobase.dev/address-fencing: central gives
+// a lost host's storage-network addresses to no other network provider.
+const NetworkPluginCapabilityAddressFencing = "address-fencing"
+
 // NetworkPluginSpec is the operator's registration of a network plugin's
 // provider: identity only. The provider's own configuration stays in the
 // provider's API.
@@ -44,6 +57,13 @@ type ProviderIdentityReference struct {
 
 // NetworkPluginStatus is written by the plugin's provider.
 type NetworkPluginStatus struct {
+	// Capabilities are what the plugin's NetworkRuntime supports, as it
+	// advertises it: address-fencing (NetworkPluginCapabilityAddressFencing).
+	// They do not change with its readiness: one that cannot be reached keeps
+	// the last it advertised.
+	// +optional
+	// +listType=set
+	Capabilities []string `json:"capabilities,omitempty"`
 	// Conditions holds Ready.
 	// +optional
 	// +listType=map

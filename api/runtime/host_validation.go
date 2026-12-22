@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"net/netip"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
@@ -48,7 +49,8 @@ func (o *Host) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorL
 // validateHost requires positive cpu and memory, and nothing else, in
 // spec.resources: the host scheduler fits instances by exactly those two. Its
 // status.addresses must be plain IPs (see validateHostAddresses), and its
-// status.networkPlugins valid (see validateNetworkPlugins).
+// status.networkPlugins and status.volumePlugins valid (see
+// validateNetworkPlugins and validateVolumePlugins).
 func validateHost(h *Host) field.ErrorList {
 	var errs field.ErrorList
 	p := field.NewPath("spec", "resources")
@@ -68,6 +70,7 @@ func validateHost(h *Host) field.ErrorList {
 	}
 	errs = append(errs, validateHostAddresses(h.Status.Addresses, field.NewPath("status", "addresses"))...)
 	errs = append(errs, validateNetworkPlugins(h.Status.NetworkPlugins, field.NewPath("status", "networkPlugins"))...)
+	errs = append(errs, validateVolumePlugins(h.Status.VolumePlugins, field.NewPath("status", "volumePlugins"))...)
 	return errs
 }
 
@@ -116,6 +119,58 @@ func validateNetworkPlugins(plugins []NetworkPlugin, p *field.Path) field.ErrorL
 			errs = append(errs, field.Invalid(pp.Child("unlimited"), np.Unlimited, "an unlimited plugin has no capacity"))
 		}
 		errs = append(errs, netplugin.ValidateAttributes(np.Attributes, pp.Child("attributes"))...)
+	}
+	return errs
+}
+
+// validateVolumePlugins checks a host's volume plugins: valid unique names,
+// at least one driver each, named once, and every driver that two of them
+// support ambiguous in both. A plugin the list leaves out may claim a driver
+// too, so one entry alone may also name a driver ambiguous.
+func validateVolumePlugins(plugins []VolumePlugin, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	names := map[string]bool{}
+	claims := map[string]int{}
+	for i, vp := range plugins {
+		pp := p.Index(i)
+		if err := capability.ValidName(vp.Name); err != nil {
+			errs = append(errs, field.Invalid(pp.Child("name"), vp.Name, err.Error()))
+		} else if names[vp.Name] {
+			errs = append(errs, field.Duplicate(pp.Child("name"), vp.Name))
+		}
+		names[vp.Name] = true
+		if len(vp.Drivers) == 0 {
+			errs = append(errs, field.Required(pp.Child("drivers"), "a volume plugin supports a driver"))
+		}
+		own := map[string]bool{}
+		for j, d := range vp.Drivers {
+			switch {
+			case d == "":
+				errs = append(errs, field.Required(pp.Child("drivers").Index(j), ""))
+			case own[d]:
+				errs = append(errs, field.Duplicate(pp.Child("drivers").Index(j), d))
+			default:
+				claims[d]++
+			}
+			own[d] = true
+		}
+		ambiguous := map[string]bool{}
+		for j, d := range vp.AmbiguousDrivers {
+			switch {
+			case !own[d]:
+				errs = append(errs, field.Invalid(pp.Child("ambiguousDrivers").Index(j), d, "is not one of drivers"))
+			case ambiguous[d]:
+				errs = append(errs, field.Duplicate(pp.Child("ambiguousDrivers").Index(j), d))
+			}
+			ambiguous[d] = true
+		}
+	}
+	for i, vp := range plugins {
+		for _, d := range vp.Drivers {
+			if claims[d] > 1 && !slices.Contains(vp.AmbiguousDrivers, d) {
+				errs = append(errs, field.Required(p.Index(i).Child("ambiguousDrivers"), "another plugin supports driver "+d+" too"))
+			}
+		}
 	}
 	return errs
 }

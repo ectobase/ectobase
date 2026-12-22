@@ -9,6 +9,7 @@ import (
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/ectobase/ectobase/api/internal/netplugin"
@@ -112,6 +113,17 @@ func validatePlugin(o *NetworkPlugin) field.ErrorList {
 	}
 	if r := o.Spec.HostReadiness; r != "" && r != HostReadinessRequired {
 		errs = append(errs, field.NotSupported(field.NewPath("spec", "hostReadiness"), r, []HostReadinessPolicy{HostReadinessRequired}))
+	}
+	seen := sets.New[string]()
+	for i, c := range o.Status.Capabilities {
+		p := field.NewPath("status", "capabilities").Index(i)
+		switch {
+		case c == "":
+			errs = append(errs, field.Required(p, ""))
+		case seen.Has(c):
+			errs = append(errs, field.Duplicate(p, c))
+		}
+		seen.Insert(c)
 	}
 	conds := field.NewPath("status", "conditions")
 	errs = append(errs, metav1validation.ValidateConditions(o.Status.Conditions, conds)...)

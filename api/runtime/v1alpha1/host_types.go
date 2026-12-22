@@ -37,6 +37,14 @@ type HostStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	NetworkPlugins []NetworkPlugin `json:"networkPlugins,omitempty"`
+	// VolumePlugins are the volume plugins the host has, written by its
+	// computelet: one per plugin name, and none whose name two sockets
+	// report. The host serves a driver when exactly one entry supports it,
+	// is Ready and does not list it ambiguous.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	VolumePlugins []VolumePlugin `json:"volumePlugins,omitempty"`
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.
 	// It outlives the Lost condition: the host scheduler binds nothing to the
 	// host until LostAt plus the lost-host quarantine (the cell's
@@ -112,6 +120,31 @@ type NetworkPlugin struct {
 	// means unlimited, never a capacity of 0. Not set with a capacity.
 	// +optional
 	Unlimited bool `json:"unlimited,omitempty"`
+}
+
+// VolumePlugin is a volume plugin a host has, as its computelet found it.
+// An entry stays while the plugin fails its check: Ready says so, and what
+// the plugin supports does not change with it.
+type VolumePlugin struct {
+	// Name is the plugin name, the socket's Identity provider.
+	Name string `json:"name"`
+	// Drivers are the volume connection drivers the plugin supports
+	// (eri.ectobase.dev/volume-drivers).
+	// +listType=set
+	Drivers []string `json:"drivers"`
+	// AmbiguousDrivers are those of Drivers that another plugin of the host
+	// claims too. No volume is dispatched to either plugin by such a driver.
+	// An attachment made before keeps the plugin that made it, by name.
+	// +optional
+	// +listType=set
+	AmbiguousDrivers []string `json:"ambiguousDrivers,omitempty"`
+	// Ready: the plugin passed its last check.
+	Ready bool `json:"ready"`
+	// InstanceID is the plugin's process (Identity instance_id) at its last
+	// answer, for diagnosis. Another one is a restart, which invalidates no
+	// attachment: nothing is keyed on it.
+	// +optional
+	InstanceID string `json:"instanceID,omitempty"`
 }
 
 // HostInventory is a computelet session's runtime inventory (cell

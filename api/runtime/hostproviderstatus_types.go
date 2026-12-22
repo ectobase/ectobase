@@ -18,8 +18,8 @@ const (
 	// ProviderVolumePool: a central VolumePool, decided by its
 	// volumeprovider; its UID is the VolumePool's.
 	ProviderVolumePool ProviderKind = "VolumePool"
-	// ProviderNetworkPlugin: a network plugin, as its provider Lease names
-	// it, decided by its networkprovider; its UID is the provider Lease's.
+	// ProviderNetworkPlugin: a central NetworkPlugin, decided by its
+	// networkprovider; its UID is the NetworkPlugin's.
 	ProviderNetworkPlugin ProviderKind = "NetworkPlugin"
 	// ProviderMachineRuntime: the host's machine runtime, by its Identity
 	// name, decided by the runtime through the computelet; its UID is the
@@ -96,6 +96,13 @@ type HostProviderStatusSpec struct {
 	// requirement; a report of a provider that requires readiness gates
 	// placement (missing, stale or unhealthy: ineligible).
 	ReadinessRequired bool
+	// LivenessEpoch moves the report's generation when central finds the
+	// provider not live: its Lease expired, or its assessment sequence
+	// stands still. Central's report reconciler increments it, so the last
+	// assessment, of an older generation, is no longer current and blocks
+	// until the provider assesses the host again. It never decreases, and
+	// is no epoch of a grant.
+	LivenessEpoch int64
 }
 
 // ProviderReference names a provider.

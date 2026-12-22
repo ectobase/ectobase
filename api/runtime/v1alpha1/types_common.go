@@ -48,6 +48,54 @@ type StorageProviderReference struct {
 	UID  types.UID `json:"uid"`
 }
 
+// NetworkPluginReference names the NetworkPlugin serving a network grant, by
+// name and UID: the UID is one installation of the provider, so a plugin
+// registered again under the name is another provider. A restart of the
+// provider's process changes neither.
+type NetworkPluginReference struct {
+	Name string    `json:"name"`
+	UID  types.UID `json:"uid"`
+}
+
+// HostBinding is the host its cell committed a grant to, as central records
+// it: the cell's broker reports it from the cell copy's committed binding,
+// and central admits it only from the assigned cell (spec.cellRef) and only
+// for a host incarnation that cell lists (ComputeCell status.hosts).
+// Central trusts the authenticated broker for the binding itself. A
+// provider learns the host from here, never from the host.
+type HostBinding struct {
+	// Revision counts the grant's committed host bindings: 1 for the first,
+	// and higher with every other one. One revision is one binding: nothing
+	// else of it changes while the revision stands, and no revision is used
+	// again. It is ordered against no epoch.
+	Revision int64 `json:"revision"`
+	// HostRef is the host incarnation: another UID is another host.
+	HostRef HostReference `json:"hostRef"`
+	// InstanceUID is the UID of the central instance that holds the grant:
+	// its spec.instanceUID.
+	InstanceUID types.UID `json:"instanceUID"`
+	// MachineEpoch is that instance's spec.epoch, the Machine's. A volume
+	// grant's own spec.epoch is its Volume's counter: the two are never
+	// compared.
+	MachineEpoch int64 `json:"machineEpoch"`
+}
+
+// VolumeAuthorization is a provider's permission for one committed host
+// binding of a volume grant to use the volume, with the credential that
+// binding uses.
+type VolumeAuthorization struct {
+	// BindingRevision is the status.hostBinding revision it was given for.
+	BindingRevision int64 `json:"bindingRevision"`
+	// HostRef is that binding's host incarnation. Its computelet stages the
+	// volume only when both are its Host's.
+	HostRef HostReference `json:"hostRef"`
+	// Credential is the backend's credential of this grant and binding;
+	// empty when the backend uses none. It is secret: never logged, and
+	// delivered only to the cell, and there to the host, it was given for.
+	// +optional
+	Credential []byte `json:"credential,omitempty"`
+}
+
 // LocalObjectReference references an object by name in the same namespace.
 type LocalObjectReference struct {
 	Name string `json:"name"`

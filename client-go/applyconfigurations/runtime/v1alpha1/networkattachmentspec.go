@@ -35,6 +35,10 @@ type NetworkAttachmentSpecApplyConfiguration struct {
 	// pinned from the interface's NetworkAttachmentClass at its first
 	// grant, and from its previous grant at later epochs. Immutable.
 	Plugin *string `json:"plugin,omitempty"`
+	// PluginRef is the NetworkPlugin that serves the grant, by name (that of
+	// Plugin) and UID: set once and immutable, as a volume grant's
+	// storageProviderRef.
+	PluginRef *NetworkPluginReferenceApplyConfiguration `json:"pluginRef,omitempty"`
 	// Selectors are the class's CEL selectors, pinned with Plugin: every
 	// one must be true for the host's plugin. Immutable.
 	Selectors []NetworkPluginSelectorApplyConfiguration `json:"selectors,omitempty"`
@@ -131,6 +135,14 @@ func (b *NetworkAttachmentSpecApplyConfiguration) WithMode(value runtimev1alpha1
 // If called multiple times, the Plugin field is set to the value of the last call.
 func (b *NetworkAttachmentSpecApplyConfiguration) WithPlugin(value string) *NetworkAttachmentSpecApplyConfiguration {
 	b.Plugin = &value
+	return b
+}
+
+// WithPluginRef sets the PluginRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PluginRef field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithPluginRef(value *NetworkPluginReferenceApplyConfiguration) *NetworkAttachmentSpecApplyConfiguration {
+	b.PluginRef = value
 	return b
 }
 

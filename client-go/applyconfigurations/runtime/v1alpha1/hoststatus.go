@@ -25,6 +25,11 @@ type HostStatusApplyConfiguration struct {
 	// computelet: one per socket that passed its check, but none whose name
 	// two sockets report.
 	NetworkPlugins []NetworkPluginApplyConfiguration `json:"networkPlugins,omitempty"`
+	// VolumePlugins are the volume plugins the host has, written by its
+	// computelet: one per plugin name, and none whose name two sockets
+	// report. The host serves a driver when exactly one entry supports it,
+	// is Ready and does not list it ambiguous.
+	VolumePlugins []VolumePluginApplyConfiguration `json:"volumePlugins,omitempty"`
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.
 	// It outlives the Lost condition: the host scheduler binds nothing to the
 	// host until LostAt plus the lost-host quarantine (the cell's
@@ -74,6 +79,19 @@ func (b *HostStatusApplyConfiguration) WithNetworkPlugins(values ...*NetworkPlug
 			panic("nil value passed to WithNetworkPlugins")
 		}
 		b.NetworkPlugins = append(b.NetworkPlugins, *values[i])
+	}
+	return b
+}
+
+// WithVolumePlugins adds the given value to the VolumePlugins field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the VolumePlugins field.
+func (b *HostStatusApplyConfiguration) WithVolumePlugins(values ...*VolumePluginApplyConfiguration) *HostStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithVolumePlugins")
+		}
+		b.VolumePlugins = append(b.VolumePlugins, *values[i])
 	}
 	return b
 }

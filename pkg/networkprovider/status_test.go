@@ -16,7 +16,7 @@ func TestGrantStatus(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
 	zone := []metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}
 	facts := grantFacts{liveMigration: true, promotedEpoch: 3, committedEpoch: 3,
-		committedBinding: runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 3}}
+		committedBinding: &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 3}}
 
 	na := testGrant()
 	obj := GrantStatus(na, runtimev1alpha1.GrantPhaseReady, zone, []byte("vni=42"), committed(na), facts, now)
@@ -46,7 +46,7 @@ func TestGrantStatus(t *testing.T) {
 	By("nothing to write once na shows it", func() {
 		na.Status.AllowedTopology = zone
 		na.Status.LiveMigration, na.Status.PromotedEpoch, na.Status.CommittedEpoch = true, 3, 3
-		na.Status.CommittedBinding = &facts.committedBinding
+		na.Status.CommittedBinding = facts.committedBinding
 		ready := committed(na)
 		ready.Type, ready.ObservedGeneration, ready.LastTransitionTime = runtimev1alpha1.ConditionReady, 2, now
 		na.Status.Conditions = []metav1.Condition{ready}

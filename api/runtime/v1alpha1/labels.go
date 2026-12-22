@@ -104,6 +104,24 @@ const DefaultProviderLeaseNamespace = "ectobase-system"
 // without a live one is NoProvider.
 func ProviderLeaseName(plugin string) string { return "network-plugin." + plugin }
 
+// VolumeProviderLeaseName is the provider Lease of the volumeprovider that
+// serves pool, in the same namespace: "volume-pool.<pool>".
+func VolumeProviderLeaseName(pool string) string { return "volume-pool." + pool }
+
+// AnnotationAssessmentSequence, on a provider Lease, is a decimal integer
+// that the leading provider raises by one after every completed round of
+// host assessments: every report of its provider assessed, and written. A
+// round in which the backend answered that it is unavailable is complete,
+// and so is one without hosts. It is separate from the renewal, so a
+// provider that renews its Lease while its assessments hang stands still
+// here. A new leader or process goes on from the stored value: it never
+// decreases. Central watches it change, by its own clock.
+//
+// So three facts stay apart: the Lease's renewTime, that a process serves;
+// this, that its assessments progress; each report's Ready, that its
+// backend serves the host.
+const AnnotationAssessmentSequence = "runtime.ectobase.dev/assessment-sequence"
+
 // FieldManagerHostScheduler is the server-side-apply field manager of a
 // cell's host scheduler. It names a writer, it authenticates none: no
 // instance is created bound under it or any other (cell allocation and

@@ -17,6 +17,10 @@ type NetworkBindingApplyConfiguration struct {
 	Node *string `json:"node,omitempty"`
 	// Mac is the interface's MAC address, NetworkPlugin.Attach's mac.
 	Mac *string `json:"mac,omitempty"`
+	// Data is NetworkPlugin.Attach's binding, opaque to core and compared
+	// byte by byte: at most MaxNetworkBindingSize bytes, empty when the
+	// plugin answered none.
+	Data []byte `json:"data,omitempty"`
 	// Epoch is the epoch the grant was attached at: its spec.epoch.
 	Epoch *int64 `json:"epoch,omitempty"`
 }
@@ -40,6 +44,16 @@ func (b *NetworkBindingApplyConfiguration) WithNode(value string) *NetworkBindin
 // If called multiple times, the Mac field is set to the value of the last call.
 func (b *NetworkBindingApplyConfiguration) WithMac(value string) *NetworkBindingApplyConfiguration {
 	b.Mac = &value
+	return b
+}
+
+// WithData adds the given value to the Data field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Data field.
+func (b *NetworkBindingApplyConfiguration) WithData(values ...byte) *NetworkBindingApplyConfiguration {
+	for i := range values {
+		b.Data = append(b.Data, values[i])
+	}
 	return b
 }
 

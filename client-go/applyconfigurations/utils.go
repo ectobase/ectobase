@@ -163,6 +163,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.HostAllocationSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostAllocationStatus"):
 		return &applyconfigurationsruntimev1alpha1.HostAllocationStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostBinding"):
+		return &applyconfigurationsruntimev1alpha1.HostBindingApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostInventory"):
 		return &applyconfigurationsruntimev1alpha1.HostInventoryApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostProviderStatus"):
@@ -217,6 +219,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPluginAttribute"):
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginAttributeApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPluginReference"):
+		return &applyconfigurationsruntimev1alpha1.NetworkPluginReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("NetworkPluginSelector"):
 		return &applyconfigurationsruntimev1alpha1.NetworkPluginSelectorApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ProviderIncident"):
@@ -239,6 +243,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentSpecApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAttachmentStatus"):
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAuthorization"):
+		return &applyconfigurationsruntimev1alpha1.VolumeAuthorizationApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumePlugin"):
+		return &applyconfigurationsruntimev1alpha1.VolumePluginApplyConfiguration{}
 
 		// Group=storage.ectobase.dev, Version=v1alpha1
 	case storagev1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
