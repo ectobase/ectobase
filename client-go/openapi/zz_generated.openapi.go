@@ -5755,7 +5755,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref common.ReferenceCall
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkPlugin is a network plugin a host has, as its computelet found it on one of its --network-plugin-endpoint sockets.",
+				Description: "NetworkPlugin is a network plugin a host has, as its computelet found it on a socket in its --plugin-dir.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -5813,8 +5813,16 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkPlugin(ref common.ReferenceCall
 							Format:      "",
 						},
 					},
+					"ready": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Ready: the plugin passed its last check. Its entry stays, with what it supports, while it does not; no NIC is placed or attached meanwhile.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
-				Required: []string{"name"},
+				Required: []string{"name", "ready"},
 			},
 		},
 		Dependencies: []string{

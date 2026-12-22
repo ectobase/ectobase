@@ -13,7 +13,7 @@ import (
 // with apply.
 //
 // NetworkPlugin is a network plugin a host has, as its computelet found it
-// on one of its --network-plugin-endpoint sockets.
+// on a socket in its --plugin-dir.
 type NetworkPluginApplyConfiguration struct {
 	// Name is the plugin name, the socket's Identity provider.
 	Name *string `json:"name,omitempty"`
@@ -28,6 +28,9 @@ type NetworkPluginApplyConfiguration struct {
 	// Unlimited says the plugin takes any number of NICs: only this marker
 	// means unlimited, never a capacity of 0. Not set with a capacity.
 	Unlimited *bool `json:"unlimited,omitempty"`
+	// Ready: the plugin passed its last check. Its entry stays, with what it
+	// supports, while it does not; no NIC is placed or attached meanwhile.
+	Ready *bool `json:"ready,omitempty"`
 }
 
 // NetworkPluginApplyConfiguration constructs a declarative configuration of the NetworkPlugin type for use with
@@ -81,5 +84,13 @@ func (b *NetworkPluginApplyConfiguration) WithCapacity(value int64) *NetworkPlug
 // If called multiple times, the Unlimited field is set to the value of the last call.
 func (b *NetworkPluginApplyConfiguration) WithUnlimited(value bool) *NetworkPluginApplyConfiguration {
 	b.Unlimited = &value
+	return b
+}
+
+// WithReady sets the Ready field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Ready field is set to the value of the last call.
+func (b *NetworkPluginApplyConfiguration) WithReady(value bool) *NetworkPluginApplyConfiguration {
+	b.Ready = &value
 	return b
 }

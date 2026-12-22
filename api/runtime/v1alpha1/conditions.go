@@ -176,8 +176,8 @@ const (
 	ConditionNetworkPluginsReady = "NetworkPluginsReady"
 	// ReasonNetworkPluginsReady: every socket passed.
 	ReasonNetworkPluginsReady = "NetworkPluginsReady"
-	// ReasonPluginUnavailable: on a Host, a socket failed its check and its
-	// plugin is left out; on an instance, a NIC's plugin is not on its host
+	// ReasonPluginUnavailable: on a Host, a plugin failed its check: its
+	// entry stays, not ready; on an instance, a NIC's plugin is not on its host
 	// (or shares no device kind with it), and nothing falls back to another.
 	ReasonPluginUnavailable = "PluginUnavailable"
 	// ReasonDuplicatePlugin: two sockets report one plugin name; both are

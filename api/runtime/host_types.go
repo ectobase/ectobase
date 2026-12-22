@@ -73,7 +73,7 @@ type HostList struct {
 }
 
 // NetworkPlugin is a network plugin a host has, as its computelet found it
-// on one of its --network-plugin-endpoint sockets.
+// on a socket in its --plugin-dir.
 type NetworkPlugin struct {
 	// Name is the plugin name, the socket's Identity provider.
 	Name string
@@ -88,6 +88,9 @@ type NetworkPlugin struct {
 	// Unlimited says the plugin takes any number of NICs (B7.4b review,
 	// I5): only this marker means unlimited, never a Capacity of 0.
 	Unlimited bool
+	// Ready: the plugin passed its last check. Its entry stays, with what it
+	// supports, while it does not; no NIC is placed or attached meanwhile.
+	Ready bool
 }
 
 // VolumePlugin is a volume plugin a host has, as its computelet found it.
