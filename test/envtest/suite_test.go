@@ -342,6 +342,9 @@ func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 		volumePlugin:     fake.NewVolumePlugin(),
 		stagings:         &stagings{connections: map[string]*corev1alpha1.VolumeConnection{}, volumes: map[string]string{}},
 	}
+	// Every Stage and Promote of a host is checked against the storage
+	// backend: the host its attachment is authorized on, and the credential.
+	h.volumePlugin.Authority, h.volumePlugin.CheckCredential = storage.Backend.Hosts, storage.Backend.CheckCredential
 	h.volumePluginConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), s: h.stagings}
 	h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
 	return h

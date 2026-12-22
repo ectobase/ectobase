@@ -122,7 +122,8 @@ var _ = Describe("golden path", Ordered, func() {
 
 	// expectPublished checks that the VolumeAttachment grant carries epoch
 	// and the connection the volumeprovider's Publish returned for it, and
-	// that m's host received exactly that connection.
+	// that m's host received exactly that connection with the credential
+	// AuthorizeHost issued for m's host.
 	expectPublished := func(m *computev1alpha1.Machine, grant string, epoch int64) {
 		Eventually(func(g Gomega) {
 			va := &runtimev1alpha1.VolumeAttachment{}
@@ -132,10 +133,16 @@ var _ = Describe("golden path", Ordered, func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(published.GetDriver()).To(Equal("fake"))
 			g.Expect(published.GetHandle()).To(Equal(string(vol.UID)), "volume_id is the Volume's UID")
-			g.Expect(string(published.GetCredential())).To(Equal(string(va.UID)), "attachment_id is the VolumeAttachment's UID")
+			g.Expect(published.GetCredential()).To(BeEmpty(), "Publish issues no credential")
+			host := &runtimev1alpha1.Host{}
+			g.Expect(golden.Get(ctx, client.ObjectKey{Name: m.Status.Host}, host)).To(Succeed())
+			g.Expect(va.Status.Authorization).NotTo(BeNil())
+			g.Expect(va.Status.Authorization.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: host.Name, UID: host.UID}))
+			g.Expect(storage.Backend.CheckCredential(string(va.UID), va.Status.Authorization.Credential)).To(Succeed(), "attachment_id is the VolumeAttachment's UID")
 			received := hostConnection(g, m)
 			g.Expect(received).NotTo(BeNil())
-			g.Expect(proto.Equal(received, published)).To(BeTrue(), "the host received %v, Publish returned %v", received, published)
+			published.Credential = va.Status.Authorization.Credential
+			g.Expect(proto.Equal(received, published)).To(BeTrue(), "the host received %v, want %v", received, published)
 		}).Should(Succeed())
 	}
 

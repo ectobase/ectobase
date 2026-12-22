@@ -68,7 +68,7 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 	var ns string
 	BeforeEach(func() { ns = "ecto-" + uuidShort() })
 
-	It("refuses a host's change of a VolumeAttachment's context or status (§8.2)", func(ctx SpecContext) {
+	It("refuses a host's change of a VolumeAttachment's context, authorization or status (§8.2)", func(ctx SpecContext) {
 		inst := bindInstance(ctx, ns, "web.e1", "a")
 		va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1.root",
 			Labels:      map[string]string{runtimev1alpha1.LabelHost: "a"},
@@ -78,17 +78,23 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
 				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
 		Expect(admin.Create(ctx, va)).To(Succeed())
-		va.Status.Context = []byte("ceph key")
+		va.Status.Context = []byte("ceph connection")
+		va.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: *inst.Spec.HostRef, Credential: []byte("ceph key")}
 		Expect(admin.Status().Update(ctx, va)).To(Succeed())
 
 		a := hostClient("a").RuntimeV1alpha1().VolumeAttachments(ns)
 		mine, err := a.Get(ctx, va.Name, metav1.GetOptions{})
 		Expect(err).NotTo(HaveOccurred(), "the host reads its own grant")
+		Expect(string(mine.Status.Authorization.Credential)).To(Equal("ceph key"))
+		_, err = hostClient("b").RuntimeV1alpha1().VolumeAttachments(ns).Get(ctx, va.Name, metav1.GetOptions{})
+		Expect(apierrors.IsNotFound(err) || apierrors.IsForbidden(err)).To(BeTrue(), "another host's read of the credential: %v", err)
 		mine.Status.Context = []byte("another key")
 		_, err = a.UpdateStatus(ctx, mine, metav1.UpdateOptions{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "status: %v", err)
 		_, err = a.Patch(ctx, va.Name, types.MergePatchType, []byte(`{"status":{"context":"YW5vdGhlcg=="}}`), metav1.PatchOptions{}, "status")
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "status patch: %v", err)
+		_, err = a.Patch(ctx, va.Name, types.MergePatchType, []byte(`{"status":{"authorization":{"bindingRevision":2,"credential":"YW5vdGhlcg=="}}}`), metav1.PatchOptions{}, "status")
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "authorization patch: %v", err)
 		_, err = a.Patch(ctx, va.Name, types.MergePatchType, []byte(`{"spec":{"volume":"other"}}`), metav1.PatchOptions{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "spec: %v", err)
 		_, err = a.Update(ctx, mine, metav1.UpdateOptions{})
@@ -98,7 +104,8 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 		}
 		got := &runtimev1alpha1.VolumeAttachment{}
 		Expect(admin.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
-		Expect(string(got.Status.Context)).To(Equal("ceph key"))
+		Expect(string(got.Status.Context)).To(Equal("ceph connection"))
+		Expect(got.Status.Authorization).To(Equal(va.Status.Authorization))
 		Expect(got.Spec.Volume).To(Equal("root"))
 	})
 
