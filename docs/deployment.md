@@ -30,8 +30,8 @@ the namespace of the hosts' Leases.
   Secrets for the golden file: leave those out to have them generated): the
   cell's execution API, `apiserver.mode: cell`, `controllerManager.enabled:
   false`, `computelet.enabled: true` with `--cpu`, `--memory` and the
-  providers' endpoints, the hosts in `cell.hosts`, and the cell's broker
-  with its credential agent. See [A cell](#a-cell).
+  machine runtime's endpoint, the hosts in `cell.hosts`, and the cell's
+  broker with its credential agent. See [A cell](#a-cell).
 
 `apiserver.mode: pool` (an aggregated runtime API, before cells) is gone and
 fails the render: a cluster that ran it runs a cell. Recreate labs that ran
@@ -809,30 +809,36 @@ its source after the transfer: about half of it on average. Each poll is
 one pass of the idempotent create sequence (`Attach`, `Stage`,
 `CreateMachine`), only for the machines that migrate.
 
+### A host's plugins
+
+The host's machine runtime has one fixed socket
+(`--machine-runtime-endpoint`). Its network and volume plugins put theirs
+into `--plugin-dir` (`/run/ectobase/plugins`), which the computelet scans
+at every heartbeat: a socket says itself which plugin it is and what it
+serves, so a plugin is added or removed without a change to the computelet.
+The Host lists them in `status.networkPlugins` and `status.volumePlugins`.
+A plugin that fails its check stays listed with `ready: false`; a socket
+that never answered is not listed. The Host's conditions
+`NetworkPluginsReady` and `VolumePluginsReady` say what is wrong, and leave
+the Host's `Ready` alone:
+
+| Reason | Meaning |
+|---|---|
+| `PluginUnavailable` | a plugin does not answer, or is not ready |
+| `DuplicatePlugin` | two sockets report the same plugin name; neither is used |
+| `AmbiguousDriver` | two volume plugins list the same driver; no volume of that driver is staged on the host |
+
 ### Network plugins and placement
 
-The computelet advertises the network plugins of its
-`--network-plugin-endpoint` sockets on its Host
-(`status.networkPlugins`), and the broker reports the cell's distinct
-plugin sets as `ComputeCell.status.networkProfiles`. Central places an
+The broker reports the cell's distinct sets of ready network plugins as
+`ComputeCell.status.networkProfiles`. Central places an
 instance only on a cell with a profile that realizes every interface, and
-the host scheduler binds it only to a host whose plugins realize every
-interface within their capacity (`eri.ectobase.dev/capacity`). A plugin
+the host scheduler binds it only to a host whose ready plugins realize
+every interface within their capacity (`eri.ectobase.dev/capacity`) and
+serve every volume's driver. A plugin
 that reports no capacity, or 0, is advertised `unlimited: true`; on the
 Host and its allocation record only that marker means unlimited, and a
 capacity of 0 is no slots.
-
-Every networkprovider, while it leads, renews a Lease
-`network-plugin.<plugin>`, held by its pod (`POD_NAME`, else the
-hostname), in its `--provider-lease-namespace`
-(`Options.ProviderLeaseNamespace`, default `ectobase-system`). That
-namespace must equal the controller manager's `--provider-lease-namespace`,
-where central looks for the Lease; a mismatch marks every Pending grant
-of the plugin NoProvider. In that namespace the network provider needs a
-Role granting `get`, `create`, `update` and `patch` on
-`coordination.k8s.io` `leases`. A grant still Pending whose plugin has no
-live Lease gets `ProviderAvailable=False/NoProvider`, and its Machine
-`NetworkReady=False/NoProvider`.
 
 Known limitations:
 
@@ -903,6 +909,7 @@ A refused call is reported on the instance as `Ready=False`:
 | `AllocationQuarantined` | the record has an inventory quarantine, or `restorePending` | wait for the host's inventory to clear it, or resolve what it reports ([Operating a cell](operations.md)) |
 | `Overcommitted` | the record is over its capacity; nothing new starts on it | free capacity, or wait for the scheduler to move instances away |
 | `AuthorityUnavailable` | the cell holds no valid execution authority: expired, never granted, or revoked by central's loss of the cell | wait for the broker to synchronize with central; after a loss, readmit the cell ([Execution authority and a cell's loss](#execution-authority-and-a-cells-loss)) |
+| `WaitingForAuthorization` | the volume provider has not authorized this host for a volume of the copy | usually transient, right after the bind; if it stays, the Machine's `VolumesAuthorized` says why ([A volume that is not authorized](operations.md#a-volume-that-is-not-authorized)) |
 
 An `Overcommitted` record, or an allocation quarantine whose entry
 matches, still lets a committed live migration complete its promotion on
@@ -1011,8 +1018,7 @@ an explicit `Live` is `Blocked`, and `Auto` goes Offline.
 Central admits a provider's facts only from the identity an operator
 registered for it: a ServiceAccount of the namespace `ectobase-providers`,
 by name and UID. Register a volume provider on its VolumePool and a
-network provider on a NetworkPlugin named after its plugin, before the
-provider starts:
+network provider on a NetworkPlugin named after its plugin:
 
 ```yaml
 apiVersion: storage.ectobase.dev/v1alpha1
@@ -1033,48 +1039,112 @@ are the pool's status, a plugin's status, its own entry of each Fence, its
 HostProviderStatus reports (whose `providerRef.uid` is the pool's or the
 plugin's UID) and, for a volume provider, its Volumes' `FenceIntegrity`
 condition. A provider identity writes no spec and creates or deletes none
-of these objects; of its VolumePool it may change the labels only. The
-VolumePool must exist before its provider starts: the provider no longer
-creates it. Recreating the ServiceAccount, or changing `identityRef`,
-replaces the identity, and central refuses the old one at once; a
-VolumePool or NetworkPlugin recreated under its name is another provider,
-whose predecessor's reports no one can write. A report's
+of these objects; of its VolumePool it may change the labels only.
+Recreating the ServiceAccount, or changing `identityRef`,
+replaces the identity, and central refuses the old one at once. A report's
 `status.exclusionGuarantee` (`Provided` or `NotProvided`) is the
 provider's declaration; `Provided` cannot be withdrawn while a Fence names
-the provider or a grant depends on it. kube-apiserver must let the
-providers' ServiceAccounts reach the ectobase API groups (their RBAC is
-not part of the chart yet), and must forward the user's UID to central.
+the provider or a grant depends on it.
+
+Central's chart creates the namespace and the ClusterRoles
+`ectobase-volume-provider` and `ectobase-network-provider`. A provider's
+own chart brings the rest: its ServiceAccount and the binding to its
+ClusterRole, its registration, a Role on its provider Lease (below), its
+leader election and, for a volume provider, the pull Secrets it reads.
+Whatever registers a provider, a chart's hook for example, runs in another
+namespace than `ectobase-providers`, where every ServiceAccount counts as a
+provider. It must be allowed to update the VolumePool or NetworkPlugin of
+that name: central admits no other creation of one.
+
+**Keep a registration across upgrades.** A VolumePool or NetworkPlugin
+that is deleted and created again under its name is another provider. The
+new network provider gets no call for its predecessor's grants: they show
+`Ready=False/NoProvider` and wait for an operator ([A network provider that
+was registered again](operations.md#a-network-provider-that-was-registered-again)).
+Volume grants are not checked that way yet, so do not recreate a
+VolumePool that has volumes.
+
+**Provider Lease.** The leading replica of a provider renews
+`network-plugin.<plugin>` or `volume-pool.<pool>` every 10s, for 40s, in
+its `--provider-lease-namespace` (default `ectobase-system`), which must
+equal the controller manager's flag of that name. The provider needs `get`,
+`create`, `update` and `patch` on that one Lease by name; the chart's
+admission policy `ectobase-provider-leases` lets nobody else create it. A
+Pending grant whose provider has no live Lease shows
+`ProviderAvailable=False/NoProvider`, and for a network grant its Machine
+`NetworkReady=False/NoProvider`.
 
 ### Provider readiness and placement
 
-A placement checks each central provider it needs (the storage provider
-of each volume grant, the plugin of each network grant) in one of three
-states:
+A placement needs every provider it uses to be ready for the host: the
+host's machine runtime, the storage provider of each volume and the
+network provider of each interface. There is no opt-out, so every provider
+must implement `AssessHosts`. A provider it does not use takes no part: a
+Machine without volumes is placed while the storage is out.
 
-1. **Readiness not required** (the provider's VolumePool or NetworkPlugin
-   has no `spec.hostReadiness`): placement behaves as before; the
-   provider's reports, if any, take no part.
-2. **Required, and the host's report is current and healthy**: the host is
-   eligible. Current means of the host's present incarnation, at the
-   report's generation; healthy means `Ready=True` and, when the provider
-   declares `exclusionGuarantee: Provided`, `FenceIntegrityHealthy=True`.
-3. **Required, and the report is missing, stale or unhealthy** (including
-   `Ready=Unknown` because the provider or central cannot be reached, and
-   no declaration): the host is ineligible for that placement, and
-   `HostScheduled=False` names the provider and the reason.
+Ready means a report (`HostProviderStatus`) of the host's present
+incarnation that is current, has `Ready=True` and declares whether the
+provider gives an exclusion guarantee, with `FenceIntegrityHealthy=True`
+if it does. A storage or network provider's reports stay current only while
+its Lease is renewed (a process runs) and the assessment sequence on it
+advances at least every 90s (the assessments make progress). When either
+stops, central makes all of the provider's reports stale until it has
+assessed the hosts again.
 
-The requirement is the operator's: set `spec.hostReadiness: Required` on
-the VolumePool or NetworkPlugin once its provider implements
-`AssessHosts`. Central copies it onto every report of the provider
-(`spec.readinessRequired`); it is never derived from a live call, so a
-provider that stops answering stays required and blocks, rather than
-falling back to state 1. A provider without `AssessHosts` writes no
-report. Running instances are never disturbed. Lost-host readmission
+An instance that waits shows `HostScheduled=False` on its Machine:
+
+| Reason | Meaning |
+|---|---|
+| `ProviderIneligible` | a host has room, but a provider is not ready for it; the message names the provider and why |
+| `NoFit` | no host has the capacity, the plugins or the volume drivers |
+
+The reasons a message gives for a provider are `ProviderNotRegistered`,
+`NoProviderReport`, `StaleProviderReport`, `ProviderNotReady`,
+`ExclusionUndeclared` and `FenceIntegrityUnhealthy`.
+The instance is placed once a report changes for the better. Running
+instances are never disturbed. When a provider is out on every host of a
+cell, central can refuse the cell without naming that provider; the
+reports show it (`kubectl get hostproviderstatuses`). Lost-host readmission
 stays manual wherever storage eligibility cannot be established.
 
-End-to-end provider readiness is incomplete until each provider (Ceph,
-evpn) implements `AssessHosts`, and the machine runtime's report is not
-part of placement yet.
+### Host authorization
+
+A Ready volume grant carries no credential. Once the
+cell bound the instance to a host, its broker records that host on the
+central grant (`status.hostBinding`), and the volume provider authorizes
+exactly that host (`AuthorizeHost`) and writes the credential to
+`status.authorization`. The computelet stages the volume only with an
+authorization for its own Host incarnation. Core refuses a provider that
+returns a credential from `Publish`, so upgrade core and the volume
+provider together.
+
+### Host fencing at the network
+
+When a host is lost, its Machines run elsewhere only after it is cut off.
+At the storage that always holds. At the network it depends on the
+provider, and `NetworkAttachmentClass.spec.hostFencing` says whether the
+class needs it:
+
+| `hostFencing` | The provider declares `eri.ectobase.dev/address-fencing` | It does not |
+|---|---|---|
+| `Required` (also when empty) | the lost host is cut off, then the Machine recovers | no interface of the class is created: `NetworkReady=False/HostFencingUnavailable` on the Machine |
+| `NotRequired` | the same | the Machine recovers without: the Fence says that the lost host was not cut off at the network |
+
+What a provider declares is on its NetworkPlugin (`status.capabilities`).
+Set `NotRequired` for a provider that cannot do it, such as the bridge
+provider, if you accept the risk: a lost host that still runs may use the
+same MAC and IP address as the recovered Machine. If that would do harm,
+give the MachineClass the recovery policy `Wait` or `Manual` as well.
+
+A change of the class affects new grants only: an interface keeps the
+policy it was created with, also across a recovery. If a provider stops
+declaring the capability afterwards, the recovery of a Machine that
+requires it waits ([A recovery that waits for the
+network](operations.md#a-recovery-that-waits-for-the-network)).
+
+A host is cut off by its storage addresses. A lost host that reported none
+(`--storage-address`) is not cut off at the network, whatever the class
+says; the Fence is `Enforced` and says so.
 
 Central projects, on each ComputeCell's `status.providers`, the providers
 that apply to the cell (reachable VolumePools, the network plugins of its profiles, the providers of its grants and of the Fences of its instances);
