@@ -77,11 +77,13 @@ func TestHost(t *testing.T) {
 			h.Labels[runtimev1alpha1.LabelLiveMigration] = "true"
 		}), true},
 		{"remove an allowlisted label", hypervisor("a"), admission.Update, "", update(func(h *runtimeapi.Host) { delete(h.Labels, "zone") }), true},
-		{"report Ready, NetworkPluginsReady, addresses and plugins", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
+		{"report Ready, the plugins' conditions, addresses and plugins", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.Conditions[0].Status = metav1.ConditionFalse
 			h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionNetworkPluginsReady, Status: metav1.ConditionTrue})
 			h.Status.Addresses = []string{"2001:db8::2"}
-			h.Status.NetworkPlugins = []runtimeapi.NetworkPlugin{{Name: "evpn", Unlimited: true}}
+			h.Status.NetworkPlugins = []runtimeapi.NetworkPlugin{{Name: "evpn", Unlimited: true, Ready: true}}
+			h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionVolumePluginsReady, Status: metav1.ConditionFalse})
+			h.Status.VolumePlugins = []runtimeapi.VolumePlugin{{Name: "ceph", Drivers: []string{"ceph-rbd"}}}
 		}), true},
 		{"conditions reordered", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.Conditions[0], h.Status.Conditions[1] = h.Status.Conditions[1], h.Status.Conditions[0]

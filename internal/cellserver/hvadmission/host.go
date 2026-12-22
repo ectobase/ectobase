@@ -28,8 +28,9 @@ import (
 // host admits a host's write to its own Host (spec §4.6): on the main
 // resource spec.resources and its labels from the allowlist (the migration
 // labels, Options.HostLabelKeys); in
-// status the Ready and NetworkPluginsReady conditions, the storage addresses
-// its certificate names (see storageAddresses) and the network plugins.
+// status the Ready, NetworkPluginsReady and VolumePluginsReady conditions, the
+// storage addresses its certificate names (see storageAddresses) and the
+// network and volume plugins.
 // spec.drain, Lost, Drained, lostAt and everything else are protected.
 func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, cur *runtimeapi.Host) error {
 	if cur.Name != host {
@@ -60,16 +61,17 @@ func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, 
 		}
 		want.Status.Addresses = cur.Status.Addresses
 		want.Status.NetworkPlugins = cur.Status.NetworkPlugins
+		want.Status.VolumePlugins = cur.Status.VolumePlugins
 		want.Status.Inventory = cur.Status.Inventory
 		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions,
-			runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
+			runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionVolumePluginsReady,
 			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines)
 		if !fieldallow.SameAfter(want, cur) {
-			return errors.New("a host reports only its Ready, NetworkPluginsReady, InventoryComplete and ForeignMachines conditions, addresses, network plugins and inventory")
+			return errors.New("a host reports only its Ready, NetworkPluginsReady, VolumePluginsReady, InventoryComplete and ForeignMachines conditions, addresses, network and volume plugins and inventory")
 		}
-		return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady,
+		return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionVolumePluginsReady,
 			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines),
-			fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins"), fieldallow.Path("status", "inventory")))
+			fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins"), fieldallow.Path("status", "volumePlugins"), fieldallow.Path("status", "inventory")))
 	default:
 		return fmt.Errorf("hosts write no hosts/%s", a.GetSubresource())
 	}
