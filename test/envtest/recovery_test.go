@@ -44,7 +44,13 @@ var goldenOnly = &metav1.LabelSelector{MatchLabels: map[string]string{"golden": 
 // cells selector selects, with the interface eth0, an emptyDisk boot volume
 // and the volume data naming vol.
 func recoveryMachine(namespace, name, class string, vol *storagev1alpha1.Volume, selector *metav1.LabelSelector) *computev1alpha1.Machine {
-	return createMachine(namespace, name, class, selector,
+	return recoveryMachineOn(namespace, name, class, "evpn", vol, selector)
+}
+
+// recoveryMachineOn is recoveryMachine with its interface of the
+// NetworkAttachmentClass netClass.
+func recoveryMachineOn(namespace, name, class, netClass string, vol *storagev1alpha1.Volume, selector *metav1.LabelSelector) *computev1alpha1.Machine {
+	return createMachineOn(namespace, name, class, netClass, selector,
 		computev1alpha1.MachineVolume{Name: "boot", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: resource.NewQuantity(1<<30, resource.BinarySI)}},
 		computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}})
 }
@@ -60,12 +66,18 @@ func liveMachine(namespace, name, class string, vol *storagev1alpha1.Volume, sel
 // createMachine creates the Machine name of class in namespace, on the cells
 // selector selects, with the interface eth0 and volumes.
 func createMachine(namespace, name, class string, selector *metav1.LabelSelector, volumes ...computev1alpha1.MachineVolume) *computev1alpha1.Machine {
+	return createMachineOn(namespace, name, class, "evpn", selector, volumes...)
+}
+
+// createMachineOn is createMachine with its interface of the
+// NetworkAttachmentClass netClass.
+func createMachineOn(namespace, name, class, netClass string, selector *metav1.LabelSelector, volumes ...computev1alpha1.MachineVolume) *computev1alpha1.Machine {
 	m := &computev1alpha1.Machine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: computev1alpha1.MachineSpec{
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
 			CellSelector:    selector,
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: netClass}}},
 			Volumes:         volumes,
 		},
 	}
