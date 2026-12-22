@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -137,7 +138,7 @@ func TestUnpublishRequest(t *testing.T) {
 }
 
 func TestGrantContext(t *testing.T) {
-	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "v-uid", Credential: []byte("va-uid")}
+	conn := &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "v-uid"}
 	raw, err := GrantContext(conn)
 	if err != nil {
 		t.Fatal(err)
@@ -148,8 +149,12 @@ func TestGrantContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the computelet cannot decode the context: %v", err)
 	}
-	if decoded.GetHandle() != "v-uid" || string(decoded.GetCredential()) != "va-uid" {
+	if decoded.GetHandle() != "v-uid" {
 		t.Fatalf("decoded %v", decoded)
+	}
+	conn.Credential = []byte("s3cret")
+	if raw, err := GrantContext(conn); !errors.Is(err, computelet.ErrInvalid) || raw != nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("a connection with a credential: got %q, %v, want ErrInvalid, without the credential", raw, err)
 	}
 	if _, err := GrantContext(nil); !errors.Is(err, computelet.ErrInvalid) {
 		t.Fatalf("no connection: got %v, want ErrInvalid", err)

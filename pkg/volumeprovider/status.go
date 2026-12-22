@@ -42,16 +42,23 @@ func grantedAsTarget() metav1.Condition {
 
 // grantFacts are what a VolumeAttachment's status says beyond its
 // publication: whether a live migration can hold it from two hosts (see
-// LiveMigration), why not, and the epoch it was promoted at.
+// LiveMigration), why not, the epoch it was promoted at, and its host's
+// authorization.
 type grantFacts struct {
 	liveMigration bool
 	refusal       runtimev1alpha1.LiveMigrationRefusal
 	promotedEpoch int64
+	authorization authorization
 }
 
 // factsOf returns the facts va shows.
 func factsOf(va *runtimev1alpha1.VolumeAttachment) grantFacts {
-	return grantFacts{liveMigration: va.Status.LiveMigration, refusal: va.Status.LiveMigrationRefusal, promotedEpoch: va.Status.PromotedEpoch}
+	return grantFacts{liveMigration: va.Status.LiveMigration, refusal: va.Status.LiveMigrationRefusal, promotedEpoch: va.Status.PromotedEpoch,
+		authorization: authorizationOf(va)}
+}
+
+func (f grantFacts) equal(o grantFacts) bool {
+	return f.liveMigration == o.liveMigration && f.refusal == o.refusal && f.promotedEpoch == o.promotedEpoch && f.authorization.equal(o.authorization)
 }
 
 // PromoteOnConflict reports whether publishErr, from an ACTIVE Publish of
@@ -84,11 +91,14 @@ func notReady(reason, message string) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
-// stamp completes ready as the Ready condition of an object at generation:
-// it keeps prev's lastTransitionTime while the status holds, and takes now
-// when it flips. It reports whether prev already shows exactly that.
+// stamp completes ready, the Ready condition unless it has another type, as
+// a condition of an object at generation: it keeps prev's
+// lastTransitionTime while the status holds, and takes now when it flips.
+// It reports whether prev already shows exactly that.
 func stamp(ready *metav1.Condition, prev *metav1.Condition, generation int64, now metav1.Time) bool {
-	ready.Type = storagev1alpha1.ConditionReady
+	if ready.Type == "" {
+		ready.Type = storagev1alpha1.ConditionReady
+	}
 	ready.ObservedGeneration = generation
 	ready.LastTransitionTime = now
 	if prev == nil || prev.Status != ready.Status {
@@ -173,7 +183,8 @@ func VolumeStatus(vol *storagev1alpha1.Volume, phase storagev1alpha1.VolumePhase
 //   - its allowed topology, the pool's reachability as the only term
 //   - its context, when there is one
 //   - its Ready condition
-//   - and facts (see grantFacts)
+//   - and facts (see grantFacts), its authorization and Authorized
+//     condition among them
 //
 // An empty context is left out, which removes the one the volumeprovider
 // wrote. Every caller passes either the connection Publish just returned, or
@@ -185,7 +196,7 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 	prev := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
 	sameTopology := len(va.Status.AllowedTopology) == 1 && equality.Semantic.DeepEqual(va.Status.AllowedTopology[0], topology)
 	if stamp(&ready, prev, va.Generation, now) && va.Status.Phase == phase && sameTopology && bytes.Equal(va.Status.Context, grantContext) &&
-		factsOf(va) == facts {
+		factsOf(va).equal(facts) {
 		return nil
 	}
 	status := runtimeac.VolumeAttachmentStatus().
@@ -204,6 +215,15 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 	}
 	if facts.promotedEpoch > 0 {
 		status.WithPromotedEpoch(facts.promotedEpoch)
+	}
+	if a := facts.authorization.granted; a != nil {
+		status.WithAuthorization(runtimeac.VolumeAuthorization().
+			WithBindingRevision(a.BindingRevision).
+			WithHostRef(runtimeac.HostReference().WithName(a.HostRef.Name).WithUID(a.HostRef.UID)).
+			WithCredential(a.Credential...))
+	}
+	if c := facts.authorization.condition; c != nil {
+		status.WithConditions(conditionApply(*c))
 	}
 	apply := runtimeac.VolumeAttachment(va.Name, va.Namespace).
 		WithUID(va.UID).

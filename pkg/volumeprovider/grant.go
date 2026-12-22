@@ -21,6 +21,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
@@ -48,6 +49,9 @@ type grantReconciler struct {
 //   - once placed: add the finalizer, Publish, and write the connection as
 //     its context with phase Ready. Every reconcile publishes again; ERI
 //     calls are idempotent.
+//   - once its cell committed it to a host (status.hostBinding): AuthorizeHost
+//     for that binding, and write the answer as its authorization and
+//     Authorized condition (see authorize)
 //   - on delete, once no other finalizer holds it (see foreignFinalizers):
 //     Unpublish with the same ids and epoch, then drop the finalizer
 //
@@ -148,8 +152,14 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 	if va.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget {
 		ready = grantedAsTarget()
 	}
-	// The ERI has no watch: publish again after the resync interval.
-	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseReady, grantContext, ready, facts)
+	var unanswered error
+	facts.authorization, unanswered = r.authorize(ctx, va)
+	if err := errors.Join(r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseReady, grantContext, ready, facts), unanswered); err != nil {
+		return ctrl.Result{}, err
+	}
+	// The ERI has no watch: publish again, and ask again for a refused
+	// authorization, after the resync interval.
+	return ctrl.Result{RequeueAfter: r.resync}, nil
 }
 
 // promote answers the CONFLICT an ACTIVE Publish of va got (see
@@ -158,8 +168,12 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 // published again, which its promoted holder answers. A Promote that finds
 // no target of va's at its epoch leaves the Publish's conflict as the
 // outcome; STALE_EPOCH or FENCED on Promote is Superseded, and a transient
-// error is retried.
+// error, or a refusal of the binding va is promoted on, is retried. A grant
+// bound to no host never was a target a host staged: its conflict stands.
 func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, pub *volumeruntimev1alpha1.PublishRequest, conflict error, facts *grantFacts) (*volumeruntimev1alpha1.PublishResponse, error) {
+	if va.Status.HostBinding == nil {
+		return nil, conflict
+	}
 	req, err := PromoteRequest(va)
 	if err != nil {
 		return nil, err
@@ -209,7 +223,7 @@ func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1
 			pool = p
 		}
 	}
-	facts := grantFacts{promotedEpoch: va.Status.PromotedEpoch}
+	facts := grantFacts{promotedEpoch: va.Status.PromotedEpoch, authorization: keptAuthorization(va)}
 	class := &storagev1alpha1.VolumeClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -228,9 +242,14 @@ func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1
 }
 
 // fail reacts to a failed Publish as its outcome says (spec §6):
+//   - an integrity incident covers the volume: asked again after the resync
+//     interval. A backend may refuse to repeat a Publish then, and Promote,
+//     so for a grant bound to a host this is what AuthorizeHost would
+//     answer: Authorized=False/IntegrityIncident, Ready unchanged
 //   - transient: requeue with backoff, conditions unchanged
 //   - Superseded: Ready=False/Superseded, and no more Publish (recovery is
-//     the next slice's); Unpublish still runs on delete
+//     the next slice's); Unpublish still runs on delete. A grant bound to a
+//     host is no longer Authorized, with the same reason
 //   - Conflict: Ready=False/Conflict, retried after the resync interval
 //   - Invalid: Ready=False/Invalid, held until the generation changes
 //   - NotFound: the backend lost the Volume. Ready=False/VolumeLost, retried
@@ -249,17 +268,28 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), facts)
 	}
 	outcome := computelet.Classify(err)
-	if outcome == computelet.Transient {
-		if ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && facts != factsOf(va) {
+	incident := eristatus.Reason(err) == eristatus.ReasonIntegrityIncident
+	if incident && va.Status.HostBinding != nil {
+		facts.authorization = refusal(va, runtimev1alpha1.ReasonIntegrityIncident, err.Error())
+	}
+	if incident || outcome == computelet.Transient {
+		if ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && !facts.equal(factsOf(va)) {
 			if serr := r.setStatus(ctx, va, phase, va.Status.Context, *ready, facts); serr != nil {
 				return ctrl.Result{}, errors.Join(err, serr)
 			}
+		}
+		if incident {
+			ctrl.LoggerFrom(ctx).Info("the provider refuses the volume under an integrity incident", "reason", err.Error())
+			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
 		return ctrl.Result{}, err
 	}
 	var result ctrl.Result
 	if outcome == computelet.Conflict {
 		result.RequeueAfter = r.resync
+	}
+	if outcome == computelet.Superseded && va.Status.HostBinding != nil {
+		facts.authorization = refusal(va, outcome.Reason(), err.Error())
 	}
 	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), facts)
 }
@@ -304,6 +334,12 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 	}
 	meta.SetStatusCondition(&va.Status.Conditions, written)
 	va.Status.LiveMigration, va.Status.LiveMigrationRefusal, va.Status.PromotedEpoch = facts.liveMigration, facts.refusal, facts.promotedEpoch
+	va.Status.Authorization = facts.authorization.granted
+	if c := facts.authorization.condition; c != nil {
+		meta.SetStatusCondition(&va.Status.Conditions, *c)
+	} else {
+		meta.RemoveStatusCondition(&va.Status.Conditions, runtimev1alpha1.ConditionAuthorized)
+	}
 	return nil
 }
 

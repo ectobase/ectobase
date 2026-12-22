@@ -160,12 +160,45 @@ func UnpublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alp
 		HolderReleased: va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true"}, nil
 }
 
+// AuthorizeHostRequest asks for va's publication to be permitted on the host
+// va's hostBinding names, whose storage-network addresses are addresses. The
+// ids, the epoch and the mode are its Publish's; the machine epoch is the
+// binding's, another counter than the volume epoch.
+func AuthorizeHostRequest(va *runtimev1alpha1.VolumeAttachment, addresses []string) (*volumeruntimev1alpha1.AuthorizeHostRequest, error) {
+	pub, err := PublishRequest(va)
+	if err != nil {
+		return nil, err
+	}
+	b := va.Status.HostBinding
+	if b == nil || va.Spec.CellRef == nil {
+		return nil, fmt.Errorf("%w: volume attachment %s is bound to no host of a cell", computelet.ErrInvalid, va.Name)
+	}
+	return &volumeruntimev1alpha1.AuthorizeHostRequest{
+		AttachmentId:    pub.GetAttachmentId(),
+		VolumeId:        pub.GetVolumeId(),
+		Epoch:           pub.GetEpoch(),
+		Mode:            pub.GetMode(),
+		ReadOnly:        pub.GetReadOnly(),
+		Host:            &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)},
+		Addresses:       addresses,
+		CellUid:         string(va.Spec.CellRef.UID),
+		InstanceUid:     string(b.InstanceUID),
+		MachineEpoch:    b.MachineEpoch,
+		BindingRevision: b.Revision,
+	}, nil
+}
+
 // GrantContext encodes a published connection as a VolumeAttachment's
 // context, following the volume grant context contract (computelet spec §3): a
 // protobuf-encoded ERI VolumeConnection, which computelet.VolumeConnection decodes.
+// A connection with a credential is refused: a publication is bound to no
+// host yet, and only AuthorizeHost issues credentials.
 func GrantContext(conn *corev1alpha1.VolumeConnection) ([]byte, error) {
 	if conn == nil || conn.GetDriver() == "" {
 		return nil, fmt.Errorf("%w: the backend published no connection with a driver", computelet.ErrInvalid)
+	}
+	if len(conn.GetCredential()) > 0 {
+		return nil, fmt.Errorf("%w: the backend published a credential, which only AuthorizeHost issues", computelet.ErrInvalid)
 	}
 	raw, err := proto.Marshal(conn)
 	if err != nil {
@@ -211,11 +244,17 @@ func FenceRequests(f *runtimev1alpha1.Fence, pool string) []*volumeruntimev1alph
 }
 
 // PromoteRequest promotes va's publication, held as a live migration's
-// target, to active: the same ids and epoch as its Publish.
+// target, to active on the host it is bound to: the same ids and epoch as
+// its Publish, and the host and revision of its hostBinding.
 func PromoteRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha1.PromoteRequest, error) {
 	attachment, volume, epoch, err := grantIDs(va)
 	if err != nil {
 		return nil, err
 	}
-	return &volumeruntimev1alpha1.PromoteRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
+	b := va.Status.HostBinding
+	if b == nil {
+		return nil, fmt.Errorf("%w: volume attachment %s is bound to no host", computelet.ErrInvalid, va.Name)
+	}
+	return &volumeruntimev1alpha1.PromoteRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch,
+		Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, BindingRevision: b.Revision}, nil
 }

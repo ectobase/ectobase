@@ -32,18 +32,19 @@ const (
 	unpublish = volumeruntimev1alpha1.VolumeRuntime_Unpublish_FullMethodName
 )
 
-var _ = Describe("grant reconciler", func() {
-	// availableVolume creates a 10Gi Volume of b placed on b's pool, and waits
-	// until it is Available.
-	availableVolume := func(b *backend, ns string) *storagev1alpha1.Volume {
-		vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-			g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
-		}).Should(Succeed())
-		return vol
-	}
+// availableVolume creates a 10Gi Volume of b placed on b's pool, and waits
+// until it is Available.
+func availableVolume(b *backend, ns string) *storagev1alpha1.Volume {
+	GinkgoHelper()
+	vol := newVolume(ns, "data", b.class, "10Gi", b.pool)
+	Eventually(func(g Gomega) {
+		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+		g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+	}).Should(Succeed())
+	return vol
+}
 
+var _ = Describe("grant reconciler", func() {
 	It("leaves a grant Pending while its Volume is not Available", func() {
 		b := newBackend()
 		ns := newNamespace()
@@ -101,8 +102,8 @@ var _ = Describe("grant reconciler", func() {
 		Expect(err).NotTo(HaveOccurred(), "the computelet decodes the context")
 		Expect(conn.GetDriver()).To(Equal("fake"))
 		Expect(conn.GetHandle()).To(Equal(string(vol.UID)), "volume_id is the Volume's UID")
-		Expect(string(conn.GetCredential())).To(Equal(string(va.UID)), "attachment_id is the VolumeAttachment's UID")
-		Expect(b.volumes.AttachmentIDs()).To(Equal([]string{string(va.UID)}))
+		Expect(conn.GetCredential()).To(BeEmpty(), "a publication issues none")
+		Expect(b.volumes.AttachmentIDs()).To(Equal([]string{string(va.UID)}), "attachment_id is the VolumeAttachment's UID")
 	})
 
 	It("unpublishes a deleted grant before it lets it go", func() {

@@ -107,8 +107,9 @@ func (b *backend) newClass(name string, allowExpansion bool) {
 
 // start runs a volumeprovider for b against central until the spec ends: pool
 // labels zone=a, reachable from ComputeCells labelled zone=a, 100Gi, a 1s
-// resync, and no leader election. mutate adjusts its options.
-func (b *backend) start(mutate ...func(*volumeprovider.Options)) {
+// resync, and no leader election. mutate adjusts its options. stop stops it
+// earlier.
+func (b *backend) start(mutate ...func(*volumeprovider.Options)) (stop func()) {
 	opts := volumeprovider.Options{
 		Pool:                  b.pool,
 		Labels:                map[string]string{"zone": "a"},
@@ -136,10 +137,12 @@ func (b *backend) start(mutate ...func(*volumeprovider.Options)) {
 		defer close(done)
 		Expect(p.Start(pctx)).To(Succeed())
 	}()
-	DeferCleanup(func() {
+	stop = func() {
 		cancel()
 		<-done
-	})
+	}
+	DeferCleanup(stop)
+	return stop
 }
 
 // newVolume creates a Volume of class in namespace, placed on pool (when not

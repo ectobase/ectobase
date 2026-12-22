@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/pkg/computelet"
@@ -56,6 +57,35 @@ func TestVolumeLost(t *testing.T) {
 	}
 	if VolumeLost(fmt.Errorf("publishing: %w", eristatus.Conflict("taken"))) || VolumeLost(status.Error(codes.Unavailable, "down")) {
 		t.Fatal("only NotFound tells of a lost volume")
+	}
+}
+
+// TestRefusalReason: every refusal of the contract has its reason, and an
+// error that is none leaves the grant as it is.
+func TestRefusalReason(t *testing.T) {
+	refused := func(reason string) error { return eristatus.New(codes.FailedPrecondition, reason, "no") }
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{refused(eristatus.ReasonStaleBindingRevision), runtimev1alpha1.ReasonStaleBindingRevision},
+		{refused(eristatus.ReasonBindingRevisionConflict), runtimev1alpha1.ReasonBindingRevisionConflict},
+		{refused(eristatus.ReasonPreviousBindingNotRevoked), runtimev1alpha1.ReasonPreviousBindingNotRevoked},
+		{refused(eristatus.ReasonHostNotAuthorized), runtimev1alpha1.ReasonHostNotAuthorized},
+		{refused(eristatus.ReasonStaleHostIncarnation), runtimev1alpha1.ReasonStaleHostIncarnation},
+		{refused(eristatus.ReasonProviderNotReady), runtimev1alpha1.ReasonProviderNotReady},
+		{refused(eristatus.ReasonIntegrityIncident), runtimev1alpha1.ReasonIntegrityIncident},
+		{eristatus.ModeConflict("held as a target"), runtimev1alpha1.ReasonConflict},
+		{eristatus.StaleEpoch("stale"), runtimev1alpha1.ReasonSuperseded},
+		{eristatus.New(codes.FailedPrecondition, eristatus.ReasonFenced, "fenced"), runtimev1alpha1.ReasonSuperseded},
+		{status.Error(codes.InvalidArgument, "bad"), runtimev1alpha1.ReasonInvalid},
+		{status.Error(codes.Unavailable, "down"), ""},
+		{status.Error(codes.NotFound, "not published"), ""},
+		{status.Error(codes.FailedPrecondition, "a refusal without a reason"), ""},
+	} {
+		if got := RefusalReason(tc.err); got != tc.want {
+			t.Errorf("RefusalReason(%v) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
 

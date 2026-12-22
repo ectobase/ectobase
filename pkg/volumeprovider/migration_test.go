@@ -62,7 +62,8 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
 	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
 	target.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
-	h := newHarness(t, vol, class, target)
+	target.Status.HostBinding = targetBinding
+	h := newHarness(t, vol, class, target, targetReport())
 	ctx := t.Context()
 	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
 		t.Fatal(err)
@@ -92,6 +93,10 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 	if !h.backend.Usable("va-1") || !h.backend.Usable("va-2") {
 		t.Fatal("source and target both hold the volume: the dual hold")
 	}
+	asTarget := got.Status.Authorization
+	if asTarget == nil || *asTarget.BindingRevision != 1 || h.backend.Authorization("va-2").GetMode() != corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		t.Fatalf("the target's authorization %+v, want one of its binding, held as a target", asTarget)
+	}
 
 	// Turn the grant Active, as the instance controller does once the epoch reaches it.
 	va := &runtimev1alpha1.VolumeAttachment{}
@@ -118,9 +123,21 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonReady {
 		t.Fatalf("after the promote: %+v", got)
 	}
+	if a := got.Status.Authorization; a == nil || *a.BindingRevision != 1 || string(a.Credential) != string(asTarget.Credential) {
+		t.Fatalf("the promote changed the authorization: %+v, want %+v", a, asTarget)
+	}
 	if _, err := h.backend.Publish(ctx, source); eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
 		t.Fatalf("a Publish at the old epoch after the promote: %v, want STALE_EPOCH", err)
 	}
+}
+
+// targetBinding is the binding of the target's grant in these tests, and
+// targetReport the pool's report of its host.
+var targetBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h2", UID: "h2-uid"}, InstanceUID: "test-instance-uid", MachineEpoch: 5}
+
+func targetReport() *runtimev1alpha1.HostProviderStatus {
+	return &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("h2-uid", runtimev1alpha1.ProviderVolumePool, "")},
+		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: targetBinding.HostRef, Addresses: []string{"192.0.2.2"}}}
 }
 
 // publishedTarget is a harness holding web.e2.root, a grant published as the
@@ -136,7 +153,8 @@ func publishedTarget(t *testing.T) (*harness, ctrl.Request) {
 	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
 	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
 	target.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
-	h := newHarness(t, vol, class, target)
+	target.Status.HostBinding = targetBinding
+	h := newHarness(t, vol, class, target, targetReport())
 	ctx := t.Context()
 	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
 		t.Fatal(err)
@@ -273,6 +291,10 @@ func TestConflictOfAGrantHoldingNoTargetIsReportedAsSuch(t *testing.T) {
 	if err := h.grants.Create(t.Context(), other); err != nil {
 		t.Fatal(err)
 	}
+	other.Status.HostBinding = targetBinding
+	if err := h.grants.Status().Update(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
 	key := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)}
 	if _, err := h.grants.Reconcile(t.Context(), key); err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -375,11 +397,13 @@ func TestGrantKeepsLiveMigrationWhileItsClassCannotBeRead(t *testing.T) {
 func TestSetStatusRecordsTheFacts(t *testing.T) {
 	va := placedGrant()
 	h := newHarness(t, va)
-	facts := grantFacts{liveMigration: true, promotedEpoch: 1}
+	facts := grantFacts{liveMigration: true, promotedEpoch: 1, authorization: authorization{
+		granted:   &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: targetBinding.HostRef, Credential: []byte("k")},
+		condition: authorized(va, metav1.ConditionTrue, runtimev1alpha1.ReasonAuthorized, "yes")}}
 	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx"), granted(), facts); err != nil {
 		t.Fatal(err)
 	}
-	if got := factsOf(va); got != facts {
+	if got := factsOf(va); !got.equal(facts) {
 		t.Fatalf("the grant shows %+v, want the facts written, %+v", got, facts)
 	}
 	if err := h.grants.setStatus(t.Context(), va, runtimev1alpha1.GrantPhaseReady, []byte("ctx"), granted(), facts); err != nil {
