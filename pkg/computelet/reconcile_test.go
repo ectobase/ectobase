@@ -85,7 +85,7 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
-		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")},
+		Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx"), Conditions: handedOver()},
 	}
 	for _, m := range mutate {
 		m(na)
@@ -544,7 +544,7 @@ func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment
 			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-" + volume}, InstanceName: "web", InstanceUID: "test-instance-uid", Volume: volume,
 			Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
-		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady},
+		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Conditions: handedOver()},
 	}
 	for _, m := range mutate {
 		m(va)
@@ -890,6 +890,12 @@ func (h *harness) setAuthority(a *runtimev1alpha1.CellAuthority) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.authority = a
+}
+
+// handedOver is a grant copy's Ready condition once its provider took it
+// as an active holder's (see handoffPending).
+func handedOver() []metav1.Condition {
+	return []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady}}
 }
 
 // holderReleaseRecorded reports whether the last finalizer drop of the

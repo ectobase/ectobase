@@ -117,7 +117,9 @@ var _ = Describe("instance reconciler", func() {
 				},
 			}
 			Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
-			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context")}
+			// Ready as an active holder's: its provider handed it over (see
+			// handoffPending).
+			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context"), Conditions: handedOverNow()}
 			Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		}
 		for _, vol := range inst.Spec.Volumes {
@@ -143,7 +145,7 @@ var _ = Describe("instance reconciler", func() {
 				},
 			}
 			Expect(pool.Create(ctx, va)).To(Succeed())
-			va.Status = runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: volumeContext(volume)}
+			va.Status = runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: volumeContext(volume), Conditions: handedOverNow()}
 			Expect(pool.Status().Update(ctx, va)).To(Succeed())
 		}
 	}
@@ -1898,3 +1900,10 @@ var _ = Describe("instance reconciler", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 })
+
+// handedOverNow is a grant copy's Ready once its provider took it as an
+// active holder's (computelet's handoffPending), as an apiserver takes it.
+func handedOverNow() []metav1.Condition {
+	return []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady,
+		LastTransitionTime: metav1.Now()}}
+}

@@ -180,6 +180,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		case errors.Is(err, errPromoteUnconfirmed):
 			ctrl.LoggerFrom(ctx).Info("the promotion is not confirmed yet; promoting again later", "reason", err.Error())
 			return ctrl.Result{RequeueAfter: min(r.migrationPoll, r.resync)}, nil
+		case errors.Is(err, errHandoffPending):
+			ctrl.LoggerFrom(ctx).Info("the providers have not handed the grants over yet; promoting later", "reason", err.Error())
+			return ctrl.Result{RequeueAfter: min(r.migrationPoll, r.resync)}, nil
 		}
 		if err != nil {
 			return r.fail(ctx, inst, err)

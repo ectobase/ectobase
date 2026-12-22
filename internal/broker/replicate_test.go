@@ -5,6 +5,7 @@ package broker
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -386,5 +387,34 @@ func TestInstanceReplicaCarriesItsMachineUID(t *testing.T) {
 		if got := replica.Labels[runtimev1alpha1.LabelMachineUID]; got != "m-uid" {
 			t.Errorf("%s: the copy's machine-uid label is %q", name, got)
 		}
+	}
+}
+
+// A grant copy carries its provider's Ready condition, which the
+// computelet reads before it promotes a live target's grants on its host
+// (design §4.22.2, §4.24); and only that condition. A volume grant copy
+// carries the broker's finalizer (live-migration plan LM5).
+func TestReplicasCarryTheProvidersReady(t *testing.T) {
+	g := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady)
+	ready := metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady,
+		Message: "handed over", ObservedGeneration: 3, LastTransitionTime: metav1.NewTime(time.Unix(100, 0).UTC())}
+	other := metav1.Condition{Type: "Other", Status: metav1.ConditionTrue, Reason: "X", LastTransitionTime: ready.LastTransitionTime}
+	na, va := g.Network["web.e1.eth0"], g.Volume["web.e1.root"]
+	na.Status.Conditions = []metav1.Condition{other, ready}
+	va.Status.Conditions = []metav1.Condition{ready, other}
+	want := `{"phase": "Ready", %s"conditions": [{"type": "Ready", "status": "True", "observedGeneration": 3,
+		"lastTransitionTime": "1970-01-01T00:01:40Z", "reason": "Ready", "message": "handed over"}]}`
+	_, nstatus, err := NetworkAttachmentReplica(na, "i-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, nstatus.Status, fmt.Sprintf(want, `"context": "Y3R4", `))
+	vobj, vstatus, err := VolumeAttachmentReplica(va, "i-uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, vstatus.Status, fmt.Sprintf(want, ""))
+	if len(vobj.Finalizers) != 1 || vobj.Finalizers[0] != runtimev1alpha1.FinalizerBroker {
+		t.Fatalf("the volume grant copy's finalizers %v, want the broker's", vobj.Finalizers)
 	}
 }

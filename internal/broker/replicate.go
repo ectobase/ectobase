@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -101,10 +102,13 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 		WithLabels(replicaLabels(na.Labels, na.UID)).
 		WithOwnerReferences(instanceOwner(na.Spec.InstanceName, instanceUID)).
 		WithSpec(spec)
-	status = runtimeac.NetworkAttachment(na.Name, na.Namespace).
-		WithStatus(runtimeac.NetworkAttachmentStatus().
-			WithPhase(na.Status.Phase).
-			WithContext(na.Status.Context...))
+	st := runtimeac.NetworkAttachmentStatus().
+		WithPhase(na.Status.Phase).
+		WithContext(na.Status.Context...)
+	if c := readyCondition(na.Status.Conditions); c != nil {
+		st.WithConditions(c)
+	}
+	status = runtimeac.NetworkAttachment(na.Name, na.Namespace).WithStatus(st)
 	return obj, status, nil
 }
 
@@ -123,11 +127,27 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 		WithOwnerReferences(instanceOwner(va.Spec.InstanceName, instanceUID)).
 		WithFinalizers(runtimev1alpha1.FinalizerBroker).
 		WithSpec(spec)
-	status = runtimeac.VolumeAttachment(va.Name, va.Namespace).
-		WithStatus(runtimeac.VolumeAttachmentStatus().
-			WithPhase(va.Status.Phase).
-			WithContext(va.Status.Context...))
+	st := runtimeac.VolumeAttachmentStatus().
+		WithPhase(va.Status.Phase).
+		WithContext(va.Status.Context...)
+	if c := readyCondition(va.Status.Conditions); c != nil {
+		st.WithConditions(c)
+	}
+	status = runtimeac.VolumeAttachment(va.Name, va.Namespace).WithStatus(st)
 	return obj, status, nil
+}
+
+// readyCondition is a grant's Ready condition as its provider wrote it in
+// central, for its copy, or nil: the computelet promotes a live target's
+// grants on its host only once each shows it handed over (Active, Ready
+// True with reason Ready; computelet.handoffPending).
+func readyCondition(conds []metav1.Condition) *metav1ac.ConditionApplyConfiguration {
+	c := meta.FindStatusCondition(conds, runtimev1alpha1.ConditionReady)
+	if c == nil {
+		return nil
+	}
+	return metav1ac.Condition().WithType(c.Type).WithStatus(c.Status).WithReason(c.Reason).WithMessage(c.Message).
+		WithObservedGeneration(c.ObservedGeneration).WithLastTransitionTime(c.LastTransitionTime)
 }
 
 // Fate is what the broker does with an instance's pool-cluster copy.

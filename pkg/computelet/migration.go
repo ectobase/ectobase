@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -683,6 +684,11 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 // interfaces and the volumes go first: a pass that stops between finds the
 // machine still a target, and promotes everything again.
 //
+// None of them is issued before every grant's provider handed it over
+// (see handoffPending): VolumeRuntime.Promote moved the writer authority to
+// the target (design §4.24) and NetworkRuntime.Promote its identity, before
+// the plugins activate them on this host and the runtime resumes the guest.
+//
 // Every Promote is journalled (design §4.19, §4.22.3): Completed when
 // answered OK, left open and repeated otherwise, CompletionPending rather
 // than Uncertain when every CompletionCondition held at its intent. A
@@ -796,6 +802,13 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	if refusal := a.check(inst, opPromote, "", ""); refusal != nil {
 		return refusal
 	}
+	// The providers' own handoff goes first (design §4.22.2, §4.24): every
+	// grant's central original promoted and taken as an active holder's
+	// (VolumeRuntime.Promote, NetworkRuntime.Promote), then this host's
+	// plugins, then the runtime.
+	if pending := handoffPending(inst, nets, vols); pending != "" {
+		return fmt.Errorf("%w: %s", errHandoffPending, pending)
+	}
 	for i, iface := range inst.Spec.Interfaces {
 		key := JournalKey{Kind: AttachmentNetwork, Attachment: reqs[i].GetAttachmentId(), Machine: ref.GetId(), MachineUID: ref.GetMachineId(),
 			Epoch: reqs[i].GetEpoch(), Name: iface.Name, Plugin: via[i].name}
@@ -895,6 +908,43 @@ func (r *instanceReconciler) endPromote(id uint64, key JournalKey, err error, lo
 // (its VMM ended after the transfer): it is never promoted, and central is
 // asked to recover it (see executionLost).
 var errExecutionStateLost = errors.New("the machine's execution state is lost")
+
+// errHandoffPending: a grant's provider has not taken the target as the
+// active holder yet (see handoffPending): nothing is promoted on the host,
+// and the pass looks again soon. The grant copy's status, which the broker
+// delivers, enqueues the instance too.
+var errHandoffPending = errors.New("waiting for the providers' handoff")
+
+// handoffPending names the grant copies of inst whose provider has not
+// taken them as an active holder's at their epoch yet, "" when none: a
+// copy is handed over once it is Active and its Ready condition, as its
+// provider wrote it in central, is True with reason Ready. A target's
+// grant reports MigrationTarget until its provider's ACTIVE Publish (a
+// volume) or Commit (a network) succeeded, which follows the provider's
+// own Promote of a held target: the writer handoff of a volume (§4.24),
+// the identity transfer of a network attachment. Partial handoff keeps the
+// guest paused: no plugin and no runtime Promote is issued.
+func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) string {
+	var pending []string
+	handedOver := func(mode runtimev1alpha1.GrantMode, conds []metav1.Condition) bool {
+		ready := meta.FindStatusCondition(conds, runtimev1alpha1.ConditionReady)
+		return mode == runtimev1alpha1.GrantModeActive && ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == runtimev1alpha1.ReasonReady
+	}
+	for _, iface := range inst.Spec.Interfaces {
+		if na := nets[iface.AttachmentName]; !handedOver(na.Spec.Mode, na.Status.Conditions) {
+			pending = append(pending, "interface "+iface.Name)
+		}
+	}
+	for _, v := range inst.Spec.Volumes {
+		if v.AttachmentName == "" {
+			continue
+		}
+		if va := vols[v.AttachmentName]; !handedOver(va.Spec.Mode, va.Status.Conditions) {
+			pending = append(pending, "volume "+v.Name)
+		}
+	}
+	return strings.Join(pending, ", ")
+}
 
 // errPromoteUnconfirmed: the Promote was answered, but the machine it
 // observed proves neither the promotion nor the loss; the promotion is
