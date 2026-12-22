@@ -46,6 +46,11 @@ func main() {
 	utilruntime.Must(runtimev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
 
+	ctx := ctrl.SetupSignalHandler()
+	if err := awaitToken(ctx, c.centralKubeconfig, c.probeAddr); err != nil {
+		log.Error(err, "waiting for central's token")
+		os.Exit(1)
+	}
 	centralCfg, err := clientcmd.BuildConfigFromFlags("", c.centralKubeconfig)
 	if err != nil {
 		log.Error(err, "loading central kubeconfig")
@@ -122,7 +127,7 @@ func main() {
 	}
 	// A registration that was confirmed and then conflicts stops the
 	// manager (broker.RegistrationLoop): the process exits.
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "running manager")
 		os.Exit(1)
 	}
