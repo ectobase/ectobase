@@ -1676,6 +1676,11 @@ func (in *NetworkAttachmentStatus) DeepCopyInto(out *NetworkAttachmentStatus) {
 		*out = new(NetworkBinding)
 		**out = **in
 	}
+	if in.CommittedBinding != nil {
+		in, out := &in.CommittedBinding, &out.CommittedBinding
+		*out = new(NetworkBinding)
+		**out = **in
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]metav1.Condition, len(*in))

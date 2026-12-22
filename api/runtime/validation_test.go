@@ -517,6 +517,7 @@ func TestValidateNetworkAttachmentBinding(t *testing.T) {
 		name      string
 		binding   *NetworkBinding
 		committed int64
+		as        *NetworkBinding
 		wantErr   string
 	}{
 		{name: "unbound"},
@@ -527,6 +528,8 @@ func TestValidateNetworkAttachmentBinding(t *testing.T) {
 		{name: "committed at the epoch", committed: 4},
 		{name: "committed past the epoch", committed: 5, wantErr: "status.committedEpoch: Invalid value"},
 		{name: "committed negative", committed: -1, wantErr: "status.committedEpoch: Invalid value"},
+		{name: "committed with a binding at the epoch", as: bound("vtep-1", "02:00:00:00:00:01", 4)},
+		{name: "committed with a binding past the epoch", as: bound("vtep-1", "02:00:00:00:00:01", 5), wantErr: "status.committedBinding.epoch: Invalid value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -539,6 +542,7 @@ func TestValidateNetworkAttachmentBinding(t *testing.T) {
 			na := valid()
 			na.Status.Binding = tt.binding
 			na.Status.CommittedEpoch = tt.committed
+			na.Status.CommittedBinding = tt.as
 			checkValidation(t, na.Validate(context.Background()), na.ValidateUpdate(context.Background(), valid()), tt.wantErr)
 		})
 	}

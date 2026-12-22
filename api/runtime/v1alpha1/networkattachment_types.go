@@ -98,6 +98,11 @@ type NetworkAttachmentStatus struct {
 	// grant with its binding.
 	// +optional
 	CommittedEpoch int64 `json:"committedEpoch,omitempty"`
+	// CommittedBinding is the binding the provider last committed the grant
+	// with, written with committedEpoch and Ready: Ready speaks of the grant's
+	// current binding only while the two are the same.
+	// +optional
+	CommittedBinding *NetworkBinding `json:"committedBinding,omitempty"`
 	// Conditions holds Ready: whether the provider prepared the grant, and
 	// committed it once it was bound. Central adds ProviderAvailable=False
 	// (NoProvider) while the grant is Pending and no networkprovider serves

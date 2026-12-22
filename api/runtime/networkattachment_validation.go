@@ -79,12 +79,15 @@ func (o *NetworkAttachment) validatePins() field.ErrorList {
 }
 
 // validateStatus checks the epochs the status names against the grant's:
-// promotedEpoch and committedEpoch (see validateGrantEpoch), and the
-// binding's, which is the grant's own.
+// promotedEpoch, committedEpoch and committedBinding's (see
+// validateGrantEpoch), and the binding's, which is the grant's own.
 func (o *NetworkAttachment) validateStatus() field.ErrorList {
 	status := field.NewPath("status")
 	errs := validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch)
 	errs = append(errs, validateGrantEpoch(status.Child("committedEpoch"), o.Status.CommittedEpoch, o.Spec.Epoch)...)
+	if b := o.Status.CommittedBinding; b != nil {
+		errs = append(errs, validateGrantEpoch(status.Child("committedBinding", "epoch"), b.Epoch, o.Spec.Epoch)...)
+	}
 	if b := o.Status.Binding; b != nil {
 		p := status.Child("binding")
 		if b.Node == "" {

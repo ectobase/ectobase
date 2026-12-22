@@ -92,6 +92,7 @@ var _ = Describe("grants", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, na).Reason).To(Equal(runtimev1alpha1.ReasonReady))
 			g.Expect(na.Status.CommittedEpoch).To(Equal(int64(1)))
+			g.Expect(na.Status.CommittedBinding).To(Equal(na.Status.Binding))
 		}).Should(Succeed())
 		commit := b.calls.requests(commitCall)[0].(*networkruntimev1alpha1.CommitRequest)
 		Expect(commit.GetContext()).To(Equal([]byte("ctx:" + string(na.UID))))
@@ -137,6 +138,7 @@ var _ = Describe("grants", func() {
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonBindingConflict))
 		}).Should(Succeed())
 		Expect(routeOf(b, "web")()).To(HaveField("Node", "vtep-1"))
+		Expect(na.Status.CommittedBinding).To(HaveField("Node", "vtep-1"), "the evidence names the binding committed, not the current one")
 		Expect(na.Status.PromotedEpoch).To(BeZero(), "an active holder's no-op Promote is no promotion")
 		Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the computelet goes by the phase: the VM keeps running")
 	})

@@ -45,6 +45,9 @@ import (
 
 const testHost = "host-a"
 
+// testNode is the fabric identity of testHost's fake NetworkPlugin.
+const testNode = "fake-node-a"
+
 // boundInstance is an Active instance bound to testHost, with one interface
 // whose grant copy is web.eth0 and no volumes.
 func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
@@ -81,7 +84,7 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.eth0", UID: "pool-web-eth0", Labels: map[string]string{
 			runtimev1alpha1.LabelCentralUID: "cn-web-eth0",
 			runtimev1alpha1.LabelHost:       testHost,
-		}},
+		}, OwnerReferences: []metav1.OwnerReference{{Kind: "MachineInstance", Name: "web", UID: "pool-web"}}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
 			ClassName: "evpn", InstanceName: "web", InstanceUID: "test-instance-uid", Interface: "eth0", Plugin: "evpn", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
@@ -89,9 +92,6 @@ func boundGrant(mutate ...func(*runtimev1alpha1.NetworkAttachment)) *runtimev1al
 	}
 	for _, m := range mutate {
 		m(na)
-	}
-	if na.Status.CommittedEpoch == 0 {
-		na.Status.CommittedEpoch = na.Spec.Epoch // committed at its epoch (see handoffPending)
 	}
 	return na
 }
@@ -141,6 +141,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		t.Fatal(err)
 	}
 	h := &harness{machines: fake.NewMachineRuntime(), network: fake.NewNetworkPlugin()}
+	h.network.Node = testNode
 	apply := func(obj runtime.ApplyConfiguration) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()

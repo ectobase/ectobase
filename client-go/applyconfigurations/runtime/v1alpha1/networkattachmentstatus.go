@@ -38,6 +38,10 @@ type NetworkAttachmentStatusApplyConfiguration struct {
 	// CommittedEpoch is the epoch at which the provider last committed the
 	// grant with its binding.
 	CommittedEpoch *int64 `json:"committedEpoch,omitempty"`
+	// CommittedBinding is the binding the provider last committed the grant
+	// with, written with committedEpoch and Ready: Ready speaks of the grant's
+	// current binding only while the two are the same.
+	CommittedBinding *NetworkBindingApplyConfiguration `json:"committedBinding,omitempty"`
 	// Conditions holds Ready: whether the provider prepared the grant, and
 	// committed it once it was bound. Central adds ProviderAvailable=False
 	// (NoProvider) while the grant is Pending and no networkprovider serves
@@ -111,6 +115,14 @@ func (b *NetworkAttachmentStatusApplyConfiguration) WithBinding(value *NetworkBi
 // If called multiple times, the CommittedEpoch field is set to the value of the last call.
 func (b *NetworkAttachmentStatusApplyConfiguration) WithCommittedEpoch(value int64) *NetworkAttachmentStatusApplyConfiguration {
 	b.CommittedEpoch = &value
+	return b
+}
+
+// WithCommittedBinding sets the CommittedBinding field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the CommittedBinding field is set to the value of the last call.
+func (b *NetworkAttachmentStatusApplyConfiguration) WithCommittedBinding(value *NetworkBindingApplyConfiguration) *NetworkAttachmentStatusApplyConfiguration {
+	b.CommittedBinding = value
 	return b
 }
 

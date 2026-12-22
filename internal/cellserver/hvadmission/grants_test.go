@@ -164,6 +164,7 @@ func TestNetworkBinding(t *testing.T) {
 		{"context", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Context = []byte("mine") }, false},
 		{"promotedEpoch", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.PromotedEpoch = 3 }, false},
 		{"committedEpoch", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.CommittedEpoch = 3 }, false},
+		{"committedBinding", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.CommittedBinding = binding(3) }, false},
 		{"a condition", owner, netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Conditions = nil }, false},
 		{"owner bound to b", boundInstance("b"), netGrant(owner), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = binding(3) }, false},
 	} {

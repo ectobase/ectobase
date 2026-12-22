@@ -31,7 +31,7 @@ var (
 		"epoch", "mode", "plugin", "selectors", "deviceKinds", "liveMigration"}
 	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef"}
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
-		"conditions"} // not binding: the computelet's
+		"committedBinding", "conditions"} // not binding: the computelet's
 	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch", "conditions"}
 )
 

@@ -488,7 +488,7 @@ sequenceDiagram
   H-->>B: Report observed state and binding
   B-->>R: Reflect state for this attempt
   B-->>P: Reflect binding for this grant
-  P->>P: NetworkRuntime.Commit and record committedEpoch
+  P->>P: NetworkRuntime.Commit and record committedEpoch and committedBinding
 ```
 
 Arrows between reconcilers represent writes and observations through the API. Each step may retry independently. The [instance controller](../internal/controllers/instance), [scheduler](../internal/controllers/scheduler/controller.go), [broker](../internal/broker/replicate.go) and [host reconciler](../pkg/computelet) implement separate state machines.

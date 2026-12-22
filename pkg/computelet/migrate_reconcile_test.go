@@ -25,6 +25,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
 )
 
@@ -354,8 +355,20 @@ func promotable(inst *runtimev1alpha1.MachineInstance) {
 	inst.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: receivedAttempt}
 }
 
-// atEpoch2 puts web.eth0 at the target's epoch.
-func atEpoch2(na *runtimev1alpha1.NetworkAttachment) { na.Spec.Epoch = 2 }
+// atEpoch2 puts web.eth0 at the target's epoch, bound where testHost's
+// Attach plumbs it and committed with that binding (see handoffPending).
+func atEpoch2(na *runtimev1alpha1.NetworkAttachment) {
+	na.Spec.Epoch = 2
+	resp, err := fake.NewNetworkPlugin().Attach(context.Background(), &networkpluginv1alpha1.AttachRequest{
+		AttachmentId: na.Labels[runtimev1alpha1.LabelCentralUID], Subject: &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: "eth0"},
+		Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
+	})
+	if err != nil {
+		panic(err)
+	}
+	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Node: testNode, Mac: resp.GetMac(), Epoch: 2}
+	na.Status.CommittedBinding = na.Status.Binding.DeepCopy()
+}
 
 // target makes the fake host hold what the target's reconcile acquired for
 // a promotable boundInstance, in MIGRATION_TARGET mode: the attachment of

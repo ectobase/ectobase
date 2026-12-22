@@ -5584,6 +5584,12 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentStatus(ref common.Ref
 							Format:      "int64",
 						},
 					},
+					"committedBinding": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CommittedBinding is the binding the provider last committed the grant with, written with committedEpoch and Ready: Ready speaks of the grant's current binding only while the two are the same.",
+							Ref:         ref(runtimev1alpha1.NetworkBinding{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{

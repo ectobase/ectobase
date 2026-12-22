@@ -922,11 +922,18 @@ var errHandoffPending = errors.New("waiting for the providers' handoff")
 // grant reports MigrationTarget until its provider's ACTIVE Publish (a
 // volume) or Commit (a network) succeeded, which follows the provider's
 // own Promote of a held target: the writer handoff of a volume (§4.24),
-// the identity transfer of a network attachment. A network grant must also
-// show its committedEpoch at its epoch, which the ACTIVE Commit writes with
-// that Ready: its provider reports Ready, reason Ready, already once it
-// prepared the grant, before any Commit. Partial handoff keeps the
-// guest paused: no plugin and no runtime Promote is issued.
+// the identity transfer of a network attachment. An ACTIVE call accepted at
+// the grant's epoch is what proves that Promote (ERI spec §3 rule 4 refuses
+// it for an unpromoted target), not promotedEpoch, which stays unset when
+// the provider stopped before writing it, or when the target was never
+// committed as one. Partial handoff keeps the guest paused: no plugin and
+// no runtime Promote is issued.
+//
+// That Ready counts for this handoff alone. A volume grant is one
+// publication: its epoch is immutable, and the copy is matched to inst (see
+// volumeReadyFor), so no other attempt's Ready is on it. A network grant's
+// copy must be inst's too, and its Ready of the binding it shows now (see
+// committedAsBound).
 func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) string {
 	var pending []string
 	handedOver := func(mode runtimev1alpha1.GrantMode, conds []metav1.Condition) bool {
@@ -934,10 +941,7 @@ func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runt
 		return mode == runtimev1alpha1.GrantModeActive && ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == runtimev1alpha1.ReasonReady
 	}
 	for _, iface := range inst.Spec.Interfaces {
-		// A network grant is Ready with reason Ready once prepared, before any
-		// Commit (networkprovider's prepared): only its committedEpoch, written
-		// with the Ready of its ACTIVE Commit, shows the handoff.
-		if na := nets[iface.AttachmentName]; !handedOver(na.Spec.Mode, na.Status.Conditions) || na.Status.CommittedEpoch != na.Spec.Epoch {
+		if na := nets[iface.AttachmentName]; !grantOf(na, inst) || !handedOver(na.Spec.Mode, na.Status.Conditions) || !committedAsBound(na) {
 			pending = append(pending, "interface "+iface.Name)
 		}
 	}
@@ -950,6 +954,17 @@ func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runt
 		}
 	}
 	return strings.Join(pending, ", ")
+}
+
+// committedAsBound reports whether the network grant copy na was last
+// committed with the binding it shows now, at its epoch. The provider
+// writes committedBinding in the same apply as the Ready of its Commit;
+// without it, Ready says less: it is True with reason Ready once the grant
+// is prepared, before any Commit, and it still speaks of the earlier
+// binding when the binding changed and the provider has not seen it.
+func committedAsBound(na *runtimev1alpha1.NetworkAttachment) bool {
+	bound, committed := na.Status.Binding, na.Status.CommittedBinding
+	return bound != nil && committed != nil && *committed == *bound && committed.Epoch == na.Spec.Epoch
 }
 
 // errPromoteUnconfirmed: the Promote was answered, but the machine it

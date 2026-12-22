@@ -117,10 +117,9 @@ var _ = Describe("instance reconciler", func() {
 				},
 			}
 			Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
-			// Ready as an active holder's: its provider handed it over (see
-			// handoffPending).
-			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context"), Conditions: handedOverNow(),
-				CommittedEpoch: inst.Spec.Epoch}
+			// Ready as an active holder's; its provider commits it once it is
+			// bound (see received).
+			na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("fake-net-context"), Conditions: handedOverNow()}
 			Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		}
 		for _, vol := range inst.Spec.Volumes {
@@ -1343,9 +1342,24 @@ var _ = Describe("instance reconciler", func() {
 	})
 
 	// received makes the target name on h receive its attempt, paused, as a
-	// source's successful transfer to it does.
+	// source's successful transfer to it does, and commits its network
+	// grants as bound there, as their provider does (see handoffPending).
 	received := func(h *fakeHost, name string) {
 		Expect(h.machines.Receive("ci-"+name, "attempt-"+name)).To(BeTrue(), "the target is prepared for its attempt")
+		nets := &runtimev1alpha1.NetworkAttachmentList{}
+		Expect(pool.List(ctx, nets, client.InNamespace(ns.Name))).To(Succeed())
+		for i := range nets.Items {
+			if nets.Items[i].Spec.InstanceName != name {
+				continue
+			}
+			Eventually(func(g Gomega) {
+				na := &runtimev1alpha1.NetworkAttachment{}
+				g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(&nets.Items[i]), na)).To(Succeed())
+				g.Expect(na.Status.Binding).NotTo(BeNil())
+				na.Status.CommittedEpoch, na.Status.CommittedBinding = na.Spec.Epoch, na.Status.Binding.DeepCopy()
+				g.Expect(pool.Status().Update(ctx, na)).To(Succeed())
+			}).Should(Succeed())
+		}
 	}
 
 	// turnedActive creates web on h as a MigrationTarget at epoch 2, waits

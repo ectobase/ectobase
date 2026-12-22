@@ -15,7 +15,8 @@ import (
 func TestGrantStatus(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
 	zone := []metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}
-	facts := grantFacts{liveMigration: true, promotedEpoch: 3, committedEpoch: 3}
+	facts := grantFacts{liveMigration: true, promotedEpoch: 3, committedEpoch: 3,
+		committedBinding: runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 3}}
 
 	na := testGrant()
 	obj := GrantStatus(na, runtimev1alpha1.GrantPhaseReady, zone, []byte("vni=42"), committed(na), facts, now)
@@ -30,6 +31,9 @@ func TestGrantStatus(t *testing.T) {
 	if !*s.LiveMigration || *s.PromotedEpoch != 3 || *s.CommittedEpoch != 3 {
 		t.Errorf("facts = %v %v %v", *s.LiveMigration, *s.PromotedEpoch, *s.CommittedEpoch)
 	}
+	if b := s.CommittedBinding; b == nil || *b.Node != "vtep-1" || *b.Mac != "02:00:00:00:00:01" || *b.Epoch != 3 {
+		t.Errorf("committedBinding = %+v", b)
+	}
 	if s.Binding != nil {
 		t.Error("the binding is the computelet's and the broker's, never the provider's")
 	}
@@ -42,6 +46,7 @@ func TestGrantStatus(t *testing.T) {
 	By("nothing to write once na shows it", func() {
 		na.Status.AllowedTopology = zone
 		na.Status.LiveMigration, na.Status.PromotedEpoch, na.Status.CommittedEpoch = true, 3, 3
+		na.Status.CommittedBinding = &facts.committedBinding
 		ready := committed(na)
 		ready.Type, ready.ObservedGeneration, ready.LastTransitionTime = runtimev1alpha1.ConditionReady, 2, now
 		na.Status.Conditions = []metav1.Condition{ready}
@@ -52,7 +57,7 @@ func TestGrantStatus(t *testing.T) {
 	})
 	By("zero facts and an empty context are left out", func() {
 		obj := GrantStatus(testGrant(), runtimev1alpha1.GrantPhaseConstrained, nil, nil, pending(), grantFacts{}, now)
-		if obj.Status.LiveMigration != nil || obj.Status.PromotedEpoch != nil || obj.Status.CommittedEpoch != nil || obj.Status.Context != nil ||
+		if obj.Status.LiveMigration != nil || obj.Status.PromotedEpoch != nil || obj.Status.CommittedEpoch != nil || obj.Status.CommittedBinding != nil || obj.Status.Context != nil ||
 			len(obj.Status.AllowedTopology) != 0 {
 			t.Errorf("status = %+v", obj.Status)
 		}

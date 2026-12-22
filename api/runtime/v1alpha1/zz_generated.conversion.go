@@ -2201,6 +2201,7 @@ func autoConvert_v1alpha1_NetworkAttachmentStatus_To_runtime_NetworkAttachmentSt
 	out.PromotedEpoch = in.PromotedEpoch
 	out.Binding = (*apiruntime.NetworkBinding)(unsafe.Pointer(in.Binding))
 	out.CommittedEpoch = in.CommittedEpoch
+	out.CommittedBinding = (*apiruntime.NetworkBinding)(unsafe.Pointer(in.CommittedBinding))
 	out.Conditions = *(*[]v1.Condition)(unsafe.Pointer(&in.Conditions))
 	return nil
 }
@@ -2218,6 +2219,7 @@ func autoConvert_runtime_NetworkAttachmentStatus_To_v1alpha1_NetworkAttachmentSt
 	out.PromotedEpoch = in.PromotedEpoch
 	out.Binding = (*NetworkBinding)(unsafe.Pointer(in.Binding))
 	out.CommittedEpoch = in.CommittedEpoch
+	out.CommittedBinding = (*NetworkBinding)(unsafe.Pointer(in.CommittedBinding))
 	out.Conditions = *(*[]v1.Condition)(unsafe.Pointer(&in.Conditions))
 	return nil
 }

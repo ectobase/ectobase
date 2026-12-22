@@ -51,7 +51,7 @@ type grantReconciler struct {
 //   - placed: the finalizer, then Prepare while the phase is not Ready, then
 //     phase Ready with the context
 //   - Ready and bound at its epoch: Commit with the binding, every resync;
-//     committedEpoch records it. A target turned Active is promoted (see
+//     committedEpoch and committedBinding record it. A target turned Active is promoted (see
 //     PromoteOnConflict).
 //   - being deleted: Withdraw, then the provider's Release, then the
 //     finalizer goes (see finish)
@@ -136,7 +136,7 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 // commit commits na, Ready and bound at its epoch, with its binding, and
-// records committedEpoch. The ERI has no watch, and Commit is idempotent: it
+// records committedEpoch and committedBinding. The ERI has no watch, and Commit is idempotent: it
 // is repeated after the resync interval.
 func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, facts grantFacts) (ctrl.Result, error) {
 	req, err := CommitRequest(na)
@@ -158,7 +158,7 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 	if err != nil {
 		return r.fail(ctx, na, err, facts)
 	}
-	facts.committedEpoch = na.Spec.Epoch
+	facts.committedEpoch, facts.committedBinding = na.Spec.Epoch, *na.Status.Binding
 	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context, committed(na), facts)
 }
 
@@ -231,6 +231,10 @@ func (r *grantReconciler) setStatus(ctx context.Context, na *runtimev1alpha1.Net
 	na.Status.Context = grantContext
 	meta.SetStatusCondition(&na.Status.Conditions, written)
 	na.Status.LiveMigration, na.Status.PromotedEpoch, na.Status.CommittedEpoch = facts.liveMigration, facts.promotedEpoch, facts.committedEpoch
+	na.Status.CommittedBinding = nil
+	if b := facts.committedBinding; b != (runtimev1alpha1.NetworkBinding{}) {
+		na.Status.CommittedBinding = &b
+	}
 	return nil
 }
 

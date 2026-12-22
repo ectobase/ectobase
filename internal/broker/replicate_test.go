@@ -391,7 +391,7 @@ func TestInstanceReplicaCarriesItsMachineUID(t *testing.T) {
 }
 
 // A grant copy carries its provider's Ready condition (a network grant's
-// committedEpoch too), which the
+// committedBinding too), which the
 // computelet reads before it promotes a live target's grants on its host
 // (design §4.22.2, §4.24); and only that condition. A volume grant copy
 // carries the broker's finalizer (live-migration plan LM5).
@@ -402,7 +402,7 @@ func TestReplicasCarryTheProvidersReady(t *testing.T) {
 	other := metav1.Condition{Type: "Other", Status: metav1.ConditionTrue, Reason: "X", LastTransitionTime: ready.LastTransitionTime}
 	na, va := g.Network["web.e1.eth0"], g.Volume["web.e1.root"]
 	na.Status.Conditions = []metav1.Condition{other, ready}
-	na.Status.CommittedEpoch = 2
+	na.Status.CommittedBinding = &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 2}
 	va.Status.Conditions = []metav1.Condition{ready, other}
 	want := `{"phase": "Ready", %s"conditions": [{"type": "Ready", "status": "True", "observedGeneration": 3,
 		"lastTransitionTime": "1970-01-01T00:01:40Z", "reason": "Ready", "message": "handed over"}]}`
@@ -410,7 +410,7 @@ func TestReplicasCarryTheProvidersReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, nstatus.Status, fmt.Sprintf(want, `"context": "Y3R4", "committedEpoch": 2, `))
+	assertJSON(t, nstatus.Status, fmt.Sprintf(want, `"context": "Y3R4", "committedBinding": {"node": "vtep-1", "mac": "02:00:00:00:00:01", "epoch": 2}, `))
 	vobj, vstatus, err := VolumeAttachmentReplica(va, "i-uid")
 	if err != nil {
 		t.Fatal(err)
