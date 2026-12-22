@@ -365,7 +365,9 @@ reconciliation.
 **The two readiness conditions.** The broker writes, into its
 `ComputeCell`'s status, `SchedulingReady` (True: the cell scheduler's
 election and progress Leases are fresh and at least one host is
-schedulable; else `SchedulerUnavailable`, `SchedulerStalled`,
+schedulable: Ready, its Lease live, not Lost, draining or quarantined, and
+its allocation record not quarantined (by its journal or inventory, say)
+nor in a lost-host quarantine; else `SchedulerUnavailable`, `SchedulerStalled`,
 `CellConfigurationMissing` or `NoEligibleHosts`) and
 `RecoveryControllerReady` (True: the cell controller manager's are fresh;
 else `ControllerManagerUnavailable` or `ControllerManagerStalled`). Fresh

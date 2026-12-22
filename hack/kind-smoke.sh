@@ -25,7 +25,8 @@
 #   the cell's execution authority on it; all three processes elected on
 #   Leases of their own with distinct holders, both progress Leases renewed
 #   by their election holders, and, with a Ready host the cell admin keeps,
-#   SchedulingReady and RecoveryControllerReady True; the principal kept
+#   its record's quarantine reported (SchedulingReady NoEligibleHosts, the host
+#   quarantined) and RecoveryControllerReady True; the principal kept
 #   from another cell's objects and from those of an earlier cell-a (another
 #   UID), and the computelet scheduled on its node
 #   (it has no providers to reach, so it may crash-loop);
@@ -277,9 +278,12 @@ for p in ectobase-cell-scheduler ectobase-cell-controller-manager; do
   echo "$p elected as $(lease_field "$p.ectobase.dev" holderIdentity), progress Lease renewed"
 done
 
-# A host the scheduler may bind to: the smoke's computelet has no providers
-# and may never turn Ready, so the cell admin keeps a Ready Host of the cell
-# and renews its Lease, as a computelet would; SchedulingReady needs one.
+# A Ready host: the smoke's computelet has no providers and may never turn
+# Ready, so the cell admin keeps a Ready Host of the cell and renews its
+# Lease, as a computelet would. No computelet reports its inventory, so its
+# allocation record stays quarantined (InventoryPending): the broker reports
+# it quarantined and SchedulingReady False with NoEligibleHosts, a reason it
+# gives only once the cell scheduler is elected, progressing and configured.
 cellk apply -f - <<EOF
 apiVersion: runtime.ectobase.dev/v1alpha1
 kind: Host
@@ -311,7 +315,20 @@ EOF
 renew_smoke_host &
 renewer=$!
 trap 'kill "$renewer" 2>/dev/null || true; cleanup' EXIT
-until_ok 180 "cell-a is not SchedulingReady" condition_true SchedulingReady
+no_eligible_host() {
+  [ "$(ck get computecell cell-a -o jsonpath="{.status.conditions[?(@.type==\"SchedulingReady\")].reason}")" = NoEligibleHosts ] &&
+    [ "$(ck get computecell cell-a -o jsonpath="{.status.health.hosts.quarantined}")" -ge 1 ] &&
+    [ "$(ck get computecell cell-a -o jsonpath="{.status.health.hosts.ready}")" -ge 1 ]
+}
+deadline=$((SECONDS + 180))
+until no_eligible_host 2>/dev/null; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    ck get computecell cell-a -o jsonpath='{.status.health}{"\n"}{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}' >&2 || true
+    cellk get hostallocations.runtime.ectobase.dev -o yaml >&2 || true
+    fail "cell-a does not report its Ready host's quarantined record (SchedulingReady NoEligibleHosts)"
+  fi
+  sleep 2
+done
 until_ok 120 "cell-a is not RecoveryControllerReady" condition_true RecoveryControllerReady
 kill "$renewer" 2>/dev/null || true
 ck get computecell cell-a -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
