@@ -12,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -92,11 +91,7 @@ func New(opts Options) (*NetworkProvider, error) {
 		Name:     opts.Plugin,
 		Selector: labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelProvider: opts.Plugin}),
 		UID: func(ctx context.Context) (types.UID, error) {
-			p := &networkingv1alpha1.NetworkPlugin{}
-			if err := mgr.GetAPIReader().Get(ctx, client.ObjectKey{Name: opts.Plugin}, p); err != nil {
-				return "", client.IgnoreNotFound(err)
-			}
-			return p.UID, nil
+			return registration(ctx, mgr.GetAPIReader(), opts.Plugin)
 		},
 		Assess: func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
 			addresses, err := addressFencing(ctx, opts.NetworkRuntime, opts.CallTimeout)

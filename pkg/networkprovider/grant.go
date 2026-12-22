@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -33,8 +34,8 @@ import (
 // through their lifecycle (network-provider spec §4).
 type grantReconciler struct {
 	client.Client
-	// reader reads past the cache: dropping the finalizer re-reads a grant
-	// the patch found changed.
+	// reader reads past the cache: the plugin's registration, and, dropping
+	// the finalizer, a grant the patch found changed.
 	reader      client.Reader
 	plugin      string
 	resync      time.Duration
@@ -56,6 +57,7 @@ type grantReconciler struct {
 //   - being deleted: Withdraw, then the provider's Release, then the
 //     finalizer goes (see finish)
 //
+// A grant of another registration of the plugin is not served (see refuse).
 // A pass that finds the cache stale stops there (see errStale).
 func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	return endStale(r.reconcile(ctx, req))
@@ -71,6 +73,13 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	if !r.eps.Ready() {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
+	}
+	uid, err := registration(ctx, r.reader, r.plugin)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !servedBy(na, uid) {
+		return ctrl.Result{}, r.refuse(ctx, na, uid)
 	}
 	if !na.DeletionTimestamp.IsZero() {
 		return r.finish(ctx, na)
@@ -133,6 +142,19 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			notReady(runtimev1alpha1.ReasonSuperseded, fmt.Sprintf("the Fence %s of its Machine covers the grant", fence)), facts)
 	}
 	return r.commit(ctx, na, facts)
+}
+
+// refuse reports on na, a grant of another registration of the plugin than
+// uid, that nobody serves it: Ready=False/NoProvider. It makes no call to
+// the backend and runs no hook, and keeps the finalizer, so a deleted grant
+// that was prepared stays until an operator removes it (see notServed). The
+// phase stays, empty included: a grant never constrained must not be placed.
+func (r *grantReconciler) refuse(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, uid types.UID) error {
+	if !na.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerNetworkProvider) {
+		return nil
+	}
+	return r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context,
+		notReady(runtimev1alpha1.ReasonNoProvider, notServed(na, uid)), factsOf(na))
 }
 
 // commit commits na, Ready and bound at its epoch, with its binding, and

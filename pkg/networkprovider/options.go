@@ -69,7 +69,7 @@ type Hooks interface {
 // Options configure one networkprovider, the agent of one network plugin.
 type Options struct {
 	// Plugin is the network plugin served: the runtime.ectobase.dev/provider
-	// label (spec.plugin) of its NetworkAttachments, its Fence enforcer
+	// label (spec.pluginRef.name) of its NetworkAttachments, its Fence enforcer
 	// name, and its provider Lease. Required.
 	Plugin string
 	// Hooks are the provider's. Required.

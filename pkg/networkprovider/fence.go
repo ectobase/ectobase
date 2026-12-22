@@ -86,7 +86,9 @@ func (l *machineLocks) lock(uid types.UID) func() {
 // Enforced, the Fence is only looked at to unfence it. Every call is bounded
 // by the call timeout; NotFound counts as done. A transient error retries
 // with backoff and reports nothing; any other refusal reports Failed with
-// the error, and retries after the resync interval.
+// the error, and retries after the resync interval. So does a Fence that
+// covers a grant another registration of the plugin may still hold (see
+// unconfirmed): this provider's backend cannot fence it.
 func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	f := &runtimev1alpha1.Fence{}
 	err := r.Get(ctx, req.NamespacedName, f)
@@ -114,6 +116,13 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		_, err := r.lift(ctx, f)
 		return res, err
+	}
+	held, err := r.unconfirmed(ctx, f)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if held != "" {
+		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, held)
 	}
 	unlock := r.locks.lock(f.Spec.MachineRef.UID)
 	n, err := r.fence(ctx, f)

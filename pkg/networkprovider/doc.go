@@ -20,6 +20,13 @@
 // the library knows grants, epochs and fences, never VNIs, routes or
 // addresses.
 //
+// It serves the grants of its own registration only: those whose
+// spec.pluginRef.uid is the UID of the plugin's NetworkPlugin. A plugin
+// registered again under its name is another provider: the earlier one's
+// grants get no call and show Ready=False/NoProvider, and their finalizer,
+// and any Fence that covers them, wait until an operator confirmed that
+// they are torn down.
+//
 // Ids: the ERI attachment_id is the central NetworkAttachment UID, the
 // subject is {machine_id: the Machine UID (label runtime.ectobase.dev/
 // machine-uid), interface: spec.interface}, and the epoch is spec.epoch, the

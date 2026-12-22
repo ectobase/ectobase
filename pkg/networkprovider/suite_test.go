@@ -123,6 +123,19 @@ func (b *backend) run(mutate ...func(*networkprovider.Options)) (stop func()) {
 	return stop
 }
 
+// registration returns the UID of b's NetworkPlugin, registered now if it
+// is not yet.
+func (b *backend) registration() types.UID {
+	p := &networkingv1alpha1.NetworkPlugin{}
+	err := central.Get(ctx, client.ObjectKey{Name: b.plugin}, p)
+	if apierrors.IsNotFound(err) {
+		testenv.RegisterNetworkPlugin(ctx, central, centralCfg, b.plugin, b.plugin)
+		err = central.Get(ctx, client.ObjectKey{Name: b.plugin}, p)
+	}
+	Expect(err).NotTo(HaveOccurred())
+	return p.UID
+}
+
 // newReport creates, as central does, the report of plugin on a fresh host.
 func newReport(plugin *networkingv1alpha1.NetworkPlugin) *runtimev1alpha1.HostProviderStatus {
 	host := uuid.NewUUID()
@@ -157,7 +170,7 @@ func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1
 			runtimev1alpha1.LabelEpoch:      fmt.Sprint(epoch),
 		}},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{
-			ClassName: b.plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: "plugin-uid"}, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
+			ClassName: b.plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: b.registration()}, InstanceName: fmt.Sprintf("%s.e%d", machine, epoch), Interface: "eth0",
 			Epoch: epoch, Mode: mode,
 		},
 	}
