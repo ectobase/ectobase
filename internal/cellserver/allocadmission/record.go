@@ -163,9 +163,9 @@ func (p *Plugin) recordDelete(ctx context.Context, a admission.Attributes, old *
 }
 
 // capacityOf: rec's capacity is h's reported capacity at h's revision (cpu,
-// memory, each finite ready plugin's slots, 0 being none, and the ready ones
-// it marks unlimited), and its foreign usage is h's current inventory's
-// (§4.15, T2).
+// memory, each finite plugin's slots, 0 being none, and the plugins it
+// marks unlimited; one that fails its check keeps them), and its foreign
+// usage is h's current inventory's (§4.15, T2).
 func capacityOf(h *runtimeapi.Host, rec *runtimeapi.HostAllocation) error {
 	c := rec.Spec.Capacity
 	// A plugin is unlimited only by the Host's explicit marker; any other
@@ -173,9 +173,6 @@ func capacityOf(h *runtimeapi.Host, rec *runtimeapi.HostAllocation) error {
 	nics := map[string]int64{}
 	var unlimited []string
 	for _, pl := range h.Status.NetworkPlugins {
-		if !pl.Ready {
-			continue // it takes no NIC while it fails its check
-		}
 		if pl.Unlimited {
 			unlimited = append(unlimited, pl.Name)
 			continue

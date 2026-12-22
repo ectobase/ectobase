@@ -406,7 +406,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		expectUnschedulable("later")
 		expectUntouched(eth1, 1)
 
-		By("the running Machine is still observed: a power-off it did not ask for is not corrected while its record is Overcommitted (design §4.15: a slot on a plugin the host lost)")
+		By("the running Machine is still corrected: its plugin keeps its slots, so a power-off it did not ask for is undone")
 		var ref *machinev1alpha1.MachineRef
 		for _, m := range dual.machines() {
 			if m.GetRef().GetMachineId() == string(two.UID) {
@@ -414,14 +414,34 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			}
 		}
 		Expect(ref).NotTo(BeNil())
-		_, err := machinev1alpha1.NewMachineRuntimeClient(dual.machineConn).UpdatePower(ctx,
-			&machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: machinev1alpha1.Power_POWER_OFF})
-		Expect(err).NotTo(HaveOccurred())
+		powerOff := func() {
+			GinkgoHelper()
+			_, err := machinev1alpha1.NewMachineRuntimeClient(dual.machineConn).UpdatePower(ctx,
+				&machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: machinev1alpha1.Power_POWER_OFF})
+			Expect(err).NotTo(HaveOccurred())
+		}
 		power := func(g Gomega) machinev1alpha1.Power {
 			resp, err := machinev1alpha1.NewMachineRuntimeClient(dual.machineConn).GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
 			g.Expect(err).NotTo(HaveOccurred())
 			return resp.GetMachine().GetPower()
 		}
+		powerOff()
+		Eventually(power).Should(Equal(machinev1alpha1.Power_POWER_ON))
+		expectKept(true)
+
+		By("restarting the dual host's computelet without its routed socket")
+		dual.stop()
+		dual.serves("routed.test", true)
+		dual.start("evpn.test")
+		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
+		Eventually(func(g Gomega) {
+			rec := &runtimev1alpha1.HostAllocation{}
+			g.Expect(slice.Get(ctx, client.ObjectKey{Name: dual.name}, rec)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(rec.Status.Conditions, runtimev1alpha1.ConditionOvercommitted)).To(BeTrue())
+		}).Should(Succeed())
+
+		By("a power-off is not corrected while its record is Overcommitted (design §4.15: a slot on a plugin the host lost)")
+		powerOff()
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
@@ -430,13 +450,6 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonOvercommitted))
 		}).Should(Succeed())
 		Consistently(power).WithTimeout(2 * time.Second).Should(Equal(machinev1alpha1.Power_POWER_OFF))
-		expectKept(false)
-
-		By("restarting the dual host's computelet without its routed socket")
-		dual.stop()
-		dual.serves("routed.test", true)
-		dual.start("evpn.test")
-		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
 		expectKept(false)
 		expectUntouched(eth1, 1)
 		expectUnschedulable("later")

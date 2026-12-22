@@ -201,9 +201,6 @@ func Capacity(h *runtimev1alpha1.Host) runtimev1alpha1.AllocationCapacity {
 	c := runtimev1alpha1.AllocationCapacity{CPU: h.Spec.Resources.Cpu().DeepCopy(), Memory: h.Spec.Resources.Memory().DeepCopy(),
 		NICs: map[string]int64{}, HostResourceVersion: h.ResourceVersion}
 	for _, p := range h.Status.NetworkPlugins {
-		if !p.Ready {
-			continue // it takes no NIC while it fails its check
-		}
 		if p.Unlimited {
 			c.UnlimitedNICs = append(c.UnlimitedNICs, p.Name)
 			continue

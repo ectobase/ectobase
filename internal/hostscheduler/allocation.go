@@ -557,8 +557,9 @@ func (r *AllocationReconciler) untilQuarantineEnds(rec *runtimev1alpha1.HostAllo
 }
 
 // capacityOf is h's reported capacity at its revision (design §4.15): cpu,
-// memory, each finite network plugin's slots (0 none) and the unlimited ones,
-// of the plugins that pass their check.
+// memory, each finite network plugin's slots (0 none) and the unlimited ones.
+// A plugin that fails its check keeps its slots: the NICs on it stay, and
+// NetworkFit alone places no new one there.
 func capacityOf(h *runtimev1alpha1.Host) runtimev1alpha1.AllocationCapacity {
 	c := runtimev1alpha1.AllocationCapacity{
 		CPU:                 h.Spec.Resources.Cpu().DeepCopy(),
@@ -567,9 +568,6 @@ func capacityOf(h *runtimev1alpha1.Host) runtimev1alpha1.AllocationCapacity {
 		HostResourceVersion: h.ResourceVersion,
 	}
 	for _, p := range h.Status.NetworkPlugins {
-		if !p.Ready {
-			continue // it takes no NIC while it fails its check
-		}
 		if p.Unlimited {
 			c.UnlimitedNICs = append(c.UnlimitedNICs, p.Name)
 			continue
