@@ -79,7 +79,7 @@ var _ = Describe("a host with a VolumePlugin", func() {
 		Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
 		Expect(storage.Backend.Source(string(vol.UID)).GetOci().GetReference()).To(Equal(ref))
 
-		By("checking that the machine got the staged device, not the native connection")
+		By("checking that the machine got the staged device, not the connection")
 		va := &runtimev1alpha1.VolumeAttachment{}
 		Expect(central.Get(ctx, key("booted.e1.data"), va)).To(Succeed())
 		Expect(host.volumePlugin.AttachmentIDs()).To(Equal([]string{string(va.UID)}))
@@ -109,5 +109,72 @@ var _ = Describe("a host with a VolumePlugin", func() {
 		Expect(host.volumePlugin.AttachmentIDs()).To(BeEmpty())
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
+	})
+
+	It("stays Ready while its VolumePlugin is out: it takes a diskless Machine, and refuses one that needs the plugin's driver until it is back", func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "outage-"}}
+		Expect(central.Create(ctx, ns)).To(Succeed())
+		host := startNamedCell(ctx, stagingCell, "host-c1")
+		hosts := func() []*fakeHost { return []*fakeHost{host} }
+		machine := func(name string, volumes ...computev1alpha1.MachineVolume) *computev1alpha1.Machine {
+			return &computev1alpha1.Machine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+				Spec: computev1alpha1.MachineSpec{
+					MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+					CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"golden": stagingCell}},
+					Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+					Volumes:         volumes,
+				},
+			}
+		}
+		vol := &storagev1alpha1.Volume{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "disk"},
+			Spec:       storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: teststorage.Class}, Size: resource.MustParse("1Gi")},
+		}
+		withDisk := machine("with-disk", computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}})
+		diskless := machine("diskless")
+		releaseAtEnd(withDisk, vol, host.client, hosts)
+
+		By("the VolumePlugin failing its check")
+		services := host.volumePlugin.Services
+		host.volumePlugin.SetIdentity(host.volumePlugin.Provider, nil)
+		host.volumePlugin.Restart() // what a process answers GetInfo stands
+		Eventually(func(g Gomega) {
+			h := &runtimev1alpha1.Host{}
+			g.Expect(host.client.Get(ctx, client.ObjectKey{Name: host.name}, h)).To(Succeed())
+			g.Expect(meta.IsStatusConditionFalse(h.Status.Conditions, runtimev1alpha1.ConditionVolumePluginsReady)).To(BeTrue())
+			g.Expect(meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			g.Expect(h.Status.VolumePlugins).To(HaveLen(1))
+			g.Expect(h.Status.VolumePlugins[0].Ready).To(BeFalse())
+		}).Should(Succeed())
+
+		Expect(central.Create(ctx, vol)).To(Succeed())
+		Expect(central.Create(ctx, withDisk)).To(Succeed())
+		refused := func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(host.client.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "with-disk.e1"}, inst)).To(Succeed())
+			g.Expect(inst.Spec.HostRef).To(BeNil())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
+			g.Expect(c.Message).To(ContainSubstring("volume plugin fake.ectobase.dev, which serves driver fake, fails its check"))
+		}
+		Eventually(refused).Should(Succeed())
+
+		Expect(central.Create(ctx, diskless)).To(Succeed())
+		diskless = waitRunning(diskless, 1)
+		Expect(diskless.Status.Host).To(Equal(host.name))
+		refused(Default)
+		Expect(host.volumePlugin.AttachmentIDs()).To(BeEmpty())
+
+		By("the VolumePlugin coming back")
+		host.volumePlugin.SetIdentity(host.volumePlugin.Provider, services)
+		host.volumePlugin.Restart() // what a process answers GetInfo stands
+		withDisk = waitRunning(withDisk, 1)
+		Expect(host.volumePlugin.AttachmentIDs()).To(HaveLen(1))
+
+		releaseMachine(diskless, 1, host.client, hosts())
+		releaseMachine(withDisk, 1, host.client, hosts())
+		deleteVolume(vol)
 	})
 })

@@ -27,6 +27,9 @@ func TestNetworkProfiles(t *testing.T) {
 		{Name: "c", NetworkPlugins: []netclass.Plugin{routed, evpn(0)}}, // plugins sorted by name
 		{Name: "d", NetworkPlugins: []netclass.Plugin{evpn(0), routed}}, // the same as c
 		{Name: "e"}, // no plugins, no profile
+		// One that fails its check is left out: f is as a, g has none.
+		{Name: "f", NetworkPlugins: []netclass.Plugin{evpn(0), routed}, UnreadyPlugins: []string{"routed.test"}},
+		{Name: "g", NetworkPlugins: []netclass.Plugin{routed}, UnreadyPlugins: []string{"routed.test"}},
 	})
 	evpnProfile := computev1alpha1.CellNetworkPlugin{Name: "evpn.test", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"},
 		Attributes: map[string]computev1alpha1.NetworkPluginAttribute{"evpn.test/fabric": {String: ptr.To("default")}}}

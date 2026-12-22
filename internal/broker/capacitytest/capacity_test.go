@@ -185,7 +185,7 @@ var _ = Describe("capacity reporter", func() {
 			return cellStatus(g).Status.NetworkProfiles
 		}
 		evpn := func(capacity int64) *runtimeac.NetworkPluginApplyConfiguration {
-			return runtimeac.NetworkPlugin().WithName("evpn.test").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithCapacity(capacity)
+			return runtimeac.NetworkPlugin().WithName("evpn.test").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithReady(true).WithCapacity(capacity)
 		}
 		advertise(h, evpn(4))
 		advertise(other.Name, evpn(8)) // the same plugin set: capacity is left out

@@ -54,8 +54,8 @@ var _ = Describe("allocation records", func() {
 		Expect(pool.Create(ctx, h)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) }, ctx)
 		status := runtimeac.HostStatus().WithNetworkPlugins(
-			runtimeac.NetworkPlugin().WithName("evpn").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithCapacity(2),
-			runtimeac.NetworkPlugin().WithName("sriov").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithUnlimited(true))
+			runtimeac.NetworkPlugin().WithName("evpn").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithReady(true).WithCapacity(2),
+			runtimeac.NetworkPlugin().WithName("sriov").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithReady(true).WithUnlimited(true))
 		Expect(pool.Status().Apply(ctx, runtimeac.Host(h.Name).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		Expect(pool.Get(ctx, client.ObjectKeyFromObject(h), h)).To(Succeed())
 		return h

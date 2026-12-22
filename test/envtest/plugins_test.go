@@ -231,12 +231,15 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(central.Get(ctx, key(name), na)).To(Succeed())
 		return string(na.UID)
 	}
+	// hostPlugins are the plugins h's Host lists as ready.
 	hostPlugins := func(g Gomega, h *sliceHost) []string {
 		host := &runtimev1alpha1.Host{}
 		g.Expect(slice.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
 		var names []string
 		for _, p := range host.Status.NetworkPlugins {
-			names = append(names, p.Name)
+			if p.Ready {
+				names = append(names, p.Name)
+			}
 		}
 		return names
 	}
@@ -392,7 +395,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		two := &computev1alpha1.Machine{}
 		Expect(central.Get(ctx, key("two"), two)).To(Succeed())
 
-		By("the dual host's routed socket failing its check: the host drops the plugin")
+		By("the dual host's routed socket failing its check: the plugin stays listed, not ready")
 		dual.serves("routed.test", false)
 		Eventually(hostPlugins).WithArguments(dual).Should(ConsistOf("evpn.test"))
 		Eventually(cellProfiles).Should(HaveLen(2), "evpn, routed")

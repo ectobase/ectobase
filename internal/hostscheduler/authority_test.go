@@ -49,7 +49,7 @@ var _ = Describe("the host scheduler without execution authority", Serial, func(
 		Expect(pool.Create(ctx, h)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) }, ctx)
 		Expect(pool.Status().Apply(ctx, runtimeac.Host(host).WithStatus(runtimeac.HostStatus().WithNetworkPlugins(
-			runtimeac.NetworkPlugin().WithName("evpn").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithUnlimited(true))),
+			runtimeac.NetworkPlugin().WithName("evpn").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithReady(true).WithUnlimited(true))),
 			client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		markReady(ctx, host, metav1.ConditionTrue)
 		for range 2 {

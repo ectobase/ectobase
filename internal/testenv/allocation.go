@@ -122,7 +122,7 @@ func advertise(ctx context.Context, c client.Client, host string, plugins []stri
 		changed := false
 		for _, p := range plugins {
 			if p != "" && !slices.ContainsFunc(h.Status.NetworkPlugins, func(n runtimev1alpha1.NetworkPlugin) bool { return n.Name == p }) {
-				h.Status.NetworkPlugins = append(h.Status.NetworkPlugins, runtimev1alpha1.NetworkPlugin{Name: p, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Unlimited: true})
+				h.Status.NetworkPlugins = append(h.Status.NetworkPlugins, runtimev1alpha1.NetworkPlugin{Name: p, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Unlimited: true, Ready: true})
 				changed = true
 			}
 		}
@@ -197,6 +197,9 @@ func Capacity(h *runtimev1alpha1.Host) runtimev1alpha1.AllocationCapacity {
 	c := runtimev1alpha1.AllocationCapacity{CPU: h.Spec.Resources.Cpu().DeepCopy(), Memory: h.Spec.Resources.Memory().DeepCopy(),
 		NICs: map[string]int64{}, HostResourceVersion: h.ResourceVersion}
 	for _, p := range h.Status.NetworkPlugins {
+		if !p.Ready {
+			continue // it takes no NIC while it fails its check
+		}
 		if p.Unlimited {
 			c.UnlimitedNICs = append(c.UnlimitedNICs, p.Name)
 			continue

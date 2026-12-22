@@ -50,6 +50,21 @@ func TestNetworkFit(t *testing.T) {
 	}
 }
 
+// A plugin that fails its check is still listed on its Host, and takes no
+// new NIC.
+func TestNetworkFitNeedsAReadyPlugin(t *testing.T) {
+	evpn := netclass.Plugin{Name: "evpn.test", DeviceKinds: []string{"TAP"}, Unlimited: true}
+	hosts := []HostInfo{{Name: "h", NetworkPlugins: []netclass.Plugin{evpn}, UnreadyPlugins: []string{"evpn.test"}}}
+	fit, misfits := NetworkFit(hosts, []netclass.NIC{{Interface: "eth0", Plugin: "evpn.test"}}, nil)
+	want := []HostMisfit{{Host: "h", Reason: "interface eth0: network plugin evpn.test fails its check"}}
+	if len(fit) != 0 || !reflect.DeepEqual(misfits, want) {
+		t.Fatalf("fit %v, misfits %v; want %v", hostNames(fit), misfits, want)
+	}
+	if fit, _ := NetworkFit(hosts, nil, nil); len(fit) != 1 {
+		t.Fatal("an instance without NICs does not fit a host whose network plugin is down")
+	}
+}
+
 func TestNetworkFitTwoNICsOnOnePlugin(t *testing.T) {
 	hosts := []HostInfo{{Name: "h", NetworkPlugins: []netclass.Plugin{{Name: "routed.test", DeviceKinds: []string{"TAP"}, Capacity: 2}}}}
 	nics := []netclass.NIC{{Interface: "eth0", Plugin: "routed.test"}, {Interface: "eth1", Plugin: "routed.test"}}
@@ -76,7 +91,7 @@ func TestNetworkFitSelectorRuntimeError(t *testing.T) {
 	}
 }
 
-func TestNetworkMisfitMessage(t *testing.T) {
+func TestMisfitMessage(t *testing.T) {
 	routed := netclass.Plugin{Name: "routed.test", DeviceKinds: []string{"TAP"}, Capacity: 2}
 	hosts := []HostInfo{{Name: "h-full", NetworkPlugins: []netclass.Plugin{routed}}}
 	for i := range 30 {
@@ -85,8 +100,8 @@ func TestNetworkMisfitMessage(t *testing.T) {
 	nics := []netclass.NIC{{Interface: "eth0", Plugin: "routed.test"}}
 
 	_, misfits := NetworkFit(hosts, nics, map[string]map[string]int64{"h-full": {"routed.test": 2}})
-	msg := NetworkMisfitMessage("p", misfits)
-	want := "no live host of cell p can realize the instance's interfaces: " +
+	msg := MisfitMessage("p", misfits)
+	want := "no live host of cell p can realize the instance: " +
 		"interface eth0: plugin routed.test at capacity 2 has no room for the instance's 1 NIC(s) on it (host h-full); " +
 		"interface eth0: plugin routed.test is not offered (hosts h-00, h-01, h-02, h-03, h-04 and 25 more)"
 	if msg != want {
@@ -94,7 +109,7 @@ func TestNetworkMisfitMessage(t *testing.T) {
 	}
 
 	_, misfits = NetworkFit(hosts, nics, map[string]map[string]int64{"h-full": {"routed.test": 3}})
-	if again := NetworkMisfitMessage("p", misfits); again != msg {
+	if again := MisfitMessage("p", misfits); again != msg {
 		t.Fatalf("a bind elsewhere changes the message:\n%s\n%s", again, msg)
 	}
 
@@ -104,7 +119,7 @@ func TestNetworkMisfitMessage(t *testing.T) {
 		many = append(many, HostMisfit{Host: fmt.Sprintf("h-%d", i), Reason: fmt.Sprintf("interface eth0: reason %d", i)},
 			HostMisfit{Host: fmt.Sprintf("g-%d", i), Reason: fmt.Sprintf("interface eth0: reason %d", i)})
 	}
-	msg = NetworkMisfitMessage("p", many)
+	msg = MisfitMessage("p", many)
 	if strings.Count(msg, "reason ") != maxMisfitReasons || !strings.HasSuffix(msg, "; and 6 more host(s) for other reasons") {
 		t.Fatalf("many reasons are not bounded: %s", msg)
 	}
@@ -160,7 +175,7 @@ func TestUnplacedMessage(t *testing.T) {
 	misfits := []HostMisfit{{Host: "h-b", Reason: "interface eth0: plugin evpn.test is not offered"}}
 
 	msg := UnplacedMessage(inst, "p", misfits)
-	if !strings.HasPrefix(msg, NetworkMisfitMessage("p", misfits)+"; hosts h-a rejected it") ||
+	if !strings.HasPrefix(msg, MisfitMessage("p", misfits)+"; hosts h-a rejected it") ||
 		!strings.Contains(msg, "annotate the Machine compute.ectobase.dev/recover=1 to move it to a new epoch") {
 		t.Fatalf("a rejected instance's network misfits keep the rejection hint: %s", msg)
 	}
@@ -168,7 +183,7 @@ func TestUnplacedMessage(t *testing.T) {
 		t.Fatalf("without misfits: %s", msg)
 	}
 	inst.Annotations = nil
-	if msg := UnplacedMessage(inst, "p", misfits); msg != NetworkMisfitMessage("p", misfits) {
+	if msg := UnplacedMessage(inst, "p", misfits); msg != MisfitMessage("p", misfits) {
 		t.Fatalf("not rejected: %s", msg)
 	}
 }

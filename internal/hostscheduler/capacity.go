@@ -39,6 +39,10 @@ type HostInfo struct {
 	Labels map[string]string
 	// NetworkPlugins are the Host's status.networkPlugins.
 	NetworkPlugins []netclass.Plugin
+	// UnreadyPlugins names those of NetworkPlugins that fail their check.
+	UnreadyPlugins []string
+	// VolumePlugins are the Host's status.volumePlugins.
+	VolumePlugins []runtimev1alpha1.VolumePlugin
 }
 
 // Free returns the host's capacity minus its usage, for cpu and memory. It
@@ -154,9 +158,12 @@ func LiveRecordedHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lea
 		if !hosteligibility.Eligible(h, byName[h.Name], records[h.Name], live, now, cfg) {
 			continue
 		}
-		info := HostInfo{Name: h.Name, UID: h.UID, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels}
+		info := HostInfo{Name: h.Name, UID: h.UID, Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}
 		for _, p := range h.Status.NetworkPlugins {
 			info.NetworkPlugins = append(info.NetworkPlugins, netclass.FromHost(p))
+			if !p.Ready {
+				info.UnreadyPlugins = append(info.UnreadyPlugins, p.Name)
+			}
 		}
 		infos = append(infos, info)
 	}

@@ -54,12 +54,12 @@ var _ = Describe("host scheduler", func() {
 
 	// evpnPlugin is what every host of a spec advertises by default; the
 	// spec's grants pin it.
-	evpnPlugin := runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}}
+	evpnPlugin := runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true}
 	// advertise sets the host's network plugins, as its computelet would.
 	advertise := func(host string, plugins ...runtimev1alpha1.NetworkPlugin) {
 		status := runtimeac.HostStatus()
 		for _, p := range plugins {
-			np := runtimeac.NetworkPlugin().WithName(p.Name).WithDeviceKinds(p.DeviceKinds...)
+			np := runtimeac.NetworkPlugin().WithName(p.Name).WithDeviceKinds(p.DeviceKinds...).WithReady(p.Ready)
 			if p.Capacity > 0 {
 				np.WithCapacity(p.Capacity)
 			} else {
@@ -258,7 +258,7 @@ var _ = Describe("host scheduler", func() {
 
 	It("binds an instance only to a host whose plugins realize every NIC, and names the NIC otherwise", func() {
 		other := newHost("other", "2", "2Gi")
-		advertise(other, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}})
+		advertise(other, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true})
 		renew(other)
 		inst := newInstance("web", "1", "1Gi")
 		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady) // pins evpn, which "other" lacks
@@ -280,7 +280,7 @@ var _ = Describe("host scheduler", func() {
 
 	It("binds no more NICs of a plugin to a host than its capacity", func() {
 		h := newHost("a", "4", "4Gi")
-		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 1})
+		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
 		renew(h)
 		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("first").Should(Equal(h))
@@ -326,7 +326,7 @@ var _ = Describe("host scheduler", func() {
 		renew(plain)
 		routed := newHost("routed", "2", "2Gi")
 		group(routed)
-		advertise(routed, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}})
+		advertise(routed, runtimev1alpha1.NetworkPlugin{Name: "routed.test", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true})
 		renew(routed)
 
 		target := &runtimev1alpha1.MachineInstance{
@@ -965,7 +965,7 @@ var _ = Describe("host scheduler", func() {
 
 	It("reports InterfacesReserved=False/NoFit and labels nothing while the plugin is full, and reserves once it has room (§4.16)", func() {
 		h := newHost("a", "4", "4Gi")
-		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 1})
+		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
 		renew(h)
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
@@ -982,7 +982,7 @@ var _ = Describe("host scheduler", func() {
 		Expect(hostOf("web")).To(Equal(h), "the instance runs on without the NIC")
 
 		By("the plugin gaining room")
-		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Capacity: 2})
+		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 2})
 		Eventually(func(g Gomega) {
 			c := interfacesReserved(g, "web")
 			g.Expect(c).NotTo(BeNil())

@@ -104,13 +104,13 @@ func (c *cell) plugin() *Plugin {
 }
 
 // testHost is Host h1, UID hu1 at revision 100: 4 cpu, 8Gi, evpn with 2
-// slots and sriov unlimited.
+// slots, sriov unlimited, and out, which fails its check.
 func testHost() *runtimeapi.Host {
 	return &runtimeapi.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: "h1", UID: "hu1", ResourceVersion: "100"},
 		Spec: runtimeapi.HostSpec{Resources: corev1.ResourceList{
 			corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
-		Status: runtimeapi.HostStatus{NetworkPlugins: []runtimeapi.NetworkPlugin{{Name: "evpn", Capacity: 2}, {Name: "sriov", Unlimited: true}}},
+		Status: runtimeapi.HostStatus{NetworkPlugins: []runtimeapi.NetworkPlugin{{Name: "evpn", Capacity: 2, Ready: true}, {Name: "sriov", Unlimited: true, Ready: true}, {Name: "out", Capacity: 9}}},
 	}
 }
 

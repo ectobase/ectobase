@@ -169,7 +169,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// binding only: a bound instance stays where it is whatever its
 		// host's plugins do later, as its computelet keeps its interfaces.
 		siblings := RecordSiblings(records, inst.Labels[runtimev1alpha1.LabelMachineUID], inst.UID)
-		fit, netMisfits := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), PluginUsageOf(records))
+		fit, unfit := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), PluginUsageOf(records))
+		// Every volume's driver must be served by one ready volume plugin.
+		fit, volumeMisfits := VolumeFit(fit, VolumeNeeds(inst, vols))
+		unfit = append(unfit, volumeMisfits...)
 		// Every provider the placement needs that requires readiness must be
 		// eligible on the host, read uncached (design §4.26).
 		reports, err := r.providerReports(ctx)
@@ -177,7 +180,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		fit, providerMisfits := ProviderFit(fit, ProviderNeeds(nets, vols), reports)
-		netMisfits = append(netMisfits, providerMisfits...)
+		unfit = append(unfit, providerMisfits...)
 		name, ok := Place(fit, inst, siblings)
 		if held := reservedOn(records, inst); held != "" && slices.ContainsFunc(fit, func(h HostInfo) bool { return h.Name == held }) {
 			// A reservation of an earlier pass is bound against, not
@@ -195,7 +198,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				// operator is told (see UnplacedMessage), and central shows it.
 				reason = runtimev1alpha1.ReasonRejected
 			}
-			msg := UnplacedMessage(inst, cell, append(netMisfits, misfits...))
+			msg := UnplacedMessage(inst, cell, append(unfit, misfits...))
 			// A live target no host can receive at all is told which host
 			// lacks what (design §4.24), its own host aside.
 			if live := LiveTargetMessage(slices.DeleteFunc(slices.Clone(hosts), func(h HostInfo) bool { return siblings.Has(h.Name) }), inst); live != "" {

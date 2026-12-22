@@ -113,7 +113,7 @@ var _ = Describe("the allocation measurement", Ordered, func() {
 			}
 			Expect(mc.Create(ctx, h)).To(Succeed())
 			Expect(mc.Status().Apply(ctx, runtimeac.Host(name).WithStatus(runtimeac.HostStatus().WithNetworkPlugins(
-				runtimeac.NetworkPlugin().WithName("evpn").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithUnlimited(true))),
+				runtimeac.NetworkPlugin().WithName("evpn").WithDeviceKinds(runtimev1alpha1.DeviceKindTAP).WithReady(true).WithUnlimited(true))),
 				client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 			markReady(ctx, name, metav1.ConditionTrue)
 			renew(name)

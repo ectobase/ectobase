@@ -17,17 +17,20 @@ import (
 // NetworkProfiles are a pool's network profiles (network-plugins spec
 // §3.5): one per distinct set of network plugins among its live hosts,
 // each plugin without its capacity (a pool-level count would be a hint
-// only), plugins sorted by name, profiles by their JSON form. A host
-// without plugins makes none. nil when no host has any.
+// only), plugins sorted by name, profiles by their JSON form. A plugin
+// that fails its check is left out: central places nothing new on it. A
+// host with no other makes none. nil when no host has any.
 func NetworkProfiles(hosts []hostscheduler.HostInfo) []computev1alpha1.CellNetworkProfile {
 	byKey := map[string]computev1alpha1.CellNetworkProfile{}
 	for _, h := range hosts {
-		if len(h.NetworkPlugins) == 0 {
-			continue
-		}
 		prof := computev1alpha1.CellNetworkProfile{}
 		for _, p := range h.NetworkPlugins {
-			prof.Plugins = append(prof.Plugins, netclass.ToProfile(p))
+			if !slices.Contains(h.UnreadyPlugins, p.Name) {
+				prof.Plugins = append(prof.Plugins, netclass.ToProfile(p))
+			}
+		}
+		if len(prof.Plugins) == 0 {
+			continue
 		}
 		slices.SortFunc(prof.Plugins, func(a, b computev1alpha1.CellNetworkPlugin) int { return strings.Compare(a.Name, b.Name) })
 		key, err := json.Marshal(prof) // maps marshal with sorted keys

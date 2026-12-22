@@ -64,12 +64,12 @@ type HostMisfit struct {
 }
 
 // NetworkFit returns the hosts among hosts that can realize every NIC
-// (network-plugins spec §4.2): rules 1–3 by netclass.Fit, and rule 4, each
-// plugin's capacity is 0 or the NICs on it of the instances bound to the
-// host (used) plus the instance's own stay within it. When none fits, it
-// also returns why each host does not, sorted by host. A reason names the
-// NICs and the plugin but not how many NICs are bound, so a bind elsewhere
-// does not change it.
+// (network-plugins spec §4.2): rules 1–3 by netclass.Fit on a plugin that
+// passed its last check, and rule 4, the plugin is unlimited, or the NICs on
+// it of the instances bound to the host (used) plus the instance's own stay
+// within its capacity. When none fits, it also returns why each host does
+// not, sorted by host. A reason names the NICs and the plugin but not how
+// many NICs are bound, so a bind elsewhere does not change it.
 func NetworkFit(hosts []HostInfo, nics []netclass.NIC, used map[string]map[string]int64) ([]HostInfo, []HostMisfit) {
 	if len(nics) == 0 {
 		return hosts, nil
@@ -99,6 +99,9 @@ func hostMisfit(h HostInfo, nics []netclass.NIC, need, used map[string]int64) st
 		if _, err := netclass.Fit(nic, h.NetworkPlugins); err != nil {
 			return err.Error()
 		}
+		if slices.Contains(h.UnreadyPlugins, nic.Plugin) {
+			return fmt.Sprintf("interface %s: network plugin %s fails its check", nic.Interface, nic.Plugin)
+		}
 	}
 	for _, p := range h.NetworkPlugins {
 		if n := need[p.Name]; n > 0 && !p.Unlimited && used[p.Name]+n > p.Capacity {
@@ -115,18 +118,18 @@ func hostMisfit(h HostInfo, nics []netclass.NIC, need, used map[string]int64) st
 	return ""
 }
 
-// The bounds of NetworkMisfitMessage, so a cell of many hosts still gets a
+// The bounds of MisfitMessage, so a cell of many hosts still gets a
 // short message.
 const (
 	maxMisfitReasons       = 5
 	maxMisfitHostsPerGroup = 5
 )
 
-// NetworkMisfitMessage says why no host of cell realizes an instance's NICs.
-// It groups the hosts by reason, sorted by reason. It lists at most
-// maxMisfitReasons reasons, each with at most maxMisfitHostsPerGroup of its
-// hosts (sorted), and counts the rest.
-func NetworkMisfitMessage(cell string, misfits []HostMisfit) string {
+// MisfitMessage says why no host of cell realizes an instance: its NICs, its
+// volumes' drivers, or a provider it needs. It groups the hosts by reason,
+// sorted by reason. It lists at most maxMisfitReasons reasons, each with at
+// most maxMisfitHostsPerGroup of its hosts (sorted), and counts the rest.
+func MisfitMessage(cell string, misfits []HostMisfit) string {
 	byReason := map[string][]string{}
 	for _, m := range misfits {
 		byReason[m.Reason] = append(byReason[m.Reason], m.Host)
@@ -153,17 +156,17 @@ func NetworkMisfitMessage(cell string, misfits []HostMisfit) string {
 	if omitted > 0 {
 		parts = append(parts, fmt.Sprintf("and %d more host(s) for other reasons", omitted))
 	}
-	return fmt.Sprintf("no live host of cell %s can realize the instance's interfaces: %s", cell, strings.Join(parts, "; "))
+	return fmt.Sprintf("no live host of cell %s can realize the instance: %s", cell, strings.Join(parts, "; "))
 }
 
 // UnplacedMessage says why inst is bound to no host of cell: when no host
-// realizes its NICs (misfits), NetworkMisfitMessage, else NoFitMessage.
+// realizes it (misfits), MisfitMessage, else NoFitMessage.
 // Either way it names the hosts that rejected inst (RejectedHint).
 func UnplacedMessage(inst *runtimev1alpha1.MachineInstance, cell string, misfits []HostMisfit) string {
 	if len(misfits) == 0 {
 		return NoFitMessage(inst, cell)
 	}
-	msg := NetworkMisfitMessage(cell, misfits)
+	msg := MisfitMessage(cell, misfits)
 	if hint := RejectedHint(inst, cell); hint != "" {
 		msg += "; " + hint
 	}
