@@ -99,6 +99,7 @@ var _ = Describe("a volume grant's holder release", func() {
 		replica := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key(name+".e1"), replica)).To(Succeed())
 		Expect(testenv.Bind(ctx, pool, replica, name)).To(Succeed())
+		listHost(ctx, *replica.Spec.HostRef)
 		label := runtimeac.VolumeAttachment(grant, ns.Name).WithUID(copied.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: name}).
 			WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(replica.Spec.HostRef.UID)})

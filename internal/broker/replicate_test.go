@@ -178,13 +178,73 @@ func TestNetworkAttachmentReplica(t *testing.T) {
 
 func TestVolumeAttachmentReplica(t *testing.T) {
 	va := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady).Volume["web.e1.root"]
-	obj, status, err := VolumeAttachmentReplica(va, "replica-inst-uid")
+	obj, status, err := VolumeAttachmentReplica(va, "replica-inst-uid", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertJSON(t, obj.Spec, `{"volumeRef": {"name": "disk"}, "instanceName": "web.e1", "instanceUID": "central-inst-uid", "volume": "root", "epoch": 1, "mode": "Active"}`)
 	assertJSON(t, obj.Labels, `{"runtime.ectobase.dev/central-uid": "va-uid"}`)
 	assertJSON(t, status.Status, `{"phase": "Ready"}`)
+}
+
+// TestVolumeAttachmentReplicaAuthorization: a copy carries the grant's
+// authorization only while the cell runs the instance on exactly the host
+// incarnation, at the binding revision, it was issued for.
+func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
+	h1, h1Again, h2 := runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, runtimev1alpha1.HostReference{Name: "h1", UID: "u1b"}, runtimev1alpha1.HostReference{Name: "h2", UID: "u2"}
+	for _, tt := range []struct {
+		name     string
+		revision int64
+		bound    runtimev1alpha1.HostReference
+		on       *runtimev1alpha1.HostReference
+		want     string
+	}{
+		{"on its host", 2, h1, &h1, `{"phase": "Ready", "authorization": {"bindingRevision": 2, "hostRef": {"name": "h1", "uid": "u1"}, "credential": "aw=="}}`},
+		{"unbound", 2, h1, nil, `{"phase": "Ready"}`},
+		{"on another host, central behind", 2, h1, &h2, `{"phase": "Ready"}`},
+		{"on the host recreated", 2, h1, &h1Again, `{"phase": "Ready"}`},
+		{"an earlier binding's", 3, h2, &h2, `{"phase": "Ready"}`},
+		{"an earlier binding's, of the same host", 3, h1, &h1, `{"phase": "Ready"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			va := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady).Volume["web.e1.root"]
+			va.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: tt.revision, HostRef: tt.bound, InstanceUID: "central-inst-uid", MachineEpoch: 1}
+			va.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 2, HostRef: h1, Credential: []byte("k")}
+			_, status, err := VolumeAttachmentReplica(va, "replica-inst-uid", tt.on)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertJSON(t, status.Status, tt.want)
+		})
+	}
+}
+
+// TestNextHostBinding: the committed host of the cell's copy is the next
+// revision once, and an unbound copy leaves the last binding.
+func TestNextHostBinding(t *testing.T) {
+	inst := instance("cell-a")
+	inst.UID, inst.Spec.Epoch = "central-inst-uid", 5
+	h1, h1Again, h2 := &runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, &runtimev1alpha1.HostReference{Name: "h1", UID: "u1b"}, &runtimev1alpha1.HostReference{Name: "h2", UID: "u2"}
+	at := func(revision int64, h *runtimev1alpha1.HostReference) *runtimev1alpha1.HostBinding {
+		return &runtimev1alpha1.HostBinding{Revision: revision, HostRef: *h, InstanceUID: "central-inst-uid", MachineEpoch: 5}
+	}
+	for _, tt := range []struct {
+		name  string
+		shown *runtimev1alpha1.HostBinding
+		host  *runtimev1alpha1.HostReference
+		want  *runtimev1alpha1.HostBinding
+	}{
+		{"never bound", nil, nil, nil},
+		{"the first", nil, h1, at(1, h1)},
+		{"shown", at(1, h1), h1, nil},
+		{"unbound", at(1, h1), nil, nil},
+		{"another host", at(1, h1), h2, at(2, h2)},
+		{"the host recreated", at(2, h1), h1Again, at(3, h1Again)},
+	} {
+		if got := NextHostBinding(tt.shown, inst, tt.host); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
 }
 
 func TestSuperseded(t *testing.T) {
@@ -245,7 +305,7 @@ func TestDecide(t *testing.T) {
 
 func TestNetworkBindingStatus(t *testing.T) {
 	central := &runtimev1alpha1.NetworkAttachment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.eth0", UID: "central-uid"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.eth0", UID: "central-uid", ResourceVersion: "6"},
 		Spec:       runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", Epoch: 1},
 	}
 	binding := &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 1}
@@ -262,24 +322,37 @@ func TestNetworkBindingStatus(t *testing.T) {
 		"a copy of another incarnation": copied("earlier-uid", binding),
 		"a copy without a binding":      copied("central-uid", nil),
 	} {
-		if obj := NetworkBindingStatus(central, c); obj != nil {
+		if obj := NetworkBindingStatus(central, c, nil); obj != nil {
 			t.Errorf("%s: NetworkBindingStatus = %v, want nil: central keeps its own", name, obj)
 		}
 	}
 
-	obj := NetworkBindingStatus(central, copied("central-uid", binding))
+	obj := NetworkBindingStatus(central, copied("central-uid", binding), nil)
 	assertJSON(t, obj, `{"kind":"NetworkAttachment","apiVersion":"runtime.ectobase.dev/v1alpha1",
-		"metadata":{"name":"web.e1.eth0","namespace":"tenant-a","uid":"central-uid"},
+		"metadata":{"name":"web.e1.eth0","namespace":"tenant-a","uid":"central-uid","resourceVersion":"6"},
 		"status":{"binding":{"data":"dnRlcC0x","epoch":1}}}`)
 
 	central.Status.Binding = binding.DeepCopy()
-	if obj := NetworkBindingStatus(central, copied("central-uid", binding)); obj != nil {
+	if obj := NetworkBindingStatus(central, copied("central-uid", binding), nil); obj != nil {
 		t.Errorf("NetworkBindingStatus of a binding central shows = %v, want nil", obj)
 	}
 	moved := binding.DeepCopy()
 	moved.Data = []byte("vtep-2")
-	if obj := NetworkBindingStatus(central, copied("central-uid", moved)); obj == nil || string(obj.Status.Binding.Data) != "vtep-2" {
+	if obj := NetworkBindingStatus(central, copied("central-uid", moved), nil); obj == nil || string(obj.Status.Binding.Data) != "vtep-2" {
 		t.Errorf("NetworkBindingStatus of other bytes = %v, want it reflected", obj)
+	}
+
+	// The committed host goes with it: an apply that left either out would
+	// remove it.
+	central.ResourceVersion = "7"
+	bound := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, InstanceUID: "i", MachineEpoch: 1}
+	assertJSON(t, NetworkBindingStatus(central, nil, bound), `{"kind":"NetworkAttachment","apiVersion":"runtime.ectobase.dev/v1alpha1",
+		"metadata":{"name":"web.e1.eth0","namespace":"tenant-a","uid":"central-uid","resourceVersion":"7"},
+		"status":{"binding":{"data":"dnRlcC0x","epoch":1},
+			"hostBinding":{"revision":1,"hostRef":{"name":"h1","uid":"u1"},"instanceUID":"i","machineEpoch":1}}}`)
+	central.Status.HostBinding = bound
+	if obj := NetworkBindingStatus(central, copied("central-uid", moved), nil); obj == nil || obj.Status.HostBinding == nil || *obj.Status.HostBinding.Revision != 1 {
+		t.Errorf("NetworkBindingStatus of other bytes = %v, want the host binding kept", obj)
 	}
 }
 
@@ -336,7 +409,7 @@ func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
 	}
 	va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "v", Namespace: "ns", UID: "cv",
 		Labels: map[string]string{runtimev1alpha1.LabelHost: "mallory"}}, Spec: runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "i", InstanceUID: "central-i-uid"}}
-	vobj, _, err := VolumeAttachmentReplica(va, "pool-uid")
+	vobj, _, err := VolumeAttachmentReplica(va, "pool-uid", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +484,7 @@ func TestReplicasCarryTheProvidersReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertJSON(t, nstatus.Status, fmt.Sprintf(want, `"context": "Y3R4", "committedBinding": {"data": "dnRlcC0x", "epoch": 2}, `))
-	vobj, vstatus, err := VolumeAttachmentReplica(va, "i-uid")
+	vobj, vstatus, err := VolumeAttachmentReplica(va, "i-uid", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

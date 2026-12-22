@@ -36,11 +36,12 @@ import (
 // cell and keeps the copies in sync. It also reflects what each pool copy
 // reports (its host, state, migration report and conditions, and the facts of
 // its host) back onto the central instance's status, next to Delivered (see
-// CentralStatusWith), and each network grant copy's binding onto its
-// central grant (see NetworkBindingStatus). It runs in the pool cluster.
+// CentralStatusWith), each network grant copy's binding onto its central
+// grant, and the host the cell committed the instance to onto every grant
+// (status.hostBinding, see NextHostBinding). It runs in the pool cluster.
 //
-// In central it patches the status of NetworkAttachments, besides its
-// instances' status and its grants' finalizer: the binding it reflects.
+// In central it patches the status of its grants, besides its instances'
+// status and its grants' finalizer: the bindings it reflects.
 type Reconciler struct {
 	// Central reads from central's pool-filtered cache and writes to central.
 	Central client.Client
@@ -92,12 +93,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	wait, err := r.deliver(ctx, req)
-	if err != nil {
+	refused := &reflectionError{}
+	if err != nil && !errors.As(err, &refused) {
+		return ctrl.Result{}, err
+	}
+	// A binding central does not take yet holds no release back.
+	if err := errors.Join(err, r.releaseCentralGrants(ctx, req.Namespace, req.Name)); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.Refusals.Reconciled(req.NamespacedName)
-	return ctrl.Result{RequeueAfter: wait}, r.releaseCentralGrants(ctx, req.Namespace, req.Name)
+	return ctrl.Result{RequeueAfter: wait}, nil
 }
+
+// reflectionError are the bindings a pass could not write to central, e.g.
+// of a host its ComputeCell does not list yet. Everything else of the pass
+// went on; it is retried with backoff.
+type reflectionError struct{ errs []error }
+
+func (e *reflectionError) Error() string { return errors.Join(e.errs...).Error() }
 
 // deliver delivers the central instance named by req, keeps its copy in
 // sync, or deletes the copy (see Decide). It returns how long a copy whose
@@ -231,6 +244,11 @@ func (r *Reconciler) sync(ctx context.Context, inst, copied *runtimev1alpha1.Mac
 // central (copied is the copy as read, or as just delivered).
 func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance, grants Grants, replicaUID types.UID) error {
 	keepNets, keepVols := sets.New[string](), sets.New[string]()
+	var host *runtimev1alpha1.HostReference
+	if copied != nil {
+		host = copied.Spec.HostRef
+	}
+	var unreflected []error
 	for _, na := range grants.Network {
 		keepNets.Insert(na.Name)
 		copiedNA := &runtimev1alpha1.NetworkAttachment{}
@@ -249,9 +267,13 @@ func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1a
 		}
 		// The copy as read before this delivery: its binding is the
 		// computelet's, which a delivery never changes.
-		if obj := NetworkBindingStatus(na, copiedNA); obj != nil {
+		bound, err := r.committedBinding(ctx, na.Status.HostBinding, inst, host)
+		if err != nil {
+			return err
+		}
+		if obj := NetworkBindingStatus(na, copiedNA, bound); obj != nil {
 			if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); ignoreGone(err) != nil {
-				return fmt.Errorf("reflecting the binding of network attachment %s: %w", na.Name, err)
+				unreflected = append(unreflected, fmt.Errorf("reflecting the binding of network attachment %s: %w", na.Name, err))
 			}
 		}
 	}
@@ -263,19 +285,58 @@ func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1a
 			}
 			continue
 		}
-		obj, status, err := VolumeAttachmentReplica(va, replicaUID)
+		obj, status, err := VolumeAttachmentReplica(va, replicaUID, host)
 		if err != nil {
 			return err
 		}
 		if err := r.applyVolumeGrant(ctx, obj, status); err != nil {
 			return fmt.Errorf("delivering volume attachment %s: %w", va.Name, err)
 		}
+		bound, err := r.committedBinding(ctx, va.Status.HostBinding, inst, host)
+		if err != nil {
+			return err
+		}
+		if obj := VolumeBindingStatus(va, bound); obj != nil {
+			if err := r.Central.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); ignoreGone(err) != nil {
+				unreflected = append(unreflected, fmt.Errorf("reflecting the host binding of volume attachment %s: %w", va.Name, err))
+			}
+		}
 	}
 	if err := r.pruneGrants(ctx, inst.Namespace, inst.Name, keepNets, keepVols, r.pruneUnwanted); err != nil {
 		return err
 	}
 
-	return r.setStatus(ctx, inst, copied)
+	if err := r.setStatus(ctx, inst, copied); err != nil {
+		return err
+	}
+	if len(unreflected) > 0 {
+		return &reflectionError{errs: unreflected}
+	}
+	return nil
+}
+
+// committedBinding is the binding central has to record for a grant of inst
+// that shows shown (see NextHostBinding), or nil. cached is the host the
+// cache shows inst's copy bound to; when it calls for another binding, a
+// read of the copy past the cache decides. The caller read the grant before,
+// and writes on condition that it did not change since: a broker that holds
+// an old binding, from a cache behind the cell or after it lost the lease,
+// never records it over a newer one.
+func (r *Reconciler) committedBinding(ctx context.Context, shown *runtimev1alpha1.HostBinding, inst *runtimev1alpha1.MachineInstance, cached *runtimev1alpha1.HostReference) (*runtimev1alpha1.HostBinding, error) {
+	if NextHostBinding(shown, inst, cached) == nil {
+		return nil, nil
+	}
+	live := &runtimev1alpha1.MachineInstance{}
+	if err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(inst), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil // its deletion re-enqueues the instance
+		}
+		return nil, fmt.Errorf("reading the copy of %s live: %w", inst.Name, err)
+	}
+	if live.Labels[runtimev1alpha1.LabelCentralUID] != string(inst.UID) {
+		return nil, nil
+	}
+	return NextHostBinding(shown, inst, live.Spec.HostRef), nil
 }
 
 // deliverable reports whether the copy of the central grant original may be

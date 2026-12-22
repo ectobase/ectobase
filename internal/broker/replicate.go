@@ -117,11 +117,16 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 }
 
 // VolumeAttachmentReplica returns the pool-cluster copy of a central
-// VolumeAttachment, owned by the pool-local instance, and the status to copy onto it.
+// VolumeAttachment, owned by the pool-local instance, and the status to copy
+// onto it: with its authorization only while that is for host, the host the
+// instance copy is bound to (nil: unbound), and for the binding central
+// records. An earlier host's is removed with the next delivery, and until
+// then the cell labels the copy for no other host (validateAuthorization in
+// api/runtime).
 // The copy carries the broker's finalizer: once it is being deleted, it stays
 // until the broker carried what its holder recorded on it to central (see
 // Reconciler.settleVolumeCopies).
-func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID types.UID) (obj, status *runtimeac.VolumeAttachmentApplyConfiguration, err error) {
+func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID types.UID, host *runtimev1alpha1.HostReference) (obj, status *runtimeac.VolumeAttachmentApplyConfiguration, err error) {
 	spec := &runtimeac.VolumeAttachmentSpecApplyConfiguration{}
 	if err := convert(va.Spec, spec); err != nil {
 		return nil, nil, fmt.Errorf("copying volume attachment spec: %w", err)
@@ -136,6 +141,13 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 		WithContext(va.Status.Context...)
 	if c := readyCondition(va.Status.Conditions); c != nil {
 		st.WithConditions(c)
+	}
+	if a, b := va.Status.Authorization, va.Status.HostBinding; a != nil && b != nil && host != nil &&
+		a.BindingRevision == b.Revision && a.HostRef == b.HostRef && a.HostRef == *host {
+		st.WithAuthorization(runtimeac.VolumeAuthorization().
+			WithBindingRevision(a.BindingRevision).
+			WithHostRef(hostRef(a.HostRef)).
+			WithCredential(a.Credential...))
 	}
 	status = runtimeac.VolumeAttachment(va.Name, va.Namespace).WithStatus(st)
 	return obj, status, nil
@@ -242,23 +254,75 @@ func instanceOwner(name string, uid types.UID) *metav1ac.OwnerReferenceApplyConf
 }
 
 // NetworkBindingStatus returns the apply that reflects the pool copy copied's
-// status.binding onto the central NetworkAttachment central, guarded by its
-// UID: where the host plumbed the grant, which its network provider commits
-// the grant with (network-provider spec §3). It is nil when there is no copy,
-// when the copy is another incarnation's (its central-uid label is not
-// central's UID), when it has no binding (central keeps the one it shows),
-// and when central shows that binding already.
-func NetworkBindingStatus(central, copied *runtimev1alpha1.NetworkAttachment) *runtimeac.NetworkAttachmentApplyConfiguration {
-	if copied == nil || copied.Labels[runtimev1alpha1.LabelCentralUID] != string(central.UID) || copied.Status.Binding == nil {
+// status.binding and the cell's committed host (see NextHostBinding) onto the
+// central NetworkAttachment central: where the host plumbed the grant, which
+// its network provider commits the grant with (network-provider spec §3). A
+// copy that is none, or another incarnation's (its central-uid label is not
+// central's UID), or has no binding, reflects none: central keeps the one it
+// shows. It is nil when central shows both already. The two are one apply, as
+// a field an apply leaves out is removed, guarded by central's UID and
+// resourceVersion, so neither is computed from a stale read.
+func NetworkBindingStatus(central, copied *runtimev1alpha1.NetworkAttachment, bound *runtimev1alpha1.HostBinding) *runtimeac.NetworkAttachmentApplyConfiguration {
+	b := central.Status.Binding
+	if copied != nil && copied.Labels[runtimev1alpha1.LabelCentralUID] == string(central.UID) && copied.Status.Binding != nil {
+		b = copied.Status.Binding
+	}
+	if bound == nil {
+		bound = central.Status.HostBinding
+	}
+	if equality.Semantic.DeepEqual(central.Status.Binding, b) && equality.Semantic.DeepEqual(central.Status.HostBinding, bound) {
 		return nil
 	}
-	b := copied.Status.Binding
-	if equality.Semantic.DeepEqual(central.Status.Binding, b) {
-		return nil
+	st := runtimeac.NetworkAttachmentStatus()
+	if b != nil {
+		st.WithBinding(runtimeac.NetworkBinding().WithData(b.Data...).WithEpoch(b.Epoch))
+	}
+	if bound != nil {
+		st.WithHostBinding(hostBinding(bound))
 	}
 	return runtimeac.NetworkAttachment(central.Name, central.Namespace).
 		WithUID(central.UID).
-		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-			WithData(b.Data...).
-			WithEpoch(b.Epoch)))
+		WithResourceVersion(central.ResourceVersion).
+		WithStatus(st)
+}
+
+// VolumeBindingStatus returns the apply that records bound (see
+// NextHostBinding) as the central VolumeAttachment central's hostBinding,
+// guarded as NetworkBindingStatus's; nil when bound is nil.
+func VolumeBindingStatus(central *runtimev1alpha1.VolumeAttachment, bound *runtimev1alpha1.HostBinding) *runtimeac.VolumeAttachmentApplyConfiguration {
+	if bound == nil {
+		return nil
+	}
+	return runtimeac.VolumeAttachment(central.Name, central.Namespace).
+		WithUID(central.UID).
+		WithResourceVersion(central.ResourceVersion).
+		WithStatus(runtimeac.VolumeAttachmentStatus().WithHostBinding(hostBinding(bound)))
+}
+
+// NextHostBinding is the binding central has to record for a grant of inst
+// that shows shown, now that the cell's copy of inst is bound to host: the
+// next revision, or nil when shown is that binding already, or the copy is
+// unbound (the last binding stands until there is another).
+func NextHostBinding(shown *runtimev1alpha1.HostBinding, inst *runtimev1alpha1.MachineInstance, host *runtimev1alpha1.HostReference) *runtimev1alpha1.HostBinding {
+	if host == nil {
+		return nil
+	}
+	next := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: *host, InstanceUID: inst.UID, MachineEpoch: inst.Spec.Epoch}
+	if shown != nil {
+		next.Revision = shown.Revision
+		if *next == *shown {
+			return nil
+		}
+		next.Revision++
+	}
+	return next
+}
+
+func hostBinding(b *runtimev1alpha1.HostBinding) *runtimeac.HostBindingApplyConfiguration {
+	return runtimeac.HostBinding().WithRevision(b.Revision).WithHostRef(hostRef(b.HostRef)).
+		WithInstanceUID(b.InstanceUID).WithMachineEpoch(b.MachineEpoch)
+}
+
+func hostRef(h runtimev1alpha1.HostReference) *runtimeac.HostReferenceApplyConfiguration {
+	return runtimeac.HostReference().WithName(h.Name).WithUID(h.UID)
 }

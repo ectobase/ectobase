@@ -33,7 +33,7 @@ var (
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"committedBinding", "conditions"} // not binding: the computelet's; not hostBinding: central's only
 	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch",
-		"conditions"} // not hostBinding: central's only; not authorization: nothing delivers it yet
+		"authorization", "conditions"} // not hostBinding: central's only
 )
 
 // copyResources are the copies the broker delivers and deletes.

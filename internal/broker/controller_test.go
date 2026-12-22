@@ -95,6 +95,7 @@ var _ = Describe("broker", func() {
 		replica := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key(name), replica)).To(Succeed())
 		Expect(testenv.Bind(ctx, pool, replica, host)).To(Succeed())
+		listHost(ctx, *replica.Spec.HostRef)
 		return replica.Spec.HostRef.UID
 	}
 
