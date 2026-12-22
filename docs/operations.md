@@ -244,7 +244,10 @@ lists what keeps its record's inventory quarantine on:
   silently: the host Lease keeps naming it (`runtime.ectobase.dev/journal`)
   until a cell admin removes that annotation, after which the host's
   operator runs `ectobase-computelet journal init` and restarts the
-  computelet.
+  computelet. Before that, stop the host's machines and unmap their
+  volumes: the new journal knows of no staged volume, so the computelet
+  never unstages an earlier one, nor reports it released, and the storage
+  provider's fence for it stands until the operator releases it there.
 
 A quarantine of `UnresolvedOperations` alone still lets an Active copy
 repeat an uncertain `Attach`, `Stage`, `CreateMachine` or power-on exactly,
@@ -266,6 +269,77 @@ To resolve an entry the computelet cannot:
 
 A foreign machine is removed by its operator through the runtime, never by
 the cell; the next inventory no longer lists it.
+
+## A volume that is not authorized
+
+A bound instance that stays `Ready=False/WaitingForAuthorization` waits for
+its volume provider to authorize the host. The Machine's
+`VolumesAuthorized=False` names the volume, and its reason is that of the
+central grant's `Authorized` condition. Core repeats the call, so most
+causes clear on their own:
+
+| Reason | What to do |
+|---|---|
+| `ProviderNotReady` | bring the storage provider's backend back |
+| `HostNotAuthorized` | the host is fenced at the storage: release the fence with the provider's own procedure, once nothing of the old epochs runs there |
+| `IntegrityIncident` | resolve the incident at the storage provider |
+| `PreviousBindingNotRevoked` | wait: the provider still excludes the host the volume was authorized for before. If it stays, look at the provider |
+| `StaleHostIncarnation`, `StaleBindingRevision`, `BindingRevisionConflict` | not repeated: the grant needs another host binding. Recover the Machine by hand (`compute.ectobase.dev/recover=<epoch>`) if none comes |
+
+A Machine that runs keeps its volumes, whatever the condition says.
+
+## A recovery that waits for the network
+
+A lost host's Machine whose interface requires host fencing recovers only
+after the network provider cut the host off. Otherwise the Machine shows
+`Recovery=False/FenceFailed` with `the lost host was not cut off at the
+network`, and one of two causes:
+
+- **`does not declare address-fencing`**: the recovery goes on once the
+  provider declares `eri.ectobase.dev/address-fencing` again.
+- **`names no address of the host`**: the host reported no storage address,
+  or a host that is not lost reports the same one. The Fence keeps the
+  addresses it was created with, so only the steps below help. Correct the
+  hosts' `--storage-address` as well.
+
+A change of the class does not help: the interface keeps the policy it was
+created with. To recover by hand:
+
+1. Make sure that the host is off, or disconnected from the network.
+   Nothing checks this. If it still runs, the same MAC and IP address are
+   in use twice.
+2. Ask for the recovery, and then delete the Fence of that epoch:
+
+   ```sh
+   kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
+   kubectl -n <namespace> delete fence <machine>.e<epoch>
+   ```
+
+   The annotation alone does not override the failed Fence. Once that is
+   deleted, the lifecycle controller creates it again with the reason
+   `Manual`. It names the lost host's addresses, so the storage, and a
+   network provider that can, still cut the host off; the network's entry
+   says whether it did. The Machine recovers either way.
+
+The host that was cut off takes no new Machine that needs the provider until
+the provider's fence of it ends, even once it is back:
+`HostScheduled=False/ProviderIneligible` names the provider, with
+`OutstandingHostFence` as its reason. The provider's operations guide says
+when a fence ends.
+
+## A network provider that was registered again
+
+A NetworkPlugin that was deleted and created under the same name is another
+provider. Grants of the earlier one show `Ready=False/NoProvider`; deleting
+them, and any Fence that covers them, waits. Nobody can confirm any more
+that their attachments are gone, so for each such grant:
+
+1. Make sure at the earlier provider's backend that the attachment is torn
+   down.
+2. Remove the finalizer `runtime.ectobase.dev/networkprovider` from the
+   grant.
+
+New Machines are served by the new provider.
 
 ## Restoring a cell's etcd
 
