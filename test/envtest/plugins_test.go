@@ -192,9 +192,9 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 	)
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
-	newClass := func(name, plugin string, selectors ...string) {
+	newClass := func(name, plugin string, hostFencing networkingv1alpha1.HostFencing, selectors ...string) {
 		c := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin, DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"}}}
+			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin, HostFencing: hostFencing, DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"}}}
 		for _, s := range selectors {
 			c.Spec.Selectors = append(c.Spec.Selectors, networkingv1alpha1.NetworkPluginSelector{CEL: &networkingv1alpha1.CELSelector{Expression: s}})
 		}
@@ -302,8 +302,8 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		testenv.CreateCell(ctx, central, sliceCell, map[string]string{"slice": "true"})
 		testnetwork.Start(central, centralCfg, "evpn.test")
 		routedNet = testnetwork.Start(central, centralCfg, "routed.test")
-		newClass("slice-evpn", "evpn.test", `plugin.attributes["evpn.test/fabric"].string == "default"`)
-		newClass("slice-routed", "routed.test")
+		newClass("slice-evpn", "evpn.test", networkingv1alpha1.HostFencingRequired, `plugin.attributes["evpn.test/fabric"].string == "default"`)
+		newClass("slice-routed", "routed.test", networkingv1alpha1.HostFencingRequired)
 
 		By("the slice cell, its broker, and three hosts: evpn only, routed only, both")
 		var cell *testenv.Cell
@@ -508,7 +508,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 
 	It("reports NoProvider for a grant whose plugin is registered and no networkprovider serves", func() {
 		testenv.RegisterNetworkPlugin(ctx, central, centralCfg, "ghost.test", "ghost.test")
-		newClass("slice-ghost", "ghost.test")
+		newClass("slice-ghost", "ghost.test", networkingv1alpha1.HostFencingNotRequired) // no provider declares anything for it
 		m := newMachine("ghosted", "slice-ghost")
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
