@@ -29,27 +29,31 @@ import (
 // and plugins they fake a provider of by hand.
 const TestProvider = "test-provider"
 
-// providerRoleBinding grants the suites' provider identities every right
+// ProviderRoleBinding grants the suites' provider identities every right
 // (the group system:serviceaccounts:ectobase-providers): kube-apiserver
 // lets their requests through, and central's ProviderWrites decides which
 // provider facts each may write.
-const providerRoleBinding = "ectobase-test-providers"
+const ProviderRoleBinding = "ectobase-test-providers"
 
 // ProviderIdentity returns a config that authenticates to central's
 // kube-apiserver, reached through admin, as the provider identity
-// ectobase-providers/<name> (a TokenRequest token; the namespace, the
-// ServiceAccount and the suites' provider rights are created if missing),
-// and the ServiceAccount's UID.
+// ectobase-providers/<name> (a TokenRequest token; the namespace, that of
+// the provider Leases, the ServiceAccount and the suites' provider rights
+// are created if missing), and the ServiceAccount's UID.
 func ProviderIdentity(ctx context.Context, admin *rest.Config, name string) (*rest.Config, types.UID) {
 	cs := kubernetes.NewForConfigOrDie(admin)
-	for _, create := range []func() error{
-		func() error {
-			_, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.ProviderNamespace}}, metav1.CreateOptions{})
+	namespace := func(name string) func() error {
+		return func() error {
+			_, err := cs.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
 			return err
-		},
+		}
+	}
+	for _, create := range []func() error{
+		namespace(runtimev1alpha1.ProviderNamespace),
+		namespace(runtimev1alpha1.DefaultProviderLeaseNamespace),
 		func() error {
 			_, err := cs.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
-				ObjectMeta: metav1.ObjectMeta{Name: providerRoleBinding},
+				ObjectMeta: metav1.ObjectMeta{Name: ProviderRoleBinding},
 				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
 				Subjects:   []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: providerprincipal.PrincipalGroup}},
 			}, metav1.CreateOptions{})
