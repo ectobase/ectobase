@@ -92,10 +92,10 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 // networks resolves m's interfaces at epoch (see ResolveNetworks): its
 // network grants are read past the cache (the one at epoch may have been
 // created a moment ago), its classes (see networkClass) only for the
-// interfaces no grant resolves, and with a class its NetworkPlugin, for its
-// UID. An interface that has no grant to copy, and whose class does not
-// exist or names a plugin that is not registered, is a *ClassNotFoundError
-// naming every such interface.
+// interfaces no grant resolves, and with a class its NetworkPlugin, past the
+// cache, for its UID. An interface that has no grant to copy, and whose class
+// does not exist or names a plugin that is not registered, is a
+// *ClassNotFoundError naming every such interface.
 //
 // The grants at epoch and at the epoch below are read by name first: a GET
 // past the cache is served from storage, while a List past the cache waits
@@ -161,7 +161,9 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 		}
 		if found {
 			plugin := &networkingv1alpha1.NetworkPlugin{}
-			if found, err = r.registered(ctx, plugin, class.Spec.Plugin); err != nil {
+			// Past the cache: the grant pins this UID for good, and one of an
+			// earlier registration would never be served.
+			if found, err = lookupIn(ctx, r.APIReader, plugin, client.ObjectKey{Name: class.Spec.Plugin}); err != nil {
 				return nil, fmt.Errorf("getting network plugin %q: %w", class.Spec.Plugin, err)
 			}
 			if found {
