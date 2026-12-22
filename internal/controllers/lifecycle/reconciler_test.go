@@ -5,6 +5,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -127,5 +128,56 @@ func TestCellLostIgnoresARecreatedCell(t *testing.T) {
 	}
 	if victim, _, err := r.cellLost(ctx, placed("c2")); err != nil || !victim {
 		t.Fatalf("cellLost of the recreated cell-a's own instance = %v, %v; want a victim", victim, err)
+	}
+}
+
+// TestCellLostFenceNeedsTheConfirmation: a CellLost Fence exists only while
+// the apiserver shows the instance's own cell Lost and its exclusion
+// confirmed for that loss, whatever the cache that triggered it shows: the
+// enforcers take the confirmation for the exclusion of the cell's hosts.
+func TestCellLostFenceNeedsTheConfirmation(t *testing.T) {
+	ctx := context.Background()
+	m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "m1"}, Status: computev1alpha1.MachineStatus{Epoch: 1}}
+	inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "i1",
+		Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"}, Epoch: 1,
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}}}
+	cell := func(uid types.UID, loss, confirmed string) *computev1alpha1.ComputeCell {
+		c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: uid}}
+		if loss != "" {
+			c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Message: computev1alpha1.LostMessage(loss, "expired")}}
+		}
+		if confirmed != "" {
+			c.Annotations = map[string]string{computev1alpha1.AnnotationExclusionConfirmed: confirmed}
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name          string
+		cell          *computev1alpha1.ComputeCell
+		fenced, holds bool
+	}{
+		{name: "confirmed", cell: cell("c1", "loss-1", "loss-1"), fenced: true},
+		{name: "not confirmed", cell: cell("c1", "loss-1", ""), holds: true},
+		{name: "another loss confirmed", cell: cell("c1", "loss-2", "loss-1"), holds: true},
+		{name: "readmitted since the cache was read", cell: cell("c1", "", "")},
+		{name: "readmitted, its loss confirmed before", cell: cell("c1", "", "loss-1")},
+		{name: "recreated under its name", cell: cell("c2", "loss-1", "loss-1")},
+		{name: "gone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithObjects(m.DeepCopy(), inst.DeepCopy())
+			if tc.cell != nil {
+				b.WithObjects(tc.cell)
+			}
+			c := b.Build()
+			f, err := (&Reconciler{Client: c, APIReader: c}).createFence(ctx, m, 1, runtimev1alpha1.FenceReasonCellLost)
+			if _, held := errors.AsType[*awaitingExclusion](err); held != tc.holds || err != nil && !held {
+				t.Fatalf("createFence: %v, want it held: %v", err, tc.holds)
+			}
+			if (f != nil) != tc.fenced {
+				t.Fatalf("createFence = %v, want a Fence: %v", f, tc.fenced)
+			}
+		})
 	}
 }

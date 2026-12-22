@@ -522,8 +522,9 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // short is fenced with the epoch), terminating ones included (they may still
 // be published), and, for a lost host (HostIsLost), the host addresses the
 // epoch's central instance reflects. It returns nil, and creates nothing, when
-// the Machine moved on or is gone. A Fence created meanwhile under the name is
-// returned.
+// the Machine moved on or is gone, or when reason is CellLost and the cell is
+// not Lost, its exclusion confirmed, as the apiserver shows it. A Fence
+// created meanwhile under the name is returned.
 func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, error) {
 	live := &computev1alpha1.Machine{}
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), live); err != nil {
@@ -556,12 +557,19 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 	}
 	// Nothing fences an epoch placed on a Lost cell before the operator
 	// confirmed its exclusion for that loss (M2), whatever the trigger.
-	if err := r.exclusionHold(ctx, live, epoch, nets.Items, vols.Items); err != nil {
+	confirmed, err := r.exclusionHold(ctx, live, epoch, nets.Items, vols.Items)
+	if err != nil {
 		return nil, err
+	}
+	if reason == runtimev1alpha1.FenceReasonCellLost && !confirmed {
+		// The cell the cache shows Lost is not any more (readmitted, or gone):
+		// nothing is lost, and nobody confirmed its exclusion, for which the
+		// enforcers take a CellLost Fence. The cache's catching up enqueues
+		// the Machine.
+		return nil, nil
 	}
 	var addresses, shared []string
 	if HostIsLost(reason) {
-		var err error
 		if addresses, shared, err = r.hostAddresses(ctx, live, epoch); err != nil {
 			return nil, err
 		}

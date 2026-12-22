@@ -38,14 +38,18 @@ func (a *awaitingExclusion) Error() string {
 // past the cache, by name and UID. Every recovery entry point that fences
 // goes through createFence, so none moves a Machine off a Lost cell without
 // the confirmation; a Fence that exists already completes as it would.
+// confirmed reports whether the epoch's instance is on a cell that is Lost
+// and whose exclusion for that loss is confirmed, as the apiserver shows it.
 func (r *Reconciler) exclusionHold(ctx context.Context, m *computev1alpha1.Machine, epoch int64,
-	nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) error {
+	nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) (confirmed bool, err error) {
+	var own *runtimev1alpha1.CellObjectReference
 	var refs []*runtimev1alpha1.CellObjectReference
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}, inst); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
+		return false, fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
 	} else if err == nil && inst.Spec.MachineRef.UID == m.UID && inst.Spec.Epoch == epoch {
-		refs = append(refs, inst.Spec.CellRef)
+		own = inst.Spec.CellRef
+		refs = append(refs, own)
 	}
 	for i := range nets {
 		refs = append(refs, nets[i].Spec.CellRef)
@@ -64,14 +68,17 @@ func (r *Reconciler) exclusionHold(ctx context.Context, m *computev1alpha1.Machi
 			if client.IgnoreNotFound(err) == nil {
 				continue
 			}
-			return fmt.Errorf("reading cell %s: %w", ref.Name, err)
+			return false, fmt.Errorf("reading cell %s: %w", ref.Name, err)
 		}
 		if cell.UID != ref.UID || !meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost) {
 			continue
 		}
 		if !computev1alpha1.ExclusionConfirmed(cell) {
-			return &awaitingExclusion{cell: cell.Name, loss: computev1alpha1.LossID(cell)}
+			return false, &awaitingExclusion{cell: cell.Name, loss: computev1alpha1.LossID(cell)}
+		}
+		if own != nil && *ref == *own {
+			confirmed = true
 		}
 	}
-	return nil
+	return confirmed, nil
 }
