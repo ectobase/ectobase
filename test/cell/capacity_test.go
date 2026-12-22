@@ -500,7 +500,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 			g.Expect(allocated).To(BeEquivalentTo(3), "a and b bound, x queued")
 		}).Should(Succeed())
 
-		By("b's power-on is refused (AllocationMissing), while a keeps running")
+		By("b's power-on is refused, for the missing entry or, once an inventory told of b, the quarantine; a keeps running")
 		n := len(comp.Calls())
 		Eventually(func() error {
 			b := get(ctx, Default, "b15")
@@ -510,7 +510,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		Eventually(func(g Gomega) {
 			c := ready(ctx, g, "b15")
 			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonAllocationMissing))
+			g.Expect(c.Reason).To(BeElementOf(runtimev1alpha1.ReasonAllocationMissing, runtimev1alpha1.ReasonAllocationQuarantined))
 		}).WithTimeout(time.Minute).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(callsOf(n, "b15")).NotTo(ContainElement(HavePrefix("UpdatePower")), "b's power-on is not made")
