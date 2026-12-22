@@ -82,10 +82,9 @@ func PromoteVolumeRequest(va *runtimev1alpha1.VolumeAttachment) (*volumepluginv1
 }
 
 // StagedVolumes returns vols with the device of every volume staged holds,
-// by name, replaced by its staged device: the machine reaches a staged
-// volume through what the VolumePlugin made of it (for provider-ceph, a
-// vhost-user-blk socket), not natively. Everything else, the boot order
-// included, is kept. vols is not changed.
+// by name, replaced by its staged device: the machine reaches every granted
+// volume through what the VolumePlugin made of it, never by its connection.
+// Everything else, the boot order included, is kept. vols is not changed.
 func StagedVolumes(vols []*machinev1alpha1.Volume, staged map[string]*corev1alpha1.VolumeDevice) []*machinev1alpha1.Volume {
 	out := make([]*machinev1alpha1.Volume, 0, len(vols))
 	for _, v := range vols {

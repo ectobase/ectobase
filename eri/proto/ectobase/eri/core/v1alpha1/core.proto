@@ -117,7 +117,9 @@ message VolumeDevice {
   oneof kind {
     string block_path = 1;
     string vhost_user_blk_socket = 2;
-    // connection is consumed natively by the hypervisor (e.g. rbd).
+    // connection is for a hypervisor that opens the volume itself. Core's
+    // computelet sends none: every volume is staged by a VolumePlugin, and
+    // the machine gets the staged device.
     VolumeConnection connection = 3;
     EmptyDisk empty_disk = 4;
   }

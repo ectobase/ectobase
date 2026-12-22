@@ -45,11 +45,14 @@ const (
 // MachineRuntime runs VMs on a host. It receives concrete devices and never
 // interprets another provider's context. Node tier: it never fences.
 //
-// Credentials. The credential of a volume consumed natively
-// (Volume.device.connection.credential) is secret (it is debug_redact). A
-// MachineRuntime hands it to the hypervisor, and keeps it only as long as,
-// and where, the machine needs it: it never persists it beyond that, never
-// logs it, and never echoes it in an error or in MigrationStatus.message.
+// Credentials. Core's computelet gives a MachineRuntime no volume
+// credential: a VolumePlugin gets it, and the machine gets the staged
+// device. A caller that passes a connection instead gives its credential
+// (Volume.device.connection.credential), which is secret (it is
+// debug_redact). A MachineRuntime hands it to the hypervisor, and keeps it
+// only as long as, and where, the machine needs it: it never persists it
+// beyond that, never logs it, and never echoes it in an error or in
+// MigrationStatus.message.
 // The observed volumes of GetMachine and ListMachines may carry the device
 // as given, so a caller must not log or persist a Machine as is either.
 // protobuf-go (v1.36) does not redact String() itself.
@@ -330,11 +333,14 @@ type MachineRuntime_ExecClient = grpc.BidiStreamingClient[ExecRequest, ExecRespo
 // MachineRuntime runs VMs on a host. It receives concrete devices and never
 // interprets another provider's context. Node tier: it never fences.
 //
-// Credentials. The credential of a volume consumed natively
-// (Volume.device.connection.credential) is secret (it is debug_redact). A
-// MachineRuntime hands it to the hypervisor, and keeps it only as long as,
-// and where, the machine needs it: it never persists it beyond that, never
-// logs it, and never echoes it in an error or in MigrationStatus.message.
+// Credentials. Core's computelet gives a MachineRuntime no volume
+// credential: a VolumePlugin gets it, and the machine gets the staged
+// device. A caller that passes a connection instead gives its credential
+// (Volume.device.connection.credential), which is secret (it is
+// debug_redact). A MachineRuntime hands it to the hypervisor, and keeps it
+// only as long as, and where, the machine needs it: it never persists it
+// beyond that, never logs it, and never echoes it in an error or in
+// MigrationStatus.message.
 // The observed volumes of GetMachine and ListMachines may carry the device
 // as given, so a caller must not log or persist a Machine as is either.
 // protobuf-go (v1.36) does not redact String() itself.

@@ -795,7 +795,9 @@ type VolumeDevice_VhostUserBlkSocket struct {
 }
 
 type VolumeDevice_Connection struct {
-	// connection is consumed natively by the hypervisor (e.g. rbd).
+	// connection is for a hypervisor that opens the volume itself. Core's
+	// computelet sends none: every volume is staged by a VolumePlugin, and
+	// the machine gets the staged device.
 	Connection *VolumeConnection `protobuf:"bytes,3,opt,name=connection,proto3,oneof"`
 }
 

@@ -26,9 +26,11 @@
 // create and update on Leases in its leader-election namespace.
 //
 // A published VolumeAttachment's status.context is the encoded
-// VolumeConnection, its per-attachment credential included. It is persisted
-// in etcd by design, in central and in the pool copy, as that is how the
-// computelet gets the connection, so read access to VolumeAttachment status
-// must be granted only to the managers that need it (the volumeprovider, the
-// broker and the computelet), never to a generic read-only role.
+// VolumeConnection, without a credential: an answer of Publish that carries
+// one is refused. The credential is in status.authorization, for one host
+// binding (AuthorizeHost). It is persisted in etcd by design, in central and
+// in the cell's copy, as that is how the computelet gets it, so read access
+// to VolumeAttachments must be granted only to the managers that need it
+// (the volumeprovider, the broker and the computelet), never to a generic
+// read-only role.
 package volumeprovider
