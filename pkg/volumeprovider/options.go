@@ -68,6 +68,14 @@ type Options struct {
 	// LeaderElectionNamespace holds the leader-election Lease. Default
 	// DefaultLeaderElectionNamespace.
 	LeaderElectionNamespace string
+	// ProviderLeaseNamespace holds the provider Lease
+	// (runtimev1alpha1.VolumeProviderLeaseName of the pool), renewed while
+	// this volumeprovider leads. It must equal central's
+	// --provider-lease-namespace: central takes the reports of a provider
+	// without a live one for stale. Default
+	// runtimev1alpha1.DefaultProviderLeaseNamespace. RBAC: get, create,
+	// update, patch of that Lease, by its name.
+	ProviderLeaseNamespace string
 	// MetricsBindAddress is where the volumeprovider serves metrics; "0" or
 	// empty disables them.
 	MetricsBindAddress string
@@ -111,6 +119,9 @@ func (o *Options) complete() error {
 	}
 	if o.LeaderElectionNamespace == "" {
 		o.LeaderElectionNamespace = DefaultLeaderElectionNamespace
+	}
+	if o.ProviderLeaseNamespace == "" {
+		o.ProviderLeaseNamespace = runtimev1alpha1.DefaultProviderLeaseNamespace
 	}
 	if o.MetricsBindAddress == "" {
 		o.MetricsBindAddress = "0"

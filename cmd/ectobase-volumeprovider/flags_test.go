@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 )
 
@@ -38,6 +39,9 @@ func TestParseFlags(t *testing.T) {
 	if o.DisableLeaderElection || o.LeaderElectionNamespace != volumeprovider.DefaultLeaderElectionNamespace {
 		t.Errorf("leader election disabled %v, namespace %q; want on by default", o.DisableLeaderElection, o.LeaderElectionNamespace)
 	}
+	if o.ProviderLeaseNamespace != runtimev1alpha1.DefaultProviderLeaseNamespace {
+		t.Errorf("provider Lease namespace %q, want the default", o.ProviderLeaseNamespace)
+	}
 	if c.volumeRuntime != "unix:///run/ectobase/ceph.sock" {
 		t.Errorf("endpoint %q", c.volumeRuntime)
 	}
@@ -57,13 +61,14 @@ func TestParseFlags(t *testing.T) {
 func TestParseFlagsRejects(t *testing.T) {
 	base := []string{"--pool=vpool-a", "--provisioner=p", "--capacity=1Ti"}
 	tests := map[string][]string{
-		"no pool":            {"--provisioner=p", "--capacity=1Ti"},
-		"no provisioner":     {"--pool=vpool-a", "--capacity=1Ti"},
-		"no capacity":        {"--pool=vpool-a", "--provisioner=p"},
-		"bad capacity":       append(base, "--capacity=lots"),
-		"bad pool label":     append(base, "--pool-labels=zone"),
-		"bad reachable-from": append(base, "--reachable-from=zone in a"),
-		"unknown flag":       append(base, "--bogus"),
+		"no pool":                     {"--provisioner=p", "--capacity=1Ti"},
+		"no provisioner":              {"--pool=vpool-a", "--capacity=1Ti"},
+		"no capacity":                 {"--pool=vpool-a", "--provisioner=p"},
+		"bad capacity":                append(base, "--capacity=lots"),
+		"bad pool label":              append(base, "--pool-labels=zone"),
+		"bad reachable-from":          append(base, "--reachable-from=zone in a"),
+		"no provider Lease namespace": append(base, "--provider-lease-namespace="),
+		"unknown flag":                append(base, "--bogus"),
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {

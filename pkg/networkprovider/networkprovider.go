@@ -50,7 +50,8 @@ func New(opts Options) (*NetworkProvider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating the networkprovider's manager: %w", err)
 	}
-	eps := &endpoint{conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout}
+	eps := &endpoint{client: mgr.GetClient(), reader: mgr.GetAPIReader(), plugin: opts.Plugin,
+		conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout}
 	if err := mgr.Add(eps); err != nil {
 		return nil, fmt.Errorf("adding the endpoint check: %w", err)
 	}
@@ -78,7 +79,9 @@ func New(opts Options) (*NetworkProvider, error) {
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
 	}
-	if err := mgr.Add(&providerLease{client: mgr.GetClient(), plugin: opts.Plugin, namespace: opts.ProviderLeaseNamespace, holder: holderIdentity()}); err != nil {
+	lease := &providerreport.Lease{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),
+		Namespace: opts.ProviderLeaseNamespace, Name: runtimev1alpha1.ProviderLeaseName(opts.Plugin)}
+	if err := mgr.Add(lease); err != nil {
 		return nil, fmt.Errorf("adding the provider Lease: %w", err)
 	}
 	// The plugin's readiness per host incarnation (design §4.26, plan B
@@ -108,6 +111,7 @@ func New(opts Options) (*NetworkProvider, error) {
 			resp, err := backend.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
 			return resp.GetHosts(), err
 		},
+		Advance:     lease.Advance,
 		Resync:      opts.ResyncInterval,
 		CallTimeout: opts.CallTimeout,
 	}).SetupWithManager(mgr, "networkprovider-reports"); err != nil {

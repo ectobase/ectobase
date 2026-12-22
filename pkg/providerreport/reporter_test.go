@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -26,51 +27,137 @@ import (
 	"github.com/ectobase/ectobase/pkg/providerreport"
 )
 
-// TestReporterDiscoveryFailure (design §4.26; the PoC's three states): a
-// provider that does not implement AssessHosts writes nothing (state 1); a
-// failed assessment of any other kind is written Ready=Unknown with no
-// declaration, so a provider required to report keeps blocking (state 3),
-// never falling back.
-func TestReporterDiscoveryFailure(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	rep := &runtimev1alpha1.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: "u1.volumepool.pool-a", Labels: map[string]string{"p": "a"}, Generation: 1},
+func report(host string) *runtimev1alpha1.HostProviderStatus {
+	return &runtimev1alpha1.HostProviderStatus{
+		ObjectMeta: metav1.ObjectMeta{Name: host + ".volumepool.pool-a", Labels: map[string]string{"p": "a"}, Generation: 1},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{ReadinessRequired: true,
-			HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: "u1"},
+			HostRef:     runtimev1alpha1.HostReference{Name: "h-" + host, UID: types.UID(host)},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-a"}},
-	}
-	var applied []*runtimeac.HostProviderStatusApplyConfiguration
-	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(rep).WithInterceptorFuncs(interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-			applied = append(applied, obj.(*runtimeac.HostProviderStatusApplyConfiguration))
-			return nil
-		},
-	}).Build()
-	var answer error
-	r := &providerreport.Reporter{Client: c, Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a",
-		Selector: labels.SelectorFromSet(labels.Set{"p": "a"}),
-		UID:      func(context.Context) (types.UID, error) { return "pool-a", nil },
-		Assess: func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
-			return nil, answer
-		},
-		Resync: time.Second, CallTimeout: time.Second}
-
-	answer = status.Error(codes.Unimplemented, "no AssessHosts")
-	if _, err := r.Reconcile(t.Context(), reconcileRequest()); err != nil || len(applied) != 0 {
-		t.Fatalf("Unimplemented: err %v, %d writes, want none", err, len(applied))
-	}
-	answer = errors.New("unreachable")
-	if _, err := r.Reconcile(t.Context(), reconcileRequest()); err != nil || len(applied) != 1 {
-		t.Fatalf("unreachable: err %v, %d writes, want one", err, len(applied))
-	}
-	s := applied[0].Status
-	if s.ExclusionGuarantee != nil || len(s.Conditions) != 1 || *s.Conditions[0].Status != metav1.ConditionUnknown ||
-		*s.Conditions[0].Reason != runtimev1alpha1.ReasonProviderUnavailable {
-		t.Fatalf("unreachable: status %+v, want Ready Unknown/ProviderUnavailable and no declaration", s)
 	}
 }
 
-func reconcileRequest() ctrl.Request { return ctrl.Request{} }
+func ready(host string) *corev1alpha1.HostReadiness {
+	return &corev1alpha1.HostReadiness{Host: &corev1alpha1.HostIncarnation{Uid: host}, Ready: true, ExclusionGuarantee: true, FenceIntegrityHealthy: true}
+}
+
+// TestRounds: a round is complete, and advances the assessment sequence,
+// once every report was assessed and written. That the backend is
+// unavailable is an answer; a call that hangs, AssessHosts unimplemented, a
+// host left out, a failed write and an unregistered provider are not. A
+// report is written whenever there is something to say: Unknown for a
+// failed assessment, never a fallback.
+func TestRounds(t *testing.T) {
+	type assess = func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error)
+	both := func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+		return []*corev1alpha1.HostReadiness{ready("u1"), ready("u2")}, nil
+	}
+	fails := func(err error) assess {
+		return func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+			return nil, err
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		assess       assess
+		noHosts      bool
+		unregistered bool
+		failWrite    string
+		complete     bool
+		writes       int
+	}{
+		{name: "every host assessed", assess: both, complete: true, writes: 2},
+		{name: "no host", noHosts: true, complete: true},
+		{name: "the backend is unavailable", assess: fails(status.Error(codes.Unavailable, "down")), complete: true, writes: 2},
+		{name: "another error", assess: fails(errors.New("broken")), complete: true, writes: 2},
+		{name: "a hung call", writes: 2, assess: func(ctx context.Context, _ []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+			<-ctx.Done()
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}},
+		{name: "the backend's own deadline", assess: fails(status.Error(codes.DeadlineExceeded, "slow")), writes: 2},
+		{name: "unimplemented", assess: fails(status.Error(codes.Unimplemented, "no AssessHosts"))},
+		{name: "a host left out", writes: 1, assess: func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+			return []*corev1alpha1.HostReadiness{ready("u1")}, nil
+		}},
+		{name: "a failed write leaves the other report's alone", assess: both, failWrite: "u1.volumepool.pool-a", writes: 1},
+		{name: "an unregistered provider", assess: both, unregistered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			b := crfake.NewClientBuilder().WithScheme(scheme)
+			if !tc.noHosts {
+				b = b.WithObjects(report("u1"), report("u2"))
+			}
+			var applied []*runtimeac.HostProviderStatusApplyConfiguration
+			c := b.WithInterceptorFuncs(interceptor.Funcs{
+				SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+					o := obj.(*runtimeac.HostProviderStatusApplyConfiguration)
+					if *o.Name == tc.failWrite {
+						return errors.New("refused")
+					}
+					applied = append(applied, o)
+					return nil
+				},
+			}).Build()
+			uid, advanced := types.UID("pool-a"), 0
+			if tc.unregistered {
+				uid = ""
+			}
+			r := &providerreport.Reporter{Client: c, Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a",
+				Selector: labels.SelectorFromSet(labels.Set{"p": "a"}),
+				UID:      func(context.Context) (types.UID, error) { return uid, nil },
+				Assess:   tc.assess,
+				Advance:  func(context.Context) error { advanced++; return nil },
+				Resync:   time.Minute, CallTimeout: 50 * time.Millisecond}
+			res, err := r.Reconcile(t.Context(), ctrl.Request{})
+			if err != nil || res.RequeueAfter != providerreport.MaxResync {
+				t.Fatalf("Reconcile = %v, %v, want the next round after %v", res, err, providerreport.MaxResync)
+			}
+			if got := advanced == 1; got != tc.complete {
+				t.Errorf("the sequence advanced %d times, want complete %v", advanced, tc.complete)
+			}
+			if len(applied) != tc.writes {
+				t.Errorf("%d writes, want %d", len(applied), tc.writes)
+			}
+		})
+	}
+}
+
+// TestOutageChangesOnlyReady: a failed assessment keeps the declaration, the
+// fence integrity and the open incidents, and turns Ready Unknown.
+func TestOutageChangesOnlyReady(t *testing.T) {
+	before := metav1.NewTime(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
+	rep := report("u1")
+	rep.Status = runtimev1alpha1.HostProviderStatusStatus{
+		ExclusionGuarantee: runtimev1alpha1.ExclusionProvided,
+		Conditions: []metav1.Condition{
+			{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: before},
+			{Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonFenceIncident, LastTransitionTime: before},
+		},
+		Incidents: []runtimev1alpha1.ProviderIncident{{ID: "i-1", Scope: runtimev1alpha1.IncidentScopeHost}},
+	}
+	s := providerreport.Status(rep, nil, errors.New("unreachable"), metav1.NewTime(before.Add(time.Hour)))
+	if s.ExclusionGuarantee == nil || *s.ExclusionGuarantee != runtimev1alpha1.ExclusionProvided {
+		t.Errorf("exclusionGuarantee = %v, want it kept", s.ExclusionGuarantee)
+	}
+	if len(s.Incidents) != 1 || *s.Incidents[0].ID != "i-1" {
+		t.Errorf("incidents = %v, want them kept", s.Incidents)
+	}
+	var got []metav1.Condition
+	for _, c := range s.Conditions {
+		got = append(got, metav1.Condition{Type: *c.Type, Status: *c.Status, Reason: *c.Reason, LastTransitionTime: *c.LastTransitionTime})
+	}
+	if c := meta.FindStatusCondition(got, runtimev1alpha1.ConditionProviderReady); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != runtimev1alpha1.ReasonProviderUnavailable {
+		t.Errorf("Ready = %+v, want Unknown/ProviderUnavailable", c)
+	}
+	if c := meta.FindStatusCondition(got, runtimev1alpha1.ConditionFenceIntegrityHealthy); c == nil || c.Status != metav1.ConditionFalse || !c.LastTransitionTime.Equal(&before) {
+		t.Errorf("FenceIntegrityHealthy = %+v, want it kept", c)
+	}
+
+	// Never assessed: nothing to keep, so no guarantee is made up.
+	if s := providerreport.Status(report("u2"), nil, errors.New("unreachable"), before); s.ExclusionGuarantee != nil || len(s.Conditions) != 1 {
+		t.Errorf("status of an unassessed report %+v, want only Ready", s)
+	}
+}

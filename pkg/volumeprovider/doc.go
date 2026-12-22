@@ -18,7 +18,12 @@
 // A Volume with a source is imported (docs/oci-disk-artifact.md): its pull
 // Secret is read past the cache from the Volume's namespace, so in central
 // the volumeprovider needs get on Secrets, besides its storage and runtime
-// objects.
+// objects. Central's chart has the rights on those as ClusterRole
+// ectobase-volume-provider. The volumeprovider also needs get, create, update
+// and patch on its provider Lease, volume-pool.<pool>, by name (it is created
+// by a server-side apply, which RBAC does restrict by name), in the provider
+// Lease namespace, which must be central's --provider-lease-namespace, and
+// create and update on Leases in its leader-election namespace.
 //
 // A published VolumeAttachment's status.context is the encoded
 // VolumeConnection, its per-attachment credential included. It is persisted

@@ -9,10 +9,16 @@
 // failed assessment is Ready=Unknown/ProviderUnavailable, which blocks
 // every placement needing the provider, as an undeclared exclusion
 // guarantee does.
+//
+// It also keeps the provider's Lease (Lease), by which central tells three
+// facts apart: the Lease is renewed (a process runs), its assessment
+// sequence advances (its assessments progress), and a report is Ready (the
+// backend serves the host).
 package providerreport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -54,9 +60,13 @@ type Reporter struct {
 	UID func(context.Context) (types.UID, error)
 	// Assess asks the backend about the hosts.
 	Assess func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error)
-	// Resync is how often the hosts are assessed again.
+	// Advance raises the provider's assessment sequence, after a complete
+	// round (Lease.Advance).
+	Advance func(context.Context) error
+	// Resync is how often the hosts are assessed again, at least every
+	// MaxResync.
 	Resync time.Duration
-	// CallTimeout bounds one assessment.
+	// CallTimeout bounds one assessment, by MaxCallTimeout at most.
 	CallTimeout time.Duration
 	Now         func() metav1.Time
 }
@@ -68,16 +78,35 @@ func (r *Reporter) now() metav1.Time {
 	return metav1.Now()
 }
 
-// Reconcile assesses every report of the provider and writes each status.
+// Reconcile runs one round: it assesses every report of the provider and
+// writes each status, then, when the round is complete, advances the
+// provider's assessment sequence. A round is complete once every report was
+// assessed and written. That the backend is unavailable is an answer; a
+// call that got none in time, one the provider does not implement, and a
+// write that failed are not. An incomplete round is logged and tried again
+// after Resync, without backoff: the sequence shows how long that lasts.
 func (r *Reporter) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	result := ctrl.Result{RequeueAfter: r.Resync}
+	complete, err := r.round(ctx)
+	if err == nil && complete {
+		err = r.Advance(ctx)
+	}
+	if err != nil && ctx.Err() == nil {
+		ctrl.LoggerFrom(ctx).Error(err, "the round of host assessments is incomplete", "provider", r.Name)
+	}
+	return ctrl.Result{RequeueAfter: min(r.Resync, MaxResync)}, nil
+}
+
+// round assesses and writes every report of the provider, and reports
+// whether it did both for each. One report's failed write leaves the
+// others' alone.
+func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 	uid, err := r.UID(ctx)
 	if err != nil || uid == "" {
-		return result, err
+		return false, err
 	}
 	all := &runtimev1alpha1.HostProviderStatusList{}
 	if err := r.List(ctx, all, client.MatchingLabelsSelector{Selector: r.Selector}); err != nil {
-		return ctrl.Result{}, err
+		return false, err
 	}
 	var reports []*runtimev1alpha1.HostProviderStatus
 	var targets []*corev1alpha1.HostTarget
@@ -93,41 +122,51 @@ func (r *Reporter) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, 
 		})
 	}
 	if len(reports) == 0 {
-		return result, nil
+		return true, nil
 	}
-	actx, cancel := context.WithTimeout(ctx, r.CallTimeout)
+	actx, cancel := context.WithTimeout(ctx, min(r.CallTimeout, MaxCallTimeout))
 	assessed, err := r.Assess(actx, targets)
+	unanswered := err != nil && (actx.Err() != nil || status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Canceled)
 	cancel()
 	if status.Code(err) == codes.Unimplemented {
 		// The provider does not support readiness (state 1): it writes no
 		// report. Whether a placement needs one is the registration's
 		// HostReadiness, never this answer: a required provider's reports
 		// stay unassessed, and block.
-		return result, nil
+		return false, nil
 	}
 	byUID := map[string]*corev1alpha1.HostReadiness{}
 	for _, a := range assessed {
 		byUID[a.GetHost().GetUid()] = a
 	}
 	now := r.now()
+	var errs []error
+	if unanswered {
+		errs = append(errs, fmt.Errorf("no answer to the assessment: %w", err))
+	}
 	for _, rep := range reports {
 		a := byUID[string(rep.Spec.HostRef.UID)]
 		if err == nil && a == nil {
-			continue // not assessed: the report stays as it was
+			// The report stays as it was.
+			errs = append(errs, fmt.Errorf("the provider did not assess host %s", rep.Spec.HostRef.Name))
+			continue
 		}
 		obj := runtimeac.HostProviderStatus(rep.Name).WithUID(rep.UID).WithStatus(Status(rep, a, err, now))
 		if werr := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); client.IgnoreNotFound(werr) != nil {
-			return ctrl.Result{}, fmt.Errorf("reporting on host %s: %w", rep.Spec.HostRef.Name, werr)
+			errs = append(errs, fmt.Errorf("reporting on host %s: %w", rep.Spec.HostRef.Name, werr))
 		}
 	}
-	return result, nil
+	return len(errs) == 0, errors.Join(errs...)
 }
 
 // Status is rep's status for the assessment a, or for the failed
 // assessment err: the Host incarnation and generation the provider
 // assessed, Ready with its reason, the declaration, and, when the provider
 // gives an exclusion guarantee, FenceIntegrityHealthy with the open
-// incidents. A condition keeps its transition time while its status holds.
+// incidents. A failed assessment changes only Ready, to Unknown: the
+// declaration is what the provider supports, whatever its backend does now,
+// and the incidents stay open until the provider says otherwise. A
+// condition keeps its transition time while its status holds.
 func Status(rep *runtimev1alpha1.HostProviderStatus, a *corev1alpha1.HostReadiness, err error, now metav1.Time) *runtimeac.HostProviderStatusStatusApplyConfiguration {
 	s := runtimeac.HostProviderStatusStatus().WithObservedHostUID(rep.Spec.HostRef.UID).WithObservedGeneration(rep.Generation)
 	condition := func(typ string, status metav1.ConditionStatus, reason, message string) *metav1ac.ConditionApplyConfiguration {
@@ -138,9 +177,18 @@ func Status(rep *runtimev1alpha1.HostProviderStatus, a *corev1alpha1.HostReadine
 		return metav1ac.Condition().WithType(typ).WithStatus(status).WithReason(reason).WithMessage(message).WithLastTransitionTime(since)
 	}
 	if err != nil {
-		// No declaration either: undeclared blocks as Unknown does.
-		return s.WithConditions(condition(runtimev1alpha1.ConditionProviderReady, metav1.ConditionUnknown,
+		s.WithConditions(condition(runtimev1alpha1.ConditionProviderReady, metav1.ConditionUnknown,
 			runtimev1alpha1.ReasonProviderUnavailable, fmt.Sprintf("the provider could not assess the host: %v", err)))
+		if g := rep.Status.ExclusionGuarantee; g != "" {
+			s.WithExclusionGuarantee(g)
+		}
+		if c := meta.FindStatusCondition(rep.Status.Conditions, runtimev1alpha1.ConditionFenceIntegrityHealthy); c != nil {
+			s.WithConditions(condition(c.Type, c.Status, c.Reason, c.Message))
+		}
+		for _, in := range rep.Status.Incidents {
+			s.WithIncidents(runtimeac.ProviderIncident().WithID(in.ID).WithScope(in.Scope))
+		}
+		return s
 	}
 	ready, reason := metav1.ConditionTrue, "Ready"
 	if !a.GetReady() {

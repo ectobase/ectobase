@@ -92,10 +92,11 @@ type Options struct {
 	// ProviderLeaseNamespace holds the provider Lease
 	// (runtimev1alpha1.ProviderLeaseName of the plugin served), renewed while
 	// this networkprovider leads: central reports grants of a plugin without a
-	// live one NoProvider. It must equal central's --provider-lease-namespace,
-	// where the controller manager looks for the Lease. Default
+	// live one NoProvider, and takes its reports for stale. It must equal
+	// central's --provider-lease-namespace, where the controller manager
+	// looks for the Lease. Default
 	// runtimev1alpha1.DefaultProviderLeaseNamespace. RBAC: get, create,
-	// update, patch of Leases there.
+	// update, patch of that Lease, by its name.
 	ProviderLeaseNamespace string
 	// MetricsBindAddress is where the networkprovider serves metrics; "0" or
 	// empty disables them.

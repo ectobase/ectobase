@@ -18,11 +18,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -86,7 +88,10 @@ func newBackend() *backend {
 
 // start runs a networkprovider for b against central until the spec ends: a
 // 1s resync, no leader election. mutate adjusts its options.
-func (b *backend) start(mutate ...func(*networkprovider.Options)) {
+func (b *backend) start(mutate ...func(*networkprovider.Options)) { b.run(mutate...) }
+
+// run is start, and returns what stops the networkprovider before the end.
+func (b *backend) run(mutate ...func(*networkprovider.Options)) (stop func()) {
 	opts := networkprovider.Options{
 		Plugin:                b.plugin,
 		Hooks:                 b.hooks,
@@ -110,10 +115,29 @@ func (b *backend) start(mutate ...func(*networkprovider.Options)) {
 		defer close(done)
 		Expect(networkprovider.Run(pctx, opts)).To(Succeed())
 	}()
-	DeferCleanup(func() {
+	stop = func() {
 		cancel()
 		<-done
-	})
+	}
+	DeferCleanup(stop)
+	return stop
+}
+
+// newReport creates, as central does, the report of plugin on a fresh host.
+func newReport(plugin *networkingv1alpha1.NetworkPlugin) *runtimev1alpha1.HostProviderStatus {
+	host := uuid.NewUUID()
+	r := &runtimev1alpha1.HostProviderStatus{
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderNetworkPlugin, plugin.UID),
+			Labels: map[string]string{runtimev1alpha1.LabelProvider: plugin.Name, runtimev1alpha1.LabelCell: "pool-x"}},
+		Spec: runtimev1alpha1.HostProviderStatusSpec{
+			HostRef:     runtimev1alpha1.HostReference{Name: "h-" + string(host)[:8], UID: host},
+			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: plugin.Name, UID: plugin.UID},
+			Addresses:   []string{"192.0.2.1"},
+		},
+	}
+	Expect(central.Create(ctx, r)).To(Succeed())
+	DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, r)) })
+	return r
 }
 
 // subject is the ERI subject of Machine m-<machine>'s eth0.

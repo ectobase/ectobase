@@ -40,9 +40,10 @@ type VolumeProvider struct {
 // is ready.
 //
 // Readiness and capabilities are one state, recorded and read together: a
-// failed check clears the capabilities in the same store that makes the
-// endpoint not ready, so no reconcile sees a ready endpoint without its
-// capabilities (and refuses a sourced Volume for it).
+// failed check stores none in the same store that makes the endpoint not
+// ready, so no reconcile sees a ready endpoint without its capabilities
+// (and refuses a sourced Volume for it). What the pool advertises is kept
+// apart, on its status (PoolStatus).
 type endpoints struct {
 	state atomic.Pointer[endpointState]
 }
@@ -103,6 +104,11 @@ func New(opts Options) (*VolumeProvider, error) {
 	}).SetupWithManager(mgr, kick); err != nil {
 		return nil, fmt.Errorf("setting up the pool reporter: %w", err)
 	}
+	lease := &providerreport.Lease{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),
+		Namespace: opts.ProviderLeaseNamespace, Name: runtimev1alpha1.VolumeProviderLeaseName(opts.Pool)}
+	if err := mgr.Add(lease); err != nil {
+		return nil, fmt.Errorf("adding the provider Lease: %w", err)
+	}
 	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(opts.VolumeRuntime)
 	if err := (&volumeReconciler{
 		Client:      mgr.GetClient(),
@@ -154,6 +160,7 @@ func New(opts Options) (*VolumeProvider, error) {
 			resp, err := backend.AssessHosts(ctx, &volumeruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
 			return resp.GetHosts(), err
 		},
+		Advance:     lease.Advance,
 		Resync:      opts.ResyncInterval,
 		CallTimeout: opts.CallTimeout,
 	}).SetupWithManager(mgr, "volumeprovider-reports"); err != nil {
