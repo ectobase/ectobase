@@ -94,9 +94,10 @@ type VolumeRuntimeClient interface {
 	// CreateVolume of the same volume_id creates a new volume and starts a new
 	// import, from scratch.
 	DeleteVolume(ctx context.Context, in *DeleteVolumeRequest, opts ...grpc.CallOption) (*DeleteVolumeResponse, error)
-	// Publish grants an attachment access and returns its per-attachment
-	// connection. A volume that is not VOLUME_STATE_READY is refused with
-	// FailedPrecondition.
+	// Publish makes an attachment a holder of the volume and returns its
+	// per-attachment connection, without a credential: no host can use the
+	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
+	// refused with FailedPrecondition.
 	Publish(ctx context.Context, in *PublishRequest, opts ...grpc.CallOption) (*PublishResponse, error)
 	// AuthorizeHost permits a published attachment on the one host its cell
 	// committed it to, and answers the credential for that binding. It is
@@ -124,6 +125,8 @@ type VolumeRuntimeClient interface {
 	//     revocation; one that may have been used needs the exclusion too.
 	//     Until then PREVIOUS_BINDING_NOT_REVOKED: no credential is issued,
 	//     the backend goes on revoking, and the caller repeats the request.
+	//     The record already names the newer binding: an earlier
+	//     binding_revision is stale from then on.
 	// The mode follows Promote: ACTIVE for an attachment still held as a
 	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
 	// moves write authority. After Promote, ACTIVE at the same revision and
@@ -326,9 +329,10 @@ type VolumeRuntimeServer interface {
 	// CreateVolume of the same volume_id creates a new volume and starts a new
 	// import, from scratch.
 	DeleteVolume(context.Context, *DeleteVolumeRequest) (*DeleteVolumeResponse, error)
-	// Publish grants an attachment access and returns its per-attachment
-	// connection. A volume that is not VOLUME_STATE_READY is refused with
-	// FailedPrecondition.
+	// Publish makes an attachment a holder of the volume and returns its
+	// per-attachment connection, without a credential: no host can use the
+	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
+	// refused with FailedPrecondition.
 	Publish(context.Context, *PublishRequest) (*PublishResponse, error)
 	// AuthorizeHost permits a published attachment on the one host its cell
 	// committed it to, and answers the credential for that binding. It is
@@ -356,6 +360,8 @@ type VolumeRuntimeServer interface {
 	//     revocation; one that may have been used needs the exclusion too.
 	//     Until then PREVIOUS_BINDING_NOT_REVOKED: no credential is issued,
 	//     the backend goes on revoking, and the caller repeats the request.
+	//     The record already names the newer binding: an earlier
+	//     binding_revision is stale from then on.
 	// The mode follows Promote: ACTIVE for an attachment still held as a
 	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
 	// moves write authority. After Promote, ACTIVE at the same revision and

@@ -32,7 +32,8 @@ const (
 
 // VolumeRuntime is a fake VolumeRuntime. Its subject is the volume_id and its
 // holders are attachment ids. Every connection it publishes uses driver
-// "fake", the volume id as handle, and the attachment id as credential.
+// "fake" and the volume id as handle; its credential comes from
+// AuthorizeHost.
 //
 // It imports an OCI source by waiting: a volume created with a source is
 // PROVISIONING until ImportDelay after its first CreateVolume, which always
@@ -51,7 +52,8 @@ type VolumeRuntime struct {
 	// Hosts is the provider's host-scoped state: its bindings, its
 	// readiness per host, its incidents and its declaration. AssessHosts
 	// reports from it, Publish and Promote refuse a volume an incident
-	// covers, and a VolumePlugin may take it as its Authority.
+	// covers, AuthorizeHost checks against it and records its bindings
+	// there, and a VolumePlugin may take it as its Authority.
 	Hosts *Bindings
 
 	// ImportDelay is how long a sourced volume stays PROVISIONING after its
@@ -64,6 +66,10 @@ type VolumeRuntime struct {
 	volumes      map[string]*fakeVolume
 	publications map[string]*volumePublication
 	released     map[string]released
+	// authorizations are the attachments' host bindings; heldRevocations
+	// are the attachments HoldRevocation holds.
+	authorizations  map[string]*hostAuthorization
+	heldRevocations map[string]bool
 	// unpublished are the Unpublish calls' holder_released, by attachment:
 	// true once any call carried it.
 	unpublished map[string]bool
@@ -123,10 +129,14 @@ func NewVolumeRuntime() *VolumeRuntime {
 		volumes:      map[string]*fakeVolume{},
 		publications: map[string]*volumePublication{},
 		released:     map[string]released{},
-		unpublished:  map[string]bool{},
-		sourceSizes:  map[string]int64{},
-		failures:     map[string]importFailure{},
-		fenceErrs:    map[string]error{},
+
+		authorizations:  map[string]*hostAuthorization{},
+		heldRevocations: map[string]bool{},
+
+		unpublished: map[string]bool{},
+		sourceSizes: map[string]int64{},
+		failures:    map[string]importFailure{},
+		fenceErrs:   map[string]error{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
@@ -275,15 +285,14 @@ func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.Pu
 	}
 
 	resp := &volumeruntimev1alpha1.PublishResponse{Connection: &corev1alpha1.VolumeConnection{
-		Driver:     "fake",
-		Handle:     req.GetVolumeId(),
-		Credential: []byte(req.GetAttachmentId()),
+		Driver: "fake",
+		Handle: req.GetVolumeId(),
 	}}
 	f.publications[req.GetAttachmentId()] = &volumePublication{req: proto.CloneOf(req), resp: resp}
 	return proto.CloneOf(resp), nil
 }
 
-// Unpublish revokes a publication. Like every cleanup verb it never fails.
+// Unpublish revokes a publication and its credential. Like every cleanup verb it never fails.
 func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.UnpublishRequest) (*volumeruntimev1alpha1.UnpublishResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -292,6 +301,8 @@ func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.
 	if vol, epoch, ok := f.live(req.GetAttachmentId()); ok {
 		volumeID = vol
 		delete(f.publications, req.GetAttachmentId())
+		delete(f.authorizations, req.GetAttachmentId())
+		f.Hosts.Unbind(req.GetAttachmentId())
 		f.released[req.GetAttachmentId()] = released{subject: vol, epoch: epoch}
 	}
 	if volumeID != "" {
@@ -321,6 +332,16 @@ func (f *VolumeRuntime) Promote(_ context.Context, req *volumeruntimev1alpha1.Pr
 	}
 	if volumeID != req.GetVolumeId() || epoch != req.GetEpoch() {
 		return nil, eristatus.Conflict("attachment %s is published for volume %s at epoch %d", req.GetAttachmentId(), volumeID, epoch)
+	}
+	if _, _, live := f.live(req.GetAttachmentId()); live {
+		// Its epoch first: a superseded or fenced holder stays that,
+		// whatever its binding.
+		if err := f.tracker.Use(volumeID, req.GetAttachmentId(), epoch); err != nil {
+			return nil, err
+		}
+		if err := f.promotable(req.GetAttachmentId(), req); err != nil {
+			return nil, err
+		}
 	}
 	if err := f.tracker.Promote(volumeID, epoch); err != nil {
 		return nil, err

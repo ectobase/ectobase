@@ -45,6 +45,8 @@ type Bindings struct {
 	mu        sync.Mutex
 	bound     map[string]*corev1alpha1.HostIncarnation
 	notReady  map[string]string // host UID → reason
+	excluded  map[string]bool   // host UID → a host-wide fence excludes it
+	current   map[string]string // host name → its latest known incarnation
 	incidents map[string]incident
 	// noExclusion: the provider declares no exclusion guarantee.
 	noExclusion bool
@@ -57,7 +59,8 @@ type incident struct {
 // NewBindings returns a HostAuthority with no binding: every request is
 // refused until its attachment is bound.
 func NewBindings() *Bindings {
-	return &Bindings{bound: map[string]*corev1alpha1.HostIncarnation{}, notReady: map[string]string{}, incidents: map[string]incident{}}
+	return &Bindings{bound: map[string]*corev1alpha1.HostIncarnation{}, notReady: map[string]string{},
+		excluded: map[string]bool{}, current: map[string]string{}, incidents: map[string]incident{}}
 }
 
 // Bind records that attachmentID is committed to host.
@@ -93,6 +96,22 @@ func (b *Bindings) SetReady(hostUID string, ready bool, reason string) {
 	b.notReady[hostUID] = reason
 }
 
+// SetExcluded makes a host-wide fence exclude the host incarnation hostUID,
+// or releases it.
+func (b *Bindings) SetExcluded(hostUID string, excluded bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.excluded[hostUID] = excluded
+}
+
+// SetIncarnation tells the provider host name's latest incarnation: any
+// other of that name is refused.
+func (b *Bindings) SetIncarnation(name, hostUID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.current[name] = hostUID
+}
+
 // OpenIncident opens the integrity incident id of scope over target: a
 // volume id, a host UID, or nothing for the provider.
 func (b *Bindings) OpenIncident(id, scope, target string) {
@@ -113,15 +132,29 @@ func (b *Bindings) AuthorizeHost(_ context.Context, attachmentID, volumeID strin
 	if err := ValidHost(host); err != nil {
 		return err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	switch bound := b.bound[attachmentID]; {
+	switch bound := b.Bound(attachmentID); {
 	case bound == nil:
 		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostNotAuthorized, "attachment %s is bound to no host", attachmentID)
 	case bound.GetName() != host.GetName():
 		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostNotAuthorized, "attachment %s is bound to host %s, not %s", attachmentID, bound.GetName(), host.GetName())
 	case bound.GetUid() != host.GetUid():
 		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonStaleHostIncarnation, "attachment %s is bound to host %s incarnation %s, not %s", attachmentID, host.GetName(), bound.GetUid(), host.GetUid())
+	}
+	return b.admit(volumeID, host)
+}
+
+// admit checks what stands between host and volumeID (empty for a network
+// attachment), whatever is bound: a host-wide fence, a later incarnation,
+// the provider's readiness for the host, and every incident that covers
+// them.
+func (b *Bindings) admit(volumeID string, host *corev1alpha1.HostIncarnation) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.excluded[host.GetUid()] {
+		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostNotAuthorized, "a host-wide fence excludes host %s", host.GetName())
+	}
+	if uid, ok := b.current[host.GetName()]; ok && uid != host.GetUid() {
+		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonStaleHostIncarnation, "host %s is incarnation %s now, not %s", host.GetName(), uid, host.GetUid())
 	}
 	if reason, ok := b.notReady[host.GetUid()]; ok {
 		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonProviderNotReady, "the provider is not Ready for host %s: %s", host.GetName(), reason)

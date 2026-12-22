@@ -4,7 +4,6 @@
 package conformance
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -65,6 +64,22 @@ type VolumeRuntimeFixture struct {
 	// size is not the one annotated. The SOURCE_INVALID row is skipped
 	// without it.
 	InvalidSource *volumeruntimev1alpha1.VolumeSource
+	// HostAddresses are storage-network addresses (plain IPs) of the hosts
+	// the suite authorizes attachments on. Default: documentation addresses
+	// (RFC 5737, RFC 3849), which no client uses.
+	HostAddresses []string
+	// OpenIncident opens an integrity incident that covers volume
+	// volumeID, host with the provider, or the provider (IncidentScopes),
+	// and returns what closes it. The incident row is skipped without it.
+	OpenIncident func(t *testing.T, scope, volumeID string, host *corev1alpha1.HostIncarnation) func()
+	// HoldRevocation keeps the backend from completing the revocation of
+	// attachmentID's earlier credential until the returned function is
+	// called. The PREVIOUS_BINDING_NOT_REVOKED row is skipped without it.
+	HoldRevocation func(t *testing.T, attachmentID string) func()
+	// CredentialWorks reports whether the backend still accepts
+	// credential for attachmentID. The rows that check that a credential is
+	// revoked do so only with it.
+	CredentialWorks func(t *testing.T, attachmentID string, credential []byte) bool
 	// Eventually bounds how long an import may take to reach READY or
 	// FAILED. Default: DefaultEventually.
 	Eventually time.Duration
@@ -73,10 +88,16 @@ type VolumeRuntimeFixture struct {
 	PollInterval time.Duration
 }
 
+// IncidentScopes are the scopes VolumeRuntimeFixture.OpenIncident is asked
+// for.
+var IncidentScopes = []string{"Volume", "Host", "Provider"}
+
 // VolumeRuntime checks a VolumeRuntime endpoint against ERI spec §3, as
 // revised by §7. It is backend tier: Publish acquires, Unpublish cleans up,
 // and Fence fences. With a Source, it also checks that CreateVolume imports
-// asynchronously and idempotently, and that Publish waits for READY.
+// asynchronously and idempotently, and that Publish waits for READY. The
+// AuthorizeHost rows check that a credential is issued for one host binding
+// at a time, and never by Publish.
 func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	required(t, "VolumeRuntimeFixture", "Dial", f.Dial == nil)
 	tm := newTiming(f.CallTimeout, f.Eventually, f.PollInterval, 0)
@@ -120,6 +141,9 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		resp, err := c.Publish(t.Context(), req)
 		if err == nil && resp.GetConnection() == nil {
 			t.Fatalf("Publish returned no connection (%v)", resp)
+		}
+		if len(resp.GetConnection().GetCredential()) > 0 {
+			t.Fatal("Publish returned a credential: only AuthorizeHost issues one")
 		}
 		return resp, err
 	}
@@ -491,16 +515,7 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectReason(t, err, eristatus.ReasonConflict, "Publish with another read_only")
 	})
 
-	t.Run("each attachment gets its own credential", func(t *testing.T) {
-		vol := newVolume(t)
-		src, err := publish(t, publishReq(unique("att"), vol, 1, active))
-		expectOK(t, err, "Publish active")
-		dst, err := publish(t, publishReq(unique("att"), vol, 2, target))
-		expectOK(t, err, "Publish target")
-		if bytes.Equal(src.GetConnection().GetCredential(), dst.GetConnection().GetCredential()) {
-			t.Fatalf("two attachments of volume %s got the same credential %q", vol, src.GetConnection().GetCredential())
-		}
-	})
+	authorizeRows(t, authorizeSuite{f: f, client: client, publish: publish, unpublish: unpublish, newVolume: newVolume})
 
 	t.Run("DeleteVolume is IN_USE while the volume is published", func(t *testing.T) {
 		// ERI spec §7.6.
@@ -542,6 +557,7 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectReason(t, err, eristatus.ReasonFenced, "Publish at the fenced epoch")
 	})
 
+	authorized := map[string]*volumeruntimev1alpha1.AuthorizeHostRequest{}
 	grantRows(t, grants[string]{
 		tier:        backendTier,
 		acquireVerb: "Publish",
@@ -549,11 +565,18 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		newSubject:  newVolume,
 		acquire: func(t *testing.T, vol, id string, epoch int64, mode corev1alpha1.GrantMode) error {
 			_, err := publish(t, publishReq(id, vol, epoch, mode))
-			return err
+			if _, again := authorized[id]; err != nil || again {
+				return err
+			}
+			// Promote names an authorized binding: every holder gets one.
+			authorized[id] = authorizeReq(id, vol, epoch, mode, f.HostAddresses)
+			_, aerr := client(t).AuthorizeHost(t.Context(), authorized[id])
+			expectOK(t, aerr, "AuthorizeHost of a new publication")
+			return nil
 		},
 		release: unpublish,
 		promote: func(t *testing.T, vol, id string, epoch int64) error {
-			_, err := client(t).Promote(t.Context(), &volumeruntimev1alpha1.PromoteRequest{AttachmentId: id, VolumeId: vol, Epoch: epoch})
+			_, err := client(t).Promote(t.Context(), promoteBound(authorized[id]))
 			return err
 		},
 		fence: func(t *testing.T, vol string, upTo int64) error {

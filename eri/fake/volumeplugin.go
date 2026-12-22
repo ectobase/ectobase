@@ -31,6 +31,10 @@ type VolumePlugin struct {
 	// Authority, when set, enforces host scope on Stage and Promote
 	// (core.HostIncarnation); unset, any host is accepted.
 	Authority HostAuthority
+	// CheckCredential, when set, is what the backend answers Stage's
+	// credential with (VolumeRuntime.CheckCredential); unset, any is
+	// accepted.
+	CheckCredential func(attachmentID string, credential []byte) error
 
 	mu       sync.Mutex
 	tracker  *subject.Tracker
@@ -70,6 +74,11 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 	}
 	if f.Authority != nil {
 		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), req.GetVolumeId(), req.GetHost()); err != nil {
+			return nil, err
+		}
+	}
+	if f.CheckCredential != nil {
+		if err := f.CheckCredential(req.GetAttachmentId(), req.GetConnection().GetCredential()); err != nil {
 			return nil, err
 		}
 	}

@@ -557,9 +557,12 @@ type VolumeConnection struct {
 	// handle identifies the volume to the driver.
 	Handle     string            `protobuf:"bytes,2,opt,name=handle,proto3" json:"handle,omitempty"`
 	Attributes map[string]string `protobuf:"bytes,3,rep,name=attributes,proto3" json:"attributes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// credential is the per-attachment credential. It is marked debug_redact,
-	// for loggers and tools that redact by that option; protobuf-go (v1.36)
-	// does not redact String() itself, so Go code must not log it as is.
+	// credential is the attachment's credential for one host binding, as
+	// VolumeRuntime.AuthorizeHost answered it: set where a host's plugin gets
+	// the connection, never by VolumeRuntime.Publish. It is marked
+	// debug_redact, for loggers and tools that redact by that option;
+	// protobuf-go (v1.36) does not redact String() itself, so Go code must
+	// not log it as is.
 	Credential    []byte `protobuf:"bytes,4,opt,name=credential,proto3" json:"credential,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

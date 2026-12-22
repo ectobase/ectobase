@@ -545,7 +545,8 @@ func (x *PublishRequest) GetReadOnly() bool {
 }
 
 type PublishResponse struct {
-	state         protoimpl.MessageState     `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// connection carries no credential: core refuses a response with one.
 	Connection    *v1alpha1.VolumeConnection `protobuf:"bytes,1,opt,name=connection,proto3" json:"connection,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

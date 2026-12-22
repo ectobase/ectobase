@@ -57,8 +57,20 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime) {
 		OversizedSource:  ociSource(oversized),
 		UnpullableSource: ociSource(unpullable),
 		InvalidSource:    ociSource(invalid),
-		Eventually:       5 * time.Second,
-		PollInterval:     20 * time.Millisecond,
+		OpenIncident: func(_ *testing.T, scope, volumeID string, host *corev1alpha1.HostIncarnation) func() {
+			target := map[string]string{fake.IncidentScopeVolume: volumeID, fake.IncidentScopeHost: host.GetUid()}[scope]
+			f.Hosts.OpenIncident("conformance", scope, target)
+			return func() { f.Hosts.CloseIncident("conformance") }
+		},
+		HoldRevocation: func(_ *testing.T, id string) func() {
+			f.HoldRevocation(id, true)
+			return func() { f.HoldRevocation(id, false) }
+		},
+		CredentialWorks: func(_ *testing.T, id string, credential []byte) bool {
+			return f.CheckCredential(id, credential) == nil
+		},
+		Eventually:   5 * time.Second,
+		PollInterval: 20 * time.Millisecond,
 	})
 	expectClean(t, f)
 }
@@ -75,8 +87,8 @@ func TestVolumeRuntimeFakeConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := resp.GetConnection()
-	if conn.GetDriver() != "fake" || conn.GetHandle() != "vol" || string(conn.GetCredential()) != "att" {
-		t.Fatalf("connection %v, want driver fake, handle vol, credential att", conn)
+	if conn.GetDriver() != "fake" || conn.GetHandle() != "vol" || len(conn.GetCredential()) != 0 {
+		t.Fatalf("connection %v, want driver fake, handle vol and no credential", conn)
 	}
 
 	_, err = c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "x", VolumeId: "vol", Epoch: 2})

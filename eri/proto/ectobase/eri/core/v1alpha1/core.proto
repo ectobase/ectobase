@@ -95,9 +95,12 @@ message VolumeConnection {
   // handle identifies the volume to the driver.
   string handle = 2;
   map<string, string> attributes = 3;
-  // credential is the per-attachment credential. It is marked debug_redact,
-  // for loggers and tools that redact by that option; protobuf-go (v1.36)
-  // does not redact String() itself, so Go code must not log it as is.
+  // credential is the attachment's credential for one host binding, as
+  // VolumeRuntime.AuthorizeHost answered it: set where a host's plugin gets
+  // the connection, never by VolumeRuntime.Publish. It is marked
+  // debug_redact, for loggers and tools that redact by that option;
+  // protobuf-go (v1.36) does not redact String() itself, so Go code must
+  // not log it as is.
   bytes credential = 4 [debug_redact = true];
 }
 
