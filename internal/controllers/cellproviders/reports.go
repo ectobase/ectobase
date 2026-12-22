@@ -67,7 +67,8 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 // ReportReconciler keeps each cell's central reports: it creates the
 // missing ones, keeps their addresses, and deletes those of a host
 // incarnation or provider the cell no longer lists. It never writes a
-// report's status, which is its provider's.
+// report's status, which is its provider's, nor its livenessEpoch, which is
+// the LivenessReconciler's.
 type ReportReconciler struct {
 	client.Client
 }
