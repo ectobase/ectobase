@@ -16,6 +16,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
@@ -111,6 +112,20 @@ var _ = Describe("fences", func() {
 		}
 		fence := b.calls.requests(fenceCall)[0].(*networkruntimev1alpha1.FenceRequest)
 		Expect(fence.GetReason()).To(Equal("HostLost"))
+	})
+
+	It("gives no address to a backend that does not declare address-fencing, and fences its interfaces all the same", func() {
+		b := newBackend()
+		delete(b.network.Capabilities, capability.AddressFencing)
+		ns := newNamespace()
+		b.start()
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1"}, b.plugin)
+		enforced(f, b.plugin)
+		Expect(f.Spec.HostAddresses).To(HaveLen(1))
+		for _, r := range b.calls.requests(fenceCall) {
+			Expect(r.(*networkruntimev1alpha1.FenceRequest).GetHostAddresses()).To(BeEmpty())
+		}
+		Expect(eristatus.Reason(commitAt(b, "zombie", "eth0", 3))).To(Equal(eristatus.ReasonFenced))
 	})
 
 	It("leaves alone a Fence that does not name it", func() {

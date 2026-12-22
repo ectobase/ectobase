@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -26,6 +27,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -129,7 +131,16 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // fence makes the plugin's Fence calls of f, and returns how many it made.
 // Call it under f's Machine's lock.
 func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (int, error) {
-	reqs := FenceRequests(f, r.plugin)
+	// The capability is read for the Fence itself: one taken for absent while
+	// the endpoint is away would fence a lost host without its addresses.
+	addresses := false
+	if len(f.Spec.HostAddresses) > 0 {
+		var err error
+		if addresses, err = addressFencing(ctx, r.eps.conn, r.callTimeout); err != nil {
+			return 0, err
+		}
+	}
+	reqs := FenceRequests(f, r.plugin, addresses)
 	for _, fr := range reqs {
 		_, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
 		if err = ignoreERINotFound(err); err != nil {
@@ -137,6 +148,19 @@ func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (
 		}
 	}
 	return len(reqs), nil
+}
+
+// addressFencing reports whether the backend at conn declares that it fences
+// a host by its addresses (capability.AddressFencing). Without an answer
+// nobody may act as if it did not: the caller retries.
+func addressFencing(ctx context.Context, conn grpc.ClientConnInterface, timeout time.Duration) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	caps, err := computelet.CheckEndpoint(ctx, conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
+	if err != nil {
+		return false, fmt.Errorf("reading the NetworkRuntime's capabilities: %w", err)
+	}
+	return caps[capability.AddressFencing] == "true", nil
 }
 
 // LetGo reports whether the lifecycle controller let f go: it is Complete,

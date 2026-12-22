@@ -96,6 +96,15 @@ func New(opts Options) (*NetworkProvider, error) {
 			return p.UID, nil
 		},
 		Assess: func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+			addresses, err := addressFencing(ctx, opts.NetworkRuntime, opts.CallTimeout)
+			if err != nil {
+				return nil, err
+			}
+			if !addresses {
+				for _, h := range hosts {
+					h.Addresses = nil
+				}
+			}
 			resp, err := backend.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
 			return resp.GetHosts(), err
 		},

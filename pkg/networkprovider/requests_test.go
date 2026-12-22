@@ -124,7 +124,7 @@ func TestFenceAndUnfenceRequests(t *testing.T) {
 		},
 		HostAddresses: []string{"10.0.0.1"},
 	}}
-	fences := FenceRequests(f, "evpn")
+	fences := FenceRequests(f, "evpn", true)
 	if len(fences) != 2 {
 		t.Fatalf("FenceRequests = %v, want one per interface", fences)
 	}
@@ -139,13 +139,18 @@ func TestFenceAndUnfenceRequests(t *testing.T) {
 			t.Errorf("FenceRequests[%d] = %v, want %v", i, fences[i], want)
 		}
 	}
+	for _, r := range FenceRequests(f, "evpn", false) {
+		if len(r.GetHostAddresses()) != 0 {
+			t.Errorf("a backend that fences by no address gets %v", r)
+		}
+	}
 	unfences := UnfenceRequests(f, "evpn")
 	if len(unfences) != 2 || unfences[1].GetSubject().GetInterface() != "eth1" || unfences[0].GetSubject().GetMachineId() != "m-web" {
 		t.Errorf("UnfenceRequests = %v", unfences)
 	}
 
 	f.Spec.Network = nil
-	if len(FenceRequests(f, "evpn")) != 0 || len(UnfenceRequests(f, "evpn")) != 0 {
+	if len(FenceRequests(f, "evpn", true)) != 0 || len(UnfenceRequests(f, "evpn")) != 0 {
 		t.Error("a Fence without a network part fences no interface")
 	}
 }
@@ -162,7 +167,7 @@ func TestFenceRequestsOfAPlugin(t *testing.T) {
 	}}
 	interfaces := func(plugin string) []string {
 		var got []string
-		for _, r := range FenceRequests(f, plugin) {
+		for _, r := range FenceRequests(f, plugin, false) {
 			got = append(got, r.GetSubject().GetInterface())
 		}
 		for i, r := range UnfenceRequests(f, plugin) {

@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
@@ -57,6 +58,9 @@ func NewNetworkRuntime() *NetworkRuntime {
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
+			// It records the addresses it is given (FencedHostAddresses). A
+			// test of a provider without address fencing removes it.
+			Capabilities: map[string]string{capability.AddressFencing: "true"},
 		},
 	}
 }

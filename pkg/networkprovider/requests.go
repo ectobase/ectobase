@@ -101,19 +101,23 @@ func Interfaces(f *runtimev1alpha1.Fence, plugin string) []string {
 
 // FenceRequests are plugin's Fence calls of f's network part, one per
 // interface it fences (see Interfaces): the subject {machineUID, interface}
-// up to its upToEpoch, with f's reason and host addresses. A Fence without
-// a network part has none.
-func FenceRequests(f *runtimev1alpha1.Fence, plugin string) []*networkruntimev1alpha1.FenceRequest {
+// up to its upToEpoch, with f's reason. They carry f's host addresses only
+// for a backend that fences by address (addressFencing). A Fence without a
+// network part has none.
+func FenceRequests(f *runtimev1alpha1.Fence, plugin string, addressFencing bool) []*networkruntimev1alpha1.FenceRequest {
 	n := f.Spec.Network
 	ifaces := Interfaces(f, plugin)
 	reqs := make([]*networkruntimev1alpha1.FenceRequest, 0, len(ifaces))
 	for _, iface := range ifaces {
-		reqs = append(reqs, &networkruntimev1alpha1.FenceRequest{
-			Subject:       &corev1alpha1.NetworkSubject{MachineId: string(n.MachineUID), Interface: iface},
-			UpToEpoch:     n.UpToEpoch,
-			Reason:        string(f.Spec.Reason),
-			HostAddresses: slices.Clone(f.Spec.HostAddresses),
-		})
+		req := &networkruntimev1alpha1.FenceRequest{
+			Subject:   &corev1alpha1.NetworkSubject{MachineId: string(n.MachineUID), Interface: iface},
+			UpToEpoch: n.UpToEpoch,
+			Reason:    string(f.Spec.Reason),
+		}
+		if addressFencing {
+			req.HostAddresses = slices.Clone(f.Spec.HostAddresses)
+		}
+		reqs = append(reqs, req)
 	}
 	return reqs
 }
