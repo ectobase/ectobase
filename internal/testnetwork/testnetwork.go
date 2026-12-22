@@ -51,6 +51,9 @@ type Network struct {
 	held map[client.ObjectKey]chan struct{}
 	// fenced are the Fence calls the backend accepted, in order.
 	fenced []*networkruntimev1alpha1.FenceRequest
+	// stalled holds every AssessHosts call, deadline or not, until closed;
+	// nil while they go through.
+	stalled chan struct{}
 }
 
 // Start runs, against central at cfg until the suite ends, a networkprovider
@@ -125,6 +128,27 @@ func (n *Network) ReleaseFence(key client.ObjectKey) {
 	}
 }
 
+// StallAssessments makes the backend's AssessHosts calls hang until
+// ResumeAssessments, whatever their deadline: the networkprovider keeps
+// running, and never learns that its assessments do not.
+func (n *Network) StallAssessments() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stalled == nil {
+		n.stalled = make(chan struct{})
+	}
+}
+
+// ResumeAssessments undoes StallAssessments: the hanging call goes through.
+func (n *Network) ResumeAssessments() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stalled != nil {
+		close(n.stalled)
+		n.stalled = nil
+	}
+}
+
 // FencedHostAddresses returns, sorted, the host addresses the backend was
 // given with the Fences of Machine machineUID's interface iface.
 func (n *Network) FencedHostAddresses(machineUID types.UID, iface string) []string {
@@ -167,8 +191,8 @@ func (n *Network) holdFor(ctx context.Context, machine string) chan struct{} {
 	return nil
 }
 
-// holdingConn makes the Fence calls of held Fences wait, and records the
-// Fence calls the backend accepted.
+// holdingConn makes the Fence calls of held Fences and stalled AssessHosts
+// calls wait, and records the Fence calls the backend accepted.
 type holdingConn struct {
 	grpc.ClientConnInterface
 	n *Network
@@ -183,6 +207,14 @@ func (h *holdingConn) Invoke(ctx context.Context, method string, args, reply any
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+		}
+	}
+	if _, ok := args.(*networkruntimev1alpha1.AssessHostsRequest); ok {
+		h.n.mu.Lock()
+		stalled := h.n.stalled
+		h.n.mu.Unlock()
+		if stalled != nil {
+			<-stalled
 		}
 	}
 	if err := h.ClientConnInterface.Invoke(ctx, method, args, reply, opts...); err != nil {

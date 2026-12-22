@@ -55,6 +55,7 @@ import (
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
+	"github.com/ectobase/ectobase/internal/controllers/cellproviders"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
@@ -101,6 +102,10 @@ const (
 	offlineStopTimeout = 10 * time.Second
 	retryDelay         = 3 * time.Second
 )
+
+// assessmentDeadline is how long a provider's assessments may stand still
+// before its reports are stale: the suite's providers assess every second.
+const assessmentDeadline = 15 * time.Second
 
 // fakeHost is one fake ERI host and the computelet that runs it.
 type fakeHost struct {
@@ -167,12 +172,16 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	By("starting central with the instance controller, the scheduler and the lifecycle controllers")
 	central, centralCfg = testenv.Start(scheme)
-	Expect(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultProviderLeaseNamespace}})).To(Succeed())
+	Expect(client.IgnoreAlreadyExists(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultProviderLeaseNamespace}}))).To(Succeed())
 	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&scheduler.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&scheduler.ProviderReconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect((&scheduler.VolumeProviderReconciler{ProviderReconciler: scheduler.ProviderReconciler{Client: centralMgr.GetClient()}}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect((&cellproviders.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect((&cellproviders.ReportReconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect((&cellproviders.LivenessReconciler{Client: centralMgr.GetClient(), AssessmentDeadline: assessmentDeadline}).SetupWithManager(centralMgr)).To(Succeed())
 	Expect((&lifecycle.Reconciler{
 		Client:             centralMgr.GetClient(),
 		AdvanceBackoff:     2 * time.Second,
