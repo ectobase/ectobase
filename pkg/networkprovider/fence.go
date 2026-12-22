@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -88,7 +89,12 @@ func (l *machineLocks) lock(uid types.UID) func() {
 // with backoff and reports nothing; any other refusal reports Failed with
 // the error, and retries after the resync interval. So does a Fence that
 // covers a grant another registration of the plugin may still hold (see
-// unconfirmed): this provider's backend cannot fence it.
+// unconfirmed): this provider's backend cannot fence it. And so does the
+// Fence of a lost host that names its addresses, while the backend does not
+// declare address-fencing and an interface needs the host cut off (see
+// requiresHostFencing): the interfaces are fenced as they can be, and the
+// recovery waits. Without such an interface the Fence is Enforced, and its
+// message says that the host was not cut off.
 func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	f := &runtimev1alpha1.Fence{}
 	err := r.Get(ctx, req.NamespacedName, f)
@@ -117,7 +123,11 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		_, err := r.lift(ctx, f)
 		return res, err
 	}
-	held, err := r.unconfirmed(ctx, f)
+	grants, err := r.covered(ctx, f)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	held, err := r.unconfirmed(ctx, grants)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -125,7 +135,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, held)
 	}
 	unlock := r.locks.lock(f.Spec.MachineRef.UID)
-	n, err := r.fence(ctx, f)
+	addresses, err := r.fence(ctx, f)
 	unlock()
 	if err != nil {
 		if computelet.Classify(err) == computelet.Transient {
@@ -133,30 +143,42 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, err.Error())
 	}
-	return res, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced,
-		fmt.Sprintf("fenced %d interface(s) of machine %s", n, f.Spec.MachineRef.Name))
+	message := fmt.Sprintf("fenced %d interface(s) of machine %s", len(Interfaces(f, r.plugin)), f.Spec.MachineRef.Name)
+	switch {
+	// No host to cut off, or cut off by its addresses.
+	case !lifecycle.HostIsLost(f.Spec.Reason) || addresses && len(f.Spec.HostAddresses) > 0:
+	case addresses:
+		message += "; the lost host was not cut off at the network: the Fence names no address of it"
+	default:
+		message += fmt.Sprintf("; the lost host was not cut off at the network: network plugin %s does not declare address-fencing", r.plugin)
+		if required := requiresHostFencing(f, r.plugin, grants); len(required) > 0 && len(f.Spec.HostAddresses) > 0 {
+			message += fmt.Sprintf(", which interface(s) %s require (hostFencing)", strings.Join(required, ", "))
+			return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, message)
+		}
+	}
+	return res, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced, message)
 }
 
-// fence makes the plugin's Fence calls of f, and returns how many it made.
-// Call it under f's Machine's lock.
-func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (int, error) {
+// fence makes the plugin's Fence calls of f. For the Fence of a lost host it
+// returns whether the backend fences by address, and so was given f's host
+// addresses; for any other, false. Call it under f's Machine's lock.
+func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (bool, error) {
 	// The capability is read for the Fence itself: one taken for absent while
 	// the endpoint is away would fence a lost host without its addresses.
 	addresses := false
-	if len(f.Spec.HostAddresses) > 0 {
+	if lifecycle.HostIsLost(f.Spec.Reason) {
 		var err error
 		if addresses, err = addressFencing(ctx, r.eps.conn, r.callTimeout); err != nil {
-			return 0, err
+			return false, err
 		}
 	}
-	reqs := FenceRequests(f, r.plugin, addresses)
-	for _, fr := range reqs {
+	for _, fr := range FenceRequests(f, r.plugin, addresses) {
 		_, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
 		if err = ignoreERINotFound(err); err != nil {
-			return 0, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
+			return false, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
 		}
 	}
-	return len(reqs), nil
+	return addresses, nil
 }
 
 // addressFencing reports whether the backend at conn declares that it fences

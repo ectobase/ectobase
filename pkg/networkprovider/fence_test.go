@@ -21,6 +21,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -114,18 +115,103 @@ var _ = Describe("fences", func() {
 		Expect(fence.GetReason()).To(Equal("HostLost"))
 	})
 
-	It("gives no address to a backend that does not declare address-fencing, and fences its interfaces all the same", func() {
+	// grant creates, as the instance controller would, Machine web's grant of
+	// iface at epoch, of a class with hostFencing.
+	grant := func(b *backend, ns string, epoch int64, iface string, hostFencing runtimev1alpha1.HostFencing) {
+		inst := fmt.Sprintf("web.e%d", epoch)
+		Expect(central.Create(ctx, &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: inst + "." + iface, Labels: map[string]string{
+				runtimev1alpha1.LabelProvider: b.plugin, runtimev1alpha1.LabelMachine: "web", runtimev1alpha1.LabelMachineUID: "m-web", runtimev1alpha1.LabelEpoch: fmt.Sprint(epoch),
+			}},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				ClassName: b.plugin, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: b.registration()},
+				InstanceName: inst, InstanceUID: testenv.EnsureInstance(ctx, central, ns, inst, nil), Interface: iface,
+				Epoch: epoch, Mode: runtimev1alpha1.GrantModeActive, HostFencing: hostFencing,
+			},
+		})).To(Succeed())
+	}
+	// withoutAddress checks that the backend was given Fence calls, and no
+	// host address with any.
+	withoutAddress := func(b *backend) {
+		GinkgoHelper()
+		Expect(b.calls.count(fenceCall)).To(BeNumerically(">", 0))
+		for _, r := range b.calls.requests(fenceCall) {
+			Expect(r.(*networkruntimev1alpha1.FenceRequest).GetHostAddresses()).To(BeEmpty())
+		}
+		Expect(eristatus.Reason(commitAt(b, "zombie", "eth0", 3))).To(Equal(eristatus.ReasonFenced), "its interfaces are fenced all the same")
+	}
+	failed := func(f *runtimev1alpha1.Fence, name string, message ...string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			e := entryOf(g, f, name)
+			g.Expect(e).NotTo(BeNil())
+			g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+			for _, m := range message {
+				g.Expect(e.Message).To(ContainSubstring(m))
+			}
+		}).Should(Succeed())
+	}
+
+	It("gives no address to a backend that does not declare address-fencing, and says that the lost host was not cut off, for grants that do not require it", func() {
 		b := newBackend()
 		delete(b.network.Capabilities, capability.AddressFencing)
 		ns := newNamespace()
 		b.start()
+		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
+		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingNotRequired)
+		grant(b, ns, 2, "eth0", runtimev1alpha1.HostFencingRequired) // another epoch's: not the Fence's
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1"}, b.plugin)
 		enforced(f, b.plugin)
 		Expect(f.Spec.HostAddresses).To(HaveLen(1))
-		for _, r := range b.calls.requests(fenceCall) {
-			Expect(r.(*networkruntimev1alpha1.FenceRequest).GetHostAddresses()).To(BeEmpty())
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(And(
+			ContainSubstring("the lost host was not cut off"), ContainSubstring(b.plugin+" does not declare address-fencing")))
+		withoutAddress(b)
+	})
+
+	It("reports Failed for a grant that requires host fencing while the backend does not declare it, and Enforced once it does", func() {
+		b := newBackend()
+		delete(b.network.Capabilities, capability.AddressFencing)
+		ns := newNamespace()
+		b.start()
+		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
+		grant(b, ns, 3, "eth1", "") // empty means Required
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1"}, b.plugin)
+		failed(f, b.plugin, "the lost host was not cut off", b.plugin+" does not declare address-fencing", "interface(s) eth1 require")
+		withoutAddress(b)
+		Consistently(func(g Gomega) {
+			g.Expect(entryOf(g, f, b.plugin).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("the backend declaring it: the retry fences the host's addresses")
+		b.network.SetCapability(capability.AddressFencing, "true")
+		enforced(f, b.plugin)
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).NotTo(ContainSubstring("not cut off"))
+		for _, iface := range []string{"eth0", "eth1"} {
+			Expect(b.network.FencedHostAddresses(&corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface})).To(Equal([]string{"10.0.0.1"}))
 		}
-		Expect(eristatus.Reason(commitAt(b, "zombie", "eth0", 3))).To(Equal(eristatus.ReasonFenced))
+	})
+
+	It("reports Failed for an interface without a grant left to say that the lost host need not be cut off", func() {
+		b := newBackend()
+		delete(b.network.Capabilities, capability.AddressFencing)
+		ns := newNamespace()
+		b.start()
+		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonCellLost, []string{"10.0.0.1"}, b.plugin)
+		failed(f, b.plugin, "interface(s) eth1 require")
+	})
+
+	It("enforces a Fence without host addresses, whatever its grants require, and says so for a lost host", func() {
+		b := newBackend()
+		delete(b.network.Capabilities, capability.AddressFencing)
+		ns := newNamespace()
+		b.start()
+		manual := newFence(ns, 2, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		enforced(manual, b.plugin)
+		Expect(runtimev1alpha1.EnforcerStatus(manual, b.plugin).Message).NotTo(ContainSubstring("not cut off"))
+		lost := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, nil, b.plugin)
+		enforced(lost, b.plugin)
+		Expect(runtimev1alpha1.EnforcerStatus(lost, b.plugin).Message).To(ContainSubstring("the lost host was not cut off"))
 	})
 
 	It("leaves alone a Fence that does not name it", func() {
