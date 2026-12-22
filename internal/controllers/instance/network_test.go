@@ -41,6 +41,17 @@ func TestNetworkReady(t *testing.T) {
 	if c == nil || c.Reason != computev1alpha1.ReasonNoProvider || !strings.Contains(c.Message, "interface eth2: no networkprovider serves plugin ghost.test") {
 		t.Errorf("NoProvider wins over BindingConflict: %+v", c)
 	}
+	// A grant of an earlier registration, which its plugin's provider refuses
+	// to serve, is told once, whatever ProviderAvailable says.
+	for _, available := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse} {
+		held := grant("eth3", runtimev1alpha1.ReasonNoProvider)
+		meta.SetStatusCondition(&held.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionProviderAvailable, Status: available,
+			Reason: runtimev1alpha1.ReasonNoProvider, Message: "none"})
+		c = NetworkReady([]runtimev1alpha1.NetworkAttachment{held})
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonNoProvider || c.Message != "interface eth3: eth3 refused" {
+			t.Errorf("NetworkReady of a grant held for its registration = %+v", c)
+		}
+	}
 }
 
 // TestProjectStatusWithNetwork: NetworkReady is written while a conflict
@@ -124,5 +135,53 @@ func TestProjectStatusHoldingVolumes(t *testing.T) {
 		Reason: computev1alpha1.ReasonClassNotFound, Message: missing.Message, ObservedGeneration: 3, LastTransitionTime: earlier})
 	if got := projectStatus(shown, nil, nil, missing.DeepCopy(), now); got != nil {
 		t.Errorf("projectStatus of a Machine showing it = %+v, want nil", got)
+	}
+}
+
+// TestProjectStatusMirrorsHostScheduled: the Machine shows its instance's
+// HostScheduled, reason and message unchanged, while it is False, and not
+// otherwise.
+func TestProjectStatusMirrorsHostScheduled(t *testing.T) {
+	m := testMachine()
+	m.Generation = 4
+	now := metav1.NewTime(time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC))
+	inst := func(status metav1.ConditionStatus, reason, message string) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
+			Type: runtimev1alpha1.ConditionHostScheduled, Status: status, Reason: reason, Message: message, ObservedGeneration: 9}}}}
+	}
+	refused := inst(metav1.ConditionFalse, runtimev1alpha1.ReasonProviderIneligible, "provider VolumePool ceph-a: ProviderNotReady")
+
+	got := ProjectStatusWith(m, refused, VolumesReady(nil), nil, now)
+	if got == nil || len(got.Status.Conditions) != 2 {
+		t.Fatalf("projectStatus = %+v, want VolumesReady and HostScheduled", got)
+	}
+	c := got.Status.Conditions[1]
+	if *c.Type != computev1alpha1.ConditionHostScheduled || *c.Status != metav1.ConditionFalse || *c.Reason != runtimev1alpha1.ReasonProviderIneligible ||
+		*c.Message != "provider VolumePool ceph-a: ProviderNotReady" || *c.ObservedGeneration != 4 {
+		t.Errorf("HostScheduled = %+v", c)
+	}
+
+	shown := m.DeepCopy()
+	shown.Status.State = computev1alpha1.MachineStatePending
+	for _, c := range got.Status.Conditions {
+		meta.SetStatusCondition(&shown.Status.Conditions, metav1.Condition{Type: *c.Type, Status: *c.Status, Reason: *c.Reason, Message: *c.Message,
+			ObservedGeneration: *c.ObservedGeneration, LastTransitionTime: now})
+	}
+	if got := ProjectStatusWith(shown, refused, VolumesReady(nil), nil, now); got != nil {
+		t.Errorf("projectStatus of a Machine showing it = %+v, want nil", got)
+	}
+	if got := ProjectStatusWith(shown, inst(metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, "no host fits"), VolumesReady(nil), nil, now); got == nil ||
+		*got.Status.Conditions[1].Reason != runtimev1alpha1.ReasonNoFit {
+		t.Errorf("projectStatus once the reason changed = %+v", got)
+	}
+	for name, i := range map[string]*runtimev1alpha1.MachineInstance{"placed": inst(metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, ""), "not looked at yet": {}, "no instance": nil} {
+		if got := ProjectStatusWith(shown, i, VolumesReady(nil), nil, now); got == nil || len(got.Status.Conditions) != 1 {
+			t.Errorf("%s: projectStatus = %+v, want HostScheduled left out", name, got)
+		}
+	}
+
+	shown.Status.State, shown.Status.Host = computev1alpha1.MachineStateRunning, "host-1"
+	if got := ProjectFenced(shown, nil); got == nil || len(got.Status.Conditions) != 2 {
+		t.Errorf("ProjectFenced = %+v, want HostScheduled kept as shown", got)
 	}
 }

@@ -20,6 +20,8 @@ import (
 //   - the state of the current-epoch instance (nil while it does not
 //     exist), Pending until the instance reports one
 //   - its host
+//   - HostScheduled, copied from the instance while it is False there, and
+//     absent otherwise
 //   - volumesReady, stamped with m's generation, keeping its
 //     lastTransitionTime unless its status flips (then it is now)
 //
@@ -52,6 +54,7 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 		}
 		host = inst.Status.Host
 	}
+	unplaced := hostUnscheduled(inst)
 
 	same := true
 	if volumesReady != nil {
@@ -65,7 +68,11 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 		network.Type = computev1alpha1.ConditionNetworkReady
 		networkSame = stampCondition(network, m, now)
 	}
-	if same && networkSame && m.Status.State == state && m.Status.Host == host {
+	unplacedSame := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionHostScheduled) == nil
+	if unplaced != nil {
+		unplacedSame = stampCondition(unplaced, m, now)
+	}
+	if same && networkSame && unplacedSame && m.Status.State == state && m.Status.Host == host {
 		return nil
 	}
 
@@ -78,6 +85,9 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	if network != nil {
 		status.WithConditions(conditionApply(*network))
 	}
+	if unplaced != nil {
+		status.WithConditions(conditionApply(*unplaced))
+	}
 	return computeac.Machine(m.Name, m.Namespace).
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)
@@ -89,8 +99,9 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 // epoch's instance inst has not reported (or does not exist, as at an epoch
 // fenced before it was expanded), the epoch is Pending on no host; anything
 // else m shows is an earlier epoch's, left from before the advance. That is
-// replaced, with VolumesReady and NetworkReady applied exactly as m shows them, as the apply
-// leaves out nothing the instance controller owns.
+// replaced, with VolumesReady, NetworkReady and HostScheduled applied exactly
+// as m shows them, as the apply leaves out nothing the instance controller
+// owns.
 func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *computeac.MachineApplyConfiguration {
 	if inst != nil && inst.Status.State != "" {
 		return nil
@@ -101,7 +112,7 @@ func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	status := computeac.MachineStatus().
 		WithState(computev1alpha1.MachineStatePending).
 		WithHost("")
-	for _, t := range []string{computev1alpha1.ConditionVolumesReady, computev1alpha1.ConditionNetworkReady} {
+	for _, t := range []string{computev1alpha1.ConditionVolumesReady, computev1alpha1.ConditionNetworkReady, computev1alpha1.ConditionHostScheduled} {
 		if c := meta.FindStatusCondition(m.Status.Conditions, t); c != nil {
 			status.WithConditions(conditionApply(*c))
 		}
@@ -109,6 +120,20 @@ func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	return computeac.Machine(m.Name, m.Namespace).
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)
+}
+
+// hostUnscheduled is inst's HostScheduled condition for its Machine while no
+// host of its cell takes it (False): reason and message unchanged. Nil
+// otherwise.
+func hostUnscheduled(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
+	if inst == nil {
+		return nil
+	}
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+	if c == nil || c.Status != metav1.ConditionFalse {
+		return nil
+	}
+	return &metav1.Condition{Type: computev1alpha1.ConditionHostScheduled, Status: c.Status, Reason: c.Reason, Message: c.Message}
 }
 
 // stampCondition completes c as a condition of m at its generation: it keeps
@@ -140,7 +165,9 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 // reasons, the first that holds wins (ClassNotFound, see ClassNotFound,
 // comes before both, on the path where the pass created no grant):
 //   - False/NoProvider while a grant's plugin has no networkprovider
-//     (ProviderAvailable=False/NoProvider on the grant)
+//     (ProviderAvailable=False/NoProvider on the grant), or it belongs to
+//     an earlier registration of the plugin, which nobody serves
+//     (Ready=False/NoProvider)
 //   - False/BindingConflict while a grant's provider reports that the
 //     backend refused its binding
 //
@@ -151,12 +178,19 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
 	var conflicts, unserved []string
 	for i := range nets {
-		if c := meta.FindStatusCondition(nets[i].Status.Conditions, runtimev1alpha1.ConditionProviderAvailable); c != nil &&
-			c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonNoProvider {
+		failed := func(typ, reason string) *metav1.Condition {
+			c := meta.FindStatusCondition(nets[i].Status.Conditions, typ)
+			if c == nil || c.Status != metav1.ConditionFalse || c.Reason != reason {
+				return nil
+			}
+			return c
+		}
+		if c := failed(runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonNoProvider); c != nil {
+			unserved = append(unserved, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
+		} else if c := failed(runtimev1alpha1.ConditionProviderAvailable, runtimev1alpha1.ReasonNoProvider); c != nil {
 			unserved = append(unserved, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
 		}
-		if c := meta.FindStatusCondition(nets[i].Status.Conditions, runtimev1alpha1.ConditionReady); c != nil &&
-			c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonBindingConflict {
+		if c := failed(runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonBindingConflict); c != nil {
 			conflicts = append(conflicts, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
 		}
 	}
