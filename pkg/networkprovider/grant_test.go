@@ -88,7 +88,7 @@ var _ = Describe("grants", func() {
 		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
 		bind(na, "vtep-1")
 
-		Eventually(routeOf(b, "web")).Should(Equal(fake.Route{AttachmentID: string(na.UID), Node: "vtep-1", Mac: mac(na)}))
+		Eventually(routeOf(b, "web")).Should(Equal(fake.Route{AttachmentID: string(na.UID), Binding: "vtep-1"}))
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, na).Reason).To(Equal(runtimev1alpha1.ReasonReady))
 			g.Expect(na.Status.CommittedEpoch).To(Equal(int64(1)))
@@ -102,7 +102,7 @@ var _ = Describe("grants", func() {
 			"the ERI has no watch: the commit is repeated")
 	})
 
-	It("commits a migration target in MIGRATION_TARGET mode, below the active holder", func() {
+	It("commits a migration target in MIGRATION_TARGET mode, beside the active holder", func() {
 		b := newBackend()
 		ns := newNamespace()
 		b.start()
@@ -119,7 +119,23 @@ var _ = Describe("grants", func() {
 			g.Expect(tgt.Status.CommittedEpoch).To(Equal(int64(2)))
 		}).Should(Succeed())
 		Consistently(routeOf(b, "web")).WithTimeout(2*time.Second).Should(HaveField("AttachmentID", string(source.UID)),
-			"a target is announced below the active holder until it is promoted")
+			"the traffic stays with the active holder until it is promoted")
+	})
+
+	It("commits a grant bound without data, as a provider that needs no binding answers", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		bind(na, "")
+		Eventually(routeOf(b, "web")).Should(Equal(fake.Route{AttachmentID: string(na.UID)}))
+		Eventually(func(g Gomega) {
+			readyOf(g, na)
+			g.Expect(na.Status.CommittedEpoch).To(Equal(int64(1)))
+			g.Expect(na.Status.CommittedBinding).NotTo(BeNil())
+			g.Expect(na.Status.CommittedBinding.Data).To(BeEmpty())
+		}).Should(Succeed())
 	})
 
 	It("reports BindingConflict when the binding changes for the same attachment, and keeps the committed route", func() {
@@ -129,7 +145,7 @@ var _ = Describe("grants", func() {
 		na := b.newGrant(ns, "web", 1, active, true)
 		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
 		bind(na, "vtep-1")
-		Eventually(routeOf(b, "web")).Should(HaveField("Node", "vtep-1"))
+		Eventually(routeOf(b, "web")).Should(HaveField("Binding", "vtep-1"))
 
 		bind(na, "vtep-2")
 		Eventually(func(g Gomega) {
@@ -137,8 +153,8 @@ var _ = Describe("grants", func() {
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonBindingConflict))
 		}).Should(Succeed())
-		Expect(routeOf(b, "web")()).To(HaveField("Node", "vtep-1"))
-		Expect(na.Status.CommittedBinding).To(HaveField("Node", "vtep-1"), "the evidence names the binding committed, not the current one")
+		Expect(routeOf(b, "web")()).To(HaveField("Binding", "vtep-1"))
+		Expect(na.Status.CommittedBinding).To(HaveField("Data", []byte("vtep-1")), "the evidence names the binding committed, not the current one")
 		Expect(na.Status.PromotedEpoch).To(BeZero(), "an active holder's no-op Promote is no promotion")
 		Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady), "the computelet goes by the phase: the VM keeps running")
 	})
@@ -147,7 +163,7 @@ var _ = Describe("grants", func() {
 		b := newBackend()
 		ns := newNamespace()
 		_, err := b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
-			AttachmentId: "newer", Subject: subject("web"), Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Node: "vtep-9", Mac: "02:00:00:00:00:99",
+			AttachmentId: "newer", Subject: subject("web"), Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-9"),
 		})
 		Expect(err).NotTo(HaveOccurred())
 		b.start()

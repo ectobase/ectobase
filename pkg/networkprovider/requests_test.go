@@ -29,7 +29,7 @@ func testGrant() *runtimev1alpha1.NetworkAttachment {
 		Status: runtimev1alpha1.NetworkAttachmentStatus{
 			Phase:   runtimev1alpha1.GrantPhaseReady,
 			Context: []byte("vni=42"),
-			Binding: &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 3},
+			Binding: &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 3},
 		},
 	}
 }
@@ -53,11 +53,14 @@ func TestBound(t *testing.T) {
 	if !Bound(testGrant()) {
 		t.Error("a grant bound at its epoch is not Bound")
 	}
+	empty := testGrant()
+	empty.Status.Binding.Data = nil
+	if !Bound(empty) {
+		t.Error("a grant bound without data is not Bound")
+	}
 	for name, mutate := range map[string]func(*runtimev1alpha1.NetworkAttachment){
 		"no binding":    func(na *runtimev1alpha1.NetworkAttachment) { na.Status.Binding = nil },
 		"another epoch": func(na *runtimev1alpha1.NetworkAttachment) { na.Status.Binding.Epoch = 2 },
-		"no node":       func(na *runtimev1alpha1.NetworkAttachment) { na.Status.Binding.Node = "" },
-		"no mac":        func(na *runtimev1alpha1.NetworkAttachment) { na.Status.Binding.Mac = "" },
 	} {
 		na := testGrant()
 		mutate(na)
@@ -78,8 +81,7 @@ func TestCommitRequest(t *testing.T) {
 		Epoch:        3,
 		Mode:         corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 		Context:      []byte("vni=42"),
-		Node:         "vtep-1",
-		Mac:          "02:00:00:00:00:01",
+		Binding:      []byte("vtep-1"),
 	}
 	if !proto.Equal(req, want) {
 		t.Errorf("CommitRequest = %v, want %v", req, want)

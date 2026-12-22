@@ -16,7 +16,7 @@ func TestGrantStatus(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC))
 	zone := []metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}
 	facts := grantFacts{liveMigration: true, promotedEpoch: 3, committedEpoch: 3,
-		committedBinding: &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 3}}
+		committedBinding: &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 3}}
 
 	na := testGrant()
 	obj := GrantStatus(na, runtimev1alpha1.GrantPhaseReady, zone, []byte("vni=42"), committed(na), facts, now)
@@ -31,7 +31,7 @@ func TestGrantStatus(t *testing.T) {
 	if !*s.LiveMigration || *s.PromotedEpoch != 3 || *s.CommittedEpoch != 3 {
 		t.Errorf("facts = %v %v %v", *s.LiveMigration, *s.PromotedEpoch, *s.CommittedEpoch)
 	}
-	if b := s.CommittedBinding; b == nil || *b.Node != "vtep-1" || *b.Mac != "02:00:00:00:00:01" || *b.Epoch != 3 {
+	if b := s.CommittedBinding; b == nil || string(b.Data) != "vtep-1" || *b.Epoch != 3 {
 		t.Errorf("committedBinding = %+v", b)
 	}
 	if s.Binding != nil {

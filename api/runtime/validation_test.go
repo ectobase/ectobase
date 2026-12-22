@@ -510,8 +510,8 @@ func TestValidatePromotedEpoch(t *testing.T) {
 }
 
 func TestValidateNetworkAttachmentBinding(t *testing.T) {
-	bound := func(node, mac string, epoch int64) *NetworkBinding {
-		return &NetworkBinding{Node: node, Mac: mac, Epoch: epoch}
+	bound := func(data string, epoch int64) *NetworkBinding {
+		return &NetworkBinding{Data: []byte(data), Epoch: epoch}
 	}
 	tests := []struct {
 		name      string
@@ -521,15 +521,14 @@ func TestValidateNetworkAttachmentBinding(t *testing.T) {
 		wantErr   string
 	}{
 		{name: "unbound"},
-		{name: "bound at the epoch", binding: bound("vtep-1", "02:00:00:00:00:01", 4)},
-		{name: "bound at another epoch", binding: bound("vtep-1", "02:00:00:00:00:01", 3), wantErr: "status.binding.epoch: Invalid value"},
-		{name: "bound without a node", binding: bound("", "02:00:00:00:00:01", 4), wantErr: "status.binding.node: Required value"},
-		{name: "bound without a mac", binding: bound("vtep-1", "", 4), wantErr: "status.binding.mac: Required value"},
+		{name: "bound at the epoch", binding: bound("vtep-1", 4)},
+		{name: "bound at another epoch", binding: bound("vtep-1", 3), wantErr: "status.binding.epoch: Invalid value"},
+		{name: "bound without data", binding: bound("", 4)},
 		{name: "committed at the epoch", committed: 4},
 		{name: "committed past the epoch", committed: 5, wantErr: "status.committedEpoch: Invalid value"},
 		{name: "committed negative", committed: -1, wantErr: "status.committedEpoch: Invalid value"},
-		{name: "committed with a binding at the epoch", as: bound("vtep-1", "02:00:00:00:00:01", 4)},
-		{name: "committed with a binding past the epoch", as: bound("vtep-1", "02:00:00:00:00:01", 5), wantErr: "status.committedBinding.epoch: Invalid value"},
+		{name: "committed with a binding at the epoch", as: bound("vtep-1", 4)},
+		{name: "committed with a binding past the epoch", as: bound("vtep-1", 5), wantErr: "status.committedBinding.epoch: Invalid value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

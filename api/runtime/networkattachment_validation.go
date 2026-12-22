@@ -49,8 +49,8 @@ func (o *NetworkAttachment) validate() field.ErrorList {
 	return append(errs, validateInstanceUID(o.Spec.InstanceUID)...)
 }
 
-// validatePins checks what the grant pinned of its class: a plugin name
-// (optional: a grant without one fits no host), at most
+// validatePins checks what the grant pinned of its class: a plugin by
+// name and UID (optional: a grant without one fits no host), at most
 // netplugin.MaxSelectors selectors with a CEL expression each of at most
 // netplugin.MaxExpressionLength, and known device kinds without
 // duplicates: the class's bounds. The expressions compiled when their
@@ -86,31 +86,34 @@ func (o *NetworkAttachment) validatePins() field.ErrorList {
 
 // validateStatus checks the epochs the status names against the grant's:
 // promotedEpoch, committedEpoch and committedBinding's (see
-// validateGrantEpoch), and the binding's, which is the grant's own.
+// validateGrantEpoch), the binding's, which is the grant's own, and the
+// size of both bindings.
 func (o *NetworkAttachment) validateStatus() field.ErrorList {
 	status := field.NewPath("status")
 	errs := validatePromotedEpoch(o.Status.PromotedEpoch, o.Spec.Epoch)
 	errs = append(errs, validateGrantEpoch(status.Child("committedEpoch"), o.Status.CommittedEpoch, o.Spec.Epoch)...)
 	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
 	if b := o.Status.CommittedBinding; b != nil {
-		errs = append(errs, validateGrantEpoch(status.Child("committedBinding", "epoch"), b.Epoch, o.Spec.Epoch)...)
+		p := status.Child("committedBinding")
+		errs = append(errs, validateGrantEpoch(p.Child("epoch"), b.Epoch, o.Spec.Epoch)...)
+		errs = append(errs, validateBindingSize(b, p)...)
 	}
 	if b := o.Status.Binding; b != nil {
 		p := status.Child("binding")
-		if b.Node == "" {
-			errs = append(errs, field.Required(p.Child("node"), "the host's node Attach reported"))
-		}
-		if b.Mac == "" {
-			errs = append(errs, field.Required(p.Child("mac"), "the interface's mac Attach reported"))
-		}
-		if len(b.Data) > MaxNetworkBindingSize {
-			errs = append(errs, field.TooLong(p.Child("data"), "", MaxNetworkBindingSize))
-		}
+		errs = append(errs, validateBindingSize(b, p)...)
 		if b.Epoch != o.Spec.Epoch {
 			errs = append(errs, field.Invalid(p.Child("epoch"), b.Epoch, fmt.Sprintf("must equal spec.epoch %d", o.Spec.Epoch)))
 		}
 	}
 	return errs
+}
+
+// validateBindingSize checks the size of b's data, all core checks of it.
+func validateBindingSize(b *NetworkBinding, p *field.Path) field.ErrorList {
+	if len(b.Data) > MaxNetworkBindingSize {
+		return field.ErrorList{field.TooLong(p.Child("data"), "", MaxNetworkBindingSize)}
+	}
+	return nil
 }
 
 // validatePromotedEpoch checks a grant's status.promotedEpoch: 0 while it

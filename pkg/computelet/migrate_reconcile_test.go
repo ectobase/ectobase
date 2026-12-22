@@ -25,7 +25,6 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
-	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fakes"
 )
 
@@ -359,14 +358,9 @@ func promotable(inst *runtimev1alpha1.MachineInstance) {
 // Attach plumbs it and committed with that binding (see handoffPending).
 func atEpoch2(na *runtimev1alpha1.NetworkAttachment) {
 	na.Spec.Epoch = 2
-	resp, err := fake.NewNetworkPlugin().Attach(context.Background(), &networkpluginv1alpha1.AttachRequest{
-		AttachmentId: na.Labels[runtimev1alpha1.LabelCentralUID], Subject: &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: "eth0"},
-		Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
-	})
-	if err != nil {
-		panic(err)
-	}
-	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Node: testNode, Mac: resp.GetMac(), Epoch: 2}
+	host := fake.NewNetworkPlugin()
+	host.Node = testNode
+	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: host.Binding(na.Labels[runtimev1alpha1.LabelCentralUID]), Epoch: 2}
 	na.Status.CommittedBinding = na.Status.Binding.DeepCopy()
 }
 
@@ -398,7 +392,7 @@ func (h *harness) target(t *testing.T, disks ...string) {
 		}
 		vols = append(vols, vol)
 	}
-	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attached)}, vols)
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, vols)
 	if err != nil {
 		t.Fatal(err)
 	}

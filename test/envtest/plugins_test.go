@@ -26,6 +26,7 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -96,7 +97,8 @@ type sliceHost struct {
 
 // newSliceHost serves a fake MachineRuntime and one fake NetworkPlugin per
 // plugin name, each reporting that name (evpn.test with fabric "default",
-// routed.test with mtu 9000).
+// routed.test with mtu 9000, and Bare: its Attach answers a device only, no
+// mac, no mtu and no binding).
 func newSliceHost(cell *testenv.Cell, name string, plugins ...string) *sliceHost {
 	n := hostSeq.Add(1)
 	h := &sliceHost{name: name, cell: cell, plugins: map[string]*fake.NetworkPlugin{}, sockets: map[string]*pluginRecorder{},
@@ -110,6 +112,7 @@ func newSliceHost(cell *testenv.Cell, name string, plugins ...string) *sliceHost
 			np.SetCapability("evpn.test/fabric", "default")
 		case "routed.test":
 			np.SetCapability("routed.test/mtu", "int:9000")
+			np.Bare = true
 		}
 		h.plugins[p] = np
 		h.sockets[p] = &pluginRecorder{ClientConnInterface: fake.Serve(GinkgoT(), np.Register)}
@@ -183,6 +186,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		slice               client.Client
 		evpnHost, routedHst *sliceHost
 		dual                *sliceHost
+		routedNet           *testnetwork.Network
 	)
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
@@ -291,10 +295,10 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 
 		By("central: the slice cell, its classes, a networkprovider per plugin")
 		testenv.CreateCell(ctx, central, sliceCell, map[string]string{"slice": "true"})
+		testnetwork.Start(central, centralCfg, "evpn.test")
+		routedNet = testnetwork.Start(central, centralCfg, "routed.test")
 		newClass("slice-evpn", "evpn.test", `plugin.attributes["evpn.test/fabric"].string == "default"`)
 		newClass("slice-routed", "routed.test")
-		testnetwork.Start(central, centralCfg, "evpn.test")
-		testnetwork.Start(central, centralCfg, "routed.test")
 
 		By("the slice cell, its broker, and three hosts: evpn only, routed only, both")
 		var cell *testenv.Cell
@@ -359,6 +363,26 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(dual.sockets["routed.test"].attachIDs()).To(HaveEach(eth1), "each retry with the same id")
 		Expect(dual.sockets["evpn.test"].attachIDs()).To(HaveEach(eth0), "the first NIC's repeated Attach, the same id")
 		Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
+
+		By("routed.test, which answers no mac, no mtu and no binding, committed as evpn.test is")
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(ctx, key("two.e1.eth1"), na)).To(Succeed())
+			g.Expect(na.Status.Binding).NotTo(BeNil())
+			g.Expect(na.Status.Binding.Data).To(BeEmpty())
+			g.Expect(na.Status.CommittedEpoch).To(Equal(int64(1)))
+			g.Expect(na.Status.CommittedBinding).To(Equal(na.Status.Binding))
+			m := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, key("two"), m)).To(Succeed())
+			route, ok := routedNet.Backend.Preferred(&corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: "eth1"})
+			g.Expect(ok).To(BeTrue())
+			g.Expect(route).To(Equal(fake.Route{AttachmentID: eth1}))
+		}).Should(Succeed())
+		ifaces := dual.machines()[0].GetInterfaces()
+		Expect(ifaces).To(HaveLen(2))
+		Expect(ifaces[0].GetMac()).NotTo(BeEmpty())
+		Expect(ifaces[1].GetAttachmentId()).To(Equal(eth1))
+		Expect(ifaces[1].GetMac()).To(BeEmpty())
 	})
 
 	It("follows a host's plugin set for new placements and Attaches, and leaves the running Machine alone", func() {

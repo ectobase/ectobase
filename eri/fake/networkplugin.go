@@ -30,10 +30,15 @@ type NetworkPlugin struct {
 	networkpluginv1alpha1.UnimplementedNetworkPluginServer
 	Identity
 
-	// Node is the fake host's fabric identity, which every Attach reports
-	// (AttachResponse.node). NewNetworkPlugin gives each fake its own,
-	// fake-node-<n>; set it before the fake serves to choose another.
+	// Node names the fake's host in the bindings it answers (see Binding).
+	// NewNetworkPlugin gives each fake its own, fake-node-<n>; set it before
+	// the fake serves to choose another.
 	Node string
+
+	// Bare makes every Attach answer a device only: no mac, no mtu and an
+	// empty binding, as a provider whose backend needs nothing of the host
+	// does. Set it before the fake serves.
+	Bare bool
 
 	// Authority, when set, enforces host scope on Attach and Promote
 	// (core.HostIncarnation); unset, any host is accepted.
@@ -50,7 +55,7 @@ type networkAttachment struct {
 	resp *networkpluginv1alpha1.AttachResponse
 }
 
-// nodeSeq numbers the fake NetworkPlugins, so each reports a node of its own.
+// nodeSeq numbers the fake NetworkPlugins, so each has a node of its own.
 var nodeSeq atomic.Int64
 
 // NewNetworkPlugin returns an empty fake NetworkPlugin, with a node of its own.
@@ -130,15 +135,11 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 	if len(name) > 8 {
 		name = name[:8]
 	}
-	mac := req.GetMac()
-	if mac == "" {
-		mac = fakeMAC(req.GetAttachmentId())
-	}
 	resp := &networkpluginv1alpha1.AttachResponse{
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap-" + name}}},
-		Mac:    mac,
-		Mtu:    1500,
-		Node:   f.Node,
+	}
+	if !f.Bare {
+		resp.Mac, resp.Mtu, resp.Binding = fakeMAC(req.GetAttachmentId()), 1500, f.Binding(req.GetAttachmentId())
 	}
 	f.attachments[req.GetAttachmentId()] = &networkAttachment{req: proto.CloneOf(req), resp: resp}
 	return proto.CloneOf(resp), nil
@@ -201,17 +202,24 @@ func (f *NetworkPlugin) AttachmentIDs() []string {
 	return slices.Sorted(maps.Keys(f.attachments))
 }
 
-// Rebind makes the fake report node for the attachment id from now on, as
-// a host whose fabric identity changed under a live attachment would (a
-// VTEP address that changed across a reboot). ERI §7.6 forbids it: core's
-// computelet answers it by asking central to recover the Machine. It reports
-// whether the fake holds the attachment.
-func (f *NetworkPlugin) Rebind(id, node string) bool {
+// Binding is the binding Attach answers for the attachment id: bytes of its
+// own per host and attachment, and no valid UTF-8, so that whoever takes
+// them for text shows.
+func (f *NetworkPlugin) Binding(id string) []byte {
+	return append([]byte{0xff, 0x00}, f.Node+"/"+id...)
+}
+
+// Rebind makes the fake answer binding for the attachment id from now on,
+// as a host whose plumbing changed under a live attachment would. The
+// contract forbids it (AttachResponse.binding): core's computelet answers
+// it by asking central to recover the Machine. It reports whether the fake
+// holds the attachment.
+func (f *NetworkPlugin) Rebind(id string, binding []byte) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	a, ok := f.attachments[id]
 	if ok {
-		a.resp.Node = node
+		a.resp.Binding = slices.Clone(binding)
 	}
 	return ok
 }

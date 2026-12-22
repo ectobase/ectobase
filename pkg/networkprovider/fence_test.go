@@ -90,7 +90,7 @@ var _ = Describe("fences", func() {
 	commitAt := func(b *backend, id, iface string, epoch int64) error {
 		_, err := b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
 			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface}, Epoch: epoch,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Node: "vtep-z", Mac: "02:00:00:00:00:ff",
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-z"),
 		})
 		return err
 	}

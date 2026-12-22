@@ -426,8 +426,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		if err != nil {
 			return nil, nil, fmt.Errorf("attaching interface %s: %w", iface.Name, err)
 		}
+		if err := CheckBinding(iface.Name, attached); err != nil {
+			return nil, nil, err
+		}
 		attachedBy[iface.AttachmentName] = attached
-		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attached))
+		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attaches[i].GetAttachmentId(), attached))
 	}
 	if len(stages) > 0 {
 		staged, err := r.stage(ctx, inst, ref, stages, func(ctx context.Context, name string) (context.Context, error) {
@@ -509,20 +512,16 @@ func (r *instanceReconciler) existingMachine(ctx context.Context, ref *machinev1
 // machine of ref:
 //   - machine is ref's machine at ref's epoch, as CreateMachine would check
 //     (another machine, or another epoch's, vouches for nothing), and
-//   - it has an interface name, whose mac is the one na's binding reported
-//     at ref's epoch, when one was. An interface of that name with another
-//     mac is another attachment's: one whose Attach failed after the name
-//     was reused, say. Without a binding the name is all there is.
+//   - it has an interface name of na's attachment_id. An interface of that
+//     name with another one is another attachment's: one whose Attach failed
+//     after the name was reused, say.
 func keeps(machine *machinev1alpha1.Machine, ref *machinev1alpha1.MachineRef, name string, na *runtimev1alpha1.NetworkAttachment) bool {
 	if machine == nil || machine.GetRef().GetMachineId() != ref.GetMachineId() || machine.GetRef().GetEpoch() != ref.GetEpoch() {
 		return false
 	}
-	b := na.Status.Binding
-	return slices.ContainsFunc(machine.GetInterfaces(), func(i *machinev1alpha1.Interface) bool {
-		if i.GetName() != name {
-			return false
-		}
-		return b == nil || b.Epoch != ref.GetEpoch() || b.Mac == "" || strings.EqualFold(i.GetMac(), b.Mac)
+	id := na.Labels[runtimev1alpha1.LabelCentralUID]
+	return id != "" && slices.ContainsFunc(machine.GetInterfaces(), func(i *machinev1alpha1.Interface) bool {
+		return i.GetName() == name && i.GetAttachmentId() == id
 	})
 }
 
@@ -555,12 +554,11 @@ func (r *instanceReconciler) pluginFor(iface string, na *runtimev1alpha1.Network
 // bind reports on each network grant copy of inst where its interface was
 // plumbed (see BindingStatus), once the machine is created: a host that
 // cannot create it, and rejects it to another host at the same epoch, never
-// becomes the node its interface is committed with. An Attach that reported
-// no node or no mac gives no binding.
+// becomes the host its interface is committed on.
 //
-// A binding the copy shows at the epoch is never overwritten with another
-// node or mac (see Rebound): the backend keeps the one it committed. An
-// Active instance then asks central to recover it (BindingChangedRequest), which
+// A binding the copy shows at the epoch is never overwritten with other
+// bytes (see Rebound): the backend keeps the one it committed. An Active
+// instance then asks central to recover it (BindingChangedRequest), which
 // moves the Machine to a new epoch with new grants.
 //
 // Nothing here stops the instance's pass: a write that fails is logged,
@@ -573,10 +571,6 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 		na, resp := nets[iface.AttachmentName], attached[iface.AttachmentName]
 		if resp == nil {
 			continue // kept without its plugin (see realize): not attached in this pass
-		}
-		if resp.GetNode() == "" || resp.GetMac() == "" {
-			log.Info("reporting no binding: the NetworkPlugin reported no node or no mac", "interface", iface.Name)
-			continue
 		}
 		if msg := Rebound(na, resp, inst.Spec.Epoch); msg != "" {
 			rebound = append(rebound, msg)
@@ -596,7 +590,7 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 	msg := strings.Join(rebound, "; ")
 	if inst.Spec.Role != runtimev1alpha1.RoleActive {
 		// A migration target's grants go with its attempt; its source runs on.
-		log.Info("a migration target's host reported another binding; leaving it to its attempt", "rebound", msg)
+		log.Info("a migration target's host answered another binding; leaving it to its attempt", "rebound", msg)
 		return
 	}
 	obj := BindingChangedRequest(inst, msg, metav1.Now())

@@ -347,7 +347,7 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 	})
 
-	It("fences a Machine whose host rebound an interface with reason BindingChanged, without its live host's addresses, and advances it", func() {
+	It("fences a Machine whose host answered another binding with reason BindingChanged, without its live host's addresses, and advances it", func() {
 		m := newMachine("small")
 		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonBindingChanged, hostAddress)
 		Eventually(func(g Gomega) {

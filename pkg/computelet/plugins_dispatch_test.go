@@ -81,7 +81,7 @@ func (h *harness) targetVia(t *testing.T, network networkpluginv1alpha1.NetworkP
 	if err != nil {
 		t.Fatal(err)
 	}
-	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attached)}, nil)
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,9 +277,9 @@ func TestGoneCopiesGiveOneConditionInAnyOrder(t *testing.T) {
 
 // machineWithEth1 makes the fake host run a machine for boundInstance,
 // under ref (nil: the instance's), with web.eth0 attached through evpn and
-// an interface eth1 of mac, as a host that keeps an interface name for
+// an interface eth1 of the attachment id, as a host that keeps an interface name for
 // another attachment would show it.
-func (h *harness) machineWithEth1(t *testing.T, ref *machinev1alpha1.MachineRef, mac string) {
+func (h *harness) machineWithEth1(t *testing.T, ref *machinev1alpha1.MachineRef, id string) {
 	t.Helper()
 	inst := boundInstance(withEth1)
 	attach, err := AttachRequest(inst, "eth0", boundGrant(), []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP})
@@ -290,9 +290,9 @@ func (h *harness) machineWithEth1(t *testing.T, ref *machinev1alpha1.MachineRef,
 	if err != nil {
 		t.Fatal(err)
 	}
-	eth1 := Interface("eth1", &networkpluginv1alpha1.AttachResponse{Mac: mac, Mtu: 1500,
+	eth1 := Interface("eth1", id, &networkpluginv1alpha1.AttachResponse{
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap-eth1"}}}})
-	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attached), eth1}, nil)
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached), eth1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,13 +301,6 @@ func (h *harness) machineWithEth1(t *testing.T, ref *machinev1alpha1.MachineRef,
 	}
 	if _, err := h.machineC.CreateMachine(context.Background(), create); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// boundAt reports on web.eth1 the binding mac at epoch 1.
-func boundAt(mac string) func(*runtimev1alpha1.NetworkAttachment) {
-	return func(na *runtimev1alpha1.NetworkAttachment) {
-		na.Status.Binding = &runtimev1alpha1.NetworkBinding{Node: "fake-node", Mac: mac, Epoch: 1}
 	}
 }
 
@@ -335,32 +328,24 @@ func (h *harness) expectKept(t *testing.T, kept bool) {
 	}
 }
 
-// The machine's interface vouches for a kept interface only by the mac its
-// binding reported at the instance's epoch, when one was: an interface of
-// that name with another mac is another attachment's (here one whose
-// Attach failed after the name was reused), and is not kept. Without a
-// binding, the name is all there is.
-func TestAKeptInterfaceNeedsTheMacItsBindingReported(t *testing.T) {
-	const mac = "02:00:00:00:00:e1"
-	tests := []struct {
-		name    string
-		binding func(*runtimev1alpha1.NetworkAttachment)
-		kept    bool
+// The machine's interface vouches for a kept interface only by the
+// attachment_id it was attached with: an interface of that name with another
+// one is another attachment's (here one whose Attach failed after the name
+// was reused), and is not kept, whatever binding the copy shows.
+func TestAKeptInterfaceIsTheOneOfItsAttachment(t *testing.T) {
+	for name, tt := range map[string]struct {
+		id   string
+		kept bool
 	}{
-		{"the binding's mac", boundAt(mac), true},
-		{"the binding's mac in another case", boundAt(strings.ToUpper(mac)), true},
-		{"another mac", boundAt("02:00:00:00:00:99"), false},
-		{"no binding", func(*runtimev1alpha1.NetworkAttachment) {}, true},
-		{"a binding at another epoch", func(na *runtimev1alpha1.NetworkAttachment) {
-			na.Status.Binding = &runtimev1alpha1.NetworkBinding{Node: "fake-node", Mac: "02:00:00:00:00:99", Epoch: 7}
-		}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		"its attachment":     {"cn-web-eth1", true},
+		"another attachment": {"cn-web-eth1-before", false},
+		"no attachment_id":   {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			eth1 := eth1On("routed.test")
-			tt.binding(eth1)
+			eth1.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: []byte("anything"), Epoch: 1}
 			h := newHarness(t, boundInstance(withEth1), boundGrant(withFinalizer), eth1)
-			h.machineWithEth1(t, nil, mac)
+			h.machineWithEth1(t, nil, tt.id)
 
 			h.reconcileOK(t)
 			h.expectKept(t, tt.kept)
@@ -381,7 +366,7 @@ func TestAKeptInterfaceNeedsTheInstancesMachine(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withEth1), boundGrant(withFinalizer), eth1On("routed.test"))
-			h.machineWithEth1(t, tt.ref, "02:00:00:00:00:e1")
+			h.machineWithEth1(t, tt.ref, "cn-web-eth1")
 
 			h.reconcileOK(t)
 			h.expectKept(t, false)

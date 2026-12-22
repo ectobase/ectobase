@@ -166,7 +166,7 @@ var _ = Describe("the cell assignment", func() {
 			Expect(deniedOrGone(a.C.Delete(ctx, obj))).To(BeTrue(), "a delete of %s", obj.GetName())
 		}
 		nbs := nb.DeepCopy()
-		nbs.Status.Binding = &runtimev1alpha1.NetworkBinding{Node: "spoof", Mac: "02:00:00:00:00:01", Epoch: 1}
+		nbs.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: []byte("spoof"), Epoch: 1}
 		Expect(deniedOrGone(a.C.Status().Update(ctx, nbs))).To(BeTrue(), "a binding of another cell's grant")
 
 		got := &runtimev1alpha1.NetworkAttachment{}

@@ -66,7 +66,7 @@ var _ = Describe("switch-over and release", func() {
 		Expect(routeOf(b, "web")()).To(HaveField("AttachmentID", string(source.UID)))
 
 		setMode(tgt, active)
-		Eventually(routeOf(b, "web")).Should(Equal(fake.Route{AttachmentID: string(tgt.UID), Node: "vtep-2", Mac: mac(tgt)}))
+		Eventually(routeOf(b, "web")).Should(Equal(fake.Route{AttachmentID: string(tgt.UID), Binding: "vtep-2"}))
 		Eventually(func(g Gomega) {
 			c := readyOf(g, tgt)
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonReady))

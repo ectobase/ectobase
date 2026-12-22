@@ -767,14 +767,14 @@ var _ = Describe("broker", func() {
 		bind := func(node string) {
 			obj := runtimeac.NetworkAttachment(copied.Name, copied.Namespace).WithUID(copied.UID).
 				WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-					WithNode(node).WithMac("02:00:00:00:00:01").WithEpoch(1)))
+					WithData([]byte(node)...).WithEpoch(1)))
 			Expect(pool.Status().Apply(ctx, obj, client.FieldOwner("ectobase-computelet"), client.ForceOwnership)).To(Succeed())
 		}
 		reflected := func(node string) {
 			Eventually(func(g Gomega) {
 				na := &runtimev1alpha1.NetworkAttachment{}
 				g.Expect(central.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
-				g.Expect(na.Status.Binding).To(Equal(&runtimev1alpha1.NetworkBinding{Node: node, Mac: "02:00:00:00:00:01", Epoch: 1}))
+				g.Expect(na.Status.Binding).To(Equal(&runtimev1alpha1.NetworkBinding{Data: []byte(node), Epoch: 1}))
 				g.Expect(na.ManagedFields).To(ContainElement(SatisfyAll(
 					HaveField("Manager", broker.FieldManager),
 					HaveField("Subresource", "status"),

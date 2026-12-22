@@ -45,7 +45,7 @@ import (
 
 const testHost = "host-a"
 
-// testNode is the fabric identity of testHost's fake NetworkPlugin.
+// testNode is what names testHost in the bindings of testHost's fake NetworkPlugin.
 const testNode = "fake-node-a"
 
 // boundInstance is an Active instance bound to testHost, with one interface
@@ -394,7 +394,7 @@ func (h *harness) acquire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attached)}, nil)
+	create, err := CreateMachineRequest(inst, []*machinev1alpha1.Interface{Interface("eth0", attach.GetAttachmentId(), attached)}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

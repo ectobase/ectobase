@@ -489,9 +489,9 @@ func routeOf(m *computev1alpha1.Machine) (fake.Route, bool) {
 }
 
 // expectRoute waits until the network backend prefers, for each interface
-// of m, the central grant of epoch, committed on the node of the host m's
-// instance at epoch runs on (that host's NetworkPlugin's), with the mac it
-// reported: one route per interface, at the Machine's epoch, where it runs.
+// of m, the central grant of epoch, committed with the binding the
+// NetworkPlugin of the host m's instance at epoch runs on answers for it:
+// one route per interface, at the Machine's epoch, where it runs.
 func expectRoute(m *computev1alpha1.Machine, epoch int64) {
 	Expect(m.Spec.Interfaces).NotTo(BeEmpty())
 	Eventually(func(g Gomega) {
@@ -512,7 +512,7 @@ func expectRoute(m *computev1alpha1.Machine, epoch int64) {
 			g.Expect(na.Status.CommittedEpoch).To(Equal(epoch))
 			route, ok := network.Backend.Preferred(&corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: iface.Name})
 			g.Expect(ok).To(BeTrue(), "the backend prefers a route for %s", iface.Name)
-			g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Node: h.network.Node, Mac: na.Status.Binding.Mac}), iface.Name)
+			g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Binding: string(h.network.Binding(string(na.UID)))}), iface.Name)
 		}
 	}).Should(Succeed())
 }

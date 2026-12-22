@@ -107,7 +107,7 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 		WithPhase(na.Status.Phase).
 		WithContext(na.Status.Context...)
 	if b := na.Status.CommittedBinding; b != nil {
-		st.WithCommittedBinding(runtimeac.NetworkBinding().WithNode(b.Node).WithMac(b.Mac).WithEpoch(b.Epoch))
+		st.WithCommittedBinding(runtimeac.NetworkBinding().WithData(b.Data...).WithEpoch(b.Epoch))
 	}
 	if c := readyCondition(na.Status.Conditions); c != nil {
 		st.WithConditions(c)
@@ -259,7 +259,6 @@ func NetworkBindingStatus(central, copied *runtimev1alpha1.NetworkAttachment) *r
 	return runtimeac.NetworkAttachment(central.Name, central.Namespace).
 		WithUID(central.UID).
 		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-			WithNode(b.Node).
-			WithMac(b.Mac).
+			WithData(b.Data...).
 			WithEpoch(b.Epoch)))
 }

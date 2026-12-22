@@ -34,13 +34,15 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// NetworkRuntime originates network attachments on the fabric (e.g. EVPN
-// routes via a route reflector). Backend tier: fencing happens here, never on a host.
+// NetworkRuntime makes network attachments reachable at the provider's
+// backend. Backend tier: fencing happens here, never on a host.
 type NetworkRuntimeClient interface {
-	// Commit originates an attachment at an epoch; a MIGRATION_TARGET commit is
-	// announced at lower preference until promoted. Node and mac are part of
-	// the attachment: the same attachment_id with a different node or mac is
-	// CONFLICT.
+	// Commit makes an attachment, plumbed on its host as binding says, the
+	// subject's holder at an epoch. How a MIGRATION_TARGET is held beside the
+	// active holder until it is promoted is the provider's; the active holder
+	// keeps the subject's traffic. A provider that cannot take another binding
+	// for an attachment_id it has committed answers CONFLICT; core commits an
+	// attachment again with the same bytes only.
 	Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error)
 	Withdraw(ctx context.Context, in *WithdrawRequest, opts ...grpc.CallOption) (*WithdrawResponse, error)
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
@@ -125,13 +127,15 @@ func (c *networkRuntimeClient) AssessHosts(ctx context.Context, in *AssessHostsR
 // All implementations must embed UnimplementedNetworkRuntimeServer
 // for forward compatibility.
 //
-// NetworkRuntime originates network attachments on the fabric (e.g. EVPN
-// routes via a route reflector). Backend tier: fencing happens here, never on a host.
+// NetworkRuntime makes network attachments reachable at the provider's
+// backend. Backend tier: fencing happens here, never on a host.
 type NetworkRuntimeServer interface {
-	// Commit originates an attachment at an epoch; a MIGRATION_TARGET commit is
-	// announced at lower preference until promoted. Node and mac are part of
-	// the attachment: the same attachment_id with a different node or mac is
-	// CONFLICT.
+	// Commit makes an attachment, plumbed on its host as binding says, the
+	// subject's holder at an epoch. How a MIGRATION_TARGET is held beside the
+	// active holder until it is promoted is the provider's; the active holder
+	// keeps the subject's traffic. A provider that cannot take another binding
+	// for an attachment_id it has committed answers CONFLICT; core commits an
+	// attachment again with the same bytes only.
 	Commit(context.Context, *CommitRequest) (*CommitResponse, error)
 	Withdraw(context.Context, *WithdrawRequest) (*WithdrawResponse, error)
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)

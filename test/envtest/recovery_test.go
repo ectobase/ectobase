@@ -451,8 +451,8 @@ var _ = Describe("recovery", func() {
 		Expect(central.Get(ctx, key("rebind.e1.eth0"), grant)).To(Succeed())
 		host := hostNamed(hosts, m.Status.Host)
 
-		By("the host reporting another node for the interface's attachment")
-		Expect(host.network.Rebind(string(grant.UID), "vtep-rebound")).To(BeTrue())
+		By("the host answering another binding for the interface's attachment")
+		Expect(host.network.Rebind(string(grant.UID), []byte("rebound"))).To(BeTrue())
 
 		m = waitRunning(m, 2)
 		expectFenced(ns.Name, "rebind.e1", runtimev1alpha1.FenceReasonBindingChanged, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
@@ -463,7 +463,7 @@ var _ = Describe("recovery", func() {
 		)), "the network backend fenced the rebound epoch's interface, at no address: its host is alive")
 		expectRoute(m, 2)
 		route, _ := routeOf(m)
-		Expect(route.Node).NotTo(Equal("vtep-rebound"), "the new epoch is committed on its own binding")
+		Expect(route.Binding).NotTo(Equal("rebound"), "the new epoch is committed on its own binding")
 		Expect(fencedRoute()).To(Succeed())
 		Eventually(recoveryReason).WithArguments(m).Should(Equal(computev1alpha1.ReasonRecovered))
 		Expect(violation()).NotTo(HaveOccurred())

@@ -19,8 +19,9 @@ import (
 
 // grantFacts are what a grant's status says beyond its phase: whether it can
 // be held from two hosts (Constrain's answer), the epochs the library
-// promoted and committed it at, and the binding it committed. They are written with every status apply,
-// which removes what its manager owns and leaves out.
+// promoted and committed it at, and the binding it committed. They are
+// written with every status apply, which removes what its manager owns and
+// leaves out.
 type grantFacts struct {
 	liveMigration                 bool
 	promotedEpoch, committedEpoch int64
@@ -57,15 +58,15 @@ func prepared() metav1.Condition {
 }
 
 // committed is the Ready condition of a grant committed with its binding:
-// MigrationTarget while it is a live migration's target, announced below the
+// MigrationTarget while it is a live migration's target, held beside the
 // active holder until it is promoted.
 func committed(na *runtimev1alpha1.NetworkAttachment) metav1.Condition {
 	if na.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget {
 		return metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonMigrationTarget,
-			Message: fmt.Sprintf("committed at epoch %d on node %s as a live migration's target", na.Spec.Epoch, na.Status.Binding.Node)}
+			Message: fmt.Sprintf("committed at epoch %d with its host's binding, as a live migration's target", na.Spec.Epoch)}
 	}
 	return metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady,
-		Message: fmt.Sprintf("committed at epoch %d on node %s", na.Spec.Epoch, na.Status.Binding.Node)}
+		Message: fmt.Sprintf("committed at epoch %d with its host's binding", na.Spec.Epoch)}
 }
 
 // notReady is a Ready=False condition.
@@ -134,7 +135,7 @@ func GrantStatus(na *runtimev1alpha1.NetworkAttachment, phase runtimev1alpha1.Gr
 		status.WithCommittedEpoch(facts.committedEpoch)
 	}
 	if b := facts.committedBinding; b != nil {
-		status.WithCommittedBinding(runtimeac.NetworkBinding().WithNode(b.Node).WithMac(b.Mac).WithEpoch(b.Epoch))
+		status.WithCommittedBinding(runtimeac.NetworkBinding().WithData(b.Data...).WithEpoch(b.Epoch))
 	}
 	apply := runtimeac.NetworkAttachment(na.Name, na.Namespace).
 		WithUID(na.UID).

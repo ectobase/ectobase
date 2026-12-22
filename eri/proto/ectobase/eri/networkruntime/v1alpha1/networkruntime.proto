@@ -7,13 +7,15 @@ package ectobase.eri.networkruntime.v1alpha1;
 
 import "ectobase/eri/core/v1alpha1/core.proto";
 
-// NetworkRuntime originates network attachments on the fabric (e.g. EVPN
-// routes via a route reflector). Backend tier: fencing happens here, never on a host.
+// NetworkRuntime makes network attachments reachable at the provider's
+// backend. Backend tier: fencing happens here, never on a host.
 service NetworkRuntime {
-  // Commit originates an attachment at an epoch; a MIGRATION_TARGET commit is
-  // announced at lower preference until promoted. Node and mac are part of
-  // the attachment: the same attachment_id with a different node or mac is
-  // CONFLICT.
+  // Commit makes an attachment, plumbed on its host as binding says, the
+  // subject's holder at an epoch. How a MIGRATION_TARGET is held beside the
+  // active holder until it is promoted is the provider's; the active holder
+  // keeps the subject's traffic. A provider that cannot take another binding
+  // for an attachment_id it has committed answers CONFLICT; core commits an
+  // attachment again with the same bytes only.
   rpc Commit(CommitRequest) returns (CommitResponse);
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
   rpc Promote(PromoteRequest) returns (PromoteResponse);
@@ -27,19 +29,16 @@ service NetworkRuntime {
 }
 
 message CommitRequest {
+  // 6 and 7 were node and mac: binding holds what the provider needs.
+  reserved 6, 7;
+  reserved "node", "mac";
   string attachment_id = 1;
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
   bytes context = 5;
-  // node is the host the attachment is plumbed on, e.g. its VTEP identity.
-  // Commit follows the host-side NetworkPlugin.Attach, and the computelet reports
-  // the device's host here.
-  string node = 6;
-  // mac is the MAC address NetworkPlugin.Attach reported for the device.
-  string mac = 7;
   // binding is NetworkPlugin.AttachResponse.binding, unchanged; empty when
-  // Attach answered none.
+  // Attach answered none. Commit follows the host-side Attach.
   bytes binding = 8;
   // host is the host incarnation the cell committed the attachment to, as
   // central recorded it from the cell's broker (status.hostBinding of the
@@ -71,9 +70,9 @@ message FenceRequest {
   // of a host that is lost as a whole. The backend cuts off every client at
   // these addresses, not only the fenced holders, until released on
   // evidence; a backend that cannot keep the exclusion fails the Fence.
-  // Empty for fences of a live host (reasons Manual, Migration and
-  // Terminated). A backend that cannot fence by address ignores the field;
-  // it never makes the Fence fail.
+  // Empty for fences of a live host (every reason but HostLost and
+  // CellLost), and for a NetworkRuntime that does not declare
+  // eri.ectobase.dev/address-fencing: it fences the subject only.
   repeated string host_addresses = 4;
 }
 message FenceResponse {}

@@ -47,7 +47,7 @@ func TestBroker(t *testing.T) {
 		{"create a grant copy with the host label", create(broker, netGrant("a")), false},
 		{"create a volume grant copy with the host label", create(broker, volGrant("a")), false},
 		{"create a grant copy with a network binding", create(broker, with(netGrant(""), func(g *runtimeapi.NetworkAttachment) {
-			g.Status.Binding = &runtimeapi.NetworkBinding{Node: "a", Epoch: 1}
+			g.Status.Binding = &runtimeapi.NetworkBinding{Data: []byte("a"), Epoch: 1}
 		})), false},
 		{"create, owning spec.hostRef", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {
 			i.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-broker", "", `{"f:spec":{"f:epoch":{},"f:hostRef":{"f:name":{}}}}`)}
@@ -99,7 +99,7 @@ func TestBroker(t *testing.T) {
 		{"set a grant copy's host label", update(broker, "", netGrant("a"), netGrant("")), false},
 		{"remove a volume grant copy's host label", update(broker, "", volGrant(""), volGrant("a")), false},
 		{"a NetworkAttachment's status.binding", update(broker, "status", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
-			g.Status.Binding = &runtimeapi.NetworkBinding{Node: "a", Epoch: 1}
+			g.Status.Binding = &runtimeapi.NetworkBinding{Data: []byte("a"), Epoch: 1}
 		}), netGrant("a")), false},
 		{"a NetworkAttachment's status.context and phase", update(broker, "status", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
 			g.Status.Context = []byte("new")

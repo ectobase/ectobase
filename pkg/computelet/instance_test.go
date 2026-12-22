@@ -1840,12 +1840,12 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 
 		create := h.calls.last(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName).(*machinev1alpha1.CreateMachineRequest)
-		mac := create.GetSpec().GetInterfaces()[0].GetMac()
-		Expect(mac).NotTo(BeEmpty())
+		id := create.GetSpec().GetInterfaces()[0].GetAttachmentId()
+		Expect(id).NotTo(BeEmpty())
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
-			g.Expect(na.Status.Binding).To(Equal(&runtimev1alpha1.NetworkBinding{Node: h.network.Node, Mac: mac, Epoch: 1}))
+			g.Expect(na.Status.Binding).To(Equal(&runtimev1alpha1.NetworkBinding{Data: h.network.Binding(id), Epoch: 1}))
 			g.Expect(na.ManagedFields).To(ContainElement(SatisfyAll(
 				HaveField("Manager", computelet.FieldManager),
 				HaveField("Subresource", "status"),
@@ -1867,10 +1867,10 @@ var _ = Describe("instance reconciler", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	// The review's I1: node and mac are part of an attachment; a host that
-	// reports others than the binding written at the epoch is never trusted
-	// to overwrite it, and the Machine moves on to a new epoch.
-	It("asks for the recovery of an instance whose host reports another node than its binding at the epoch, and keeps the binding", func() {
+	// The review's I1: a binding is part of an attachment; a host that
+	// answers another one than was written at the epoch is never trusted to
+	// overwrite it, and the Machine moves on to a new epoch.
+	It("asks for the recovery of an instance whose host answers another binding than the one at the epoch, and keeps the binding", func() {
 		h := newFakeHost()
 		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
@@ -1881,10 +1881,9 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
 			g.Expect(na.Status.Binding).NotTo(BeNil())
 		}).Should(Succeed())
-		mac := na.Status.Binding.Mac
-		By("a binding the host wrote at the epoch before it came back with another node")
+		By("a binding the host wrote at the epoch before it came back answering another")
 		earlier := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).WithStatus(runtimeac.NetworkAttachmentStatus().
-			WithBinding(runtimeac.NetworkBinding().WithNode("vtep-before").WithMac(mac).WithEpoch(1)))
+			WithBinding(runtimeac.NetworkBinding().WithData([]byte("vtep-before")...).WithEpoch(1)))
 		Expect(pool.Status().Apply(ctx, earlier, client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
 
 		Eventually(func(g Gomega) {
@@ -1894,24 +1893,71 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonBindingChanged))
-			g.Expect(c.Message).To(SatisfyAll(ContainSubstring("eth0"), ContainSubstring("vtep-before"), ContainSubstring(h.network.Node)))
+			g.Expect(c.Message).To(SatisfyAll(ContainSubstring("eth0"), Not(ContainSubstring("vtep-before")), Not(ContainSubstring(h.network.Node))))
 			g.Expect(c.ObservedGeneration).To(Equal(inst.Generation))
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
-			g.Expect(na.Status.Binding.Node).To(Equal("vtep-before"), "the binding committed at the backend is never overwritten")
+			g.Expect(na.Status.Binding.Data).To(Equal([]byte("vtep-before")), "the binding committed at the backend is never overwritten")
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	It("reports an instance whose host reports no node, and writes no binding for it", func() {
-		h := newFakeHost(func(h *fakeHost) { h.network.Node = "" })
+	// A binding is compared, never interpreted: the fake's is no text, and
+	// the passes that repeat Attach find it equal.
+	It("asks for no recovery while its host answers the same binding again and again", func() {
+		h := newFakeHost()
 		h.start()
 		newGrants(newInstance("web", h.name), fakes.VolumeContext)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+			g.Expect(na.Status.Binding).NotTo(BeNil())
+		}).Should(Succeed())
+		bound := na.Status.Binding.DeepCopy()
+
+		attaches := h.calls.count(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName)
+		for _, power := range []runtimev1alpha1.Power{runtimev1alpha1.PowerOff, runtimev1alpha1.PowerOn} {
+			setPower("web", power)
+			Eventually(func() int { return h.calls.count(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName) }).Should(BeNumerically(">", attaches))
+			attaches = h.calls.count(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName)
+		}
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		Expect(meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)).To(BeNil())
+		Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+		Expect(na.Status.Binding).To(Equal(bound))
+	})
+
+	It("runs an instance whose provider answers no mac, no mtu and no binding, bound at its epoch with none", func() {
+		h := newFakeHost(func(h *fakeHost) { h.network.Bare = true })
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectState("web", runtimev1alpha1.InstanceStateRunning)
+		create := h.calls.last(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName).(*machinev1alpha1.CreateMachineRequest)
+		iface := create.GetSpec().GetInterfaces()[0]
+		Expect(iface.GetAttachmentId()).NotTo(BeEmpty())
+		Expect(iface.GetMac()).To(BeEmpty())
+		Expect(iface.GetMtu()).To(BeZero())
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+			g.Expect(na.Status.Binding).NotTo(BeNil())
+			g.Expect(na.Status.Binding.Epoch).To(Equal(int64(1)))
+			g.Expect(na.Status.Binding.Data).To(BeEmpty())
+		}).Should(Succeed())
+	})
+
+	It("refuses an oversized binding: the instance is Invalid, no machine is created and no binding written", func() {
+		h := newFakeHost(func(h *fakeHost) { h.network.Node = strings.Repeat("n", runtimev1alpha1.MaxNetworkBindingSize) })
+		h.start()
+		newGrants(newInstance("web", h.name), fakes.VolumeContext)
+		expectReason("web", runtimev1alpha1.ReasonInvalid)
 		Consistently(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
 			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
 			g.Expect(na.Status.Binding).To(BeNil())
+			g.Expect(h.machineCount()).To(BeZero())
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 })

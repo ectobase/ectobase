@@ -42,11 +42,13 @@ func TestPromoteWaitsForTheProvidersHandoff(t *testing.T) {
 		"an interface prepared, never committed": func(t *testing.T, h *harness) {
 			changeGrant(t, h, func(na *runtimev1alpha1.NetworkAttachment) { na.Status.CommittedBinding = nil })
 		},
-		"an interface committed, bound on another node since": func(t *testing.T, h *harness) {
-			changeGrant(t, h, func(na *runtimev1alpha1.NetworkAttachment) { na.Status.CommittedBinding.Node = "node-before" })
+		"an interface committed, bound elsewhere since": func(t *testing.T, h *harness) {
+			changeGrant(t, h, func(na *runtimev1alpha1.NetworkAttachment) { na.Status.CommittedBinding.Data = []byte("elsewhere") })
 		},
-		"an interface committed, bound with another mac since": func(t *testing.T, h *harness) {
-			changeGrant(t, h, func(na *runtimev1alpha1.NetworkAttachment) { na.Status.CommittedBinding.Mac = "02:00:00:00:00:99" })
+		"an interface committed, bound with one more byte since": func(t *testing.T, h *harness) {
+			changeGrant(t, h, func(na *runtimev1alpha1.NetworkAttachment) {
+				na.Status.Binding.Data = append(na.Status.Binding.Data, 0)
+			})
 		},
 		"an interface committed, its copy not bound": func(t *testing.T, h *harness) {
 			changeGrant(t, h, func(na *runtimev1alpha1.NetworkAttachment) { na.Status.Binding = nil })

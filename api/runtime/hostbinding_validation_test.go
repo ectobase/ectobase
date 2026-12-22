@@ -137,11 +137,18 @@ func TestNetworkBindingData(t *testing.T) {
 		return &NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e5.eth0"},
 			Spec:       NetworkAttachmentSpec{ClassName: "evpn", InstanceName: "web.e5", InstanceUID: "i1", Interface: "eth0", Epoch: 5, Mode: GrantModeActive},
-			Status:     NetworkAttachmentStatus{Binding: &NetworkBinding{Node: "n", Mac: "02:00:00:00:00:01", Data: make([]byte, size), Epoch: 5}},
+			Status:     NetworkAttachmentStatus{Binding: &NetworkBinding{Data: make([]byte, size), Epoch: 5}},
 		}
 	}
 	wantError(t, grant(MaxNetworkBindingSize).Validate(context.Background()).ToAggregate(), "")
 	wantError(t, grant(MaxNetworkBindingSize+1).Validate(context.Background()).ToAggregate(), "status.binding.data: Too long")
+	committed := grant(0)
+	committed.Status.CommittedBinding = &NetworkBinding{Data: make([]byte, MaxNetworkBindingSize+1), Epoch: 5}
+	wantError(t, committed.Validate(context.Background()).ToAggregate(), "status.committedBinding.data: Too long")
+	// Opaque: bytes that are no text are as good as any.
+	raw := grant(0)
+	raw.Status.Binding.Data = []byte{0xff, 0x00, 0xfe}
+	wantError(t, raw.Validate(context.Background()).ToAggregate(), "")
 }
 
 func TestValidateHostVolumePlugins(t *testing.T) {

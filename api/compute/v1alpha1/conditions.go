@@ -28,7 +28,7 @@ const (
 	// grant of the epoch is created or changed until the class exists.
 	ReasonClassNotFound = "ClassNotFound"
 	// ReasonBindingConflict: the network backend refused a grant's binding:
-	// its attachment is committed with another node or mac.
+	// its attachment is committed with another one.
 	ReasonBindingConflict = "BindingConflict"
 	// ReasonNoProvider: a network grant of the Machine's current epoch has
 	// no networkprovider serving its plugin, or the plugin of an interface's

@@ -11,12 +11,9 @@ package v1alpha1
 // NetworkBinding is where a host plumbed a network grant: the computelet writes
 // it on the cell copy once its machine is created, and the broker reflects
 // it onto the central grant. The network provider commits the grant with it
-// (the ERI NetworkRuntime.Commit's node and mac).
+// (the ERI NetworkRuntime.Commit's binding). Core never looks into Data: two
+// bindings are the same when their bytes and epochs are.
 type NetworkBindingApplyConfiguration struct {
-	// Node is the host's fabric identity, NetworkPlugin.Attach's node.
-	Node *string `json:"node,omitempty"`
-	// Mac is the interface's MAC address, NetworkPlugin.Attach's mac.
-	Mac *string `json:"mac,omitempty"`
 	// Data is NetworkPlugin.Attach's binding, opaque to core and compared
 	// byte by byte: at most MaxNetworkBindingSize bytes, empty when the
 	// plugin answered none.
@@ -29,22 +26,6 @@ type NetworkBindingApplyConfiguration struct {
 // apply.
 func NetworkBinding() *NetworkBindingApplyConfiguration {
 	return &NetworkBindingApplyConfiguration{}
-}
-
-// WithNode sets the Node field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Node field is set to the value of the last call.
-func (b *NetworkBindingApplyConfiguration) WithNode(value string) *NetworkBindingApplyConfiguration {
-	b.Node = &value
-	return b
-}
-
-// WithMac sets the Mac field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Mac field is set to the value of the last call.
-func (b *NetworkBindingApplyConfiguration) WithMac(value string) *NetworkBindingApplyConfiguration {
-	b.Mac = &value
-	return b
 }
 
 // WithData adds the given value to the Data field in the declarative configuration

@@ -24,9 +24,9 @@ const (
 	// on a host that is alive; its cell asked. Its host's addresses are
 	// never fenced.
 	FenceReasonTerminated FenceReason = "Terminated"
-	// FenceReasonBindingChanged: the host that runs the instance reported
-	// another node or mac for an attachment it had bound at the epoch; its
-	// cell asked. The host is alive: its addresses are never fenced.
+	// FenceReasonBindingChanged: the host that runs the instance answered
+	// another binding for an attachment than the one it had bound at the
+	// epoch; its cell asked. The host is alive: its addresses are never fenced.
 	FenceReasonBindingChanged FenceReason = "BindingChanged"
 )
 
@@ -77,8 +77,9 @@ type FenceSpec struct {
 	// status.hostAddresses. They are set only when reason is HostLost or
 	// CellLost: the host is lost as a whole, and every enforcer passes them
 	// on (the ERI FenceRequest's host_addresses), so a backend that can cuts
-	// off every client at them, not only the fenced holders. They are never
-	// set for Manual, Migration or Terminated: those fence an epoch while
+	// off every client at them, not only the fenced holders. A NetworkRuntime
+	// gets them only if it declares eri.ectobase.dev/address-fencing. They
+	// are never set for another reason: those fence an epoch while
 	// its host is alive, and fencing its addresses would cut off healthy
 	// workloads on it.
 	// +optional

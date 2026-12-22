@@ -248,7 +248,7 @@ func TestNetworkBindingStatus(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.eth0", UID: "central-uid"},
 		Spec:       runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", Epoch: 1},
 	}
-	binding := &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 1}
+	binding := &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 1}
 	copied := func(uid string, b *runtimev1alpha1.NetworkBinding) *runtimev1alpha1.NetworkAttachment {
 		return &runtimev1alpha1.NetworkAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1.eth0", UID: "copy-uid",
@@ -270,16 +270,16 @@ func TestNetworkBindingStatus(t *testing.T) {
 	obj := NetworkBindingStatus(central, copied("central-uid", binding))
 	assertJSON(t, obj, `{"kind":"NetworkAttachment","apiVersion":"runtime.ectobase.dev/v1alpha1",
 		"metadata":{"name":"web.e1.eth0","namespace":"tenant-a","uid":"central-uid"},
-		"status":{"binding":{"node":"vtep-1","mac":"02:00:00:00:00:01","epoch":1}}}`)
+		"status":{"binding":{"data":"dnRlcC0x","epoch":1}}}`)
 
 	central.Status.Binding = binding.DeepCopy()
 	if obj := NetworkBindingStatus(central, copied("central-uid", binding)); obj != nil {
 		t.Errorf("NetworkBindingStatus of a binding central shows = %v, want nil", obj)
 	}
 	moved := binding.DeepCopy()
-	moved.Node = "vtep-2"
-	if obj := NetworkBindingStatus(central, copied("central-uid", moved)); obj == nil || *obj.Status.Binding.Node != "vtep-2" {
-		t.Errorf("NetworkBindingStatus of a new node = %v, want it reflected", obj)
+	moved.Data = []byte("vtep-2")
+	if obj := NetworkBindingStatus(central, copied("central-uid", moved)); obj == nil || string(obj.Status.Binding.Data) != "vtep-2" {
+		t.Errorf("NetworkBindingStatus of other bytes = %v, want it reflected", obj)
 	}
 }
 
@@ -402,7 +402,7 @@ func TestReplicasCarryTheProvidersReady(t *testing.T) {
 	other := metav1.Condition{Type: "Other", Status: metav1.ConditionTrue, Reason: "X", LastTransitionTime: ready.LastTransitionTime}
 	na, va := g.Network["web.e1.eth0"], g.Volume["web.e1.root"]
 	na.Status.Conditions = []metav1.Condition{other, ready}
-	na.Status.CommittedBinding = &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 2}
+	na.Status.CommittedBinding = &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 2}
 	va.Status.Conditions = []metav1.Condition{ready, other}
 	want := `{"phase": "Ready", %s"conditions": [{"type": "Ready", "status": "True", "observedGeneration": 3,
 		"lastTransitionTime": "1970-01-01T00:01:40Z", "reason": "Ready", "message": "handed over"}]}`
@@ -410,7 +410,7 @@ func TestReplicasCarryTheProvidersReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSON(t, nstatus.Status, fmt.Sprintf(want, `"context": "Y3R4", "committedBinding": {"node": "vtep-1", "mac": "02:00:00:00:00:01", "epoch": 2}, `))
+	assertJSON(t, nstatus.Status, fmt.Sprintf(want, `"context": "Y3R4", "committedBinding": {"data": "dnRlcC0x", "epoch": 2}, `))
 	vobj, vstatus, err := VolumeAttachmentReplica(va, "i-uid")
 	if err != nil {
 		t.Fatal(err)

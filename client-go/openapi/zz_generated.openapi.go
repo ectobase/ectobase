@@ -3485,7 +3485,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or CellLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. They are never set for Manual, Migration or Terminated: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or CellLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for another reason: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -5726,25 +5726,9 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkBinding is where a host plumbed a network grant: the computelet writes it on the cell copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's node and mac).",
+				Description: "NetworkBinding is where a host plumbed a network grant: the computelet writes it on the cell copy once its machine is created, and the broker reflects it onto the central grant. The network provider commits the grant with it (the ERI NetworkRuntime.Commit's binding). Core never looks into Data: two bindings are the same when their bytes and epochs are.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"node": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Node is the host's fabric identity, NetworkPlugin.Attach's node.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"mac": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Mac is the interface's MAC address, NetworkPlugin.Attach's mac.",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 					"data": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Data is NetworkPlugin.Attach's binding, opaque to core and compared byte by byte: at most MaxNetworkBindingSize bytes, empty when the plugin answered none.",
@@ -5761,7 +5745,7 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkBinding(ref common.ReferenceCal
 						},
 					},
 				},
-				Required: []string{"node", "mac", "epoch"},
+				Required: []string{"epoch"},
 			},
 		},
 	}

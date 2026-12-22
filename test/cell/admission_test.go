@@ -312,7 +312,7 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 			grants := hostClient("a").RuntimeV1alpha1().NetworkAttachments(ns)
 			binding := func(epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
 				return runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).WithStatus(runtimeac.NetworkAttachmentStatus().
-					WithBinding(runtimeac.NetworkBinding().WithNode("node-1").WithMac("02:00:00:00:00:01").WithEpoch(epoch)))
+					WithBinding(runtimeac.NetworkBinding().WithData([]byte("node-1")...).WithEpoch(epoch)))
 			}
 			_, err := grants.ApplyStatus(ctx, binding(na.Spec.Epoch+1), computeletApply)
 			// The API validation refuses it before the admission does (422).

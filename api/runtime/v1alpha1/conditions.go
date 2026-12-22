@@ -52,8 +52,8 @@ const (
 	// ReasonConflict: the host holds a conflicting machine or attachment.
 	ReasonConflict = "Conflict"
 	// ReasonBindingConflict: the network backend refused to commit the grant
-	// with its binding: the attachment is committed with another node or mac
-	// (ERI §7.6). Retried after the resync interval.
+	// with its binding, as CONFLICT: the attachment is committed with another
+	// one. Retried after the resync interval.
 	ReasonBindingConflict = "BindingConflict"
 	// ReasonInsufficientCapacity: the host cannot fit a device of the
 	// instance's machine now; retried after the resync interval. A machine
@@ -93,10 +93,11 @@ const (
 	// ReasonTerminated: the instance's machine terminated (its VM died) while
 	// it should run, on a host that is alive. Its computelet sets it.
 	ReasonTerminated = "Terminated"
-	// ReasonBindingChanged: the host that runs the instance reported another
-	// node or mac for one of its interfaces than the binding it wrote at the
-	// epoch; the network backend keeps the first, so the Machine moves to a
-	// new epoch with new grants. Its computelet sets it.
+	// ReasonBindingChanged: the host that runs the instance answered another
+	// binding for one of its interfaces than the one it wrote at the epoch
+	// (other bytes, NetworkPlugin.Attach); the network backend keeps the
+	// first, so the Machine moves to a new epoch with new grants. Its
+	// computelet sets it.
 	ReasonBindingChanged = "BindingChanged"
 
 	// ReasonAllocationMissing (Ready False): a gated operation is not made

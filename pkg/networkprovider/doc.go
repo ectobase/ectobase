@@ -38,10 +38,12 @@
 // The broker needs patch on central NetworkAttachments' status to reflect
 // the binding, and the computelet patch on the pool copies' status to write it.
 //
-// The binding is trusted as the computelet wrote it: the library does not
-// check its node against the node of the host the instance is bound to,
-// as no record maps a host to its fabric node apart from the binding
-// itself (a Host field would be written by the same computelet). Restricting
-// who may patch the pool copies' status (the computelets of the pool, and the
-// broker) is what guards it.
+// The binding is opaque, the provider's own NetworkPlugin's answer, and
+// trusted as the computelet wrote it: the library forwards its bytes to the
+// backend and checks nothing in them against the host the instance is bound
+// to. Restricting who may patch the pool copies' status (the computelets of
+// the pool, and the broker) is what guards it.
+//
+// A lost host's storage-network addresses go to the backend, with a Fence
+// or to be assessed, only if it declares eri.ectobase.dev/address-fencing.
 package networkprovider

@@ -42,9 +42,9 @@ type NetworkRuntime struct {
 }
 
 // Route is where the fabric sends a subject's traffic: the preferred
-// attachment and the node and mac it was committed with.
+// attachment and the binding it was committed with, as a string.
 type Route struct {
-	AttachmentID, Node, Mac string
+	AttachmentID, Binding string
 }
 
 // NewNetworkRuntime returns an empty fake NetworkRuntime.
@@ -84,12 +84,12 @@ func (f *NetworkRuntime) Preferred(subj *corev1alpha1.NetworkSubject) (Route, bo
 	if !ok {
 		return Route{}, false
 	}
-	return Route{AttachmentID: c.GetAttachmentId(), Node: c.GetNode(), Mac: c.GetMac()}, true
+	return Route{AttachmentID: c.GetAttachmentId(), Binding: string(c.GetBinding())}, true
 }
 
 func (f *NetworkRuntime) Commit(_ context.Context, req *networkruntimev1alpha1.CommitRequest) (*networkruntimev1alpha1.CommitResponse, error) {
-	if req.GetAttachmentId() == "" || req.GetNode() == "" || req.GetMac() == "" {
-		return nil, status.Error(codes.InvalidArgument, "Commit needs an attachment_id, a node and a mac")
+	if req.GetAttachmentId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "Commit needs an attachment_id")
 	}
 	subj, err := networkSubject(req.GetSubject())
 	if err != nil {
@@ -110,9 +110,9 @@ func (f *NetworkRuntime) Commit(_ context.Context, req *networkruntimev1alpha1.C
 		return nil, err
 	}
 	if exists {
-		// Node and mac are part of the attachment (ERI spec §7.6).
+		// The fake keeps the binding it committed.
 		if !sameGrant(stored, req) {
-			return nil, eristatus.Conflict("attachment %s is already committed with a different node, mac or context", req.GetAttachmentId())
+			return nil, eristatus.Conflict("attachment %s is already committed with a different binding or context", req.GetAttachmentId())
 		}
 		return &networkruntimev1alpha1.CommitResponse{}, nil
 	}

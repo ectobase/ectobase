@@ -6,6 +6,7 @@ package computelet
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -166,7 +167,7 @@ func TestVolumes(t *testing.T) {
 }
 
 func TestCreateMachineRequest(t *testing.T) {
-	ifaces := []*machinev1alpha1.Interface{Interface("eth0", &networkpluginv1alpha1.AttachResponse{
+	ifaces := []*machinev1alpha1.Interface{Interface("eth0", "na-uid", &networkpluginv1alpha1.AttachResponse{
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap0"}}},
 		Mac:    "02:00:00:00:00:01",
 		Mtu:    1500,
@@ -186,6 +187,8 @@ func TestCreateMachineRequest(t *testing.T) {
 			Interfaces: []*machinev1alpha1.Interface{{
 				Name: "eth0", Model: "virtio", Mac: "02:00:00:00:00:01", Mtu: 1500,
 				Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap0"}}},
+
+				AttachmentId: "na-uid",
 			}},
 			Volumes: vols,
 		},
@@ -270,7 +273,7 @@ func TestBindingStatus(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3.eth0", UID: "copy-uid"},
 		Spec:       runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e3", InstanceUID: "test-instance-uid", Interface: "eth0", Epoch: 3},
 	}
-	attached := &networkpluginv1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Node: "vtep-1"}
+	attached := &networkpluginv1alpha1.AttachResponse{Mac: "02:00:00:00:00:01", Binding: []byte("vtep-1")}
 
 	obj := BindingStatus(na, attached, 3)
 	if obj == nil || obj.Status == nil || obj.Status.Binding == nil {
@@ -280,30 +283,77 @@ func TestBindingStatus(t *testing.T) {
 		t.Errorf("apply names %s/%s uid %s", *obj.Namespace, *obj.Name, *obj.UID)
 	}
 	b := obj.Status.Binding
-	if *b.Node != "vtep-1" || *b.Mac != "02:00:00:00:00:01" || *b.Epoch != 3 {
-		t.Errorf("binding = %s %s %d", *b.Node, *b.Mac, *b.Epoch)
+	if string(b.Data) != "vtep-1" || *b.Epoch != 3 {
+		t.Errorf("binding = %q %d", b.Data, *b.Epoch)
 	}
 
-	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Node: "vtep-1", Mac: "02:00:00:00:00:01", Epoch: 3}
+	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 3}
 	if obj := BindingStatus(na, attached, 3); obj != nil {
 		t.Errorf("BindingStatus of a copy showing the binding = %v, want nil", obj)
 	}
 	moved := proto.CloneOf(attached)
-	moved.Node = "vtep-2"
-	if obj := BindingStatus(na, moved, 3); obj == nil || *obj.Status.Binding.Node != "vtep-2" {
-		t.Errorf("BindingStatus of another node = %v, want the new binding", obj)
+	moved.Binding = []byte("vtep-2")
+	if obj := BindingStatus(na, moved, 3); obj == nil || string(obj.Status.Binding.Data) != "vtep-2" {
+		t.Errorf("BindingStatus of other bytes = %v, want the new binding", obj)
 	}
-	nodeless := proto.CloneOf(attached)
-	nodeless.Node = ""
-	if obj := BindingStatus(na, nodeless, 3); obj != nil {
-		t.Errorf("BindingStatus without a node = %v, want nil", obj)
+
+	// A provider that needs no binding answers none: the grant is bound at
+	// its epoch all the same, once.
+	bare := &networkpluginv1alpha1.AttachResponse{}
+	obj = BindingStatus(na, bare, 4)
+	if obj == nil || obj.Status.Binding == nil || len(obj.Status.Binding.Data) != 0 || *obj.Status.Binding.Epoch != 4 {
+		t.Fatalf("BindingStatus of an empty binding = %v, want it at epoch 4", obj)
+	}
+	na.Status.Binding = &runtimev1alpha1.NetworkBinding{Epoch: 4}
+	if obj := BindingStatus(na, bare, 4); obj != nil {
+		t.Errorf("BindingStatus of a copy showing the empty binding = %v, want nil", obj)
+	}
+}
+
+// TestRebound: equal bytes are the same binding however often they are
+// answered, any other bytes at the epoch are another one, and the message
+// shows none of them: they are the provider's.
+func TestRebound(t *testing.T) {
+	secret := []byte{0xff, 0x00, 's', 'e', 'c', 'r', 'e', 't'}
+	for name, tc := range map[string]struct {
+		bound    *runtimev1alpha1.NetworkBinding
+		answered []byte
+		rebound  bool
+	}{
+		"not bound yet":           {nil, secret, false},
+		"the same bytes":          {&runtimev1alpha1.NetworkBinding{Data: secret, Epoch: 3}, slices.Clone(secret), false},
+		"empty, answered as none": {&runtimev1alpha1.NetworkBinding{Data: []byte{}, Epoch: 3}, nil, false},
+		"other bytes":             {&runtimev1alpha1.NetworkBinding{Data: secret, Epoch: 3}, append(slices.Clone(secret), 0), true},
+		"none any more":           {&runtimev1alpha1.NetworkBinding{Data: secret, Epoch: 3}, nil, true},
+		"other bytes, epoch past": {&runtimev1alpha1.NetworkBinding{Data: secret, Epoch: 2}, []byte("x"), false},
+	} {
+		na := &runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0"}}
+		na.Status.Binding = tc.bound
+		for range 3 {
+			msg := Rebound(na, &networkpluginv1alpha1.AttachResponse{Binding: tc.answered}, 3)
+			if (msg != "") != tc.rebound || strings.Contains(msg, "secret") {
+				t.Errorf("%s: Rebound = %q, want rebound %v without the bytes", name, msg, tc.rebound)
+			}
+		}
+	}
+}
+
+// TestCheckBinding: a binding of the limit is taken, one larger refused.
+func TestCheckBinding(t *testing.T) {
+	limit := &networkpluginv1alpha1.AttachResponse{Binding: make([]byte, runtimev1alpha1.MaxNetworkBindingSize)}
+	if err := CheckBinding("eth0", limit); err != nil {
+		t.Errorf("a binding of the limit: %v", err)
+	}
+	limit.Binding = append(limit.Binding, 0)
+	if err := CheckBinding("eth0", limit); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a binding over the limit: %v, want ErrInvalid", err)
 	}
 }
 
 func TestBindingChangedRequest(t *testing.T) {
 	inst := testInstance()
 	now := metav1.Now()
-	obj := BindingChangedRequest(inst, "interface eth0 was bound on node vtep-1, and its host now reports vtep-2", now)
+	obj := BindingChangedRequest(inst, "interface eth0 was bound, and its host now answers another binding", now)
 	if obj == nil || *obj.UID != inst.UID {
 		t.Fatalf("BindingChangedRequest = %v", obj)
 	}
@@ -327,8 +377,5 @@ func TestBindingChangedRequest(t *testing.T) {
 		if got := BindingChangedRequest(asked, "m", now) != nil; got != tc.want {
 			t.Errorf("%s: BindingChangedRequest != nil is %v, want %v", name, got, tc.want)
 		}
-	}
-	if obj := BindingStatus(&runtimev1alpha1.NetworkAttachment{}, &networkpluginv1alpha1.AttachResponse{Node: "vtep-1"}, 1); obj != nil {
-		t.Errorf("BindingStatus without a mac = %v, want nil", obj)
 	}
 }

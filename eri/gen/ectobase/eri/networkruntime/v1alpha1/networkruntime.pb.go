@@ -32,14 +32,8 @@ type CommitRequest struct {
 	Epoch        int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	Mode         v1alpha1.GrantMode       `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
 	Context      []byte                   `protobuf:"bytes,5,opt,name=context,proto3" json:"context,omitempty"`
-	// node is the host the attachment is plumbed on, e.g. its VTEP identity.
-	// Commit follows the host-side NetworkPlugin.Attach, and the computelet reports
-	// the device's host here.
-	Node string `protobuf:"bytes,6,opt,name=node,proto3" json:"node,omitempty"`
-	// mac is the MAC address NetworkPlugin.Attach reported for the device.
-	Mac string `protobuf:"bytes,7,opt,name=mac,proto3" json:"mac,omitempty"`
 	// binding is NetworkPlugin.AttachResponse.binding, unchanged; empty when
-	// Attach answered none.
+	// Attach answered none. Commit follows the host-side Attach.
 	Binding []byte `protobuf:"bytes,8,opt,name=binding,proto3" json:"binding,omitempty"`
 	// host is the host incarnation the cell committed the attachment to, as
 	// central recorded it from the cell's broker (status.hostBinding of the
@@ -113,20 +107,6 @@ func (x *CommitRequest) GetContext() []byte {
 		return x.Context
 	}
 	return nil
-}
-
-func (x *CommitRequest) GetNode() string {
-	if x != nil {
-		return x.Node
-	}
-	return ""
-}
-
-func (x *CommitRequest) GetMac() string {
-	if x != nil {
-		return x.Mac
-	}
-	return ""
 }
 
 func (x *CommitRequest) GetBinding() []byte {
@@ -380,9 +360,9 @@ type FenceRequest struct {
 	// of a host that is lost as a whole. The backend cuts off every client at
 	// these addresses, not only the fenced holders, until released on
 	// evidence; a backend that cannot keep the exclusion fails the Fence.
-	// Empty for fences of a live host (reasons Manual, Migration and
-	// Terminated). A backend that cannot fence by address ignores the field;
-	// it never makes the Fence fail.
+	// Empty for fences of a live host (every reason but HostLost and
+	// CellLost), and for a NetworkRuntime that does not declare
+	// eri.ectobase.dev/address-fencing: it fences the subject only.
 	HostAddresses []string `protobuf:"bytes,4,rep,name=host_addresses,json=hostAddresses,proto3" json:"host_addresses,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -656,17 +636,15 @@ var File_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto protoreflect.
 
 const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "" +
 	"\n" +
-	"9ectobase/eri/networkruntime/v1alpha1/networkruntime.proto\x12$ectobase.eri.networkruntime.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xe6\x02\n" +
+	"9ectobase/eri/networkruntime/v1alpha1/networkruntime.proto\x12$ectobase.eri.networkruntime.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd7\x02\n" +
 	"\rCommitRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x129\n" +
 	"\x04mode\x18\x04 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12\x18\n" +
-	"\acontext\x18\x05 \x01(\fR\acontext\x12\x12\n" +
-	"\x04node\x18\x06 \x01(\tR\x04node\x12\x10\n" +
-	"\x03mac\x18\a \x01(\tR\x03mac\x12\x18\n" +
+	"\acontext\x18\x05 \x01(\fR\acontext\x12\x18\n" +
 	"\abinding\x18\b \x01(\fR\abinding\x12?\n" +
-	"\x04host\x18\t \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"\x10\n" +
+	"\x04host\x18\t \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04hostJ\x04\b\x06\x10\aJ\x04\b\a\x10\bR\x04nodeR\x03mac\"\x10\n" +
 	"\x0eCommitResponse\"\x92\x01\n" +
 	"\x0fWithdrawRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +

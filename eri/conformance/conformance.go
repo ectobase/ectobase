@@ -32,9 +32,10 @@
 // provider can't plumb.
 //
 // [NetworkRuntimeFixture]: Dial and NewContext (required), as for
-// NetworkPlugin (NewContext again gets no attachment id or epoch). SourceNode
-// and TargetNode are two hosts' node identities (e.g. VTEP addresses) for
-// Commit.
+// NetworkPlugin (NewContext again gets no attachment id or epoch).
+// SourceBinding and TargetBinding give an attachment's binding on each of two
+// hosts for Commit; a provider whose NetworkPlugin answers none leaves them
+// out.
 //
 // [VolumePluginFixture]: Dial and NewConnection (required) reach the server and
 // build a connection to a volume the host can stage. The suite chooses the

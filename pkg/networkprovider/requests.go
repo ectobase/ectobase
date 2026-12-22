@@ -32,15 +32,16 @@ func Mode(na *runtimev1alpha1.NetworkAttachment) corev1alpha1.GrantMode {
 	return corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
 }
 
-// Bound reports whether na's binding can be committed: it is at na's epoch,
-// with a node and a mac.
+// Bound reports whether na's binding can be committed: it is at na's epoch.
+// Its data may be empty.
 func Bound(na *runtimev1alpha1.NetworkAttachment) bool {
 	b := na.Status.Binding
-	return b != nil && b.Epoch == na.Spec.Epoch && b.Node != "" && b.Mac != ""
+	return b != nil && b.Epoch == na.Spec.Epoch
 }
 
-// CommitRequest originates na's routes where its host plumbed it: its id,
-// subject, epoch and mode, its context, and its binding's node and mac.
+// CommitRequest commits na where its host plumbed it: its id, subject, epoch
+// and mode, its context, and its binding's data, unchanged. The host stays
+// unset: central records none yet (status.hostBinding).
 func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alpha1.CommitRequest, error) {
 	if !Bound(na) {
 		return nil, fmt.Errorf("%w: grant %s is not bound at its epoch %d", computelet.ErrInvalid, na.Name, na.Spec.Epoch)
@@ -55,12 +56,11 @@ func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alph
 		Epoch:        na.Spec.Epoch,
 		Mode:         Mode(na),
 		Context:      bytes.Clone(na.Status.Context),
-		Node:         na.Status.Binding.Node,
-		Mac:          na.Status.Binding.Mac,
+		Binding:      bytes.Clone(na.Status.Binding.Data),
 	}, nil
 }
 
-// WithdrawRequest withdraws what CommitRequest originated: the same id,
+// WithdrawRequest withdraws what CommitRequest committed: the same id,
 // subject and epoch.
 func WithdrawRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alpha1.WithdrawRequest, error) {
 	subject, err := Subject(na)

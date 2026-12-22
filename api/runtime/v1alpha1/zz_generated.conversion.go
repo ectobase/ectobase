@@ -2292,8 +2292,6 @@ func Convert_runtime_NetworkAttachmentStatus_To_v1alpha1_NetworkAttachmentStatus
 }
 
 func autoConvert_v1alpha1_NetworkBinding_To_runtime_NetworkBinding(in *NetworkBinding, out *apiruntime.NetworkBinding, s conversion.Scope) error {
-	out.Node = in.Node
-	out.Mac = in.Mac
 	out.Data = *(*[]byte)(unsafe.Pointer(&in.Data))
 	out.Epoch = in.Epoch
 	return nil
@@ -2305,8 +2303,6 @@ func Convert_v1alpha1_NetworkBinding_To_runtime_NetworkBinding(in *NetworkBindin
 }
 
 func autoConvert_runtime_NetworkBinding_To_v1alpha1_NetworkBinding(in *apiruntime.NetworkBinding, out *NetworkBinding, s conversion.Scope) error {
-	out.Node = in.Node
-	out.Mac = in.Mac
 	out.Data = *(*[]byte)(unsafe.Pointer(&in.Data))
 	out.Epoch = in.Epoch
 	return nil

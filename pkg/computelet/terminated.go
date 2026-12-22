@@ -98,10 +98,10 @@ func RecoveryRequest(inst *runtimev1alpha1.MachineInstance, host string, grace t
 			WithLastTransitionTime(now)))
 }
 
-// BindingChangedRequest returns the apply, under RecoveryFieldManager, that asks
-// central to recover inst, whose host reported another node or mac for an
-// interface than the binding it wrote at the epoch (see Rebound; message
-// says which): RecoveryRequested=True/BindingChanged, stamped with inst's
+// BindingChangedRequest returns the apply, under RecoveryFieldManager, that
+// asks central to recover inst, whose host answered another binding for an
+// interface than the one it wrote at the epoch (see Rebound; message says
+// which): RecoveryRequested=True/BindingChanged, stamped with inst's
 // generation, guarded by inst's UID. Central fences and advances it as a
 // Terminated machine: its host is alive. It returns nil when inst shows
 // RecoveryRequested=True for another reason, at whatever generation (that

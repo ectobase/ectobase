@@ -18,6 +18,9 @@ service NetworkPlugin {
 }
 
 message AttachRequest {
+  // 7 was mac: the provider chooses the MAC address.
+  reserved 7;
+  reserved "mac";
   string attachment_id = 1;
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
@@ -25,24 +28,20 @@ message AttachRequest {
   // context is the provider's opaque grant context.
   bytes context = 5;
   repeated ectobase.eri.core.v1alpha1.DeviceKind accepted_device_kinds = 6;
-  // mac requests a MAC address; empty lets the provider choose.
-  string mac = 7;
   // host is the incarnation the request is made on (core.HostIncarnation:
   // host-scoped enforcement).
   ectobase.eri.core.v1alpha1.HostIncarnation host = 8;
 }
 message AttachResponse {
+  // 4 was node: what the backend needs to know of the host is in binding.
+  reserved 4;
+  reserved "node";
   ectobase.eri.core.v1alpha1.NetworkDevice device = 1;
+  // mac and mtu are properties of the guest's device, both optional: empty
+  // and 0 leave them to the MachineRuntime. They identify nothing: the
+  // attachment is its attachment_id.
   string mac = 2;
   uint32 mtu = 3;
-  // node is the host's fabric identity (e.g. its VTEP address): the node
-  // NetworkRuntime.Commit is given for this attachment. It is non-empty and
-  // the same for every attachment this endpoint plumbs. node and mac are
-  // part of the attachment: they stay the same for an attachment_id for
-  // its holder's whole life, across restarts of the host and its agents,
-  // as the backend refuses a Commit that changes them. Added after the
-  // network-provider slice; additive.
-  string node = 4;
   // binding is what the provider's NetworkRuntime needs to know of how the
   // attachment is plumbed on this host, opaque to every caller: core checks
   // its size (at most 4096 bytes) and hands it to NetworkRuntime.Commit as

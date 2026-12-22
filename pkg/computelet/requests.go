@@ -132,27 +132,32 @@ func AttachRequest(inst *runtimev1alpha1.MachineInstance, iface string, na *runt
 	}, nil
 }
 
-// BindingStatus returns the apply of the network grant copy na's
-// status.binding, guarded by its UID: the node and mac Attach reported for
-// it, at epoch (network-provider spec §3). The broker reflects it onto the
-// central grant, whose network provider commits the grant with it. It is nil
-// when na shows exactly that binding, and when Attach reported no node (a
-// NetworkPlugin from before AttachResponse.node) or no mac: such a grant is
-// never committed. A binding at epoch that differs is never overwritten:
-// see Rebound.
-func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
-	if attached.GetNode() == "" || attached.GetMac() == "" {
-		return nil
+// CheckBinding refuses, as ErrInvalid, an Attach answer whose binding is
+// larger than a grant can carry (AttachResponse.binding). Nothing else of a
+// binding is ever checked: it is opaque.
+func CheckBinding(iface string, attached *networkpluginv1alpha1.AttachResponse) error {
+	if n := len(attached.GetBinding()); n > runtimev1alpha1.MaxNetworkBindingSize {
+		return fmt.Errorf("%w: attaching interface %s answered a binding of %d bytes, more than the %d a grant carries",
+			ErrInvalid, iface, n, runtimev1alpha1.MaxNetworkBindingSize)
 	}
-	want := runtimev1alpha1.NetworkBinding{Node: attached.GetNode(), Mac: attached.GetMac(), Epoch: epoch}
+	return nil
+}
+
+// BindingStatus returns the apply of the network grant copy na's
+// status.binding, guarded by its UID: the binding Attach answered for it, at
+// epoch (network-provider spec §3), empty when the provider needs none. The
+// broker reflects it onto the central grant, whose network provider commits
+// the grant with it. It is nil when na shows exactly that binding. A binding
+// at epoch that differs is never overwritten: see Rebound.
+func BindingStatus(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) *runtimeac.NetworkAttachmentApplyConfiguration {
+	want := runtimev1alpha1.NetworkBinding{Data: attached.GetBinding(), Epoch: epoch}
 	if b := na.Status.Binding; b != nil && equality.Semantic.DeepEqual(*b, want) {
 		return nil
 	}
 	return runtimeac.NetworkAttachment(na.Name, na.Namespace).
 		WithUID(na.UID).
 		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-			WithNode(want.Node).
-			WithMac(want.Mac).
+			WithData(want.Data...).
 			WithEpoch(want.Epoch)))
 }
 
@@ -174,14 +179,18 @@ func DeleteMachineRequest(inst *runtimev1alpha1.MachineInstance) (*machinev1alph
 	return &machinev1alpha1.DeleteMachineRequest{Ref: ref}, nil
 }
 
-// Interface is the machine interface named name, backed by an attached device.
-func Interface(name string, attached *networkpluginv1alpha1.AttachResponse) *machinev1alpha1.Interface {
+// Interface is the machine interface named name, backed by the device Attach
+// answered for the attachment id, its identity. The guest's mac and mtu are
+// the provider's when it gave any, otherwise the MachineRuntime's.
+func Interface(name, id string, attached *networkpluginv1alpha1.AttachResponse) *machinev1alpha1.Interface {
 	return &machinev1alpha1.Interface{
 		Name:   name,
 		Model:  interfaceModel,
 		Mac:    attached.GetMac(),
 		Mtu:    attached.GetMtu(),
 		Device: proto.CloneOf(attached.GetDevice()),
+
+		AttachmentId: id,
 	}
 }
 
@@ -332,15 +341,14 @@ func PromoteInterfaceRequest(inst *runtimev1alpha1.MachineInstance, iface string
 // Rebound reports, for the network grant copy na of an instance at epoch,
 // how the host's Attach answer contradicts the binding na shows at that
 // epoch: "" when it does not (no binding, one of another epoch, or the same
-// node and mac). Node and mac are part of the attachment (ERI §7.6): the
-// backend keeps the binding it committed, so the instance must move on to
-// a new epoch (see BindingChangedRequest).
+// bytes). A binding belongs to its attachment (AttachResponse.binding): the
+// backend keeps the one it committed, so the instance must move on to a new
+// epoch (see BindingChangedRequest).
 func Rebound(na *runtimev1alpha1.NetworkAttachment, attached *networkpluginv1alpha1.AttachResponse, epoch int64) string {
 	b := na.Status.Binding
-	if b == nil || b.Epoch != epoch || attached.GetNode() == "" || attached.GetMac() == "" ||
-		(b.Node == attached.GetNode() && b.Mac == attached.GetMac()) {
+	if b == nil || b.Epoch != epoch || bytes.Equal(b.Data, attached.GetBinding()) {
 		return ""
 	}
-	return fmt.Sprintf("interface %s was bound on node %s with mac %s at epoch %d, and its host now reports node %s with mac %s",
-		na.Spec.Interface, b.Node, b.Mac, epoch, attached.GetNode(), attached.GetMac())
+	return fmt.Sprintf("interface %s was bound at epoch %d, and its host now answers another binding (%d bytes, before %d)",
+		na.Spec.Interface, epoch, len(attached.GetBinding()), len(b.Data))
 }

@@ -102,7 +102,7 @@ func TestGrantFinalizers(t *testing.T) {
 		"a label": func(g *runtimeapi.NetworkAttachment) { g.Labels[runtimev1alpha1.LabelHost] = "b" },
 		"spec":    func(g *runtimeapi.NetworkAttachment) { g.Spec.Epoch = 4 },
 		"status, main path": func(g *runtimeapi.NetworkAttachment) {
-			g.Status.Binding = &runtimeapi.NetworkBinding{Node: "n", Mac: "m", Epoch: 3}
+			g.Status.Binding = &runtimeapi.NetworkBinding{Data: []byte("n"), Epoch: 3}
 		},
 	} {
 		old := netGrant(owner)
@@ -145,7 +145,7 @@ func TestGrantAcquisitionReadsTheOwnerAfresh(t *testing.T) {
 func TestNetworkBinding(t *testing.T) {
 	owner := boundInstance("a")
 	binding := func(epoch int64) *runtimeapi.NetworkBinding {
-		return &runtimeapi.NetworkBinding{Node: "node-1", Mac: "02:00:00:00:00:01", Epoch: epoch}
+		return &runtimeapi.NetworkBinding{Data: []byte("node-1"), Epoch: epoch}
 	}
 	bound := func() *runtimeapi.NetworkAttachment { g := netGrant(owner); g.Status.Binding = binding(3); return g }
 	for _, tt := range []struct {

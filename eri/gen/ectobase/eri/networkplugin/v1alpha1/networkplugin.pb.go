@@ -34,8 +34,6 @@ type AttachRequest struct {
 	// context is the provider's opaque grant context.
 	Context             []byte                `protobuf:"bytes,5,opt,name=context,proto3" json:"context,omitempty"`
 	AcceptedDeviceKinds []v1alpha1.DeviceKind `protobuf:"varint,6,rep,packed,name=accepted_device_kinds,json=acceptedDeviceKinds,proto3,enum=ectobase.eri.core.v1alpha1.DeviceKind" json:"accepted_device_kinds,omitempty"`
-	// mac requests a MAC address; empty lets the provider choose.
-	Mac string `protobuf:"bytes,7,opt,name=mac,proto3" json:"mac,omitempty"`
 	// host is the incarnation the request is made on (core.HostIncarnation:
 	// host-scoped enforcement).
 	Host          *v1alpha1.HostIncarnation `protobuf:"bytes,8,opt,name=host,proto3" json:"host,omitempty"`
@@ -115,13 +113,6 @@ func (x *AttachRequest) GetAcceptedDeviceKinds() []v1alpha1.DeviceKind {
 	return nil
 }
 
-func (x *AttachRequest) GetMac() string {
-	if x != nil {
-		return x.Mac
-	}
-	return ""
-}
-
 func (x *AttachRequest) GetHost() *v1alpha1.HostIncarnation {
 	if x != nil {
 		return x.Host
@@ -132,16 +123,11 @@ func (x *AttachRequest) GetHost() *v1alpha1.HostIncarnation {
 type AttachResponse struct {
 	state  protoimpl.MessageState  `protogen:"open.v1"`
 	Device *v1alpha1.NetworkDevice `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
-	Mac    string                  `protobuf:"bytes,2,opt,name=mac,proto3" json:"mac,omitempty"`
-	Mtu    uint32                  `protobuf:"varint,3,opt,name=mtu,proto3" json:"mtu,omitempty"`
-	// node is the host's fabric identity (e.g. its VTEP address): the node
-	// NetworkRuntime.Commit is given for this attachment. It is non-empty and
-	// the same for every attachment this endpoint plumbs. node and mac are
-	// part of the attachment: they stay the same for an attachment_id for
-	// its holder's whole life, across restarts of the host and its agents,
-	// as the backend refuses a Commit that changes them. Added after the
-	// network-provider slice; additive.
-	Node string `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
+	// mac and mtu are properties of the guest's device, both optional: empty
+	// and 0 leave them to the MachineRuntime. They identify nothing: the
+	// attachment is its attachment_id.
+	Mac string `protobuf:"bytes,2,opt,name=mac,proto3" json:"mac,omitempty"`
+	Mtu uint32 `protobuf:"varint,3,opt,name=mtu,proto3" json:"mtu,omitempty"`
 	// binding is what the provider's NetworkRuntime needs to know of how the
 	// attachment is plumbed on this host, opaque to every caller: core checks
 	// its size (at most 4096 bytes) and hands it to NetworkRuntime.Commit as
@@ -205,13 +191,6 @@ func (x *AttachResponse) GetMtu() uint32 {
 		return x.Mtu
 	}
 	return 0
-}
-
-func (x *AttachResponse) GetNode() string {
-	if x != nil {
-		return x.Node
-	}
-	return ""
 }
 
 func (x *AttachResponse) GetBinding() []byte {
@@ -427,22 +406,20 @@ var File_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto protoreflect.Fi
 
 const file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc = "" +
 	"\n" +
-	"7ectobase/eri/networkplugin/v1alpha1/networkplugin.proto\x12#ectobase.eri.networkplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\x94\x03\n" +
+	"7ectobase/eri/networkplugin/v1alpha1/networkplugin.proto\x12#ectobase.eri.networkplugin.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\x8d\x03\n" +
 	"\rAttachRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
 	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x129\n" +
 	"\x04mode\x18\x04 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12\x18\n" +
 	"\acontext\x18\x05 \x01(\fR\acontext\x12Z\n" +
-	"\x15accepted_device_kinds\x18\x06 \x03(\x0e2&.ectobase.eri.core.v1alpha1.DeviceKindR\x13acceptedDeviceKinds\x12\x10\n" +
-	"\x03mac\x18\a \x01(\tR\x03mac\x12?\n" +
-	"\x04host\x18\b \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"\xa5\x01\n" +
+	"\x15accepted_device_kinds\x18\x06 \x03(\x0e2&.ectobase.eri.core.v1alpha1.DeviceKindR\x13acceptedDeviceKinds\x12?\n" +
+	"\x04host\x18\b \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04hostJ\x04\b\a\x10\bR\x03mac\"\x9d\x01\n" +
 	"\x0eAttachResponse\x12A\n" +
 	"\x06device\x18\x01 \x01(\v2).ectobase.eri.core.v1alpha1.NetworkDeviceR\x06device\x12\x10\n" +
 	"\x03mac\x18\x02 \x01(\tR\x03mac\x12\x10\n" +
-	"\x03mtu\x18\x03 \x01(\rR\x03mtu\x12\x12\n" +
-	"\x04node\x18\x04 \x01(\tR\x04node\x12\x18\n" +
-	"\abinding\x18\x05 \x01(\fR\abinding\"\xd2\x01\n" +
+	"\x03mtu\x18\x03 \x01(\rR\x03mtu\x12\x18\n" +
+	"\abinding\x18\x05 \x01(\fR\abindingJ\x04\b\x04\x10\x05R\x04node\"\xd2\x01\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +

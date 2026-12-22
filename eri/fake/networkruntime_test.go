@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/ectobase/ectobase/eri/conformance"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
@@ -19,9 +20,19 @@ import (
 func TestNetworkRuntimeConformance(t *testing.T) {
 	f := fake.NewNetworkRuntime()
 	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{
-		Dial:       dialer(fake.Serve(t, f.Register)),
-		NewContext: fakeNetworkContext,
+		Dial:          dialer(fake.Serve(t, f.Register)),
+		NewContext:    fakeNetworkContext,
+		SourceBinding: func(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte { return []byte("source/" + s.GetMachineId()) },
+		TargetBinding: func(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte { return []byte("target/" + s.GetMachineId()) },
 	})
+	expectClean(t, f)
+}
+
+// TestNetworkRuntimeConformanceWithoutBindings: a provider whose
+// NetworkPlugin answers no binding passes the suite as it is.
+func TestNetworkRuntimeConformanceWithoutBindings(t *testing.T) {
+	f := fake.NewNetworkRuntime()
+	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext})
 	expectClean(t, f)
 }
 
@@ -30,12 +41,12 @@ func TestNetworkRuntimeFakePreferred(t *testing.T) {
 	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
 	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
 	route := func(id string) fake.Route {
-		return fake.Route{AttachmentID: id, Node: "node-" + id, Mac: "02:00:00:00:00:" + id[:2]}
+		return fake.Route{AttachmentID: id, Binding: "binding-" + id}
 	}
 	commit := func(id string, epoch int64, mode corev1alpha1.GrantMode) {
 		t.Helper()
 		r := route(id)
-		if _, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: subj, Epoch: epoch, Mode: mode, Node: r.Node, Mac: r.Mac}); err != nil {
+		if _, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: subj, Epoch: epoch, Mode: mode, Binding: []byte(r.Binding)}); err != nil {
 			t.Fatalf("Commit %s@%d: %v", id, epoch, err)
 		}
 	}
@@ -54,7 +65,7 @@ func TestNetworkRuntimeFakePreferred(t *testing.T) {
 	commit("src", 1, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE)
 	expect("src", "after an ACTIVE Commit")
 	commit("dst", 2, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET)
-	expect("src", "a MIGRATION_TARGET is announced at lower preference")
+	expect("src", "a MIGRATION_TARGET leaves the traffic with the active holder")
 	if _, err := c.Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: "dst", Subject: subj, Epoch: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -81,16 +92,27 @@ func TestNetworkRuntimeFakePreferred(t *testing.T) {
 	expect("", "after a repeated Promote of the withdrawn holder")
 }
 
-func TestNetworkRuntimeFakeCommitNeedsNodeAndMac(t *testing.T) {
+// TestNetworkRuntimeFakeBinding: an empty binding is committed, and the
+// fake keeps the binding it committed.
+func TestNetworkRuntimeFakeBinding(t *testing.T) {
 	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, fake.NewNetworkRuntime().Register))
-	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
-	for _, req := range []*networkruntimev1alpha1.CommitRequest{
-		{AttachmentId: "no-node", Subject: subj, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Mac: "02:00:00:00:00:01"},
-		{AttachmentId: "no-mac", Subject: subj, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Node: "node"},
-	} {
-		if _, err := c.Commit(t.Context(), req); status.Code(err) != codes.InvalidArgument {
-			t.Fatalf("Commit %s: got %v, want InvalidArgument", req.GetAttachmentId(), err)
+	commit := func(id string, binding []byte) error {
+		_, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{
+			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}, Epoch: 1,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: binding,
+		})
+		return err
+	}
+	if err := commit("", nil); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Commit without an id: %v, want InvalidArgument", err)
+	}
+	for range 2 {
+		if err := commit("a", nil); err != nil {
+			t.Fatalf("Commit with an empty binding: %v", err)
 		}
+	}
+	if err := commit("a", []byte("elsewhere")); eristatus.Reason(err) != eristatus.ReasonConflict {
+		t.Fatalf("Commit with another binding: %v, want CONFLICT", err)
 	}
 }
 

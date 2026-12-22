@@ -54,7 +54,7 @@ var _ = Describe("deleted fences", func() {
 		_, err := b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
 			AttachmentId: fmt.Sprintf("probe-%s-%d-%d", iface, epoch, time.Now().UnixNano()),
 			Subject:      &corev1alpha1.NetworkSubject{MachineId: string(uid), Interface: iface}, Epoch: epoch,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Node: "vtep-z", Mac: "02:00:00:00:00:ff",
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-z"),
 		})
 		return eristatus.Reason(err) == eristatus.ReasonFenced
 	}

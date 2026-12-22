@@ -5,23 +5,11 @@ package conformance
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
-	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
-)
-
-// Default node identities of NetworkRuntimeFixture: addresses from TEST-NET-1
-// (RFC 5737).
-const (
-	DefaultSourceNode = "192.0.2.1"
-	DefaultTargetNode = "192.0.2.2"
 )
 
 // NetworkRuntimeFixture is how the NetworkRuntime suite reaches a provider.
@@ -33,12 +21,13 @@ type NetworkRuntimeFixture struct {
 	// attachment of the subject, at any epoch and in either mode, uses the
 	// context it returns. Required.
 	NewContext func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
-	// SourceNode and TargetNode are the node identities (e.g. VTEP
-	// addresses) of two different hosts, as Commit's node names them. The
-	// suite commits odd epochs on SourceNode and even epochs on TargetNode,
-	// as a machine moving between two hosts would. Defaults:
-	// DefaultSourceNode and DefaultTargetNode.
-	SourceNode, TargetNode string
+	// SourceBinding and TargetBinding return the binding the provider's
+	// NetworkPlugin would answer for an attachment of subject on each of two
+	// different hosts (AttachResponse.binding), as Commit takes it. Each must
+	// return the same bytes for a subject every time. The suite commits odd
+	// epochs with SourceBinding's and even epochs with TargetBinding's, as a
+	// machine moving between two hosts would. Default: the empty binding.
+	SourceBinding, TargetBinding func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
@@ -50,34 +39,35 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	required(t, "NetworkRuntimeFixture", "Dial", f.Dial == nil)
 	required(t, "NetworkRuntimeFixture", "NewContext", f.NewContext == nil)
 	tm := newTiming(f.CallTimeout, 0, 0, 0)
-	nodes := [2]string{f.TargetNode, f.SourceNode}
-	if nodes[0] == "" {
-		nodes[0] = DefaultTargetNode
-	}
-	if nodes[1] == "" {
-		nodes[1] = DefaultSourceNode
-	}
 	sd := networkruntimev1alpha1.File_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto.Services().ByName("NetworkRuntime")
 	identityRows(t, f.Dial, tm, string(sd.FullName()))
 
 	client := func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient {
 		return networkruntimev1alpha1.NewNetworkRuntimeClient(connect(t, f.Dial, tm.call))
 	}
-	// network is a subject with the context its attachments commit.
+	// network is a subject with what its attachments commit: their context,
+	// and their binding on each host, by the parity of the epoch.
 	type network struct {
-		subject *corev1alpha1.NetworkSubject
-		context []byte
+		subject  *corev1alpha1.NetworkSubject
+		context  []byte
+		bindings [2][]byte
 	}
 	newNetwork := func(t *testing.T) network {
-		s := newNetworkSubject()
-		return network{subject: s, context: f.NewContext(t, s)}
+		n := network{subject: newNetworkSubject()}
+		n.context = f.NewContext(t, n.subject)
+		for i, binding := range []func(*testing.T, *corev1alpha1.NetworkSubject) []byte{f.TargetBinding, f.SourceBinding} {
+			if binding != nil {
+				n.bindings[i] = binding(t, n.subject)
+			}
+		}
+		return n
 	}
-	// commitReq commits attachment id at epoch in mode, from the node the
-	// epoch's parity picks and with a mac derived from id.
+	// commitReq commits attachment id at epoch in mode, with the binding of
+	// the host the epoch's parity picks.
 	commitReq := func(n network, id string, epoch int64, mode corev1alpha1.GrantMode) *networkruntimev1alpha1.CommitRequest {
 		return &networkruntimev1alpha1.CommitRequest{
 			AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode, Context: n.context,
-			Node: nodes[epoch%2], Mac: macFor(id),
+			Binding: n.bindings[epoch%2],
 		}
 	}
 	commit := func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error {
@@ -91,28 +81,10 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		return err
 	}
 
-	t.Run("Commit with a node and a mac is idempotent", func(t *testing.T) {
+	t.Run("Commit with the same binding is idempotent", func(t *testing.T) {
 		req := commitReq(newNetwork(t), unique("att"), 1, active)
 		expectOK(t, commit(t, req), "Commit")
 		expectOK(t, commit(t, req), "repeated Commit")
-	})
-
-	t.Run("Commit with the same id and a different node is CONFLICT", func(t *testing.T) {
-		// ERI spec §7.6: node and mac are part of the attachment.
-		req := commitReq(newNetwork(t), unique("att"), 1, active)
-		expectOK(t, commit(t, req), "Commit")
-		changed := proto.CloneOf(req)
-		changed.Node = nodes[0]
-		expectReason(t, commit(t, changed), eristatus.ReasonConflict, "Commit from another node")
-	})
-
-	t.Run("Commit with the same id and a different mac is CONFLICT", func(t *testing.T) {
-		// ERI spec §7.6.
-		req := commitReq(newNetwork(t), unique("att"), 1, active)
-		expectOK(t, commit(t, req), "Commit")
-		changed := proto.CloneOf(req)
-		changed.Mac = macFor(unique("other"))
-		expectReason(t, commit(t, changed), eristatus.ReasonConflict, "Commit with another mac")
 	})
 
 	grantRows(t, grants[network]{
@@ -145,10 +117,4 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 			return err
 		},
 	})
-}
-
-// macFor derives a locally administered unicast MAC from id.
-func macFor(id string) string {
-	h := sha256.Sum256([]byte(id))
-	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", h[0], h[1], h[2], h[3], h[4])
 }

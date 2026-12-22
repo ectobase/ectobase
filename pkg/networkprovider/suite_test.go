@@ -147,17 +147,12 @@ func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1
 	return na
 }
 
-// bind applies na's binding on node at its epoch, as the broker reflects it.
-func bind(na *runtimev1alpha1.NetworkAttachment, node string) {
+// bind applies na's binding at its epoch, as the broker reflects it.
+func bind(na *runtimev1alpha1.NetworkAttachment, binding string) {
 	obj := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
 		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-			WithNode(node).WithMac(mac(na)).WithEpoch(na.Spec.Epoch)))
+			WithData([]byte(binding)...).WithEpoch(na.Spec.Epoch)))
 	Expect(central.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
-}
-
-// mac is the mac na's host reports for it.
-func mac(na *runtimev1alpha1.NetworkAttachment) string {
-	return "02:00:00:00:00:" + fmt.Sprintf("%02x", na.Spec.Epoch)
 }
 
 // setMode switches na's mode, as the lifecycle controller's switch-over does.

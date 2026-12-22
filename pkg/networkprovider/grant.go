@@ -51,8 +51,8 @@ type grantReconciler struct {
 //   - placed: the finalizer, then Prepare while the phase is not Ready, then
 //     phase Ready with the context
 //   - Ready and bound at its epoch: Commit with the binding, every resync;
-//     committedEpoch and committedBinding record it. A target turned Active is promoted (see
-//     PromoteOnConflict).
+//     committedEpoch and committedBinding record it. A target turned Active
+//     is promoted (see PromoteOnConflict).
 //   - being deleted: Withdraw, then the provider's Release, then the
 //     finalizer goes (see finish)
 //
@@ -136,8 +136,8 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 // commit commits na, Ready and bound at its epoch, with its binding, and
-// records committedEpoch and committedBinding. The ERI has no watch, and Commit is idempotent: it
-// is repeated after the resync interval.
+// records committedEpoch and committedBinding. The ERI has no watch, and
+// Commit is idempotent: it is repeated after the resync interval.
 func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, facts grantFacts) (ctrl.Result, error) {
 	req, err := CommitRequest(na)
 	if err != nil {
@@ -167,8 +167,8 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 //   - transient: requeue with backoff, conditions unchanged
 //   - Superseded (STALE_EPOCH, FENCED): Ready=False/Superseded, and no more
 //     Commit; the grant is still withdrawn as it goes
-//   - CONFLICT: Ready=False/BindingConflict, the binding changed for the
-//     same attachment (ERI §7.6); MODE_CONFLICT: Ready=False/Conflict. Both
+//   - CONFLICT: Ready=False/BindingConflict, the backend holds the
+//     attachment with another binding; MODE_CONFLICT: Ready=False/Conflict. Both
 //     are retried after the resync interval, never with backoff.
 //   - Invalid: Ready=False/Invalid, held until the generation changes
 //

@@ -4,6 +4,7 @@
 package fake_test
 
 import (
+	"bytes"
 	"regexp"
 	"testing"
 
@@ -34,6 +35,15 @@ func TestNetworkPluginConformance(t *testing.T) {
 	if restarts == 0 {
 		t.Error("the suite never restarted the fixture")
 	}
+	expectClean(t, f)
+}
+
+// TestNetworkPluginConformanceBare: a provider that answers no mac, no mtu
+// and no binding passes the suite as it is.
+func TestNetworkPluginConformanceBare(t *testing.T) {
+	f := fake.NewNetworkPlugin()
+	f.Bare = true
+	conformance.NetworkPlugin(t, conformance.NetworkPluginFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext})
 	expectClean(t, f)
 }
 
@@ -94,39 +104,10 @@ func TestNetworkPluginFakeDevice(t *testing.T) {
 	}
 }
 
-// TestNetworkPluginReportsAStableNode: every Attach of one fake reports its
-// node, the same for every attachment; two fakes report different nodes.
-func TestNetworkPluginReportsAStableNode(t *testing.T) {
-	a, b := fake.NewNetworkPlugin(), fake.NewNetworkPlugin()
-	if a.Node == "" || a.Node == b.Node {
-		t.Fatalf("nodes %q and %q: want non-empty and distinct", a.Node, b.Node)
-	}
-	c := networkpluginv1alpha1.NewNetworkPluginClient(fake.Serve(t, a.Register))
-	var nodes []string
-	for _, id := range []string{"att-1", "att-1", "att-2"} {
-		resp, err := c.Attach(t.Context(), &networkpluginv1alpha1.AttachRequest{
-			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		nodes = append(nodes, resp.GetNode())
-	}
-	for _, n := range nodes {
-		if n != a.Node {
-			t.Fatalf("Attach nodes %v, want each %q", nodes, a.Node)
-		}
-	}
-}
-
-// TestNetworkPluginRebind: the Rebind knob makes the fake report another node
-// for one attachment, as a misbehaving host would (ERI §7.6 forbids it);
-// other attachments keep the host's node.
-func TestNetworkPluginRebind(t *testing.T) {
-	f := fake.NewNetworkPlugin()
+// attachTo returns an Attach of c per attachment id, on a machine of its own.
+func attachTo(t *testing.T, f *fake.NetworkPlugin) func(id string) *networkpluginv1alpha1.AttachResponse {
 	c := networkpluginv1alpha1.NewNetworkPluginClient(fake.Serve(t, f.Register))
-	attach := func(id string) *networkpluginv1alpha1.AttachResponse {
+	return func(id string) *networkpluginv1alpha1.AttachResponse {
 		t.Helper()
 		resp, err := c.Attach(t.Context(), &networkpluginv1alpha1.AttachRequest{
 			AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
@@ -137,18 +118,47 @@ func TestNetworkPluginRebind(t *testing.T) {
 		}
 		return resp
 	}
+}
+
+// TestNetworkPluginBindings: a binding is an attachment's on a host. A
+// repeated Attach answers the same bytes; another attachment, or another
+// fake, others.
+func TestNetworkPluginBindings(t *testing.T) {
+	a, b := fake.NewNetworkPlugin(), fake.NewNetworkPlugin()
+	attachA, attachB := attachTo(t, a), attachTo(t, b)
+	first := attachA("att-1").GetBinding()
+	if len(first) == 0 || !bytes.Equal(first, a.Binding("att-1")) {
+		t.Fatalf("binding %q, want %q", first, a.Binding("att-1"))
+	}
+	if again := attachA("att-1").GetBinding(); !bytes.Equal(again, first) {
+		t.Fatalf("repeated Attach binding %q, want %q", again, first)
+	}
+	if other := attachA("att-2").GetBinding(); bytes.Equal(other, first) {
+		t.Fatal("two attachments share a binding")
+	}
+	if other := attachB("att-1").GetBinding(); bytes.Equal(other, first) {
+		t.Fatal("two hosts answer the same binding")
+	}
+}
+
+// TestNetworkPluginRebind: the Rebind knob makes the fake answer another
+// binding for one attachment, as a misbehaving host would; other
+// attachments keep theirs.
+func TestNetworkPluginRebind(t *testing.T) {
+	f := fake.NewNetworkPlugin()
+	attach := attachTo(t, f)
 	first := attach("a")
 	attach("b")
-	if !f.Rebind("a", "vtep-elsewhere") {
+	if !f.Rebind("a", []byte("elsewhere")) {
 		t.Fatal("Rebind of an attachment the fake holds = false")
 	}
-	if got := attach("a"); got.GetNode() != "vtep-elsewhere" || got.GetMac() != first.GetMac() {
-		t.Errorf("a after Rebind: node %q mac %q", got.GetNode(), got.GetMac())
+	if got := attach("a"); string(got.GetBinding()) != "elsewhere" || got.GetMac() != first.GetMac() {
+		t.Errorf("a after Rebind: binding %q mac %q", got.GetBinding(), got.GetMac())
 	}
-	if got := attach("b"); got.GetNode() != f.Node {
-		t.Errorf("b after a's Rebind: node %q, want the host's %q", got.GetNode(), f.Node)
+	if got := attach("b"); !bytes.Equal(got.GetBinding(), f.Binding("b")) {
+		t.Errorf("b after a's Rebind: binding %q, want %q", got.GetBinding(), f.Binding("b"))
 	}
-	if f.Rebind("unknown", "x") {
+	if f.Rebind("unknown", []byte("x")) {
 		t.Error("Rebind of an unknown attachment = true")
 	}
 }

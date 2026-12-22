@@ -4,6 +4,7 @@
 package conformance
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ var allDeviceKinds = []corev1alpha1.DeviceKind{
 	corev1alpha1.DeviceKind_DEVICE_KIND_MACVTAP,
 }
 
+// maxBindingSize bounds AttachResponse.binding, in bytes.
+const maxBindingSize = 4096
+
 // NetworkPluginFixture is how the NetworkPlugin suite reaches a provider.
 type NetworkPluginFixture struct {
 	// Dial connects to the NetworkPlugin server on one host. Required.
@@ -47,8 +51,8 @@ type NetworkPluginFixture struct {
 	CallTimeout time.Duration
 	// Restart, when set, restarts the provider's NetworkPlugin as a host
 	// reboot or an agent restart would, and returns once it serves again.
-	// The node and mac an attachment was given must survive it (ERI §7.6).
-	// Optional: without it, the row checks a repeated Attach only.
+	// The binding an attachment was given must survive it. Optional: without
+	// it, the row checks a repeated Attach only.
 	Restart func(t *testing.T)
 }
 
@@ -102,22 +106,10 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 		return resp, err
 	}
 
-	t.Run("Attach returns an accepted device, a mac and an mtu", func(t *testing.T) {
-		resp, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
+	t.Run("Attach returns an accepted device", func(t *testing.T) {
+		// mac and mtu are optional: a provider may leave them to the runtime.
+		_, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
 		expectOK(t, err, "Attach")
-		if resp.GetMac() == "" {
-			t.Fatal("Attach with no requested mac must choose one")
-		}
-		if resp.GetMtu() == 0 {
-			t.Fatal("Attach must report the mtu")
-		}
-		req := attachReq(newNetwork(t), unique("att"), 1, active)
-		req.Mac = "02:00:00:c0:ff:ee"
-		resp, err = attach(t, req)
-		expectOK(t, err, "Attach with a requested mac")
-		if resp.GetMac() != req.GetMac() {
-			t.Fatalf("Attach mac = %q, want the requested %q", resp.GetMac(), req.GetMac())
-		}
 	})
 
 	t.Run("Attach is idempotent", func(t *testing.T) {
@@ -131,45 +123,33 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 		}
 	})
 
-	t.Run("Attach reports the host's node, the same for every attachment", func(t *testing.T) {
-		// AttachResponse.node, which NetworkRuntime.Commit is given.
-		first, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
-		expectOK(t, err, "Attach")
-		if first.GetNode() == "" {
-			t.Fatal("Attach must report the host's node (AttachResponse.node)")
-		}
-		second, err := attach(t, attachReq(newNetwork(t), unique("att"), 1, active))
-		expectOK(t, err, "Attach of another subject")
-		if second.GetNode() != first.GetNode() {
-			t.Fatalf("Attach node = %q, then %q: want the host's node, stable", first.GetNode(), second.GetNode())
-		}
-	})
-
-	t.Run("Attach keeps an attachment's node and mac for its whole life, restarts included", func(t *testing.T) {
-		// ERI §7.6: node and mac are part of the attachment; the backend
-		// refuses a Commit that changes them.
-		req := attachReq(newNetwork(t), unique("att"), 1, active)
+	t.Run("repeated Attach answers identical bytes", func(t *testing.T) {
+		// AttachResponse.binding: opaque and possibly empty, and the same for
+		// the attachment's whole life, restarts included. Core compares the
+		// bytes, and recovers the Machine when they change.
+		n := newNetwork(t)
+		req := attachReq(n, unique("att"), 1, active)
 		first, err := attach(t, req)
 		expectOK(t, err, "Attach")
+		if got := len(first.GetBinding()); got > maxBindingSize {
+			t.Fatalf("Attach answered a binding of %d bytes, want at most %d", got, maxBindingSize)
+		}
+		same := func(what string) {
+			t.Helper()
+			again, err := client(t).Attach(t.Context(), req)
+			expectOK(t, err, what)
+			if !bytes.Equal(again.GetBinding(), first.GetBinding()) {
+				t.Fatalf("%s answered binding %x, want the first one's bytes %x: equivalent bindings must be serialized identically", what, again.GetBinding(), first.GetBinding())
+			}
+		}
+		// A serialization that is not deterministic may repeat by chance.
+		for range 10 {
+			same("repeated Attach")
+		}
 		if f.Restart != nil {
 			f.Restart(t)
+			same("Attach after a restart")
 		}
-		again, err := client(t).Attach(t.Context(), req)
-		expectOK(t, err, "Attach after a restart")
-		if again.GetNode() != first.GetNode() || again.GetMac() != first.GetMac() {
-			t.Fatalf("Attach after a restart = node %q mac %q, want node %q mac %q", again.GetNode(), again.GetMac(), first.GetNode(), first.GetMac())
-		}
-	})
-
-	t.Run("Attach with the same id and a different mac is CONFLICT", func(t *testing.T) {
-		req := attachReq(newNetwork(t), unique("att"), 1, active)
-		req.Mac = "02:00:00:00:00:01"
-		_, err := attach(t, req)
-		expectOK(t, err, "Attach")
-		changed := proto.CloneOf(req)
-		changed.Mac = "02:00:00:00:00:02"
-		_, err = attach(t, changed)
-		expectReason(t, err, eristatus.ReasonConflict, "Attach requesting another mac")
 	})
 
 	t.Run("Attach with no acceptable device kind is UNSUPPORTED", func(t *testing.T) {
