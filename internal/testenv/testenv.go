@@ -69,14 +69,18 @@ func Start(scheme *runtime.Scheme, opts ...CentralOption) (client.Client, *rest.
 // first.
 // Suites name class "evpn" served by plugin "evpn", the provider their
 // fake NetworkPlugins report and their networkprovider serves.
-func CreateNetworkClass(ctx context.Context, c client.Client, name, plugin string) {
+//
+// hostFencing is the class's: Required for a plugin whose provider the suite
+// runs and which declares address-fencing (testnetwork), NotRequired for one
+// nobody serves, which declares nothing.
+func CreateNetworkClass(ctx context.Context, c client.Client, name, plugin string, hostFencing networkingv1alpha1.HostFencing) {
 	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &networkingv1alpha1.NetworkPlugin{
 		ObjectMeta: metav1.ObjectMeta{Name: plugin},
 		Spec:       networkingv1alpha1.NetworkPluginSpec{IdentityRef: networkingv1alpha1.ProviderIdentityReference{Name: "nobody", UID: "nobody"}},
 	}))).To(gomega.Succeed())
 	gomega.Expect(c.Create(ctx, &networkingv1alpha1.NetworkAttachmentClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin, LiveMigration: true},
+		Spec:       networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin, LiveMigration: true, HostFencing: hostFencing},
 	})).To(gomega.Succeed())
 }
 

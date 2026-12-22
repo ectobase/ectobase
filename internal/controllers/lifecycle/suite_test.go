@@ -28,6 +28,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
@@ -135,7 +136,7 @@ var _ = BeforeSuite(func() {
 	// The network provider of every Machine's interfaces, and the enforcer of
 	// their Fences.
 	network = testnetwork.Start(k8sClient, cfg, "evpn")
-	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn")
+	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingRequired)
 	// The CellReconciler declares nothing Lost for a grace period after it starts.
 	time.Sleep(cellGrace)
 })

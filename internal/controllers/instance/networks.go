@@ -19,18 +19,21 @@ import (
 
 // NetworkResolution is what a network grant pins of its interface's
 // NetworkAttachmentClass (network-plugins spec §3.3): the plugin, by the name
-// and UID of its NetworkPlugin, its selectors, the device kinds and the live-migration policy.
+// and UID of its NetworkPlugin, its selectors, the device kinds, the
+// live-migration policy and whether a lost host must be cut off.
 type NetworkResolution struct {
 	PluginRef     runtimev1alpha1.NetworkPluginReference
 	Selectors     []runtimev1alpha1.NetworkPluginSelector
 	DeviceKinds   []runtimev1alpha1.DeviceKind
 	LiveMigration bool
+	HostFencing   runtimev1alpha1.HostFencing
 }
 
 // ResolutionOfClass is what an interface's first grant pins of class, whose
 // plugin is registered with pluginUID.
 func ResolutionOfClass(c *networkingv1alpha1.NetworkAttachmentClass, pluginUID types.UID) NetworkResolution {
-	r := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: c.Spec.Plugin, UID: pluginUID}, LiveMigration: c.Spec.LiveMigration}
+	r := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: c.Spec.Plugin, UID: pluginUID}, LiveMigration: c.Spec.LiveMigration,
+		HostFencing: runtimev1alpha1.HostFencing(c.Spec.HostFencing)}
 	for _, s := range c.Spec.Selectors {
 		sel := runtimev1alpha1.NetworkPluginSelector{}
 		if s.CEL != nil {
@@ -50,7 +53,7 @@ func ResolutionOfClass(c *networkingv1alpha1.NetworkAttachmentClass, pluginUID t
 // interface.
 func ResolutionOfGrant(na *runtimev1alpha1.NetworkAttachment) NetworkResolution {
 	spec := na.Spec.DeepCopy()
-	return NetworkResolution{PluginRef: *spec.PluginRef, Selectors: spec.Selectors, DeviceKinds: spec.DeviceKinds, LiveMigration: spec.LiveMigration}
+	return NetworkResolution{PluginRef: *spec.PluginRef, Selectors: spec.Selectors, DeviceKinds: spec.DeviceKinds, LiveMigration: spec.LiveMigration, HostFencing: spec.HostFencing}
 }
 
 // ResolveNetworks returns, by interface name, what each of m's interfaces
@@ -93,9 +96,12 @@ func ResolveNetworks(m *computev1alpha1.Machine, epoch int64, grants []runtimev1
 // network grants are read past the cache (the one at epoch may have been
 // created a moment ago), its classes (see networkClass) only for the
 // interfaces no grant resolves, and with a class its NetworkPlugin, past the
-// cache, for its UID. An interface that has no grant to copy, and whose class
-// does not exist or names a plugin that is not registered, is a
-// *ClassNotFoundError naming every such interface.
+// cache, for its UID and its capabilities. An interface that has no grant to
+// copy, and whose class does not exist, names a plugin that is not
+// registered, or requires host fencing its plugin does not declare, is a
+// *ClassNotFoundError naming every such interface. An interface with a grant
+// to copy keeps what that pinned, whatever its plugin declares now: a
+// recovery is held at the Fence instead (see pkg/networkprovider).
 //
 // The grants at epoch and at the epoch below are read by name first: a GET
 // past the cache is served from storage, while a List past the cache waits
@@ -166,8 +172,11 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 			if found, err = lookupIn(ctx, r.APIReader, plugin, client.ObjectKey{Name: class.Spec.Plugin}); err != nil {
 				return nil, fmt.Errorf("getting network plugin %q: %w", class.Spec.Plugin, err)
 			}
-			if found {
-				classes[name] = ResolutionOfClass(class, plugin.UID)
+			res := ResolutionOfClass(class, plugin.UID)
+			mc.Unfenced = found && res.HostFencing != runtimev1alpha1.HostFencingNotRequired &&
+				!slices.Contains(plugin.Status.Capabilities, networkingv1alpha1.NetworkPluginCapabilityAddressFencing)
+			if found && !mc.Unfenced {
+				classes[name] = res
 				continue
 			}
 			mc.Plugin = class.Spec.Plugin
@@ -195,25 +204,28 @@ func (r *Reconciler) registered(ctx context.Context, obj client.Object, name str
 
 // MissingClass is an interface that has no grant to copy and whose
 // NetworkAttachmentClass does not exist, or, with Plugin set, names that
-// plugin, which no NetworkPlugin registers.
+// plugin, which no NetworkPlugin registers, or which is registered and does
+// not declare the address-fencing the class requires (Unfenced).
 type MissingClass struct {
 	Interface string
 	Class     string
 	Plugin    string
+	Unfenced  bool
 }
 
 // ClassNotFoundError is networks' error while an interface has no grant to
 // copy and no class: admission rejects such an interface, so its class was
 // deleted before its first grant (or before it was re-added under another
 // class). A class whose plugin is not registered resolves none either: a
-// grant pins the registration's UID. The Machine shows it (see
-// ClassNotFound) and waits for the class or the plugin.
+// grant pins the registration's UID. Nor does a class that requires host
+// fencing while its plugin does not declare address-fencing. The Machine
+// shows it (see ClassNotFound) and waits for the class or the plugin.
 type ClassNotFoundError struct {
 	Missing []MissingClass
 }
 
 func (e *ClassNotFoundError) Error() string {
-	return "no NetworkAttachmentClass with a registered plugin and no earlier grant to resolve " + e.interfaces()
+	return "no NetworkAttachmentClass whose plugin is registered and fences hosts as the class requires, and no earlier grant to resolve " + e.interfaces()
 }
 
 // interfaces names the missing interfaces and their classes, in the

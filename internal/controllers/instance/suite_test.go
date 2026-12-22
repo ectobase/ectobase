@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -37,7 +38,7 @@ var _ = BeforeSuite(func() {
 	scheme := testenv.Scheme()
 	var cfg *rest.Config
 	k8sClient, cfg = testenv.Start(scheme)
-	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn")
+	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme,

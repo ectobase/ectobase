@@ -21,6 +21,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
@@ -122,7 +123,7 @@ func startCentral(scheme *runtime.Scheme) *rest.Config {
 	central = c
 	testenv.CellClusterRole(context.Background(), c)
 	testenv.CreateCellNamespaces(context.Background(), c, testenv.CellClusterRoleName)
-	testenv.CreateNetworkClass(context.Background(), c, "evpn", "evpn")
+	testenv.CreateNetworkClass(context.Background(), c, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())

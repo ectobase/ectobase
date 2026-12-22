@@ -100,6 +100,34 @@ func TestClassNotFound(t *testing.T) {
 	}
 }
 
+// TestHostFencingUnavailable: an interface whose class requires host fencing
+// its plugin does not declare makes NetworkReady False with a reason of its
+// own, naming the class, the plugin and what to do; a missing plugin and a
+// missing class come first.
+func TestHostFencingUnavailable(t *testing.T) {
+	unfenced := MissingClass{Interface: "eth0", Class: "bridged", Plugin: "bridge.test", Unfenced: true}
+	noPlugin := MissingClass{Interface: "eth1", Class: "ghosted", Plugin: "ghost.test"}
+	noClass := MissingClass{Interface: "eth2", Class: "gone"}
+	for _, tc := range []struct {
+		missing []MissingClass
+		want    string
+	}{
+		{[]MissingClass{unfenced}, computev1alpha1.ReasonHostFencingUnavailable},
+		{[]MissingClass{unfenced, noPlugin}, computev1alpha1.ReasonNoProvider},
+		{[]MissingClass{unfenced, noPlugin, noClass}, computev1alpha1.ReasonClassNotFound},
+	} {
+		c := ClassNotFound(&ClassNotFoundError{Missing: tc.missing})
+		if c.Status != metav1.ConditionFalse || c.Reason != tc.want {
+			t.Errorf("ClassNotFound(%v) = %+v, want reason %s", tc.missing, c, tc.want)
+		}
+		for _, want := range []string{"interface eth0", `NetworkAttachmentClass "bridged"`, `NetworkPlugin "bridge.test" does not declare address-fencing`, "hostFencing to NotRequired"} {
+			if !strings.Contains(c.Message, want) {
+				t.Errorf("message %q does not name %q", c.Message, want)
+			}
+		}
+	}
+}
+
 // TestProjectStatusHoldingVolumes: a pass that grants nothing (a missing
 // class) applies VolumesReady exactly as the Machine shows it, and leaves it
 // out while the Machine shows none.

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
@@ -404,7 +405,7 @@ var _ = Describe("scheduler", func() {
 	})
 
 	It("marks a Pending grant whose plugin no networkprovider serves NoProvider, on the grant and on the Machine, and clears it once one does", func() {
-		testenv.CreateNetworkClass(ctx, k8sClient, "ghost-"+ns.Name, "ghost.test")
+		testenv.CreateNetworkClass(ctx, k8sClient, "ghost-"+ns.Name, "ghost.test", networkingv1alpha1.HostFencingNotRequired)
 		provider.Hold(key("ghosted.e1.eth0"))
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "ghosted"}, Spec: computev1alpha1.MachineSpec{
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},

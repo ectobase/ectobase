@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -44,7 +45,7 @@ var _ = BeforeSuite(func() {
 	var cfg *rest.Config
 	k8sClient, cfg = testenv.Start(testenv.Scheme())
 	provider = testenv.ProviderClient(testenv.RegisterNetworkPlugin(context.Background(), k8sClient, cfg, "evpn", testenv.TestProvider), testenv.Scheme())
-	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn")
+	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
 })
 
 // staleClient reads through to the apiserver, except that:

@@ -31,26 +31,29 @@ func pinned(m *computev1alpha1.Machine, epoch int64, iface, class, plugin string
 func TestResolveNetworks(t *testing.T) {
 	m := testMachine() // eth0 and eth1 of class evpn
 	class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "evpn"}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{
-		Plugin: "evpn.ectobase.dev", LiveMigration: true, DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"},
+		Plugin: "evpn.ectobase.dev", LiveMigration: true, HostFencing: networkingv1alpha1.HostFencingNotRequired, DeviceKinds: []networkingv1alpha1.DeviceKind{"TAP"},
 		Selectors: []networkingv1alpha1.NetworkPluginSelector{{CEL: &networkingv1alpha1.CELSelector{Expression: "now"}}},
 	}}
 	classes := map[string]NetworkResolution{"evpn": ResolutionOfClass(class, "p1")}
 
 	got, missing := ResolveNetworks(m, 1, nil, classes)
-	want := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "p1"}, LiveMigration: true, DeviceKinds: []runtimev1alpha1.DeviceKind{"TAP"},
+	want := NetworkResolution{PluginRef: runtimev1alpha1.NetworkPluginReference{Name: "evpn.ectobase.dev", UID: "p1"}, LiveMigration: true, HostFencing: runtimev1alpha1.HostFencingNotRequired, DeviceKinds: []runtimev1alpha1.DeviceKind{"TAP"},
 		Selectors: []runtimev1alpha1.NetworkPluginSelector{{CEL: &runtimev1alpha1.CELSelector{Expression: "now"}}}}
 	if len(missing) != 0 || !reflect.DeepEqual(got["eth0"], want) || !reflect.DeepEqual(got["eth1"], want) {
 		t.Fatalf("first grants from the class: %+v, missing %v", got, missing)
 	}
 
+	notRequired := pinned(m, 2, "eth0", "evpn", "older.test", false) // the highest epoch below 3 wins
+	notRequired.Spec.HostFencing = runtimev1alpha1.HostFencingNotRequired
 	grants := []runtimev1alpha1.NetworkAttachment{
 		pinned(m, 1, "eth0", "evpn", "old.test", false),
-		pinned(m, 2, "eth0", "evpn", "older.test", false),  // the highest epoch below 3 wins
+		notRequired,
 		pinned(m, 3, "eth1", "evpn", "current.test", true), // the grant at the epoch keeps its own
 		pinned(m, 2, "eth1", "evpn", "stale.test", false),
 	}
 	got, missing = ResolveNetworks(m, 3, grants, nil)
-	if len(missing) != 0 || got["eth0"].PluginRef.Name != "older.test" || got["eth0"].LiveMigration || got["eth1"].PluginRef.Name != "current.test" {
+	if len(missing) != 0 || got["eth0"].PluginRef.Name != "older.test" || got["eth0"].LiveMigration || got["eth0"].HostFencing != runtimev1alpha1.HostFencingNotRequired ||
+		got["eth1"].PluginRef.Name != "current.test" || got["eth1"].HostFencing != "" {
 		t.Fatalf("later epochs copy the grants: %+v, missing %v", got, missing)
 	}
 
@@ -81,11 +84,17 @@ func TestNetworksReads(t *testing.T) {
 		na.Namespace = m.Namespace
 		return &na
 	}
-	class := func(plugin string) client.Object {
-		return &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "evpn"}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin}}
+	fencing := func(plugin string, fencing networkingv1alpha1.HostFencing) client.Object {
+		return &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "evpn"}, Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: plugin, HostFencing: fencing}}
 	}
+	class := func(plugin string) client.Object { return fencing(plugin, networkingv1alpha1.HostFencingNotRequired) }
 	plugin := func(name string) client.Object {
 		return &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "plugin-uid"}}
+	}
+	fences := func(name string) client.Object {
+		p := plugin(name).(*networkingv1alpha1.NetworkPlugin)
+		p.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityAddressFencing}
+		return p
 	}
 	get := func(name string) string { return "get " + name }
 	const list = "list grants"
@@ -152,6 +161,27 @@ func TestNetworksReads(t *testing.T) {
 		epoch:   1,
 		missing: []MissingClass{{Interface: "eth0", Class: "evpn", Plugin: "ghost.test"}, {Interface: "eth1", Class: "evpn", Plugin: "ghost.test"}},
 		reads:   []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("ghost.test")},
+	}, {
+		name:    "a class that requires host fencing its plugin does not declare, whatever the cache shows",
+		cached:  []client.Object{fencing("class.test", ""), fences("class.test")},
+		stored:  []client.Object{plugin("class.test")},
+		epoch:   1,
+		missing: []MissingClass{{Interface: "eth0", Class: "evpn", Plugin: "class.test", Unfenced: true}, {Interface: "eth1", Class: "evpn", Plugin: "class.test", Unfenced: true}},
+		reads:   []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("class.test")},
+	}, {
+		name:   "a class that requires host fencing its plugin declares",
+		cached: []client.Object{fencing("class.test", networkingv1alpha1.HostFencingRequired), plugin("class.test")},
+		stored: []client.Object{fences("class.test")},
+		epoch:  1,
+		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
+		reads:  []string{get("web-0.e1.eth0"), get("web-0.e1.eth1"), list, "cached get evpn", get("class.test")},
+	}, {
+		name:   "grants to copy, whose class's plugin does not declare the host fencing they require",
+		stored: []client.Object{grant(2, "eth0", "evpn", "class.test"), grant(2, "eth1", "evpn", "class.test"), plugin("class.test")},
+		cached: []client.Object{fencing("class.test", "")},
+		epoch:  3,
+		want:   map[string]string{"eth0": "class.test", "eth1": "class.test"},
+		reads:  []string{get("web-0.e3.eth0"), get("web-0.e3.eth1"), get("web-0.e2.eth0"), get("web-0.e2.eth1")},
 	}, {
 		name:    "an interface with neither a grant to copy nor a class",
 		stored:  []client.Object{grant(2, "eth1", "evpn", "below.test")},

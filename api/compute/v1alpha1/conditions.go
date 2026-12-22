@@ -21,7 +21,7 @@ const (
 	// ConditionNetworkReady reports, while it is False, that an interface of
 	// the Machine's current epoch has no usable network grant; it is absent
 	// otherwise. Its reasons, the first that holds wins: ClassNotFound,
-	// NoProvider, BindingConflict.
+	// NoProvider, HostFencingUnavailable, BindingConflict.
 	ConditionNetworkReady = "NetworkReady"
 	// ReasonClassNotFound: an interface has no grant to copy (its first, or
 	// its class changed) and its NetworkAttachmentClass does not exist. No
@@ -36,6 +36,11 @@ const (
 	// registered (no NetworkPlugin of its name) and no grant of the epoch is
 	// created until it is.
 	ReasonNoProvider = "NoProvider"
+	// ReasonHostFencingUnavailable: an interface has no grant to copy, its
+	// NetworkAttachmentClass requires host fencing (hostFencing), and the
+	// class's NetworkPlugin does not declare address-fencing. No grant of the
+	// epoch is created or changed until it does, or the class changes.
+	ReasonHostFencingUnavailable = "HostFencingUnavailable"
 
 	// ConditionHostScheduled reports, while it is False, that no host of its
 	// cell takes the Machine's current epoch; it is absent otherwise. Its
