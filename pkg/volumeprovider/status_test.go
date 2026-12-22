@@ -207,6 +207,9 @@ func TestPoolStatus(t *testing.T) {
 	if c.Status != metav1.ConditionFalse || c.Reason != storagev1alpha1.ReasonEndpointsUnavailable || !c.LastTransitionTime.Equal(&now) {
 		t.Fatalf("Ready = %+v, want False/EndpointsUnavailable at now", c)
 	}
+	if !slices.Equal(down.Capabilities, pool.Status.Capabilities) || len(down.Capabilities) == 0 {
+		t.Fatalf("capabilities %v after a failed check, want the last ones, %v", down.Capabilities, pool.Status.Capabilities)
+	}
 	still := PoolStatus(pool, nil, 100*gi, 0, reach, nil, nil, now)
 	if !still.Conditions[0].LastTransitionTime.Equal(&earlier) {
 		t.Fatal("Ready lost its transition time while its status held")
