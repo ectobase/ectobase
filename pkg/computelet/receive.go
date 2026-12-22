@@ -150,9 +150,10 @@ func (r *instanceReconciler) setTargetReady(ctx context.Context, inst *runtimev1
 // gate refusal (the destination turned ineligible before the target was
 // prepared, [af] §4.8) also turns MigrationTargetReady False with the
 // gate's reason: central then does not hand the target off, and rolls the
-// attempt back.
+// attempt back. A target that only waits (gateRefusal.Waits), as every one
+// does until its host is authorized, keeps its attempt.
 func (r *instanceReconciler) failTarget(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) (ctrl.Result, error) {
-	if refusal, ok := errors.AsType[*gateRefusal](err); ok && !prepared(inst) {
+	if refusal, ok := errors.AsType[*gateRefusal](err); ok && !refusal.Waits && !prepared(inst) {
 		if err := r.setTargetReady(ctx, inst, metav1.Condition{Type: runtimev1alpha1.ConditionMigrationTargetReady,
 			Status: metav1.ConditionFalse, Reason: refusal.Reason, Message: refusal.Message}); err != nil {
 			return ctrl.Result{}, err

@@ -145,7 +145,8 @@ var _ = Describe("instance reconciler", func() {
 				},
 			}
 			Expect(pool.Create(ctx, va)).To(Succeed())
-			va.Status = runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: volumeContext(volume), Conditions: handedOverNow()}
+			va.Status = runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: volumeContext(volume), Conditions: handedOverNow(),
+				Authorization: &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: *inst.Spec.HostRef, Credential: []byte("credential-of-" + volume)}}
 			Expect(pool.Status().Update(ctx, va)).To(Succeed())
 		}
 	}

@@ -70,7 +70,9 @@ func TestPromoteWaitsForTheProvidersHandoff(t *testing.T) {
 			}
 			pending(t, h)
 			res, err := h.reconcile(t)
-			if err != nil || res.RequeueAfter == 0 {
+			// Another instance's copy is no grant of this one's at all: the
+			// pass waits for its own, whose event enqueues it.
+			if waits := h.readyReason() == runtimev1alpha1.ReasonWaitingForGrants; err != nil || (res.RequeueAfter == 0) != waits {
 				t.Fatalf("reconcile: %v, %v; want a requeue", res, err)
 			}
 			h.expectNoPromote(t)

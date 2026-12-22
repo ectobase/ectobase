@@ -168,6 +168,8 @@ func (o gatedOp) String() string {
 type gateRefusal struct {
 	Reason  string
 	Message string
+	// Waits: the operation lacks what is on its way, and nothing refused it.
+	Waits bool
 }
 
 func (g *gateRefusal) Error() string { return g.Message }

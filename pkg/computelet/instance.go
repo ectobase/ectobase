@@ -92,10 +92,9 @@ func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return res, secrets.Error(err)
 }
 
-// secrets returns the credentials of the volume connections of the grant
+// secrets returns the credentials of the authorizations of the volume grant
 // copies of the instance name in namespace, read from the cache, in every
-// form a host may echo them (see ConnectionSecrets). A copy whose context
-// does not decode has none.
+// form a host may echo them (see ConnectionSecrets).
 func (r *instanceReconciler) secrets(ctx context.Context, namespace, name string) (redact.Secrets, error) {
 	list := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
@@ -104,12 +103,15 @@ func (r *instanceReconciler) secrets(ctx context.Context, namespace, name string
 	var s redact.Secrets
 	for i := range list.Items {
 		va := &list.Items[i]
-		if va.Spec.InstanceName != name || len(va.Status.Context) == 0 {
+		if va.Spec.InstanceName != name || va.Status.Authorization == nil {
 			continue
 		}
-		if conn, err := VolumeConnection(va); err == nil {
-			ConnectionSecrets(&s, conn)
+		conn, err := VolumeConnection(va)
+		if err != nil {
+			conn = &corev1alpha1.VolumeConnection{} // no attributes to echo it with
 		}
+		conn.Credential = va.Status.Authorization.Credential
+		ConnectionSecrets(&s, conn)
 	}
 	return s, nil
 }
@@ -324,7 +326,10 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // whose plugin is missing (a new instance or interface, a migration target)
 // fails the pass with errPluginUnavailable. A volume the running machine has
 // is kept in the same way while its volume plugin is out (see
-// keepsVolume); the Host's VolumePluginsReady shows that.
+// keepsVolume); the Host's VolumePluginsReady shows that. So is one whose
+// grant copy carries no authorization for this host now: an authorization
+// decides what is staged, never what runs. A volume the machine lacks is
+// staged only with one (see authorizeStage).
 func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Machine, []string, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -374,20 +379,17 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		}
 		attaches[i], via[i] = req, p
 	}
-	stages, keptVolumes, err := r.stageRequests(inst, vols, ref, existing)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(keptVolumes) > 0 {
-		ctrl.LoggerFrom(ctx).Info("the running machine keeps volumes whose plugin is out; nothing is staged for them until it is back", "volumes", keptVolumes)
-	}
 	// Every host-scoped request names this host's incarnation.
 	host, err := r.incarnation(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	for i := range stages {
-		stages[i].req.Host = host
+	stages, keptVolumes, err := r.stageRequests(inst, vols, ref, existing, host)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(keptVolumes) > 0 {
+		ctrl.LoggerFrom(ctx).Info("the machine keeps volumes whose plugin is out, or that no authorization covers now; nothing is staged for them", "volumes", keptVolumes)
 	}
 	for _, a := range attaches {
 		if a != nil {
@@ -436,11 +438,15 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attaches[i].GetAttachmentId(), attached))
 	}
 	if len(stages) > 0 {
-		staged, err := r.stage(ctx, inst, ref, stages, func(ctx context.Context, name string) (context.Context, error) {
-			if own && slices.ContainsFunc(existing.GetVolumes(), func(v *machinev1alpha1.Volume) bool { return v.GetName() == name }) {
+		staged, err := r.stage(ctx, inst, ref, stages, func(ctx context.Context, s volumeStage) (context.Context, error) {
+			if s.held {
 				return ctx, nil
 			}
-			return g.check(ctx, opStage, "", "")
+			sctx, err := g.check(ctx, opStage, "", "")
+			if err != nil {
+				return nil, err
+			}
+			return sctx, r.authorizeStage(ctx, inst, s, g.a.hostUID)
 		})
 		if err != nil {
 			return nil, nil, err
@@ -624,9 +630,13 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 
 // volumeStage is the Stage of one instance volume, through its plugin.
 type volumeStage struct {
-	name string
-	via  volumeConn
-	req  *volumepluginv1alpha1.StageRequest
+	name  string
+	via   volumeConn
+	req   *volumepluginv1alpha1.StageRequest
+	grant *runtimev1alpha1.VolumeAttachment
+	// held: the instance's machine has the volume already, so its Stage is a
+	// repeat, and req has its credential. Any other Stage is gated.
+	held bool
 }
 
 // volumePluginFor is the volume plugin attachment is acted on through: the
@@ -644,31 +654,42 @@ func (r *instanceReconciler) volumePluginFor(attachment, driver string) (volumeC
 	return r.eps.VolumePluginFor(driver)
 }
 
-// stageRequests builds the Stage of every grant volume of inst, each with
-// its plugin. An emptyDisk is host-local scratch, and never staged. A
-// volume existing, the machine of ref, has already is kept while its plugin
-// cannot be told or called, and named instead (Active instances only).
+// stageRequests builds the Stage of every grant volume of inst on host, each
+// with its plugin. An emptyDisk is host-local scratch, and never staged. A
+// volume existing, the machine of ref, has already is kept, and named
+// instead, while its plugin cannot be told or called (Active instances
+// only), or its grant copy carries no authorization for host.
 func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment,
-	ref *machinev1alpha1.MachineRef, existing *machinev1alpha1.Machine) ([]volumeStage, []string, error) {
+	ref *machinev1alpha1.MachineRef, existing *machinev1alpha1.Machine, host *corev1alpha1.HostIncarnation) ([]volumeStage, []string, error) {
 	var stages []volumeStage
 	var kept []string
 	for _, v := range inst.Spec.Volumes {
 		if v.AttachmentName == "" {
 			continue
 		}
-		req, err := StageRequest(inst, vols[v.AttachmentName])
+		va := vols[v.AttachmentName]
+		req, err := StageRequest(inst, va)
 		if err != nil {
 			return nil, nil, err
 		}
+		req.Host = host
+		held := keepsVolume(existing, ref, v.Name, req.GetAttachmentId())
 		p, err := r.volumePluginFor(req.GetAttachmentId(), req.GetConnection().GetDriver())
 		if err != nil {
-			if inst.Spec.Role == runtimev1alpha1.RoleActive && keepsVolume(existing, ref, v.Name, req.GetAttachmentId()) {
+			if inst.Spec.Role == runtimev1alpha1.RoleActive && held {
 				kept = append(kept, fmt.Sprintf("%s: %v", v.Name, err))
 				continue
 			}
 			return nil, nil, fmt.Errorf("volume %s on host %s: %w", v.Name, r.host, err)
 		}
-		stages = append(stages, volumeStage{name: v.Name, via: p, req: req})
+		if held {
+			if !authorizedOn(va, host) {
+				kept = append(kept, v.Name+": its grant carries no authorization for this host")
+				continue
+			}
+			req.Connection.Credential = va.Status.Authorization.Credential
+		}
+		stages = append(stages, volumeStage{name: v.Name, via: p, req: req, grant: va, held: held})
 	}
 	return stages, kept, nil
 }
@@ -677,20 +698,23 @@ func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance
 // devices by volume name. A source whose machine migrated away stages
 // nothing (see MigratedAway), and gets none.
 func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, stages []volumeStage,
-	check func(ctx context.Context, name string) (context.Context, error)) (map[string]*corev1alpha1.VolumeDevice, error) {
+	check func(ctx context.Context, s volumeStage) (context.Context, error)) (map[string]*corev1alpha1.VolumeDevice, error) {
 	away, err := r.migratedAway(ctx, inst, ref)
 	if err != nil || away {
 		return nil, err
 	}
 	staged := make(map[string]*corev1alpha1.VolumeDevice, len(stages))
 	for _, s := range stages {
-		sctx, err := check(ctx, s.name)
+		sctx, err := check(ctx, s)
 		if err != nil {
 			return nil, err
 		}
 		resp, err := eriCall(sctx, r, s.via.Endpoint, s.via.client.Stage, s.req)
 		if err != nil {
-			return nil, fmt.Errorf("staging volume %s: %w", s.name, err)
+			// The cache, which secrets reads, may not show this credential yet.
+			var echoed redact.Secrets
+			ConnectionSecrets(&echoed, s.req.GetConnection())
+			return nil, fmt.Errorf("staging volume %s: %w", s.name, echoed.Error(err))
 		}
 		if resp.GetDevice().GetKind() == nil {
 			return nil, fmt.Errorf("%w: staging volume %s returned no device", ErrInvalid, s.name)
@@ -1238,7 +1262,7 @@ func (r *instanceReconciler) releaseVolume(ctx context.Context, va *runtimev1alp
 
 // grants loads the grant copies inst names, by name. ready is false while
 // any is missing, being deleted or not Ready, or is a network copy of another
-// epoch or a volume copy of another instance.
+// epoch, or a copy of either kind of another instance.
 func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (map[string]*runtimev1alpha1.NetworkAttachment, map[string]*runtimev1alpha1.VolumeAttachment, bool, error) {
 	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, iface := range inst.Spec.Interfaces {
@@ -1247,7 +1271,7 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 		if err != nil {
 			return nil, nil, false, err
 		}
-		if !found || !readyAt(na, na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) {
+		if !found || !readyAt(na, na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) || !grantOf(na, inst) {
 			return nil, nil, false, nil
 		}
 		nets[na.Name] = na

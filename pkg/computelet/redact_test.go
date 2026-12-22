@@ -24,18 +24,18 @@ import (
 // testCredential is the credential of the connections withCredential makes.
 const testCredential = "AQBc2ZRlcredential=="
 
-// withCredential gives a volume grant copy a context whose connection
-// carries testCredential, with the attribute user=ecto.
+// withCredential gives a volume grant copy an authorization with
+// testCredential, and a connection with the attribute user=ecto.
 func withCredential(va *runtimev1alpha1.VolumeAttachment) {
 	raw, err := proto.Marshal(&corev1alpha1.VolumeConnection{
 		Driver: "fake", Handle: va.Spec.VolumeRef.Name,
 		Attributes: map[string]string{"user": "ecto"},
-		Credential: []byte(testCredential),
 	})
 	if err != nil {
 		panic(err)
 	}
 	va.Status.Context = raw
+	va.Status.Authorization.Credential = []byte(testCredential)
 }
 
 // readyMessage is the message of the last Ready the reconciler applied.

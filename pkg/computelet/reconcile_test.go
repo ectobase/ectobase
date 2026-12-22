@@ -568,7 +568,8 @@ func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment
 			VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "web-" + volume}, InstanceName: "web", InstanceUID: "test-instance-uid", Volume: volume,
 			Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
-		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Conditions: handedOver()},
+		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Conditions: handedOver(),
+			Authorization: &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID}, Credential: []byte("credential-of-web-" + volume)}},
 	}
 	for _, m := range mutate {
 		m(va)

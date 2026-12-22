@@ -213,8 +213,9 @@ func VolumeConnection(va *runtimev1alpha1.VolumeAttachment) (*corev1alpha1.Volum
 }
 
 // Volumes returns inst's volumes as machine volumes. A grant's volume is
-// consumed natively, through the VolumeConnection its context encodes; an
-// emptyDisk is host-local scratch. vols holds the volume grant copies by name.
+// the VolumeConnection its context encodes, without a credential, until its
+// staged device takes its place (see StagedVolumes); an emptyDisk is
+// host-local scratch. vols holds the volume grant copies by name.
 //
 // The first volume is the boot volume (BootOrder); the others carry no boot
 // order.
