@@ -31,6 +31,24 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 
 ---
+# Source: ectobase/templates/providers.yaml
+# The providers' identities: a VolumePool's or NetworkPlugin's
+# spec.identityRef names a ServiceAccount here, by name and UID. Every
+# ServiceAccount here is a provider identity to central, which admits from
+# it only its own provider's facts: an installer that registers a provider
+# runs in another namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ectobase-providers
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: providers
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+
+---
 # Source: ectobase/templates/etcd.yaml
 # Only the apiserver reaches etcd's clients' port; the probes' port (2381:
 # health and metrics, no data) stays open to the kubelet.
@@ -181,6 +199,82 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+
+---
+# Source: ectobase/templates/providers.yaml
+# What pkg/volumeprovider does in central. Which pool's facts a provider
+# writes is not RBAC's to say: central's ProviderWrites admission does.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ectobase-volume-provider
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: providers
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: ["storage.ectobase.dev"]
+    resources: ["volumepools", "volumes"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["storage.ectobase.dev"]
+    resources: ["volumeclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.ectobase.dev"]
+    resources: ["volumepools/status"]
+    verbs: ["update"]
+  - apiGroups: ["storage.ectobase.dev"]
+    resources: ["volumes/status"]
+    verbs: ["patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["volumeattachments"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["fences", "hostproviderstatuses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["volumeattachments/status", "fences/status", "hostproviderstatuses/status"]
+    verbs: ["patch"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+
+---
+# Source: ectobase/templates/providers.yaml
+# What pkg/networkprovider does in central.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ectobase-network-provider
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: providers
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: ["networking.ectobase.dev"]
+    resources: ["networkplugins"]
+    verbs: ["get"]
+  - apiGroups: ["networking.ectobase.dev"]
+    resources: ["networkplugins/status"]
+    verbs: ["update"]
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["machines"]
+    verbs: ["get"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["networkattachments"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["fences", "hostproviderstatuses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["runtime.ectobase.dev"]
+    resources: ["networkattachments/status", "fences/status", "hostproviderstatuses/status"]
+    verbs: ["patch"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
 
 ---
 # Source: ectobase/templates/apiserver.yaml
@@ -785,3 +879,57 @@ spec:
   caBundle: Y2EK
   groupPriorityMinimum: 2000
   versionPriority: 100
+
+---
+# Source: ectobase/templates/providers.yaml
+# A provider Lease is created only by who may also update the one of that
+# name. RBAC cannot restrict a plain create by name, and leader election
+# needs one: without this rule every provider that elects in the provider
+# Leases' namespace could create another's Lease. ProviderWrites holds the
+# registrations to the same rule.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ectobase-provider-leases
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: providers
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["coordination.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["leases"]
+  matchConditions:
+    - name: provider-lease
+      expression: object.metadata.name.startsWith('volume-pool.') || object.metadata.name.startsWith('network-plugin.')
+  validations:
+    - expression: >-
+        authorizer.group('coordination.k8s.io').resource('leases').namespace(object.metadata.namespace).name(object.metadata.name).check('update').allowed()
+      message: only a caller that may update this provider Lease creates it
+      reason: Forbidden
+
+---
+# Source: ectobase/templates/providers.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ectobase-provider-leases
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: providers
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  policyName: ectobase-provider-leases
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: "ectobase-system"
