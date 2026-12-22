@@ -1107,6 +1107,7 @@ func (f *MachineRuntime) SetMigrationGroup(group string) {
 // lose, and the guests' pending ejects, do not. It is safe while the fake
 // serves.
 func (f *MachineRuntime) Restart() {
+	f.Identity.Restart()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	clear(f.drop)

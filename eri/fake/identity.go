@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"crypto/rand"
 	"maps"
 	"slices"
 	"sync"
@@ -24,6 +25,26 @@ type Identity struct {
 	Capabilities map[string]string
 
 	mu sync.RWMutex
+	// instanceID names this process of the fake; made on first use.
+	instanceID string
+}
+
+// instance returns the fake's instance_id, the same until Restart.
+func (i *Identity) instance() string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.instanceID == "" {
+		i.instanceID = rand.Text()
+	}
+	return i.instanceID
+}
+
+// Restart gives the fake another instance_id, as a new process of the
+// endpoint has. Everything else it reports stays.
+func (i *Identity) Restart() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.instanceID = rand.Text()
 }
 
 // SetCapability reports value under key from now on; an empty value removes
@@ -50,6 +71,7 @@ func (i *Identity) SetIdentity(provider string, services []string) {
 }
 
 func (i *Identity) GetInfo(context.Context, *identityv1alpha1.GetInfoRequest) (*identityv1alpha1.GetInfoResponse, error) {
+	instance := i.instance()
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	return &identityv1alpha1.GetInfoResponse{
@@ -58,11 +80,12 @@ func (i *Identity) GetInfo(context.Context, *identityv1alpha1.GetInfoRequest) (*
 		Services:        slices.Clone(i.Services),
 		Capabilities:    maps.Clone(i.Capabilities),
 		ContractVersion: contractVersion,
+		InstanceId:      instance,
 	}, nil
 }
 
 func (i *Identity) Probe(context.Context, *identityv1alpha1.ProbeRequest) (*identityv1alpha1.ProbeResponse, error) {
-	return &identityv1alpha1.ProbeResponse{Ready: true}, nil
+	return &identityv1alpha1.ProbeResponse{Ready: true, InstanceId: i.instance()}, nil
 }
 
 // capability returns the value GetInfo reports under key.

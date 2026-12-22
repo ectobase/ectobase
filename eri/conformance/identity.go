@@ -63,4 +63,23 @@ func identityRows(t *testing.T, dial Dialer, tm timing, services ...string) {
 			t.Fatal("Probe must report ready")
 		}
 	})
+	t.Run("GetInfo and Probe name one process", func(t *testing.T) {
+		c := client(t)
+		info, err := c.GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+		expectOK(t, err, "GetInfo")
+		id := info.GetInstanceId()
+		if id == "" {
+			t.Fatal("GetInfo must report an instance_id, random at every start of the process")
+		}
+		probe, err := c.Probe(t.Context(), &identityv1alpha1.ProbeRequest{})
+		expectOK(t, err, "Probe")
+		if got := probe.GetInstanceId(); got != id {
+			t.Fatalf("Probe instance_id = %q, want GetInfo's %q", got, id)
+		}
+		again, err := c.GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+		expectOK(t, err, "GetInfo")
+		if got := again.GetInstanceId(); got != id {
+			t.Fatalf("GetInfo instance_id changed from %q to %q within one process", id, got)
+		}
+	})
 }

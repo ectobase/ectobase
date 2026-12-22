@@ -61,3 +61,28 @@ func TestSetIdentity(t *testing.T) {
 		t.Fatalf("GetInfo serves %v: SetIdentity keeps its own copy of the services", info.GetServices())
 	}
 }
+
+// TestInstanceID: every endpoint has an instance_id of its own, and a new
+// one after a restart, which changes nothing else.
+func TestInstanceID(t *testing.T) {
+	a, b := &fake.Identity{Provider: "a.test"}, &fake.Identity{Provider: "a.test"}
+	info := func(id *fake.Identity) *identityv1alpha1.GetInfoResponse {
+		resp, err := id.GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	before := info(a)
+	if before.GetInstanceId() == info(b).GetInstanceId() {
+		t.Fatal("two processes share an instance_id")
+	}
+	a.Restart()
+	after := info(a)
+	if after.GetInstanceId() == before.GetInstanceId() {
+		t.Fatal("a restart kept the instance_id")
+	}
+	if after.GetProvider() != before.GetProvider() {
+		t.Fatalf("a restart changed the provider to %q", after.GetProvider())
+	}
+}
