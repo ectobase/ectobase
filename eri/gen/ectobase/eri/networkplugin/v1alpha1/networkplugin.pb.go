@@ -141,7 +141,17 @@ type AttachResponse struct {
 	// its holder's whole life, across restarts of the host and its agents,
 	// as the backend refuses a Commit that changes them. Added after the
 	// network-provider slice; additive.
-	Node          string `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
+	Node string `protobuf:"bytes,4,opt,name=node,proto3" json:"node,omitempty"`
+	// binding is what the provider's NetworkRuntime needs to know of how the
+	// attachment is plumbed on this host, opaque to every caller: core checks
+	// its size (at most 4096 bytes) and hands it to NetworkRuntime.Commit as
+	// it is. Empty is valid: the provider needs nothing. It belongs to the
+	// attachment: every Attach of an attachment_id on a host answers the same
+	// bytes, across restarts of the host and its agents. Equivalent bindings
+	// are therefore serialized identically (a protobuf message only with
+	// deterministic marshalling and no map), as core compares the bytes and
+	// takes a difference for a changed binding.
+	Binding       []byte `protobuf:"bytes,5,opt,name=binding,proto3" json:"binding,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -202,6 +212,13 @@ func (x *AttachResponse) GetNode() string {
 		return x.Node
 	}
 	return ""
+}
+
+func (x *AttachResponse) GetBinding() []byte {
+	if x != nil {
+		return x.Binding
+	}
+	return nil
 }
 
 type PromoteRequest struct {
@@ -419,12 +436,13 @@ const file_ectobase_eri_networkplugin_v1alpha1_networkplugin_proto_rawDesc = "" 
 	"\acontext\x18\x05 \x01(\fR\acontext\x12Z\n" +
 	"\x15accepted_device_kinds\x18\x06 \x03(\x0e2&.ectobase.eri.core.v1alpha1.DeviceKindR\x13acceptedDeviceKinds\x12\x10\n" +
 	"\x03mac\x18\a \x01(\tR\x03mac\x12?\n" +
-	"\x04host\x18\b \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"\x8b\x01\n" +
+	"\x04host\x18\b \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\"\xa5\x01\n" +
 	"\x0eAttachResponse\x12A\n" +
 	"\x06device\x18\x01 \x01(\v2).ectobase.eri.core.v1alpha1.NetworkDeviceR\x06device\x12\x10\n" +
 	"\x03mac\x18\x02 \x01(\tR\x03mac\x12\x10\n" +
 	"\x03mtu\x18\x03 \x01(\rR\x03mtu\x12\x12\n" +
-	"\x04node\x18\x04 \x01(\tR\x04node\"\xd2\x01\n" +
+	"\x04node\x18\x04 \x01(\tR\x04node\x12\x18\n" +
+	"\abinding\x18\x05 \x01(\fR\abinding\"\xd2\x01\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +

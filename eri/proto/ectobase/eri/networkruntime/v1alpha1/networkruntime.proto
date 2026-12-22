@@ -38,6 +38,14 @@ message CommitRequest {
   string node = 6;
   // mac is the MAC address NetworkPlugin.Attach reported for the device.
   string mac = 7;
+  // binding is NetworkPlugin.AttachResponse.binding, unchanged; empty when
+  // Attach answered none.
+  bytes binding = 8;
+  // host is the host incarnation the cell committed the attachment to, as
+  // central recorded it from the cell's broker (status.hostBinding of the
+  // grant), never as the host states it. A provider may check binding
+  // against it.
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 9;
 }
 message CommitResponse {}
 

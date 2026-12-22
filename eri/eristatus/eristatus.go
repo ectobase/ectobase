@@ -72,6 +72,17 @@ const (
 	ReasonStaleHostIncarnation = "STALE_HOST_INCARNATION"
 	ReasonProviderNotReady     = "PROVIDER_NOT_READY"
 	ReasonIntegrityIncident    = "INTEGRITY_INCIDENT"
+	// The binding-revision refusals of VolumeRuntime.AuthorizeHost, each with
+	// code FailedPrecondition; the authorization on record stands.
+	// STALE_BINDING_REVISION: a newer binding of the attachment is on
+	// record; the request is never repeated. BINDING_REVISION_CONFLICT: the
+	// revision is on record for another host or intent, which no correct
+	// caller asks; never repeated. PREVIOUS_BINDING_NOT_REVOKED: the
+	// revision is newer, but the previous binding's credential is not
+	// revoked, or its sessions are not excluded, yet; the caller repeats it.
+	ReasonStaleBindingRevision      = "STALE_BINDING_REVISION"
+	ReasonBindingRevisionConflict   = "BINDING_REVISION_CONFLICT"
+	ReasonPreviousBindingNotRevoked = "PREVIOUS_BINDING_NOT_REVOKED"
 )
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.

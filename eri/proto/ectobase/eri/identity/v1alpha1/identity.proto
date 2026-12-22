@@ -19,7 +19,9 @@ message GetInfoResponse {
   string version = 2;
   // services lists the fully-qualified ERI services served on this endpoint.
   repeated string services = 3;
-  // capabilities describe what the provider supports. Keys outside the
+  // capabilities describe what the provider supports, whether or not it can
+  // provide it now (core.proto: capability, readiness, authorization): an
+  // endpoint whose backend is unreachable lists the same ones. Keys outside the
   // "eri.ectobase.dev/" prefix are provider-defined. The well-known keys are:
   //
   //   eri.ectobase.dev/live-migration: "true" when MachineRuntime supports
@@ -48,6 +50,11 @@ message GetInfoResponse {
   //     disk artifact (core's docs/oci-disk-artifact.md), named by
   //     VolumeSource.oci. A source of a kind not listed is refused with
   //     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
+  //   eri.ectobase.dev/address-fencing: on a NetworkRuntime, "true" when its
+  //     Fence cuts off every client at a lost host's storage-network
+  //     addresses (FenceRequest.host_addresses) and AssessHosts judges a
+  //     host by them (core.HostTarget.addresses). Any other value, or no
+  //     key, is false: the addresses mean nothing to the provider.
   //   eri.ectobase.dev/volume-writer-handoff: on a VolumeRuntime, "true"
   //     when the VolumeRuntime, its VolumePlugins and MachineRuntime.Promote
   //     together implement the writer handoff of a live migration (cell
@@ -92,10 +99,23 @@ message GetInfoResponse {
   // contract_version is the ERI contract version the endpoint implements:
   // "v1alpha1".
   string contract_version = 5;
+  // instance_id names this process of the endpoint (core.proto, identity
+  // lifetimes): random at every start, constant until the process ends.
+  // Empty means that the endpoint does not report one. It serves to notice
+  // a restart: what a caller learned from an earlier process's GetInfo is
+  // read again. A restart changes nothing else: no attachment, binding or
+  // authorization is keyed on an instance_id or compared with one, and what
+  // the previous process served stays valid.
+  string instance_id = 6;
 }
 
 message ProbeRequest {}
 
+// ProbeResponse is the endpoint's readiness now. A Probe that is not ready
+// says nothing of what the endpoint supports: its capabilities stand.
 message ProbeResponse {
   bool ready = 1;
+  // instance_id is GetInfoResponse.instance_id of the process that answers,
+  // so that a caller holding a GetInfo answer sees a restart in its probe.
+  string instance_id = 2;
 }

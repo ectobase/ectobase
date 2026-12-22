@@ -67,7 +67,9 @@ type GetInfoResponse struct {
 	Version  string `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
 	// services lists the fully-qualified ERI services served on this endpoint.
 	Services []string `protobuf:"bytes,3,rep,name=services,proto3" json:"services,omitempty"`
-	// capabilities describe what the provider supports. Keys outside the
+	// capabilities describe what the provider supports, whether or not it can
+	// provide it now (core.proto: capability, readiness, authorization): an
+	// endpoint whose backend is unreachable lists the same ones. Keys outside the
 	// "eri.ectobase.dev/" prefix are provider-defined. The well-known keys are:
 	//
 	//   eri.ectobase.dev/live-migration: "true" when MachineRuntime supports
@@ -96,6 +98,11 @@ type GetInfoResponse struct {
 	//     disk artifact (core's docs/oci-disk-artifact.md), named by
 	//     VolumeSource.oci. A source of a kind not listed is refused with
 	//     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
+	//   eri.ectobase.dev/address-fencing: on a NetworkRuntime, "true" when its
+	//     Fence cuts off every client at a lost host's storage-network
+	//     addresses (FenceRequest.host_addresses) and AssessHosts judges a
+	//     host by them (core.HostTarget.addresses). Any other value, or no
+	//     key, is false: the addresses mean nothing to the provider.
 	//   eri.ectobase.dev/volume-writer-handoff: on a VolumeRuntime, "true"
 	//     when the VolumeRuntime, its VolumePlugins and MachineRuntime.Promote
 	//     together implement the writer handoff of a live migration (cell
@@ -140,8 +147,16 @@ type GetInfoResponse struct {
 	// contract_version is the ERI contract version the endpoint implements:
 	// "v1alpha1".
 	ContractVersion string `protobuf:"bytes,5,opt,name=contract_version,json=contractVersion,proto3" json:"contract_version,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// instance_id names this process of the endpoint (core.proto, identity
+	// lifetimes): random at every start, constant until the process ends.
+	// Empty means that the endpoint does not report one. It serves to notice
+	// a restart: what a caller learned from an earlier process's GetInfo is
+	// read again. A restart changes nothing else: no attachment, binding or
+	// authorization is keyed on an instance_id or compared with one, and what
+	// the previous process served stays valid.
+	InstanceId    string `protobuf:"bytes,6,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetInfoResponse) Reset() {
@@ -209,6 +224,13 @@ func (x *GetInfoResponse) GetContractVersion() string {
 	return ""
 }
 
+func (x *GetInfoResponse) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
 type ProbeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -245,9 +267,14 @@ func (*ProbeRequest) Descriptor() ([]byte, []int) {
 	return file_ectobase_eri_identity_v1alpha1_identity_proto_rawDescGZIP(), []int{2}
 }
 
+// ProbeResponse is the endpoint's readiness now. A Probe that is not ready
+// says nothing of what the endpoint supports: its capabilities stand.
 type ProbeResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ready         bool                   `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Ready bool                   `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
+	// instance_id is GetInfoResponse.instance_id of the process that answers,
+	// so that a caller holding a GetInfo answer sees a restart in its probe.
+	InstanceId    string `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -289,24 +316,35 @@ func (x *ProbeResponse) GetReady() bool {
 	return false
 }
 
+func (x *ProbeResponse) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
 var File_ectobase_eri_identity_v1alpha1_identity_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_identity_v1alpha1_identity_proto_rawDesc = "" +
 	"\n" +
 	"-ectobase/eri/identity/v1alpha1/identity.proto\x12\x1eectobase.eri.identity.v1alpha1\"\x10\n" +
-	"\x0eGetInfoRequest\"\xb6\x02\n" +
+	"\x0eGetInfoRequest\"\xd7\x02\n" +
 	"\x0fGetInfoResponse\x12\x1a\n" +
 	"\bprovider\x18\x01 \x01(\tR\bprovider\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x1a\n" +
 	"\bservices\x18\x03 \x03(\tR\bservices\x12e\n" +
 	"\fcapabilities\x18\x04 \x03(\v2A.ectobase.eri.identity.v1alpha1.GetInfoResponse.CapabilitiesEntryR\fcapabilities\x12)\n" +
-	"\x10contract_version\x18\x05 \x01(\tR\x0fcontractVersion\x1a?\n" +
+	"\x10contract_version\x18\x05 \x01(\tR\x0fcontractVersion\x12\x1f\n" +
+	"\vinstance_id\x18\x06 \x01(\tR\n" +
+	"instanceId\x1a?\n" +
 	"\x11CapabilitiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x0e\n" +
-	"\fProbeRequest\"%\n" +
+	"\fProbeRequest\"F\n" +
 	"\rProbeResponse\x12\x14\n" +
-	"\x05ready\x18\x01 \x01(\bR\x05ready2\xdc\x01\n" +
+	"\x05ready\x18\x01 \x01(\bR\x05ready\x12\x1f\n" +
+	"\vinstance_id\x18\x02 \x01(\tR\n" +
+	"instanceId2\xdc\x01\n" +
 	"\bIdentity\x12j\n" +
 	"\aGetInfo\x12..ectobase.eri.identity.v1alpha1.GetInfoRequest\x1a/.ectobase.eri.identity.v1alpha1.GetInfoResponse\x12d\n" +
 	"\x05Probe\x12,.ectobase.eri.identity.v1alpha1.ProbeRequest\x1a-.ectobase.eri.identity.v1alpha1.ProbeResponseB\xa4\x02\n" +

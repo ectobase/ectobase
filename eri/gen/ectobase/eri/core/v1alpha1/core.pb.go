@@ -1051,6 +1051,8 @@ type HostReadiness struct {
 	Message     string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
 	// exclusion_guarantee: the provider gives an exclusion guarantee, so
 	// fence_integrity_healthy applies; false declares none.
+	// It is a capability, not readiness: a provider answers the same whether
+	// or not it is ready.
 	ExclusionGuarantee bool `protobuf:"varint,5,opt,name=exclusion_guarantee,json=exclusionGuarantee,proto3" json:"exclusion_guarantee,omitempty"`
 	// fence_integrity_healthy: the provider has confidence in its exclusion
 	// guarantees for the host; incidents are its open incidents covering

@@ -22,15 +22,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	VolumeRuntime_CreateVolume_FullMethodName = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/CreateVolume"
-	VolumeRuntime_ExpandVolume_FullMethodName = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/ExpandVolume"
-	VolumeRuntime_DeleteVolume_FullMethodName = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/DeleteVolume"
-	VolumeRuntime_Publish_FullMethodName      = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Publish"
-	VolumeRuntime_Unpublish_FullMethodName    = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Unpublish"
-	VolumeRuntime_Promote_FullMethodName      = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Promote"
-	VolumeRuntime_Fence_FullMethodName        = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Fence"
-	VolumeRuntime_Unfence_FullMethodName      = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Unfence"
-	VolumeRuntime_AssessHosts_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/AssessHosts"
+	VolumeRuntime_CreateVolume_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/CreateVolume"
+	VolumeRuntime_ExpandVolume_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/ExpandVolume"
+	VolumeRuntime_DeleteVolume_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/DeleteVolume"
+	VolumeRuntime_Publish_FullMethodName       = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Publish"
+	VolumeRuntime_AuthorizeHost_FullMethodName = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/AuthorizeHost"
+	VolumeRuntime_Unpublish_FullMethodName     = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Unpublish"
+	VolumeRuntime_Promote_FullMethodName       = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Promote"
+	VolumeRuntime_Fence_FullMethodName         = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Fence"
+	VolumeRuntime_Unfence_FullMethodName       = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Unfence"
+	VolumeRuntime_AssessHosts_FullMethodName   = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/AssessHosts"
 )
 
 // VolumeRuntimeClient is the client API for VolumeRuntime service.
@@ -97,6 +98,54 @@ type VolumeRuntimeClient interface {
 	// connection. A volume that is not VOLUME_STATE_READY is refused with
 	// FailedPrecondition.
 	Publish(ctx context.Context, in *PublishRequest, opts ...grpc.CallOption) (*PublishResponse, error)
+	// AuthorizeHost permits a published attachment on the one host its cell
+	// committed it to, and answers the credential for that binding. It is
+	// called once central recorded the binding, and again at every resync, so
+	// it checks again each time.
+	//
+	// Domains. Each identity and epoch of the request is compared with its
+	// own authority only: epoch with the volume's epochs, machine_epoch with
+	// nothing the backend orders (it is a different counter), and
+	// binding_revision with the earlier revisions of the same attachment_id.
+	// A machine_epoch below or above epoch means nothing.
+	//
+	// Revisions. The backend records, per attachment_id, the binding it last
+	// authorized, durably and before it answers. Against that record:
+	//   - the same binding_revision, host and intent (every other field but
+	//     addresses): OK, with the same credential; the checks below still run;
+	//   - an older binding_revision: STALE_BINDING_REVISION, whatever the
+	//     host. The record stands;
+	//   - the same binding_revision with another host, or another cell_uid,
+	//     instance_uid, machine_epoch or read_only: BINDING_REVISION_CONFLICT.
+	//     The record stands;
+	//   - a newer binding_revision: OK with a new credential, but only once
+	//     the previous one is revoked and its sessions are excluded at the
+	//     backend. A credential that was certainly never used needs only its
+	//     revocation; one that may have been used needs the exclusion too.
+	//     Until then PREVIOUS_BINDING_NOT_REVOKED: no credential is issued,
+	//     the backend goes on revoking, and the caller repeats the request.
+	// The mode follows Promote: ACTIVE for an attachment still held as a
+	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
+	// moves write authority. After Promote, ACTIVE at the same revision and
+	// host is the same authorization, with the same credential.
+	//
+	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
+	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
+	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
+	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
+	// An attachment that is not published is NotFound. Every refusal carries
+	// code FailedPrecondition (eristatus) and answers this request only. It
+	// interrupts no running workload: what a workload that already uses its
+	// credential meets is the provider's incident and fence handling.
+	//
+	// What a host scope means. The caller, central, vouches for the binding:
+	// it trusts the cell's authenticated broker for it and checked that the
+	// host is one of the cell's. A backend that scopes a credential by
+	// network address scopes a source, not a Host UID, and cannot tell two
+	// incarnations at one address apart: that is why a credential belongs to
+	// one attachment and binding_revision, and is never issued again for
+	// another.
+	AuthorizeHost(ctx context.Context, in *AuthorizeHostRequest, opts ...grpc.CallOption) (*AuthorizeHostResponse, error)
 	Unpublish(ctx context.Context, in *UnpublishRequest, opts ...grpc.CallOption) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
@@ -151,6 +200,16 @@ func (c *volumeRuntimeClient) Publish(ctx context.Context, in *PublishRequest, o
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PublishResponse)
 	err := c.cc.Invoke(ctx, VolumeRuntime_Publish_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *volumeRuntimeClient) AuthorizeHost(ctx context.Context, in *AuthorizeHostRequest, opts ...grpc.CallOption) (*AuthorizeHostResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AuthorizeHostResponse)
+	err := c.cc.Invoke(ctx, VolumeRuntime_AuthorizeHost_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +330,54 @@ type VolumeRuntimeServer interface {
 	// connection. A volume that is not VOLUME_STATE_READY is refused with
 	// FailedPrecondition.
 	Publish(context.Context, *PublishRequest) (*PublishResponse, error)
+	// AuthorizeHost permits a published attachment on the one host its cell
+	// committed it to, and answers the credential for that binding. It is
+	// called once central recorded the binding, and again at every resync, so
+	// it checks again each time.
+	//
+	// Domains. Each identity and epoch of the request is compared with its
+	// own authority only: epoch with the volume's epochs, machine_epoch with
+	// nothing the backend orders (it is a different counter), and
+	// binding_revision with the earlier revisions of the same attachment_id.
+	// A machine_epoch below or above epoch means nothing.
+	//
+	// Revisions. The backend records, per attachment_id, the binding it last
+	// authorized, durably and before it answers. Against that record:
+	//   - the same binding_revision, host and intent (every other field but
+	//     addresses): OK, with the same credential; the checks below still run;
+	//   - an older binding_revision: STALE_BINDING_REVISION, whatever the
+	//     host. The record stands;
+	//   - the same binding_revision with another host, or another cell_uid,
+	//     instance_uid, machine_epoch or read_only: BINDING_REVISION_CONFLICT.
+	//     The record stands;
+	//   - a newer binding_revision: OK with a new credential, but only once
+	//     the previous one is revoked and its sessions are excluded at the
+	//     backend. A credential that was certainly never used needs only its
+	//     revocation; one that may have been used needs the exclusion too.
+	//     Until then PREVIOUS_BINDING_NOT_REVOKED: no credential is issued,
+	//     the backend goes on revoking, and the caller repeats the request.
+	// The mode follows Promote: ACTIVE for an attachment still held as a
+	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
+	// moves write authority. After Promote, ACTIVE at the same revision and
+	// host is the same authorization, with the same credential.
+	//
+	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
+	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
+	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
+	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
+	// An attachment that is not published is NotFound. Every refusal carries
+	// code FailedPrecondition (eristatus) and answers this request only. It
+	// interrupts no running workload: what a workload that already uses its
+	// credential meets is the provider's incident and fence handling.
+	//
+	// What a host scope means. The caller, central, vouches for the binding:
+	// it trusts the cell's authenticated broker for it and checked that the
+	// host is one of the cell's. A backend that scopes a credential by
+	// network address scopes a source, not a Host UID, and cannot tell two
+	// incarnations at one address apart: that is why a credential belongs to
+	// one attachment and binding_revision, and is never issued again for
+	// another.
+	AuthorizeHost(context.Context, *AuthorizeHostRequest) (*AuthorizeHostResponse, error)
 	Unpublish(context.Context, *UnpublishRequest) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
@@ -302,6 +409,9 @@ func (UnimplementedVolumeRuntimeServer) DeleteVolume(context.Context, *DeleteVol
 }
 func (UnimplementedVolumeRuntimeServer) Publish(context.Context, *PublishRequest) (*PublishResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Publish not implemented")
+}
+func (UnimplementedVolumeRuntimeServer) AuthorizeHost(context.Context, *AuthorizeHostRequest) (*AuthorizeHostResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AuthorizeHost not implemented")
 }
 func (UnimplementedVolumeRuntimeServer) Unpublish(context.Context, *UnpublishRequest) (*UnpublishResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Unpublish not implemented")
@@ -407,6 +517,24 @@ func _VolumeRuntime_Publish_Handler(srv interface{}, ctx context.Context, dec fu
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(VolumeRuntimeServer).Publish(ctx, req.(*PublishRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VolumeRuntime_AuthorizeHost_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AuthorizeHostRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VolumeRuntimeServer).AuthorizeHost(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VolumeRuntime_AuthorizeHost_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VolumeRuntimeServer).AuthorizeHost(ctx, req.(*AuthorizeHostRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -523,6 +651,10 @@ var VolumeRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Publish",
 			Handler:    _VolumeRuntime_Publish_Handler,
+		},
+		{
+			MethodName: "AuthorizeHost",
+			Handler:    _VolumeRuntime_AuthorizeHost_Handler,
 		},
 		{
 			MethodName: "Unpublish",

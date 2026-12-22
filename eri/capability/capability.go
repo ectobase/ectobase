@@ -67,6 +67,17 @@ const (
 	// and SafeRetryAttachVolume on a MachineRuntime, SafeRetryAttach on a
 	// NetworkPlugin, SafeRetryStage on a VolumePlugin.
 	SafeRetry = "eri.ectobase.dev/safe-retry"
+	// AddressFencing is "true" when a NetworkRuntime fences a lost host by
+	// its storage-network addresses, and assesses hosts by them. Any other
+	// value, or none, is false.
+	AddressFencing = "eri.ectobase.dev/address-fencing"
+	// VolumeDrivers lists, comma-separated, the VolumeConnection drivers an
+	// endpoint publishes (a VolumeRuntime) or consumes (a VolumePlugin, a
+	// MachineRuntime), e.g. "ceph-rbd".
+	VolumeDrivers = "eri.ectobase.dev/volume-drivers"
+	// VolumeSources lists, comma-separated, the volume sources a
+	// VolumeRuntime imports, e.g. "oci-disk".
+	VolumeSources = "eri.ectobase.dev/volume-sources"
 	// MaxAttributes bounds a plugin's attributes.
 	MaxAttributes = 32
 	// MaxValueLength bounds a string or version attribute.

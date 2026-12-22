@@ -5,6 +5,30 @@ syntax = "proto3";
 
 package ectobase.eri.core.v1alpha1;
 
+// Identity lifetimes. Each identity of the contract names one thing for one
+// lifetime, and none stands in for another:
+//   - the UID of a provider's registration (a VolumePool or a NetworkPlugin
+//     in core's API): one logical provider installation. Registered again
+//     under its name, it is another provider.
+//   - instance_id (identity.GetInfoResponse): one process lifetime of an
+//     endpoint.
+//   - the Host's UID (HostIncarnation.uid): one host incarnation.
+//   - attachment_id: one logical attachment, from its grant to its release.
+//   - binding_revision (volumeruntime.AuthorizeHostRequest): one committed
+//     binding of an attachment to a host.
+// A provider process restart invalidates no attachment, binding or
+// authorization: none is keyed on an instance_id or compared with one.
+//
+// Capability, readiness, authorization. Three separate answers:
+//   - a capability (identity.GetInfoResponse.capabilities) is what an
+//     implementation supports. Losing a backend never removes one.
+//   - readiness (identity.Probe, HostReadiness) is whether the provider can
+//     provide it now.
+//   - an authorization (VolumeRuntime.AuthorizeHost, the host-scoped
+//     refusals below) is whether one operation is permitted. A refusal is
+//     an answer about that operation, whose cause may be readiness: it does
+//     not make the provider unready, nor less capable.
+
 // GrantMode is how a holder holds its subject.
 enum GrantMode {
   GRANT_MODE_UNSPECIFIED = 0;
@@ -156,6 +180,8 @@ message HostReadiness {
   string message = 4;
   // exclusion_guarantee: the provider gives an exclusion guarantee, so
   // fence_integrity_healthy applies; false declares none.
+  // It is a capability, not readiness: a provider answers the same whether
+  // or not it is ready.
   bool exclusion_guarantee = 5;
   // fence_integrity_healthy: the provider has confidence in its exclusion
   // guarantees for the host; incidents are its open incidents covering

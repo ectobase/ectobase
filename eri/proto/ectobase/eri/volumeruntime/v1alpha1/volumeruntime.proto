@@ -67,6 +67,54 @@ service VolumeRuntime {
   // connection. A volume that is not VOLUME_STATE_READY is refused with
   // FailedPrecondition.
   rpc Publish(PublishRequest) returns (PublishResponse);
+  // AuthorizeHost permits a published attachment on the one host its cell
+  // committed it to, and answers the credential for that binding. It is
+  // called once central recorded the binding, and again at every resync, so
+  // it checks again each time.
+  //
+  // Domains. Each identity and epoch of the request is compared with its
+  // own authority only: epoch with the volume's epochs, machine_epoch with
+  // nothing the backend orders (it is a different counter), and
+  // binding_revision with the earlier revisions of the same attachment_id.
+  // A machine_epoch below or above epoch means nothing.
+  //
+  // Revisions. The backend records, per attachment_id, the binding it last
+  // authorized, durably and before it answers. Against that record:
+  //   - the same binding_revision, host and intent (every other field but
+  //     addresses): OK, with the same credential; the checks below still run;
+  //   - an older binding_revision: STALE_BINDING_REVISION, whatever the
+  //     host. The record stands;
+  //   - the same binding_revision with another host, or another cell_uid,
+  //     instance_uid, machine_epoch or read_only: BINDING_REVISION_CONFLICT.
+  //     The record stands;
+  //   - a newer binding_revision: OK with a new credential, but only once
+  //     the previous one is revoked and its sessions are excluded at the
+  //     backend. A credential that was certainly never used needs only its
+  //     revocation; one that may have been used needs the exclusion too.
+  //     Until then PREVIOUS_BINDING_NOT_REVOKED: no credential is issued,
+  //     the backend goes on revoking, and the caller repeats the request.
+  // The mode follows Promote: ACTIVE for an attachment still held as a
+  // MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
+  // moves write authority. After Promote, ACTIVE at the same revision and
+  // host is the same authorization, with the same credential.
+  //
+  // Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
+  // HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
+  // STALE_HOST_INCARNATION (the backend knows a later incarnation of the
+  // host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
+  // An attachment that is not published is NotFound. Every refusal carries
+  // code FailedPrecondition (eristatus) and answers this request only. It
+  // interrupts no running workload: what a workload that already uses its
+  // credential meets is the provider's incident and fence handling.
+  //
+  // What a host scope means. The caller, central, vouches for the binding:
+  // it trusts the cell's authenticated broker for it and checked that the
+  // host is one of the cell's. A backend that scopes a credential by
+  // network address scopes a source, not a Host UID, and cannot tell two
+  // incarnations at one address apart: that is why a credential belongs to
+  // one attachment and binding_revision, and is never issued again for
+  // another.
+  rpc AuthorizeHost(AuthorizeHostRequest) returns (AuthorizeHostResponse);
   rpc Unpublish(UnpublishRequest) returns (UnpublishResponse);
   // Promote switches a MIGRATION_TARGET attachment to active.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
@@ -148,6 +196,44 @@ message PublishResponse {
   ectobase.eri.core.v1alpha1.VolumeConnection connection = 1;
 }
 
+// AuthorizeHostRequest names one committed binding of an attachment, each
+// part by the identity of its own resource.
+message AuthorizeHostRequest {
+  // attachment_id is the central VolumeAttachment's UID.
+  string attachment_id = 1;
+  // volume_id is the Volume's UID.
+  string volume_id = 2;
+  // epoch is the volume epoch (ERI spec §7.2), the attachment's.
+  int64 epoch = 3;
+  // mode is the mode the attachment is held in.
+  ectobase.eri.core.v1alpha1.GrantMode mode = 4;
+  bool read_only = 5;
+  // host is the host incarnation the binding names, from central's record.
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 6;
+  // addresses are the host's storage-network addresses (plain IPs, never
+  // CIDRs), for a backend that scopes a credential by network source. They
+  // are no part of the binding's identity.
+  repeated string addresses = 7;
+  // cell_uid is the UID of the ComputeCell the host belongs to.
+  string cell_uid = 8;
+  // instance_uid is the UID of the central MachineInstance that holds the
+  // attachment.
+  string instance_uid = 9;
+  // machine_epoch is that instance's Machine epoch. It is not a volume
+  // epoch.
+  int64 machine_epoch = 10;
+  // binding_revision counts the attachment's committed host bindings: at
+  // least 1, and higher with every other binding.
+  int64 binding_revision = 11;
+}
+message AuthorizeHostResponse {
+  // credential is what the host's VolumePlugin needs in
+  // VolumeConnection.credential, for this attachment and binding_revision
+  // only; empty when the backend uses none. It is marked debug_redact as
+  // that field is, and must not be logged.
+  bytes credential = 1 [debug_redact = true];
+}
+
 message UnpublishRequest {
   string attachment_id = 1;
   string volume_id = 2;
@@ -171,6 +257,12 @@ message PromoteRequest {
   string volume_id = 2;
   // epoch is the volume epoch (ERI spec §7.2).
   int64 epoch = 3;
+  // host and binding_revision are the binding the attachment is promoted
+  // on, as in AuthorizeHostRequest. A backend checks them against the
+  // authorization it recorded: HOST_NOT_AUTHORIZED without one or for
+  // another host, STALE_BINDING_REVISION for an older revision.
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 4;
+  int64 binding_revision = 5;
 }
 message PromoteResponse {}
 

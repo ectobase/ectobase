@@ -19,11 +19,11 @@ import (
 
 // CapabilityVolumeDrivers is the Identity capability listing, comma
 // separated, the drivers of the connections a VolumeRuntime publishes.
-const CapabilityVolumeDrivers = "eri.ectobase.dev/volume-drivers"
+const CapabilityVolumeDrivers = capability.VolumeDrivers
 
 // CapabilityVolumeSources is the Identity capability listing, comma
 // separated, the volume sources a VolumeRuntime imports in CreateVolume.
-const CapabilityVolumeSources = "eri.ectobase.dev/volume-sources"
+const CapabilityVolumeSources = capability.VolumeSources
 
 // SourceOCIDisk is the volume source of an OCI disk artifact
 // (docs/oci-disk-artifact.md).
