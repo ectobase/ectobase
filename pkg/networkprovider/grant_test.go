@@ -12,10 +12,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -86,6 +88,11 @@ var _ = Describe("grants", func() {
 		b.start()
 		na := b.newGrant(ns, "web", 1, active, true)
 		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		By("a binding without a host on record is not committed")
+		Expect(central.Status().Apply(ctx, runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
+			WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().WithData([]byte("vtep-1")...).WithEpoch(1))),
+			client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+		Consistently(func() int { return b.calls.count(commitCall) }).WithTimeout(2 * time.Second).Should(BeZero())
 		bind(na, "vtep-1")
 
 		Eventually(routeOf(b, "web")).Should(Equal(fake.Route{AttachmentID: string(na.UID), Binding: "vtep-1"}))
@@ -96,6 +103,8 @@ var _ = Describe("grants", func() {
 		}).Should(Succeed())
 		commit := b.calls.requests(commitCall)[0].(*networkruntimev1alpha1.CommitRequest)
 		Expect(commit.GetContext()).To(Equal([]byte("ctx:" + string(na.UID))))
+		Expect(commit.GetHost().GetName()).To(Equal("host-1"))
+		Expect(commit.GetHost().GetUid()).To(Equal("host-1-uid"), "the host central recorded")
 		Expect(commit.GetMode()).To(Equal(corev1alpha1.GrantMode_GRANT_MODE_ACTIVE))
 		n := b.calls.count(commitCall)
 		Eventually(func() int { return b.calls.count(commitCall) }).WithTimeout(5*time.Second).Should(BeNumerically(">=", n+2),

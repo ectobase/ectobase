@@ -30,6 +30,8 @@ func testGrant() *runtimev1alpha1.NetworkAttachment {
 			Phase:   runtimev1alpha1.GrantPhaseReady,
 			Context: []byte("vni=42"),
 			Binding: &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 3},
+			HostBinding: &runtimev1alpha1.HostBinding{Revision: 2, HostRef: runtimev1alpha1.HostReference{Name: "host-1", UID: "h-uid"},
+				InstanceUID: "test-instance-uid", MachineEpoch: 3},
 		},
 	}
 }
@@ -61,6 +63,7 @@ func TestBound(t *testing.T) {
 	for name, mutate := range map[string]func(*runtimev1alpha1.NetworkAttachment){
 		"no binding":    func(na *runtimev1alpha1.NetworkAttachment) { na.Status.Binding = nil },
 		"another epoch": func(na *runtimev1alpha1.NetworkAttachment) { na.Status.Binding.Epoch = 2 },
+		"no host":       func(na *runtimev1alpha1.NetworkAttachment) { na.Status.HostBinding = nil },
 	} {
 		na := testGrant()
 		mutate(na)
@@ -82,6 +85,7 @@ func TestCommitRequest(t *testing.T) {
 		Mode:         corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 		Context:      []byte("vni=42"),
 		Binding:      []byte("vtep-1"),
+		Host:         &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "h-uid"},
 	}
 	if !proto.Equal(req, want) {
 		t.Errorf("CommitRequest = %v, want %v", req, want)

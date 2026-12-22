@@ -184,11 +184,14 @@ func (b *backend) newGrant(ns, machine string, epoch int64, mode runtimev1alpha1
 	return na
 }
 
-// bind applies na's binding at its epoch, as the broker reflects it.
+// bind applies na's binding at its epoch, and host-1 as the host the cell
+// committed it to, as the broker reflects them.
 func bind(na *runtimev1alpha1.NetworkAttachment, binding string) {
 	obj := runtimeac.NetworkAttachment(na.Name, na.Namespace).WithUID(na.UID).
 		WithStatus(runtimeac.NetworkAttachmentStatus().WithBinding(runtimeac.NetworkBinding().
-			WithData([]byte(binding)...).WithEpoch(na.Spec.Epoch)))
+			WithData([]byte(binding)...).WithEpoch(na.Spec.Epoch)).
+			WithHostBinding(runtimeac.HostBinding().WithRevision(1).WithInstanceUID(na.Spec.InstanceUID).WithMachineEpoch(na.Spec.Epoch).
+				WithHostRef(runtimeac.HostReference().WithName("host-1").WithUID("host-1-uid"))))
 	Expect(central.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 }
 

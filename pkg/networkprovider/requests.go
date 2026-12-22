@@ -32,20 +32,23 @@ func Mode(na *runtimev1alpha1.NetworkAttachment) corev1alpha1.GrantMode {
 	return corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
 }
 
-// Bound reports whether na's binding can be committed: it is at na's epoch.
-// Its data may be empty.
+// Bound reports whether na's binding can be committed: it is at na's epoch,
+// and central recorded the host the cell committed na to. The binding's
+// data may be empty.
 func Bound(na *runtimev1alpha1.NetworkAttachment) bool {
 	b := na.Status.Binding
-	return b != nil && b.Epoch == na.Spec.Epoch
+	return b != nil && b.Epoch == na.Spec.Epoch && na.Status.HostBinding != nil
 }
 
 // CommitRequest commits na where its host plumbed it: its id, subject, epoch
-// and mode, its context, and its binding's data, unchanged. The host stays
-// unset: central records none yet (status.hostBinding).
+// and mode, its context, its binding's data, unchanged, and its host: the
+// one central recorded from the cell's broker (status.hostBinding), never
+// one the host states.
 func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alpha1.CommitRequest, error) {
 	if !Bound(na) {
-		return nil, fmt.Errorf("%w: grant %s is not bound at its epoch %d", computelet.ErrInvalid, na.Name, na.Spec.Epoch)
+		return nil, fmt.Errorf("%w: grant %s is not bound to a host at its epoch %d", computelet.ErrInvalid, na.Name, na.Spec.Epoch)
 	}
+	host := na.Status.HostBinding.HostRef
 	subject, err := Subject(na)
 	if err != nil {
 		return nil, err
@@ -57,6 +60,7 @@ func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alph
 		Mode:         Mode(na),
 		Context:      bytes.Clone(na.Status.Context),
 		Binding:      bytes.Clone(na.Status.Binding.Data),
+		Host:         &corev1alpha1.HostIncarnation{Name: host.Name, Uid: string(host.UID)},
 	}, nil
 }
 
