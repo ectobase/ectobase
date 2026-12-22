@@ -593,9 +593,19 @@ type UnpublishRequest struct {
 	AttachmentId string                 `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
 	VolumeId     string                 `protobuf:"bytes,2,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
 	// epoch is the volume epoch (ERI spec §7.2).
-	Epoch         int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// holder_released: the cell that held the attachment confirmed its
+	// teardown. Its host deleted the machine (or unplugged the disk) and
+	// its VolumePlugin answered Unstage, and the cell let the grant go after
+	// that. A backend may treat it as evidence that the attachment's clients
+	// no longer write, and release what it keeps only for them: the fence
+	// obligations of a writer handoff that made this attachment an old
+	// writer. Core never sets it when it let the grant go in the cell's
+	// place (a lost host or cell, a Fence): those releases stay an
+	// operator's, on evidence.
+	HolderReleased bool `protobuf:"varint,4,opt,name=holder_released,json=holderReleased,proto3" json:"holder_released,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *UnpublishRequest) Reset() {
@@ -647,6 +657,13 @@ func (x *UnpublishRequest) GetEpoch() int64 {
 		return x.Epoch
 	}
 	return 0
+}
+
+func (x *UnpublishRequest) GetHolderReleased() bool {
+	if x != nil {
+		return x.HolderReleased
+	}
+	return false
 }
 
 type UnpublishResponse struct {
@@ -1317,11 +1334,12 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\x0fPublishResponse\x12L\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\v2,.ectobase.eri.core.v1alpha1.VolumeConnectionR\n" +
-	"connection\"j\n" +
+	"connection\"\x93\x01\n" +
 	"\x10UnpublishRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x13\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12'\n" +
+	"\x0fholder_released\x18\x04 \x01(\bR\x0eholderReleased\"\x13\n" +
 	"\x11UnpublishResponse\"h\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +

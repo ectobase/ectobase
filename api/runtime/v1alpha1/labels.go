@@ -28,7 +28,30 @@ const (
 // FinalizerBroker holds a central grant the broker delivered until its copy
 // is gone from the cell, so central never hands the grant's resource
 // to another holder while the cell may still use it.
+//
+// It also holds each volume grant copy the broker delivers, once it is
+// being deleted, until the broker carried what its holder confirmed
+// (AnnotationHolderReleased) to the central grant and let that go: the
+// copy's last word outlives the computelet's finalizer.
 const FinalizerBroker = "runtime.ectobase.dev/broker"
+
+// AnnotationHolderReleased ("true") records that the cell that held a
+// volume grant confirmed its teardown (live-migration plan, LM5).
+//
+// On a cell volume grant copy, its computelet sets it in the same write
+// that drops its finalizer, and only after its host deleted the machine
+// (or unplugged the disk) and its VolumePlugin answered Unstage, for a
+// copy no holder may take again (its instance is being deleted, or it is
+// itself). No other writer sets it: the forced release of a lost host's
+// copies drops the finalizer alone.
+//
+// On a central VolumeAttachment being deleted, the broker sets it from its
+// copy before it drops FinalizerBroker, never afterwards. The volume
+// provider then unpublishes with holder_released. Central never sets it:
+// when the lifecycle controller drops the broker's hold in the cell's
+// place (a Fence, a lost target), the grant carries it only if the cell
+// had confirmed already. Once set it is never removed.
+const AnnotationHolderReleased = "runtime.ectobase.dev/holder-released"
 
 // FinalizerComputelet holds an instance copy, the network grant copies its
 // computelet attached, and the volume grant copies its machine uses, until the

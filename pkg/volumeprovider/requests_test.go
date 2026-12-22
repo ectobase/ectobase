@@ -119,6 +119,16 @@ func TestUnpublishRequest(t *testing.T) {
 	if req.GetAttachmentId() != "va-uid" || req.GetVolumeId() != "v-uid" || req.GetEpoch() != 4 {
 		t.Fatalf("got %v, want the same ids and epoch as Publish", req)
 	}
+	if req.GetHolderReleased() {
+		t.Fatal("holder_released without the record")
+	}
+	for value, want := range map[string]bool{"true": true, "": false, "false": false} {
+		va := testGrant()
+		va.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: value}
+		if req, err := UnpublishRequest(va); err != nil || req.GetHolderReleased() != want {
+			t.Fatalf("the record %q: holder_released %v, %v; want %v", value, req.GetHolderReleased(), err, want)
+		}
+	}
 	va := testGrant()
 	delete(va.Labels, storagev1alpha1.LabelVolumeUID)
 	if _, err := UnpublishRequest(va); !errors.Is(err, computelet.ErrInvalid) {

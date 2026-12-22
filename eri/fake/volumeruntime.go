@@ -64,6 +64,9 @@ type VolumeRuntime struct {
 	volumes      map[string]*fakeVolume
 	publications map[string]*volumePublication
 	released     map[string]released
+	// unpublished are the Unpublish calls' holder_released, by attachment:
+	// true once any call carried it.
+	unpublished map[string]bool
 	// sourceSizes are the disk sizes SetSourceSize recorded, by reference.
 	sourceSizes map[string]int64
 	// failures are the import outcomes FailImport recorded, by reference.
@@ -120,6 +123,7 @@ func NewVolumeRuntime() *VolumeRuntime {
 		volumes:      map[string]*fakeVolume{},
 		publications: map[string]*volumePublication{},
 		released:     map[string]released{},
+		unpublished:  map[string]bool{},
 		sourceSizes:  map[string]int64{},
 		failures:     map[string]importFailure{},
 		fenceErrs:    map[string]error{},
@@ -284,6 +288,7 @@ func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	volumeID := req.GetVolumeId()
+	f.unpublished[req.GetAttachmentId()] = f.unpublished[req.GetAttachmentId()] || req.GetHolderReleased()
 	if vol, epoch, ok := f.live(req.GetAttachmentId()); ok {
 		volumeID = vol
 		delete(f.publications, req.GetAttachmentId())
@@ -449,4 +454,13 @@ func (f *VolumeRuntime) importsOCI() bool {
 // AssessHosts reports the provider's readiness per host (Hosts).
 func (f *VolumeRuntime) AssessHosts(_ context.Context, req *volumeruntimev1alpha1.AssessHostsRequest) (*volumeruntimev1alpha1.AssessHostsResponse, error) {
 	return &volumeruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.Assess(req.GetHosts())}, nil
+}
+
+// Unpublished reports whether attachment id was unpublished, and whether
+// any of its Unpublish calls carried holder_released.
+func (f *VolumeRuntime) Unpublished(id string) (unpublished, holderReleased bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	holderReleased, unpublished = f.unpublished[id]
+	return unpublished, holderReleased
 }

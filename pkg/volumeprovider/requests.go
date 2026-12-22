@@ -144,13 +144,20 @@ func PublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha
 	return &volumeruntimev1alpha1.PublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch, Mode: mode}, nil
 }
 
-// UnpublishRequest revokes what PublishRequest published, with the same ids and epoch.
+// UnpublishRequest revokes what PublishRequest published, with the same ids
+// and epoch. holder_released is set iff va carries
+// AnnotationHolderReleased: its cell confirmed the grant's teardown, which
+// only the broker records, from the copy its computelet released after
+// Unstage, before the broker let the grant go. A grant whose hold central
+// dropped in the cell's place (a Fence, a lost target) carries it only if
+// the cell had confirmed already.
 func UnpublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha1.UnpublishRequest, error) {
 	attachment, volume, epoch, err := grantIDs(va)
 	if err != nil {
 		return nil, err
 	}
-	return &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
+	return &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch,
+		HolderReleased: va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true"}, nil
 }
 
 // GrantContext encodes a published connection as a VolumeAttachment's
