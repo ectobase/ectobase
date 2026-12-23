@@ -1,8 +1,8 @@
 # Protocol models (TLA+)
 
-Four TLA+ models of the cell protocols in
+TLA+ models of the cell protocols in
 `docs/specs/2026-12-19-ectobase-cell-allocation-fencing-design.md` (cited as
-**[af]**), checked with TLC. They are the first step of the verification track
+**[af]**) and, for M5, in the plan `2026-12-23-ectobase-m5-cell-autonomy.md`, checked with TLC. They are the first step of the verification track
 for B7.4b.10–.16. The randomized envtest simulator comes later and is not here.
 [af] §4.23 makes them permanent core artifacts.
 
@@ -13,13 +13,16 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones | [af] §4.24, §4.25 |
 | `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
 | `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
+| `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
+| `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
+| `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
 
 ## Running
 
 ```
-make models-quick      # the quick set (about 4 minutes on 16 cores)
-make models            # every configuration (about 37 minutes on 16 cores)
-make models-mutations  # the mutation checks (about 1 minute)
+make models-quick      # the quick set (about 9 minutes on 16 cores)
+make models            # every configuration (about 63 minutes on 16 cores)
+make models-mutations  # the mutation checks (about 3 minutes)
 make models MODELS=quick|mutations   # the same, by name
 ```
 
@@ -44,15 +47,15 @@ One configuration by hand:
 nix develop .#models -c models/tla/run.sh MCMigration ScnDeathBeforeCommit -difftrace
 ```
 
-`MCAllocation.tla`, `MCMigration.tla`, `MCWriterHandoff.tla` and
-`MCHostLost.tla` are the model-checking modules; each `.cfg` is one
+`MCAllocation.tla`, `MCMigration.tla`, `MCWriterHandoff.tla`,
+`MCHostLost.tla` and `MCDelegation.tla` are the model-checking modules; each `.cfg` is one
 configuration.
 
 ### CI policy ([af] §4.23)
 
 | When | What runs |
 |---|---|
-| a PR that touches a modelled protocol (allocation admission; the scheduler's reserve, bind and confirm; the gate; the inventory and journal; migration in central's lifecycle, the computelet or the ERI; a storage or network provider's handoff, fence or release) | `make models-quick` |
+| a PR that touches a modelled protocol (allocation admission; the scheduler's reserve, bind and confirm; the gate; the inventory and journal; migration in central's lifecycle, the computelet or the ERI; a storage or network provider's handoff, fence or release; the delegation of epochs to a cell: assignments, executions, their records, grants and Fences, a backend's delegation check) | `make models-quick` |
 | nightly, and before an architectural cutover (B7.5, plan C's merge) | `make models` (the full set) |
 | a change to a safety mechanism (an admission check, the gate, quarantine, tombstones, the pause, the promotion state, a handoff step, fence release) | `make models-mutations`: each mutation must still make its property fail |
 | a counterexample found | kept as a regression fixture: a `Scn*.cfg` that must keep failing on the unfixed variant and a `Scn*Fixed.cfg` that must pass, written up under "Counterexample scenarios" below |
@@ -116,6 +119,46 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories | pass | 141,290 | < 1 s |
 | `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 65,666 | < 1 s |
+| `Delegation` | quick | two assignments, each delegated or undelegated, in either cell; every message delayed and repeated, partial delegation and partial revocation | pass | 147,521 | 6 s |
+| `DelegationCell` | quick | one assignment, W = 3, two hosts: two local moves, late writes, a restore of the cell's etcd | pass | 1,474,385 | 42 s |
+| `DelegationVolume` | quick | one assignment, two hosts: subjects recorded, frozen, fenced, released and removed in separate steps, late writes | pass | 1,782,423 | 42 s |
+| `DelegationVolumeTwo` | quick | a volume comes and goes, with a revocation and a replacement, W = 1 | pass | 637,691 | 22 s |
+| `DelegationReturns` | quick | a cell returns after its Machine moved, also restored from a backup; its delegation over at one backend and not at the other | pass | 566,858 | 25 s |
+| `DelegationRogue` | quick | three assignments; both cells send any call at any epoch at any time | pass | 711,595 | 49 s |
+| `DelegationRestoreSmall` | quick | central restored from any earlier state (also in the middle of a revocation), delegated and undelegated, W = 1 | pass | 513,526 | 24 s |
+| `DelegationCentralForgets` | quick | central restored to before it added a volume: the backends keep it safe | pass | 711,159 | 21 s |
+| `DelegationLocalLive` | quick | liveness `LocalRecoveryCompletes`: a local recovery completes with central down for good; the volume's counter runs apart | pass | 6,867 | 3 s |
+| `DelegationRevokeLive` | quick | liveness `RevocationCompletes`: a revocation, partial or interrupted by a crash or a restore of central, completes | pass | 161,421 | 44 s |
+| `DelegationCellForgetsLive` | quick | liveness `RestoredCellRecovers`: a cell restored to before a volume was added gets out again (rule 8), W = 4 | pass | 15,956 | 2 s |
+| `DelegationUnfenceKeepsOnly` | quick | rule 1 without rule 2 | pass | 128,593 | 5 s |
+| `DelegationFenceRecordsOnly` | quick | rule 2 without rule 1: each is enough alone (delegated Machines) | pass | 128,593 | 7 s |
+| `SubjectRecordCentral` | quick | the record of an assignment: late creates and deletes, removal, re-adding, Fence, release | pass | 2,602,722 | 44 s |
+| `SubjectRecordCell` | quick | the record of an execution, with the broker's phase | pass | 2,353,804 | 29 s |
+| `SubjectRecordCentralLive` | quick | its liveness in central | pass | 16,296 | 5 s |
+| `SubjectRecordCellLive` | quick | its liveness in the cell | pass | 29,824 | 7 s |
+| `CellAnswers` | quick | every release or Fence of any cell, for any delegation ever accepted | pass | 610,224 | 16 s |
+| `DelegationAsWritten` | quick | sections 3A and 10.1–10.10 alone (D1) | fails: `RevokedNoAccess` | 166 (to the violation) | 1 s |
+| `DelegationAsWrittenRestore` | quick | without rule 3, central restored (D2) | fails: `OneHolder` | 38,210 (to the violation) | 1 s |
+| `DelegationReissue` | quick | a restored central writes an epoch that it handed out before (D7) | fails: `IssuedDisjoint` | 309 (to the violation) | 1 s |
+| `DelegationCentralForgetsVolume` | quick | a restored central replaces an assignment and leaves out the volume it forgot (D7) | fails: `ReplacementAfterRevocation` | 8,507 (to the violation) | 1 s |
+| `DelegationCellForgets` | quick | without rule 8, a cell restored to before a volume was added (D8) | fails: `OneHolder` | 44,074 (to the violation) | 1 s |
+| `SubjectRecordNoSweep` | quick | without rule 9 (D9) | fails: `OrphanGoes` | 19,395 (to the violation) | 4 s |
+| `SubjectRecordFrozenEntry` | quick | without rule 10 (D10) | fails: `RecordEmpties` | 29,210 (to the violation) | 2 s |
+| `CellAnswersEarly` | quick | without rule 14 | fails: `DoneIsExcluded` | 11,367 (to the violation) | 1 s |
+| `CellAnswersNotDelegated` | quick | without rule 14, `NOT_DELEGATED` taken as done | fails: `DoneIsExcluded` | 2,984 (to the violation) | 1 s |
+| `DelegationReachLocal` | quick | reachability: a local move with central down (the invariant that denies it must fail; so for all five) | fails: `NeverMovedWithoutCentral` | 2,795 (to the violation) | 1 s |
+| `DelegationReachRevoke` | quick | reachability: central crashes with one of two backends revoked | fails: `NeverCrashedHalfRevoked` | 235 (to the violation) | 1 s |
+| `DelegationReachReplace` | quick | reachability: a replacement runs in the other cell | fails: `NeverReplacementRuns` | 6,808 (to the violation) | 2 s |
+| `DelegationReachRestore` | quick | reachability: a restored central delegates again above a range it forgot | fails: `NeverRecoveredFromRestore` | 361,570 (to the violation) | 12 s |
+| `DelegationReachVolume` | quick | reachability: a move with an added volume | fails: `NeverMovedWithVolume` | 20,240 (to the violation) | 2 s |
+| `DelegationOffsets` | full | `Delegation`, delegated only, with the volume's counter running apart from the Machine's (`v + k`, v ≠ N) | pass | 512,081 | 15 s |
+| `DelegationLateWrite` | full | writes of deposed controllers land late: central's `Active`, a cell's epoch and binding | pass | 1,580,851 | 1 min 1 s |
+| `DelegationVolumeRecordOnly` | full | `DelegationVolume` without rule 8: the frozen record alone keeps one holder | pass | 1,782,423 | 40 s |
+| `DelegationCellForgetsFixed` | full | `DelegationCellForgets` with rule 8: safety | pass | 4,777,206 | 1 min 36 s |
+| `DelegationCellForgetsLiveHosts` | full | `DelegationCellForgetsLive` with two hosts | pass | 180,880 | 23 s |
+| `DelegationRestore` | full | central restored from any earlier state, with local moves (W = 2) | pass | 9,987,703 | 5 min 27 s |
+| `DelegationRogueRestore` | full | hostile cells and a restored central, three delegated assignments, W = 1 | pass | 12,128,365 | 7 min 57 s |
+| `DelegationThree` | full | three assignments in a row, W = 1 | pass | 177,046 | 7 s |
 
 ### Model validation by mutation
 
@@ -158,6 +201,48 @@ name the property; the table names the one the configuration checks.
 | `noTombstone`: the provider promises safe retry and keeps no tombstone | identity.proto `safe-retry` | `MCJournalResolution` | `NoUnaccountedDevice` fails |
 | `exceptionIgnoresAllocation`, `exceptionIgnoresForeign`: the gate's exact-repeat exception skips the allocation check, or the foreign evidence | [af] §4.17 | `MCJournalResolution` | `NoActivationWithoutAllocation`, `NoBypassWithForeign` fail |
 | `dropIgnoresNonce`, `dropAll`: a reason drops on a stale snapshot, or every reason drops when one is satisfied | [af] §4.17 | `MCJournalResolution` | `ReasonsLeaveOnFreshEvidence` fails |
+| `unfenceLowers`: `Unfence` lowers the watermark | M5 plan, rule 1 | `Delegation` | `RevokedNoAccess` fails |
+| `neverRecorded`: `Unfence` lowers the watermark of a subject whose delegation was never recorded, and a Fence records nothing there (rules 1 and 2 both removed) | rules 1, 2 | `Delegation` | `RevokedNoAccess` fails; with either rule back it passes (`Delegation*Only`) |
+| `delegateBesideHolder`: `Delegate` accepted beside a live holder | rule 3 | `DelegationRestoreSmall` | `ActiveAlone` fails (`OneHolder`: `DelegationAsWrittenRestore`) |
+| `recordCollected`: the ended record of a gone Machine is collected, then a delayed `Delegate` | rule 4 | `Delegation` | `RevokedNoAccess` fails |
+| `notFoundIsDone`: a Fence or release of an unknown subject answers "done" and writes nothing | rule 5 | `Delegation` | `RevokedNoAccess` fails |
+| `noFreeze`: the cell's Fence is built from a read of the record, which stays open | rule 6.2 | `DelegationVolume` | `PastIsFenced` fails |
+| `grantBeforeRecord`: an execution's grant is created before its subject is recorded | rule 6.1 | `DelegationVolume` | `PastIsFenced` fails |
+| `addAfterFreeze`: a subject is recorded after the freeze | rule 6.2 | `DelegationVolume` | `PastIsFenced` fails |
+| `unrecordBeforeRelease`: a subject leaves the cell's record before its release at the backend | rule 6, contracts 2.5 | `DelegationVolume` | `PastIsFenced` fails |
+| `fenceOwnGrants`: no record; the Fence names the execution's own grants, and the advance re-reads them | rule 6.3 | `DelegationVolume`; `DelegationVolumeRecordOnly` | `PastIsFenced` fails; without rule 8 `OneHolder` fails (D4) |
+| `fenceBaseGrants`: no record; the Fence names every base grant copy read live | rule 6.3 | the same two | the same (D4) |
+| `addUnrecorded`: central creates a base grant that the assignment does not record | rule 6.1 | `DelegationVolumeTwo` | `ReplacementAfterRevocation` fails (D5) |
+| `addAfterRevoking`: the assignment records a subject after `Revoking` began | rule 6.2 | `DelegationVolumeTwo` | `ReplacementAfterRevocation` fails |
+| `unrecordBeforeCentralRelease`: a removed volume leaves the assignment's record before its base grant is released | rule 6, contracts 2.5 | `DelegationVolumeTwo` | `ReplacementAfterRevocation` fails |
+| `fenceBelowEnd`: central's Fence below the end of the active delegation accepted | 3A, rule 7 | `DelegationRestoreSmall` | `HolderIsDelegate` fails |
+| rule 8 removed (a configuration, not a mutation) | rule 8 | `DelegationCellForgets` | `OneHolder` fails (D8) |
+| `inUseIgnored`: the cell does not fence an epoch whose grant is `IN_USE` | rule 8 | `DelegationCellForgetsLive` | liveness (`RestoredCellRecovers`) fails |
+| rule 9, rule 10 removed (configurations, not mutations) | rules 9, 10 | `SubjectRecordNoSweep`, `SubjectRecordFrozenEntry` | liveness (`OrphanGoes`, `RecordEmpties`) fails (D9, D10) |
+| `dropByName`: "the entry's grant" is matched by name | rule 11 | `SubjectRecordCentral`, `SubjectRecordCell` | `HolderRecorded` fails |
+| `brokerOverwrites`: the broker writes the phase with the whole status it once read | rule 12 | `SubjectRecordCell` | `HolderRecorded` fails |
+| `oldRangeIsStale`: a cell's release or Fence below the base of its own active delegation is `STALE_EPOCH` | rule 13 | `CellAnswers` | `AnswerEndsIt` fails (D11) |
+| rule 14 removed (configurations, not mutations): a cell calls before its delegation was accepted, and takes `DELEGATED_TO_ANOTHER`, or `NOT_DELEGATED`, as done | rule 14 | `CellAnswersEarly`, `CellAnswersNotDelegated` | `DoneIsExcluded` fails |
+| `releaseEndsNewerRange`: a delayed release of a volume's old range ends its newer range under the same assignment (the earlier wording) | contracts 1.2 | `CellAnswers` | `NewerRangeStands` fails |
+| `noTombstone`: a release of an attachment (or a range) that the backend never saw records nothing | contracts 1.2 | `SubjectRecordCentral`, `SubjectRecordCell` | `HolderRecorded` fails |
+| `dropWhenAbsent`: an entry goes because its grant does not exist | contracts 2.5 | the same two | `HolderRecorded` fails |
+| `finalizerLate`: the library adds the provider's finalizer, not the create | contracts 2.2 | the same two | `HolderRecorded` fails |
+| `dropUnconditional`: a deposed controller's removal of an entry lands without its resourceVersion | contracts 2.1 | the same two | `HolderRecorded` fails |
+| `releaseNoWatermark`: a base-grant release ends the delegation and raises no watermark | 10.4 | `Delegation` | `RevokedNoAccess` fails |
+| `releaseIgnoresIdentity`: a release ends whatever delegation is active | contracts 1.2 | `DelegationRestoreSmall` | `HolderIsDelegate` fails |
+| `releaseAnswersBlindly`: a release that is newer than, or overlaps, another active delegation answers OK and records nothing | contracts 1.2 | `DelegationRogueRestore` | `RevokedNoAccess` fails (D3) |
+| `secondDelegate`: a second `Delegate` accepted while one is active | 3A | `DelegationRestoreSmall` | `AcceptedDisjoint` fails |
+| `delayedDelegate`: a `Delegate` at or below the watermark accepted | 3A | `Delegation` | `RevokedNoAccess` fails |
+| `centralPastDelegation`: central's own `Publish` accepted under an active delegation | contracts 1.2 | `DelegationRestoreSmall` | `ActiveAlone` fails |
+| `noRecordAccepted`, `cellIgnored`, `rangeIgnored`: a cell's call accepted without a record, from another cell, outside the range | contracts 1.2 | `DelegationRogue` | `HolderIsDelegate` fails |
+| `nextEpochIgnoresRange`: the next epoch is the last one plus 1 | 3A | `Delegation` | `IssuedDisjoint` fails |
+| `startBeforeAll`: an execution starts before every backend accepted | 10.2 | `Delegation` | `StartNeedsAll` fails |
+| `replaceBeforeAll`: a replacement is issued after one backend revoked | 10.3 | `Delegation` | `ReplacementAfterRevocation` fails |
+| `fenceOnlyAcked`: a partial delegation is revoked only where central saw it accepted | 10.3 | `Delegation` | `ReplacementAfterRevocation` fails |
+| `localMoveBeforeAll`: the cell advances after one backend's Fence | section 4 | `Delegation` | `PastIsFenced` fails |
+| `lateWriteUnconditional`: a cell's late epoch or binding is written over whatever is there | section 4 | `DelegationLateWrite` | `CellEpochRises` fails |
+| `lateActivate`: central's late `Active` is written over `Revoking` | 10.3 | `DelegationLateWrite` | `RevokingNeverReopens` fails |
+| `machineEpochForVolume`: a cell's Fence uses `N + k` for the volume in place of `v + k` | 3A | `DelegationLocalLive` | liveness (`LocalRecoveryCompletes`) fails: the backend refuses an epoch outside the range, so the cell is stuck, not unsafe |
 | `FenceMode = "expiry"` / `"renew"` (a constant, not a mutation) | [af] §4.25 release on evidence | `WriterHandoffExpiry`, `WriterHandoffRenew` | `WriterAuthority` fails (in the quick set as fixtures) |
 
 Without the rogue writer, `bindIgnoresEntry` and `reserveIgnoresCapacity` pass
@@ -407,6 +492,179 @@ manager's hostwatch with cellcontrollers' admission, which fails over.
 `Observe` (the Lease at rv 1), `AdmitRead` (held by the current UID at rv 1),
 `Renew` (rv 2), `Commit`: a live host is declared Lost.
 
+### Delegation to a cell (`Delegation.tla`, `SubjectRecord.tla`, `CellAnswers.tla`)
+
+The protocol is the M5 plan (`2026-12-23-ectobase-m5-cell-autonomy.md`),
+sections 3A, 4 and 10, and the contracts note of the same day. "Rule n" below
+is one of the binding rules 1–14 of its sections 10.11 to 10.14. They come from
+these models. D1–D11 are counterexamples to the text before them, and stay as
+configurations or mutations that must fail (D6 was found by reading).
+
+`Delegation.tla` has the whole protocol. `SubjectRecord.tla` has one subject,
+and takes apart what the first does in one step: the record, the grant object
+with its two finalizers, late creates and deletes, the release. It runs once
+as central's assignment and once as the assignment copy in the cell.
+`CellAnswers.tla` has the backend's answers to a cell's release or Fence, for any
+cell in any state, and which refusals prove that the call is done.
+
+| Property | Meaning |
+|---|---|
+| `OneHolder` | at every backend, at most one execution has effective access. Access, not execution: a partitioned host's old VM may run on. A higher epoch does not cut a lower one off (Ceph), only a Fence or a release does |
+| `OneOwner` | all holders of a subject are of one assignment |
+| `HolderIsDelegate` | a cell has access only under the active delegation, inside its range |
+| `RevokedNoAccess` | what a backend answered as revoked, by a Fence **or by a release**, has no access there and is never active there again |
+| `StartNeedsAll` | no execution starts before every backend accepted the delegation |
+| `ReplacementAfterRevocation` | no replacement is issued before every backend that has, or may still get, a base grant of its predecessor revoked it (not for a subject that a restored central forgot, D7) |
+| `ActiveAlone` | no assignment is Active while a backend that accepted it serves another one |
+| `AcceptedDisjoint` | no epoch of a subject is ever delegated twice, whatever central forgot |
+| `IssuedDisjoint` | central never issues an epoch of a range it handed out; only without a restore of central (D7) |
+| `RevokingNeverReopens` | the phase never goes back from Revoking or Revoked (a restore aside: there `RevokedNoAccess` holds) |
+| `CellEpochRises` | in the cell the epoch rises by one, and only once every subject the old execution asked for is fenced or released; a bound execution keeps its host |
+| `PastIsFenced` | the same for what a past execution asks for later: the record missed nothing (not after a restore of the cell, D8) |
+| `HolderRecorded` (`SubjectRecord`) | whatever has access is named by the record that the next Fence, `Revoked` and the next epoch go by |
+| `DoneIsExcluded` (`CellAnswers`) | what a cell takes as done never has access again |
+| `AnswerEndsIt`, `KnownIsKnown` (`CellAnswers`) | every release or Fence of a cell gets an answer that ends it; a cell whose delegation was accepted is never told `NOT_DELEGATED` |
+| `NewerRangeStands` (`CellAnswers`) | a delegation ends only by its own release or a Fence that reaches its end |
+| `LocalRecoveryCompletes` (liveness) | with no step of central, a started local recovery ends with the next execution running |
+| `RevocationCompletes` (liveness) | a revocation completes, also a partial one, after a crash or a restore of central |
+| `RestoredCellRecovers` (liveness) | a cell whose etcd was restored gets out again by itself: an execution runs with every granted subject recorded and in effect |
+| `RecordEmpties`, `RemovalCompletes`, `OrphanGoes` (liveness, `SubjectRecord`) | an ending assignment empties its record; a removed subject leaves it; a grant that no entry stands for goes |
+
+The five `DelegationReach*` configurations show that the model gets to: a
+local move with central down; a central that crashes with one of two backends
+revoked; a replacement running in the other cell; a restored central that
+delegates again above a range it forgot; a move of an execution with an added
+volume.
+
+**Result.** With rules 1–14 every property holds, in every configuration that
+checks it; `IssuedDisjoint` and `ReplacementAfterRevocation` cannot survive a
+restore of central that forgets (D7).
+`DelegationRogue*` show that the backends alone keep one holder and one owner,
+whatever the cells send.
+
+#### D1. A delayed `Delegate` is accepted after a complete revocation
+
+Trace (`DelegationAsWritten`, `RevokedNoAccess`): `Issue`, `StartRevoke`,
+`ReleaseLand` at both backends, `UnfenceLand`, `DelegateLand`. The `Delegate`
+is still on its way when the revocation completes. The network backend never
+saw a delegation, so its `Unfence` lowers the watermark as it did for any
+Machine, and the `Delegate` is then above it. **Fix:** rule 1, or rule 2. Each
+is enough alone for delegated Machines. For an undelegated predecessor only
+rule 1 helps: its late `Publish` has no record.
+
+#### D2. `Delegate` accepted beside a live holder after a restore
+
+Trace (`DelegationAsWrittenRestore`, `OneHolder`): `Backup`, `Issue`
+(undelegated, epoch 1), `PublishLand`, `Restore`, `Issue` (delegated, base 1),
+`DelegateLand` twice, `Activate`, `Begin`, `Bind`, `AuthLand`. Central forgot
+the first assignment, whose holder nobody fenced. **Fix:** rule 3.
+
+#### D3. A release that answers OK without a record lets its `Delegate` back in
+
+Trace (`DelegationRogueRestore` with `releaseAnswersBlindly`,
+`RevokedNoAccess`): a restored central issues assignments 2 and 3 while the
+backend still serves the forgotten assignment 1. The release of 3 answers OK
+because 1 is active, and changes nothing; then central's Fence ends 1; then
+the delayed `Delegate` of 3 is accepted, after its release. **Fix:** such a
+release is refused (`DELEGATED_TO_ANOTHER`), and central must Fence.
+
+#### D4. A cell's Fence built from the grants that exist misses a late one
+
+Trace (`DelegationVolumeRecordOnly` with `fenceBaseGrants`, `OneHolder`): the
+first execution has the network subject; `AddVolume`; `Freeze` (the controller
+lists the base grant copies: only the network); `DelegateLand` (the volume's
+copy arrives); `Admit` (it sees the copy and no Fence, and sends the create of
+the volume's grant); `CreateFence` (the network only); `CellFenceLand`,
+`Bind`, `Move` (the epoch rises); `Commit` (the late grant of the old
+execution); `AuthLand`; `Bind`, `AuthLand` of the new execution: two hosts
+hold the volume. A live read when the Fence is built is therefore not enough,
+and neither is a second look at the grants when the epoch advances (both
+mutations include it). **Fix:** rule 6.
+
+#### D5. A base grant created after `Revoked` belongs to no Fence
+
+Trace (`DelegationVolumeTwo` with `addUnrecorded`,
+`ReplacementAfterRevocation`): `Issue`, `DelegateLand`, `StartRevoke`,
+`ReleaseLand`, `Conclude` (every base grant that exists is revoked),
+`AddVolume` (another controller's create lands), `Issue`: the replacement
+exists while the old cell can still be delegated the new volume. **Fix:**
+rule 6 on the assignment, where `Revoking` is the freeze.
+
+#### D6. A Fence wholly below the active delegation was refused (liveness)
+
+Found by reading, not by a trace, and no configuration fails without the fix.
+A volume released and handed to another Machine while the first Machine's
+Fence still lists it left that Fence Failed for good. **Fix:** rule 7, as
+modelled in `FenceLand`; safety holds with it.
+
+#### D7. "Never issued again, also after a restore" cannot be central's promise
+
+`DelegationReissue`: a central restored from before an assignment writes the
+same epochs again. No rule in central can prevent it, since it forgot. What
+holds in every configuration is `AcceptedDisjoint`: the backends never accept
+them twice. Central gets past the forgotten range only by the end that a
+backend's refusal names (`RaiseFence`, on an operator's order), and must
+persist it in the subject's counter before it issues again.
+
+The same holds for a volume that central added and then forgot
+(`DelegationCentralForgetsVolume`, `ReplacementAfterRevocation`): it revokes
+what its record has, and issues a replacement while the old cell still holds the
+forgotten volume. Nothing unsafe follows: that volume's backend refuses its
+next `Delegate` (`DelegationCentralForgets` passes). But the old cell keeps the
+volume until an operator has it fenced.
+
+#### D8. A restored cell forgets an added volume and gets it twice
+
+Trace (`DelegationCellForgets`, `OneHolder`): a volume is added to the first
+execution and authorized (`AddVolume`, `DelegateLand`, `Begin`, `Bind`,
+`AuthLand`); `CellRestore` to before it; `Freeze`, `CreateFence` (the record
+has the network only), `CellFenceLand`, `Move`, `Bind`, `AuthLand`: the next
+execution records the volume and is authorized beside the old holder. **Fix:**
+rule 8. `DelegationCellForgetsFixed` passes, and `DelegationCellForgetsLive`
+shows that the cell gets out again: the refused grant makes it fence its
+epoch, the volume is in the record by then, so that Fence covers the old
+holder.
+
+#### D9. A create that lands after its entry went leaves a grant for ever (liveness)
+
+Trace (`SubjectRecordNoSweep`, `OrphanGoes`): `Record`, `AdmitCreate` (a
+controller that is deposed then), `Create`, `Delete`, `Release`, `Drop`,
+`RemoveFinalizer`, `CommitCreate`. The backend refuses the grant (safe), but
+nothing deletes it, so it keeps its name and the assignment's finalizer.
+**Fix:** rule 9.
+
+#### D10. A frozen entry without a grant never leaves the record (liveness)
+
+Trace (`SubjectRecordFrozenEntry`, `RecordEmpties`): `Record`, `BrokerPhase`
+(Revoking), `Freeze`, `CreateFence`, `FenceLand`. The entry may go only after
+a release of its grant, the grant does not exist, and it may not be created for
+a frozen epoch. **Fix:** rule 10.
+
+#### D11. A cell never gets rid of an old range of its own assignment (liveness)
+
+A volume is removed and added again under the same assignment, and the cell
+still has the old epoch: from a backup, or from a create that landed late. Its
+release or Fence was answered `STALE_EPOCH`, which its library does not take as
+done (`CellAnswers` with `oldRangeIsStale`, `AnswerEndsIt`). **Fix:** rule 13.
+`DELEGATION_ENDED` and `DELEGATED_TO_ANOTHER` do prove that the epoch is
+excluded, but only for a cell that recorded the subject after its delegation
+was accepted (rule 14).
+
+#### What the models need from the protocol where the text leaves it open
+
+- After a restore central must learn the end or the watermark that a backend
+  names in its refusal, persist it, and issue only above it. It raises a Fence
+  above its own knowledge on an operator's order only.
+- A restored central may believe an assignment Active that a backend already
+  ended. Nothing unsafe follows. The cell's calls are refused, but no message
+  tells central; it must compare its assignments with the backends after a
+  restore.
+- A volume removed and added again under the same assignment gets a new range,
+  so a refusal must go by range and base grant UID, not by the assignment UID
+  alone. `SubjectRecord` adds it again, `Delegation` adds it once.
+- Records grow with the subjects ever delegated (rule 4). Only a bound on the
+  age of a request would allow their collection; the protocol has none.
+
 ### Counterexample scenarios (regression fixtures)
 
 Each scenario has an event recorded in `ev` when it happens, and a property
@@ -640,6 +898,61 @@ corrected wording.
 - A new incarnation's takeover removes the marker (B7.4b.17 leaves it inert);
   readmission (§4.27) and an admin's removal of the marker are not modelled.
 
+**Delegation.tla**
+
+- One Machine, one volume and one network identity, at two backends. Two
+  backends give every partial delegation and partial revocation; a second
+  volume of a real Machine is one more independent backend.
+- A message may land at any time after it was sent, and again: only history
+  variables enable it. A crash, a partition, an outage or a restart of a
+  provider is then "no step", since everything they know is durable.
+- **Bounds.** Two cells. Two or three assignments: every property relates an
+  assignment to its successor, and the third gives a delegation active between
+  the two (D3 needs it). W = 2 is one local move, W = 3 two, W = 4 what a
+  restored cell needs to get out. One host where the hosts do not matter
+  (access is per epoch), two where they do. One backup and one restore of
+  central, one restore of a cell, one late write at a time per side, one crash
+  of central for liveness (for safety a crash is no step). Faults are combined
+  in pairs, not all at once; changing subjects with a revocation *and* local
+  moves is not covered in one run. Four larger runs were stopped unfinished,
+  without a violation, and count for nothing: `DelegationVolumeTwo` with W = 2
+  (28 million states), `DelegationRogueRestore` with undelegated Machines too
+  (21 million), `DelegationCentralForgets` with honest cells (10 million),
+  `DelegationThree` with W = 2 (9 million). These are bounds, not a proof.
+- The volume's counter runs apart from the Machine's by 0 or 1 per assignment
+  (`DelegationOffsets`, `DelegationLocalLive`); everywhere else both are equal.
+  How the providers and grants encode `v + k` and `N + k` is for the
+  conformance tests.
+- `RestoredCellRecovers` assumes at most one host loss before the restore and
+  one after it (each costs an epoch, and a range can be used up), W = 4, and
+  that nobody revokes the assignment or removes the volume meanwhile.
+- A cell's check at a backend is by cell and range. The contract checks the
+  assignment and grant UID and the attachment's name too, and refuses a Fence
+  at the end of the range: it refuses more.
+- Host addresses, `effectiveHosts`, Notices, conditions, reasons and capacity
+  are left out. "Ready base grant copy" is "the backend accepted". A backend that
+  loses its record is not modelled: that record is the durable truth.
+- Physical exclusion on a partitioned host is not claimed.
+
+**SubjectRecord.tla**
+
+- One subject. Three gens and three epochs for safety, two and two for
+  liveness: an entry, its re-adding under the same name, and the next gen.
+  At most two writes under way at once.
+- In central an epoch stands for a whole range. `Delegate` is accepted only
+  without a holder (rule 3); in the cell rule 8 is left out, so that the record
+  is tested alone.
+- The parent's own end (deletion of the assignment, its finalizer) is not
+  modelled; `RecordEmpties` and `OrphanGoes` are what it waits for.
+
+**CellAnswers.tla**
+
+- One subject at one backend, a chain of three delegations with ranges of two
+  epochs, each of the same or the next assignment, at a new or at the same base.
+- The cells are not modelled but bounded from above: any call for any epoch of
+  any delegation ever accepted, at any time. Whether a cell *makes* the call is
+  for `Delegation.tla` (`DelegationReturns`: two backends, one over and one not).
+
 **None of the models covers** the boundary and credentials (§4.20), the snapshot
 sweep (§4.11), the restore procedure (§4.17), the journal's durability states,
 or central's Reserve/Commit (Stage 3).
@@ -742,3 +1055,39 @@ or central's Reserve/Commit (Stage 3).
 | `Mark` | the lost-marker CAS at the resourceVersion seen unrenewed |
 | `AdmitRead`, `Commit` | cellcontrollers' quorum read of the Lease, then the Host write with its `metadata.uid` precondition |
 | `Crash` | a controller manager failover |
+
+### Delegation.tla
+
+| Model action | Design (M5 plan; contracts note) |
+|---|---|
+| `Issue`, `Activate`, `StartRevoke`, `Conclude` | an assignment with its ranges; Preparing, Active, Revoking, Revoked (contracts 2.1) |
+| `AdmitActivate`, `LateActivate` | a write of `Active` by a deposed controller |
+| `AddVolume`, `RemoveVolume` | a subject recorded on the assignment, then its base grant; its release, then the record (2.3, 2.5) |
+| `RaiseFence` | an operator's order after a restore, up to the end the refusal names (10) |
+| `Backup`, `Restore` | central's etcd restored to an earlier state |
+| `DelegateLand`, `PublishLand`, `FenceLand`, `ReleaseLand`, `UnfenceLand` | central's calls at a backend (1.2) |
+| `CellMay`, `Grantable`, `CellFence`, `CellAuthorize`, `CellReleaseLand` | a cell's calls (1.2; rule 8) |
+| `Begin`, `Bind`, `Record`, `Unrecord`, `AuthLand`, `Start` | an execution in the cell: its record, grants, binding, authorization, start (5) |
+| `Freeze`, `Unusable`, `CreateFence`, `CellFenceLand`, `Move` | `fenceReason` (also `BindingChanged`), the Fence object, its enforcement, `status.execution.epoch` + 1 (6) |
+| `Admit`, `Commit` | a write of a deposed controller or scheduler of the cell |
+| `CellFenceOver` | a Fence whose delegation is over at that backend, taken as done (2.5) |
+| `CellRestore` | the cell's etcd restored |
+| `RogueCall` | a faulty or hostile cell |
+
+### SubjectRecord.tla
+
+| Model action | Design (contracts note) |
+|---|---|
+| `Want`, `Record`, `Drop` | the spec; an entry of `status.delegation.subjects`, or of `status.execution.subjects` (2.1, 2.5, 6) |
+| `Create`, `AdmitCreate`, `CommitCreate`, `Delete`, `LateDelete`, `RemoveFinalizer` | the grant object, its creates and deletes, `FinalizerDelegation` (2.5; rules 9, 11) |
+| `Freeze`, `CreateFence`, `FenceLand`, `Advance` | `Revoking` or `fenceReason`, the Fence, the next assignment or execution |
+| `BrokerPhase` | the broker writes the phase onto the copy (rule 12) |
+| `Send`, `PublishLand`, `Release`, `LateRelease` | the library's calls; the tombstone and the recorded end (1.2) |
+
+### CellAnswers.tla
+
+| Model action | Design (contracts note) |
+|---|---|
+| `Delegate`, `Release`, `Fence` | central's calls: `Delegate`, a release with `ends_delegation`, a Fence (1.2) |
+| `Answer` | the table of a cell's call (1.2), with rule 13 |
+| `Publish`, `Call` | a cell's `Publish` or `Commit`; its `Unpublish`, `Withdraw` or `Fence`, and the answers its library takes as done (2.5) |
