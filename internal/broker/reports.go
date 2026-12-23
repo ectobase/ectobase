@@ -31,9 +31,9 @@ const DefaultReflectionProbe = 10 * time.Second
 // cell (design §4.26, plan B PR.4): each copy carries its central report's
 // spec and status, and counts as current (status.observedGeneration at its
 // own generation) only when the central report was current; a copy whose
-// central report is gone is deleted. A MachineRuntime report is its host's
-// computelet's, never touched. While a read of central past the cache
-// fails, every copy is marked Ready=Unknown/ReflectionLost, so the cell
+// central report is gone, or was made again, is deleted. A MachineRuntime report
+// is its host's computelet's, never touched. While a read of central past the
+// cache fails, every copy is marked Ready=Unknown/ReflectionLost, so the cell
 // never places on a provider state it can no longer refresh.
 type ReportReflector struct {
 	// Central reads the cell's reports (the cache, by the cell label);
@@ -65,6 +65,12 @@ func (r *ReportReflector) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	case central.Labels[runtimev1alpha1.LabelCell] != r.CellName:
 		return ctrl.Result{}, nil
+	case copyErr == nil && copied.Labels[runtimev1alpha1.LabelCentralUID] != string(central.UID) &&
+		copied.Spec.ProviderRef.Kind != runtimev1alpha1.ProviderMachineRuntime:
+		// The copy of a report central deleted and made again: neither its
+		// status nor its livenessEpoch, which may not decrease, is of the new
+		// one. Its deletion enqueues the name again.
+		return ctrl.Result{}, client.IgnoreNotFound(r.Pool.Delete(ctx, copied, client.Preconditions{UID: &copied.UID}))
 	}
 	if apierrors.IsNotFound(copyErr) {
 		copied = &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: central.Name,

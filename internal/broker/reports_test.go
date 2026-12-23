@@ -123,6 +123,29 @@ var _ = Describe("the report reflector", func() {
 			return meta.IsStatusConditionTrue(copyOf(g).Status.Conditions, runtimev1alpha1.ConditionProviderReady)
 		}).Should(BeTrue())
 
+		By("the central report made again under its name: so is its copy, at the lower livenessEpoch")
+		Expect(central.Get(ctx, client.ObjectKeyFromObject(report), report)).To(Succeed())
+		report.Spec.LivenessEpoch = 3
+		Expect(central.Update(ctx, report)).To(Succeed())
+		Eventually(func(g Gomega) {
+			_, err := r.Reconcile(ctx, reconcileRequest(name))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(copyOf(g).Spec.LivenessEpoch).To(Equal(int64(3)))
+		}).Should(Succeed())
+		Expect(central.Delete(ctx, report)).To(Succeed())
+		again := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: report.Labels}, Spec: report.Spec}
+		again.Spec.LivenessEpoch = 0
+		Expect(central.Create(ctx, again)).To(Succeed())
+		report = again
+		Eventually(func(g Gomega) {
+			_, err := r.Reconcile(ctx, reconcileRequest(name))
+			g.Expect(err).NotTo(HaveOccurred())
+			c := copyOf(g)
+			g.Expect(c.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCentralUID, string(again.UID)))
+			g.Expect(c.Spec.LivenessEpoch).To(BeZero())
+			g.Expect(c.Status.Conditions).To(BeEmpty(), "nothing assessed the new report yet")
+		}).Should(Succeed())
+
 		By("the central report gone: its copy goes, a machine runtime's stays")
 		runtimeReport := &runtimev1alpha1.HostProviderStatus{
 			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderMachineRuntime, host)},
