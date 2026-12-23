@@ -48,6 +48,15 @@ type grantCall struct {
 	mode  corev1alpha1.GrantMode
 	cell  *corev1alpha1.DelegationRef
 	ends  *corev1alpha1.EndedDelegation
+	// host is the one AuthorizeHost names; nil: a new one with the fixture's
+	// addresses.
+	host *corev1alpha1.HostTarget
+}
+
+// on is c on host h.
+func (c grantCall) on(h *corev1alpha1.HostTarget) grantCall {
+	c.host = h
+	return c
 }
 
 type fenceCall struct {

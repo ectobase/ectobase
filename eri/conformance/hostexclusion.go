@@ -23,12 +23,25 @@ type lostHolder struct {
 	next grantCall
 }
 
+// excludable is a subject for a row whose Fence names a lost host's address; it
+// skips the row on a backend that can exclude no host by that.
+func excludable(t *testing.T, s delegationSuite, excludes bool) *delegated {
+	t.Helper()
+	if s.noAddressFences && !excludes {
+		t.Skip("the backend does not fence by address")
+	}
+	sub := s.subject(t)
+	cleanup(t, s.tm, func(ctx context.Context) error { return sub.unfence(ctx, nil) })
+	return sub
+}
+
 // exclusionRow checks FenceRequest.host_exclusion_required on the holder lose
-// makes: a Fence that cannot establish the exclusion of the lost host fences
-// all the same, durably, and is OK once the host is cut off by its address, or
-// once an operator vouches for it. A backend that excludes the host without an
-// address is OK at once.
-func exclusionRow(t *testing.T, s delegationSuite, excludes bool, which string, lose func(sub *delegated) lostHolder) {
+// makes and authorizes on the host given: a Fence that cannot establish the
+// exclusion of that host fences all the same, durably, also if it names another
+// host's address. It is OK once the host is cut off by its own, or once an
+// operator vouches for it. A backend that excludes the host without an address
+// is OK at once.
+func exclusionRow(t *testing.T, s delegationSuite, excludes bool, which string, lose func(sub *delegated, h *corev1alpha1.HostTarget) lostHolder) {
 	fenced := func(t *testing.T, sub *delegated, l lostHolder, when string) {
 		t.Helper()
 		expectRefused(t, sub.tryAcquire(l.old), l.reason, s.acquireVerb+" of the fenced holder "+when)
@@ -44,7 +57,8 @@ func exclusionRow(t *testing.T, s delegationSuite, excludes bool, which string, 
 			}
 			sub := s.subject(t)
 			cleanup(t, s.tm, func(ctx context.Context) error { return sub.unfence(ctx, nil) })
-			l := lose(sub)
+			h := testHost()
+			l := lose(sub, h)
 			lost := l.fence
 			lost.exclusion = true
 
@@ -60,6 +74,11 @@ func exclusionRow(t *testing.T, s delegationSuite, excludes bool, which string, 
 			attempt("of a lost host")
 			fenced(t, sub, l, "whose exclusion is not confirmed")
 			attempt("again")
+			if !excludes {
+				wrong := lost
+				wrong.addresses = testHost().GetAddresses()
+				expectRefused(t, sub.fence(t.Context(), wrong), eristatus.ReasonHostAddressesRequired, "Fence with another host's address only")
+			}
 			if s.restart != nil {
 				sub.restart()
 				fenced(t, sub, l, "after a restart")
@@ -67,7 +86,6 @@ func exclusionRow(t *testing.T, s delegationSuite, excludes bool, which string, 
 			}
 
 			if address {
-				h := testHost()
 				named := lost
 				named.addresses = h.GetAddresses()
 				sub.mustFence(named)

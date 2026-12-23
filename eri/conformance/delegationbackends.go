@@ -42,7 +42,11 @@ type delegatedVolume struct {
 // authorizeReq is the AuthorizeHost of c.
 func (v delegatedVolume) authorizeReq(c grantCall) *volumeruntimev1alpha1.AuthorizeHostRequest {
 	if v.bindings[c.id] == nil {
-		v.bindings[c.id] = authorizeReq(c.id, v.id, c.epoch, c.mode, v.addresses)
+		req := authorizeReq(c.id, v.id, c.epoch, c.mode, v.addresses)
+		if c.host != nil {
+			req.Host, req.Addresses = c.host.GetHost(), c.host.GetAddresses()
+		}
+		v.bindings[c.id] = req
 	}
 	req := proto.CloneOf(v.bindings[c.id])
 	req.Epoch, req.Mode, req.Delegation = c.epoch, c.mode, c.cell
@@ -126,24 +130,16 @@ func (s volumeDelegation) create(t *testing.T, req *volumeruntimev1alpha1.Create
 func (s volumeDelegation) rows(t *testing.T) {
 	// The subject and its volume, for the rows that need both.
 	var volume delegatedVolume
-	// newSubject's hosts have the addresses given.
-	newSubject := func(addresses []string) func(*testing.T) func(*testing.T) delegable {
-		return func(t *testing.T) func(*testing.T) delegable {
+	suite := delegationSuite{
+		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", restart: s.f.Restart, noAddressFences: s.f.NoAddressFencing,
+		newSubject: func(t *testing.T) func(*testing.T) delegable {
 			t.Helper()
 			v := s.named(unique("vol"))
-			v.addresses = addresses
 			s.create(t, s.createReq(v.id))
 			volume = v
 			return func(t *testing.T) delegable { return v.verbs(s.client(t)) }
-		}
+		},
 	}
-	suite := delegationSuite{
-		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", restart: s.f.Restart, noAddressFences: s.f.NoAddressFencing,
-		newSubject: newSubject(s.f.HostAddresses),
-	}
-	// The exclusion rows are about a host whose addresses nobody knows.
-	unknown := suite
-	unknown.newSubject = newSubject(nil)
 	held := func(t *testing.T) (*delegated, delegatedVolume, *corev1alpha1.Delegation, grantCall) {
 		t.Helper()
 		sub := suite.subject(t)
@@ -157,25 +153,48 @@ func (s volumeDelegation) rows(t *testing.T) {
 		return err
 	}
 
-	exclusionRow(t, unknown, s.f.ExcludesWithoutAddresses, "of central's holder", func(sub *delegated) lostHolder {
-		old := sub.central(5, active)
+	exclusionRow(t, suite, s.f.ExcludesWithoutAddresses, "of central's holder", func(sub *delegated, h *corev1alpha1.HostTarget) lostHolder {
+		old := grantCall{id: unique("att"), epoch: 5, mode: active, host: h}
+		sub.serves(old, "of central")
 		return lostHolder{old: old, fence: fenceCall{upTo: 5}, reason: eristatus.ReasonFenced,
 			next: grantCall{id: unique("att"), epoch: 6, mode: active}}
 	})
+	t.Run("a Fence that requires a lost migration source's exclusion needs no address of the target's host", func(t *testing.T) {
+		lost, healthy := testHost(), testHost()
+		sub := excludable(t, suite, s.f.ExcludesWithoutAddresses)
+		source := grantCall{id: unique("att"), epoch: 5, mode: active, host: lost}
+		dst := grantCall{id: unique("att"), epoch: 6, mode: target, host: healthy}
+		sub.serves(source, "of the source")
+		sub.serves(dst, "of the target")
+		sub.mustFence(fenceCall{upTo: 6, addresses: lost.GetAddresses(), exclusion: true})
+		expectRefused(t, sub.promote(t.Context(), dst), eristatus.ReasonFenced, "Promote of the fenced target")
+		sub.serves(grantCall{id: unique("att"), epoch: 7, mode: active, host: healthy}, "on the target's host after the Fence")
+	})
 
 	delegationRows(t, suite, func(t *testing.T) {
-		exclusionRow(t, unknown, s.f.ExcludesWithoutAddresses, "that ends a delegation", func(sub *delegated) lostHolder {
+		exclusionRow(t, suite, s.f.ExcludesWithoutAddresses, "that ends a delegation", func(sub *delegated, h *corev1alpha1.HostTarget) lostHolder {
 			d := sub.give(newDelegation(delegatedBase, delegatedEnd))
-			old := at(d, 11)
+			old := at(d, 11).on(h)
 			sub.serves(old, "of the cell")
 			return lostHolder{old: old, fence: fenceCall{upTo: delegatedEnd, ends: ended(d)}, reason: eristatus.ReasonDelegationEnded, ended: d,
 				next: grantCall{id: unique("att"), epoch: delegatedEnd + 1, mode: active}}
 		})
-		exclusionRow(t, unknown, s.f.ExcludesWithoutAddresses, "of a cell", func(sub *delegated) lostHolder {
+		exclusionRow(t, suite, s.f.ExcludesWithoutAddresses, "of a cell", func(sub *delegated, h *corev1alpha1.HostTarget) lostHolder {
 			d := sub.give(newDelegation(delegatedBase, delegatedEnd))
-			old := at(d, 11)
+			old := at(d, 11).on(h)
 			sub.serves(old, "of the cell")
 			return lostHolder{old: old, fence: fenceCall{upTo: 11, cell: ref(d)}, reason: eristatus.ReasonFenced, next: at(d, 12)}
+		})
+		t.Run("a Fence of the whole range that requires a lost host's exclusion needs no address of an earlier, released execution's host", func(t *testing.T) {
+			healthy, lost := testHost(), testHost()
+			sub := excludable(t, suite, s.f.ExcludesWithoutAddresses)
+			d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+			first := at(d, 11).on(healthy)
+			sub.serves(first, "of the cell")
+			sub.mustRelease(first)
+			sub.serves(at(d, 12).on(lost), "of the cell's next execution")
+			sub.mustFence(fenceCall{upTo: delegatedEnd, ends: ended(d), addresses: lost.GetAddresses(), exclusion: true})
+			sub.serves(grantCall{id: unique("att"), epoch: delegatedEnd + 1, mode: active, host: healthy}, "on the first host after the Fence")
 		})
 
 		t.Run("Delegate, Publish and Fence of an unknown volume are NotFound", func(t *testing.T) {

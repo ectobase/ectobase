@@ -4,6 +4,7 @@
 package fake_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -350,6 +351,51 @@ func TestVolumeRuntimeConformanceExcludesWithoutAddresses(t *testing.T) {
 	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)),
 		Restart: func(*testing.T) { f.Restart() }, ExcludesWithoutAddresses: true})
 	expectClean(t, f)
+}
+
+// TestFenceExcludesEveryAddressOfAHost: a client may use any address its host
+// was authorized with, so naming one of two is not enough; a second Fence may
+// name the other.
+func TestFenceExcludesEveryAddressOfAHost(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	c := volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, f.Register))
+	ctx := t.Context()
+	if _, err := c.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "vol", SizeBytes: 1 << 30}); err != nil {
+		t.Fatal(err)
+	}
+	hold := func(epoch int64, addresses ...string) {
+		t.Helper()
+		id := fmt.Sprintf("att-%d", epoch)
+		if _, err := c.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+			Host: &corev1alpha1.HostIncarnation{Name: id, Uid: id}, Addresses: addresses,
+			CellUid: "cell", InstanceUid: id, MachineEpoch: epoch, BindingRevision: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fence := func(epoch int64, required bool, addresses ...string) string {
+		_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: epoch, Reason: "HostLost", HostExclusionRequired: required, HostAddresses: addresses})
+		return eristatus.Reason(err)
+	}
+	hold(1, "192.0.2.1", "2001:db8::1")
+	if got := fence(1, true, "192.0.2.1"); got != eristatus.ReasonHostAddressesRequired {
+		t.Errorf("a Fence with one of the host's two addresses: %q", got)
+	}
+	if got := fence(1, true, "2001:db8::1"); got != "" {
+		t.Errorf("a Fence with the other one after it: %q", got)
+	}
+
+	// A holder an earlier Fence was OK for is no matter of the next one's.
+	hold(2, "192.0.2.2")
+	if got := fence(2, false); got != "" {
+		t.Errorf("a Fence of a live host: %q", got)
+	}
+	hold(3, "192.0.2.3")
+	if got := fence(3, true, "192.0.2.3"); got != "" {
+		t.Errorf("a Fence of the next host, lost: %q", got)
+	}
 }
 
 // TestVolumeRuntimePublishSettlesAnImport pins that Publish, like
