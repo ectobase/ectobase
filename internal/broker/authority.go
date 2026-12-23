@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -132,7 +133,10 @@ const DefaultSyncCheckInterval = 10 * time.Second
 // placed on the cell and the cell's copies, and passes when no copy that is
 // not being deleted has lost its central original (Superseded): what
 // central retired while the cell was away is on its way out before the
-// cell may start anything again. It records when its last pass that passed
+// cell may start anything again. The copy of an assignment has lost it as soon
+// as central deletes the assignment, which waits for the cell. An execution is
+// no copy: it is judged by its assignment, as the cell runs it only under that,
+// and is on its way out when that assignment's copy is. It records when its last pass that passed
 // began; Synced answers from it.
 type SyncCheck struct {
 	// Central reads central's ectobase API uncached, as the cell's
@@ -196,13 +200,20 @@ func (s *SyncCheck) check(ctx context.Context) (string, error) {
 	if err := s.Central.List(ctx, central, client.MatchingLabels{runtimev1alpha1.LabelCell: s.CellName}); err != nil {
 		return "", fmt.Errorf("listing central's instances: %w", err)
 	}
-	originals := make(map[types.NamespacedName]types.UID, len(central.Items))
+	originals := make(map[types.NamespacedName]*runtimev1alpha1.MachineInstance, len(central.Items))
 	for i := range central.Items {
-		originals[client.ObjectKeyFromObject(&central.Items[i])] = central.Items[i].UID
+		originals[client.ObjectKeyFromObject(&central.Items[i])] = &central.Items[i]
 	}
 	copies := &runtimev1alpha1.MachineInstanceList{}
 	if err := s.Cell.List(ctx, copies); err != nil {
 		return "", fmt.Errorf("listing the cell's copies: %w", err)
+	}
+	// The assignments the cell is letting go, by their central UID.
+	ending := sets.New[types.UID]()
+	for i := range copies.Items {
+		if c := &copies.Items[i]; isAssignment(c) && !c.DeletionTimestamp.IsZero() {
+			ending.Insert(types.UID(c.Labels[runtimev1alpha1.LabelCentralUID]))
+		}
 	}
 	stale := 0
 	for i := range copies.Items {
@@ -210,19 +221,27 @@ func (s *SyncCheck) check(ctx context.Context) (string, error) {
 		if !c.DeletionTimestamp.IsZero() {
 			continue
 		}
-		live, ok := originals[client.ObjectKeyFromObject(c)]
+		// The central object c stands under: its original, or its assignment.
+		key, uid := client.ObjectKeyFromObject(c), types.UID(c.Labels[runtimev1alpha1.LabelCentralUID])
+		if ref := assignmentOf(c); ref != nil {
+			key.Name, uid = ref.Name, ref.UID
+			if ending.Has(uid) {
+				continue
+			}
+		}
+		live, ok := originals[key]
 		if !ok {
 			// Not placed on this cell by the list: its original may still be
 			// live under another label, which keeps the copy (Superseded).
 			original := &runtimev1alpha1.MachineInstance{}
-			switch err := s.Central.Get(ctx, client.ObjectKeyFromObject(c), original); {
+			switch err := s.Central.Get(ctx, key, original); {
 			case err == nil:
-				live = original.UID
+				live = original
 			case !apierrors.IsNotFound(err):
 				return "", fmt.Errorf("reading the central original of %s: %w", client.ObjectKeyFromObject(c), err)
 			}
 		}
-		if Superseded(c, live) {
+		if live == nil || live.UID != uid || isAssignment(live) && !live.DeletionTimestamp.IsZero() {
 			stale++
 		}
 	}

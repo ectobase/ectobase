@@ -105,6 +105,20 @@ func TestSyncCheck(t *testing.T) {
 		return &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, UID: types.UID(uid),
 			Labels: map[string]string{runtimev1alpha1.LabelCell: cellName}}}
 	}
+	// The assignment web.e5 in central, its copy, and its execution web.e8.
+	assignment := func(uid string, deleting bool) *runtimev1alpha1.MachineInstance {
+		a := original("web.e5", uid, "cell-a")
+		a.Spec.Role = runtimev1alpha1.RoleAssignment
+		if deleting {
+			a.DeletionTimestamp, a.Finalizers = &metav1.Time{Time: time.Now()}, []string{runtimev1alpha1.FinalizerDelegation}
+		}
+		return a
+	}
+	assigned := func(uid string, deleting bool) *runtimev1alpha1.MachineInstance {
+		c := copyOf("web.e5", uid, deleting)
+		c.Spec.Role = runtimev1alpha1.RoleAssignment
+		return c
+	}
 	build := func(objs ...client.Object) client.Client {
 		return crfake.NewClientBuilder().WithScheme(testenv.Scheme()).WithObjects(objs...).Build()
 	}
@@ -127,6 +141,13 @@ func TestSyncCheck(t *testing.T) {
 		{"a copy whose original was replaced", build(original("a", "u-other", "cell-a")), build(copyOf("a", "u-a", false)), confirmed, false},
 		{"a stale copy being deleted", build(), build(copyOf("a", "u-a", true)), confirmed, true},
 		{"an original relabelled away keeps its copy", build(original("a", "u-a", "cell-b")), build(copyOf("a", "u-a", false)), confirmed, true},
+		{"an execution of a live assignment", build(assignment("u-a", false)), build(assigned("u-a", false), execution("web.e8", "u-a", 8)), confirmed, true},
+		{"an execution whose assignment is gone, both running", build(), build(assigned("u-a", false), execution("web.e8", "u-a", 8)), confirmed, false},
+		{"an execution left without its assignment", build(), build(execution("web.e8", "u-a", 8)), confirmed, false},
+		{"an execution whose assignment was replaced", build(assignment("u-other", false)), build(execution("web.e8", "u-a", 8)), confirmed, false},
+		{"an execution whose assignment's copy is being deleted", build(), build(assigned("u-a", true), execution("web.e8", "u-a", 8)), confirmed, true},
+		{"an assignment central deletes, its copy not yet", build(assignment("u-a", true)), build(assigned("u-a", false)), confirmed, false},
+		{"an assignment central deletes, and its copy", build(assignment("u-a", true)), build(assigned("u-a", true), execution("web.e8", "u-a", 8)), confirmed, true},
 		{"the registration not confirmed", build(), build(), func() bool { return false }, false},
 		{"central unreachable", failing, build(), confirmed, false},
 	} {
