@@ -259,8 +259,7 @@ const (
 
 // ConditionDelegated reports, on every grant of an assignment, whether its
 // backend holds the delegation (the ERI Delegate). The provider library
-// writes it: True once Delegate was answered, before it prepares the grant and
-// before Ready. The assignment becomes Active only once every one of its
+// writes it: True once Delegate was answered, before Ready. The assignment becomes Active only once every one of its
 // grants shows True. After that it is a report, and the assignment's phase is
 // what counts.
 //
