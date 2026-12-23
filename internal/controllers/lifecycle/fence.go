@@ -272,11 +272,13 @@ func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 // addrs: a lost host's Fence never fences them. They are a docker0 bridge, a
 // VIP or NAT address every host shares, or another host's address a host
 // claims; fencing them would cut off healthy hosts. instances are the central
-// instances, as their status.host and status.hostAddresses reflect their
+// instances, as their status.hostRef and status.hostAddresses reflect their
 // hosts; lostCells the UIDs of the ComputeCells that are Lost.
 //
-// A host is its cell (by UID) and status.host: self's is the lost one, and
-// an instance bound to no host shows none. A host is lost when one of its
+// A host is its cell (by UID) and the name in status.hostRef, which is there
+// from the binding on: a host may be lost before its computelet reported the
+// instance (status.host). Self's is the lost one, and an instance bound to no
+// host shows none. A host is lost when one of its
 // instances asks for recovery from a lost host (HostLossRequested, which its
 // cell sets for every instance of a lost host; a machine that terminated on
 // a live host says nothing of its host) or its cell is Lost. Another instance on self's
@@ -288,7 +290,10 @@ func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, 
 	}
 	type host struct{ cell, name string }
 	hostOf := func(inst *runtimev1alpha1.MachineInstance) host {
-		h := host{name: inst.Status.Host}
+		h := host{}
+		if inst.Status.HostRef != nil {
+			h.name = inst.Status.HostRef.Name
+		}
 		if inst.Spec.CellRef != nil {
 			h.cell = string(inst.Spec.CellRef.UID)
 		}

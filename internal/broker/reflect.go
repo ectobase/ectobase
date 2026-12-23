@@ -35,6 +35,8 @@ type HostFacts struct {
 	MigrationGroup string
 	Draining       bool
 	Addresses      []string
+	// Ref is the host they are of: the copy's spec.hostRef.
+	Ref *runtimev1alpha1.HostReference
 }
 
 // FactsOf returns h's facts: the live-migration capability when it is
@@ -122,7 +124,7 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 	if facts == nil {
 		facts = &HostFacts{
 			Capabilities: central.Status.HostCapabilities, MigrationGroup: central.Status.HostMigrationGroup,
-			Draining: central.Status.HostDraining, Addresses: central.Status.HostAddresses,
+			Draining: central.Status.HostDraining, Addresses: central.Status.HostAddresses, Ref: central.Status.HostRef,
 		}
 	}
 
@@ -131,7 +133,8 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 		apiequality.Semantic.DeepEqual(migration, central.Status.Migration) &&
 		slices.Equal(facts.Capabilities, central.Status.HostCapabilities) &&
 		facts.MigrationGroup == central.Status.HostMigrationGroup && facts.Draining == central.Status.HostDraining &&
-		slices.Equal(facts.Addresses, central.Status.HostAddresses) {
+		slices.Equal(facts.Addresses, central.Status.HostAddresses) &&
+		apiequality.Semantic.DeepEqual(facts.Ref, central.Status.HostRef) {
 		return nil
 	}
 	// Host and state are written even when empty, so a cleared host is
@@ -171,6 +174,9 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 	}
 	if facts.Draining {
 		status.WithHostDraining(true)
+	}
+	if facts.Ref != nil {
+		status.WithHostRef(runtimeac.HostReference().WithName(facts.Ref.Name).WithUID(facts.Ref.UID))
 	}
 	if len(facts.Addresses) > 0 {
 		status.WithHostAddresses(facts.Addresses...)

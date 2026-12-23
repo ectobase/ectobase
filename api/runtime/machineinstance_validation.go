@@ -142,6 +142,9 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	if inst.Status.Host != "" {
 		errs = append(errs, validateHostName(inst.Status.Host, status.Child("host"))...)
 	}
+	if ref := inst.Status.HostRef; ref != nil {
+		errs = append(errs, validateHostRef(*ref, status.Child("hostRef"))...)
+	}
 	switch inst.Status.State {
 	case "", InstanceStatePending, InstanceStateRunning, InstanceStateStopped, InstanceStateTerminated:
 	default:

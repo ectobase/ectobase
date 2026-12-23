@@ -280,7 +280,10 @@ func TestSharedHostAddresses(t *testing.T) {
 		inst := runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: name, UID: types.UID(name)},
 			Spec:       runtimev1alpha1.MachineInstanceSpec{CellRef: &runtimev1alpha1.CellObjectReference{Name: cell, UID: types.UID("uid-" + cell)}},
-			Status:     runtimev1alpha1.MachineInstanceStatus{Host: host, HostAddresses: addrs},
+			Status:     runtimev1alpha1.MachineInstanceStatus{HostAddresses: addrs},
+		}
+		if host != "" {
+			inst.Status.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: types.UID("uid-" + host)}
 		}
 		if lost {
 			inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost}}
@@ -332,6 +335,7 @@ func TestSharedHostAddresses(t *testing.T) {
 			want: []string{docker0},
 		},
 		{
+			// Neither shows status.host: their computelet never reported them.
 			name:   "another instance on the lost host, not asked to recover yet",
 			others: []runtimev1alpha1.MachineInstance{on("db.e1", "cell-a", "host-1", false, unique, docker0)},
 			want:   nil,

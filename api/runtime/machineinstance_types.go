@@ -83,6 +83,9 @@ type MachineInstanceStatus struct {
 	// No controller acts on it; a drain reaches the lifecycle controller as
 	// the MigrationRequested condition the hostwatch sets on the copy.
 	HostDraining bool
+	// HostRef is, on a central instance, the host the cell's copy is bound to,
+	// which the reflected host facts are of; set before Host.
+	HostRef *HostReference
 	// HostAddresses is, on a central instance, the broker's reflection of
 	// the bound host's storage-network addresses (Host status.addresses),
 	// kept once the Host is gone. The Fence of the instance's epoch

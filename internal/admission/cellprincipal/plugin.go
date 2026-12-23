@@ -285,12 +285,12 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	s := cur.Status.DeepCopy() // field by field: a status field added later is protected
 	want.Status.Host, want.Status.State, want.Status.Migration = s.Host, s.State, s.Migration
 	want.Status.HostCapabilities, want.Status.HostMigrationGroup = s.HostCapabilities, s.HostMigrationGroup
-	want.Status.HostDraining, want.Status.HostAddresses = s.HostDraining, s.HostAddresses
+	want.Status.HostDraining, want.Status.HostRef, want.Status.HostAddresses = s.HostDraining, s.HostRef, s.HostAddresses
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, s.Conditions, instanceConditions...)
 	return same(want, cur, old, append(fieldallow.ConditionPaths(instanceConditions...),
 		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "migration"),
 		fieldallow.Path("status", "hostCapabilities"), fieldallow.Path("status", "hostMigrationGroup"),
-		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostAddresses"))...)
+		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostRef"), fieldallow.Path("status", "hostAddresses"))...)
 }
 
 // cellStatus admits a write of the cell's own status: the registration,

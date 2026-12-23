@@ -764,8 +764,9 @@ func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alp
 // inst, while the copy is unknown or unbound.
 //
 // A Host that is not found keeps inst's last reflection of its capability,
-// group and addresses, and drains no more. Its addresses stay because a lost
-// host must stay fenceable: a HostLost Fence fences them. Decision: a Host
+// group and addresses, and of the host they are of, and drains no more. Its
+// addresses stay because a lost host must stay fenceable: a HostLost Fence
+// fences them. Decision: a Host
 // that is gone drains nothing; its instances are a matter for recovery, not
 // for a drain's migration, which needs the source host, so central must not
 // count them as a drain still to do.
@@ -778,12 +779,14 @@ func (r *Reconciler) hostFacts(ctx context.Context, inst, copied *runtimev1alpha
 		if apierrors.IsNotFound(err) {
 			return &HostFacts{
 				Capabilities: inst.Status.HostCapabilities, MigrationGroup: inst.Status.HostMigrationGroup,
-				Addresses: inst.Status.HostAddresses,
+				Addresses: inst.Status.HostAddresses, Ref: inst.Status.HostRef,
 			}, nil
 		}
 		return nil, fmt.Errorf("reading host %s: %w", copied.Spec.HostRef.Name, err)
 	}
-	return FactsOf(h), nil
+	facts := FactsOf(h)
+	facts.Ref = copied.Spec.HostRef
+	return facts, nil
 }
 
 // optimisticLockMsg is the apiserver's message for a write guarded by a

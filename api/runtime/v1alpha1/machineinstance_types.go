@@ -109,6 +109,12 @@ type MachineInstanceStatus struct {
 	// the MigrationRequested condition the hostwatch sets on the copy.
 	// +optional
 	HostDraining bool `json:"hostDraining,omitempty"`
+	// HostRef is, on a central instance, the broker's reflection of the host
+	// the cell's copy is bound to (its spec.hostRef): the host the reflected
+	// facts, hostAddresses above all, are of. It is there from the binding on,
+	// while host waits for the host's computelet: a host can be lost before.
+	// +optional
+	HostRef *HostReference `json:"hostRef,omitempty"`
 	// HostAddresses is, on a central instance, the broker's reflection of
 	// the bound host's storage-network addresses (Host status.addresses).
 	// A Host that is gone keeps its last reflection, as a lost host must

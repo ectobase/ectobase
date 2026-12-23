@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -207,8 +208,12 @@ func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine
 }
 
 // asBroker applies status to the central instance name, as the broker
-// reflects its cell copy, under the broker's field manager.
+// reflects its cell copy, under the broker's field manager. A copy that reports
+// a host is bound to it.
 func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
+	if status.Host != nil && *status.Host != "" && status.HostRef == nil {
+		status.WithHostRef(runtimeac.HostReference().WithName(*status.Host).WithUID(types.UID("uid-" + *status.Host)))
+	}
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
 	obj := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(status)

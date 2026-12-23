@@ -5575,6 +5575,12 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							Format:      "",
 						},
 					},
+					"hostRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostRef is, on a central instance, the broker's reflection of the host the cell's copy is bound to (its spec.hostRef): the host the reflected facts, hostAddresses above all, are of. It is there from the binding on, while host waits for the host's computelet: a host can be lost before.",
+							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
 					"hostAddresses": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -5630,7 +5636,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceExecution{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceExecution{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

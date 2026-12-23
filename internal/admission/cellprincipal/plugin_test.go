@@ -232,6 +232,7 @@ func TestMachineInstance(t *testing.T) {
 		{"migration", "status", func(i *runtimeapi.MachineInstance) { i.Status.Migration = &runtimeapi.InstanceMigrationStatus{} }, true},
 		{"host facts", "status", func(i *runtimeapi.MachineInstance) {
 			i.Status.HostCapabilities, i.Status.HostMigrationGroup, i.Status.HostDraining, i.Status.HostAddresses = []string{"x"}, "g", true, []string{"10.0.0.1"}
+			i.Status.HostRef = &runtimeapi.HostReference{Name: "h", UID: "h-uid"}
 		}, true},
 		{"Ready", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
 		{"Delivered", "status", cond(runtimev1alpha1.ConditionDelivered), true},

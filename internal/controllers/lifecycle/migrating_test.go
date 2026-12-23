@@ -39,6 +39,9 @@ type reflection struct {
 // reflectOnto applies r onto the central instance name as the broker.
 func reflectOnto(name string, r reflection) {
 	status := runtimeac.MachineInstanceStatus().WithHost(r.host).WithState(r.state).WithConditions(r.conditions...)
+	if r.host != "" {
+		status.WithHostRef(runtimeac.HostReference().WithName(r.host).WithUID(types.UID("uid-" + r.host)))
+	}
 	if r.live {
 		status.WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration)
 	}

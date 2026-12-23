@@ -33,6 +33,11 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// No controller acts on it; a drain reaches the lifecycle controller as
 	// the MigrationRequested condition the hostwatch sets on the copy.
 	HostDraining *bool `json:"hostDraining,omitempty"`
+	// HostRef is, on a central instance, the broker's reflection of the host
+	// the cell's copy is bound to (its spec.hostRef): the host the reflected
+	// facts, hostAddresses above all, are of. It is there from the binding on,
+	// while host waits for the host's computelet: a host can be lost before.
+	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
 	// HostAddresses is, on a central instance, the broker's reflection of
 	// the bound host's storage-network addresses (Host status.addresses).
 	// A Host that is gone keeps its last reflection, as a lost host must
@@ -105,6 +110,14 @@ func (b *MachineInstanceStatusApplyConfiguration) WithHostMigrationGroup(value s
 // If called multiple times, the HostDraining field is set to the value of the last call.
 func (b *MachineInstanceStatusApplyConfiguration) WithHostDraining(value bool) *MachineInstanceStatusApplyConfiguration {
 	b.HostDraining = &value
+	return b
+}
+
+// WithHostRef sets the HostRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostRef field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithHostRef(value *HostReferenceApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
+	b.HostRef = value
 	return b
 }
 

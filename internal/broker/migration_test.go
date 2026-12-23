@@ -129,6 +129,8 @@ var _ = Describe("host facts reflection", func() {
 			g.Expect(inst.Status.HostMigrationGroup).To(Equal("g1"))
 			g.Expect(inst.Status.HostDraining).To(BeFalse())
 			g.Expect(inst.Status.HostCapabilities).To(BeEmpty())
+			g.Expect(inst.Status.Host).To(BeEmpty(), "no computelet reported the instance")
+			g.Expect(inst.Status.HostRef).To(Equal(&runtimev1alpha1.HostReference{Name: host.Name, UID: host.UID}), "from the binding on")
 		}).Should(Succeed())
 
 		By("draining the Host, moving it to group g2 and letting it live-migrate, the copy untouched")
@@ -165,6 +167,7 @@ var _ = Describe("host facts reflection", func() {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(central.Get(ctx, key, inst)).To(Succeed())
 			g.Expect(inst.Status.HostAddresses).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
+			g.Expect(inst.Status.HostRef).To(Equal(&runtimev1alpha1.HostReference{Name: host.Name, UID: host.UID}), "with the host they are of")
 			g.Expect(inst.Status.HostMigrationGroup).To(Equal("g2"))
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})

@@ -1689,6 +1689,11 @@ func (in *MachineInstanceStatus) DeepCopyInto(out *MachineInstanceStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.HostRef != nil {
+		in, out := &in.HostRef, &out.HostRef
+		*out = new(HostReference)
+		**out = **in
+	}
 	if in.HostAddresses != nil {
 		in, out := &in.HostAddresses, &out.HostAddresses
 		*out = make([]string, len(*in))

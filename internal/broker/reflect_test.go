@@ -276,7 +276,8 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 		cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 5, later),
 		cond(runtimev1alpha1.ConditionPromoted, metav1.ConditionTrue, runtimev1alpha1.ReasonPromoted, 5, later))
 	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
-	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true, Addresses: []string{"10.0.0.1", "fd00::1"}}
+	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true, Addresses: []string{"10.0.0.1", "fd00::1"},
+		Ref: &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1"}}
 
 	got := CentralStatusWith(central, copied, facts, later)
 	if got == nil {
@@ -288,6 +289,9 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 	if !slices.Equal(got.Status.HostCapabilities, []string{runtimev1alpha1.HostCapabilityLiveMigration}) ||
 		*got.Status.HostMigrationGroup != "g1" || !*got.Status.HostDraining {
 		t.Errorf("host facts: %v %v %v", got.Status.HostCapabilities, got.Status.HostMigrationGroup, got.Status.HostDraining)
+	}
+	if ref := got.Status.HostRef; ref == nil || *ref.Name != "host-1" || *ref.UID != "h1" {
+		t.Errorf("host ref = %+v, want the host's", ref)
 	}
 	if !slices.Equal(got.Status.HostAddresses, []string{"10.0.0.1", "fd00::1"}) {
 		t.Errorf("host addresses = %v, want the host's", got.Status.HostAddresses)
@@ -336,6 +340,7 @@ func TestCentralStatusKeepsTheLastHostFactsWhileUnknown(t *testing.T) {
 	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
 	central.Status.HostCapabilities, central.Status.HostMigrationGroup = []string{runtimev1alpha1.HostCapabilityLiveMigration}, "g1"
 	central.Status.HostAddresses = []string{"10.0.0.1"}
+	central.Status.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1"}
 	if got := CentralStatusWith(central, copied, nil, later); got != nil {
 		t.Fatalf("unknown facts keep central's reflection: %+v", got)
 	}

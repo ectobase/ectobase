@@ -315,8 +315,14 @@ func TestValidateMachineInstance(t *testing.T) {
 				i.Status.HostCapabilities = []string{HostCapabilityLiveMigration}
 				i.Status.HostMigrationGroup = "rack-a"
 				i.Status.HostDraining = true
+				i.Status.HostRef = &HostReference{Name: "host-1", UID: "h1"}
 				i.Status.HostAddresses = []string{"10.0.0.1", "fd00:10::1"}
 			},
+		},
+		{
+			name:    "a reflected host without its incarnation",
+			mutate:  func(i *MachineInstance) { i.Status.HostRef = &HostReference{Name: "host-1"} },
+			wantErr: "status.hostRef.uid: Required value",
 		},
 		{
 			name:    "a host address that is a CIDR",
