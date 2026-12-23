@@ -243,7 +243,8 @@ func runtimeResource[E resource.Object, T resource.ObjectWithDeepCopy[E]](obj T)
 // through this apiserver's loopback client (no resourceVersion: read from
 // etcd, never a cache): NetworkAttachmentClassExists a GET of the class, so
 // a class created just before its Machine is always seen; GrantAssignment a
-// GET of a grant's instance, its UID and committed cell; CellPrincipalWrites
+// GET of a grant's instance, its UID, committed cell and, on an assignment,
+// its record of delegated subjects; CellPrincipalWrites
 // the fenced classification of cell principals. The informer
 // factory returned has no informers; the builder starts it.
 func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.SharedInformerFactory, []admission.PluginInitializer, error) {
@@ -272,6 +273,15 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 		i := grantassignment.Instance{UID: inst.UID}
 		if ref := inst.Spec.CellRef; ref != nil {
 			i.Cell = &runtimeapi.CellObjectReference{Name: ref.Name, UID: ref.UID}
+		}
+		if r := inst.Spec.Delegation; r != nil {
+			i.Delegation = &grantassignment.Delegation{Epoch: inst.Spec.Epoch, UpToEpoch: r.UpToEpoch}
+			if d := inst.Status.Delegation; d != nil && d.Subjects != nil {
+				i.Delegation.Subjects = &runtimeapi.DelegatedSubjects{}
+				if err := runtimev1alpha1.Convert_v1alpha1_DelegatedSubjects_To_runtime_DelegatedSubjects(d.Subjects, i.Delegation.Subjects, nil); err != nil {
+					return grantassignment.Instance{}, false, err
+				}
+			}
 		}
 		return i, true, nil
 	}

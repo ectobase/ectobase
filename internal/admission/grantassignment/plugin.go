@@ -8,6 +8,13 @@
 // spec.cellRef is set only to that instance's committed cell, by name and
 // UID, the instance identified by UID. With cellRef and instanceUID set
 // once (validation), a grant never reaches a cell its instance is not on.
+//
+// A grant that delegates epochs (spec.delegation) is created only for a
+// subject its assignment has on record (status.delegation.subjects), at the
+// recorded epochs, and an assignment gets no other grant. The assignment is
+// read live, so a create that is admitted names a subject the record had: its
+// Fence, a copy of the record, covers it, unless the entry was released
+// before, and then the backend ended those epochs.
 package grantassignment
 
 import (
@@ -15,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,6 +31,8 @@ import (
 	"k8s.io/apiserver/pkg/admission"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 )
 
 // PluginName is the admission plugin's name.
@@ -33,6 +43,15 @@ type Instance struct {
 	UID types.UID
 	// Cell is the instance's committed cell, nil while unplaced.
 	Cell *runtimeapi.CellObjectReference
+	// Delegation is set on an assignment: its range, and its record.
+	Delegation *Delegation
+}
+
+// Delegation is what an assignment delegates.
+type Delegation struct {
+	// Epoch and UpToEpoch are the assignment's, and every interface's.
+	Epoch, UpToEpoch int64
+	Subjects         *runtimeapi.DelegatedSubjects
 }
 
 // Lookup reads instance namespace/name; found is false if there is none.
@@ -111,6 +130,11 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return nil // nothing to check: instanceUID and an unchanged cellRef are validation's (set once)
 	}
 	inst, found, err := p.instance(ctx, a.GetNamespace(), name)
+	if err == nil && found && inst.UID == uid && create {
+		if err := recorded(a.GetObject(), inst.Delegation); err != nil {
+			return admission.NewForbidden(a, fmt.Errorf("instance %s: %w", name, err))
+		}
+	}
 	switch {
 	case err != nil:
 		return apierrors.NewInternalError(fmt.Errorf("reading the grant's instance: %w", err))
@@ -141,4 +165,58 @@ func describeCell(ref *runtimeapi.CellObjectReference) string {
 		return "none"
 	}
 	return fmt.Sprintf("%s (%s)", ref.Name, ref.UID)
+}
+
+// recorded checks the grant obj, being created, against the delegation d of
+// its instance, nil if that is no assignment.
+func recorded(obj any, d *Delegation) error {
+	var delegation *runtimeapi.EpochDelegation
+	switch g := obj.(type) {
+	case *runtimeapi.NetworkAttachment:
+		delegation = g.Spec.Delegation
+	case *runtimeapi.VolumeAttachment:
+		delegation = g.Spec.Delegation
+	}
+	switch {
+	case delegation == nil && d == nil:
+		return nil
+	case d == nil:
+		return errors.New("it is no assignment, so its grants delegate no epochs")
+	case delegation == nil:
+		return errors.New("it is an assignment, whose grants all delegate their epochs")
+	}
+	subjects := d.Subjects
+	if subjects == nil {
+		subjects = &runtimeapi.DelegatedSubjects{}
+	}
+	switch g := obj.(type) {
+	case *runtimeapi.NetworkAttachment:
+		plugin := g.Labels[runtimev1alpha1.LabelProvider]
+		if ref := g.Spec.PluginRef; ref != nil {
+			plugin = ref.Name
+		}
+		for _, p := range subjects.Plugins {
+			if p.Plugin != plugin || !slices.Contains(p.Interfaces, g.Spec.Interface) {
+				continue
+			}
+			if g.Spec.Epoch != d.Epoch || delegation.UpToEpoch != d.UpToEpoch {
+				return fmt.Errorf("interface %s is recorded with epochs %d to %d, not %d to %d", g.Spec.Interface, d.Epoch, d.UpToEpoch, g.Spec.Epoch, delegation.UpToEpoch)
+			}
+			return nil
+		}
+		return fmt.Errorf("interface %s of plugin %s is not in its record", g.Spec.Interface, plugin)
+	case *runtimeapi.VolumeAttachment:
+		uid, pool := g.Labels[storagev1alpha1.LabelVolumeUID], g.Labels[storagev1alpha1.LabelVolumePool]
+		for _, v := range subjects.Volumes {
+			if string(v.VolumeUID) != uid || v.Pool != pool {
+				continue
+			}
+			if epoch := v.UpToEpoch - runtimeapi.DelegatedEpochs; g.Spec.Epoch != epoch || delegation.UpToEpoch != v.UpToEpoch {
+				return fmt.Errorf("volume %s is recorded with epochs %d to %d, not %d to %d", uid, epoch, v.UpToEpoch, g.Spec.Epoch, delegation.UpToEpoch)
+			}
+			return nil
+		}
+		return fmt.Errorf("volume %s in pool %s is not in its record", uid, pool)
+	}
+	return nil
 }

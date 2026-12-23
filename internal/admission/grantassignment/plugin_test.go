@@ -18,6 +18,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/ectobase/ectobase/api/runtime"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/admission/grantassignment"
 )
 
@@ -161,4 +162,69 @@ func cellRef(s string) *runtime.CellObjectReference {
 	}
 	name, uid, _ := strings.Cut(s, "/")
 	return &runtime.CellObjectReference{Name: name, UID: types.UID(uid)}
+}
+
+// TestDelegatedGrants: a grant that delegates epochs is created only for a
+// subject its assignment has on record, with the recorded epochs.
+func TestDelegatedGrants(t *testing.T) {
+	const w = int64(runtime.DelegatedEpochs)
+	instances := map[string]grantassignment.Instance{
+		"active": {UID: "i"},
+		"bare":   {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w}},
+		"web": {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w, Subjects: &runtime.DelegatedSubjects{
+			Volumes: []runtime.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + w}},
+			Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+		}}},
+	}
+	p := grantassignment.New()
+	p.SetInstance(func(_ context.Context, _, name string) (grantassignment.Instance, bool, error) {
+		i, ok := instances[name]
+		return i, ok, nil
+	})
+	upTo := func(e int64) *runtime.EpochDelegation {
+		if e == 0 {
+			return nil
+		}
+		return &runtime.EpochDelegation{UpToEpoch: e}
+	}
+	na := func(instance, iface, plugin string, epoch, end int64) *runtime.NetworkAttachment {
+		return &runtime.NetworkAttachment{Spec: runtime.NetworkAttachmentSpec{InstanceName: instance, InstanceUID: "i", Interface: iface, Epoch: epoch,
+			PluginRef: &runtime.NetworkPluginReference{Name: plugin}, Delegation: upTo(end)}}
+	}
+	va := func(instance, uid, pool string, epoch, end int64) *runtime.VolumeAttachment {
+		return &runtime.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{storagev1alpha1.LabelVolumeUID: uid, storagev1alpha1.LabelVolumePool: pool}},
+			Spec:       runtime.VolumeAttachmentSpec{InstanceName: instance, InstanceUID: "i", Volume: "root", Epoch: epoch, Delegation: upTo(end)}}
+	}
+	for _, tc := range []struct {
+		name string
+		obj  kruntime.Object
+		want string // "" is admitted
+	}{
+		{"a recorded interface", na("web", "eth0", "evpn", 3, 3+w), ""},
+		{"a recorded volume", va("web", "v1", "ssd", 7, 7+w), ""},
+		{"an interface not recorded", na("web", "eth1", "evpn", 3, 3+w), "is not in its record"},
+		{"an interface of another plugin", na("web", "eth0", "bridge", 3, 3+w), "is not in its record"},
+		{"an interface at another epoch", na("web", "eth0", "evpn", 4, 4+w), "is recorded with epochs 3 to"},
+		{"a volume not recorded", va("web", "v2", "ssd", 7, 7+w), "is not in its record"},
+		{"a volume in another pool", va("web", "v1", "hdd", 7, 7+w), "is not in its record"},
+		{"a volume at an earlier range", va("web", "v1", "ssd", 6, 6+w), "is recorded with epochs 7 to"},
+		{"a volume at the Machine's epoch", va("web", "v1", "ssd", 3, 3+w), "is recorded with epochs 7 to"},
+		{"nothing recorded yet", na("bare", "eth0", "evpn", 3, 3+w), "is not in its record"},
+		{"an assignment's grant that delegates nothing", na("web", "eth0", "evpn", 3, 0), "whose grants all delegate"},
+		{"an active instance's grant that delegates", va("active", "v1", "ssd", 7, 7+w), "it is no assignment"},
+		{"an active instance's grant", va("active", "v1", "ssd", 7, 0), ""},
+	} {
+		kind, resource := "NetworkAttachment", "networkattachments"
+		if _, ok := tc.obj.(*runtime.VolumeAttachment); ok {
+			kind, resource = "VolumeAttachment", "volumeattachments"
+		}
+		err := p.Validate(context.Background(), attrs(tc.obj, nil, kind, resource, "controller"), nil)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.name, err)
+		case tc.want != "" && (!apierrors.IsForbidden(err) || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: %v, want forbidden: %s", tc.name, err, tc.want)
+		}
+	}
 }
