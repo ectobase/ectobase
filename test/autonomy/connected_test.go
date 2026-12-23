@@ -1,0 +1,303 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package autonomy_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// The epochs of a new delegated Machine: central gives it assigned, its cell
+// uses those up to lastLocal, and nextAssigned is central's next one.
+const (
+	assigned     = int64(1)
+	lastLocal    = assigned + runtimev1alpha1.DelegatedEpochs
+	nextAssigned = lastLocal + 1
+)
+
+var _ = Describe("a delegated Machine while central is connected", func() {
+	// replaced checks that central ended the first assignment with one Fence and
+	// that the Machine runs under the next one, and returns where.
+	replaced := func(ctx context.Context, m *machine) *placement {
+		GinkgoHelper()
+		p := m.runsAt(ctx, nextAssigned+1)
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m.Machine), got)).To(Succeed())
+			g.Expect(got.Status.Epoch).To(Equal(nextAssigned))
+			g.Expect(got.Status.Host).To(Equal(p.name))
+			fences := central.fences(ctx, g, m)
+			g.Expect(fences).To(HaveLen(1))
+			g.Expect(fences[0].Spec.Epoch).To(Equal(assigned))
+			g.Expect(fences[0].Spec.DelegatedUpToEpoch).To(Equal(lastLocal))
+			g.Expect(fences[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+		}).Should(Succeed())
+		return p
+	}
+
+	It("is recovered from a lost host by its cell, and central decides nothing", func(ctx SpecContext) {
+		m := newMachine(ctx, "connected", delegatedClass)
+		first := m.starts(ctx)
+		before := central.assignments(ctx, Default, m)[0]
+		first.lose()
+		second := m.runsAt(ctx, first.epoch+1)
+		Expect(second.name).NotTo(Equal(first.name))
+		first.refused(ctx)
+		m.takeover(ctx, before, second)
+		Expect(m.cellFences(ctx, Default)).To(Equal([]string{"2 HostLost"}))
+		first.back(ctx)
+		m.remove(ctx)
+	})
+
+	It("gets a volume back that was taken from it, and keeps it when its cell recovers it", func(ctx SpecContext) {
+		m := newMachine(ctx, "returned", delegatedClass)
+		first := m.starts(ctx)
+		data := newVolume(ctx, "returned-data")
+		id, boot := string(data.UID), m.Spec.Volumes[0]
+		attach := func(list ...computev1alpha1.MachineVolume) {
+			GinkgoHelper()
+			raw, err := json.Marshal(map[string]any{"spec": map[string]any{"volumes": list}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(central.Patch(ctx, m.DeepCopy(), client.RawPatch(types.MergePatchType, raw))).To(Succeed())
+		}
+		// attached waits until the storage backend gives the volume to the host
+		// of p, for that execution, and returns the id of its attachment.
+		attached := func(p *placement) (disk string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				x := m.instance(ctx, g, p.epoch)
+				g.Expect(x.Spec.Volumes).To(HaveLen(2))
+				g.Expect(meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+				a := &runtimev1alpha1.VolumeAttachment{}
+				g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: x.Namespace, Name: x.Spec.Volumes[1].AttachmentName}, a)).To(Succeed())
+				disk = a.BackendAttachmentID()
+				g.Expect(volumes.Usable(disk)).To(BeTrue())
+				g.Expect(volumes.Authorization(disk).GetHost().GetName()).To(Equal(p.name))
+				g.Expect(p.running(ctx, g)).To(ConsistOf(p.vm))
+			}).WithTimeout(recoveryTimeout).Should(Succeed())
+			return disk
+		}
+		refused := func(disk string) {
+			GinkgoHelper()
+			publish := of(calls, "Publish", func(r *volumeruntimev1alpha1.PublishRequest) bool { return r.GetAttachmentId() == disk })
+			Expect(publish).NotTo(BeEmpty())
+			_, err := rawVolumes.Publish(ctx, publish[0].req.(*volumeruntimev1alpha1.PublishRequest))
+			Expect(err).To(HaveOccurred(), "the attachment of before")
+			Expect(volumes.Usable(disk)).To(BeFalse())
+		}
+
+		By("adding it")
+		with := computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: data.Name}}
+		attach(boot, with)
+		before := attached(first)
+		old := volumes.Delegation(id)
+
+		By("taking it away")
+		attach(boot)
+		Eventually(func(g Gomega) {
+			g.Expect(volumes.Delegation(id).Ended).To(BeTrue())
+			g.Expect(volumes.Usable(before)).To(BeFalse())
+			g.Expect(m.instance(ctx, g, first.epoch).Spec.Volumes).To(HaveLen(1))
+			g.Expect(first.running(ctx, g)).To(ConsistOf(first.vm), "it runs on without it")
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
+
+		By("adding it again")
+		attach(boot, with)
+		again := attached(first)
+		Expect(again).NotTo(Equal(before))
+		Expect(volumes.Delegation(id).BaseEpoch).To(BeNumerically(">", old.UpToEpoch), "a range of its own")
+		refused(before)
+
+		By("losing its host")
+		first.lose()
+		second := m.runsAt(ctx, first.epoch+1)
+		Expect(attached(second)).To(Equal(following(again)))
+		refused(again)
+		first.back(ctx)
+		m.remove(ctx)
+		gone(ctx, data)
+	})
+
+	It("goes by central's decision when that revokes the delegation in the middle of a recovery", func(ctx SpecContext) {
+		m := newMachine(ctx, "revoked", delegatedClass)
+		first := m.starts(ctx)
+
+		By("a recovery whose new epoch is about to reach the storage backend")
+		release := volumes.HoldCall("Publish", m.volume)
+		defer release()
+		first.lose()
+		// The provider gives the held call up after its CallTimeout; the backend
+		// still has it. (It repeats the calls of the old epoch too, so any held
+		// Publish would not do.)
+		var late []backendCall
+		Eventually(func() []backendCall {
+			late = of(calls, "Publish", func(r *volumeruntimev1alpha1.PublishRequest) bool {
+				return r.GetAttachmentId() == following(first.disk)
+			})
+			return late
+		}).WithTimeout(recoveryTimeout).ShouldNot(BeEmpty())
+		Expect(status.Code(late[0].err)).To(Equal(codes.DeadlineExceeded))
+		Expect(m.epoch(ctx, Default)).To(Equal(first.epoch + 1))
+
+		By("the operator having central recover the Machine")
+		m.recover(ctx, assigned)
+		Eventually(func(g Gomega) {
+			g.Expect(central.fences(ctx, g, m)).To(ConsistOf(Satisfy(func(f runtimev1alpha1.Fence) bool { return lifecycle.Complete(&f) })))
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
+
+		By("the call of the revoked epoch arriving late")
+		release()
+		replaced(ctx, m)
+		_, err := rawVolumes.Publish(ctx, late[0].req.(*volumeruntimev1alpha1.PublishRequest))
+		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonDelegatedToAnother), "%v", err)
+		Consistently(func(g Gomega) { g.Expect(m.epoch(ctx, g)).To(Equal(nextAssigned + 1)) }).WithTimeout(settle).Should(Succeed())
+		first.back(ctx)
+		m.remove(ctx)
+	})
+
+	It("stays revoked where one backend has confirmed it, across a restart of central's controllers", func(ctx SpecContext) {
+		m := newMachine(ctx, "partial", delegatedClass)
+		first := m.starts(ctx)
+
+		By("a revocation that the network backend does not take")
+		network.FailCall("Fence", m.nic(), status.Error(codes.Unavailable, "the fabric is away"))
+		defer network.FailCall("Fence", m.nic(), nil)
+		m.recover(ctx, assigned)
+		partial := func(g Gomega) {
+			list := central.assignments(ctx, g, m)
+			g.Expect(list).To(HaveLen(1), "no new assignment")
+			g.Expect(list[0].Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseRevoking))
+			g.Expect(list[0].Spec.Epoch).To(Equal(assigned))
+			g.Expect(volumes.Delegation(m.volume).Ended).To(BeTrue(), "the storage backend has ended it")
+			g.Expect(volumes.Delegation(m.volume).UpToEpoch).To(Equal(lastLocal))
+			g.Expect(network.Delegation(m.subject()).Ended).To(BeFalse())
+			g.Expect(volumes.Usable(first.disk)).To(BeFalse())
+		}
+		Eventually(partial).WithTimeout(recoveryTimeout).Should(Succeed())
+		fence := central.fences(ctx, Default, m)
+		Expect(fence).To(HaveLen(1))
+
+		By("the controllers restarting")
+		central.stopControllers()
+		central.startControllers()
+		Consistently(partial).WithTimeout(2 * settle).Should(Succeed())
+		publish := of(calls, "Publish", func(r *volumeruntimev1alpha1.PublishRequest) bool { return r.GetAttachmentId() == first.disk })[0]
+		_, err := rawVolumes.Publish(ctx, publish.req.(*volumeruntimev1alpha1.PublishRequest))
+		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonDelegationEnded), "%v", err)
+
+		By("the network backend coming back")
+		network.FailCall("Fence", m.nic(), nil)
+		replaced(ctx, m)
+		Expect(central.fences(ctx, Default, m)[0].UID).To(Equal(fence[0].UID))
+		m.remove(ctx)
+	})
+
+	It("is not moved by its cell past the last epoch of the range, and central shows it", func(ctx SpecContext) {
+		m := newMachine(ctx, "used-up", delegatedClass)
+		first := m.starts(ctx)
+
+		// Nobody waits for 1000 recoveries: the record in the cell's etcd is set
+		// to the last epoch but one. All that follows is the product's doing. The
+		// backends still have the holder of before, so that epoch gets no access;
+		// the cell fences it and takes the last one.
+		skipTo(ctx, m, lastLocal-1)
+		last := m.runsAt(ctx, lastLocal)
+		usedUp := func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m.Machine), got)).To(Succeed())
+			for where, conditions := range map[string][]metav1.Condition{
+				"cell": m.assignment(ctx, g).Status.Conditions, "central's assignment": central.assignments(ctx, g, m)[0].Status.Conditions, "the Machine": got.Status.Conditions,
+			} {
+				c := meta.FindStatusCondition(conditions, runtimev1alpha1.ConditionLocalEpochsAvailable)
+				g.Expect(c).NotTo(BeNil(), where)
+				g.Expect(c.Status).To(Equal(metav1.ConditionFalse), where)
+				g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonLocalEpochsUsedUp), where)
+				g.Expect(c.Message).To(ContainSubstring("central has to"), where)
+			}
+		}
+		Eventually(usedUp).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(first.running(ctx, g)).NotTo(ContainElement(first.vm)) }).WithTimeout(recoveryTimeout).Should(Succeed())
+
+		By("the storage backend refusing an epoch above the range")
+		beyond := proto.CloneOf(of(calls, "Publish", func(r *volumeruntimev1alpha1.PublishRequest) bool { return r.GetAttachmentId() == last.disk })[0].req.(*volumeruntimev1alpha1.PublishRequest))
+		beyond.AttachmentId = following(last.disk)
+		beyond.Epoch++
+		_, err := rawVolumes.Publish(ctx, beyond)
+		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonDelegatedRangeExceeded), "%v", err)
+
+		By("its host being lost")
+		fences := m.cellFences(ctx, Default)
+		last.lose()
+		Eventually(func(g Gomega) { g.Expect(last.lost(ctx, g)).To(BeTrue()) }).WithTimeout(recoveryTimeout).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(m.epoch(ctx, g)).To(Equal(lastLocal))
+			g.Expect(m.cellFences(ctx, g)).To(Equal(fences))
+			usedUp(g)
+		}).WithTimeout(settle).Should(Succeed())
+
+		By("the operator having central recover it, which gives it a new range")
+		m.recover(ctx, assigned)
+		replaced(ctx, m)
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m.Machine), got)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(got.Status.Conditions, computev1alpha1.ConditionLocalEpochsAvailable)).To(BeTrue())
+		}).Should(Succeed())
+		last.back(ctx)
+		m.remove(ctx)
+	})
+})
+
+// skipTo sets the epoch that the cell has on record for m, and those of its
+// volumes with it, directly in the cell's etcd: the API lets nobody skip one.
+func skipTo(ctx context.Context, m *machine, epoch int64) {
+	GinkgoHelper()
+	etcd, a := cell.Etcd(), m.assignment(ctx, Default)
+	resp, err := etcd.Get(ctx, "/registry/", clientv3.WithPrefix(), clientv3.WithKeysOnly())
+	Expect(err).NotTo(HaveOccurred())
+	key := ""
+	for _, kv := range resp.Kvs {
+		if k := string(kv.Key); strings.Contains(k, "machineinstances") && strings.HasSuffix(k, "/"+a.Namespace+"/"+a.Name) {
+			key = k
+		}
+	}
+	Expect(key).NotTo(BeEmpty())
+	Eventually(func(g Gomega) {
+		got, err := etcd.Get(ctx, key)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(got.Kvs).To(HaveLen(1))
+		stored := &runtimev1alpha1.MachineInstance{}
+		g.Expect(json.Unmarshal(got.Kvs[0].Value, stored)).To(Succeed())
+		x := stored.Status.Execution
+		for i := range x.Subjects.Volumes {
+			x.Subjects.Volumes[i].UpToEpoch += epoch - x.Epoch
+		}
+		x.Epoch = epoch
+		raw, err := json.Marshal(stored)
+		g.Expect(err).NotTo(HaveOccurred())
+		put, err := etcd.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision(key), "=", got.Kvs[0].ModRevision)).Then(clientv3.OpPut(key, string(raw))).Commit()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(put.Succeeded).To(BeTrue())
+	}).WithTimeout(10 * time.Second).Should(Succeed())
+}
