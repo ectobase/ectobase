@@ -171,7 +171,7 @@ CA never authenticates, even for a host of the same name. Each Secret holds
 | `cell.schedulerSecret` (`ectobase-cell-scheduler`) | the cell scheduler | `ectobase:cell-scheduler` | exactly `ectobase:cell-scheduler` |
 | `cell.controllerManagerSecret` (`ectobase-cell-controller-manager`) | the cell controller manager | `ectobase:cell-controller-manager` | exactly `ectobase:cell-controller-manager` |
 | `ectobase-hypervisor-<host>`, per `cell.hosts` entry | the host's computelet; one IP SAN per storage address | `system:hypervisor:<host>` | exactly `ectobase:hypervisors` |
-| (kept by the operator) | a provider that serves the cell's own executions: `<enforcer>` is its name on a Fence, `volumepool/<pool>` or the network plugin's | `system:provider:<enforcer>` | exactly `ectobase:cell-providers` |
+| the provider's, in central ([below](#a-provider-that-serves-cells-directly)) | a provider that serves the cell's own executions: `<enforcer>` is its name on a Fence, `volumepool/<pool>` or the network plugin's | `system:provider:<enforcer>` | exactly `ectobase:cell-providers` |
 | (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
 
 A host's certificate names its storage addresses as IP SANs, and the cell
@@ -181,7 +181,7 @@ runs each computelet with exactly its entry's `storageAddresses` as
 `--storage-address`; issue its certificate for the same. `hack/cellpki`
 issues a cell's certificates for the kind smoke test (`go run
 ./hack/cellpki --out DIR --server URL --san IP --host NAME=IP,...`, and
-`--provider ENFORCER` for a provider);
+`--provider ENFORCER` for a provider, with its kubeconfig);
 production installers issue their own with the same rules
 (`internal/cellpki`).
 
@@ -500,7 +500,9 @@ other cell's; they cannot be changed, and a cell without them has no address
 fenced. A cell created with ranges that contain an address a standing Fence of
 another cell names is refused until that Fence is gone. A range proves that an
 address is in the cell's administrative domain, not that the cell disclosed
-every address through which an old writer reaches the storage.
+every address through which an old writer reaches the storage. A provider that
+serves the cell directly has its own copy of the ranges: see [A provider that
+serves cells directly](#a-provider-that-serves-cells-directly).
 
 The Fence of a lost host therefore says `hostExclusionRequired`. A provider
 that cannot establish from the addresses that the host is cut off reports
@@ -1256,6 +1258,175 @@ and is `Enforced` either way.
 A host that a provider cut off is not Ready for that provider until its
 fence ends: it takes no new Machine that needs the provider, even once it is
 back. When the fence ends is the provider's to say.
+
+### A provider that serves cells directly
+
+By default a provider talks to central only, and a cell gets its volumes and
+interfaces through central's grants. A provider can also serve cells
+directly (`--cells-config` of `ectobase-volumeprovider` and
+`ectobase-networkprovider`; `cells` in the values of the Ceph and the evpn
+chart). It then serves the grants and Fences of the Machines that central
+delegated to a cell, over the cell's own API, also while central is away. Its
+backend has to advertise delegation for that, which the charts switch on with
+`enableDelegation` (false by default; leave it so until the provider's
+documentation says that it is supported).
+
+Each cell is one entry:
+
+```yaml
+cells:
+  - name: cell-a                     # its ComputeCell
+    uid: 6e6a4a1c-…                  # the ComputeCell's metadata.uid in central
+    hostRanges: [10.1.0.0/24]        # as in the ComputeCell
+    kubeconfigSecret: ceph-a-cell-a  # in ectobase-providers
+```
+
+The render fails without a name, a UID, ranges or a Secret, and for two cells
+with the same one of the first three. The provider also refuses overlapping
+ranges, and then does not start. A change of `cells` restarts it.
+
+**Which cell a call is for** is decided by this configuration, never by what
+the cell says: the UID goes into every call the provider makes for the cell.
+
+**The certificate.** In each cell the provider is `system:provider:<enforcer>`
+in the group `ectobase:cell-providers`, by a client certificate of that cell's
+CA ([A cell](#a-cell)). The enforcer is `volumepool/<pool>` or the network
+plugin's name, so every pool has its own certificate in every cell. The Secret
+holds the key `kubeconfig` and the files it names, relative to it (`ca.crt`,
+`tls.crt`, `tls.key`). They are mounted, so replace the Secret to renew a
+certificate: the provider takes it up within a few minutes (the kubelet
+updates the mounted files, and an open connection reads them again every five
+minutes), without a restart. Keep the old certificate valid for that long: a
+cell that refuses it earlier is not served until then. A kubeconfig that has the
+certificate inside is read again only for a new connection to the cell. A cell
+whose Secret is missing or broken is not served until it is there; the others
+and central go on.
+
+**The ranges exist twice**, in `ComputeCell.spec.hostRanges` and in the
+provider's values. Both are written by an operator, and no template reads one
+from the other: central and the provider each hold to their own, so an error
+or an intruder on one side does not widen the other. They have to agree. If
+they do not, nothing is cut off that should not be, but the cell's Machines
+stop recovering:
+
+| An address of a host of the cell is in | What happens |
+|---|---|
+| both | it is fenced when the host is lost |
+| the ComputeCell's ranges only | the provider refuses it: the host is not Ready for the provider in the cell, volumes are not authorized there, and a Fence that names it is `Failed`. Each message names the address |
+| the provider's ranges only | central uses no such address. A lost host whose exclusion needs one is not recovered by central until an operator confirms the exclusion |
+| neither | both of these |
+
+A range shows that an address is in the cell's administrative domain. It does
+not show that the cell named every address through which an old writer reaches
+the storage.
+
+`hostRanges` of a ComputeCell are set when it is created and never change, and
+no two cells' overlap. Choose them so that the cell can grow. A ComputeCell
+without any is allowed; no address of its hosts is ever used, so a lost host
+of it is not cut off by address.
+
+**The network.** The provider connects to each cell's API, and nothing of the
+cell connects to the provider. On the cell's side `cell.networkPolicy` limits
+who reaches the cell-apiserver: `providers` and `nodes` are lists of CIDRs, and
+each opens the cell-apiserver's port and nothing else of the cell. A NodePort
+with `externalTrafficPolicy: Cluster` shows every client with a node's address;
+set `cell.service.externalTrafficPolicy: Local` if the policy is to tell them
+apart, with a `cell.server` that names the node of the cell-apiserver. On the
+provider's side `egressPolicy` limits the provider to its cells' APIs
+(`cells[].api`) and the `others` you list. It is off by default, since a policy
+without Ceph or central in it cuts the provider off, and it does not apply to
+the evpn controller while that runs in its node's network
+(`controller.hostNetwork`, the default). Both need a network plugin that
+enforces NetworkPolicies.
+
+**One process or several.** By default one process serves all cells of a pool
+or plugin. What that has to guarantee, each on its own:
+
+| Guarantee | With one process for several cells |
+|---|---|
+| a cell acts only on what central delegated to it | required |
+| one writer per volume | required |
+| a cell fences only addresses in its own ranges | required |
+| the content of a request is bounded, and a malformed one stops only itself | required |
+| a cell that sends many requests for long does not slow down the others | not yet |
+| the others stay available when the shared provider, backend or network fails | no |
+
+For **Ceph** a further release of the chart can serve some of the cells in a
+process of its own. Whether that is supported depends on the provider's tests:
+several processes on one Ceph pool must keep every rule of delegation. Until
+its documentation says so, do not use it, least of all to separate cells that
+do not trust each other. Separate processes still share the Ceph cluster, its
+locks and its blocklist. In the further release, give the pool the same
+`flags`, its own `cells`, and `serviceAccount: <first
+release>-volumeprovider-<name>`, and set `volumeplugin.enabled: false`. It then
+runs as the identity that the first release registered and registers nothing
+itself; a second registration would take the pool from the first. In central
+all processes of the pool stand in one election, and any of them may lead. In
+a cell only those that list it elect. List each cell in one release.
+
+For **evpn** one process per cell is not supported: everything of its
+controller runs inside one election. `controller.replicas` adds standbys with
+the same configuration. The controller's own state (FabricSubjects, the
+FabricEpoch, its election Lease) is in central's kube-apiserver by default, so
+a cell recovers a Machine without central's ectobase API, but not without that
+kube-apiserver. `controller.state.kubeconfigSecret` names another API server
+for it. The chart then puts what that one needs into the ConfigMap
+`<release>-controller-state`, for you to apply there. Decide it at the first
+install: moving the state is not supported, and the controller refuses to
+start on an empty state while central still has one.
+
+### Adding a cell that providers serve directly
+
+1. **Choose the ranges** of the storage addresses that the cell's hosts have
+   and will have. They must not overlap another cell's.
+
+2. **Create the ComputeCell** in central, with the ranges; they cannot be
+   added later.
+
+   ```yaml
+   apiVersion: compute.ectobase.dev/v1alpha1
+   kind: ComputeCell
+   metadata: {name: cell-a}
+   spec:
+     lifecycle: Cordoned          # Active once step 6 is done
+     hostRanges: [10.1.0.0/24]
+   ```
+
+3. **Read its UID**. A ComputeCell that is deleted and created again is another
+   cell, with another UID.
+
+   ```
+   kubectl get computecell cell-a -o jsonpath='{.metadata.uid}'
+   ```
+
+4. **Install the cell**: its certificates, its [credentials for
+   central](#the-broker-and-its-credentials) and its [chart](#a-cell).
+   `cell.hosts[].storageAddresses` must be in the ranges. With
+   `cell.networkPolicy`, list where the providers connect from.
+
+5. **Issue the providers' certificates** with the cell's CA, one for each pool
+   and plugin, and put each into a Secret in central. With the files of
+   `hack/cellpki --provider volumepool/ceph-a`:
+
+   ```
+   kubectl -n ectobase-providers create secret generic ceph-a-cell-a \
+     --from-file=kubeconfig=provider-volumepool-ceph-a.kubeconfig --from-file=ca.crt \
+     --from-file=tls.crt=provider-volumepool-ceph-a.crt --from-file=tls.key=provider-volumepool-ceph-a.key
+   ```
+
+6. **Add the cell to the providers' values**, with the UID of step 3 and the
+   ranges of step 1, and upgrade their releases. The provider restarts, and
+   then renews its Lease in the cell:
+
+   ```
+   kubectl --kubeconfig <cell admin> -n ectobase-election get lease volume-pool.ceph-a
+   ```
+
+   Without that Lease, look at the provider's log: it names the cell and what
+   is wrong. Then set the ComputeCell's `lifecycle` to `Active`.
+
+To remove a cell, retire and delete its ComputeCell first ([Cells](#cells)),
+then take it out of the providers' values.
 
 ## RBAC
 
