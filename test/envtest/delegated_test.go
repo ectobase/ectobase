@@ -96,6 +96,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 
 	BeforeAll(func() {
 		d := testenv.StartDelegates(ctx, central, centralCfg, "delegates")
+		d.AfterPlacement() // the real scheduler runs here
 		d.Pool(ctx, delegatedPool)
 		d.Plugin(ctx, delegatedPlugin)
 		Expect(central.Create(ctx, &computev1alpha1.MachineClass{

@@ -31,7 +31,9 @@ import (
 type DelegateStep string
 
 const (
-	// StepDelegate answers a base grant: Constrained, and Delegated=True.
+	// StepDelegate answers a base grant: Delegated=True, and Ready once it is
+	// placed. Before it a grant is Constrained, and an interface's has its
+	// context.
 	StepDelegate DelegateStep = "Delegate"
 	// StepRelease drops the provider's finalizer of a base grant being deleted.
 	StepRelease DelegateStep = "Release"
@@ -54,6 +56,7 @@ type Delegates struct {
 	pools    []string
 	plugins  []string
 	stopped  map[string]bool // provider Leases no longer renewed
+	placed   bool            // see AfterPlacement
 	hold     func(DelegateStep, client.Object) bool
 	renewals int
 }
@@ -144,6 +147,15 @@ func (d *Delegates) Runs(name string, runs bool) {
 	d.stopped[name] = !runs
 }
 
+// AfterPlacement makes d wait for an interface's grant to be placed before it
+// delegates it, as the network library does: Prepare comes first, and needs
+// the cell. Without it d does not wait, for suites that run no scheduler.
+func (d *Delegates) AfterPlacement() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.placed = true
+}
+
 // Hold makes d leave out every step that hold names; nil holds none.
 func (d *Delegates) Hold(hold func(DelegateStep, client.Object) bool) {
 	d.mu.Lock()
@@ -156,7 +168,7 @@ const delegateLease = 2 * time.Second
 
 func (d *Delegates) pass(ctx context.Context) error {
 	d.mu.Lock()
-	pools, plugins, hold := slices.Clone(d.pools), slices.Clone(d.plugins), d.hold
+	pools, plugins, hold, placed := slices.Clone(d.pools), slices.Clone(d.plugins), d.hold, d.placed
 	var leases []string
 	if d.renewals++; d.renewals%5 == 1 {
 		for _, p := range pools {
@@ -185,7 +197,8 @@ func (d *Delegates) pass(ctx context.Context) error {
 	for i := range vols.Items {
 		g := &vols.Items[i]
 		if g.Spec.Delegation != nil && slices.Contains(pools, g.Labels[storagev1alpha1.LabelVolumePool]) {
-			if err := d.serve(ctx, g, storagev1alpha1.FinalizerVolumeProvider, &g.Status.Phase, &g.Status.Conditions, held); err != nil {
+			s := served{finalizer: storagev1alpha1.FinalizerVolumeProvider, phase: &g.Status.Phase, conds: &g.Status.Conditions, placed: g.Spec.CellRef != nil}
+			if err := d.serve(ctx, g, s, held); err != nil {
 				return err
 			}
 		}
@@ -197,7 +210,9 @@ func (d *Delegates) pass(ctx context.Context) error {
 	for i := range nets.Items {
 		g := &nets.Items[i]
 		if g.Spec.Delegation != nil && slices.Contains(plugins, g.Spec.PluginName()) {
-			if err := d.serve(ctx, g, runtimev1alpha1.FinalizerNetworkProvider, &g.Status.Phase, &g.Status.Conditions, held); err != nil {
+			s := served{finalizer: runtimev1alpha1.FinalizerNetworkProvider, phase: &g.Status.Phase, conds: &g.Status.Conditions, placed: g.Spec.CellRef != nil,
+				context: &g.Status.Context, waits: placed}
+			if err := d.serve(ctx, g, s, held); err != nil {
 				return err
 			}
 		}
@@ -214,22 +229,59 @@ func (d *Delegates) pass(ctx context.Context) error {
 	return nil
 }
 
-func (d *Delegates) serve(ctx context.Context, g client.Object, finalizer string, phase *runtimev1alpha1.GrantPhase, conds *[]metav1.Condition,
-	held func(DelegateStep, client.Object) bool) error {
+// served is what serve reads and writes of a base grant.
+type served struct {
+	finalizer string
+	phase     *runtimev1alpha1.GrantPhase
+	conds     *[]metav1.Condition
+	placed    bool    // it has a cell
+	context   *[]byte // status.context of an interface's grant
+	waits     bool    // it is not delegated before it is placed
+}
+
+// serve makes the libraries' writes in their order, each one of its own:
+// Constrained, the context of an interface, Delegated, Ready.
+func (d *Delegates) serve(ctx context.Context, g client.Object, s served, held func(DelegateStep, client.Object) bool) error {
 	if !g.GetDeletionTimestamp().IsZero() {
 		// As the libraries: released once nobody but central holds it.
-		foreign := slices.ContainsFunc(g.GetFinalizers(), func(f string) bool { return f != finalizer && f != runtimev1alpha1.FinalizerDelegation })
-		if foreign || held(StepRelease, g) || !controllerutil.RemoveFinalizer(g, finalizer) {
+		foreign := slices.ContainsFunc(g.GetFinalizers(), func(f string) bool { return f != s.finalizer && f != runtimev1alpha1.FinalizerDelegation })
+		if foreign || held(StepRelease, g) || !controllerutil.RemoveFinalizer(g, s.finalizer) {
 			return nil
 		}
 		return ignoreRace(d.c.Update(ctx, g))
 	}
-	if *phase != "" || held(StepDelegate, g) {
+	if *s.phase == "" {
+		*s.phase = runtimev1alpha1.GrantPhaseConstrained
+		if err := d.c.Status().Update(ctx, g); err != nil {
+			return ignoreRace(err)
+		}
+	}
+	if s.waits && !s.placed {
 		return nil
 	}
-	*phase = runtimev1alpha1.GrantPhaseConstrained
-	meta.SetStatusCondition(conds, metav1.Condition{Type: runtimev1alpha1.ConditionDelegated, Status: metav1.ConditionTrue,
-		Reason: runtimev1alpha1.ReasonDelegated, ObservedGeneration: g.GetGeneration()})
+	if s.context != nil && len(*s.context) == 0 {
+		*s.context = []byte("prepared for " + g.GetName())
+		if err := d.c.Status().Update(ctx, g); err != nil {
+			return ignoreRace(err)
+		}
+	}
+	if held(StepDelegate, g) {
+		return nil
+	}
+	// One that is there already may be a test's.
+	if meta.FindStatusCondition(*s.conds, runtimev1alpha1.ConditionDelegated) == nil {
+		meta.SetStatusCondition(s.conds, metav1.Condition{Type: runtimev1alpha1.ConditionDelegated, Status: metav1.ConditionTrue,
+			Reason: runtimev1alpha1.ReasonDelegated, ObservedGeneration: g.GetGeneration()})
+		if err := d.c.Status().Update(ctx, g); err != nil {
+			return ignoreRace(err)
+		}
+	}
+	if !s.placed || *s.phase == runtimev1alpha1.GrantPhaseReady || !meta.IsStatusConditionTrue(*s.conds, runtimev1alpha1.ConditionDelegated) {
+		return nil
+	}
+	*s.phase = runtimev1alpha1.GrantPhaseReady
+	meta.SetStatusCondition(s.conds, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+		Reason: runtimev1alpha1.ReasonReady, ObservedGeneration: g.GetGeneration()})
 	return ignoreRace(d.c.Status().Update(ctx, g))
 }
 
