@@ -93,12 +93,18 @@ func TestProviderAuthorizer(t *testing.T) {
 		{"patch a report's status", pool, req{group: rt, resource: "hostproviderstatuses", sub: "status", verb: "patch", name: "r"}, allow},
 		{"create a report", pool, req{group: rt, resource: "hostproviderstatuses", verb: "create"}, deny},
 		{"patch a report", pool, req{group: rt, resource: "hostproviderstatuses", verb: "patch", name: "r"}, deny},
-		// No instance, host, allocation or identity of the cell.
+		// The cell's identity, by its name.
+		{"the cell's identity", pool, req{group: rt, resource: "cellidentities", verb: "get", name: "local"}, allow},
+		{"the cell's identity, a plugin", plugin, req{group: rt, resource: "cellidentities", verb: "get", name: "local"}, allow},
+		{"another identity", pool, req{group: rt, resource: "cellidentities", verb: "get", name: "other"}, deny},
+		{"list identities", pool, req{group: rt, resource: "cellidentities", verb: "list"}, deny},
+		{"patch the cell's identity", pool, req{group: rt, resource: "cellidentities", verb: "patch", name: "local"}, deny},
+		{"patch the cell's identity's status", pool, req{group: rt, resource: "cellidentities", sub: "status", verb: "patch", name: "local"}, deny},
+		// No instance, host or allocation of the cell.
 		{"instances", pool, req{group: rt, resource: "machineinstances", verb: "list"}, deny},
 		{"an instance", plugin, req{group: rt, resource: "machineinstances", verb: "get", ns: "t", name: "i"}, deny},
 		{"hosts", pool, req{group: rt, resource: "hosts", verb: "list"}, deny},
 		{"allocations", pool, req{group: rt, resource: "hostallocations", verb: "get", name: "h"}, deny},
-		{"the cell's identity", pool, req{group: rt, resource: "cellidentities", verb: "get", name: "local"}, deny},
 		// Its own two Leases, in the election namespace.
 		{"its Lease", pool, req{group: co, resource: "leases", verb: "patch", ns: "ectobase-election", name: "volume-pool.ssd"}, allow},
 		{"read its election Lease", pool, req{group: co, resource: "leases", verb: "get", ns: "ectobase-election", name: "volumeprovider-ssd.storage.ectobase.dev"}, allow},

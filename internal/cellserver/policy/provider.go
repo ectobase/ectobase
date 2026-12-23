@@ -128,10 +128,11 @@ func validateProvider(name string, groups []string) error {
 // provider is the authorizer of provider p: static rules, as a host's
 // (hypervisor.go). It reads the grants of its own kind, lists and watches
 // only those with its label, and writes their finalizer and status; it reads
-// Fences and provider reports and writes their status; it renews its own two
-// Leases. It creates and deletes nothing else, and reaches no instance, no
-// Host and no allocation. The boundary decides on the grant a request
-// returns or changes, the cellcontrollers admission on the fields.
+// Fences and provider reports and writes their status; it reads the
+// CellIdentity, to know that it reached the cell it is configured for; it
+// renews its own two Leases. It creates and deletes nothing else, and reaches
+// no instance, no Host and no allocation. The boundary decides on the grant a
+// request returns or changes, the cellcontrollers admission on the fields.
 func provider(p Provider, a authorizer.Attributes) (authorizer.Decision, string, error) {
 	if a.IsResourceRequest() && providerRule(p, a) {
 		return authorizer.DecisionAllow, "", nil
@@ -156,6 +157,8 @@ func providerRule(p Provider, a authorizer.Attributes) bool {
 			return sub == "status" && write
 		case "fences", "hostproviderstatuses":
 			return sub == "" && slices.Contains(readVerbs, verb) || sub == "status" && write
+		case "cellidentities":
+			return sub == "" && verb == "get" && a.GetName() == runtimev1alpha1.CellIdentityName
 		}
 	case coordinationv1.GroupName:
 		if a.GetResource() != "leases" || sub != "" || a.GetNamespace() != runtimev1alpha1.DefaultElectionNamespace {

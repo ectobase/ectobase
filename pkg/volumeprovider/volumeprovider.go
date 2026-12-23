@@ -93,12 +93,14 @@ func New(opts Options) (*VolumeProvider, error) {
 		return &VolumeProvider{mgr: mgr}, nil
 	}
 	p := &VolumeProvider{
-		connections: []cellconn.Connection{{Name: "central", New: func() (manager.Manager, error) { return newCentral(opts) }}},
+		connections: []cellconn.Connection{{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(opts) }}},
 		cells:       &cellEndpoint{conn: opts.VolumeRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout},
 	}
 	for _, cell := range opts.Cells {
 		p.connections = append(p.connections, cellconn.Connection{Name: "cell/" + cell.Name,
-			New: func() (manager.Manager, error) { return newCell(opts, cell, &p.cells.endpoints) }})
+			New: func(ctx context.Context) (manager.Manager, error) {
+				return newCell(ctx, opts, cell, &p.cells.endpoints)
+			}})
 	}
 	return p, nil
 }

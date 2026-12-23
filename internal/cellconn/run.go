@@ -126,15 +126,16 @@ const restartDelay = 2 * time.Second
 type Connection struct {
 	Name string
 	// New returns a new manager with everything that runs on it: a manager
-	// starts once.
-	New func() (manager.Manager, error)
+	// starts once. That of a cell connects first (see Connect).
+	New func(context.Context) (manager.Manager, error)
 }
 
 // Run serves every connection until ctx is done, each on its own: one that is
 // down, slow or broken changes nothing for another.
 //
-// A manager needs no API server to be created and started. While its API is
-// unreachable it tries to become leader, for as long as that takes. It ends by
+// A manager needs no API server to be created and started: central's tries to
+// become leader for as long as its API is unreachable. A cell's is created once
+// the cell's API answered (see Connect), which is tried again until then. It ends by
 // itself when it loses its Lease, or when a cache does not sync in time after
 // it became leader. In a process that serves one API that ends the process;
 // here only the connection starts again, with a new manager.
@@ -150,7 +151,7 @@ func Run(ctx context.Context, connections []Connection) error {
 func (c Connection) keep(ctx context.Context) {
 	log := ctrl.Log.WithName("provider-connection").WithValues("connection", c.Name)
 	for {
-		mgr, err := c.New()
+		mgr, err := c.New(ctx)
 		if err == nil {
 			err = mgr.Start(ctx)
 		}

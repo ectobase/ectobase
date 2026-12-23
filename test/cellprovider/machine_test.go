@@ -49,7 +49,6 @@ type site struct {
 func newSite(name, prefix string) *site {
 	GinkgoHelper()
 	s := &site{name: name, uid: "cell-" + name + "-uid", prefix: prefix, ranges: []netip.Prefix{netip.MustParsePrefix(prefix + "0.0/16")}, env: testenv.StartCell()}
-	s.env.GrantAuthority(ctx)
 	as := func(cfg *rest.Config) client.Client {
 		cfg.QPS = -1
 		c, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
@@ -57,6 +56,8 @@ func newSite(name, prefix string) *site {
 		return c
 	}
 	s.admin, s.broker = as(s.env.AdminConfig()), as(s.env.BrokerConfig())
+	testenv.IdentifyCell(ctx, s.broker, runtimev1alpha1.CellObjectReference{Name: name, UID: types.UID(s.uid)})
+	s.env.GrantAuthority(ctx)
 	s.scheduler = as(s.env.Fenced(ctx, s.env.SchedulerConfig(), policy.GroupCellScheduler))
 	s.manager = as(s.env.Fenced(ctx, s.env.ControllerManagerConfig(), policy.GroupCellControllerManager))
 	return s

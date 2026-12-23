@@ -7,6 +7,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
@@ -50,6 +51,37 @@ var _ = Describe("connections that fail", func() {
 			newCentral(b).delegated()
 		})
 	}
+
+	It("serve no cell through another's API: only the connection with the wrong kubeconfig stands still", func() {
+		b, i := newBackends(), newIDs()
+		b.delegate(i, siteB.uid)
+		wrong := *siteB
+		wrong.name, wrong.uid, wrong.ranges = siteA.name, siteA.uid, siteA.ranges
+		b.start(nil, link{site: &wrong}, link{site: siteB})
+		h := siteB.host(siteB.prefix + "9.1")
+		b.reports(siteB, h)
+		e := b.deliver(siteB, i).run(1)
+		e.bind(h)
+		e.serving()
+
+		misconfigured := func() map[string]float64 {
+			families, err := metrics.Registry.Gather()
+			Expect(err).NotTo(HaveOccurred())
+			got := map[string]float64{}
+			for _, f := range families {
+				if f.GetName() == "ectobase_provider_cell_misconfigured" {
+					for _, m := range f.GetMetric() {
+						got[m.GetLabel()[0].GetValue()] = m.GetGauge().GetValue()
+					}
+				}
+			}
+			return got
+		}
+		Eventually(misconfigured).Should(And(HaveKeyWithValue(siteA.name, 1.0), HaveKeyWithValue(siteB.name, 0.0)))
+		for _, req := range b.calls.of("", "AssessHosts") {
+			Expect(req.(interface{ GetCellUid() string }).GetCellUid()).NotTo(Equal(siteA.uid))
+		}
+	})
 
 	It("finish what was under way: central gone in the middle of a Delegate, a cell in the middle of a Fence", func() {
 		b, i := newBackends(), newIDs()

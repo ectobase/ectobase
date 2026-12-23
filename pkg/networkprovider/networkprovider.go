@@ -54,12 +54,12 @@ func New(opts Options) (*NetworkProvider, error) {
 		return &NetworkProvider{mgr: mgr}, nil
 	}
 	p := &NetworkProvider{
-		connections: []cellconn.Connection{{Name: "central", New: func() (manager.Manager, error) { return newCentral(opts) }}},
+		connections: []cellconn.Connection{{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(opts) }}},
 		cells:       &endpoint{plugin: opts.Plugin, conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout},
 	}
 	for _, cell := range opts.Cells {
 		p.connections = append(p.connections, cellconn.Connection{Name: "cell/" + cell.Name,
-			New: func() (manager.Manager, error) { return newCell(opts, cell, p.cells) }})
+			New: func(ctx context.Context) (manager.Manager, error) { return newCell(ctx, opts, cell, p.cells) }})
 	}
 	return p, nil
 }

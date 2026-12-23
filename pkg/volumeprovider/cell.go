@@ -28,8 +28,8 @@ import (
 // executions, and the pool's reports on its hosts. Its backend is a
 // cellconn.Conn, so nothing the cell writes becomes a call of central's or of
 // another cell's.
-func newCell(opts Options, cell providercell.Cell, eps *endpoints) (manager.Manager, error) {
-	cfg, err := cell.RESTConfig()
+func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *endpoints) (manager.Manager, error) {
+	cfg, err := cellconn.Connect(ctx, cell)
 	if err != nil {
 		return nil, err
 	}

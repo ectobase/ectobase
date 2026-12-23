@@ -37,22 +37,36 @@ func GrantCellAuthority(ctx context.Context, broker client.Client, until time.Ti
 // removes it), creating the CellIdentity first if there is none.
 func SetCellAuthority(ctx context.Context, broker client.Client, a *runtimev1alpha1.CellAuthority) {
 	gomega.Eventually(func() error {
-		id := &runtimev1alpha1.CellIdentity{}
-		err := broker.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)
-		if apierrors.IsNotFound(err) {
-			id = &runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName},
-				Spec: runtimev1alpha1.CellIdentitySpec{ComputeCellRef: runtimev1alpha1.CellObjectReference{Name: "test-cell", UID: CellUID},
-					Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}},
-				Status: runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending}}
-			if err := broker.Create(ctx, id); err != nil {
-				return err
-			}
-		} else if err != nil {
+		id, err := cellIdentity(ctx, broker, runtimev1alpha1.CellObjectReference{Name: "test-cell", UID: CellUID})
+		if err != nil {
 			return err
 		}
 		id.Status.Authority = a
 		return broker.Status().Update(ctx, id)
 	}).Should(gomega.Succeed())
+}
+
+// IdentifyCell creates the cell's CellIdentity as that of the ComputeCell ref,
+// if it has none.
+func IdentifyCell(ctx context.Context, broker client.Client, ref runtimev1alpha1.CellObjectReference) {
+	gomega.Eventually(func() error {
+		_, err := cellIdentity(ctx, broker, ref)
+		return err
+	}).Should(gomega.Succeed())
+}
+
+// cellIdentity is the cell's CellIdentity, created for ref if there is none.
+func cellIdentity(ctx context.Context, broker client.Client, ref runtimev1alpha1.CellObjectReference) (*runtimev1alpha1.CellIdentity, error) {
+	id := &runtimev1alpha1.CellIdentity{}
+	err := broker.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)
+	if !apierrors.IsNotFound(err) {
+		return id, err
+	}
+	id = &runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName},
+		Spec: runtimev1alpha1.CellIdentitySpec{ComputeCellRef: ref,
+			Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}},
+		Status: runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending}}
+	return id, broker.Create(ctx, id)
 }
 
 // DeclareCellLost declares the ComputeCell cell lost, as the CellReconciler

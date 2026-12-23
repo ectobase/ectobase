@@ -36,15 +36,15 @@ func TestRunKeepsEachConnection(t *testing.T) {
 	done := make(chan error)
 	go func() {
 		done <- cellconn.Run(ctx, []cellconn.Connection{
-			{Name: "broken", New: func() (manager.Manager, error) {
+			{Name: "broken", New: func(context.Context) (manager.Manager, error) {
 				broken <- struct{}{}
 				return nil, errors.New("no kubeconfig")
 			}},
-			{Name: "lost", New: func() (manager.Manager, error) {
+			{Name: "lost", New: func(context.Context) (manager.Manager, error) {
 				builds++
 				return started{ch: lost, err: errors.New("leader election lost")}, nil
 			}},
-			{Name: "good", New: func() (manager.Manager, error) { return started{ch: good}, nil }},
+			{Name: "good", New: func(context.Context) (manager.Manager, error) { return started{ch: good}, nil }},
 		})
 	}()
 	<-good
