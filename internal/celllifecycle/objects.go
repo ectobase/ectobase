@@ -1,0 +1,156 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package celllifecycle
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+)
+
+// owner is the controller reference to inst. A cell has no garbage
+// collector: it says whose an object is, and deletes nothing.
+func owner(inst *runtimev1alpha1.MachineInstance) []metav1.OwnerReference {
+	return []metav1.OwnerReference{*metav1.NewControllerRef(inst, runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"))}
+}
+
+// labels are those by which everyone finds the objects of the recorded epoch.
+func (s *state) labels() map[string]string {
+	return map[string]string{
+		runtimev1alpha1.LabelMachine:    s.asg.Spec.MachineRef.Name,
+		runtimev1alpha1.LabelMachineUID: string(s.asg.Spec.MachineRef.UID),
+		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(s.record().Epoch, 10),
+	}
+}
+
+// rename is the name of the recorded epoch's grant that derives from the
+// assignment's grant called name: <machine>.e<N>.<child> gives
+// <machine>.e<N+k>.<child>.
+func (s *state) rename(name string) string {
+	return s.name(s.record().Epoch) + strings.TrimPrefix(name, s.asg.Name)
+}
+
+// execution is the instance that runs the recorded epoch: the assignment's
+// spec with the volumes and interfaces that are recorded. It is an error if
+// the copy of a recorded one's grant is missing, since nobody can say then
+// which it is.
+func (s *state) execution() (*runtimev1alpha1.MachineInstance, error) {
+	list := entries(s.record())
+	for _, e := range list {
+		if s.baseOf(e) == nil && s.wanted(e) {
+			return nil, fmt.Errorf("the copy of the assignment's grant of the recorded %s is missing", e.subject)
+		}
+	}
+	has := func(name string) bool {
+		base := s.base(name)
+		return base != nil && slices.Contains(list, at(base, s.used()))
+	}
+	spec := *s.asg.Spec.DeepCopy()
+	spec.Role, spec.Epoch = runtimev1alpha1.RoleExecution, s.record().Epoch
+	spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()}
+	spec.Delegation, spec.CellSelector, spec.PreviousCellRef = nil, nil, nil
+	spec.Volumes, spec.Interfaces = nil, nil
+	for _, v := range s.asg.Spec.Volumes {
+		if v.AttachmentName != "" {
+			if !has(v.AttachmentName) {
+				continue
+			}
+			v.AttachmentName = s.rename(v.AttachmentName)
+		}
+		spec.Volumes = append(spec.Volumes, *v.DeepCopy())
+	}
+	for _, i := range s.asg.Spec.Interfaces {
+		if !has(i.AttachmentName) {
+			continue
+		}
+		i.AttachmentName = s.rename(i.AttachmentName)
+		spec.Interfaces = append(spec.Interfaces, i)
+	}
+	return &runtimev1alpha1.MachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.asg.Namespace, Name: s.name(s.record().Epoch), Labels: s.labels(), OwnerReferences: owner(s.asg)},
+		Spec:       spec,
+	}, nil
+}
+
+// grantFor is the grant of e for the execution x: the assignment's own, base,
+// for another instance and another epoch. It starts with the finalizer of its
+// provider and ours, so that whatever its backend gets to hold is released.
+func (s *state) grantFor(e entry, base *grant, x *runtimev1alpha1.MachineInstance) client.Object {
+	labels := maps.Clone(base.GetLabels())
+	delete(labels, runtimev1alpha1.LabelCentralUID) // this one is no copy of central's
+	delete(labels, runtimev1alpha1.LabelHost)
+	maps.Copy(labels, s.labels())
+	o := metav1.ObjectMeta{Namespace: x.Namespace, Name: s.rename(base.GetName()), Labels: labels, OwnerReferences: owner(x),
+		Finalizers: []string{base.finalizer, runtimev1alpha1.FinalizerDelegation}}
+	ref := &runtimev1alpha1.GrantAssignmentReference{Name: s.asg.Name, UID: s.uid(), GrantUID: base.centralUID()}
+	switch b := base.Object.(type) {
+	case *runtimev1alpha1.NetworkAttachment:
+		g := &runtimev1alpha1.NetworkAttachment{ObjectMeta: o, Spec: *b.Spec.DeepCopy()}
+		g.Spec.InstanceName, g.Spec.InstanceUID, g.Spec.Epoch, g.Spec.Delegation, g.Spec.AssignmentRef = x.Name, x.UID, e.epoch, nil, ref
+		return g
+	case *runtimev1alpha1.VolumeAttachment:
+		g := &runtimev1alpha1.VolumeAttachment{ObjectMeta: o, Spec: *b.Spec.DeepCopy()}
+		g.Spec.InstanceName, g.Spec.InstanceUID, g.Spec.Epoch, g.Spec.Delegation, g.Spec.AssignmentRef = x.Name, x.UID, e.epoch, nil, ref
+		return g
+	}
+	return nil
+}
+
+// fenceFor is the Fence of the frozen epoch, made of the record alone, with
+// the storage addresses of its host if that one is Lost. It starts held, so
+// that it stays until everything it covers is released.
+func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
+	e := s.record()
+	f := &runtimev1alpha1.Fence{
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.asg.Namespace, Name: s.name(e.Epoch), Labels: s.labels(), OwnerReferences: owner(s.asg),
+			Finalizers: []string{lifecycle.FinalizerRelease}},
+		Spec: runtimev1alpha1.FenceSpec{
+			MachineRef:    s.asg.Spec.MachineRef,
+			Epoch:         e.Epoch,
+			Reason:        e.FenceReason,
+			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()},
+			HostAddresses: addresses,
+		},
+	}
+	if e.Subjects == nil {
+		return f
+	}
+	enforcers, interfaces := sets.New[string](), sets.New[string]()
+	f.Spec.Volumes = slices.Clone(e.Subjects.Volumes)
+	for _, v := range f.Spec.Volumes {
+		enforcers.Insert(runtimev1alpha1.VolumePoolEnforcer(v.Pool))
+	}
+	for _, n := range e.Subjects.Plugins {
+		enforcers.Insert(n.Plugin)
+		interfaces.Insert(n.Interfaces...)
+	}
+	if len(e.Subjects.Plugins) > 0 {
+		f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: s.asg.Spec.MachineRef.UID, UpToEpoch: e.Epoch,
+			Interfaces: sets.List(interfaces), Plugins: e.DeepCopy().Subjects.Plugins}
+	}
+	f.Spec.Enforcers = sets.List(enforcers)
+	return f
+}
+
+// fences: f cuts the recorded e off.
+func fences(f *runtimev1alpha1.Fence, e entry) bool {
+	if e.volume != "" {
+		return slices.ContainsFunc(f.Spec.Volumes, func(v runtimev1alpha1.FenceVolume) bool {
+			return v.VolumeUID == e.volume && v.Pool == e.provider && v.UpToEpoch >= e.epoch
+		})
+	}
+	n := f.Spec.Network
+	return n != nil && n.UpToEpoch >= e.epoch && slices.ContainsFunc(n.Plugins, func(p runtimev1alpha1.FenceNetworkPlugin) bool {
+		return p.Plugin == e.provider && slices.Contains(p.Interfaces, e.nic)
+	})
+}

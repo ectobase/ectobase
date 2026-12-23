@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command ectobase-cell-controller-manager is the cell controller manager
-// (cell-controllers spec §5.1): the hostwatch (host loss, the forced
+// (cell-controllers spec §5.1): the lifecycle of delegated Machines (package
+// celllifecycle) and the hostwatch (host loss, the forced
 // release of a deleted Host's copies, the drain), as the cell's identity
 // ectobase:cell-controller-manager, elected on its Lease
 // ectobase-cell-controller-manager.ectobase.dev, renewing its progress

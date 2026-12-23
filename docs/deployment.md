@@ -292,7 +292,7 @@ mounted at `/etc/ectobase/cell`:
 |---|---|---|---|---|
 | broker | `<release>-broker` | `ectobase:cell-broker` | registration, heartbeat, delivery, reflection, capacity, health | `ectobase-broker.ectobase.dev` |
 | cell scheduler | `<release>-cell-scheduler` | `ectobase:cell-scheduler` | the host scheduler and the binding controller | `ectobase-cell-scheduler.ectobase.dev` |
-| cell controller manager | `<release>-cell-controller-manager` | `ectobase:cell-controller-manager` | the hostwatch: host loss, recovery requests, the release of a deleted Host's copies, the drain | `ectobase-cell-controller-manager.ectobase.dev` |
+| cell controller manager | `<release>-cell-controller-manager` | `ectobase:cell-controller-manager` | the hostwatch (host loss, recovery requests, the release of a deleted Host's copies, the drain) and the lifecycle of delegated Machines (below) | `ectobase-cell-controller-manager.ectobase.dev` |
 
 The cell's permission matrix and field ownership (spec §5.3, §5.4) give
 each identity only its own writes: the broker delivers copies unbound and
@@ -310,6 +310,27 @@ assignment. A provider answers for the grants and the Fence entries of its
 own pool or plugin. The order of these steps is checked for every writer, a
 cell admin included: an epoch follows only the Complete Fence of the one
 before.
+
+When a delegated Machine's host is Lost, its VM terminates for good or its
+binding changed, the cell recovers it, also while central is away: the
+storage and network backends cut the old epoch off, and the next execution
+starts at the next epoch. This guarantees that only one execution can write
+the volumes and has the network. It does not guarantee that only one VM
+runs: a lost host may run the old one until somebody reaches it. While a
+recovery waits, the assignment in the cell says why in the condition
+`LocalRecovery=False`:
+
+| Reason | What it waits for |
+|---|---|
+| `HostsLost` | more than one host, and more than half of the cell's, are Lost. It goes on when hosts come back, or when an operator deletes the Hosts that will not |
+| `AwaitingOperator` | the class's recovery policy leaves the Machine to an operator |
+| `WaitingForFence` | the enforcers in the message have not cut the old epoch off yet |
+| `WaitingForGrants` | a volume or interface the Machine had is not Ready in the cell |
+
+A cell without room is not among them: the next execution exists and waits
+for a host like any other. An assignment has 1000 epochs. From 900 on it
+says `LocalEpochsLow`, and at the last one the cell no longer moves the
+Machine: a move by central gives it a new range.
 
 All Leases are in the cell's `ectobase-election`, which is the only
 namespace the cell admits them in: each binary refuses another

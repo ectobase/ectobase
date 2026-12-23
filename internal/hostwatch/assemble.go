@@ -13,6 +13,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/celllifecycle"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/progress"
 )
@@ -36,7 +37,8 @@ type Options struct {
 
 // Assemble adds to mgr, the cell controller manager's manager on the cell
 // (cmd/ectobase-cell-controller-manager, and the suites that run it), the
-// hostwatch (with the drain) wrapped by a progress Tracker,
+// hostwatch (with the drain) and the lifecycle of delegated Machines
+// (package celllifecycle), each wrapped by a progress Tracker,
 // the renewer of the progress Lease policy.LeaseControllerManagerProgress in
 // runtimev1alpha1.DefaultElectionNamespace, and the readiness checks
 // "cell-configuration" and "progress" (cell-controllers spec §4, §5.1).
@@ -64,6 +66,9 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 		Tracker:        renewer.Tracker,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the hostwatch: %w", err)
+	}
+	if err := (&celllifecycle.Reconciler{Client: mgr.GetClient(), APIReader: o.APIReader, Tracker: renewer.Tracker}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the lifecycle of delegated Machines: %w", err)
 	}
 	return nil
 }

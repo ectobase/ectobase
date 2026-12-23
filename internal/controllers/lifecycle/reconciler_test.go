@@ -11,12 +11,13 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/testenv"
 )
 
 func TestTheMachineReconcilerRunsOneWorker(t *testing.T) {
@@ -111,7 +112,7 @@ func TestCellLostIgnoresARecreatedCell(t *testing.T) {
 	recreated := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c2"},
 		Status: computev1alpha1.ComputeCellStatus{Conditions: []metav1.Condition{
 			{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonHeartbeatLost, LastTransitionTime: lostAt}}}}
-	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithObjects(recreated).Build()}
+	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(recreated).Build()}
 	placed := func(uid types.UID) *runtimev1alpha1.MachineInstance {
 		return &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{runtimev1alpha1.AnnotationPlacedAt: "2026-12-21T09:00:00Z"}},
@@ -166,7 +167,7 @@ func TestCellLostFenceNeedsTheConfirmation(t *testing.T) {
 		{name: "gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithObjects(m.DeepCopy(), inst.DeepCopy())
+			b := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(m.DeepCopy(), inst.DeepCopy())
 			if tc.cell != nil {
 				b.WithObjects(tc.cell)
 			}
@@ -180,4 +181,13 @@ func TestCellLostFenceNeedsTheConfirmation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// testScheme is what these tests need of testenv.Scheme: testenv runs the cell
+// controller manager, which imports this package.
+func testScheme() *runtime.Scheme {
+	s := runtime.NewScheme()
+	utilruntime.Must(computev1alpha1.AddToScheme(s))
+	utilruntime.Must(runtimev1alpha1.AddToScheme(s))
+	return s
 }
