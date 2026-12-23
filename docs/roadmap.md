@@ -53,13 +53,25 @@ held by central's admission and storage boundary (architecture,
 Sections 4.2 and 7.3). The end-to-end suite checks the isolation with
 the broker's own credential, across a cross-cell move too.
 
-## M4: provider modularity
+## M4: provider modularity (done)
 
-The provider contracts become complete: per-host readiness
-(`AssessHosts`) in each provider, discovery and registration of plugins
-without manual steps, credentials issued only once authorized (Ceph's
-deferred authorization), safe retry declared by the providers, host scope
-enforced, and provider APIs that evolve independently of core.
+A provider is installed by its chart and works without a change in core.
+The chart registers the provider's identity, and each host finds its
+plugins by their sockets. Each provider reports its own readiness per host
+(`AssessHosts`), and an outage of one blocks only the Machines that need
+it. A volume credential is issued for one committed host, after the
+binding (`AuthorizeHost`). A network binding is opaque to core. Whether
+an interface needs a lost host cut off is the class's policy
+(`hostFencing`), and whether a provider can do it is its declared
+capability. The bridge provider, the second network provider, shows that
+the contract does not depend on evpn. The end-to-end suite demonstrates it
+(BridgeNetwork, ProviderIndependence, SameHostRecovery).
+
+Safe retry is declared for `Attach` by the two network plugins only; the
+Cloud Hypervisor runtime and the Ceph volume plugin do not declare it yet
+([Known limitations](poc.md#known-limitations)).
+
+M4 completes the proof of concept. The milestones below are not started.
 
 ## M5: cell autonomy
 
@@ -85,9 +97,10 @@ required failure-injection tests of Section 10.
 
 ## Live-migration qualification, in parallel
 
-Live migration stays off until a provider combination is qualified. For
-Cloud Hypervisor: the device_tree deadlock fixed upstream or patched,
-paused receive, and a migration watchdog. For Ceph: writer handoff; for
-evpn: identity transfer. Each combination is qualified on its own and
-then enabled; the end-to-end suite then gets its live-migration scenarios
-back, including a live cross-cell move.
+Live migration works as an experimental opt-in: paused receive in Cloud
+Hypervisor, writer handoff in Ceph and identity transfer in evpn exist,
+and the end-to-end suite has a scenario of its own for a live move within
+a cell. It stays off by default until a provider combination is
+qualified. Left for that: the Cloud Hypervisor device_tree deadlock fixed
+upstream or patched, a migration watchdog, failure and cancellation during a move, and a live
+move across cells.

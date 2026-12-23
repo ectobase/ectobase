@@ -103,21 +103,29 @@ each host, and has no central identity.
 
 ## Moves are offline
 
-Live migration is off. Cloud Hypervisor keeps it disabled by default and
-does not advertise paused receive, and Ceph does not advertise writer
-handoff, so no provider combination is qualified ([Live migration
+Live migration is off: Cloud Hypervisor keeps it disabled and Ceph does
+not advertise writer handoff unless an operator turns them on, and no
+provider combination is qualified ([Live migration
 capabilities](deployment.md#live-migration-capabilities)). An explicit
 `Live` request is `Blocked`; `Auto` moves offline. Every move, within a
 cell or across cells, stops the VM, fences its old epoch and starts it
 on the target. Scratch disks (`emptyDisk`) do not survive a move.
 
+An experimental opt-in turns live migration on in the end-to-end
+environment (`make e2e-live-migration`). A VM with a Ceph volume and an
+evpn network then moves between two hosts of a cell; on 2026-12-23 it was
+down for 4.1 s.
+
 ## Known limitations
 
-- **Live migration is disabled and unqualified.** Cloud Hypervisor's
-  qualification is blocked by a deadlock in its device tree locking
+- **Live migration is experimental and off by default.** It works in the
+  end-to-end environment, but no provider combination is qualified. A
+  deadlock in Cloud Hypervisor's device tree locking
   (cloud-hypervisor#9463; see the provider's operations guide, *Known
-  issue: the device_tree deadlock*). Ceph's writer handoff and evpn's
-  identity transfer are not qualified either.
+  issue: the device_tree deadlock*) can hang the source VM's VMM; the
+  provider only makes it rarer. Not tested: a failure or a cancellation
+  during a move with the real controllers, a live move across cells, and
+  a guest that writes memory fast.
 - **Core and the providers change together.** Core's M4 contracts have no
   compatibility with older providers: a provider must implement
   `AssessHosts` or nothing that uses it is placed
