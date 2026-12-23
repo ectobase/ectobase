@@ -67,6 +67,14 @@ models-quick: ## Model-check the quick set (a PR that touches a modelled protoco
 models-mutations: ## Run the model mutation checks (a change to a safety mechanism)
 	$(MODELS_SHELL) models/tla/check.sh mutations
 
+.PHONY: eri-version check-eri-version
+eri-version: ## Require the last commit of eri/ in go.mod, for the modules that depend on core (after committing a change of eri/, before the push)
+	hack/eri-version.sh set
+	$(MAKE) vendor-hash
+
+check-eri-version: ## Check that go.mod requires HEAD's eri/
+	hack/eri-version.sh check
+
 .PHONY: vendor-hash
 vendor-hash: ## Set nix/vendor-hash to the Go modules of go.mod and go.sum (after every change of them)
 	hack/update-vendor-hash.sh $(VENDOR_PACKAGE)

@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/blang/semver/v4 v4.0.0
 	github.com/distribution/reference v0.6.0
-	github.com/ectobase/ectobase/eri v0.0.0-00010101000000-000000000000
+	github.com/ectobase/ectobase/eri v0.0.0-20261223121504-193b10034d10
 	github.com/google/cel-go v0.30.0
 	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
@@ -13,6 +13,7 @@ require (
 	github.com/prometheus/client_golang v1.24.0
 	github.com/prometheus/client_model v0.6.2
 	github.com/spf13/pflag v1.1.0
+	go.etcd.io/etcd/api/v3 v3.7.0
 	go.etcd.io/etcd/client/v3 v3.7.0
 	// apiserver-kit with PR #180 (opendefensecloud/apiserver-kit, branch
 	// fix/status-update-keeps-request-metadata-main): status updates keep the
@@ -91,7 +92,6 @@ require (
 	github.com/spf13/afero v1.12.0 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
-	go.etcd.io/etcd/api/v3 v3.7.0 // indirect
 	go.etcd.io/etcd/client/pkg/v3 v3.7.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.68.0 // indirect
@@ -135,6 +135,8 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 )
 
+// Only this repository sees the replace; every other module gets the version
+// required above (make eri-version).
 replace github.com/ectobase/ectobase/eri => ./eri
 
 // apiserver-kit's standalone builder (branch feat/standalone-server on the

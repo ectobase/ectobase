@@ -1220,6 +1220,8 @@ groups are a follow-up.
   (the vendor directory holds no copy of it, so editing `eri/` does not
   change `nix/vendor-hash`; after core starts or stops importing an `eri`
   package, run `make vendor-hash`).
+- `make check-eri-version`: `go.mod` requires the `eri` of this commit. CI
+  runs it on every push to `main`.
 
 ## Working across the repositories
 
@@ -1230,6 +1232,11 @@ provider) writes `../go.work`, which uses the sibling checkouts that exist
 `WORKSPACE_MODULES`), so `go build` and `go test` there use the local core.
 No repository tracks it, `GOWORK=off` builds without it, and the Nix builds
 (images, `checks.chart`) never see it. Delete `../go.work` to go back.
+
+Core uses its own `eri/` through a `replace`, which other modules do not see:
+they get the version that core's `go.mod` requires. After committing a change
+of `eri/`, run `make eri-version` and commit the result, so that a module that
+depends on core gets the matching `eri` without naming it.
 
 After core's commit is pushed, `make bump-core REV=<core commit>` in each
 provider moves its pin: `go.mod`, `go.sum` (tidied with `GOWORK=off`) and
