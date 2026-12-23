@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 
@@ -48,6 +49,9 @@ type Bindings struct {
 	excluded  map[string]bool   // host UID → a host-wide fence excludes it
 	current   map[string]string // host name → its latest known incarnation
 	incidents map[string]incident
+	// assessed are the hosts each caller of AssessHosts named, by cell_uid
+	// ("" is central) and host name. A process keeps them in memory only.
+	assessed map[string]map[string]*corev1alpha1.HostTarget
 	// noExclusion: the provider declares no exclusion guarantee.
 	noExclusion bool
 }
@@ -104,8 +108,8 @@ func (b *Bindings) SetExcluded(hostUID string, excluded bool) {
 	b.excluded[hostUID] = excluded
 }
 
-// SetIncarnation tells the provider host name's latest incarnation: any
-// other of that name is refused.
+// SetIncarnation tells the provider host name's latest incarnation, whoever
+// calls: any other of that name is refused.
 func (b *Bindings) SetIncarnation(name, hostUID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -168,6 +172,56 @@ func (b *Bindings) admit(volumeID string, host *corev1alpha1.HostIncarnation) er
 		}
 	}
 	return nil
+}
+
+// assessFor is Assess for the caller cellUID, whose hosts the targets are from
+// then on. It keeps every caller's apart: two cells may each have a host of one
+// name.
+func (b *Bindings) assessFor(cellUID string, targets []*corev1alpha1.HostTarget) []*corev1alpha1.HostReadiness {
+	b.mu.Lock()
+	if b.assessed == nil {
+		b.assessed = map[string]map[string]*corev1alpha1.HostTarget{}
+	}
+	if b.assessed[cellUID] == nil {
+		b.assessed[cellUID] = map[string]*corev1alpha1.HostTarget{}
+	}
+	for _, t := range targets {
+		b.assessed[cellUID][t.GetHost().GetName()] = proto.CloneOf(t)
+	}
+	b.mu.Unlock()
+	return b.Assess(targets)
+}
+
+// Assessed returns the hosts AssessHosts was asked about for cellUID ("" for
+// central), sorted by name.
+func (b *Bindings) Assessed(cellUID string) []*corev1alpha1.HostTarget {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []*corev1alpha1.HostTarget
+	for _, name := range slices.Sorted(maps.Keys(b.assessed[cellUID])) {
+		out = append(out, proto.CloneOf(b.assessed[cellUID][name]))
+	}
+	return out
+}
+
+// admitCell judges the host of a cell's call by that cell's own hosts:
+// STALE_HOST_INCARNATION if the cell has another incarnation of it. A call
+// without a host, or of one it was not asked about yet, passes.
+func (b *Bindings) admitCell(ref *corev1alpha1.DelegationRef, host *corev1alpha1.HostIncarnation) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	known := b.assessed[ref.GetCellUid()][host.GetName()]
+	if ref == nil || host == nil || known == nil || known.GetHost().GetUid() == host.GetUid() {
+		return nil
+	}
+	return eristatus.New(codes.FailedPrecondition, eristatus.ReasonStaleHostIncarnation, "host %s is incarnation %s now, not %s", host.GetName(), known.GetHost().GetUid(), host.GetUid())
+}
+
+// restart forgets what a process keeps in memory only.
+func (b *Bindings) restart() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	clear(b.assessed)
 }
 
 // ValidHost checks a request's host: a name and a UID.

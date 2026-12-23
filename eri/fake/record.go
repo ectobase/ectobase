@@ -1,0 +1,50 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package fake
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/ectobase/ectobase/eri/subject"
+)
+
+// records are the durable records of a backend fake, by subject, as a real
+// backend stores them: every call reads the record it judges by and writes it
+// back, so a Restart loses nothing and a test sees what State keeps.
+type records map[string][]byte
+
+// load returns the record of subj; one that does not exist is empty.
+func (r records) load(subj string) (*subject.Record, error) {
+	var st *subject.SubjectState
+	if b, ok := r[subj]; ok {
+		if err := json.Unmarshal(b, &st); err != nil {
+			return nil, fmt.Errorf("the record of %s: %w", subj, err)
+		}
+	}
+	return subject.LoadRecord(subj, st)
+}
+
+// store writes rec as the record of subj. A call that failed never does.
+func (r records) store(subj string, rec *subject.Record) error {
+	st := rec.State()
+	if st == nil {
+		delete(r, subj)
+		return nil
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	r[subj] = b
+	return nil
+}
+
+// state returns the stored state of subj, empty if there is none.
+func (r records) state(subj string) subject.SubjectState {
+	if rec, err := r.load(subj); err == nil && rec.State() != nil {
+		return *rec.State()
+	}
+	return subject.SubjectState{}
+}

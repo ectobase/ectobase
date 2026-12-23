@@ -35,6 +35,10 @@ type hostAuthorization struct {
 // revision is the recorded one: an earlier one is stale, although no
 // credential is issued yet.
 func (f *VolumeRuntime) AuthorizeHost(_ context.Context, req *volumeruntimev1alpha1.AuthorizeHostRequest) (*volumeruntimev1alpha1.AuthorizeHostResponse, error) {
+	return serve(&f.backendFaults, "AuthorizeHost", req.GetVolumeId(), func() (*volumeruntimev1alpha1.AuthorizeHostResponse, error) { return f.authorizeHost(req) })
+}
+
+func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRequest) (*volumeruntimev1alpha1.AuthorizeHostResponse, error) {
 	id := req.GetAttachmentId()
 	if id == "" || req.GetVolumeId() == "" || req.GetCellUid() == "" || req.GetInstanceUid() == "" || req.GetMachineEpoch() < 1 || req.GetBindingRevision() < 1 {
 		return nil, status.Error(codes.InvalidArgument, "AuthorizeHost needs an attachment_id, a volume_id, a cell_uid, an instance_uid, a machine_epoch and a binding_revision")
@@ -48,14 +52,25 @@ func (f *VolumeRuntime) AuthorizeHost(_ context.Context, req *volumeruntimev1alp
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	pub, ok := f.publications[id]
-	if !ok {
+	epochs, err := f.records.load(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	_, known := f.volumes[req.GetVolumeId()]
+	if known {
+		if err := epochs.CheckDelegation(req); err != nil {
+			return nil, err
+		}
+	}
+	pub := f.publications[id]
+	if pub == nil && (!known || req.GetDelegation() == nil) {
 		return nil, status.Errorf(codes.NotFound, "attachment %s is not published", id)
 	}
-	if pub.req.GetVolumeId() != req.GetVolumeId() {
+	if pub != nil && pub.req.GetVolumeId() != req.GetVolumeId() {
 		return nil, eristatus.Conflict("attachment %s publishes volume %s, not %s", id, pub.req.GetVolumeId(), req.GetVolumeId())
 	}
-	if err := f.tracker.Use(req.GetVolumeId(), id, req.GetEpoch()); err != nil {
+	// A cell hears why its attachment is not there: NotFound comes last.
+	if err := epochs.Authorize(req); err != nil {
 		return nil, err
 	}
 
@@ -76,10 +91,13 @@ func (f *VolumeRuntime) AuthorizeHost(_ context.Context, req *volumeruntimev1alp
 	if pub.req.GetReadOnly() != req.GetReadOnly() {
 		return nil, eristatus.Conflict("attachment %s is published with read_only %v", id, pub.req.GetReadOnly())
 	}
-	if held, _ := f.tracker.Snapshot(req.GetVolumeId()); held.Holders[id].Mode != mode {
-		return nil, eristatus.ModeConflict("attachment %s is held as %v", id, held.Holders[id].Mode)
+	if held := epochs.State().Holders[id].Mode; held != mode {
+		return nil, eristatus.ModeConflict("attachment %s is held as %v", id, held)
 	}
 	if err := f.Hosts.admit(req.GetVolumeId(), req.GetHost()); err != nil {
+		return nil, err
+	}
+	if err := f.Hosts.admitCell(req.GetDelegation(), req.GetHost()); err != nil {
 		return nil, err
 	}
 

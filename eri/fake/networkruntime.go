@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"math"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -23,9 +24,15 @@ import (
 // NetworkRuntime is a fake NetworkRuntime. Its subject is machine_id/interface
 // and its holders are attachment ids. It records, per subject, which
 // attachment the fabric prefers: the active holder, never a migration target.
+// Every verb takes the faults of a backend: HoldCall, FailCall and DropAnswers.
+//
+// It takes delegations (core.Delegation), from its durable records, which
+// Restart keeps. Without the delegation capability (SetCapability with an
+// empty value) Delegate is Unimplemented, as of a provider from before it.
 type NetworkRuntime struct {
 	networkruntimev1alpha1.UnimplementedNetworkRuntimeServer
 	Identity
+	backendFaults
 
 	// Hosts is the provider's host-scoped state: its bindings, its
 	// readiness per host, its incidents and its declaration. AssessHosts
@@ -33,7 +40,7 @@ type NetworkRuntime struct {
 	Hosts *Bindings
 
 	mu        sync.Mutex
-	tracker   *subject.Tracker
+	records   records
 	commits   map[string]*networkruntimev1alpha1.CommitRequest
 	released  map[string]released
 	preferred map[string]string
@@ -53,7 +60,7 @@ type Route struct {
 func NewNetworkRuntime() *NetworkRuntime {
 	return &NetworkRuntime{
 		Hosts:     NewBindings(),
-		tracker:   subject.NewTracker(subject.BackendTier),
+		records:   records{},
 		commits:   map[string]*networkruntimev1alpha1.CommitRequest{},
 		released:  map[string]released{},
 		preferred: map[string]string{},
@@ -63,7 +70,7 @@ func NewNetworkRuntime() *NetworkRuntime {
 			Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
 			// It records the addresses it is given (FencedHostAddresses). A
 			// test of a provider without address fencing removes it.
-			Capabilities: map[string]string{capability.AddressFencing: "true"},
+			Capabilities: map[string]string{capability.AddressFencing: "true", capability.Delegation: "true"},
 		},
 	}
 }
@@ -90,7 +97,46 @@ func (f *NetworkRuntime) Preferred(subj *corev1alpha1.NetworkSubject) (Route, bo
 	return Route{AttachmentID: c.GetAttachmentId(), Binding: string(c.GetBinding())}, true
 }
 
+// MaxNetworkEpoch is the highest epoch the fake orders for a delegation, as a
+// fabric with 32-bit sequence numbers does.
+const MaxNetworkEpoch = math.MaxUint32
+
+// Delegate records a cell's range of the subject's epochs.
+func (f *NetworkRuntime) Delegate(_ context.Context, req *networkruntimev1alpha1.DelegateRequest) (*networkruntimev1alpha1.DelegateResponse, error) {
+	return serve(&f.backendFaults, "Delegate", callID(req.GetSubject()), func() (*networkruntimev1alpha1.DelegateResponse, error) { return f.delegate(req) })
+}
+
+func (f *NetworkRuntime) delegate(req *networkruntimev1alpha1.DelegateRequest) (*networkruntimev1alpha1.DelegateResponse, error) {
+	if err := f.supportsDelegation(); err != nil {
+		return nil, err
+	}
+	subj, err := networkSubject(req.GetSubject())
+	if err != nil {
+		return nil, err
+	}
+	if err := subject.ValidateDelegation(req.GetDelegation(), MaxNetworkEpoch); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec, err := f.records.load(subj)
+	if err != nil {
+		return nil, err
+	}
+	if err := rec.Delegate(req.GetDelegation()); err != nil {
+		return nil, err
+	}
+	return &networkruntimev1alpha1.DelegateResponse{}, f.records.store(subj, rec)
+}
+
+// callID names s in HoldCall and FailCall.
+func callID(s *corev1alpha1.NetworkSubject) string { return s.GetMachineId() + "/" + s.GetInterface() }
+
 func (f *NetworkRuntime) Commit(_ context.Context, req *networkruntimev1alpha1.CommitRequest) (*networkruntimev1alpha1.CommitResponse, error) {
+	return serve(&f.backendFaults, "Commit", callID(req.GetSubject()), func() (*networkruntimev1alpha1.CommitResponse, error) { return f.commit(req) })
+}
+
+func (f *NetworkRuntime) commit(req *networkruntimev1alpha1.CommitRequest) (*networkruntimev1alpha1.CommitResponse, error) {
 	if req.GetAttachmentId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Commit needs an attachment_id")
 	}
@@ -98,18 +144,25 @@ func (f *NetworkRuntime) Commit(_ context.Context, req *networkruntimev1alpha1.C
 	if err != nil {
 		return nil, err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec, err := f.records.load(subj)
+	if err != nil {
+		return nil, err
+	}
+	if err := rec.CheckDelegation(req); err != nil {
+		return nil, err
+	}
 	mode, err := grantMode(req.GetMode())
 	if err != nil {
 		return nil, err
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 
 	stored, exists := f.commits[req.GetAttachmentId()]
 	if exists && !proto.Equal(stored.GetSubject(), req.GetSubject()) {
 		return nil, eristatus.Conflict("attachment %s is already committed for another subject", req.GetAttachmentId())
 	}
-	if err := f.tracker.Acquire(subj, req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
+	if err := rec.Acquire(req); err != nil {
 		return nil, err
 	}
 	if exists {
@@ -118,6 +171,12 @@ func (f *NetworkRuntime) Commit(_ context.Context, req *networkruntimev1alpha1.C
 			return nil, eristatus.Conflict("attachment %s is already committed with a different binding or context", req.GetAttachmentId())
 		}
 		return &networkruntimev1alpha1.CommitResponse{}, nil
+	}
+	if err := f.Hosts.admitCell(req.GetDelegation(), req.GetHost()); err != nil {
+		return nil, err
+	}
+	if err := f.records.store(subj, rec); err != nil {
+		return nil, err
 	}
 
 	f.commits[req.GetAttachmentId()] = proto.CloneOf(req)
@@ -137,32 +196,76 @@ func (f *NetworkRuntime) live(id string) (string, int64, bool) {
 	return subj, c.GetEpoch(), true
 }
 
-// Withdraw withdraws an attachment. Like every cleanup verb it never fails.
+// Withdraw withdraws an attachment, and with ends_delegation every one of that
+// delegation. Without a delegation it never fails, like every cleanup verb.
 func (f *NetworkRuntime) Withdraw(_ context.Context, req *networkruntimev1alpha1.WithdrawRequest) (*networkruntimev1alpha1.WithdrawResponse, error) {
+	return serve(&f.backendFaults, "Withdraw", callID(req.GetSubject()), func() (*networkruntimev1alpha1.WithdrawResponse, error) { return f.withdraw(req) })
+}
+
+func (f *NetworkRuntime) withdraw(req *networkruntimev1alpha1.WithdrawRequest) (*networkruntimev1alpha1.WithdrawResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	delegated := req.GetDelegation() != nil || req.GetEndsDelegation() != nil
 	subj, err := networkSubject(req.GetSubject())
-	if s, epoch, ok := f.live(req.GetAttachmentId()); ok {
+	if s, _, ok := f.live(req.GetAttachmentId()); ok && !delegated {
 		subj, err = s, nil
-		delete(f.commits, req.GetAttachmentId())
-		f.released[req.GetAttachmentId()] = released{subject: s, epoch: epoch}
 	}
-	if err == nil {
-		f.tracker.Release(subj, req.GetAttachmentId())
-		if f.preferred[subj] == req.GetAttachmentId() {
+	if err != nil {
+		if delegated {
+			return nil, err
+		}
+		return &networkruntimev1alpha1.WithdrawResponse{}, nil
+	}
+	rec, err := f.records.load(subj)
+	if err != nil {
+		return nil, err
+	}
+	gone, err := rec.Release(req)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.records.store(subj, rec); err != nil {
+		return nil, err
+	}
+	for _, id := range gone {
+		if s, epoch, ok := f.live(id); ok && s == subj {
+			delete(f.commits, id)
+			f.released[id] = released{subject: s, epoch: epoch}
+		}
+		if f.preferred[subj] == id {
 			delete(f.preferred, subj)
 		}
 	}
+	f.dropFenced(subj)
 	return &networkruntimev1alpha1.WithdrawResponse{}, nil
 }
 
+// dropFenced ends the fabric's preference for a fenced attachment of subj. The
+// caller holds f.mu.
+func (f *NetworkRuntime) dropFenced(subj string) {
+	if c, ok := f.commits[f.preferred[subj]]; ok && c.GetEpoch() <= f.records.state(subj).FencedUpTo {
+		delete(f.preferred, subj)
+	}
+}
+
 func (f *NetworkRuntime) Promote(_ context.Context, req *networkruntimev1alpha1.PromoteRequest) (*networkruntimev1alpha1.PromoteResponse, error) {
+	return serve(&f.backendFaults, "Promote", callID(req.GetSubject()), func() (*networkruntimev1alpha1.PromoteResponse, error) { return f.promote(req) })
+}
+
+func (f *NetworkRuntime) promote(req *networkruntimev1alpha1.PromoteRequest) (*networkruntimev1alpha1.PromoteResponse, error) {
 	want, err := networkSubject(req.GetSubject())
 	if err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	rec, err := f.records.load(want)
+	if err != nil {
+		return nil, err
+	}
+	if err := rec.CheckDelegation(req); err != nil {
+		return nil, err
+	}
 	subj, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
 	if err != nil {
 		return nil, err
@@ -170,7 +273,10 @@ func (f *NetworkRuntime) Promote(_ context.Context, req *networkruntimev1alpha1.
 	if subj != want || epoch != req.GetEpoch() {
 		return nil, eristatus.Conflict("attachment %s is committed for subject %s at epoch %d", req.GetAttachmentId(), subj, epoch)
 	}
-	if err := f.tracker.Promote(subj, epoch); err != nil {
+	if err := rec.Promote(req); err != nil {
+		return nil, err
+	}
+	if err := f.records.store(subj, rec); err != nil {
 		return nil, err
 	}
 	if _, ok := f.commits[req.GetAttachmentId()]; ok {
@@ -180,19 +286,29 @@ func (f *NetworkRuntime) Promote(_ context.Context, req *networkruntimev1alpha1.
 }
 
 func (f *NetworkRuntime) Fence(_ context.Context, req *networkruntimev1alpha1.FenceRequest) (*networkruntimev1alpha1.FenceResponse, error) {
+	return serve(&f.backendFaults, "Fence", callID(req.GetSubject()), func() (*networkruntimev1alpha1.FenceResponse, error) { return f.fence(req) })
+}
+
+func (f *NetworkRuntime) fence(req *networkruntimev1alpha1.FenceRequest) (*networkruntimev1alpha1.FenceResponse, error) {
 	subj, err := networkSubject(req.GetSubject())
 	if err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.tracker.Fence(subj, req.GetUpToEpoch()); err != nil {
+	rec, err := f.records.load(subj)
+	if err != nil {
 		return nil, err
 	}
-	if c, ok := f.commits[f.preferred[subj]]; ok && c.GetEpoch() <= req.GetUpToEpoch() {
-		delete(f.preferred, subj)
+	fenced, err := rec.Fence(req)
+	if err != nil || !fenced {
+		return &networkruntimev1alpha1.FenceResponse{}, err
 	}
-	f.fenced.record(subj, req.GetHostAddresses())
+	if err := f.records.store(subj, rec); err != nil {
+		return nil, err
+	}
+	f.dropFenced(subj)
+	f.fenced.record(subj, req.GetUpToEpoch(), req.GetHostAddresses())
 	resp := &networkruntimev1alpha1.FenceResponse{}
 	if len(req.GetHostAddresses()) > 0 {
 		resp.HostNotCutOff = f.missed[subj]
@@ -228,16 +344,57 @@ func (f *NetworkRuntime) FencedHostAddresses(subj *corev1alpha1.NetworkSubject) 
 	return f.fenced.of(key)
 }
 
-// Unfence changes nothing: the watermark never lowers, and the fake cuts off
-// no addresses.
+// StandingHostAddresses are those of FencedHostAddresses no Unfence ended.
+func (f *NetworkRuntime) StandingHostAddresses(subj *corev1alpha1.NetworkSubject) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fenced.stand(callID(subj))
+}
+
+// Unfence ends address fences only: the watermark never lowers.
 func (f *NetworkRuntime) Unfence(_ context.Context, req *networkruntimev1alpha1.UnfenceRequest) (*networkruntimev1alpha1.UnfenceResponse, error) {
-	if _, err := networkSubject(req.GetSubject()); err != nil {
+	return serve(&f.backendFaults, "Unfence", callID(req.GetSubject()), func() (*networkruntimev1alpha1.UnfenceResponse, error) { return f.unfence(req) })
+}
+
+func (f *NetworkRuntime) unfence(req *networkruntimev1alpha1.UnfenceRequest) (*networkruntimev1alpha1.UnfenceResponse, error) {
+	subj, err := networkSubject(req.GetSubject())
+	if err != nil {
 		return nil, err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec, err := f.records.load(subj)
+	if err != nil {
+		return nil, err
+	}
+	above, err := rec.Unfence(req)
+	if err != nil {
+		return nil, err
+	}
+	f.fenced.unfence(subj, above)
 	return &networkruntimev1alpha1.UnfenceResponse{}, nil
 }
 
-// AssessHosts reports the provider's readiness per host (Hosts).
+// Restart models a new process on the same storage: what a backend stores
+// survives it (attachments, and the epochs and delegation of each subject); the
+// hosts it was asked about, and answers DropAnswers was to lose, do not. It is
+// safe while the fake serves.
+func (f *NetworkRuntime) Restart() {
+	f.Identity.Restart()
+	f.Hosts.restart()
+	f.forgetDrops()
+}
+
+// Delegation returns the last delegation of subj, active or ended, nil if it
+// never had one.
+func (f *NetworkRuntime) Delegation(subj *corev1alpha1.NetworkSubject) *subject.DelegationState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.records.state(callID(subj)).Delegation
+}
+
+// AssessHosts reports the provider's readiness per host (Hosts), and keeps the
+// hosts apart per cell_uid.
 func (f *NetworkRuntime) AssessHosts(_ context.Context, req *networkruntimev1alpha1.AssessHostsRequest) (*networkruntimev1alpha1.AssessHostsResponse, error) {
-	return &networkruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.Assess(req.GetHosts())}, nil
+	return &networkruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())}, nil
 }

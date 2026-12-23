@@ -6,6 +6,7 @@ package fake
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
@@ -40,14 +42,20 @@ const (
 // answers PROVISIONING, and READY after that. Test knobs shape an import:
 // SetSourceSize makes a source too large for a volume (SOURCE_TOO_LARGE at
 // create), and FailImport makes the imports of a reference end FAILED.
-// FailFence makes the Fences of a volume fail.
+// Every verb takes the faults of a backend: HoldCall, FailCall (FailFence is its
+// short form for a Fence) and DropAnswers.
 // Source shows what a volume was created from, credentials included. It
 // publishes only a READY volume, and expands none that is PROVISIONING.
 // Without oci-disk in its volume-sources capability (SetCapability), it
 // refuses every source with UNSUPPORTED.
+//
+// It takes delegations (core.Delegation), from its durable records, which
+// Restart keeps. Without the delegation capability (SetCapability with an
+// empty value) Delegate is Unimplemented, as of a provider from before it.
 type VolumeRuntime struct {
 	volumeruntimev1alpha1.UnimplementedVolumeRuntimeServer
 	Identity
+	backendFaults
 
 	// Hosts is the provider's host-scoped state: its bindings, its
 	// readiness per host, its incidents and its declaration. AssessHosts
@@ -62,7 +70,7 @@ type VolumeRuntime struct {
 	ImportDelay time.Duration
 
 	mu           sync.Mutex
-	tracker      *subject.Tracker
+	records      records
 	volumes      map[string]*fakeVolume
 	publications map[string]*volumePublication
 	released     map[string]released
@@ -79,8 +87,6 @@ type VolumeRuntime struct {
 	failures map[string]importFailure
 	// fenced are the host addresses of every Fence, by volume.
 	fenced fencedAddresses
-	// fenceErrs are the errors FailFence recorded, by volume.
-	fenceErrs map[string]error
 }
 
 type fakeVolume struct {
@@ -125,7 +131,7 @@ type volumePublication struct {
 func NewVolumeRuntime() *VolumeRuntime {
 	return &VolumeRuntime{
 		Hosts:        NewBindings(),
-		tracker:      subject.NewTracker(subject.BackendTier),
+		records:      records{},
 		volumes:      map[string]*fakeVolume{},
 		publications: map[string]*volumePublication{},
 		released:     map[string]released{},
@@ -136,13 +142,13 @@ func NewVolumeRuntime() *VolumeRuntime {
 		unpublished: map[string]bool{},
 		sourceSizes: map[string]int64{},
 		failures:    map[string]importFailure{},
-		fenceErrs:   map[string]error{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
 			Capabilities: map[string]string{
 				"eri.ectobase.dev/volume-drivers": "fake",
 				"eri.ectobase.dev/volume-sources": "oci-disk",
+				capability.Delegation:             "true",
 			},
 		},
 	}
@@ -244,37 +250,96 @@ func (f *VolumeRuntime) DeleteVolume(_ context.Context, req *volumeruntimev1alph
 			return nil, eristatus.InUse("volume %s is still published to attachment %s", req.GetVolumeId(), id)
 		}
 	}
+	rec, err := f.records.load(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	if err := rec.Delete(); err != nil {
+		return nil, err
+	}
+	// The record goes with the volume: an unknown one takes no Delegate.
+	delete(f.records, req.GetVolumeId())
 	delete(f.volumes, req.GetVolumeId())
 	return &volumeruntimev1alpha1.DeleteVolumeResponse{}, nil
 }
 
-func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error) {
-	if req.GetAttachmentId() == "" || req.GetVolumeId() == "" {
-		return nil, status.Error(codes.InvalidArgument, "Publish needs an attachment_id and a volume_id")
+// Delegate records a cell's range of the volume's epochs.
+func (f *VolumeRuntime) Delegate(_ context.Context, req *volumeruntimev1alpha1.DelegateRequest) (*volumeruntimev1alpha1.DelegateResponse, error) {
+	return serve(&f.backendFaults, "Delegate", req.GetVolumeId(), func() (*volumeruntimev1alpha1.DelegateResponse, error) { return f.delegate(req) })
+}
+
+func (f *VolumeRuntime) delegate(req *volumeruntimev1alpha1.DelegateRequest) (*volumeruntimev1alpha1.DelegateResponse, error) {
+	if err := f.supportsDelegation(); err != nil {
+		return nil, err
 	}
-	if id := f.Hosts.VolumeRestricted(req.GetVolumeId()); id != "" {
-		return nil, eristatus.New(codes.FailedPrecondition, eristatus.ReasonIntegrityIncident, "integrity incident %s covers volume %s: no new access", id, req.GetVolumeId())
+	if req.GetVolumeId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "Delegate needs a volume_id")
 	}
-	mode, err := grantMode(req.GetMode())
-	if err != nil {
+	if err := subject.ValidateDelegation(req.GetDelegation(), math.MaxInt64); err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	v, ok := f.volumes[req.GetVolumeId()]
+	if err := f.ready(req.GetVolumeId()); err != nil {
+		return nil, err
+	}
+	rec, err := f.records.load(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	if err := rec.Delegate(req.GetDelegation()); err != nil {
+		return nil, err
+	}
+	return &volumeruntimev1alpha1.DelegateResponse{}, f.records.store(req.GetVolumeId(), rec)
+}
+
+// ready checks that volume id is there and READY. The caller holds f.mu.
+func (f *VolumeRuntime) ready(id string) error {
+	v, ok := f.volumes[id]
 	if !ok {
-		return nil, status.Errorf(codes.NotFound, "volume %s not found", req.GetVolumeId())
+		return status.Errorf(codes.NotFound, "volume %s not found", id)
 	}
 	v.refresh(time.Now())
 	if v.state != volumeReady {
-		return nil, status.Errorf(codes.FailedPrecondition, "volume %s is %v, not READY", req.GetVolumeId(), v.state)
+		return status.Errorf(codes.FailedPrecondition, "volume %s is %v, not READY", id, v.state)
+	}
+	return nil
+}
+
+func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error) {
+	return serve(&f.backendFaults, "Publish", req.GetVolumeId(), func() (*volumeruntimev1alpha1.PublishResponse, error) { return f.publish(req) })
+}
+
+func (f *VolumeRuntime) publish(req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error) {
+	if req.GetAttachmentId() == "" || req.GetVolumeId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "Publish needs an attachment_id and a volume_id")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec, err := f.records.load(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := f.volumes[req.GetVolumeId()]; ok {
+		if err := rec.CheckDelegation(req); err != nil {
+			return nil, err
+		}
+	}
+	if id := f.Hosts.VolumeRestricted(req.GetVolumeId()); id != "" {
+		return nil, eristatus.New(codes.FailedPrecondition, eristatus.ReasonIntegrityIncident, "integrity incident %s covers volume %s: no new access", id, req.GetVolumeId())
+	}
+	if _, err := grantMode(req.GetMode()); err != nil {
+		return nil, err
+	}
+	if err := f.ready(req.GetVolumeId()); err != nil {
+		return nil, err
 	}
 
 	stored, exists := f.publications[req.GetAttachmentId()]
 	if exists && stored.req.GetVolumeId() != req.GetVolumeId() {
 		return nil, eristatus.Conflict("attachment %s already publishes volume %s", req.GetAttachmentId(), stored.req.GetVolumeId())
 	}
-	if err := f.tracker.Acquire(req.GetVolumeId(), req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
+	if err := rec.Acquire(req); err != nil {
 		return nil, err
 	}
 	if exists {
@@ -282,6 +347,9 @@ func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.Pu
 			return nil, eristatus.Conflict("attachment %s is already published with different content", req.GetAttachmentId())
 		}
 		return proto.CloneOf(stored.resp), nil
+	}
+	if err := f.records.store(req.GetVolumeId(), rec); err != nil {
+		return nil, err
 	}
 
 	resp := &volumeruntimev1alpha1.PublishResponse{Connection: &corev1alpha1.VolumeConnection{
@@ -292,21 +360,43 @@ func (f *VolumeRuntime) Publish(_ context.Context, req *volumeruntimev1alpha1.Pu
 	return proto.CloneOf(resp), nil
 }
 
-// Unpublish revokes a publication and its credential. Like every cleanup verb it never fails.
+// Unpublish revokes a publication and its credential, and with
+// ends_delegation every one of that delegation. Without a delegation it never
+// fails, like every cleanup verb.
 func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.UnpublishRequest) (*volumeruntimev1alpha1.UnpublishResponse, error) {
+	return serve(&f.backendFaults, "Unpublish", req.GetVolumeId(), func() (*volumeruntimev1alpha1.UnpublishResponse, error) { return f.unpublish(req) })
+}
+
+func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (*volumeruntimev1alpha1.UnpublishResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	volumeID := req.GetVolumeId()
-	f.unpublished[req.GetAttachmentId()] = f.unpublished[req.GetAttachmentId()] || req.GetHolderReleased()
-	if vol, epoch, ok := f.live(req.GetAttachmentId()); ok {
+	volumeID, delegated := req.GetVolumeId(), req.GetDelegation() != nil || req.GetEndsDelegation() != nil
+	if vol, _, ok := f.live(req.GetAttachmentId()); ok && !delegated {
 		volumeID = vol
-		delete(f.publications, req.GetAttachmentId())
-		delete(f.authorizations, req.GetAttachmentId())
-		f.Hosts.Unbind(req.GetAttachmentId())
-		f.released[req.GetAttachmentId()] = released{subject: vol, epoch: epoch}
 	}
-	if volumeID != "" {
-		f.tracker.Release(volumeID, req.GetAttachmentId())
+	gone := []string{req.GetAttachmentId()}
+	if _, ok := f.volumes[volumeID]; ok {
+		rec, err := f.records.load(volumeID)
+		if err != nil {
+			return nil, err
+		}
+		if gone, err = rec.Release(req); err != nil {
+			return nil, err
+		}
+		if err := f.records.store(volumeID, rec); err != nil {
+			return nil, err
+		}
+	} else if delegated {
+		return nil, status.Errorf(codes.NotFound, "volume %s not found", volumeID)
+	}
+	for _, id := range gone {
+		f.unpublished[id] = f.unpublished[id] || req.GetHolderReleased()
+		if vol, epoch, ok := f.live(id); ok && vol == volumeID {
+			delete(f.publications, id)
+			delete(f.authorizations, id)
+			f.Hosts.Unbind(id)
+			f.released[id] = released{subject: vol, epoch: epoch}
+		}
 	}
 	return &volumeruntimev1alpha1.UnpublishResponse{}, nil
 }
@@ -321,11 +411,24 @@ func (f *VolumeRuntime) live(id string) (string, int64, bool) {
 }
 
 func (f *VolumeRuntime) Promote(_ context.Context, req *volumeruntimev1alpha1.PromoteRequest) (*volumeruntimev1alpha1.PromoteResponse, error) {
+	return serve(&f.backendFaults, "Promote", req.GetVolumeId(), func() (*volumeruntimev1alpha1.PromoteResponse, error) { return f.promote(req) })
+}
+
+func (f *VolumeRuntime) promote(req *volumeruntimev1alpha1.PromoteRequest) (*volumeruntimev1alpha1.PromoteResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rec, err := f.records.load(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := f.volumes[req.GetVolumeId()]; ok {
+		if err := rec.CheckDelegation(req); err != nil {
+			return nil, err
+		}
+	}
 	if id := f.Hosts.VolumeRestricted(req.GetVolumeId()); id != "" {
 		return nil, eristatus.New(codes.FailedPrecondition, eristatus.ReasonIntegrityIncident, "integrity incident %s covers volume %s: no promotion", id, req.GetVolumeId())
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
 	if err != nil {
 		return nil, err
@@ -333,38 +436,44 @@ func (f *VolumeRuntime) Promote(_ context.Context, req *volumeruntimev1alpha1.Pr
 	if volumeID != req.GetVolumeId() || epoch != req.GetEpoch() {
 		return nil, eristatus.Conflict("attachment %s is published for volume %s at epoch %d", req.GetAttachmentId(), volumeID, epoch)
 	}
+	// Its epoch first: a superseded or fenced holder stays that, whatever its
+	// binding. A refused binding stores nothing.
+	if err := rec.Promote(req); err != nil {
+		return nil, err
+	}
 	if _, _, live := f.live(req.GetAttachmentId()); live {
-		// Its epoch first: a superseded or fenced holder stays that,
-		// whatever its binding.
-		if err := f.tracker.Use(volumeID, req.GetAttachmentId(), epoch); err != nil {
-			return nil, err
-		}
 		if err := f.promotable(req.GetAttachmentId(), req); err != nil {
 			return nil, err
 		}
 	}
-	if err := f.tracker.Promote(volumeID, epoch); err != nil {
-		return nil, err
-	}
-	return &volumeruntimev1alpha1.PromoteResponse{}, nil
+	return &volumeruntimev1alpha1.PromoteResponse{}, f.records.store(volumeID, rec)
 }
 
 func (f *VolumeRuntime) Fence(_ context.Context, req *volumeruntimev1alpha1.FenceRequest) (*volumeruntimev1alpha1.FenceResponse, error) {
+	return serve(&f.backendFaults, "Fence", req.GetVolumeId(), func() (*volumeruntimev1alpha1.FenceResponse, error) { return f.fence(req) })
+}
+
+func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumeruntimev1alpha1.FenceResponse, error) {
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Fence needs a volume_id")
 	}
 	f.mu.Lock()
-	refusal := f.fenceErrs[req.GetVolumeId()]
-	f.mu.Unlock()
-	if refusal != nil {
-		return nil, refusal
+	defer f.mu.Unlock()
+	if _, ok := f.volumes[req.GetVolumeId()]; !ok {
+		return nil, status.Errorf(codes.NotFound, "volume %s not found", req.GetVolumeId())
 	}
-	if err := f.tracker.Fence(req.GetVolumeId(), req.GetUpToEpoch()); err != nil {
+	rec, err := f.records.load(req.GetVolumeId())
+	if err != nil {
 		return nil, err
 	}
-	f.mu.Lock()
-	f.fenced.record(req.GetVolumeId(), req.GetHostAddresses())
-	f.mu.Unlock()
+	fenced, err := rec.Fence(req)
+	if err != nil || !fenced {
+		return &volumeruntimev1alpha1.FenceResponse{}, err
+	}
+	if err := f.records.store(req.GetVolumeId(), rec); err != nil {
+		return nil, err
+	}
+	f.fenced.record(req.GetVolumeId(), req.GetUpToEpoch(), req.GetHostAddresses())
 	return &volumeruntimev1alpha1.FenceResponse{}, nil
 }
 
@@ -377,13 +486,55 @@ func (f *VolumeRuntime) FencedHostAddresses(id string) []string {
 	return f.fenced.of(id)
 }
 
-// Unfence changes nothing: the watermark never lowers, and the fake cuts off
-// no addresses.
+// StandingHostAddresses are those of FencedHostAddresses no Unfence ended.
+func (f *VolumeRuntime) StandingHostAddresses(id string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fenced.stand(id)
+}
+
+// Unfence ends address fences only: the watermark never lowers.
 func (f *VolumeRuntime) Unfence(_ context.Context, req *volumeruntimev1alpha1.UnfenceRequest) (*volumeruntimev1alpha1.UnfenceResponse, error) {
+	return serve(&f.backendFaults, "Unfence", req.GetVolumeId(), func() (*volumeruntimev1alpha1.UnfenceResponse, error) { return f.unfence(req) })
+}
+
+func (f *VolumeRuntime) unfence(req *volumeruntimev1alpha1.UnfenceRequest) (*volumeruntimev1alpha1.UnfenceResponse, error) {
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Unfence needs a volume_id")
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.volumes[req.GetVolumeId()]; !ok && req.GetDelegation() != nil {
+		return nil, status.Errorf(codes.NotFound, "volume %s not found", req.GetVolumeId())
+	}
+	rec, err := f.records.load(req.GetVolumeId())
+	if err != nil {
+		return nil, err
+	}
+	above, err := rec.Unfence(req)
+	if err != nil {
+		return nil, err
+	}
+	f.fenced.unfence(req.GetVolumeId(), above)
 	return &volumeruntimev1alpha1.UnfenceResponse{}, nil
+}
+
+// Restart models a new process on the same storage: what a backend stores
+// survives it (volumes, publications, bindings, and the epochs and delegation
+// of each volume); the hosts it was asked about, and answers DropAnswers was to
+// lose, do not. It is safe while the fake serves.
+func (f *VolumeRuntime) Restart() {
+	f.Identity.Restart()
+	f.Hosts.restart()
+	f.forgetDrops()
+}
+
+// Delegation returns the last delegation of volume id, active or ended, nil if
+// it never had one.
+func (f *VolumeRuntime) Delegation(id string) *subject.DelegationState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.records.state(id).Delegation
 }
 
 // VolumeIDs returns the ids of the volumes the fake holds, sorted, so tests
@@ -409,7 +560,8 @@ func (f *VolumeRuntime) Usable(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	vol, epoch, ok := f.live(id)
-	return ok && f.tracker.Use(vol, id, epoch) == nil
+	st := f.records.state(vol)
+	return ok && epoch > st.FencedUpTo && epoch >= st.Active
 }
 
 // SetImportDelay replaces ImportDelay; it is safe while the fake serves. It
@@ -440,15 +592,7 @@ func (f *VolumeRuntime) FailImport(reference, reason, message string) {
 // FailFence makes every Fence of volume id fail with err and fence nothing,
 // as a backend that cannot keep the exclusion does; a nil err lets it fence
 // again.
-func (f *VolumeRuntime) FailFence(id string, err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err == nil {
-		delete(f.fenceErrs, id)
-		return
-	}
-	f.fenceErrs[id] = err
-}
+func (f *VolumeRuntime) FailFence(id string, err error) { f.FailCall("Fence", id, err) }
 
 // Source returns the source volume id was created with, credentials
 // included, or nil for an unknown or empty volume.
@@ -473,9 +617,10 @@ func (f *VolumeRuntime) importsOCI() bool {
 	return false
 }
 
-// AssessHosts reports the provider's readiness per host (Hosts).
+// AssessHosts reports the provider's readiness per host (Hosts), and keeps the
+// hosts apart per cell_uid.
 func (f *VolumeRuntime) AssessHosts(_ context.Context, req *volumeruntimev1alpha1.AssessHostsRequest) (*volumeruntimev1alpha1.AssessHostsResponse, error) {
-	return &volumeruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.Assess(req.GetHosts())}, nil
+	return &volumeruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())}, nil
 }
 
 // Unpublished reports whether attachment id was unpublished, and whether

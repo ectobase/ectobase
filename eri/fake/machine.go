@@ -101,6 +101,7 @@ const (
 type MachineRuntime struct {
 	machinev1alpha1.UnimplementedMachineRuntimeServer
 	Identity
+	holds
 
 	// MigrationHook, when set, decides how each migration this fake starts as
 	// the source ends. It is called once per started migration, with the
@@ -166,9 +167,7 @@ type MachineRuntime struct {
 	link     *MigrationLink
 	promoted map[string]promotion
 
-	// holds are the calls HoldCall holds, by method and machine id;
 	// listErr, when set, is ListMachines' answer (FailListMachines).
-	holds   map[callKey]*callHold
 	listErr error
 }
 
