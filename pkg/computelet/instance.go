@@ -147,7 +147,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.release(ctx, inst)
 	}
 	switch inst.Spec.Role {
-	case runtimev1alpha1.RoleActive:
+	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleExecution:
 	case runtimev1alpha1.RoleMigrationTarget:
 		return r.reconcileTarget(ctx, inst)
 	default:
@@ -329,7 +329,9 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // keepsVolume); the Host's VolumePluginsReady shows that. So is one whose
 // grant copy carries no authorization for this host now: an authorization
 // decides what is staged, never what runs. A volume the machine lacks is
-// staged only with one (see authorizeStage).
+// staged only with one (see authorizeStage). An execution's machine is
+// started, created or powered on, only with every volume staged under its
+// authorization in the same pass (see authorizeStart).
 func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) (*machinev1alpha1.Machine, []string, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
@@ -362,7 +364,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	for i, iface := range inst.Spec.Interfaces {
 		na := nets[iface.AttachmentName]
 		p, kinds, err := r.pluginFor(iface.Name, na)
-		if errors.Is(err, errPluginUnavailable) && inst.Spec.Role == runtimev1alpha1.RoleActive &&
+		if errors.Is(err, errPluginUnavailable) && holdsActive(inst) &&
 			controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
 			if keeps(existing, ref, iface.Name, na) {
 				kept = append(kept, fmt.Sprintf("%s: the running machine keeps it, and nothing is attached or detached for it until the plugin is back",
@@ -426,6 +428,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 			if actx, err = g.check(ctx, opAttach, iface.Name, nets[iface.AttachmentName].Spec.PluginName()); err != nil {
 				return nil, nil, err
 			}
+			if isExecution(inst) {
+				if err := r.authorizeAttach(ctx, inst, nets[iface.AttachmentName]); err != nil {
+					return nil, nil, err
+				}
+			}
 		}
 		attached, err := eriCall(actx, r, via[i].endpoint, via[i].client.Attach, attaches[i])
 		if err != nil {
@@ -437,9 +444,20 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		attachedBy[iface.AttachmentName] = attached
 		create.Spec.Interfaces = append(create.Spec.Interfaces, Interface(iface.Name, attaches[i].GetAttachmentId(), attached))
 	}
+	var staged map[string]*corev1alpha1.VolumeDevice
 	if len(stages) > 0 {
-		staged, err := r.stage(ctx, inst, ref, stages, func(ctx context.Context, s volumeStage) (context.Context, error) {
+		staged, err = r.stage(ctx, inst, ref, stages, func(ctx context.Context, s volumeStage) (context.Context, error) {
 			if s.held {
+				if isExecution(inst) {
+					// The host may have lost the staging though it kept the
+					// machine (a stopped one, over a reboot), so the repeat
+					// stages on the same evidence as the first.
+					err := r.authorizeStage(ctx, inst, s, types.UID(host.GetUid()))
+					if _, refused := errors.AsType[*gateRefusal](err); refused {
+						return nil, errStagingKept
+					}
+					return ctx, err
+				}
 				return ctx, nil
 			}
 			sctx, err := g.check(ctx, opStage, "", "")
@@ -455,12 +473,27 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	}
 
 	machine := existing
-	if len(kept) == 0 && len(keptVolumes) == 0 {
+	repeat := len(kept) == 0 && len(keptVolumes) == 0
+	if repeat && own && isExecution(inst) {
+		// The machine may be gone since it was read, and a repeat would make
+		// it anew: without the evidence for that it is left as read.
+		err := r.authorizeStart(ctx, opCreate, inst, staged, types.UID(host.GetUid()))
+		if _, refused := errors.AsType[*gateRefusal](err); err != nil && !refused {
+			return nil, nil, err
+		}
+		repeat = err == nil
+	}
+	if repeat {
 		cctx := ctx
 		if !own {
 			var err error
 			if cctx, err = g.check(ctx, opCreate, "", ""); err != nil {
 				return nil, nil, err
+			}
+			if isExecution(inst) {
+				if err := r.authorizeStart(ctx, opCreate, inst, staged, g.a.hostUID); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 		// A repeated CreateMachine returns the machine the host has.
@@ -481,6 +514,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 			var err error
 			if pctx, err = g.check(ctx, opPowerOn, "", ""); err != nil {
 				return nil, nil, err
+			}
+			if isExecution(inst) {
+				if err := r.authorizeStart(ctx, opPowerOn, inst, staged, g.a.hostUID); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 		// The generation orders the requests: a delayed one never undoes a
@@ -528,8 +566,8 @@ func keeps(machine *machinev1alpha1.Machine, ref *machinev1alpha1.MachineRef, na
 	if machine == nil || machine.GetRef().GetMachineId() != ref.GetMachineId() || machine.GetRef().GetEpoch() != ref.GetEpoch() {
 		return false
 	}
-	id := na.Labels[runtimev1alpha1.LabelCentralUID]
-	return id != "" && slices.ContainsFunc(machine.GetInterfaces(), func(i *machinev1alpha1.Interface) bool {
+	id, err := attachmentID(na)
+	return err == nil && slices.ContainsFunc(machine.GetInterfaces(), func(i *machinev1alpha1.Interface) bool {
 		return i.GetName() == name && i.GetAttachmentId() == id
 	})
 }
@@ -614,7 +652,7 @@ func (r *instanceReconciler) bind(ctx context.Context, inst *runtimev1alpha1.Mac
 		return
 	}
 	msg := strings.Join(rebound, "; ")
-	if inst.Spec.Role != runtimev1alpha1.RoleActive {
+	if !holdsActive(inst) {
 		// A migration target's grants go with its attempt; its source runs on.
 		log.Info("a migration target's host answered another binding; leaving it to its attempt", "rebound", msg)
 		return
@@ -657,8 +695,8 @@ func (r *instanceReconciler) volumePluginFor(attachment, driver string) (volumeC
 // stageRequests builds the Stage of every grant volume of inst on host, each
 // with its plugin. An emptyDisk is host-local scratch, and never staged. A
 // volume existing, the machine of ref, has already is kept, and named
-// instead, while its plugin cannot be told or called (Active instances
-// only), or its grant copy carries no authorization for host.
+// instead, while its plugin cannot be told or called (not a migration
+// target's), or its grant copy carries no authorization for host.
 func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment,
 	ref *machinev1alpha1.MachineRef, existing *machinev1alpha1.Machine, host *corev1alpha1.HostIncarnation) ([]volumeStage, []string, error) {
 	var stages []volumeStage
@@ -676,14 +714,14 @@ func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance
 		held := keepsVolume(existing, ref, v.Name, req.GetAttachmentId())
 		p, err := r.volumePluginFor(req.GetAttachmentId(), req.GetConnection().GetDriver())
 		if err != nil {
-			if inst.Spec.Role == runtimev1alpha1.RoleActive && held {
+			if holdsActive(inst) && held {
 				kept = append(kept, fmt.Sprintf("%s: %v", v.Name, err))
 				continue
 			}
 			return nil, nil, fmt.Errorf("volume %s on host %s: %w", v.Name, r.host, err)
 		}
 		if held {
-			if !authorizedOn(va, host) {
+			if !authorized(va, inst, host) {
 				kept = append(kept, v.Name+": its grant carries no authorization for this host")
 				continue
 			}
@@ -694,8 +732,13 @@ func (r *instanceReconciler) stageRequests(inst *runtimev1alpha1.MachineInstance
 	return stages, kept, nil
 }
 
+// errStagingKept answers for a volume the machine has: its Stage is not
+// repeated, and what the machine has stays as it is.
+var errStagingKept = errors.New("the volume stays as it is staged")
+
 // stage stages every volume of stages, in order, and returns the staged
-// devices by volume name. A source whose machine migrated away stages
+// devices by volume name, without those check left as they are
+// (errStagingKept). A source whose machine migrated away stages
 // nothing (see MigratedAway), and gets none.
 func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, stages []volumeStage,
 	check func(ctx context.Context, s volumeStage) (context.Context, error)) (map[string]*corev1alpha1.VolumeDevice, error) {
@@ -706,6 +749,9 @@ func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.Ma
 	staged := make(map[string]*corev1alpha1.VolumeDevice, len(stages))
 	for _, s := range stages {
 		sctx, err := check(ctx, s)
+		if errors.Is(err, errStagingKept) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

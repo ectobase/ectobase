@@ -68,11 +68,15 @@ func (r *instanceReconciler) readAllocation(ctx context.Context, inst *runtimev1
 // (cellauthority.Gate), and then inst, read past the cache too, must still
 // be the copy the pass works on (its UID) and not be deleted. A copy the
 // broker deleted before it renewed the authority is thus never activated
-// under that authority, whatever the cache still shows.
+// under that authority, whatever the cache still shows. For an execution the
+// CellIdentity is not asked: central delegated its Machine to the cell, and
+// its grants are the evidence (see authorizeStart).
 func (r *instanceReconciler) readAuthority(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (string, error) {
-	why, err := r.authority.Check(ctx)
-	if err != nil || why != "" {
-		return why, err
+	if !isExecution(inst) {
+		why, err := r.authority.Check(ctx)
+		if err != nil || why != "" {
+			return why, err
+		}
 	}
 	live := &runtimev1alpha1.MachineInstance{}
 	switch err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), live); {
@@ -208,8 +212,9 @@ func (a allocation) check(inst *runtimev1alpha1.MachineInstance, op gatedOp, ifa
 //     the record is not restorePending, and the host's current, complete
 //     inventory of its incarnation reports no foreign machine: none of
 //     them gains a bypass;
-//   - only for an Active copy's Attach, Stage, CreateMachine or power-on:
-//     a migration target's calls have their attempt's authority, and wait;
+//   - only for an Active copy's or an execution's Attach, Stage, CreateMachine
+//     or power-on: a migration target's calls have their attempt's
+//     authority, and wait;
 //   - every other check (the entry, its epoch, the slot, Overcommitted)
 //     still applies: a repeat that may create what is absent is an
 //     activation;
@@ -271,8 +276,8 @@ func (a allocation) reconciliation(inst *runtimev1alpha1.MachineInstance, op gat
 			return "no gated operation is made"
 		}
 	}
-	if _, ok := retryOps[op]; !ok || inst.Spec.Role != runtimev1alpha1.RoleActive {
-		return "only an Active copy's repeat of an unresolved Attach, Stage, CreateMachine or power-on is made"
+	if _, ok := retryOps[op]; !ok || !holdsActive(inst) {
+		return "only an Active copy's or an execution's repeat of an unresolved Attach, Stage, CreateMachine or power-on is made"
 	}
 	var inv *runtimev1alpha1.HostInventory
 	if a.host != nil {

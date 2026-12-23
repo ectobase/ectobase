@@ -136,9 +136,9 @@ const (
 // ERI attachment id). A migration attempt (M3) keys on its attempt id and
 // endpoint as well.
 type JournalKey struct {
-	// Machine is the ERI machine id (the central instance's UID), MachineUID
-	// the Machine's UID, Epoch the instance's or (a volume plugin's) the
-	// volume's epoch.
+	// Machine is the ERI machine id (see machineID), MachineUID the
+	// Machine's UID, Epoch the instance's or (a volume plugin's) the volume's
+	// epoch.
 	Machine    string `json:"machine,omitempty"`
 	MachineUID string `json:"machineUID,omitempty"`
 	Epoch      int64  `json:"epoch,omitempty"`

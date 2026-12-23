@@ -18,10 +18,9 @@ import (
 )
 
 // volumeGrantIDs returns a volume grant copy's ERI ids for the VolumePlugin:
-// the attachment_id is its central original's UID (label central-uid), the
-// volume_id the Volume's UID (label storage.ectobase.dev/volume-uid, which
-// the broker copies from the central grant), and the epoch the volume epoch
-// in its spec.
+// the attachment_id is its provider's (attachmentID), the volume_id the
+// Volume's UID (label storage.ectobase.dev/volume-uid), and the epoch the
+// volume epoch in its spec.
 func volumeGrantIDs(va *runtimev1alpha1.VolumeAttachment) (attachment, volume string, epoch int64, err error) {
 	attachment, err = attachmentID(va)
 	if err != nil {

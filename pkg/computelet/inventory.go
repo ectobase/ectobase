@@ -194,16 +194,15 @@ type copyKey struct {
 }
 
 // classifyMachines counts the machines that are explained (design §4.19,
-// "Inventory pass"): the copy with the machine's ERI id (its central-uid
-// label) is bound to incarnation hostUID, at the machine's epoch, and the
-// record of that incarnation holds the copy's entry with the machine's
-// Machine and epoch. It returns the others as foreign, with their reason,
-// and the explained copies.
+// "Inventory pass"): the copy with the machine's ERI id (machineID) is bound
+// to incarnation hostUID, at the machine's epoch, and the record of that
+// incarnation holds the copy's entry with the machine's Machine and epoch. It
+// returns the others as foreign, with their reason, and the explained copies.
 func classifyMachines(machines []*machinev1alpha1.Machine, rec *runtimev1alpha1.HostAllocation, hostUID types.UID,
 	copies []runtimev1alpha1.MachineInstance) (int32, []runtimev1alpha1.ForeignMachine, map[copyKey]bool) {
 	byID := map[string]*runtimev1alpha1.MachineInstance{}
 	for i := range copies {
-		if id := copies[i].Labels[runtimev1alpha1.LabelCentralUID]; id != "" {
+		if id := machineID(&copies[i]); id != "" {
 			byID[id] = &copies[i]
 		}
 	}
@@ -280,16 +279,23 @@ func foreignAttachments(open []JournalEntry, explained map[copyKey]bool, volumeC
 }
 
 // volumeCopy finds the copy a volume attachment belongs to, from the
-// host's cached grant copies: the one with the ERI attachment id (its
-// central-uid label), and its owner's Machine and epoch.
+// host's cached grant copies: the one with the ERI attachment id
+// (attachmentID), and its owner's Machine and epoch.
 func (h *heartbeat) volumeCopy(ctx context.Context) func(string) (copyKey, bool) {
 	return func(attachment string) (copyKey, bool) {
 		vas := &runtimev1alpha1.VolumeAttachmentList{}
-		if err := h.client.List(ctx, vas, client.MatchingLabels{runtimev1alpha1.LabelHost: h.opts.HostName, runtimev1alpha1.LabelCentralUID: attachment}); err != nil || len(vas.Items) == 0 {
+		if err := h.client.List(ctx, vas, client.MatchingLabels{runtimev1alpha1.LabelHost: h.opts.HostName}); err != nil {
 			return copyKey{}, false
 		}
-		va := vas.Items[0]
-		owner := metav1.GetControllerOf(&va)
+		i := slices.IndexFunc(vas.Items, func(va runtimev1alpha1.VolumeAttachment) bool {
+			id, err := attachmentID(&va)
+			return err == nil && id == attachment
+		})
+		if i < 0 {
+			return copyKey{}, false
+		}
+		va := &vas.Items[i]
+		owner := metav1.GetControllerOf(va)
 		if owner == nil {
 			return copyKey{}, false
 		}

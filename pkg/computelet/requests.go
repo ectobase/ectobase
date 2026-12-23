@@ -9,8 +9,10 @@
 // wires it to unix sockets.
 //
 // Every ERI argument comes from the instance copy and its grant copies:
-//   - the ERI id is the central instance's UID (label central-uid)
-//   - attachment_id is the central grant's UID
+//   - the ERI id is the central instance's UID (label central-uid), or an
+//     execution's own UID in the cell
+//   - attachment_id is the central grant's UID, for an execution's grant with
+//     the grant's epoch (BackendAttachmentID)
 //   - machine_id is the Machine's UID
 //
 // So nothing is persisted. A copy re-delivered for the same central objects
@@ -88,10 +90,19 @@ func GroupLabelValue(group string) string {
 // interfaceModel is the guest-facing model of every interface the computelet creates.
 const interfaceModel = "virtio"
 
-// MachineRef names inst's machine. Its id is the central instance's UID, its
-// machine_id the Machine's UID, and its epoch the instance's epoch.
+// machineID is the ERI id of inst's machine: the central instance's UID, "" if
+// the copy lacks it, or an execution's own UID, which has no central original.
+func machineID(inst *runtimev1alpha1.MachineInstance) string {
+	if isExecution(inst) {
+		return string(inst.UID)
+	}
+	return inst.Labels[runtimev1alpha1.LabelCentralUID]
+}
+
+// MachineRef names inst's machine. Its id is machineID, its machine_id the
+// Machine's UID, and its epoch the instance's epoch.
 func MachineRef(inst *runtimev1alpha1.MachineInstance) (*machinev1alpha1.MachineRef, error) {
-	id := inst.Labels[runtimev1alpha1.LabelCentralUID]
+	id := machineID(inst)
 	if id == "" {
 		return nil, fmt.Errorf("%w: instance %s has no %s label", ErrInvalid, inst.Name, runtimev1alpha1.LabelCentralUID)
 	}
@@ -101,10 +112,15 @@ func MachineRef(inst *runtimev1alpha1.MachineInstance) (*machinev1alpha1.Machine
 	return &machinev1alpha1.MachineRef{Id: id, MachineId: string(inst.Spec.MachineRef.UID), Epoch: inst.Spec.Epoch}, nil
 }
 
-// attachmentID is the ERI attachment id of a grant copy: its central original's UID.
-func attachmentID(grant metav1.Object) (string, error) {
-	id := grant.GetLabels()[runtimev1alpha1.LabelCentralUID]
-	if id == "" {
+// attachmentID is the ERI attachment id of a grant copy, the one its provider
+// uses (BackendAttachmentID). A copy that is neither an execution's grant nor
+// names its central original has none: its own UID is no provider's id.
+func attachmentID(grant interface {
+	metav1.Object
+	BackendAttachmentID() string
+}) (string, error) {
+	id := grant.BackendAttachmentID()
+	if id == "" || id == string(grant.GetUID()) {
 		return "", fmt.Errorf("%w: grant %s has no %s label", ErrInvalid, grant.GetName(), runtimev1alpha1.LabelCentralUID)
 	}
 	return id, nil
