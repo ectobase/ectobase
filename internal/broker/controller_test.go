@@ -356,6 +356,28 @@ var _ = Describe("broker", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
+	// A characterization of today's behaviour, not a goal: the broker cannot tell
+	// an instance that was deleted from one that a central restored from an older
+	// backup does not contain. Recovery after such a restore is a controlled
+	// operation of its own (docs/operations.md, "Restoring central's database").
+	It("retires a running copy that central does not know, as after a restore from an older backup", func() {
+		m := newMachine("web", servedCell)
+		replica := &runtimev1alpha1.MachineInstance{}
+		Eventually(pool.Get).WithArguments(ctx, key("web.e1"), replica).Should(Succeed())
+		running := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(replica.UID).
+			WithStatus(runtimeac.MachineInstanceStatus().WithHost("host-1").WithState(runtimev1alpha1.InstanceStateRunning))
+		Expect(pool.Status().Apply(ctx, running, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
+		}).Should(Succeed())
+
+		Expect(central.Delete(ctx, m)).To(Succeed())
+		Expect(central.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
+	})
+
 	It("replaces the copy of an earlier incarnation", func() {
 		newMachine("web", servedCell)
 		Eventually(replicaExists).WithArguments("web.e1").Should(BeTrue())
