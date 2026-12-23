@@ -105,6 +105,9 @@ func TestHostAuthorizer(t *testing.T) {
 		{"list volume grants unselected", req{group: rt, resource: "volumeattachments", verb: "list", ns: "n"}, authorizer.DecisionDeny},
 		// fences and anything else
 		{"fences", req{group: rt, resource: "fences", verb: "list", labelSel: sel}, authorizer.DecisionDeny},
+		{"get a Fence", req{group: rt, resource: "fences", verb: "get", ns: "n", name: "x"}, authorizer.DecisionDeny},
+		{"create a Fence", req{group: rt, resource: "fences", verb: "create", ns: "n"}, authorizer.DecisionDeny},
+		{"a Fence's status", req{group: rt, resource: "fences", sub: "status", verb: "patch", ns: "n", name: "x"}, authorizer.DecisionDeny},
 		// leases
 		{"get own Lease", req{group: co, resource: "leases", verb: "get", ns: "ectobase-system", name: "a"}, authorizer.DecisionAllow},
 		{"apply own Lease", req{group: co, resource: "leases", verb: "patch", ns: "ectobase-system", name: "a"}, authorizer.DecisionAllow},

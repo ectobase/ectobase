@@ -114,6 +114,9 @@ func TestControllersMatrix(t *testing.T) {
 		// The broker: nothing else.
 		{r(b, "get", "", "secrets", "", "t", "s"), deny},
 		{r(b, "list", rt, "fences", "", "", ""), deny},
+		{r(b, "create", rt, "fences", "", "t", ""), deny},
+		{r(b, "delete", rt, "fences", "", "t", "f"), deny},
+		{r(b, "patch", rt, "fences", "status", "t", "f"), deny},
 
 		// The cell scheduler: the binding.
 		{r(s, "watch", rt, "machineinstances", "", "", ""), allow},
@@ -130,6 +133,9 @@ func TestControllersMatrix(t *testing.T) {
 		{r(s, "create", rt, "networkattachments", "", "t", ""), deny},
 		{r(s, "get", rt, "hosts", "", "", "h"), allow},
 		{r(s, "patch", rt, "hosts", "status", "", "h"), deny},
+		{r(s, "get", rt, "fences", "", "t", "f"), deny},
+		{r(s, "create", rt, "fences", "", "t", ""), deny},
+		{r(s, "patch", rt, "fences", "status", "t", "f"), deny},
 		{r(s, "get", rt, "cellconfigurations", "", "", "local"), allow},
 		{r(s, "watch", rt, "cellconfigurations", "", "", ""), allow},
 		{r(s, "patch", rt, "cellconfigurations", "", "", "local"), deny},
@@ -144,7 +150,8 @@ func TestControllersMatrix(t *testing.T) {
 		{r(s, "update", co, "leases", "", "ectobase-election", "ectobase-cell-controller-manager-progress"), deny},
 		{r(s, "update", co, "leases", "", "ectobase-system", "h1"), deny},
 
-		// The cell controller manager: loss, drain, the forced release.
+		// The cell controller manager: loss, drain, the forced release; a
+		// delegated Machine's executions, grants and Fences.
 		{r(m, "list", rt, "hosts", "", "", ""), allow},
 		{r(m, "patch", rt, "hosts", "status", "", "h"), allow},
 		{r(m, "update", rt, "hosts", "status", "", "h"), allow},
@@ -153,12 +160,20 @@ func TestControllersMatrix(t *testing.T) {
 		{r(m, "get", rt, "machineinstances", "", "t", "i"), allow},
 		{r(m, "patch", rt, "machineinstances", "", "t", "i"), allow},
 		{r(m, "patch", rt, "machineinstances", "status", "t", "i"), allow},
-		{r(m, "create", rt, "machineinstances", "", "t", ""), deny},
-		{r(m, "delete", rt, "machineinstances", "", "t", "i"), deny},
+		{r(m, "create", rt, "machineinstances", "", "t", ""), allow},
+		{r(m, "delete", rt, "machineinstances", "", "t", "i"), allow},
 		{r(m, "patch", rt, "networkattachments", "", "t", "g"), allow},
 		{r(m, "update", rt, "volumeattachments", "", "t", "g"), allow},
-		{r(m, "patch", rt, "networkattachments", "status", "t", "g"), deny},
-		{r(m, "delete", rt, "volumeattachments", "", "t", "g"), deny},
+		{r(m, "patch", rt, "networkattachments", "status", "t", "g"), allow},
+		{r(m, "delete", rt, "volumeattachments", "", "t", "g"), allow},
+		{r(m, "deletecollection", rt, "machineinstances", "", "t", ""), deny},
+		{r(m, "create", rt, "volumeattachments", "status", "t", "g"), deny},
+		{r(m, "list", rt, "fences", "", "", ""), allow},
+		{r(m, "create", rt, "fences", "", "t", ""), allow},
+		{r(m, "delete", rt, "fences", "", "t", "f"), allow},
+		{r(m, "patch", rt, "fences", "", "t", "f"), allow},
+		{r(m, "patch", rt, "fences", "status", "t", "f"), allow},
+		{r(m, "deletecollection", rt, "fences", "", "t", ""), deny},
 		{r(m, "list", rt, "cellconfigurations", "", "", ""), allow},
 		{r(m, "update", rt, "cellconfigurations", "", "", "local"), deny},
 		{r(m, "get", rt, "cellidentities", "", "", "local"), deny},

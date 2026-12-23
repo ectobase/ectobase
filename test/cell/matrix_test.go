@@ -129,6 +129,11 @@ func instanceBody(ns, name string) map[string]any {
 		"machineRef": map[string]any{"name": "web"}, "epoch": 1, "role": "Active", "class": map[string]any{"name": "small"}}})
 }
 
+func fenceBody(ns, name string) map[string]any {
+	return obj(runtimeGroup.String(), "Fence", ns, name, map[string]any{"spec": map[string]any{
+		"machineRef": map[string]any{"name": "web", "uid": "m1"}, "epoch": 2, "reason": "Migration"}})
+}
+
 func leaseBody(name string) map[string]any {
 	return obj("coordination.k8s.io/v1", "Lease", runtimev1alpha1.DefaultElectionNamespace, name,
 		map[string]any{"spec": map[string]any{"holderIdentity": "pod-1", "leaseDurationSeconds": 15}})
@@ -208,6 +213,10 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "delete", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
 				{verb: "patch", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 				{verb: "delete", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+				{verb: "get", resource: "fences", ns: ns, name: "x"},
+				{verb: "create", resource: "fences", ns: ns, body: fenceBody(ns, "web.e2")},
+				{verb: "patch", resource: "fences", sub: "status", ns: ns, name: "x"},
+				{verb: "delete", resource: "fences", ns: ns, name: "x"},
 			}),
 		Entry("the cell scheduler", policy.GroupCellScheduler,
 			[]request{
@@ -257,6 +266,9 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "deletecollection", resource: "hostallocations"},
 				{verb: "list", resource: "cellidentities"},
 				{verb: "patch", resource: "cellidentities", sub: "status", name: runtimev1alpha1.CellIdentityName},
+				{verb: "list", resource: "fences"},
+				{verb: "create", resource: "fences", ns: ns, body: fenceBody(ns, "web.e2")},
+				{verb: "patch", resource: "fences", sub: "status", ns: ns, name: "x"},
 			}),
 		Entry("the cell controller manager", policy.GroupCellControllerManager,
 			[]request{
@@ -276,6 +288,19 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "list", resource: "cellconfigurations"},
 				{verb: "watch", resource: "cellconfigurations"},
 				{verb: "get", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
+				// M5: a delegated Machine's executions, their grants and
+				// Fences. Which objects, the admission decides.
+				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
+				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
+				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
+				{verb: "patch", resource: "volumeattachments", sub: "status", ns: ns, name: "x"},
+				{verb: "delete", resource: "volumeattachments", ns: ns, name: "x"},
+				{verb: "list", resource: "fences"},
+				{verb: "watch", resource: "fences"},
+				{verb: "create", resource: "fences", ns: ns, body: fenceBody(ns, "web.e2")},
+				{verb: "patch", resource: "fences", ns: ns, name: "x"},
+				{verb: "patch", resource: "fences", sub: "status", ns: ns, name: "x"},
+				{verb: "delete", resource: "fences", ns: ns, name: "x"},
 			},
 			[]request{
 				// B7.4b.15: a cell admin's alone.
@@ -288,10 +313,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "delete", resource: "hosts", name: "x"},
 				{verb: "patch", resource: "hostallocations", name: "x"},
 				{verb: "create", resource: "hostallocations", body: obj(runtimeGroup.String(), "HostAllocation", "", "x", map[string]any{"spec": map[string]any{"hostUID": "u"}})},
-				{verb: "create", resource: "machineinstances", ns: ns, body: instanceBody(ns, "web.e1")},
-				{verb: "delete", resource: "machineinstances", ns: ns, name: "x"},
-				{verb: "patch", resource: "networkattachments", sub: "status", ns: ns, name: "x"},
-				{verb: "delete", resource: "volumeattachments", ns: ns, name: "x"},
+				{verb: "deletecollection", resource: "machineinstances", ns: ns},
+				{verb: "deletecollection", resource: "fences", ns: ns},
 				{verb: "patch", resource: "leases", ns: el, name: policy.LeaseSchedulerProgress},
 				{verb: "patch", resource: "leases", ns: hl, name: "x"},
 				{verb: "create", resource: "leases", ns: el, body: leaseBody(policy.LeaseBroker)},

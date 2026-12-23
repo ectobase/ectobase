@@ -76,6 +76,11 @@ var matrix = func() map[string][]rule {
 			rtRule("hosts", "status", writeVerbs),
 			rtRule("cellconfigurations", "", readVerbs),
 			rtRule("machineinstances", "status", writeVerbs),
+			// It fences the executions it ends (M5 contracts, section 6).
+			rtRule("fences", "", readVerbs, writeVerbs, []string{"create", "delete"}),
+			rtRule("fences", "status", writeVerbs),
+			rtRule("networkattachments", "status", writeVerbs),
+			rtRule("volumeattachments", "status", writeVerbs),
 			{group: coordinationv1.GroupName, resource: "leases", verbs: []string{"create", "update", "patch"}, leases: ControllerLeases(GroupCellControllerManager)},
 		},
 	}
@@ -84,9 +89,11 @@ var matrix = func() map[string][]rule {
 			rtRule(r, "", readVerbs, writeVerbs, []string{"create", "delete"}),
 			rtRule(r, "status", writeVerbs))
 		// The scheduler binds (instances) and labels (grants); the
-		// controller manager releases the computelet's finalizer.
+		// controller manager releases the computelet's finalizer, and makes and
+		// deletes a delegated Machine's executions and their grants. Which of
+		// them are its own is the cellcontrollers admission's.
 		m[GroupCellScheduler] = append(m[GroupCellScheduler], rtRule(r, "", readVerbs, writeVerbs))
-		m[GroupCellControllerManager] = append(m[GroupCellControllerManager], rtRule(r, "", readVerbs, writeVerbs))
+		m[GroupCellControllerManager] = append(m[GroupCellControllerManager], rtRule(r, "", readVerbs, writeVerbs, []string{"create", "delete"}))
 	}
 	return m
 }()

@@ -4,7 +4,12 @@
 package cellcontrollers
 
 import (
+	"fmt"
+	"testing"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
@@ -102,4 +107,235 @@ func without[T metav1.Object](finalizer string) func(T) {
 		}
 		m.SetFinalizers(out)
 	}
+}
+
+// completed gives a Fence the condition Complete.
+func completed(f *runtimeapi.Fence) {
+	f.Status.Conditions = append(f.Status.Conditions, cond(runtimev1alpha1.ConditionComplete, metav1.ConditionTrue, "Enforced"))
+}
+
+func hostBinding(revision int64, h string) *runtimeapi.HostBinding {
+	return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: h, UID: types.UID("h-" + h)}, InstanceUID: "x2", MachineEpoch: 2}
+}
+
+// authorized is volExecution with an authorization of revision 1, on host a.
+func authorized() *runtimeapi.VolumeAttachment {
+	g := volExecution()
+	g.Status.HostBinding = hostBinding(1, "a")
+	g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: 1, HostRef: g.Status.HostBinding.HostRef}
+	return g
+}
+
+// TestBrokerDelegation: of a delegated Machine the broker delivers copies
+// and the phase (M5 contracts, section 7). A broker with a bug must not
+// reach the cell's record, nor anything the cell made itself.
+func TestBrokerDelegation(t *testing.T) {
+	p := testPlugin(nil)
+	asg := assignment()
+	phase := func(i *runtimeapi.MachineInstance) { i.Status.Delegation.Phase = runtimeapi.DelegationPhaseRevoking }
+	delivered := with(instance(), func(i *runtimeapi.MachineInstance) {
+		i.Spec.Role, i.Spec.Delegation = asg.Spec.Role, asg.Spec.Delegation
+	})
+	rows := []row{
+		{"create an assignment's copy", create(broker, delivered), true},
+		{"create it with a phase", create(broker, with(delivered, func(i *runtimeapi.MachineInstance) { i.Status.Delegation = asg.Status.Delegation })), false},
+		{"create it with the finalizer of the record", create(broker, with(delivered, func(i *runtimeapi.MachineInstance) { i.Finalizers = asg.Finalizers })), false},
+		{"the first phase", update(broker, "status", with(delivered, func(i *runtimeapi.MachineInstance) { i.Status.Delegation = asg.Status.Delegation }), delivered), true},
+		{"the next phase", update(broker, "status", with(asg, phase), asg), true},
+		{"the phase, beside the main resource", update(broker, "", with(asg, phase), asg), false},
+		{"remove status.delegation", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Delegation = nil }), asg), false},
+		{"a reason beside the phase", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			phase(i)
+			i.Status.Delegation.RevokeReason = "CellLost"
+		}), asg), false},
+		{"central's record beside the phase", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.Status.Delegation.Subjects = &runtimeapi.DelegatedSubjects{}
+		}), asg), false},
+		{"remove the cell's record", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil }), asg), false},
+		{"raise the cell's epoch with the phase", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			phase(i)
+			i.Status.Execution.Epoch = 3
+		}), asg), false},
+		{"freeze the cell's epoch", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost
+		}), asg), false},
+		{"empty the cell's record", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Subjects = nil }), asg), false},
+		{"own status.execution", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.ManagedFields = append(i.ManagedFields, managed("b", "status", `{"f:status":{"f:execution":{"f:epoch":{}}}}`))
+		}), asg), false},
+		{"own the phase", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.ManagedFields = append(i.ManagedFields, managed("b", "status", `{"f:status":{"f:delegation":{"f:phase":{}}}}`))
+		}), asg), true},
+		{"the phase of an undelegated copy", update(broker, "status", with(instance(), func(i *runtimeapi.MachineInstance) {
+			i.Status.Delegation = &runtimeapi.InstanceDelegationStatus{Phase: runtimeapi.DelegationPhaseActive}
+		}), instance()), false},
+		{"release the record", update(broker, "", with(asg, without[*runtimeapi.MachineInstance](runtimeapi.FinalizerDelegation)), asg), false},
+		{"delete the assignment's copy", del(broker, asg), true},
+		{"delete its grant's copy", del(broker, volBase()), true},
+
+		{"create an execution", create(broker, execution()), false},
+		{"delete an execution", del(broker, execution()), false},
+		{"stop an execution", update(broker, "", with(execution(), func(i *runtimeapi.MachineInstance) { i.Spec.Power = "Off" }), execution()), false},
+		{"label an execution", update(broker, "", with(execution(), func(i *runtimeapi.MachineInstance) {
+			i.Labels[runtimev1alpha1.LabelCentralUID] = "c9"
+		}), execution()), false},
+		{"an execution's status", update(broker, "status", with(execution(), func(i *runtimeapi.MachineInstance) { i.Status.State = "Running" }), execution()), false},
+		{"make a copy of an execution", update(broker, "", with(execution(), func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleActive }), execution()), false},
+	}
+	for _, g := range []runtime.Object{volExecution(), netExecution()} {
+		labelled := g.DeepCopyObject()
+		labelled.(metav1.Object).GetLabels()["x"] = "y"
+		name := fmt.Sprintf("%T of an execution", g)
+		rows = append(rows, row{"create a " + name, create(broker, g), false}, row{"delete a " + name, del(broker, g), false},
+			row{"label a " + name, update(broker, "", labelled, g), false}, row{"the status of a " + name, update(broker, "status", labelled, g), false})
+	}
+	f := cellFence()
+	rows = append(rows, row{"create a Fence", create(broker, f), false}, row{"complete a Fence", update(broker, "status", with(f, completed), f), false},
+		row{"change a Fence", update(broker, "", with(f, func(f *runtimeapi.Fence) { f.Finalizers = []string{"x/y"} }), f), false}, row{"delete a Fence", del(broker, f), false})
+	check(t, p, rows)
+}
+
+// TestSchedulerDelegation: the scheduler places executions and nothing else
+// of a delegated Machine.
+func TestSchedulerDelegation(t *testing.T) {
+	p := testPlugin(hosts{"a": storedHost("a")})
+	bind := func(i *runtimeapi.MachineInstance) {
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"}
+		i.Labels[runtimev1alpha1.LabelHost] = "a"
+	}
+	label := func(o metav1.Object) {
+		o.GetLabels()[runtimev1alpha1.LabelHost] = "a"
+		o.SetAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: "h-a"})
+	}
+	advance := func(i *runtimeapi.MachineInstance) { i.Status.Execution.Epoch = 3 }
+	f := cellFence()
+	check(t, p, []row{
+		{"bind an execution", update(scheduler, "", with(execution(), bind), execution()), true},
+		{"label an execution's volume grant", update(scheduler, "", with(volExecution(), func(g *runtimeapi.VolumeAttachment) { label(g) }), volExecution()), true},
+		{"label an execution's network grant", update(scheduler, "", with(netExecution(), func(g *runtimeapi.NetworkAttachment) { label(g) }), netExecution()), true},
+		{"report on an execution", update(scheduler, "status", with(execution(), func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionFalse, "NoHost"))
+		}), execution()), true},
+
+		{"bind an assignment", update(scheduler, "", with(assignment(), bind), assignment()), false},
+		{"reject hosts for an assignment", update(scheduler, "", with(assignment(), func(i *runtimeapi.MachineInstance) {
+			i.Annotations = map[string]string{runtimev1alpha1.AnnotationRejectedHosts: "a"}
+		}), assignment()), false},
+		{"report on an assignment", update(scheduler, "status", with(assignment(), func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionHostScheduled, metav1.ConditionFalse, "NoHost"))
+		}), assignment()), false},
+		{"advance an assignment", update(scheduler, "status", with(assignment(), advance), assignment()), false},
+		{"label an assignment's volume grant", update(scheduler, "", with(volBase(), func(g *runtimeapi.VolumeAttachment) { label(g) }), volBase()), false},
+		{"label an assignment's network grant", update(scheduler, "", with(netBase(), func(g *runtimeapi.NetworkAttachment) { label(g) }), netBase()), false},
+		{"create an execution", create(scheduler, execution()), false},
+		{"delete an execution", del(scheduler, execution()), false},
+		{"create a Fence", create(scheduler, f), false},
+		{"complete a Fence", update(scheduler, "status", with(f, completed), f), false},
+		{"delete a Fence", del(scheduler, f), false},
+	})
+}
+
+// TestManagerDelegation: the controller manager keeps the record, makes and
+// deletes what is the cell's own, and leaves the copies, the binding and the
+// answers of enforcers and providers to their writers.
+func TestManagerDelegation(t *testing.T) {
+	p := testPlugin(hosts{"a": storedHost("a")})
+	m := controllerManager
+	asg, x, f := assignment(), execution(), cellFence()
+	bare := with(asg, func(i *runtimeapi.MachineInstance) { i.Finalizers, i.Status.Execution = nil, nil })
+	entry := func(f *runtimeapi.Fence) {
+		f.Status.Enforcers = []runtimeapi.FenceEnforcerStatus{{Name: "evpn", Phase: runtimeapi.FenceEnforcerEnforced}}
+	}
+	check(t, p, []row{
+		// The assignment's copy.
+		{"hold the record", update(m, "", with(bare, func(i *runtimeapi.MachineInstance) { i.Finalizers = asg.Finalizers }), bare), true},
+		{"let the record go", update(m, "", with(asg, without[*runtimeapi.MachineInstance](runtimeapi.FinalizerDelegation)), asg), true},
+		{"another finalizer on it", update(m, "", with(bare, func(i *runtimeapi.MachineInstance) { i.Finalizers = []string{"x/y"} }), bare), false},
+		{"the finalizer and its power", update(m, "", with(asg, func(i *runtimeapi.MachineInstance) { i.Finalizers, i.Spec.Power = nil, "Off" }), asg), false},
+		{"its power", update(m, "", with(asg, func(i *runtimeapi.MachineInstance) { i.Spec.Power = "Off" }), asg), false},
+		{"bind it", update(m, "", with(asg, func(i *runtimeapi.MachineInstance) { i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"} }), asg), false},
+		{"its record", update(m, "status", asg, with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil })), true},
+		{"the end of its range", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionLocalEpochsAvailable, metav1.ConditionFalse, "Exhausted"))
+		}), asg), true},
+		{"another condition of it", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))
+		}), asg), false},
+		{"its phase", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Delegation.Phase = runtimeapi.DelegationPhaseRevoking }), asg), false},
+		{"its phase with the record", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.Status.Delegation.Phase, i.Status.Execution.Epoch = runtimeapi.DelegationPhaseRevoking, 3
+		}), asg), false},
+		{"create an assignment", create(m, asg), false},
+		{"delete an assignment", del(m, asg), false},
+		{"create an undelegated instance", create(m, instance()), false},
+		{"delete an undelegated instance", del(m, instance()), false},
+
+		// Executions.
+		{"create an execution", create(m, x), true},
+		{"delete an execution", del(m, x), true},
+		{"stop it", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Spec.Power = "Off" }), x), true},
+		{"add a disk", update(m, "", with(x, func(i *runtimeapi.MachineInstance) {
+			i.Spec.Volumes = []runtimeapi.InstanceVolume{{Name: "disk", AttachmentName: "web.e2.disk"}}
+		}), x), true},
+		{"bind it itself", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"} }), x), false},
+		{"another class", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Spec.Class.Name = "large" }), x), false},
+		{"another label", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Labels["x"] = "y" }), x), false},
+		{"a finalizer", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Finalizers = []string{runtimeapi.FinalizerDelegation} }), x), false},
+		{"its state", update(m, "status", with(x, func(i *runtimeapi.MachineInstance) { i.Status.State = "Running" }), x), false},
+		{"stop an undelegated instance", update(m, "", with(instance(), func(i *runtimeapi.MachineInstance) { i.Spec.Power = "Off" }), instance()), false},
+
+		// Grants.
+		{"create a volume grant", create(m, volExecution()), true},
+		{"create a network grant", create(m, netExecution()), true},
+		{"delete a volume grant", del(m, volExecution()), true},
+		{"delete a network grant", del(m, netExecution()), true},
+		{"create an assignment's volume grant", create(m, volBase()), false},
+		{"delete an assignment's network grant", del(m, netBase()), false},
+		{"create an undelegated grant", create(m, volGrant("")), false},
+		{"delete an undelegated grant", del(m, netGrant("")), false},
+		{"let a released grant go", update(m, "", with(volExecution(), without[*runtimeapi.VolumeAttachment](runtimeapi.FinalizerDelegation)), volExecution()), true},
+		{"let a released network grant go", update(m, "", with(netExecution(), without[*runtimeapi.NetworkAttachment](runtimeapi.FinalizerDelegation)), netExecution()), true},
+		{"hold a grant again", update(m, "", volExecution(), with(volExecution(), without[*runtimeapi.VolumeAttachment](runtimeapi.FinalizerDelegation))), false},
+		{"take the provider's word", update(m, "", with(volExecution(), without[*runtimeapi.VolumeAttachment](storagev1alpha1.FinalizerVolumeProvider)), volExecution()), false},
+		{"label a grant for a host", update(m, "", with(volExecution(), func(g *runtimeapi.VolumeAttachment) { g.Labels[runtimev1alpha1.LabelHost] = "a" }), volExecution()), false},
+		{"another epoch", update(m, "", with(volExecution(), func(g *runtimeapi.VolumeAttachment) { g.Spec.Epoch = 9 }), volExecution()), false},
+		{"a volume's hostBinding", update(m, "status", with(volExecution(), func(g *runtimeapi.VolumeAttachment) { g.Status.HostBinding = hostBinding(1, "a") }), volExecution()), true},
+		{"an interface's hostBinding", update(m, "status", with(netExecution(), func(g *runtimeapi.NetworkAttachment) { g.Status.HostBinding = hostBinding(1, "a") }), netExecution()), true},
+		{"the next hostBinding, and the authorization of the last goes", update(m, "status", with(authorized(), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.HostBinding, g.Status.Authorization = hostBinding(2, "b"), nil
+		}), authorized()), true},
+		{"an authorization of the current binding goes", update(m, "status", with(authorized(), func(g *runtimeapi.VolumeAttachment) { g.Status.Authorization = nil }), authorized()), false},
+		{"its own authorization", update(m, "status", authorized(), with(authorized(), func(g *runtimeapi.VolumeAttachment) { g.Status.Authorization = nil })), false},
+		{"a grant's phase", update(m, "status", with(volExecution(), func(g *runtimeapi.VolumeAttachment) { g.Status.Phase = "Pending" }), volExecution()), false},
+		{"an interface's binding", update(m, "status", with(netExecution(), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = &runtimeapi.NetworkBinding{Epoch: 2} }), netExecution()), false},
+		{"the hostBinding of an assignment's grant", update(m, "status", with(volBase(), func(g *runtimeapi.VolumeAttachment) { g.Status.HostBinding = hostBinding(1, "a") }), volBase()), false},
+		{"the hostBinding of an undelegated grant", update(m, "status", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) { g.Status.HostBinding = hostBinding(1, "a") }), netGrant("a")), false},
+
+		// The forced release holds for an execution as for any instance.
+		{"release an execution of a host that is there", update(m, "", with(x, func(i *runtimeapi.MachineInstance) {
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"}
+		}), with(x, func(i *runtimeapi.MachineInstance) {
+			i.Spec.HostRef, i.Finalizers = &runtimeapi.HostReference{Name: "a", UID: "h-a"}, []string{runtimev1alpha1.FinalizerComputelet}
+		})), false},
+		{"release an execution of a host that is gone", update(m, "", with(x, func(i *runtimeapi.MachineInstance) {
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "gone", UID: "h-gone"}
+		}), with(x, func(i *runtimeapi.MachineInstance) {
+			i.Spec.HostRef, i.Finalizers = &runtimeapi.HostReference{Name: "gone", UID: "h-gone"}, []string{runtimev1alpha1.FinalizerComputelet}
+		})), true},
+
+		// Fences.
+		{"create a Fence", create(m, f), true},
+		{"delete a Fence", del(m, f), true},
+		{"hold a Fence", update(m, "", with(f, func(f *runtimeapi.Fence) { f.Finalizers = []string{"x/y"} }), f), true},
+		{"label a Fence", update(m, "", with(f, func(f *runtimeapi.Fence) { f.Labels = map[string]string{"x": "y"} }), f), false},
+		{"complete a Fence", update(m, "status", with(f, completed), f), true},
+		{"another condition", update(m, "status", with(f, func(f *runtimeapi.Fence) {
+			f.Status.Conditions = append(f.Status.Conditions, cond("Other", metav1.ConditionTrue, "X"))
+		}), f), false},
+		{"an enforcer's entry", update(m, "status", with(f, entry), f), false},
+		{"an enforcer's entry, and Complete", update(m, "status", with(with(f, entry), completed), f), false},
+		{"own an enforcer's entry", update(m, "status", with(f, func(f *runtimeapi.Fence) {
+			f.ManagedFields = append(f.ManagedFields, managed("m", "status", `{"f:status":{"f:enforcers":{"k:{\"name\":\"evpn\"}":{"f:state":{}}}}}`))
+		}), f), false},
+	})
 }

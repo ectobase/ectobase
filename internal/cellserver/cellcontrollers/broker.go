@@ -10,6 +10,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
@@ -47,17 +48,24 @@ var copyResources = []string{"machineinstances", "networkattachments", "volumeat
 // host label, the rejected-hosts annotation), a volume grant copy's
 // holder-released annotation, the finalizers but its own on a volume grant
 // copy, an instance copy's status and a network grant's status.binding are
-// others'.
+// others'. Of an assignment's copy it writes status.delegation.phase, never
+// the cell's record beside it (status.execution); and of the cell's own
+// executions, their grants and Fences nothing.
 func (p *Plugin) broker(a admission.Attributes) error {
 	if a.GetOperation() == admission.Delete {
 		if a.GetSubresource() == "" && slices.Contains(copyResources, a.GetResource().Resource) {
-			return nil
+			return notTheCells(a.GetOldObject())
 		}
 		// Provider reports of a replaced incarnation go (design §4.26).
 		if a.GetSubresource() == "" && a.GetResource().Resource == "hostproviderstatuses" {
 			return nil
 		}
 		return fmt.Errorf("the broker deletes only instance and grant copies, and provider reports, not %s", what(a))
+	}
+	for _, obj := range []runtime.Object{a.GetObject(), a.GetOldObject()} {
+		if err := notTheCells(obj); err != nil {
+			return err
+		}
 	}
 	switch cur := a.GetObject().(type) {
 	case *runtimeapi.MachineInstance:
@@ -76,6 +84,25 @@ func (p *Plugin) broker(a admission.Attributes) error {
 	return fmt.Errorf("the broker writes no %s", what(a))
 }
 
+// notTheCells: the broker carries copies of central objects. An execution
+// and its grants are the cell's own (M5 contracts, section 7): it neither
+// makes, changes nor deletes one, whatever it takes it for.
+func notTheCells(obj runtime.Object) error {
+	own := false
+	switch o := obj.(type) {
+	case *runtimeapi.MachineInstance:
+		own = o.Spec.Role == runtimeapi.RoleExecution
+	case *runtimeapi.NetworkAttachment:
+		own = o.Spec.AssignmentRef != nil
+	case *runtimeapi.VolumeAttachment:
+		own = o.Spec.AssignmentRef != nil
+	}
+	if own {
+		return errors.New("the broker writes no execution and no grant of one: they are the cell's own")
+	}
+	return nil
+}
+
 func brokerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) error {
 	old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
 	if old == nil {
@@ -86,10 +113,20 @@ func brokerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) err
 		old = &runtimeapi.MachineInstance{ObjectMeta: fieldallow.CreatedMeta(cur)}
 	}
 	if a.GetSubresource() == "status" {
-		if err := same(old, cur, "the broker writes no instance copy status"); err != nil {
+		want := old.DeepCopy()
+		var paths []fieldpath.Path
+		if d := cur.Status.Delegation; d != nil && cur.Spec.Role == runtimeapi.RoleAssignment {
+			// The one status central delivers: how far the delegation got.
+			if want.Status.Delegation == nil {
+				want.Status.Delegation = &runtimeapi.InstanceDelegationStatus{}
+			}
+			want.Status.Delegation.Phase = d.Phase
+			paths = append(paths, fieldallow.Path("status", "delegation", "phase"))
+		}
+		if err := same(want, cur, "the broker writes no instance copy status but an assignment's status.delegation.phase"); err != nil {
 			return err
 		}
-		return ownership("the broker", old, cur, nil)
+		return ownership("the broker", old, cur, paths)
 	}
 	want := old.DeepCopy()
 	want.Spec = *cur.Spec.DeepCopy()

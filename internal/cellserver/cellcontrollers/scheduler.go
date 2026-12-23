@@ -37,6 +37,9 @@ func (p *Plugin) scheduler(ctx context.Context, a admission.Attributes) error {
 		}
 		return errors.New("the cell scheduler deletes nothing but allocation records")
 	}
+	if assignmentsOwn(a.GetObject()) {
+		return errors.New("the cell scheduler writes no assignment and no grant of one: no host ever holds them, its executions are placed")
+	}
 	switch cur := a.GetObject().(type) {
 	case *runtimeapi.HostAllocation:
 		return schedulerRecord(a, cur)
@@ -68,6 +71,20 @@ func (p *Plugin) scheduler(ctx context.Context, a admission.Attributes) error {
 		return lease(policy.GroupCellScheduler, a, cur)
 	}
 	return fmt.Errorf("the cell scheduler writes no %s", what(a))
+}
+
+// assignmentsOwn: obj is the copy of an assignment, or of an assignment's
+// grant.
+func assignmentsOwn(obj runtime.Object) bool {
+	switch o := obj.(type) {
+	case *runtimeapi.MachineInstance:
+		return o.Spec.Role == runtimeapi.RoleAssignment
+	case *runtimeapi.NetworkAttachment:
+		return o.Spec.Delegation != nil
+	case *runtimeapi.VolumeAttachment:
+		return o.Spec.Delegation != nil
+	}
+	return false
 }
 
 var errNoCopies = errors.New("the cell scheduler creates no copies: the broker delivers them")

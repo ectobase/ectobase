@@ -37,15 +37,22 @@ var hostLossConditions = []string{runtimev1alpha1.ConditionLost, runtimev1alpha1
 // RecoveryRequested=True/HostLost, an upgrade over any other request for a
 // copy whose Host is gone or Lost, and MigrationRequested with reason Drain
 // (instanceRequests);
-// the forced release (release); and its own Leases. It creates and
-// deletes nothing.
+// the forced release (release); its own Leases; and of a delegated Machine
+// the cell's record, the executions, their grants and the Fences
+// (delegation.go). It creates and deletes nothing else.
 func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) error {
 	if a.GetOperation() == admission.Delete {
-		return errors.New("the cell controller manager deletes nothing")
+		if a.GetSubresource() == "" && cellsOwn(a.GetOldObject()) {
+			return nil
+		}
+		return errors.New("the cell controller manager deletes only executions, their grants and Fences")
 	}
 	if a.GetOperation() == admission.Create {
 		if cur, ok := a.GetObject().(*coordinationv1.Lease); ok {
 			return lease(policy.GroupCellControllerManager, a, cur)
+		}
+		if a.GetSubresource() == "" && cellsOwn(a.GetObject()) {
+			return nil // what it may be is package delegation's
 		}
 		return fmt.Errorf("the cell controller manager creates no %s", what(a))
 	}
@@ -64,38 +71,52 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if old == nil {
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
-		if a.GetSubresource() == "status" {
+		switch {
+		case old.Spec.Role == runtimeapi.RoleAssignment:
+			return managerAssignment(a, old, cur)
+		case a.GetSubresource() == "status":
 			return p.instanceRequests(ctx, old, cur)
 		}
-		var host runtimeapi.HostReference
-		if old.Spec.HostRef != nil {
-			host = *old.Spec.HostRef
-		}
-		return p.release(ctx, old, cur, host, func() runtime.Object {
-			want := old.DeepCopy()
-			want.Finalizers = cur.Finalizers
-			return want
-		})
+		return p.managerInstance(ctx, old, cur)
 	case *runtimeapi.NetworkAttachment:
 		old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
-		if old == nil || a.GetSubresource() != "" {
+		if old == nil {
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
-		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object {
-			want := old.DeepCopy()
-			want.Finalizers = cur.Finalizers
-			return want
-		})
+		want := withFinalizers(old.DeepCopy(), cur)
+		if cellsOwn(old) && !releases(old, cur) {
+			if a.GetSubresource() == "status" {
+				want = old.DeepCopy()
+				want.Status.HostBinding = cur.Status.HostBinding
+			}
+			return managerGrant(a, old, cur, want)
+		}
+		if a.GetSubresource() != "" {
+			return fmt.Errorf("the cell controller manager writes no %s", what(a))
+		}
+		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object { return want })
 	case *runtimeapi.VolumeAttachment:
 		old, _ := a.GetOldObject().(*runtimeapi.VolumeAttachment)
-		if old == nil || a.GetSubresource() != "" {
+		if old == nil {
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
-		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object {
-			want := old.DeepCopy()
-			want.Finalizers = cur.Finalizers
-			return want
-		})
+		want := withFinalizers(old.DeepCopy(), cur)
+		if cellsOwn(old) && !releases(old, cur) {
+			if a.GetSubresource() == "status" {
+				want = managerVolumeStatus(old, cur)
+			}
+			return managerGrant(a, old, cur, want)
+		}
+		if a.GetSubresource() != "" {
+			return fmt.Errorf("the cell controller manager writes no %s", what(a))
+		}
+		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object { return want })
+	case *runtimeapi.Fence:
+		old, _ := a.GetOldObject().(*runtimeapi.Fence)
+		if old == nil {
+			return fmt.Errorf("the cell controller manager writes no %s", what(a))
+		}
+		return managerFence(a, old, cur)
 	case *coordinationv1.Lease:
 		if cur.Namespace == p.o.HostLeaseNamespace {
 			return p.markLost(a, cur)
