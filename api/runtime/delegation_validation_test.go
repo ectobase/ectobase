@@ -307,6 +307,7 @@ func TestFenceDelegation(t *testing.T) {
 	central := func() *Fence {
 		f := validFence()
 		f.Spec.Reason, f.Spec.DelegatedUpToEpoch = FenceReasonCellLost, 1001
+		f.Spec.AssignmentRef = &AssignmentReference{Name: "web.e1", UID: "a-uid"}
 		f.Spec.Network.UpToEpoch, f.Spec.Volumes[0].UpToEpoch = 1001, 1003
 		return f
 	}
@@ -333,6 +334,11 @@ func TestFenceDelegation(t *testing.T) {
 		{"a network above the range", central, func(f *Fence) { f.Spec.Network.UpToEpoch = 1002 }, []string{"spec.network.upToEpoch: Invalid"}},
 		{"a network up to a burned epoch above the range", central, func(f *Fence) { f.Spec.Network.UpToEpoch, f.Spec.BurnedUpToEpoch = 1002, 1002 }, nil},
 		{"a volume without its range", central, func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 3 }, []string{"spec.volumes[0].upToEpoch: Invalid"}},
+		{"central's, without the assignment", central, func(f *Fence) { f.Spec.AssignmentRef = nil }, []string{"spec.assignmentRef: Required"}},
+		{"central's, of another assignment", central, func(f *Fence) { f.Spec.AssignmentRef.Name = "web.e2" }, []string{"spec.assignmentRef.name: Invalid"}},
+		{"central's, without its range", central, func(f *Fence) {
+			f.Spec.DelegatedUpToEpoch, f.Spec.Network.UpToEpoch, f.Spec.Reason = 0, 1, FenceReasonMigration
+		}, []string{"spec.assignmentRef.name: Invalid"}},
 		{"a cell's", cell, func(*Fence) {}, nil},
 		{"a cell's, for a drain", cell, func(f *Fence) { f.Spec.Reason = FenceReasonMigration }, nil},
 		{"a cell's, with its lost host's addresses", cell, func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, nil},
@@ -343,7 +349,7 @@ func TestFenceDelegation(t *testing.T) {
 		{"a cell's, manual", cell, func(f *Fence) { f.Spec.Reason = FenceReasonManual }, []string{"spec.reason: Unsupported"}},
 		{"a cell's, above its execution", cell, func(f *Fence) { f.Spec.Network.UpToEpoch = 11 }, []string{"spec.network.upToEpoch: Invalid"}},
 		{"a cell's, with burned epochs", cell, func(f *Fence) { f.Spec.BurnedUpToEpoch = 11 }, []string{"spec.burnedUpToEpoch: Forbidden"}},
-		{"a cell's, of a whole range", cell, func(f *Fence) { f.Spec.DelegatedUpToEpoch = 1010 }, []string{"spec.delegatedUpToEpoch: Forbidden", "spec.network.upToEpoch: Invalid"}},
+		{"a cell's, of a whole range", cell, func(f *Fence) { f.Spec.DelegatedUpToEpoch = 1010 }, []string{"spec.assignmentRef.name: Invalid", "spec.reason: Unsupported", "spec.volumes[0].upToEpoch: Invalid", "spec.network.upToEpoch: Invalid"}},
 		{"a cell's, without the assignment's UID", cell, func(f *Fence) { f.Spec.AssignmentRef.UID = "" }, []string{"spec.assignmentRef.uid: Required"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -289,16 +289,20 @@ func validateGrantDelegationUpdate(d, oldD *EpochDelegation, ref, oldRef *GrantA
 var cellFenceReasons = []FenceReason{FenceReasonHostLost, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged}
 
 // validateFenceDelegation checks a Fence of a delegated Machine: central's
-// covers the whole range of the assignment it fences; a cell's fences one
-// execution.
+// (delegatedUpToEpoch is set) covers the whole range of the assignment it
+// fences; a cell's fences one execution.
 func validateFenceDelegation(f *Fence) field.ErrorList {
 	spec := field.NewPath("spec")
 	upTo, ref := f.Spec.DelegatedUpToEpoch, f.Spec.AssignmentRef
-	var errs field.ErrorList
+	if upTo == 0 && ref == nil {
+		return nil
+	}
+	errs := validateAssignmentRef(ref, spec.Child("assignmentRef"))
 	switch {
-	case upTo != 0 && ref != nil:
-		return field.ErrorList{field.Forbidden(spec.Child("delegatedUpToEpoch"), "a cell's Fence (spec.assignmentRef) never covers the whole range: only central ends a delegation")}
 	case upTo != 0:
+		if ref != nil && ref.Name != f.Name {
+			errs = append(errs, field.Invalid(spec.Child("assignmentRef", "name"), ref.Name, "must be the assignment of the fenced epoch, "+f.Name))
+		}
 		p := spec.Child("delegatedUpToEpoch")
 		if want, err := DelegatedRangeEnd(f.Spec.Epoch, MaxDelegatedMachineEpoch); err != nil {
 			errs = append(errs, field.Invalid(p, upTo, err.Error()))
@@ -314,8 +318,10 @@ func validateFenceDelegation(f *Fence) field.ErrorList {
 					fmt.Sprintf("must be the end of the volume's range, its grant's epoch+%d", DelegatedEpochs)))
 			}
 		}
-	case ref != nil:
-		errs = append(errs, validateAssignmentRef(ref, spec.Child("assignmentRef"))...)
+	default:
+		if ref.Name == f.Name {
+			errs = append(errs, field.Invalid(spec.Child("assignmentRef", "name"), ref.Name, "a cell fences an execution: only central fences the assignment, with spec.delegatedUpToEpoch"))
+		}
 		if !slices.Contains(cellFenceReasons, f.Spec.Reason) {
 			errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason, cellFenceReasons))
 		}

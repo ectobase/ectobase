@@ -3514,7 +3514,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 					},
 					"assignmentRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "AssignmentRef, when set, says the Fence is a cell's: it fences one execution of that assignment, at Epoch, and never ends the delegation. It is set on every Fence served by a cell, and on none of central's.",
+							Description: "AssignmentRef is set on every Fence of a delegated Machine. With DelegatedUpToEpoch the Fence is central's, of that assignment: every backend records its delegation as ended, also one that never knew it. Without, it is a cell's, of one execution of the assignment, and never ends the delegation.",
 							Ref:         ref(runtimev1alpha1.AssignmentReference{}.OpenAPIModelName()),
 						},
 					},

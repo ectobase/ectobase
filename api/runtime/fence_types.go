@@ -47,9 +47,11 @@ type FenceSpec struct {
 	// Epoch: central's Fence of an assignment covers the whole range, for the
 	// network and for each volume, and ends the delegation at every backend.
 	DelegatedUpToEpoch int64
-	// AssignmentRef, when set, says the Fence is a cell's: it fences one
-	// execution of that assignment, at Epoch, and never ends the delegation.
-	// It is set on every Fence served by a cell, and on none of central's.
+	// AssignmentRef is set on every Fence of a delegated Machine. With
+	// DelegatedUpToEpoch the Fence is central's, of that assignment: every
+	// backend records its delegation as ended, also one that never knew it.
+	// Without, it is a cell's, of one execution of the assignment, and never
+	// ends the delegation.
 	AssignmentRef *AssignmentReference
 	// Network fences the Machine's interfaces up to Epoch, or up to a burned
 	// epoch's, at most BurnedUpToEpoch.
