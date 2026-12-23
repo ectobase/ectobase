@@ -4,6 +4,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +78,25 @@ func TestParseFlagsRejects(t *testing.T) {
 				t.Fatalf("parseFlags(%q) = %v, want an error", args, err)
 			}
 		})
+	}
+}
+
+// TestCellsConfig: the file's cells reach the options, and overlapping host
+// ranges stop the process.
+func TestCellsConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cells.yaml")
+	load := func(ranges string) (*config, error) {
+		content := "cells: [{name: a, uid: u-a, kubeconfig: a, hostRanges: [10.1.0.0/16]}, {name: b, uid: u-b, kubeconfig: b, hostRanges: [" + ranges + "]}]"
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return parseFlags([]string{"--pool=vpool-a", "--provisioner=p", "--capacity=1Ti", "--cells-config=" + path})
+	}
+	c, err := load("10.2.0.0/16")
+	if err != nil || len(c.options.Cells) != 2 || c.options.Cells[1].UID != "u-b" {
+		t.Errorf("two cells: %v", err)
+	}
+	if _, err := load("10.1.4.0/24"); err == nil || !strings.Contains(err.Error(), "overlaps") {
+		t.Errorf("overlapping ranges: %v", err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 )
 
@@ -32,7 +33,7 @@ func parseFlags(args []string) (*config, error) {
 	fs := flag.NewFlagSet("ectobase-volumeprovider", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := &config{}
-	var capacity, poolLabels, reachableFrom string
+	var capacity, poolLabels, reachableFrom, cells string
 	var leaderElect bool
 	fs.StringVar(&c.kubeconfig, "kubeconfig", "", "Kubeconfig of central; empty uses the in-cluster config or $KUBECONFIG.")
 	fs.StringVar(&c.options.Pool, "pool", "", "VolumePool this volumeprovider serves (required).")
@@ -44,10 +45,11 @@ func parseFlags(args []string) (*config, error) {
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", volumeprovider.DefaultResyncInterval, "How often the endpoint is checked and the pool reported.")
 	fs.DurationVar(&c.options.CallTimeout, "call-timeout", volumeprovider.DefaultCallTimeout, "How long one ERI call may take.")
 	// On by default: one volumeprovider is active per pool.
-	fs.BoolVar(&leaderElect, "leader-elect", true, "Enable leader election in central, so one volumeprovider per pool is active.")
+	fs.BoolVar(&leaderElect, "leader-elect", true, "Enable leader election, in central and in each cell, so one volumeprovider per pool is active.")
 	fs.StringVar(&c.options.LeaderElectionNamespace, "leader-election-namespace", volumeprovider.DefaultLeaderElectionNamespace, "Namespace of the leader-election Lease in central.")
 	fs.StringVar(&c.options.ProviderLeaseNamespace, "provider-lease-namespace", runtimev1alpha1.DefaultProviderLeaseNamespace, "Central namespace of the provider Lease this volumeprovider renews while it leads; must equal the controller manager's --provider-lease-namespace.")
 	fs.StringVar(&c.options.MetricsBindAddress, "metrics-bind-address", "0", "Address the metrics endpoint binds to; 0 disables it.")
+	fs.StringVar(&cells, "cells-config", "", "File with the cells this volumeprovider serves directly (YAML: cells: [{name, uid, kubeconfig, hostRanges}]); empty serves central alone.")
 	c.zap.BindFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -65,6 +67,11 @@ func parseFlags(args []string) (*config, error) {
 	}
 	c.options.Capacity = q
 	c.options.DisableLeaderElection = !leaderElect
+	if cells != "" {
+		if c.options.Cells, err = providercell.Load(cells); err != nil {
+			return nil, fmt.Errorf("--cells-config: %w", err)
+		}
+	}
 	if poolLabels != "" {
 		set, err := labels.ConvertSelectorToLabelsMap(poolLabels)
 		if err != nil {

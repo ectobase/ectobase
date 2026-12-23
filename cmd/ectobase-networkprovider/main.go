@@ -25,7 +25,7 @@ import (
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-networkprovider --plugin=PLUGIN [--network-runtime-endpoint=unix:///...] [--leader-elect=false] [--provider-lease-namespace=NS]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-networkprovider --plugin=PLUGIN [--network-runtime-endpoint=unix:///...] [--leader-elect=false] [--provider-lease-namespace=NS] [--cells-config=FILE]")
 		os.Exit(0)
 	}
 	if err != nil {
