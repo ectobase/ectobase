@@ -257,6 +257,11 @@ type networkDelegation struct {
 func (n network) verbs(c networkruntimev1alpha1.NetworkRuntimeClient) delegable {
 	return delegable{
 		delegate: func(ctx context.Context, d *corev1alpha1.Delegation) error {
+			if d != nil && d.GetContext() == nil {
+				// The rows of both services know no context.
+				d = proto.CloneOf(d)
+				d.Context = n.context
+			}
 			_, err := c.Delegate(ctx, &networkruntimev1alpha1.DelegateRequest{Subject: n.subject, Delegation: d})
 			return err
 		},
@@ -320,6 +325,60 @@ func (s networkDelegation) rows(t *testing.T) {
 			_, err := s.client(t).Commit(t.Context(), other)
 			expectReason(t, err, eristatus.ReasonConflict, "Commit with another binding")
 			sub.serves(holder, "after the refused Commit")
+		})
+
+		// foreign are contexts that are not n's: another network's among them,
+		// unless the fixture gives both the same.
+		foreign := func(t *testing.T, n network) map[string][]byte {
+			t.Helper()
+			contexts := map[string][]byte{"a longer context": append(bytes.Clone(n.context), 'x')}
+			if len(n.context) > 0 {
+				contexts["no context"] = []byte{}
+			}
+			if other := s.newNetwork(t).context; !bytes.Equal(other, n.context) {
+				contexts["another network's context"] = other
+			}
+			return contexts
+		}
+		refuseForeign := func(t *testing.T, n network, c grantCall, when string) {
+			t.Helper()
+			for what, other := range foreign(t, n) {
+				req := n.delegatedCommit(c)
+				req.Context = other
+				_, err := s.client(t).Commit(t.Context(), req)
+				expectCode(t, err, codes.InvalidArgument, "a cell's Commit with "+what+" "+when)
+			}
+		}
+		t.Run("a cell's Commit with another context than its delegation's is InvalidArgument", func(t *testing.T) {
+			sub, n, d, holder := held(t)
+			refuseForeign(t, n, holder, "of its holder")
+			sub.serves(holder, "after the refused Commits")
+			sub.mustFence(fenceCall{upTo: 11, cell: ref(d)})
+			refuseForeign(t, n, at(d, 12), "at the next epoch")
+			sub.serves(at(d, 12), "after the refused Commits")
+		})
+
+		t.Run("Delegate again with another context is DELEGATED_TO_ANOTHER, and the first stays", func(t *testing.T) {
+			sub, n, d, holder := held(t)
+			for what, other := range foreign(t, n) {
+				again := proto.CloneOf(d)
+				again.Context = other
+				expectRefused(t, sub.tryGive(again), eristatus.ReasonDelegatedToAnother, "Delegate with "+what)
+			}
+			sub.give(d)
+			sub.serves(holder, "after the refused Delegates")
+		})
+
+		t.Run("a restarted backend knows the context of the delegation", func(t *testing.T) {
+			if s.f.Restart == nil {
+				t.Skip("the fixture's Restart is not set")
+			}
+			sub := suite.subject(t)
+			n, d := subject, sub.give(newDelegation(delegatedBase, delegatedEnd))
+			sub.restart()
+			refuseForeign(t, n, at(d, 11), "after a restart")
+			sub.give(d)
+			sub.serves(at(d, 11), "after a restart")
 		})
 
 		assess := func(ctx context.Context, cell string, h *corev1alpha1.HostIncarnation) error {

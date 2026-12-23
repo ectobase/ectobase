@@ -169,6 +169,9 @@ func (DeviceKind) EnumDescriptor() ([]byte, []int) {
 //     last epoch has no successor, and only central ends the delegation;
 //   - an attachment_id other than <base_attachment_id>.<epoch>:
 //     InvalidArgument, so a cell names no other cell's attachment;
+//   - a Commit whose context is not the delegation's: InvalidArgument, also of
+//     an attachment that is committed. The context says which network the
+//     interface joins, and the cell could send any;
 //   - GRANT_MODE_MIGRATION_TARGET, and every Promote: MODE_CONFLICT. A
 //     delegated subject is never migrated live.
 //
@@ -228,8 +231,12 @@ type Delegation struct {
 	// base_attachment_id is the UID of that grant. The cell's attachments of
 	// the subject are named <base_attachment_id>.<epoch>.
 	BaseAttachmentId string `protobuf:"bytes,5,opt,name=base_attachment_id,json=baseAttachmentId,proto3" json:"base_attachment_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// context is what central's provider prepared for the subject, and the only
+	// CommitRequest.context the cell may send. The backend records it, or its
+	// SHA-256, with the delegation. Empty for a volume.
+	Context       []byte `protobuf:"bytes,6,opt,name=context,proto3" json:"context,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Delegation) Reset() {
@@ -295,6 +302,13 @@ func (x *Delegation) GetBaseAttachmentId() string {
 		return x.BaseAttachmentId
 	}
 	return ""
+}
+
+func (x *Delegation) GetContext() []byte {
+	if x != nil {
+		return x.Context
+	}
+	return nil
 }
 
 // EndedDelegation names a delegation that central ends, on the calls that end
@@ -1444,7 +1458,7 @@ var File_ectobase_eri_core_v1alpha1_core_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\n" +
-	"%ectobase/eri/core/v1alpha1/core.proto\x12\x1aectobase.eri.core.v1alpha1\"\xbb\x01\n" +
+	"%ectobase/eri/core/v1alpha1/core.proto\x12\x1aectobase.eri.core.v1alpha1\"\xd5\x01\n" +
 	"\n" +
 	"Delegation\x12%\n" +
 	"\x0eassignment_uid\x18\x01 \x01(\tR\rassignmentUid\x12\x19\n" +
@@ -1452,7 +1466,8 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\n" +
 	"base_epoch\x18\x03 \x01(\x03R\tbaseEpoch\x12\x1e\n" +
 	"\vup_to_epoch\x18\x04 \x01(\x03R\tupToEpoch\x12,\n" +
-	"\x12base_attachment_id\x18\x05 \x01(\tR\x10baseAttachmentId\"X\n" +
+	"\x12base_attachment_id\x18\x05 \x01(\tR\x10baseAttachmentId\x12\x18\n" +
+	"\acontext\x18\x06 \x01(\fR\acontext\"X\n" +
 	"\x0fEndedDelegation\x12%\n" +
 	"\x0eassignment_uid\x18\x01 \x01(\tR\rassignmentUid\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\"Q\n" +

@@ -119,7 +119,9 @@ type CommitRequest struct {
 	Subject      *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
 	Epoch        int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	Mode         v1alpha1.GrantMode       `protobuf:"varint,4,opt,name=mode,proto3,enum=ectobase.eri.core.v1alpha1.GrantMode" json:"mode,omitempty"`
-	Context      []byte                   `protobuf:"bytes,5,opt,name=context,proto3" json:"context,omitempty"`
+	// context is what the provider prepared for the grant. A cell's call carries
+	// the one its delegation was given with (core.Delegation).
+	Context []byte `protobuf:"bytes,5,opt,name=context,proto3" json:"context,omitempty"`
 	// binding is NetworkPlugin.AttachResponse.binding, unchanged; empty when
 	// Attach answered none. Commit follows the host-side Attach.
 	Binding []byte `protobuf:"bytes,8,opt,name=binding,proto3" json:"binding,omitempty"`

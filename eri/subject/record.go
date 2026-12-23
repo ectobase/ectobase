@@ -4,6 +4,8 @@
 package subject
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"math"
@@ -136,6 +138,7 @@ func (r *Record) Delegate(d *corev1alpha1.Delegation) error {
 	next := DelegationState{
 		AssignmentUID: d.GetAssignmentUid(), CellUID: d.GetCellUid(),
 		BaseEpoch: d.GetBaseEpoch(), UpToEpoch: d.GetUpToEpoch(), BaseAttachmentID: d.GetBaseAttachmentId(),
+		ContextSHA256: contextSum(d.GetContext()),
 	}
 	last := r.delegation()
 	if last.active() {
@@ -161,6 +164,15 @@ func (r *Record) Delegate(d *corev1alpha1.Delegation) error {
 	}
 	s.delegation = &next
 	return nil
+}
+
+// contextSum is the ContextSHA256 of context.
+func contextSum(context []byte) string {
+	if len(context) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(context)
+	return hex.EncodeToString(sum[:])
 }
 
 func (r *Record) delegatedToAnother() error {
@@ -219,6 +231,9 @@ func (r *Record) CheckDelegation(req GrantRequest) error {
 	}
 	if err := r.covers(d, req); err != nil {
 		return err
+	}
+	if c, has := req.(interface{ GetContext() []byte }); has && contextSum(c.GetContext()) != d.ContextSHA256 {
+		return status.Errorf(codes.InvalidArgument, "the context is not the one subject %s was delegated with", r.name)
 	}
 	if m, takes := req.(AcquireRequest); !takes || m.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
 		return eristatus.ModeConflict("subject %s is delegated: it is not migrated live", r.name)

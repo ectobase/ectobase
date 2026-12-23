@@ -62,6 +62,8 @@ message CommitRequest {
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
   ectobase.eri.core.v1alpha1.GrantMode mode = 4;
+  // context is what the provider prepared for the grant. A cell's call carries
+  // the one its delegation was given with (core.Delegation).
   bytes context = 5;
   // binding is NetworkPlugin.AttachResponse.binding, unchanged; empty when
   // Attach answered none. Commit follows the host-side Attach.

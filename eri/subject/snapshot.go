@@ -59,14 +59,17 @@ type HolderState struct {
 const SubjectStateVersion = 2
 
 // DelegationState is a subject's last delegation (core.Delegation). In a record
-// that only an EndedDelegation made, CellUID, BaseEpoch and BaseAttachmentID are
-// empty.
+// that only an EndedDelegation made, CellUID, BaseEpoch, BaseAttachmentID and
+// ContextSHA256 are empty.
 type DelegationState struct {
 	AssignmentUID    string `json:"assignmentUID"`
 	CellUID          string `json:"cellUID,omitempty"`
 	BaseEpoch        int64  `json:"baseEpoch,omitempty"`
 	UpToEpoch        int64  `json:"upToEpoch"`
 	BaseAttachmentID string `json:"baseAttachmentID,omitempty"`
+	// ContextSHA256 is the hex SHA-256 of the only context a cell's Commit may
+	// carry; empty for none.
+	ContextSHA256 string `json:"contextSHA256,omitempty"`
 	// Ended: it is over, and never active again.
 	Ended bool `json:"ended,omitempty"`
 }

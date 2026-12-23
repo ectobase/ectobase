@@ -72,6 +72,9 @@ enum GrantMode {
 //     last epoch has no successor, and only central ends the delegation;
 //   - an attachment_id other than <base_attachment_id>.<epoch>:
 //     InvalidArgument, so a cell names no other cell's attachment;
+//   - a Commit whose context is not the delegation's: InvalidArgument, also of
+//     an attachment that is committed. The context says which network the
+//     interface joins, and the cell could send any;
 //   - GRANT_MODE_MIGRATION_TARGET, and every Promote: MODE_CONFLICT. A
 //     delegated subject is never migrated live.
 // Unpublish and Withdraw of an attachment that is the ended delegation's own
@@ -129,6 +132,10 @@ message Delegation {
   // base_attachment_id is the UID of that grant. The cell's attachments of
   // the subject are named <base_attachment_id>.<epoch>.
   string base_attachment_id = 5;
+  // context is what central's provider prepared for the subject, and the only
+  // CommitRequest.context the cell may send. The backend records it, or its
+  // SHA-256, with the delegation. Empty for a volume.
+  bytes context = 6;
 }
 
 // EndedDelegation names a delegation that central ends, on the calls that end

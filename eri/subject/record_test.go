@@ -209,6 +209,40 @@ func TestRecordState(t *testing.T) {
 	}
 }
 
+// TestRecordContext: a cell commits with the context its delegation was given
+// with and no other, and the next delegation has its own.
+func TestRecordContext(t *testing.T) {
+	give := func(base, upTo int64, context string) *corev1alpha1.Delegation {
+		return &corev1alpha1.Delegation{AssignmentUid: "a1", CellUid: "c1", BaseEpoch: base, UpToEpoch: upTo, BaseAttachmentId: "g", Context: []byte(context)}
+	}
+	commit := func(rec *subject.Record, epoch int64, context string) error {
+		return rec.Acquire(&networkruntimev1alpha1.CommitRequest{AttachmentId: attachment(epoch), Epoch: epoch, Mode: activeMode, Context: []byte(context), Delegation: ownCell})
+	}
+	refused := func(err error, what string) {
+		t.Helper()
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%s: %v, want InvalidArgument", what, err)
+		}
+	}
+	rec := load(t, nil)
+	must(t, rec.Delegate(give(10, 20, "net-a")))
+	must(t, rec.Delegate(give(10, 20, "net-a")))
+	checkExpect(t, rec.Delegate(give(10, 20, "net-b")), reason(eristatus.ReasonDelegatedToAnother), "delegating again with another context")
+
+	st := roundTrip(t, *rec.State())
+	rec = load(t, &st)
+	refused(commit(rec, 11, "net-b"), "a Commit with another context")
+	refused(commit(rec, 11, ""), "a Commit without a context")
+	must(t, commit(rec, 11, "net-a"))
+	refused(commit(rec, 11, "net-b"), "a repeated Commit with another context")
+
+	_, err := rec.Fence(&networkruntimev1alpha1.FenceRequest{UpToEpoch: 20})
+	must(t, err)
+	must(t, rec.Delegate(give(30, 40, "")))
+	refused(commit(rec, 31, "net-a"), "a Commit with the context of the delegation before")
+	must(t, commit(rec, 31, ""))
+}
+
 func TestLoadRecordRejectsAnInvalidDelegation(t *testing.T) {
 	for what, change := range map[string]func(*subject.SubjectState){
 		"version 1":                     func(st *subject.SubjectState) { st.Version = 1 },
