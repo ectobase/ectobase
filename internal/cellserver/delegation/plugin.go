@@ -1,0 +1,281 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package delegation is the cell's admission of delegated Machines (M5
+// contracts, sections 2.6, 3, 5 and 6): the rules that span the copy of an
+// assignment, the copies of its grants, the cell's own executions with their
+// grants, and the cell's Fences. They hold for every writer, a cell admin
+// included. What one object says about itself is validation's
+// (api/runtime); who writes which field is cellcontrollers'.
+//
+// Every read is a quorum read, made on every validation and so on every
+// retry of a storage update. A rule therefore holds for the object written,
+// and held for the others when they were read: a write may still commit
+// after what it was admitted by has changed. Nothing here relies on the
+// opposite. A step that must not be overtaken is a write of one object (the
+// record on the assignment's copy), and behind a late grant or binding
+// stands the watermark of the backend.
+package delegation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/admission"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
+)
+
+// PluginName is the plugin's name.
+const PluginName = "Delegation"
+
+// Options are the plugin's quorum readers. Each returns (nil, nil) for an
+// object that does not exist; a rule fails closed on an error, and on a
+// reader that is not set.
+type Options struct {
+	Host              func(ctx context.Context, name string) (*runtimeapi.Host, error)
+	Instance          func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error)
+	NetworkAttachment func(ctx context.Context, namespace, name string) (*runtimeapi.NetworkAttachment, error)
+	VolumeAttachment  func(ctx context.Context, namespace, name string) (*runtimeapi.VolumeAttachment, error)
+	Fence             func(ctx context.Context, namespace, name string) (*runtimeapi.Fence, error)
+}
+
+// Plugin is the validating admission plugin.
+type Plugin struct {
+	*admission.Handler
+	o Options
+}
+
+var _ admission.ValidationInterface = &Plugin{}
+
+// New returns the plugin.
+func New(o Options) *Plugin {
+	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update), o: o}
+}
+
+// Validate admits a write iff the rules above allow it, whoever writes. An
+// object of an undelegated Machine is not judged.
+func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admission.ObjectInterfaces) error {
+	var err error
+	switch cur := a.GetObject().(type) {
+	case *runtimeapi.MachineInstance:
+		old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
+		switch cur.Spec.Role {
+		case runtimeapi.RoleAssignment:
+			err = p.assignment(ctx, old, cur)
+		case runtimeapi.RoleExecution:
+			if err = notCentrals(cur); err == nil && old == nil {
+				err = p.executionCreate(ctx, cur)
+			}
+		}
+	case *runtimeapi.NetworkAttachment:
+		g := networkGrant(cur)
+		var old *grant
+		if o, ok := a.GetOldObject().(*runtimeapi.NetworkAttachment); ok {
+			old = networkGrant(o)
+		}
+		err = p.grant(ctx, old, g)
+	case *runtimeapi.VolumeAttachment:
+		g := volumeGrant(cur)
+		var old *grant
+		if o, ok := a.GetOldObject().(*runtimeapi.VolumeAttachment); ok {
+			old = volumeGrant(o)
+		}
+		err = p.grant(ctx, old, g)
+	case *runtimeapi.Fence:
+		if err = notCentrals(cur); err == nil && a.GetOldObject() == nil {
+			err = p.fenceCreate(ctx, cur)
+		}
+	}
+	return refusal.Answer(a, err)
+}
+
+// notCentrals: what a cell makes itself never carries the central-uid label.
+// The broker takes every object that does for a copy it delivered, and
+// deletes it for want of an original.
+func notCentrals(obj metav1.Object) error {
+	if _, ok := obj.GetLabels()[runtimeapi.LabelCentralUID]; ok {
+		return fmt.Errorf("the cell's own object is no copy of a central one: it carries no %s label", runtimeapi.LabelCentralUID)
+	}
+	return nil
+}
+
+// labelled: an execution, its grants and its Fence carry the labels of their
+// Machine and its epoch, by which a provider finds the Fences of a grant and
+// the allocation keeps two instances of a Machine apart.
+func labelled(obj metav1.Object, m runtimeapi.MachineReference, epoch int64) error {
+	for k, want := range map[string]string{runtimev1alpha1.LabelMachine: m.Name, runtimeapi.LabelMachineUID: string(m.UID),
+		runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10)} {
+		if got := obj.GetLabels()[k]; got != want {
+			return fmt.Errorf("the label %s is %q: it must be %q", k, got, want)
+		}
+	}
+	return nil
+}
+
+// ownedBy: obj's controller is the instance of name and uid.
+func ownedBy(obj metav1.Object, name string, uid types.UID) error {
+	if o := metav1.GetControllerOfNoCopy(obj); o == nil || o.Kind != "MachineInstance" || o.Name != name || o.UID != uid {
+		return fmt.Errorf("its controller must be the MachineInstance %s (%s)", name, uid)
+	}
+	return nil
+}
+
+var errReaders = errors.New("the cell cannot read the objects of a delegated Machine")
+
+func read[T any](ctx context.Context, get func(context.Context, string, string) (*T, error), kind, namespace, name string) (*T, error) {
+	if get == nil {
+		return nil, errReaders
+	}
+	obj, err := get(ctx, namespace, name)
+	if err != nil {
+		return nil, refusal.ReadFailed(kind+" "+namespace+"/"+name, err)
+	}
+	return obj, nil
+}
+
+// assignmentOf reads the copy of the assignment ref names, by the central
+// UID, which is the identity of the delegation. A copy of an earlier or a
+// later assignment of the name is none.
+func (p *Plugin) assignmentOf(ctx context.Context, namespace string, ref runtimeapi.AssignmentReference) (*runtimeapi.MachineInstance, error) {
+	asg, err := read(ctx, p.o.Instance, "instance", namespace, ref.Name)
+	if err != nil {
+		return nil, err
+	}
+	if asg == nil || asg.Spec.Role != runtimeapi.RoleAssignment || ref.UID == "" || asg.Labels[runtimeapi.LabelCentralUID] != string(ref.UID) {
+		return nil, fmt.Errorf("the cell has no copy of the assignment %s (%s)", ref.Name, ref.UID)
+	}
+	return asg, nil
+}
+
+// running: epoch is asg's current execution, and not frozen: nothing is made
+// for an epoch whose Fence may exist.
+func running(asg *runtimeapi.MachineInstance, epoch int64) error {
+	switch e := asg.Status.Execution; {
+	case e == nil || e.Epoch != epoch:
+		return fmt.Errorf("epoch %d is not the current execution of the assignment %s", epoch, asg.Name)
+	case e.FenceReason != "":
+		return fmt.Errorf("epoch %d is frozen (%s): only its Fence and the next epoch follow", epoch, e.FenceReason)
+	}
+	return nil
+}
+
+// executionCreate: an execution is the current epoch of an assignment, and
+// starts from nothing: unbound (allocadmission) and without a status. It may
+// be made again under its name while the delegation is being revoked: it is
+// not placed then (Evidence).
+func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineInstance) error {
+	asg, err := p.assignmentOf(ctx, cur.Namespace, *cur.Spec.AssignmentRef)
+	if err != nil {
+		return err
+	}
+	if err := running(asg, cur.Spec.Epoch); err != nil {
+		return err
+	}
+	switch {
+	case cur.Spec.MachineRef != asg.Spec.MachineRef:
+		return fmt.Errorf("the execution is of the assignment's Machine, %s (%s)", asg.Spec.MachineRef.Name, asg.Spec.MachineRef.UID)
+	case !apiequality.Semantic.DeepEqual(cur.Spec.CellRef, asg.Spec.CellRef):
+		return errors.New("the execution is in its assignment's cell")
+	case !apiequality.Semantic.DeepEqual(cur.Status, runtimeapi.MachineInstanceStatus{}):
+		return errors.New("an execution is created without a status")
+	}
+	if err := labelled(cur, cur.Spec.MachineRef, cur.Spec.Epoch); err != nil {
+		return err
+	}
+	return ownedBy(cur, asg.Name, asg.UID)
+}
+
+// Evidence is what a reservation for inst and its binding need beside what
+// any instance needs (M5 contracts, section 5): the cell runs an execution on
+// the word of its assignment, not on that of central. The assignment's copy,
+// read live, is the one the execution names, is not being deleted and is
+// Active, and the execution is its current one and not frozen; every grant is
+// Ready, at the epoch the record has for it. An assignment is never placed.
+//
+// A freeze or a revocation may commit right after this answer. The bound
+// execution then gets nothing from its backends past the Fence of its epoch.
+func (p *Plugin) Evidence(ctx context.Context, inst *runtimeapi.MachineInstance) error {
+	switch inst.Spec.Role {
+	case runtimeapi.RoleAssignment:
+		return errors.New("an assignment is never placed on a host: its executions are")
+	case runtimeapi.RoleExecution:
+	default:
+		return nil
+	}
+	if !inst.DeletionTimestamp.IsZero() {
+		return errors.New("the execution is being deleted")
+	}
+	asg, err := p.assignmentOf(ctx, inst.Namespace, *inst.Spec.AssignmentRef)
+	if err != nil {
+		return err
+	}
+	if !asg.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("the assignment %s is being deleted", asg.Name)
+	}
+	if d := asg.Status.Delegation; d == nil || d.Phase != runtimeapi.DelegationPhaseActive {
+		return fmt.Errorf("the delegation of the assignment %s is not Active", asg.Name)
+	}
+	if err := running(asg, inst.Spec.Epoch); err != nil {
+		return err
+	}
+	for _, f := range inst.Spec.Interfaces {
+		na, err := read(ctx, p.o.NetworkAttachment, "network attachment", inst.Namespace, f.AttachmentName)
+		if err != nil {
+			return err
+		}
+		if na == nil {
+			return fmt.Errorf("interface %s has no grant %s", f.Name, f.AttachmentName)
+		}
+		if err := networkGrant(na).serves(inst, asg); err != nil {
+			return err
+		}
+	}
+	for _, v := range inst.Spec.Volumes {
+		if v.AttachmentName == "" {
+			continue
+		}
+		va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", inst.Namespace, v.AttachmentName)
+		if err != nil {
+			return err
+		}
+		if va == nil {
+			return fmt.Errorf("volume %s has no grant %s", v.Name, v.AttachmentName)
+		}
+		if err := volumeGrant(va).serves(inst, asg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordedVolume is s's entry of the volume uid.
+func recordedVolume(s *runtimeapi.DelegatedSubjects, uid types.UID) (runtimeapi.FenceVolume, bool) {
+	if s != nil {
+		if i := slices.IndexFunc(s.Volumes, func(v runtimeapi.FenceVolume) bool { return v.VolumeUID == uid }); i >= 0 {
+			return s.Volumes[i], true
+		}
+	}
+	return runtimeapi.FenceVolume{}, false
+}
+
+// recordedInterface: s records the interface name under plugin.
+func recordedInterface(s *runtimeapi.DelegatedSubjects, plugin, name string) bool {
+	return s != nil && slices.ContainsFunc(s.Plugins, func(n runtimeapi.FenceNetworkPlugin) bool {
+		return n.Plugin == plugin && slices.Contains(n.Interfaces, name)
+	})
+}
+
+// volumeUID is the Volume a grant is of.
+func volumeUID(g metav1.Object) types.UID {
+	return types.UID(g.GetLabels()[storagev1alpha1.LabelVolumeUID])
+}

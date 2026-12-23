@@ -95,12 +95,16 @@ func recorded(obj metav1.Object) runtimeapi.HostReference {
 // Reserved entry for the instance's UID and epoch whose
 // instanceResourceVersion is the instance's stored revision (old: the same
 // key as the write, so a bind commits only at exactly the reserved
-// revision), with the instance's resources and Machine. Every writer, admins
-// included. An unbind, or a write that keeps the binding, is not this
-// rule's.
+// revision), with the instance's resources and Machine. An execution of a
+// delegated Machine also needs its assignment's word (delegated). Every
+// writer, admins included. An unbind, or a write that keeps the binding, is
+// not this rule's.
 func (p *Plugin) bind(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
 	if old.Spec.HostRef != nil || cur.Spec.HostRef == nil {
 		return nil
+	}
+	if err := p.delegated(ctx, cur); err != nil {
+		return err
 	}
 	to := *cur.Spec.HostRef
 	h, err := p.host(ctx, to.Name)

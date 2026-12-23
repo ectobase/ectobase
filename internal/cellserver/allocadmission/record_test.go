@@ -34,10 +34,15 @@ type cell struct {
 	vols      map[string]*runtimeapi.VolumeAttachment
 	leases    map[string]*coordinationv1.Lease
 	config    *runtimeapi.CellConfiguration
+	delegated func(*runtimeapi.MachineInstance) error // Options.Delegated, if set
 	err       error
 }
 
 func (c *cell) plugin() *Plugin {
+	var delegated func(context.Context, *runtimeapi.MachineInstance) error
+	if c.delegated != nil {
+		delegated = func(_ context.Context, inst *runtimeapi.MachineInstance) error { return c.delegated(inst) }
+	}
 	return New(Options{
 		Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
 			if c.err != nil {
@@ -99,7 +104,8 @@ func (c *cell) plugin() *Plugin {
 			}
 			return c.config.DeepCopy(), nil
 		},
-		Now: func() time.Time { return testNow },
+		Delegated: delegated,
+		Now:       func() time.Time { return testNow },
 	})
 }
 

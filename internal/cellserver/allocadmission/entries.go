@@ -156,6 +156,9 @@ func (p *Plugin) reserve(ctx context.Context, cur *runtimeapi.HostAllocation, e 
 	case inst.ResourceVersion != e.InstanceResourceVersion:
 		return fmt.Errorf("the instance is at revision %s, not the reserved %s: reserve it as it is now", inst.ResourceVersion, e.InstanceResourceVersion)
 	}
+	if err := p.delegated(ctx, inst); err != nil {
+		return err
+	}
 	d, err := p.demandOf(ctx, inst)
 	if err != nil {
 		return err

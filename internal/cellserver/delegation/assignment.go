@@ -1,0 +1,256 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package delegation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
+
+	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+// assignment judges a write of an assignment's copy: the record by which the
+// cell moves its Machine (status.execution), against the objects it speaks
+// of. Validation has checked the record's own order: an epoch rises by 1,
+// from a frozen one, only while the delegation is Active and the copy is not
+// being deleted; a frozen one gets no subject and keeps its reason and host.
+func (p *Plugin) assignment(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
+	if err := centralUID(old, cur); err != nil {
+		return err
+	}
+	now := cur.Status.Execution
+	if old == nil {
+		if now != nil {
+			return errors.New("an assignment's copy is created without an execution: its first is an update, which is checked")
+		}
+		return nil
+	}
+	was := old.Status.Execution
+	if slices.Contains(old.Finalizers, runtimeapi.FinalizerDelegation) && !slices.Contains(cur.Finalizers, runtimeapi.FinalizerDelegation) {
+		if err := p.executionGone(ctx, old); err != nil {
+			return err
+		}
+	}
+	if now == nil || apiequality.Semantic.DeepEqual(was, now) {
+		return nil
+	}
+	if was == nil || now.Epoch != was.Epoch {
+		if err := p.advance(ctx, was, cur); err != nil {
+			return err
+		}
+		was = nil // every subject of a new epoch is a new one
+	} else if was.FenceReason == "" && now.FenceReason != "" {
+		if err := p.freeze(ctx, was, cur); err != nil {
+			return err
+		}
+	}
+	return p.subjects(ctx, was, cur)
+}
+
+// executionGone: the copy, and with it the record, stays while its execution
+// is there. A copy that came back without its record would start again at the
+// first epoch of the range. That no grant and no earlier execution is left is
+// the cell controller manager's to check; validation holds the finalizer
+// while the record has an entry.
+func (p *Plugin) executionGone(ctx context.Context, asg *runtimeapi.MachineInstance) error {
+	if asg.Status.Execution == nil {
+		return nil
+	}
+	name := fmt.Sprintf("%s.e%d", asg.Spec.MachineRef.Name, asg.Status.Execution.Epoch)
+	inst, err := read(ctx, p.o.Instance, "instance", asg.Namespace, name)
+	if err != nil {
+		return err
+	}
+	if p.isExecutionOf(inst, asg) {
+		return fmt.Errorf("the execution %s is still there: %s holds the record of it", name, runtimeapi.FinalizerDelegation)
+	}
+	return nil
+}
+
+// isExecutionOf: inst is an execution of asg's delegation.
+func (p *Plugin) isExecutionOf(inst, asg *runtimeapi.MachineInstance) bool {
+	return inst != nil && inst.Spec.Role == runtimeapi.RoleExecution && inst.Spec.AssignmentRef != nil &&
+		string(inst.Spec.AssignmentRef.UID) == asg.Labels[runtimeapi.LabelCentralUID]
+}
+
+// advance: the first execution needs every grant of the assignment Ready;
+// each later one the Complete Fence of the epoch before, of its whole record.
+func (p *Plugin) advance(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
+	if !slices.Contains(cur.Finalizers, runtimeapi.FinalizerDelegation) {
+		return fmt.Errorf("the copy has no execution before it has the finalizer %s, which holds the record", runtimeapi.FinalizerDelegation)
+	}
+	if was == nil {
+		b, err := p.basesOf(ctx, cur)
+		if err != nil {
+			return err
+		}
+		return b.missing
+	}
+	name := fmt.Sprintf("%s.e%d", cur.Spec.MachineRef.Name, was.Epoch)
+	f, err := read(ctx, p.o.Fence, "fence", cur.Namespace, name)
+	if err != nil {
+		return err
+	}
+	ref := cur.Labels[runtimeapi.LabelCentralUID]
+	switch {
+	case f == nil || f.Spec.AssignmentRef == nil || string(f.Spec.AssignmentRef.UID) != ref || f.Spec.MachineRef.UID != cur.Spec.MachineRef.UID ||
+		f.Spec.Epoch != was.Epoch:
+		return fmt.Errorf("epoch %d has no Fence %s", was.Epoch, name)
+	case !meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete):
+		return fmt.Errorf("the Fence %s of epoch %d is not Complete", name, was.Epoch)
+	}
+	if left := unfenced(was.Subjects, f); left != "" {
+		return fmt.Errorf("the Fence %s does not name the recorded %s", name, left)
+	}
+	return nil
+}
+
+// unfenced is a subject of the record s that f does not cut off up to its
+// recorded epoch, or "".
+func unfenced(s *runtimeapi.DelegatedSubjects, f *runtimeapi.Fence) string {
+	if s == nil {
+		return ""
+	}
+	for _, v := range s.Volumes {
+		if !slices.ContainsFunc(f.Spec.Volumes, func(x runtimeapi.FenceVolume) bool {
+			return x.VolumeUID == v.VolumeUID && x.Pool == v.Pool && x.UpToEpoch >= v.UpToEpoch
+		}) {
+			return fmt.Sprintf("volume %s of pool %s", v.VolumeUID, v.Pool)
+		}
+	}
+	for _, n := range s.Plugins {
+		for _, i := range n.Interfaces {
+			if f.Spec.Network == nil || !recordedInterface(&runtimeapi.DelegatedSubjects{Plugins: f.Spec.Network.Plugins}, n.Plugin, i) {
+				return fmt.Sprintf("interface %s of plugin %s", i, n.Plugin)
+			}
+		}
+	}
+	return ""
+}
+
+// freeze: the host recorded with the freeze is the one the Fence is made of,
+// so it is the execution's own spec.hostRef, unset if it is unbound. Of an
+// execution that is gone the last report stays.
+func (p *Plugin) freeze(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
+	name := fmt.Sprintf("%s.e%d", cur.Spec.MachineRef.Name, was.Epoch)
+	inst, err := read(ctx, p.o.Instance, "instance", cur.Namespace, name)
+	if err != nil {
+		return err
+	}
+	want, whose := was.HostRef, "the last one reported, as the execution is gone"
+	if p.isExecutionOf(inst, cur) {
+		want, whose = inst.Spec.HostRef, "the execution's own spec.hostRef"
+	}
+	if !apiequality.Semantic.DeepEqual(cur.Status.Execution.HostRef, want) {
+		return fmt.Errorf("status.execution.hostRef is frozen with fenceReason: it must be %s", whose)
+	}
+	return nil
+}
+
+// subjects: a subject is recorded only while the copy of the assignment's
+// grant of it is Ready (rule 14). Ready says that its backend accepted the
+// delegation, which is what lets the cell take DELEGATION_ENDED for the end
+// of everything it may have held of a recorded subject.
+func (p *Plugin) subjects(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
+	now := cur.Status.Execution
+	if now.Subjects == nil {
+		return nil
+	}
+	var before *runtimeapi.DelegatedSubjects
+	if was != nil {
+		before = was.Subjects
+	}
+	var b *bases
+	load := func() (err error) {
+		if b == nil {
+			b, err = p.basesOf(ctx, cur)
+		}
+		return err
+	}
+	k := now.Epoch - cur.Spec.Epoch
+	for _, v := range now.Subjects.Volumes {
+		if _, ok := recordedVolume(before, v.VolumeUID); ok {
+			continue // unchanged: validation
+		}
+		if err := load(); err != nil {
+			return err
+		}
+		switch g := b.volumes[v.VolumeUID]; {
+		case g == nil || g.providerOf != v.Pool:
+			return fmt.Errorf("volume %s of pool %s has no Ready grant of the assignment in the cell", v.VolumeUID, v.Pool)
+		case v.UpToEpoch != g.epoch+k:
+			return fmt.Errorf("volume %s is recorded at epoch %d: its grant's is %d, and this is execution %d of the range", v.VolumeUID, v.UpToEpoch, g.epoch, k)
+		}
+	}
+	for _, n := range now.Subjects.Plugins {
+		for _, name := range n.Interfaces {
+			if recordedInterface(before, n.Plugin, name) {
+				continue
+			}
+			if err := load(); err != nil {
+				return err
+			}
+			if g := b.interfaces[name]; g == nil || g.providerOf != n.Plugin {
+				return fmt.Errorf("interface %s of plugin %s has no Ready grant of the assignment in the cell", name, n.Plugin)
+			}
+		}
+	}
+	return nil
+}
+
+// bases are the Ready copies of the grants an assignment's spec names.
+type bases struct {
+	volumes    map[types.UID]*grant
+	interfaces map[string]*grant
+	// missing names one that is not there or not Ready.
+	missing error
+}
+
+func (p *Plugin) basesOf(ctx context.Context, asg *runtimeapi.MachineInstance) (*bases, error) {
+	b := &bases{volumes: map[types.UID]*grant{}, interfaces: map[string]*grant{}}
+	keep := func(name string, g *grant) bool {
+		if g == nil || !g.of(asg) || !g.ready() {
+			b.missing = fmt.Errorf("the assignment's grant %s is not Ready in the cell", name)
+			return false
+		}
+		return true
+	}
+	for _, f := range asg.Spec.Interfaces {
+		na, err := read(ctx, p.o.NetworkAttachment, "network attachment", asg.Namespace, f.AttachmentName)
+		if err != nil {
+			return nil, err
+		}
+		var g *grant
+		if na != nil && na.Spec.Interface == f.Name && na.Spec.Epoch == asg.Spec.Epoch {
+			g = networkGrant(na)
+		}
+		if keep(f.AttachmentName, g) {
+			b.interfaces[f.Name] = g
+		}
+	}
+	for _, v := range asg.Spec.Volumes {
+		if v.AttachmentName == "" {
+			continue // host-local scratch
+		}
+		va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", asg.Namespace, v.AttachmentName)
+		if err != nil {
+			return nil, err
+		}
+		var g *grant
+		if va != nil && volumeUID(va) != "" {
+			g = volumeGrant(va)
+		}
+		if keep(v.AttachmentName, g) {
+			b.volumes[volumeUID(va)] = g
+		}
+	}
+	return b, nil
+}

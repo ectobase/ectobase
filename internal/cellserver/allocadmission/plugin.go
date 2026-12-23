@@ -49,6 +49,10 @@ type Options struct {
 	// Lease reads a Lease; HostLeaseNamespace holds the hosts' Leases.
 	Lease              func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)
 	HostLeaseNamespace string
+	// Delegated is what a reservation for an instance of a delegated Machine
+	// and its binding need beside the rules here (delegation.Plugin.Evidence);
+	// without it such an instance is not placed.
+	Delegated func(ctx context.Context, inst *runtimeapi.MachineInstance) error
 	// CellConfiguration reads the cell's configuration.
 	CellConfiguration func(ctx context.Context) (*runtimeapi.CellConfiguration, error)
 	// Now is the server's clock; nil means time.Now.
@@ -110,6 +114,18 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		}
 	}
 	return refusal.Answer(a, err)
+}
+
+// delegated: Options.Delegated, asked at the reservation and again at the
+// binding, for an assignment or an execution.
+func (p *Plugin) delegated(ctx context.Context, inst *runtimeapi.MachineInstance) error {
+	if inst.Spec.Role != runtimeapi.RoleAssignment && inst.Spec.Role != runtimeapi.RoleExecution {
+		return nil
+	}
+	if p.o.Delegated == nil {
+		return errReaders
+	}
+	return p.o.Delegated(ctx, inst)
 }
 
 // boundCreate: B-create. No instance is created carrying spec.hostRef or

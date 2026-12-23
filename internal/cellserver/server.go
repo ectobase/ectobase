@@ -41,6 +41,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/authn"
 	"github.com/ectobase/ectobase/internal/cellserver/boundary"
 	"github.com/ectobase/ectobase/internal/cellserver/cellcontrollers"
+	"github.com/ectobase/ectobase/internal/cellserver/delegation"
 	"github.com/ectobase/ectobase/internal/cellserver/hvadmission"
 	"github.com/ectobase/ectobase/internal/cellserver/lease"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
@@ -178,9 +179,10 @@ func (o *Options) standalone() apiserver.Standalone {
 // controller learns that its tenure ended whatever else its write breaks;
 // then the hypervisor admission, whose binding transitions (I1–I4) hold for
 // every writer; then the allocation admission, whose rules hold for every
-// writer too (§4.18); then the controllers' field ownership (cell-controllers
-// spec §5.4). Past the fencing token, the order changes only which refusal
-// a request sees first.
+// writer too (§4.18); then the rules of delegated Machines (package
+// delegation), for every writer; then the controllers' field ownership
+// (cell-controllers spec §5.4). Past the fencing token, the order changes
+// only which refusal a request sees first.
 func (o *Options) admission() admission.Interface {
 	b := o.boundary
 	return o.admissionReading(b.Owner, b.Host, o.lease, allocadmission.Options{
@@ -197,6 +199,9 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
 	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
 	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, Progress: o.progress}
+	delegated := delegation.New(delegation.Options{Host: alloc.Host, Instance: alloc.Instance,
+		NetworkAttachment: alloc.NetworkAttachment, VolumeAttachment: alloc.VolumeAttachment, Fence: o.boundary.CellFence})
+	alloc.Delegated = delegated.Evidence
 	plugins := []admission.Interface{
 		cellcontrollers.NewFencing(cc),
 		hvadmission.New(hvadmission.Options{
@@ -205,6 +210,7 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 			Owner: owner, Host: host, Lease: leases, CredentialRevoked: o.boundary.CredentialRevoked,
 		}),
 		allocadmission.New(alloc),
+		delegated,
 		cellcontrollers.NewOwnership(cc),
 	}
 	if o.AfterAdmission != nil {
