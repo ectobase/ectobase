@@ -1,0 +1,166 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package providercell describes the cells a storage or network provider
+// serves directly, besides central: pkg/volumeprovider and
+// pkg/networkprovider take them in Options.Cells.
+//
+// A cell's API is not trusted. What is known of a cell for certain is in its
+// Cell: which cell it is, and which addresses its hosts may have.
+package providercell
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/yaml"
+)
+
+// Cell is one cell, as the provider's own configuration describes it.
+type Cell struct {
+	// Name names the cell in logs. Required.
+	Name string
+	// UID is the UID of its ComputeCell in central: the cell_uid of every call
+	// the provider makes for it. Required.
+	UID types.UID
+	// Config reaches the cell's API, as system:provider:<enforcer>. Set it or
+	// Kubeconfig.
+	Config *rest.Config
+	// Kubeconfig is the path of a kubeconfig for the cell's API. It is read
+	// again for every connection, so one that is broken stops no other cell.
+	Kubeconfig string
+	// HostRanges hold the storage-network addresses the cell's hosts may have.
+	// The provider sends its backend no other address for the cell. Required;
+	// no two cells' overlap.
+	HostRanges []netip.Prefix
+}
+
+// RESTConfig is the configuration of a new connection to the cell's API.
+func (c Cell) RESTConfig() (*rest.Config, error) {
+	if c.Config != nil {
+		return rest.CopyConfig(c.Config), nil
+	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", c.Kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("the kubeconfig of cell %s: %w", c.Name, err)
+	}
+	return cfg, nil
+}
+
+// CheckAddresses refuses addresses if one is no IP address inside
+// c.HostRanges.
+func (c Cell) CheckAddresses(addresses []string) error {
+	for _, s := range addresses {
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return fmt.Errorf("%q is no IP address", s)
+		}
+		if !c.contains(a.Unmap()) {
+			return fmt.Errorf("address %s is outside the host ranges configured for cell %s", s, c.Name)
+		}
+	}
+	return nil
+}
+
+func (c Cell) contains(a netip.Addr) bool {
+	for _, r := range c.HostRanges {
+		// Contains is false for an address with a zone.
+		if r.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate checks that every cell is complete, and that no two have the same
+// name or UID, or overlapping host ranges: an address then says which cell it
+// is of.
+func Validate(cells []Cell) error {
+	var errs []error
+	for i, c := range cells {
+		switch {
+		case c.Name == "":
+			errs = append(errs, fmt.Errorf("cell %d has no name", i))
+		case c.UID == "":
+			errs = append(errs, fmt.Errorf("cell %s has no UID", c.Name))
+		case (c.Config == nil) == (c.Kubeconfig == ""):
+			errs = append(errs, fmt.Errorf("cell %s needs a kubeconfig, and one only", c.Name))
+		case len(c.HostRanges) == 0:
+			errs = append(errs, fmt.Errorf("cell %s has no host ranges", c.Name))
+		}
+		for _, r := range c.HostRanges {
+			if !r.IsValid() || r.Addr().Is4In6() {
+				errs = append(errs, fmt.Errorf("cell %s: host range %s is not valid", c.Name, r))
+			}
+		}
+		for _, o := range cells[:i] {
+			if o.Name == c.Name || o.UID == c.UID {
+				errs = append(errs, fmt.Errorf("cells %s (%s) and %s (%s) have the same name or UID", o.Name, o.UID, c.Name, c.UID))
+			}
+			for _, r := range c.HostRanges {
+				for _, or := range o.HostRanges {
+					if r.Overlaps(or) {
+						errs = append(errs, fmt.Errorf("host range %s of cell %s overlaps %s of cell %s", r, c.Name, or, o.Name))
+					}
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// file is the configuration file Load reads.
+type file struct {
+	Cells []struct {
+		Name       string    `json:"name"`
+		UID        types.UID `json:"uid"`
+		Kubeconfig string    `json:"kubeconfig"`
+		HostRanges []string  `json:"hostRanges"`
+	} `json:"cells"`
+}
+
+// Load reads and validates the cells of a YAML file:
+//
+//	cells:
+//	- name: cell-a
+//	  uid: 6e6a…            # of its ComputeCell in central
+//	  kubeconfig: cell-a/kubeconfig  # relative to the file
+//	  hostRanges: [10.1.0.0/24, "fd00:1::/64"]
+//
+// The kubeconfigs are not read yet (see Cell.Kubeconfig).
+func Load(path string) ([]Cell, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the cells' configuration: %w", err)
+	}
+	var f file
+	if err := yaml.UnmarshalStrict(bytes.TrimSpace(raw), &f); err != nil {
+		return nil, fmt.Errorf("the cells' configuration %s: %w", path, err)
+	}
+	cells := make([]Cell, 0, len(f.Cells))
+	for _, e := range f.Cells {
+		c := Cell{Name: e.Name, UID: e.UID, Kubeconfig: e.Kubeconfig}
+		if c.Kubeconfig != "" && !filepath.IsAbs(c.Kubeconfig) {
+			c.Kubeconfig = filepath.Join(filepath.Dir(path), c.Kubeconfig)
+		}
+		for _, s := range e.HostRanges {
+			r, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("the cells' configuration %s: cell %s: %w", path, e.Name, err)
+			}
+			c.HostRanges = append(c.HostRanges, r)
+		}
+		cells = append(cells, c)
+	}
+	if err := Validate(cells); err != nil {
+		return nil, fmt.Errorf("the cells' configuration %s: %w", path, err)
+	}
+	return cells, nil
+}
