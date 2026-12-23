@@ -223,6 +223,24 @@ func TestAnAuthorizationGoesWithItsBinding(t *testing.T) {
 	}
 }
 
+// An added volume is recorded only once its grant can be created: a volume
+// that was there before under its name may still have to be released.
+func TestAnAddedVolumeWaitsForItsName(t *testing.T) {
+	a := assignment(6)
+	a.Status.Execution.Subjects = nil
+	before := executionGrant(6, "earlier")
+	before.Labels[storagev1alpha1.LabelVolumeUID] = "v0"
+	for _, there := range []bool{true, false} {
+		s := &state{asg: a, bases: []*grant{volumeGrant(base())}}
+		if there {
+			s.grants = []*grant{volumeGrant(before)}
+		}
+		if got := len(s.follow()); (got == 0) != there {
+			t.Errorf("the grant of the volume before is there: %v, and %d are recorded", there, got)
+		}
+	}
+}
+
 // A Fence is let go once it is Complete, no grant of its epoch is left, and
 // the next execution exists or the assignment ends with nothing recorded.
 func TestWhenAFenceIsLetGo(t *testing.T) {
@@ -247,6 +265,27 @@ func TestWhenAFenceIsLetGo(t *testing.T) {
 		tc.change(s, f)
 		if got := s.over(f); got != tc.want {
 			t.Errorf("%s: let go %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A subject that is no longer wanted leaves the record once its provider let
+// go of its grant, and not because there is none: a create of it may still be
+// under way.
+func TestARemovedSubjectStaysRecordedUntilItIsReleased(t *testing.T) {
+	a := assignment(6)
+	a.Spec.Volumes = nil
+	held, released := executionGrant(6, "base"), executionGrant(6, "base")
+	now := metav1.Now()
+	held.DeletionTimestamp, released.DeletionTimestamp = &now, &now
+	released.Finalizers = []string{runtimev1alpha1.FinalizerDelegation}
+	for name, tc := range map[string]struct {
+		grants []*grant
+		want   int
+	}{"no grant": {nil, 1}, "one that is not released": {[]*grant{volumeGrant(held)}, 1}, "a released one": {[]*grant{volumeGrant(released)}, 0}} {
+		s := &state{asg: a, bases: []*grant{volumeGrant(base())}, grants: tc.grants}
+		if got := len(s.follow()); got != tc.want {
+			t.Errorf("%s: %d recorded, want %d", name, got, tc.want)
 		}
 	}
 }

@@ -47,8 +47,8 @@ func (r *Reconciler) start(ctx context.Context, s *state) (outcome, error) {
 	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.asg.Spec.Epoch + 1, Subjects: recordOf(first)}, nil)
 }
 
-// run keeps the current execution going, or freezes its epoch if it is lost:
-// from then on nothing is made or bound for it.
+// run keeps the current execution going as the assignment wants it, or freezes
+// its epoch if it is lost: from then on nothing is made or bound for it.
 func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	x := s.current()
 	reason, host, err := r.lost(ctx, s, x)
@@ -76,8 +76,12 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		if next, err := r.bind(ctx, s, x); err != nil || next != waits {
 			return next, err
 		}
+		if next, err := r.project(ctx, s, x); err != nil || next != waits {
+			return next, err
+		}
 	}
 	e := s.record().DeepCopy()
+	e.Subjects = recordOf(s.follow())
 	if x.Spec.HostRef != nil {
 		e.HostRef = x.Spec.HostRef.DeepCopy()
 	}
