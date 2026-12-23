@@ -1,0 +1,127 @@
+//go:build unix
+
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package scenarios
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/ectobase/ectobase/pkg/sim"
+)
+
+// TestCheck: how a scenario ends decides its outcome, and only a missing
+// part of the environment or of a provider makes it less than a failure.
+func TestCheck(t *testing.T) {
+	ends := func(err error, needs ...Need) Scenario {
+		return Scenario{Name: "s", Needs: needs, Run: func(ctx context.Context, _ *sim.Env, _ Fixture) error {
+			leaveOut(ctx, "step %d", 1)
+			return err
+		}}
+	}
+	for name, c := range map[string]struct {
+		scenario Scenario
+		want     Outcome
+		reason   string
+	}{
+		"nil":                 {ends(nil), Pass, ""},
+		"an error":            {ends(errors.New("broken")), Fail, "broken"},
+		"a capability":        {ends(fmt.Errorf("x: %w", &unmet{HostFencing, Unsupported, "no"})), Unsupported, "x: it needs host-fencing: no"},
+		"an external part":    {ends(fmt.Errorf("x: %w", sim.ErrExternal)), Skipped, "x: not simulated"},
+		"no fixture":          {ends(fmt.Errorf("no server: %w", ErrUnavailable)), Skipped, "no server: unavailable"},
+		"a small environment": {ends(errors.New("it ran"), TwoCells), Skipped, "it needs two-cells: the environment has one cell"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := c.scenario.Check(t.Context(), &sim.Env{}, Fixture{})
+			if r.Outcome != c.want || r.Reason != c.reason {
+				t.Errorf("got %s (%s), want %s (%s)", r.Outcome, r.Reason, c.want, c.reason)
+			}
+			if ran := len(r.LeftOut) == 1; ran == (len(c.scenario.Needs) > 0) {
+				t.Errorf("it ran: %t, and left out %v", ran, r.LeftOut)
+			}
+		})
+	}
+}
+
+// TestReport: a run is OK only if nothing failed and everything mandatory
+// ran.
+func TestReport(t *testing.T) {
+	results := []Result{
+		{Scenario: "a", Outcome: Pass, needs: []Need{TwoHosts}},
+		{Scenario: "b", Outcome: Skipped, Reason: "small", needs: []Need{TwoCells, TwoHosts}},
+		{Scenario: "c", Outcome: Unsupported, Reason: "lacks it", needs: []Need{HostFencing}},
+	}
+	for name, c := range map[string]struct {
+		mandatory []string
+		failed    bool
+		missing   []string
+	}{
+		"nothing mandatory":                  {nil, false, nil},
+		"one that ran":                       {[]string{"a"}, false, nil},
+		"one that was skipped":               {[]string{"b"}, false, []string{"b is mandatory, and b is SKIPPED: small"}},
+		"a capability that is unsupported":   {[]string{"host-fencing"}, false, []string{"host-fencing is mandatory, and c is UNSUPPORTED: lacks it"}},
+		"a need that one of two did without": {[]string{"two-hosts"}, false, []string{"two-hosts is mandatory, and b is SKIPPED: small"}},
+		"one that was not selected":          {[]string{"d"}, false, []string{"d is mandatory, and no scenario for it ran"}},
+		"a mandatory one that failed":        {[]string{"d"}, true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			all := results
+			if c.failed {
+				all = append(all[:len(all):len(all)], Result{Scenario: "d", Outcome: Fail})
+			}
+			r := NewReport(Options{Mandatory: c.mandatory}, all)
+			if fmt.Sprint(r.Missing) != fmt.Sprint(c.missing) {
+				t.Errorf("missing: %q, want %q", r.Missing, c.missing)
+			}
+			if want := !c.failed && len(c.missing) == 0; r.OK() != want {
+				t.Errorf("OK is %t", r.OK())
+			}
+			if s := r.Summary(); !strings.HasPrefix(s, fmt.Sprintf("1 PASS, %d FAIL, 1 UNSUPPORTED, 1 SKIPPED\n", r.Count(Fail))) || !strings.Contains(s, strings.Join(c.missing, "\n")) {
+				t.Errorf("the summary is %s", s)
+			}
+		})
+	}
+
+	b, err := json.Marshal(NewReport(Options{Mandatory: []string{"b"}}, results[1:2]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"ok":false,"counts":{"FAIL":0,"PASS":0,"SKIPPED":1,"UNSUPPORTED":0},"results":[{"scenario":"b","outcome":"SKIPPED","reason":"small","seconds":0}],"missing":["b is mandatory, and b is SKIPPED: small"]}`; string(b) != want {
+		t.Errorf("as JSON: %s", b)
+	}
+}
+
+func TestSelected(t *testing.T) {
+	names := func(o Options) string {
+		all, err := o.Selected()
+		if err != nil {
+			return err.Error()
+		}
+		var s []string
+		for _, one := range all {
+			s = append(s, one.Name)
+		}
+		return strings.Join(s, " ")
+	}
+	const every = "placement lifecycle provider-independence host-loss central-disconnection cell-loss cleanup"
+	for _, c := range []struct {
+		o    Options
+		want string
+	}{
+		{Options{}, every},
+		{Options{Mandatory: []string{"cleanup", "two-cells"}}, every},
+		{Options{Scenarios: []string{"cleanup", "lifecycle"}}, "lifecycle cleanup"},
+		{Options{Scenarios: []string{"clean"}}, `no scenario "clean"`},
+		{Options{Mandatory: []string{"clean"}}, `mandatory: no scenario or need "clean"`},
+	} {
+		if got := names(c.o); !strings.HasPrefix(got, c.want) || c.want == "" {
+			t.Errorf("%+v: %s, want %s", c.o, got, c.want)
+		}
+	}
+}

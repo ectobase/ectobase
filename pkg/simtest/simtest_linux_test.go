@@ -25,11 +25,17 @@ import (
 	"github.com/ectobase/ectobase/pkg/simtest"
 )
 
-func TestStart(t *testing.T) {
+func build(t *testing.T) string {
+	t.Helper()
 	binary := filepath.Join(t.TempDir(), "ectobase-sim")
 	if out, err := exec.Command("go", "build", "-o", binary, "github.com/ectobase/ectobase/cmd/ectobase-sim").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
+	return binary
+}
+
+func TestStart(t *testing.T) {
+	binary := build(t)
 	var env *sim.Env
 	t.Run("a cleanup registered after Start has the environment", func(t *testing.T) {
 		env = simtest.Start(t, sim.Options{Cells: 1, HostsPerCell: 1, Binary: binary})

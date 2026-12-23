@@ -1,0 +1,314 @@
+//go:build unix
+
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package scenarios checks how an Ectobase environment of pkg/sim behaves as
+// a whole: that it places Machines, runs them, recovers them after the loss
+// of a host or a cell, and cleans up after them. They are meant for the
+// author of a storage or network provider who puts it in the place of a
+// simulated one.
+//
+// A scenario looks at the Kubernetes APIs of central and the cells only. It
+// names no provider: a Fixture says which network and volume class its
+// Machines use.
+//
+// What passes here is system conformance. That one provider service keeps
+// ERI's rules is for eri/conformance to check, and that a fence really cuts a
+// writer off, or that packets arrive, only real infrastructure shows. See
+// docs/simulator.md.
+//
+// The package is experimental: it may change with any version. A test uses
+// it through pkg/simtest.
+package scenarios
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/sim"
+)
+
+// Scenario is one check of the whole system. It leaves the environment as it
+// found it, so that the next one can use it.
+type Scenario struct {
+	Name string
+	// About is what it checks, in a sentence.
+	About string
+	Needs []Need
+	// Run returns nil if the system behaves as it should.
+	Run func(ctx context.Context, env *sim.Env, f Fixture) error
+}
+
+// Need is something without which a scenario cannot run.
+type Need string
+
+const (
+	// TwoHosts: each cell has two hosts.
+	TwoHosts Need = "two-hosts"
+	// TwoCells: the environment has two cells.
+	TwoCells Need = "two-cells"
+	// SimulatedProvider: the network or the storage provider is a simulated
+	// one, which can be stopped.
+	SimulatedProvider Need = "simulated-provider"
+	// HostFencing: the provider of the network can cut off a lost host, or
+	// the class of the network does not ask for it (hostFencing).
+	HostFencing Need = "host-fencing"
+)
+
+// Fixture makes what the Machines of a scenario need of the providers under
+// test. A field that is nil stands for the simulated provider's class.
+type Fixture struct {
+	// Network makes a network in namespace, if the provider needs one, and
+	// returns how an interface attaches to it. The namespace is deleted
+	// after the scenario.
+	Network func(ctx context.Context, env *sim.Env, namespace string) (computev1alpha1.NetworkAttachmentSource, error)
+	// Volume returns the VolumeClass for the volumes in namespace.
+	Volume func(ctx context.Context, env *sim.Env, namespace string) (class string, err error)
+}
+
+// ErrUnavailable is for a Fixture that cannot make what it is asked for
+// here, because a server is missing for example: the scenario is then
+// SKIPPED. With any other error it is a FAIL.
+var ErrUnavailable = errors.New("unavailable")
+
+// Options say what to run.
+type Options struct {
+	Fixture Fixture
+	// Scenarios are the names of those to run; empty means all.
+	Scenarios []string
+	// Mandatory are names of scenarios and needs. It is a failure if a
+	// scenario named here, or one with a need named here, does not run.
+	Mandatory []string
+}
+
+// Outcome is how a scenario ended.
+type Outcome string
+
+const (
+	// Pass: the system behaved as it should.
+	Pass Outcome = "PASS"
+	// Fail: it did not.
+	Fail Outcome = "FAIL"
+	// Unsupported: a provider lacks a capability.
+	Unsupported Outcome = "UNSUPPORTED"
+	// Skipped: the environment or the fixture lacks something.
+	Skipped Outcome = "SKIPPED"
+)
+
+func (o Outcome) ran() bool { return o == Pass || o == Fail }
+
+// Result is the end of one scenario.
+type Result struct {
+	Scenario string  `json:"scenario"`
+	Outcome  Outcome `json:"outcome"`
+	// Reason is why it is not Pass.
+	Reason string `json:"reason,omitempty"`
+	// LeftOut are steps that a scenario did without, and why.
+	LeftOut []string `json:"leftOut,omitempty"`
+	Seconds float64  `json:"seconds"`
+
+	needs []Need
+}
+
+// All are the scenarios, in the order in which they run.
+func All() []Scenario {
+	return []Scenario{placement, lifecycle, providerIndependence, hostLoss, centralDisconnection, cellLoss, cleanup}
+}
+
+// Selected are the scenarios to run. It is an error if the options name
+// something that does not exist.
+func (o Options) Selected() ([]Scenario, error) {
+	all := All()
+	var names, needs, selected = []string{}, []string{}, []Scenario{}
+	for _, s := range all {
+		names = append(names, s.Name)
+		for _, n := range s.Needs {
+			if !slices.Contains(needs, string(n)) {
+				needs = append(needs, string(n))
+			}
+		}
+		if len(o.Scenarios) == 0 || slices.Contains(o.Scenarios, s.Name) {
+			selected = append(selected, s)
+		}
+	}
+	for _, n := range o.Scenarios {
+		if !slices.Contains(names, n) {
+			return nil, fmt.Errorf("no scenario %q; there are %s", n, strings.Join(names, ", "))
+		}
+	}
+	for _, n := range o.Mandatory {
+		if !slices.Contains(names, n) && !slices.Contains(needs, n) {
+			return nil, fmt.Errorf("mandatory: no scenario or need %q; there are the scenarios %s and the needs %s", n, strings.Join(names, ", "), strings.Join(needs, ", "))
+		}
+	}
+	return selected, nil
+}
+
+// Check runs s and says how it ended.
+func (s Scenario) Check(ctx context.Context, env *sim.Env, f Fixture) Result {
+	r := Result{Scenario: s.Name, Outcome: Pass, needs: s.Needs}
+	start := time.Now()
+	out := &leftOut{}
+	err := s.unmet(env)
+	if err == nil {
+		err = s.Run(context.WithValue(ctx, leftOutKey{}, out), env, f)
+	}
+	r.Seconds = time.Since(start).Round(10 * time.Millisecond).Seconds()
+	r.LeftOut = out.steps
+	if err == nil {
+		return r
+	}
+	r.Outcome, r.Reason = Fail, err.Error()
+	var u *unmet
+	switch {
+	case errors.As(err, &u):
+		r.Outcome = u.outcome
+	case errors.Is(err, sim.ErrExternal), errors.Is(err, ErrUnavailable):
+		r.Outcome = Skipped
+	}
+	return r
+}
+
+// unmet is the error of a scenario that lacks a need.
+type unmet struct {
+	need    Need
+	outcome Outcome
+	why     string
+}
+
+func (u *unmet) Error() string { return fmt.Sprintf("it needs %s: %s", u.need, u.why) }
+
+// unmet checks the needs that the size of env decides. The others show when
+// the scenario has its classes.
+func (s Scenario) unmet(env *sim.Env) error {
+	cells := env.Cells()
+	for _, n := range s.Needs {
+		switch n {
+		case TwoCells:
+			if len(cells) < 2 {
+				return &unmet{n, Skipped, "the environment has one cell"}
+			}
+		case TwoHosts:
+			for _, c := range cells {
+				if len(c.Hosts()) < 2 {
+					return &unmet{n, Skipped, "the cell " + c.Name() + " has one host"}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Report is the end of a run.
+type Report struct {
+	Results []Result `json:"results"`
+	// Missing says which mandatory scenarios did not run.
+	Missing []string `json:"missing,omitempty"`
+}
+
+// Run runs the scenarios that o selects, one after the other, and tells each
+// one's result to done, if it is not nil. The error is of the options; how
+// the scenarios ended is in the Report.
+func Run(ctx context.Context, env *sim.Env, o Options, done func(Result)) (Report, error) {
+	selected, err := o.Selected()
+	if err != nil {
+		return Report{}, err
+	}
+	var results []Result
+	for _, s := range selected {
+		r := s.Check(ctx, env, o.Fixture)
+		results = append(results, r)
+		if done != nil {
+			done(r)
+		}
+	}
+	return NewReport(o, results), nil
+}
+
+// NewReport is the Report of results, with what o makes mandatory.
+func NewReport(o Options, results []Result) Report {
+	report := Report{Results: results}
+	for _, name := range o.Mandatory {
+		found := false
+		for _, r := range results {
+			if r.Scenario != name && !slices.Contains(r.needs, Need(name)) {
+				continue
+			}
+			found = true
+			if !r.Outcome.ran() {
+				report.Missing = append(report.Missing, fmt.Sprintf("%s is mandatory, and %s is %s: %s", name, r.Scenario, r.Outcome, r.Reason))
+			}
+		}
+		if !found {
+			report.Missing = append(report.Missing, name+" is mandatory, and no scenario for it ran")
+		}
+	}
+	return report
+}
+
+// Count is how many scenarios ended with o.
+func (r Report) Count(o Outcome) int {
+	n := 0
+	for _, result := range r.Results {
+		if result.Outcome == o {
+			n++
+		}
+	}
+	return n
+}
+
+// OK reports whether nothing failed and nothing mandatory is missing.
+func (r Report) OK() bool { return r.Count(Fail) == 0 && len(r.Missing) == 0 }
+
+// level is what a run proves, for whoever reads only its output.
+const level = "The machine runtimes, networks and storage were simulated. This is system conformance:\nit says nothing about packets, disks, guests or a real fence. See docs/simulator.md."
+
+// Summary is the counts, what is missing, and what the run does not prove.
+func (r Report) Summary() string {
+	b := &strings.Builder{}
+	_, _ = fmt.Fprintf(b, "%d %s, %d %s, %d %s, %d %s\n", r.Count(Pass), Pass, r.Count(Fail), Fail, r.Count(Unsupported), Unsupported, r.Count(Skipped), Skipped)
+	for _, m := range r.Missing {
+		_, _ = fmt.Fprintln(b, m)
+	}
+	_, _ = fmt.Fprint(b, level)
+	return b.String()
+}
+
+// MarshalJSON adds the counts and the verdict to the fields.
+func (r Report) MarshalJSON() ([]byte, error) {
+	type fields Report
+	counts := map[Outcome]int{}
+	for _, o := range []Outcome{Pass, Fail, Unsupported, Skipped} {
+		counts[o] = r.Count(o)
+	}
+	return json.Marshal(struct {
+		OK     bool            `json:"ok"`
+		Counts map[Outcome]int `json:"counts"`
+		fields
+	}{r.OK(), counts, fields(r)})
+}
+
+// leftOut collects a scenario's Result.LeftOut. It travels in the context,
+// because a scenario returns only an error.
+type leftOut struct {
+	mu    sync.Mutex
+	steps []string
+}
+
+type leftOutKey struct{}
+
+func leaveOut(ctx context.Context, format string, args ...any) {
+	if out, ok := ctx.Value(leftOutKey{}).(*leftOut); ok {
+		out.mu.Lock()
+		defer out.mu.Unlock()
+		out.steps = append(out.steps, fmt.Sprintf(format, args...))
+	}
+}

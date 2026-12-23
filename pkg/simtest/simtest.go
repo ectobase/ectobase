@@ -16,6 +16,7 @@ import (
 
 	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/pkg/sim"
+	"github.com/ectobase/ectobase/pkg/sim/scenarios"
 )
 
 const logLines = 100
@@ -44,4 +45,41 @@ func Start(t testing.TB, o sim.Options) *sim.Env {
 		}
 	})
 	return env
+}
+
+// Run runs the scenarios that o selects in env, each as a subtest of its
+// name. One that is UNSUPPORTED or SKIPPED is a skipped subtest that says
+// why; the test fails if o makes it mandatory. At the end it logs how many
+// scenarios ended in which way: go test -v shows it.
+//
+// A failure says what the Kubernetes APIs showed at that moment, and which
+// commands and files show more. They need the environment: to look into it
+// afterwards, run the test against one of sim.Attach.
+func Run(t *testing.T, env *sim.Env, o scenarios.Options) {
+	t.Helper()
+	selected, err := o.Selected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []scenarios.Result
+	for _, s := range selected {
+		t.Run(s.Name, func(t *testing.T) {
+			r := s.Check(t.Context(), env, o.Fixture)
+			results = append(results, r)
+			for _, step := range r.LeftOut {
+				t.Logf("left out: %s", step)
+			}
+			switch r.Outcome {
+			case scenarios.Fail:
+				t.Errorf("%s\n%s", s.About, r.Reason)
+			case scenarios.Unsupported, scenarios.Skipped:
+				t.Skipf("%s: %s", r.Outcome, r.Reason)
+			}
+		})
+	}
+	report := scenarios.NewReport(o, results)
+	t.Log(report.Summary())
+	for _, m := range report.Missing {
+		t.Error(m)
+	}
 }
