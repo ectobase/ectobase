@@ -169,8 +169,13 @@ func (DeviceKind) EnumDescriptor() ([]byte, []int) {
 //   - GRANT_MODE_MIGRATION_TARGET, and every Promote: MODE_CONFLICT. A
 //     delegated subject is never migrated live.
 //
-// Then the rules of every call apply (ERI spec §3). Unpublish and
-// Withdraw of an attachment that is the ended delegation's own succeed.
+// Unpublish and Withdraw of an attachment that is the ended delegation's own
+// succeed. Then the rules of every call apply (ERI spec §3), with one more
+// after FENCED and STALE_EPOCH: Publish, AuthorizeHost and Commit are IN_USE,
+// and change nothing, while a holder of the subject at a lower epoch is
+// neither released nor fenced. A cell's higher epoch never supersedes a holder:
+// the cell may have forgotten it (restored from a backup), and has to fence it
+// first.
 //
 // A cell's Unpublish or Withdraw under its active delegation always leaves the
 // attachment released for good, also one the backend never saw: a Publish or
@@ -304,11 +309,13 @@ func (x *Delegation) GetBaseAttachmentId() string {
 // VolumeRuntime does for a volume it does not know, and only then: it refuses
 // a Delegate of that volume as well, so the caller takes NotFound as done.
 //
-// While another assignment's delegation is active, a Fence is judged by its
-// up_to_epoch alone (Delegation); one below that one's base_epoch leaves the
-// record as it is. A release is OK and changes nothing if that
-// one's base_epoch is above up_to_epoch, as this one is over already;
-// otherwise it is DELEGATED_TO_ANOTHER, and the caller must Fence.
+// While another delegation is active, a Fence is judged by its up_to_epoch
+// alone (Delegation); one below that one's base_epoch leaves the record as it
+// is. A release is OK and changes nothing if that one's base_epoch is above
+// up_to_epoch, as this one is over already. Otherwise it is
+// DELEGATED_TO_ANOTHER, and the caller must Fence. Another delegation may be
+// one of the same assignment: a volume removed and added again has a new
+// range, which a delayed release of the old one must not end.
 type EndedDelegation struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AssignmentUid string                 `protobuf:"bytes,1,opt,name=assignment_uid,json=assignmentUid,proto3" json:"assignment_uid,omitempty"`

@@ -115,7 +115,9 @@ type VolumeRuntimeClient interface {
 	// Publish makes an attachment a holder of the volume and returns its
 	// per-attachment connection, without a credential: no host can use the
 	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
-	// refused with FailedPrecondition.
+	// refused with FailedPrecondition. A cell's call is IN_USE while
+	// a holder at a lower epoch is neither released nor fenced
+	// (core.Delegation).
 	Publish(ctx context.Context, in *PublishRequest, opts ...grpc.CallOption) (*PublishResponse, error)
 	// AuthorizeHost permits a published attachment on the one host its cell
 	// committed it to, and answers the credential for that binding. It is
@@ -151,6 +153,7 @@ type VolumeRuntimeClient interface {
 	// host is the same authorization, with the same credential.
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
+	// IN_USE (a cell's call, as for Publish),
 	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
 	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
 	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
@@ -380,7 +383,9 @@ type VolumeRuntimeServer interface {
 	// Publish makes an attachment a holder of the volume and returns its
 	// per-attachment connection, without a credential: no host can use the
 	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
-	// refused with FailedPrecondition.
+	// refused with FailedPrecondition. A cell's call is IN_USE while
+	// a holder at a lower epoch is neither released nor fenced
+	// (core.Delegation).
 	Publish(context.Context, *PublishRequest) (*PublishResponse, error)
 	// AuthorizeHost permits a published attachment on the one host its cell
 	// committed it to, and answers the credential for that binding. It is
@@ -416,6 +421,7 @@ type VolumeRuntimeServer interface {
 	// host is the same authorization, with the same credential.
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
+	// IN_USE (a cell's call, as for Publish),
 	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
 	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
 	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).

@@ -25,7 +25,9 @@ const (
 	ReasonConflict     = "CONFLICT"
 	ReasonModeConflict = "MODE_CONFLICT"
 	// ReasonInUse: the object still has holders, e.g. DeleteVolume of a
-	// published volume (ERI spec §7.6).
+	// published volume (ERI spec §7.6), or a cell's Publish, AuthorizeHost or
+	// Commit while a holder at a lower epoch is neither released nor fenced
+	// (core.Delegation).
 	ReasonInUse = "IN_USE"
 	// ReasonUnsupported: the server can satisfy none of the request's
 	// acceptable options, e.g. NetworkPlugin.Attach with no device kind it can
