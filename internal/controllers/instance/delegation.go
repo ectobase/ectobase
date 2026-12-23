@@ -443,14 +443,20 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		}
 	}
 
-	// The spec: all of m while Preparing, then what the record has.
+	// The spec: all of m while Preparing, then what the record has, but for
+	// a subject whose base grant is going: the cell lets go only of what the
+	// spec no longer names, and the grant is released only once it has.
 	listedVolumes, listedInterfaces := m.Spec.Volumes, m.Spec.Interfaces
 	if DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhaseActive {
+		listed := func(of func(Subject) bool) bool {
+			s := entryOf(of)
+			return s != nil && !slices.ContainsFunc(p.grants, func(g client.Object) bool { return s.Of(a, g) && !g.GetDeletionTimestamp().IsZero() })
+		}
 		listedVolumes = slices.DeleteFunc(slices.Clone(listedVolumes), func(mv computev1alpha1.MachineVolume) bool {
-			return mv.VolumeRef != nil && (volumes[mv.Name] == nil || entryOf(func(s Subject) bool { return s.VolumeUID == volumes[mv.Name].UID }) == nil)
+			return mv.VolumeRef != nil && (volumes[mv.Name] == nil || !listed(func(s Subject) bool { return s.VolumeUID == volumes[mv.Name].UID }))
 		})
 		listedInterfaces = slices.DeleteFunc(slices.Clone(listedInterfaces), func(i computev1alpha1.MachineInterface) bool {
-			return entryOf(func(s Subject) bool { return s.Interface == i.Name }) == nil
+			return !listed(func(s Subject) bool { return s.Interface == i.Name })
 		})
 	}
 	if a, err = r.assign(ctx, m, a, listedVolumes, listedInterfaces); err != nil {

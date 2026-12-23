@@ -416,6 +416,51 @@ var _ = Describe("a delegated Machine", func() {
 		shows(m, computev1alpha1.ReasonDelegated, "")
 	})
 
+	It("leaves out of the spec what is still being released", func() {
+		root := newVolume("web-root", pool)
+		data := newVolume("data", pool)
+		m := machine(func(m *computev1alpha1.Machine) { m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data")) })
+		active()
+		other := plugin + "-b"
+		d.Plugin(ctx, other)
+		names := func(g Gomega) []string {
+			var out []string
+			for _, v := range assignment(g).Spec.Volumes {
+				out = append(out, v.Name)
+			}
+			for _, i := range assignment(g).Spec.Interfaces {
+				out = append(out, i.Name)
+			}
+			return out
+		}
+
+		By("both removed and added again before their release, the interface on another plugin")
+		d.Hold(func(s testenv.DelegateStep, _ client.Object) bool { return s == testenv.StepRelease })
+		update(m, func(m *computev1alpha1.Machine) { m.Spec.Volumes, m.Spec.Interfaces = m.Spec.Volumes[:1], nil })
+		Eventually(func(g Gomega) {
+			va, na := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1.data"), va)).To(Succeed())
+			g.Expect(va.DeletionTimestamp).NotTo(BeNil())
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.DeletionTimestamp).NotTo(BeNil())
+		}).Should(Succeed())
+		update(m, func(m *computev1alpha1.Machine) {
+			m.Spec.Volumes = append(m.Spec.Volumes, ref("data", "data"))
+			m.Spec.Interfaces = append(m.Spec.Interfaces, nic("eth0", other))
+		})
+		Eventually(func(g Gomega) {
+			c := condition(g, m, computev1alpha1.ConditionVolumesReady)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeReleasing), "the change was seen")
+		}).Should(Succeed())
+		Consistently(names).WithTimeout(time.Second).Should(ConsistOf("root"), "the cell lets go of what the spec no longer names")
+		Expect(entries(Default)).To(ConsistOf(entry(root, 1), entry(data, 1), "eth0@"+plugin))
+
+		By("both released: they come back, the volume with a new range")
+		d.Hold(nil)
+		Eventually(entries).Should(ConsistOf(entry(root, 1), entry(data, 2+w), "eth0@"+other))
+		Eventually(names).Should(ConsistOf("root", "data", "eth0"))
+	})
+
 	It("refuses a volume whose pool does not support delegation, and goes on", func() {
 		newVolume("web-root", pool)
 		m := machine()
