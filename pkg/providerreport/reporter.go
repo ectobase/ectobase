@@ -21,10 +21,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -57,8 +59,17 @@ type Reporter struct {
 	Name     string
 	Selector labels.Selector
 	// UID returns the provider object's UID now ("" while it has none): a
-	// report naming another UID is a predecessor's, and left alone.
+	// report naming another UID is a predecessor's, and left alone. Nil in a
+	// cell, which has no provider objects: every report that names the provider
+	// is assessed then.
 	UID func(context.Context) (types.UID, error)
+	// Held reports whether the provider may write its reports now, in a cell:
+	// Lease.Held. Nil: always.
+	Held func() bool
+	// Refuse says why the backend is not asked about a host with addresses, or
+	// nil. The host's report shows it, and the others are assessed. Nil: every
+	// host is assessed.
+	Refuse func(addresses []string) error
 	// Assess asks the backend about the hosts.
 	Assess func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error)
 	// Advance raises the provider's assessment sequence, after a complete
@@ -71,6 +82,11 @@ type Reporter struct {
 	CallTimeout time.Duration
 	Now         func() metav1.Time
 }
+
+// heldRetry is how soon a Reporter that may not write looks again.
+const heldRetry = time.Second
+
+func (r *Reporter) held() bool { return r.Held == nil || r.Held() }
 
 func (r *Reporter) now() metav1.Time {
 	if r.Now != nil {
@@ -87,6 +103,9 @@ func (r *Reporter) now() metav1.Time {
 // write that failed are not. An incomplete round is logged and tried again
 // after Resync, without backoff: the sequence shows how long that lasts.
 func (r *Reporter) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
+	if !r.held() {
+		return ctrl.Result{RequeueAfter: heldRetry}, nil
+	}
 	complete, err := r.round(ctx)
 	if err == nil && complete {
 		err = r.Advance(ctx)
@@ -101,9 +120,11 @@ func (r *Reporter) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, 
 // whether it did both for each. One report's failed write leaves the
 // others' alone.
 func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
-	uid, err := r.UID(ctx)
-	if err != nil || uid == "" {
-		return false, err
+	var uid types.UID
+	if r.UID != nil {
+		if uid, err = r.UID(ctx); err != nil || uid == "" {
+			return false, err
+		}
 	}
 	all := &runtimev1alpha1.HostProviderStatusList{}
 	if err := r.List(ctx, all, client.MatchingLabelsSelector{Selector: r.Selector}); err != nil {
@@ -111,16 +132,30 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 	}
 	var reports []*runtimev1alpha1.HostProviderStatus
 	var targets []*corev1alpha1.HostTarget
+	refused := map[types.UID]error{}
 	for i := range all.Items {
 		rep := &all.Items[i]
-		if p := rep.Spec.ProviderRef; p.Kind != r.Kind || p.Name != r.Name || p.UID != uid || !rep.DeletionTimestamp.IsZero() {
+		if p := rep.Spec.ProviderRef; p.Kind != r.Kind || p.Name != r.Name || uid != "" && p.UID != uid || !rep.DeletionTimestamp.IsZero() {
 			continue
 		}
 		reports = append(reports, rep)
-		targets = append(targets, &corev1alpha1.HostTarget{
+		if r.Refuse != nil {
+			if err := r.Refuse(rep.Spec.Addresses); err != nil {
+				refused[rep.UID] = err
+				continue
+			}
+		}
+		target := &corev1alpha1.HostTarget{
 			Host:      &corev1alpha1.HostIncarnation{Name: rep.Spec.HostRef.Name, Uid: string(rep.Spec.HostRef.UID)},
 			Addresses: rep.Spec.Addresses,
-		})
+		}
+		// Without a UID to tell them apart, a host may have a predecessor's
+		// report too: it is assessed once, with the addresses of both.
+		if j := slices.IndexFunc(targets, func(o *corev1alpha1.HostTarget) bool { return proto.Equal(o.GetHost(), target.GetHost()) }); j >= 0 {
+			targets[j].Addresses = slices.Compact(slices.Sorted(slices.Values(slices.Concat(targets[j].Addresses, target.Addresses))))
+			continue
+		}
+		targets = append(targets, target)
 	}
 	if len(reports) == 0 {
 		return true, nil
@@ -140,13 +175,25 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 		errs = append(errs, fmt.Errorf("no answer to the assessment: %w", err))
 	}
 	for _, rep := range reports {
-		a := byUID[string(rep.Spec.HostRef.UID)]
+		a, err := byUID[string(rep.Spec.HostRef.UID)], err
+		if why := refused[rep.UID]; why != nil {
+			a, err = nil, why
+		}
+		if !r.held() {
+			// Another writes the reports from here on.
+			return false, errors.Join(append(errs, errors.New("the provider Lease is not renewed any more"))...)
+		}
 		if err == nil && a == nil {
 			// The report stays as it was.
 			errs = append(errs, fmt.Errorf("the provider did not assess host %s", rep.Spec.HostRef.Name))
 			continue
 		}
 		obj := runtimeac.HostProviderStatus(rep.Name).WithUID(rep.UID).WithStatus(Status(rep, a, err, now))
+		if r.Held != nil {
+			// A write under way when the Lease is lost must not replace what
+			// the broker wrote since.
+			obj.WithResourceVersion(rep.ResourceVersion)
+		}
 		if werr := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); client.IgnoreNotFound(werr) != nil {
 			errs = append(errs, fmt.Errorf("reporting on host %s: %w", rep.Spec.HostRef.Name, werr))
 		}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -54,6 +55,18 @@ type Lease struct {
 	// Reader reads past the cache.
 	Reader          client.Reader
 	Namespace, Name string
+
+	// renewed is when the last renewal that succeeded began.
+	renewed atomic.Pointer[time.Time]
+}
+
+// Held reports whether this process renewed the Lease so recently that nobody
+// takes it for expired yet: a quarter of its duration before that. In a cell
+// the broker writes the reports of a provider whose Lease it saw expire, so a
+// provider writes them only while Held (M5 contracts, section 5).
+func (l *Lease) Held() bool {
+	at := l.renewed.Load()
+	return at != nil && time.Since(*at) < LeaseDuration*3/4
 }
 
 // Start renews the Lease until ctx is done. A failed renewal is logged and
@@ -80,12 +93,17 @@ func (l *Lease) NeedLeaderElection() bool { return true }
 func (l *Lease) renew(ctx context.Context, holder string) error {
 	ctx, cancel := context.WithTimeout(ctx, LeaseDuration/4)
 	defer cancel()
-	return l.Client.Apply(ctx, coordinationv1ac.Lease(l.Name, l.Namespace).
+	now := time.Now()
+	if err := l.Client.Apply(ctx, coordinationv1ac.Lease(l.Name, l.Namespace).
 		WithSpec(coordinationv1ac.LeaseSpec().
 			WithHolderIdentity(holder).
 			WithLeaseDurationSeconds(int32(LeaseDuration/time.Second)).
-			WithRenewTime(metav1.NewMicroTime(time.Now()))),
-		client.FieldOwner(leaseFieldManager), client.ForceOwnership)
+			WithRenewTime(metav1.NewMicroTime(now))),
+		client.FieldOwner(leaseFieldManager), client.ForceOwnership); err != nil {
+		return err
+	}
+	l.renewed.Store(&now)
+	return nil
 }
 
 // Advance raises the assessment sequence by one from the stored value,
