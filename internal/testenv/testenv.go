@@ -9,8 +9,7 @@ package testenv
 
 import (
 	"context"
-	"path/filepath"
-	goruntime "runtime"
+	"os"
 	"time"
 
 	"github.com/onsi/gomega"
@@ -34,6 +33,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	"github.com/ectobase/ectobase/config/apiservice"
 )
 
 // Scheme returns a scheme with the client-go, apiregistration, compute,
@@ -57,7 +57,16 @@ func Start(scheme *runtime.Scheme, opts ...CentralOption) (client.Client, *rest.
 	for _, o := range opts {
 		o()
 	}
-	env, c, cfg := start(scheme, filepath.Join(repoRoot(), "config", "apiservice"), envtest.ProcessArgs{"mode": {"central"}})
+	dir, err := os.MkdirTemp("", "ectobase-apiservice-")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	ginkgo.DeferCleanup(os.RemoveAll, dir)
+	gomega.Expect(os.CopyFS(dir, apiservice.FS)).To(gomega.Succeed())
+	if apiServer != "" {
+		c, cfg := startPrebuilt(scheme, dir)
+		centralConfig = cfg
+		return c, cfg
+	}
+	env, c, cfg := start(scheme, dir)
 	centralEnv = env
 	centralConfig = cfg
 	return c, cfg
@@ -118,14 +127,14 @@ func CentralConfig() *rest.Config {
 	return rest.CopyConfig(centralConfig)
 }
 
-func start(scheme *runtime.Scheme, apiServiceDir string, args envtest.ProcessArgs) (*envtest.Environment, client.Client, *rest.Config) {
+func start(scheme *runtime.Scheme, dir string) (*envtest.Environment, client.Client, *rest.Config) {
 	env, err := envtest.NewEnvironment(
 		"github.com/ectobase/ectobase/cmd/ectobase-apiserver",
 		[]string{},
-		[]string{apiServiceDir},
+		[]string{dir},
 	)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	env.SetAPIServerExtraArgs(args) // --mode is required
+	env.SetAPIServerExtraArgs(envtest.ProcessArgs{"mode": {"central"}}) // --mode is required
 	// Central serves no cell-only kinds.
 	env.SkipReadinessKinds(CellOnlyGVKs()...)
 	c, err := env.Start(scheme, ginkgo.GinkgoWriter)
@@ -153,9 +162,4 @@ func RunManager(mgr manager.Manager) {
 		defer ginkgo.GinkgoRecover()
 		gomega.Expect(mgr.Start(ctx)).To(gomega.Succeed())
 	}()
-}
-
-func repoRoot() string {
-	_, file, _, _ := goruntime.Caller(0)
-	return filepath.Join(filepath.Dir(file), "..", "..")
 }

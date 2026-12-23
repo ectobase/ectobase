@@ -68,6 +68,9 @@ type Cell struct {
 const startAttempts = 5
 
 var cellBinary = sync.OnceValues(func() (string, error) {
+	if apiServer != "" {
+		return apiServer, nil
+	}
 	return gexec.Build("github.com/ectobase/ectobase/cmd/ectobase-apiserver")
 })
 
