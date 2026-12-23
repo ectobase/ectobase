@@ -35,5 +35,19 @@ func (p *Plugin) hostProviderStatus(ctx context.Context, host string, cur *runti
 	if h == nil || h.UID != cur.Spec.HostRef.UID {
 		return fmt.Errorf("host %s writes only the report of its Host's current incarnation, not of %s", host, cur.Spec.HostRef.UID)
 	}
+	if p.o.Cell == nil {
+		return errors.New("the cell cannot read its identity: no provider report of a host is admitted")
+	}
+	id, err := p.o.Cell(ctx)
+	if err != nil {
+		return refusal.ReadFailed("the cell's identity", err)
+	}
+	if id == nil {
+		return errors.New("the cell has no identity yet, and it names the report")
+	}
+	// One report per incarnation: any other name would be a second one.
+	if want := runtimeapi.HostProviderStatusName(id.Spec.ComputeCellRef.UID, h.UID, cur.Spec.ProviderRef.Kind, cur.Spec.ProviderRef.UID); cur.Name != want {
+		return fmt.Errorf("the report of host %s is named %s, after its cell", host, want)
+	}
 	return nil
 }

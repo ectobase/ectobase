@@ -65,14 +65,15 @@ const (
 // requires an exclusion guarantee), and no declaration fails closed. A need
 // without a registration has no report to look for and blocks too. Ready
 // must be True: False, Unknown (ReflectionLost, ProviderUnavailable) and
-// missing all block. reports holds the host's reports by name. It returns
+// missing all block. cell is the UID of the
+// host's ComputeCell; reports holds the host's reports by name. It returns
 // nil when every need holds, else the first misfit.
-func ProvidersEligible(host *runtimev1alpha1.Host, needs []ProviderNeed, reports map[string]*runtimev1alpha1.HostProviderStatus) *Misfit {
+func ProvidersEligible(cell types.UID, host *runtimev1alpha1.Host, needs []ProviderNeed, reports map[string]*runtimev1alpha1.HostProviderStatus) *Misfit {
 	for _, n := range needs {
 		if n.UID == "" {
 			return &Misfit{Need: n, Reason: ReasonNotRegistered, Message: "the provider is not registered, or the grant does not name its registration yet"}
 		}
-		r := reports[runtimev1alpha1.HostProviderStatusName(host.UID, n.Kind, n.UID)]
+		r := reports[runtimev1alpha1.HostProviderStatusName(cell, host.UID, n.Kind, n.UID)]
 		if r == nil {
 			return &Misfit{Need: n, Reason: ReasonNoReport, Message: "no report of the provider for this host incarnation"}
 		}

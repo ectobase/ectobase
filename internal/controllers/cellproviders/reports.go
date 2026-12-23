@@ -29,7 +29,7 @@ const ReportFieldManager = "ectobase-provider-reports"
 // (design §4.26, plan B PR.4): one per Host incarnation the cell lists on
 // its ComputeCell (status.hosts, its broker's) and central provider it
 // applies (status.providers, central's projection), named
-// HostProviderStatusName, labelled with the cell's name, by which the cell
+// HostProviderStatusName, with the UID of the ComputeCell as central has it, labelled with the cell's name, by which the cell
 // reads them, and with the provider (a pool's
 // storage.ectobase.dev/volume-pool, a plugin's runtime.ectobase.dev/provider),
 // by which the provider selects them, with the host's addresses. A cell's broker creates nothing in
@@ -49,7 +49,7 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 			}
 			out = append(out, runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:   runtimev1alpha1.HostProviderStatusName(h.UID, kind, p.UID),
+					Name:   runtimev1alpha1.HostProviderStatusName(cc.UID, h.UID, kind, p.UID),
 					Labels: labels,
 				},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{

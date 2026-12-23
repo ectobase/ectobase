@@ -177,7 +177,14 @@ func SetReport(ctx context.Context, c client.Client, host string, provider runti
 		if provider.Kind == runtimev1alpha1.ProviderMachineRuntime {
 			provider.UID = h.UID
 		}
-		rep := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(h.UID, provider.Kind, provider.UID)},
+		cell := CellUID
+		id := &runtimev1alpha1.CellIdentity{}
+		if err := c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id); err == nil {
+			cell = id.Spec.ComputeCellRef.UID
+		} else if !apierrors.IsNotFound(err) {
+			return err
+		}
+		rep := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(cell, h.UID, provider.Kind, provider.UID)},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, ProviderRef: provider}}
 		err := c.Get(ctx, client.ObjectKeyFromObject(rep), rep)
 		if apierrors.IsNotFound(err) {

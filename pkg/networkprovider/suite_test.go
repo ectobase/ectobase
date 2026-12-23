@@ -140,7 +140,7 @@ func (b *backend) registration() types.UID {
 func newReport(plugin *networkingv1alpha1.NetworkPlugin) *runtimev1alpha1.HostProviderStatus {
 	host := uuid.NewUUID()
 	r := &runtimev1alpha1.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderNetworkPlugin, plugin.UID),
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, runtimev1alpha1.ProviderNetworkPlugin, plugin.UID),
 			Labels: map[string]string{runtimev1alpha1.LabelProvider: plugin.Name, runtimev1alpha1.LabelCell: "pool-x"}},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{
 			HostRef:     runtimev1alpha1.HostReference{Name: "h-" + string(host)[:8], UID: host},

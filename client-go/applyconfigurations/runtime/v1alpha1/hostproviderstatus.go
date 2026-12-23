@@ -16,7 +16,8 @@ import (
 //
 // HostProviderStatus is one provider's readiness for one Host incarnation
 // (cell allocation and fencing design §4.26), named
-// "<host UID>.<provider kind, lowercase>.<provider UID>". The broker writes
+// "<cell UID>.<host UID>.<provider kind, lowercase>.<provider UID>", the cell
+// UID being its ComputeCell's. The broker writes
 // its spec, the provider its status: a VolumePool's or a network plugin's
 // provider in central, from which the broker reflects it into the cell; the
 // host's computelet, for its machine runtime, in the cell, from which the

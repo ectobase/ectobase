@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
@@ -77,8 +78,9 @@ func (o *HostProviderStatus) ValidateUpdate(_ context.Context, old kruntime.Obje
 	return errs
 }
 
-// validateHostProviderStatus: the name is the one HostProviderStatusName
-// gives the spec's references, which are complete; the addresses plain IPs;
+// validateHostProviderStatus: the name is one HostProviderStatusName gives the
+// spec's references, which are complete, for some cell (which one, whoever
+// creates the report knows); the addresses plain IPs;
 // the status, once it names a Host incarnation, names the spec's, and holds
 // only the two conditions, each at most once, and incidents with an ID and
 // a scope.
@@ -98,8 +100,12 @@ func validateHostProviderStatus(o *HostProviderStatus) field.ErrorList {
 	if o.Spec.ProviderRef.Kind == ProviderMachineRuntime && o.Spec.ProviderRef.UID != o.Spec.HostRef.UID {
 		errs = append(errs, field.Invalid(provider.Child("uid"), o.Spec.ProviderRef.UID, "a MachineRuntime's report names the Host's UID"))
 	}
-	if want := HostProviderStatusName(o.Spec.HostRef.UID, o.Spec.ProviderRef.Kind, o.Spec.ProviderRef.UID); o.Name != want {
-		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, "must be "+want+": <host UID>.<provider kind, lowercase>.<provider UID>"))
+	name := field.NewPath("metadata", "name")
+	suffix := reportSuffix(o.Spec.HostRef.UID, o.Spec.ProviderRef.Kind, o.Spec.ProviderRef.UID)
+	if cell, ok := strings.CutSuffix(o.Name, suffix); !ok {
+		errs = append(errs, field.Invalid(name, o.Name, "must be <cell UID>"+suffix+": <cell UID>.<host UID>.<provider kind, lowercase>.<provider UID>"))
+	} else {
+		errs = append(errs, validateNameUID(types.UID(cell), name, "the cell's UID")...)
 	}
 	errs = append(errs, validateHostAddresses(o.Spec.Addresses, spec.Child("addresses"))...)
 

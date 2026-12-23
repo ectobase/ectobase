@@ -180,7 +180,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		ready, providerMisfits := ProviderFit(fit, nets, vols, reports)
+		ready, providerMisfits := ProviderFit(inst.Spec.CellRef.UID, fit, nets, vols, reports)
 		name, ok := Place(ready, inst, siblings)
 		if held := reservedOn(records, inst); held != "" && slices.ContainsFunc(ready, func(h HostInfo) bool { return h.Name == held }) {
 			// A reservation of an earlier pass is bound against, not

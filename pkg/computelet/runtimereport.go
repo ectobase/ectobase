@@ -36,7 +36,15 @@ func (h *heartbeat) applyRuntimeReport(ctx context.Context, ready metav1.Conditi
 	if h.hostUID == "" {
 		return nil
 	}
-	name := runtimev1alpha1.HostProviderStatusName(h.hostUID, runtimev1alpha1.ProviderMachineRuntime, h.hostUID)
+	if h.cellUID == "" {
+		// Set once: the cell is the same as long as this computelet runs.
+		id := &runtimev1alpha1.CellIdentity{}
+		if err := h.reader.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id); err != nil {
+			return fmt.Errorf("reading the identity of the cell, which names the machine runtime's report: %w", err)
+		}
+		h.cellUID = id.Spec.ComputeCellRef.UID
+	}
+	name := runtimev1alpha1.HostProviderStatusName(h.cellUID, h.hostUID, runtimev1alpha1.ProviderMachineRuntime, h.hostUID)
 	spec := runtimeac.HostProviderStatus(name).WithSpec(runtimeac.HostProviderStatusSpec().
 		WithHostRef(runtimeac.HostReference().WithName(h.opts.HostName).WithUID(h.hostUID)).
 		WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderMachineRuntime).WithName(runtimev1alpha1.MachineRuntimeProvider).WithUID(h.hostUID)))

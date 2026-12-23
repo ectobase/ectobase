@@ -207,7 +207,7 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 		hvadmission.New(hvadmission.Options{
 			HostLabelKeys: o.HostLabelKeys, HostLeaseNamespace: o.HostLeaseNamespace,
 			LeaseDurationMin: o.HostLeaseDurationMin, LeaseDurationMax: o.HostLeaseDurationMax,
-			Owner: owner, Host: host, Lease: leases, CredentialRevoked: o.boundary.CredentialRevoked,
+			Owner: owner, Host: host, Cell: o.boundary.CellIdentity, Lease: leases, CredentialRevoked: o.boundary.CredentialRevoked,
 		}),
 		allocadmission.New(alloc),
 		delegated,

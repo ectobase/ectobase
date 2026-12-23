@@ -26,7 +26,7 @@ func TestProviderFit(t *testing.T) {
 		PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-1"}}}}
 	report := func(host types.UID, kind runtimev1alpha1.ProviderKind, name string, uid types.UID, conds ...metav1.Condition) runtimev1alpha1.HostProviderStatus {
 		return runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, kind, uid), Generation: 1},
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, kind, uid), Generation: 1},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: host},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid}},
@@ -71,7 +71,7 @@ func TestProviderFit(t *testing.T) {
 			names: "VolumePool ceph-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fit, misfits := ProviderFit(hosts, tc.nets, tc.vols, tc.reports)
+			fit, misfits := ProviderFit("cell-uid", hosts, tc.nets, tc.vols, tc.reports)
 			var got []string
 			for _, h := range fit {
 				got = append(got, h.Name)
@@ -95,14 +95,14 @@ func TestProviderFit(t *testing.T) {
 // its report still says Ready.
 func TestProviderFitHostNotReady(t *testing.T) {
 	report := runtimev1alpha1.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: runtimev1alpha1.MachineRuntimeProvider, UID: "u1"}},
 		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: "u1", ObservedGeneration: 1, ExclusionGuarantee: runtimev1alpha1.ExclusionProvided,
 			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue}, {Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionTrue}}},
 	}
 	for _, notReady := range []bool{false, true} {
-		fit, misfits := ProviderFit([]HostInfo{{Name: "h1", UID: "u1", NotReady: notReady}}, nil, nil, []runtimev1alpha1.HostProviderStatus{report})
+		fit, misfits := ProviderFit("cell-uid", []HostInfo{{Name: "h1", UID: "u1", NotReady: notReady}}, nil, nil, []runtimev1alpha1.HostProviderStatus{report})
 		if !notReady {
 			if len(fit) != 1 || len(misfits) != 0 {
 				t.Errorf("a Ready host: fit %v, misfits %v", fit, misfits)
@@ -119,7 +119,7 @@ func TestProviderFitHostNotReady(t *testing.T) {
 // there are, and the misfit names its pool, or else its volume.
 func TestProviderFitUnregisteredPool(t *testing.T) {
 	report := runtimev1alpha1.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
 		Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}},
 		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: "u1", ObservedGeneration: 1, ExclusionGuarantee: runtimev1alpha1.ExclusionNotProvided,
 			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue}}},
@@ -130,7 +130,7 @@ func TestProviderFitUnregisteredPool(t *testing.T) {
 	} {
 		vols := map[string]*runtimev1alpha1.VolumeAttachment{"web.data": {ObjectMeta: metav1.ObjectMeta{Labels: labels},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}}}}
-		fit, misfits := ProviderFit([]HostInfo{{Name: "h1", UID: "u1"}}, nil, vols, []runtimev1alpha1.HostProviderStatus{report})
+		fit, misfits := ProviderFit("cell-uid", []HostInfo{{Name: "h1", UID: "u1"}}, nil, vols, []runtimev1alpha1.HostProviderStatus{report})
 		if len(fit) != 0 || len(misfits) != 1 || !strings.HasPrefix(misfits[0].Reason, want) {
 			t.Errorf("want %q: fit %v, misfits %v", want, fit, misfits)
 		}

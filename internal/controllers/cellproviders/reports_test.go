@@ -52,7 +52,7 @@ var _ = Describe("a cell's provider reports", func() {
 		}
 		hosts(computev1alpha1.CellHost{Name: "h1", UID: "u1", Addresses: []string{"192.0.2.1"}}, computev1alpha1.CellHost{Name: "h2", UID: "u2"})
 		name := func(host string) string {
-			return runtimev1alpha1.HostProviderStatusName(types.UID(host), runtimev1alpha1.ProviderVolumePool, pool.UID)
+			return runtimev1alpha1.HostProviderStatusName(cell.UID, types.UID(host), runtimev1alpha1.ProviderVolumePool, pool.UID)
 		}
 		Eventually(names).Should(Equal([]string{name("u1"), name("u2")}))
 
@@ -68,5 +68,41 @@ var _ = Describe("a cell's provider reports", func() {
 		By("h1 replaced: its old incarnation's report goes, the new one gets its own")
 		hosts(computev1alpha1.CellHost{Name: "h1", UID: "u1b", Addresses: []string{"192.0.2.1"}}, computev1alpha1.CellHost{Name: "h2", UID: "u2"})
 		Eventually(names).Should(ConsistOf(name("u1b"), name("u2")))
+	})
+})
+
+// A cell says itself which UIDs its hosts have. B, which learnt the UID of a
+// new host of A and lists it first, does not get in the way of A's report
+// (security review, finding 8).
+var _ = Describe("the reports of two cells that list the same host UID", func() {
+	It("are two, each named after its own cell", func(ctx SpecContext) {
+		a := testenv.CreateCell(ctx, central, "same-a", map[string]string{"zone": "same"})
+		b := testenv.CreateCell(ctx, central, "same-b", map[string]string{"zone": "same"})
+		providerCfg := testenv.RegisterVolumePool(ctx, central, centralCfg, "ceph-same", "ceph-same")
+		pool := &storagev1alpha1.VolumePool{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: "ceph-same"}, pool)).To(Succeed())
+		pool.Status.ReachableFrom = &metav1.LabelSelector{MatchLabels: map[string]string{"zone": "same"}}
+		Expect(testenv.ProviderClient(providerCfg, central.Scheme()).Status().Update(ctx, pool)).To(Succeed())
+
+		lists := func(cell *computev1alpha1.ComputeCell, h computev1alpha1.CellHost) {
+			GinkgoHelper()
+			Eventually(func() error {
+				cc := &computev1alpha1.ComputeCell{}
+				if err := central.Get(ctx, client.ObjectKeyFromObject(cell), cc); err != nil {
+					return err
+				}
+				cc.Status.Hosts = []computev1alpha1.CellHost{h}
+				return central.Status().Update(ctx, cc)
+			}).Should(Succeed())
+			Eventually(func(g Gomega) {
+				r := &runtimev1alpha1.HostProviderStatus{}
+				g.Expect(central.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.HostProviderStatusName(cell.UID, h.UID, runtimev1alpha1.ProviderVolumePool, pool.UID)}, r)).To(Succeed())
+				g.Expect(r.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelCell, cell.Name))
+				g.Expect(r.Spec.HostRef.Name).To(Equal(h.Name))
+				g.Expect(r.Spec.Addresses).To(Equal(h.Addresses))
+			}).Should(Succeed())
+		}
+		lists(b, computev1alpha1.CellHost{Name: "mine-now", UID: "same-uid", Addresses: []string{"192.0.2.66"}})
+		lists(a, computev1alpha1.CellHost{Name: "h1", UID: "same-uid", Addresses: []string{"192.0.2.1"}})
 	})
 })

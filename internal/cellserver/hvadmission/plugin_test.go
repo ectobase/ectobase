@@ -41,6 +41,9 @@ func testPlugin(owners ...*runtimeapi.MachineInstance) *Plugin {
 		Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
 			return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: hostUID(name)}}, nil
 		},
+		Cell: func(context.Context) (*runtimeapi.CellIdentity, error) {
+			return &runtimeapi.CellIdentity{Spec: runtimeapi.CellIdentitySpec{ComputeCellRef: runtimeapi.CellObjectReference{Name: "cell-a", UID: "cell-uid"}}}, nil
+		},
 		Owner: func(_ context.Context, ns, name string) (*runtimeapi.MachineInstance, error) {
 			for _, o := range owners {
 				if o.Namespace == ns && o.Name == name {

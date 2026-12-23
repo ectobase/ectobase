@@ -15,7 +15,7 @@ import (
 
 func providerReport(host types.UID, kind runtimev1alpha1.ProviderKind, name string, uid types.UID, g runtimev1alpha1.ExclusionGuarantee, conds ...metav1.Condition) *runtimev1alpha1.HostProviderStatus {
 	r := &runtimev1alpha1.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, kind, uid), Generation: 2},
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, kind, uid), Generation: 2},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{
 			HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid},
@@ -96,7 +96,7 @@ func TestProvidersEligible(t *testing.T) {
 		for _, r := range tc.reports {
 			reports[r.Name] = r
 		}
-		got := hosteligibility.ProvidersEligible(host, tc.needs, reports)
+		got := hosteligibility.ProvidersEligible("cell-uid", host, tc.needs, reports)
 		switch {
 		case tc.want == "" && got != nil:
 			t.Errorf("%s: ineligible: %v", tc.name, got)

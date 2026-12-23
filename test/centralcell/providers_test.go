@@ -14,6 +14,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cellproviders"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -73,7 +74,7 @@ var _ = Describe("central provider reports", func() {
 		a, b := newCell(ctx, "ra"), newCell(ctx, "rb")
 		report := func(cell, host string) *runtimev1alpha1.HostProviderStatus {
 			r := &runtimev1alpha1.HostProviderStatus{
-				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(types.UID(host), runtimev1alpha1.ProviderVolumePool, "pool-uid"),
+				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", types.UID(host), runtimev1alpha1.ProviderVolumePool, "pool-uid"),
 					Labels: map[string]string{runtimev1alpha1.LabelCell: cell}},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
 					HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: types.UID(host)},
@@ -101,5 +102,15 @@ var _ = Describe("central provider reports", func() {
 		got.Status.ObservedHostUID = got.Spec.HostRef.UID
 		Expect(apierrors.IsForbidden(a.C.Status().Update(ctx, got))).To(BeTrue())
 		Expect(apierrors.IsForbidden(a.C.Delete(ctx, got))).To(BeTrue())
+
+		By("nor makes one, under any name")
+		for _, cell := range []types.UID{a.CellUID, b.CellUID} {
+			made := got.DeepCopy()
+			made.ObjectMeta = metav1.ObjectMeta{Labels: map[string]string{runtimev1alpha1.LabelCell: a.Name},
+				Name: runtimev1alpha1.HostProviderStatusName(cell, "a-new-host", runtimev1alpha1.ProviderVolumePool, "pool-uid")}
+			made.Spec.HostRef.UID, made.Status = "a-new-host", runtimev1alpha1.HostProviderStatusStatus{}
+			Expect(apierrors.IsForbidden(a.C.Create(ctx, made))).To(BeTrue())
+			Expect(apierrors.IsForbidden(a.C.Apply(ctx, runtimeac.HostProviderStatus(made.Name).WithLabels(made.Labels), client.FieldOwner("cell")))).To(BeTrue(), "created by an apply")
+		}
 	})
 })

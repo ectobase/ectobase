@@ -143,7 +143,7 @@ var _ = Describe("provider rights", func() {
 		report := func(kind runtimev1alpha1.ProviderKind, of client.Object, label string) *runtimev1alpha1.HostProviderStatus {
 			host := uuid.NewUUID()
 			r := &runtimev1alpha1.HostProviderStatus{
-				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, kind, of.GetUID()), Labels: map[string]string{label: of.GetName()}},
+				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, kind, of.GetUID()), Labels: map[string]string{label: of.GetName()}},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
 					HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: host},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: of.GetName(), UID: of.GetUID()},
@@ -217,7 +217,7 @@ var _ = Describe("provider rights", func() {
 			Expect(err).To(beForbidden, tc.name+" writes the other's report")
 			Expect(err.Error()).To(ContainSubstring("provider identity is"), "RBAC lets it through; admission refuses it")
 			forged := tc.report.DeepCopy()
-			forged.ObjectMeta = metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("forged", forged.Spec.ProviderRef.Kind, forged.Spec.ProviderRef.UID)}
+			forged.ObjectMeta = metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "forged", forged.Spec.ProviderRef.Kind, forged.Spec.ProviderRef.UID)}
 			forged.Spec.HostRef.UID, forged.Status = "forged", runtimev1alpha1.HostProviderStatusStatus{}
 			Expect(tc.c.Create(ctx, forged)).To(beForbidden, tc.name+" creates a report of the other's")
 			Expect(tc.c.Create(ctx, &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: "forged"}})).To(beForbidden, tc.name+" registers a pool")

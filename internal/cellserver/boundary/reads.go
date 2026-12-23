@@ -106,6 +106,16 @@ func (b *Boundary) CellConfiguration(ctx context.Context) (*runtimeapi.CellConfi
 	return obj.(*runtimeapi.CellConfiguration), nil
 }
 
+// CellIdentity reads the cell's identity as stored (a quorum read); (nil, nil)
+// if there is none.
+func (b *Boundary) CellIdentity(ctx context.Context) (*runtimeapi.CellIdentity, error) {
+	obj, err := b.get(ctx, "cellidentities", metav1.NamespaceNone, runtimeapi.CellIdentityName)
+	if obj == nil || err != nil {
+		return nil, err
+	}
+	return obj.(*runtimeapi.CellIdentity), nil
+}
+
 // InstancesOnHost lists the instance copies whose host label names host,
 // in every namespace, at etcd's current revision: a List without a
 // resourceVersion is a consistent read (served from etcd, or from a watch

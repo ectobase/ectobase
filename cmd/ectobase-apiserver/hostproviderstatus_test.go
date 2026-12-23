@@ -35,7 +35,7 @@ var _ = Describe("host provider statuses", func() {
 		pool := &storagev1alpha1.VolumePool{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "ceph-a"}, pool)).To(Succeed())
 		report = &runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderVolumePool, pool.UID)},
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", uid, runtimev1alpha1.ProviderVolumePool, pool.UID)},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: uid},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: pool.UID},
@@ -95,7 +95,7 @@ var _ = Describe("a recreated provider's reports", func() {
 		host := uuid.NewUUID()
 		report := func(poolUID types.UID) *runtimev1alpha1.HostProviderStatus {
 			return &runtimev1alpha1.HostProviderStatus{
-				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderVolumePool, poolUID)},
+				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, runtimev1alpha1.ProviderVolumePool, poolUID)},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
 					HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: host},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: poolUID},

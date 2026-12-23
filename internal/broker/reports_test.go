@@ -59,7 +59,7 @@ var _ = Describe("the report reflector", func() {
 		poolObj := &storagev1alpha1.VolumePool{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: "vpool-broker"}, poolObj)).To(Succeed())
 		host := uuid.NewUUID()
-		name := runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderVolumePool, poolObj.UID)
+		name := runtimev1alpha1.HostProviderStatusName("cell-uid", host, runtimev1alpha1.ProviderVolumePool, poolObj.UID)
 		report := &runtimev1alpha1.HostProviderStatus{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: servedCell}},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
@@ -218,7 +218,7 @@ var _ = Describe("the report reflector", func() {
 
 		By("the central report gone: its copy goes, a machine runtime's stays")
 		runtimeReport := &runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host, runtimev1alpha1.ProviderMachineRuntime, host)},
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, runtimev1alpha1.ProviderMachineRuntime, host)},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: "fake", UID: host},

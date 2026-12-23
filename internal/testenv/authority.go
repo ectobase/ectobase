@@ -13,11 +13,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
+
+// CellUID is the UID of the ComputeCell that a cell is of whose identity
+// SetCellAuthority made.
+const CellUID types.UID = "cell-uid"
 
 // GrantCellAuthority gives the cell of broker (a client of the cell as its
 // broker) execution authority valid until until, as a broker does after a
@@ -36,7 +41,7 @@ func SetCellAuthority(ctx context.Context, broker client.Client, a *runtimev1alp
 		err := broker.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)
 		if apierrors.IsNotFound(err) {
 			id = &runtimev1alpha1.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName},
-				Spec: runtimev1alpha1.CellIdentitySpec{ComputeCellRef: runtimev1alpha1.CellObjectReference{Name: "test-cell", UID: "test-cell-uid"},
+				Spec: runtimev1alpha1.CellIdentitySpec{ComputeCellRef: runtimev1alpha1.CellObjectReference{Name: "test-cell", UID: CellUID},
 					Central: runtimev1alpha1.CentralEndpoint{Server: "https://central.example:6443", TrustAnchors: []string{strings.Repeat("a", 64)}}},
 				Status: runtimev1alpha1.CellIdentityStatus{Registration: runtimev1alpha1.CellRegistrationPending}}
 			if err := broker.Create(ctx, id); err != nil {

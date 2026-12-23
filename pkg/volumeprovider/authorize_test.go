@@ -21,6 +21,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -38,7 +39,7 @@ func (b *backend) newHost(name string, addresses ...string) runtimev1alpha1.Host
 	Eventually(central.Get).WithArguments(ctx, client.ObjectKey{Name: b.pool}, pool).Should(Succeed())
 	host := runtimev1alpha1.HostReference{Name: name, UID: uuid.NewUUID()}
 	report := &runtimev1alpha1.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(host.UID, runtimev1alpha1.ProviderVolumePool, pool.UID),
+		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(testenv.TestCell().UID, host.UID, runtimev1alpha1.ProviderVolumePool, pool.UID),
 			Labels: map[string]string{storagev1alpha1.LabelVolumePool: b.pool, runtimev1alpha1.LabelCell: "pool-x"}},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: host, Addresses: addresses,
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: b.pool, UID: pool.UID}},

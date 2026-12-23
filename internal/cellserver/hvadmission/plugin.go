@@ -55,6 +55,9 @@ type Options struct {
 	// (boundary.Boundary.Host): (nil, nil) if there is none. A host Lease's
 	// holder names the Host's current incarnation, read on every validation.
 	Host func(ctx context.Context, name string) (*runtimeapi.Host, error)
+	// Cell reads the cell's identity as stored (a quorum read): (nil, nil) if
+	// there is none. It names the cell in a report's name.
+	Cell func(ctx context.Context) (*runtimeapi.CellIdentity, error)
 	// Lease reads a Lease as stored (a quorum read): (nil, nil) if there is
 	// none. A host's inventory is of the session its Lease names.
 	Lease func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error)

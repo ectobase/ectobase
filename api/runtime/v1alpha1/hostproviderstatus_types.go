@@ -44,9 +44,10 @@ const (
 )
 
 // HostProviderStatusName is the name of the report on the provider of kind
-// and UID providerUID for the Host incarnation hostUID.
-func HostProviderStatusName(hostUID types.UID, kind ProviderKind, providerUID types.UID) string {
-	return runtimeapi.HostProviderStatusName(hostUID, runtimeapi.ProviderKind(kind), providerUID)
+// and UID providerUID for the Host incarnation hostUID of the ComputeCell
+// cellUID.
+func HostProviderStatusName(cellUID, hostUID types.UID, kind ProviderKind, providerUID types.UID) string {
+	return runtimeapi.HostProviderStatusName(cellUID, hostUID, runtimeapi.ProviderKind(kind), providerUID)
 }
 
 // +genclient
@@ -55,7 +56,8 @@ func HostProviderStatusName(hostUID types.UID, kind ProviderKind, providerUID ty
 
 // HostProviderStatus is one provider's readiness for one Host incarnation
 // (cell allocation and fencing design §4.26), named
-// "<host UID>.<provider kind, lowercase>.<provider UID>". The broker writes
+// "<cell UID>.<host UID>.<provider kind, lowercase>.<provider UID>", the cell
+// UID being its ComputeCell's. The broker writes
 // its spec, the provider its status: a VolumePool's or a network plugin's
 // provider in central, from which the broker reflects it into the cell; the
 // host's computelet, for its machine runtime, in the cell, from which the

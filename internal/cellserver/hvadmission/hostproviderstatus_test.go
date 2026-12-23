@@ -20,7 +20,7 @@ import (
 // runtimeReport is host's machine runtime report for incarnation uid.
 func runtimeReport(host string, uid types.UID) *runtimeapi.HostProviderStatus {
 	return &runtimeapi.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName(uid, runtimeapi.ProviderMachineRuntime, uid)},
+		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName("cell-uid", uid, runtimeapi.ProviderMachineRuntime, uid)},
 		Spec: runtimeapi.HostProviderStatusSpec{
 			HostRef:     runtimeapi.HostReference{Name: host, UID: uid},
 			ProviderRef: runtimeapi.ProviderReference{Kind: runtimeapi.ProviderMachineRuntime, Name: "ch", UID: uid},
@@ -51,6 +51,8 @@ func TestHostProviderStatus(t *testing.T) {
 	}
 
 	volume := runtimeReport("a", hostUID("a"))
+	foreign := runtimeReport("a", hostUID("a"))
+	foreign.Name = runtimeapi.HostProviderStatusName("another-cell", hostUID("a"), runtimeapi.ProviderMachineRuntime, hostUID("a"))
 	volume.Spec.ProviderRef = runtimeapi.ProviderReference{Kind: runtimeapi.ProviderVolumePool, Name: "ceph-a", UID: "pool"}
 	for _, tc := range []struct {
 		name, want string
@@ -63,6 +65,7 @@ func TestHostProviderStatus(t *testing.T) {
 		{"an earlier incarnation's", "current incarnation", attrs(hypervisor("a"), admission.Create, "", runtimeReport("a", "hu-a-old"), nil)},
 		{"an earlier incarnation's status", "current incarnation",
 			attrs(hypervisor("a"), admission.Update, "status", runtimeReport("a", "hu-a-old"), runtimeReport("a", "hu-a-old"))},
+		{"its own under another cell's name", "after its cell", attrs(hypervisor("a"), admission.Create, "", foreign, nil)},
 		{"a volume pool's", "only its machine runtime's report", attrs(hypervisor("a"), admission.Update, "status", volume, volume)},
 		{"a delete", "delete nothing", attrs(hypervisor("a"), admission.Delete, "", own, own)},
 	} {
@@ -82,6 +85,11 @@ func TestHostProviderStatus(t *testing.T) {
 	failing.o.Host = func(context.Context, string) (*runtimeapi.Host, error) { return nil, errors.New("etcd down") }
 	if err := validate(failing, attrs(hypervisor("a"), admission.Create, "", own, nil)); !apierrors.IsServiceUnavailable(err) {
 		t.Errorf("a failed read: %v, want 503", err)
+	}
+	nameless := testPlugin()
+	nameless.o.Cell = func(context.Context) (*runtimeapi.CellIdentity, error) { return nil, nil }
+	if err := validate(nameless, attrs(hypervisor("a"), admission.Create, "", own, nil)); !apierrors.IsForbidden(err) {
+		t.Errorf("a cell without an identity: %v", err)
 	}
 	// Others are not this plugin's: the broker's reflection is
 	// cellcontrollers'.

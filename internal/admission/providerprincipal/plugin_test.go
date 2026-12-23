@@ -132,7 +132,7 @@ func check(t *testing.T, p *providerprincipal.Plugin, rows []row) {
 
 func report(kind runtimeapi.ProviderKind, name string, uid types.UID) *runtimeapi.HostProviderStatus {
 	return &runtimeapi.HostProviderStatus{
-		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName("hu-1", kind, uid)},
+		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName("cell-uid", "hu-1", kind, uid)},
 		Spec: runtimeapi.HostProviderStatusSpec{
 			HostRef:     runtimeapi.HostReference{Name: "h1", UID: "hu-1"},
 			ProviderRef: runtimeapi.ProviderReference{Kind: kind, Name: name, UID: uid},

@@ -248,6 +248,8 @@ func (e *endpoints) VolumePluginFor(driver string) (volumeConn, error) {
 // instance reconciler's single worker either.
 type heartbeat struct {
 	client client.Client
+	// reader reads the CellIdentity past the cache: a host may only get it.
+	reader client.Reader
 	opts   Options
 	eps    *endpoints
 
@@ -257,6 +259,8 @@ type heartbeat struct {
 	// design §4.21), evidence only for that incarnation.
 	session string
 	hostUID types.UID
+	// cellUID is the UID of the cell's ComputeCell, once the CellIdentity was read.
+	cellUID types.UID
 
 	// journal is the session's operation journal, verified against the
 	// host Lease's annotation once (journalChecked), and eri the session

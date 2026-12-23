@@ -49,7 +49,7 @@ var _ = Describe("provider identities", func() {
 	)
 	newReport := func(kind runtimev1alpha1.ProviderKind, name string, uid types.UID) *runtimev1alpha1.HostProviderStatus {
 		r := &runtimev1alpha1.HostProviderStatus{
-			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(hostUID, kind, uid)},
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", hostUID, kind, uid)},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
 				HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: hostUID},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid},

@@ -184,7 +184,7 @@ var _ = Describe("provider readiness", func() {
 		placed("before") // bound before: a readiness loss unbinds nothing
 
 		By("its report gone: missing is not Ready")
-		reportA := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(uid, poolA.Kind, poolA.UID)}}
+		reportA := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", uid, poolA.Kind, poolA.UID)}}
 		Expect(pool.Delete(ctx, reportA)).To(Succeed())
 		blocked("VolumePool pool-a", "NoProviderReport", "on-a", "on-both")
 		newInstance("on-b-again", false, poolB)

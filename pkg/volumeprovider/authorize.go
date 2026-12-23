@@ -164,8 +164,13 @@ func (r *grantReconciler) hostAddresses(ctx context.Context, va *runtimev1alpha1
 	} else if err := r.Get(ctx, client.ObjectKey{Name: r.pool}, pool); err != nil {
 		return nil, err
 	}
+	cell := va.Spec.CellRef
+	if cell == nil {
+		// Reports are named after the cell: there is none for this grant yet.
+		return nil, apierrors.NewNotFound(runtimev1alpha1.Resource("hostproviderstatuses"), va.Status.HostBinding.HostRef.Name)
+	}
 	report := &runtimev1alpha1.HostProviderStatus{}
-	name := runtimev1alpha1.HostProviderStatusName(va.Status.HostBinding.HostRef.UID, runtimev1alpha1.ProviderVolumePool, pool.UID)
+	name := runtimev1alpha1.HostProviderStatusName(cell.UID, va.Status.HostBinding.HostRef.UID, runtimev1alpha1.ProviderVolumePool, pool.UID)
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, report); err != nil {
 		return nil, err
 	}

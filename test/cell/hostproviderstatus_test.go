@@ -23,7 +23,7 @@ import (
 // runtime's.
 var _ = Describe("provider reports in a cell", func() {
 	runtimeReport := func(host string, uid types.UID) *runtimeac.HostProviderStatusApplyConfiguration {
-		return runtimeac.HostProviderStatus(runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderMachineRuntime, uid)).
+		return runtimeac.HostProviderStatus(runtimev1alpha1.HostProviderStatusName("cell-uid", uid, runtimev1alpha1.ProviderMachineRuntime, uid)).
 			WithSpec(runtimeac.HostProviderStatusSpec().
 				WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid)).
 				WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderMachineRuntime).WithName("fake.runtime").WithUID(uid)))
@@ -48,10 +48,10 @@ var _ = Describe("provider reports in a cell", func() {
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "another host's report: %v", err)
 		_, err = reports.Apply(ctx, runtimeReport("hps-a", "an-earlier-incarnation"), opts)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "another incarnation's report: %v", err)
-		_, err = reports.Get(ctx, runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderMachineRuntime, uid), metav1.GetOptions{})
+		_, err = reports.Get(ctx, runtimev1alpha1.HostProviderStatusName("cell-uid", uid, runtimev1alpha1.ProviderMachineRuntime, uid), metav1.GetOptions{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a host reads no report: %v", err)
 
-		pool := runtimeac.HostProviderStatus(runtimev1alpha1.HostProviderStatusName(uid, runtimev1alpha1.ProviderVolumePool, "pool-uid")).
+		pool := runtimeac.HostProviderStatus(runtimev1alpha1.HostProviderStatusName("cell-uid", uid, runtimev1alpha1.ProviderVolumePool, "pool-uid")).
 			WithSpec(runtimeac.HostProviderStatusSpec().
 				WithHostRef(runtimeac.HostReference().WithName("hps-a").WithUID(uid)).
 				WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderVolumePool).WithName("ceph-a").WithUID("pool-uid")))

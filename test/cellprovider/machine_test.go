@@ -99,7 +99,7 @@ func (s *site) lose(h *runtimev1alpha1.Host) {
 // report has the broker deliver kind name's report on h.
 func (s *site) report(h *runtimev1alpha1.Host, kind runtimev1alpha1.ProviderKind, name string, uid types.UID, addresses ...string) *runtimev1alpha1.HostProviderStatus {
 	GinkgoHelper()
-	r := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(h.UID, kind, uid)},
+	r := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(types.UID(s.uid), h.UID, kind, uid)},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid}, Addresses: addresses}}
 	Expect(s.broker.Create(ctx, r)).To(Succeed())

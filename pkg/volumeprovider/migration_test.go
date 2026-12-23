@@ -136,7 +136,7 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 var targetBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h2", UID: "h2-uid"}, InstanceUID: "test-instance-uid", MachineEpoch: 5}
 
 func targetReport() *runtimev1alpha1.HostProviderStatus {
-	return &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("h2-uid", runtimev1alpha1.ProviderVolumePool, "")},
+	return &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-a-uid", "h2-uid", runtimev1alpha1.ProviderVolumePool, "")},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: targetBinding.HostRef, Addresses: []string{"192.0.2.2"}}}
 }
 
@@ -459,5 +459,28 @@ func TestGrantLiveMigrationNeedsTheWriterHandoff(t *testing.T) {
 				t.Fatalf("got %+v, want liveMigration removed with refusal %s", got, tc.why)
 			}
 		})
+	}
+}
+
+// TestAuthorizeWithoutACell: reports are named after the cell of the grant, so
+// one without a cell has none. It is refused as one whose host has no report
+// yet, which every pass tries again, and granted once it names the cell.
+func TestAuthorizeWithoutACell(t *testing.T) {
+	va := placedGrant()
+	va.Status.HostBinding = targetBinding
+	h := newHarness(t, va, targetReport())
+	cell := va.Spec.CellRef
+	va.Spec.CellRef = nil
+	got, err := h.grants.authorize(t.Context(), va)
+	if err != nil || got.granted != nil || got.condition == nil || got.condition.Reason != runtimev1alpha1.ReasonProviderNotReady {
+		t.Fatalf("without a cell: %+v, %v, want %s", got, err, runtimev1alpha1.ReasonProviderNotReady)
+	}
+	va.Status.Conditions = []metav1.Condition{*got.condition}
+	if refusedForGood(va) {
+		t.Fatal("the refusal is taken as final")
+	}
+	va.Spec.CellRef = cell
+	if addresses, err := h.grants.hostAddresses(t.Context(), va); err != nil || len(addresses) != 1 {
+		t.Fatalf("with its cell: %v, %v", addresses, err)
 	}
 }

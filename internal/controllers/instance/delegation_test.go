@@ -280,7 +280,7 @@ var _ = Describe("a delegated Machine", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: pool}, p)).To(Succeed())
 			provider := runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: pool, UID: p.UID}
 			report := &runtimev1alpha1.HostProviderStatus{
-				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("host-uid", provider.Kind, provider.UID)},
+				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "host-uid", provider.Kind, provider.UID)},
 				Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h", UID: "host-uid"}, ProviderRef: provider},
 			}
 			Expect(k8sClient.Create(ctx, report)).To(Succeed())

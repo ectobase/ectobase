@@ -51,10 +51,11 @@ func ProviderNeeds(host types.UID, nets map[string]*runtimev1alpha1.NetworkAttac
 // ProviderFit keeps the hosts on which every provider the placement needs
 // (ProviderNeeds) is eligible: each has a current, Ready and, per its
 // declared exclusion guarantee, healthy report of the host's incarnation
-// (hosteligibility.ProvidersEligible). A report missing, stale or unhealthy
+// (hosteligibility.ProvidersEligible), named after cell, the UID of
+// the instance's ComputeCell. A report missing, stale or unhealthy
 // makes the host a misfit naming the provider and the reason; so does a
 // Host that is not Ready, whatever its machine runtime's report says yet.
-func ProviderFit(hosts []HostInfo, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment,
+func ProviderFit(cell types.UID, hosts []HostInfo, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment,
 	reports []runtimev1alpha1.HostProviderStatus) ([]HostInfo, []HostMisfit) {
 	byName := make(map[string]*runtimev1alpha1.HostProviderStatus, len(reports))
 	for i := range reports {
@@ -64,7 +65,7 @@ func ProviderFit(hosts []HostInfo, nets map[string]*runtimev1alpha1.NetworkAttac
 	var misfits []HostMisfit
 	for _, h := range hosts {
 		host := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.Name, UID: h.UID}}
-		if m := hosteligibility.ProvidersEligible(host, ProviderNeeds(h.UID, nets, vols), byName); m != nil {
+		if m := hosteligibility.ProvidersEligible(cell, host, ProviderNeeds(h.UID, nets, vols), byName); m != nil {
 			misfits = append(misfits, HostMisfit{Host: h.Name, Reason: fmt.Sprintf("provider %s: %s (%s)", m.Need, m.Reason, m.Message)})
 			continue
 		}
