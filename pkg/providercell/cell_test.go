@@ -59,6 +59,9 @@ func TestLoadRefuses(t *testing.T) {
 		"no host ranges": "cells: [{name: a, uid: u, kubeconfig: a}]",
 		"ParsePrefix":    "cells: [{name: a, uid: u, kubeconfig: a, hostRanges: [10.1.0.1]}]",
 		"is not valid":   `cells: [{name: a, uid: u, kubeconfig: a, hostRanges: ["::ffff:10.1.0.0/120"]}]`,
+		"loopback":       "cells: [{name: a, uid: u, kubeconfig: a, hostRanges: [127.0.0.0/8]}]",
+		"write it as":    "cells: [{name: a, uid: u, kubeconfig: a, hostRanges: [10.1.0.1/24]}]",
+		"same cell":      "cells: [{name: a, uid: u, kubeconfig: a, hostRanges: [10.1.0.0/24, 10.1.0.1/32]}]",
 		"overlaps":       "cells: [" + a + ", {name: b, uid: u-b, kubeconfig: b, hostRanges: [10.2.0.0/24, 10.1.7.0/24]}]",
 		"same name":      "cells: [" + a + ", {name: b, uid: u-a, kubeconfig: b, hostRanges: [10.2.0.0/24]}]",
 	} {

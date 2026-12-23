@@ -44,6 +44,7 @@ import (
 	"github.com/ectobase/ectobase/internal/admission/cellprincipal"
 	"github.com/ectobase/ectobase/internal/admission/centralinstance"
 	"github.com/ectobase/ectobase/internal/admission/grantassignment"
+	"github.com/ectobase/ectobase/internal/admission/hostranges"
 	"github.com/ectobase/ectobase/internal/admission/namespaceending"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
 	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
@@ -118,6 +119,8 @@ func Main() int {
 			// A cell principal writes only the fields its broker owns
 			// (cell-controllers spec §3.4, §5.4).
 			WithAdmissionPlugin(cellprincipal.PluginName, cellprincipal.Register).
+			// An address belongs to one cell at most (M5 contracts, 12.1).
+			WithAdmissionPlugin(hostranges.PluginName, hostranges.Register).
 			// A provider's facts are written only by its registered
 			// identity (design §4.26; user decisions 2026-12-20).
 			WithAdmissionPlugin(providerprincipal.PluginName, providerprincipal.Register).
@@ -252,7 +255,8 @@ func runtimeResource[E resource.Object, T resource.ObjectWithDeepCopy[E]](obj T)
 // a class created just before its Machine is always seen; GrantAssignment a
 // GET of a grant's instance, its UID, committed cell and, on an assignment,
 // its record of delegated subjects; CellPrincipalWrites
-// the fenced classification of cell principals. The informer
+// the fenced classification of cell principals; HostRanges lists of the
+// ComputeCells and of the Fences. The informer
 // factory returned has no informers; the builder starts it.
 func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.SharedInformerFactory, []admission.PluginInitializer, error) {
 	cs, err := versioned.NewForConfig(c.LoopbackClientConfig)
@@ -294,7 +298,24 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 		}
 		return i, true, nil
 	}
+	ranges := hostranges.Lookup{
+		Cells: func(ctx context.Context) ([]computev1alpha1.ComputeCell, error) {
+			l, err := cs.ComputeV1alpha1().ComputeCells().List(ctx, metav1.ListOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return l.Items, nil
+		},
+		Fences: func(ctx context.Context) ([]runtimev1alpha1.Fence, error) {
+			l, err := cs.RuntimeV1alpha1().Fences(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				return nil, err
+			}
+			return l.Items, nil
+		},
+	}
 	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{
+		hostranges.Initializer{Lookup: ranges},
 		networkclass.Initializer{Exists: exists},
 		grantassignment.Initializer{Instance: instance},
 		namespaceending.Initializer{Instance: instance},

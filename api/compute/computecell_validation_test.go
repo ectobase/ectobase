@@ -5,6 +5,7 @@ package compute
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -119,5 +120,48 @@ func TestDefaultIsNoCellName(t *testing.T) {
 	c := &ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: ComputeCellSpec{Lifecycle: CellActive}}
 	if errs := c.Validate(context.Background()); len(errs) == 0 {
 		t.Error("a cell named default is admitted")
+	}
+}
+
+// What a range may be is hostrange's (its own tests); here, that a cell's are
+// held to it, and that they never change.
+func TestHostRangesValidation(t *testing.T) {
+	ctx := context.Background()
+	cell := func(ranges ...string) *ComputeCell {
+		return &ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a"}, Spec: ComputeCellSpec{Lifecycle: CellActive, HostRanges: ranges}}
+	}
+	many := make([]string, 65)
+	for i := range many {
+		many[i] = fmt.Sprintf("10.1.%d.0/24", i)
+	}
+	for _, valid := range [][]string{nil, {"10.1.0.0/24", "fd00:1::/64"}, many[:64]} {
+		if errs := cell(valid...).Validate(ctx); len(errs) > 0 {
+			t.Errorf("%v: %v", valid, errs)
+		}
+	}
+	for want, ranges := range map[string][]string{
+		"spec.hostRanges[1]": {"10.1.0.0/24", "10.2.0.7/24"},
+		"spec.hostRanges[0]": {"127.0.0.0/8"},
+		"overlaps":           {"10.1.0.0/24", "10.1.0.7/32"},
+		"at most 64":         many,
+	} {
+		if errs := cell(ranges...).Validate(ctx); !strings.Contains(fmt.Sprint(errs), want) {
+			t.Errorf("%v: %v, want %s", ranges, errs, want)
+		}
+	}
+	for _, change := range [][2]*ComputeCell{
+		{cell("10.1.0.0/24"), cell("10.1.0.0/24", "10.2.0.0/24")},
+		{cell("10.1.0.0/24", "10.2.0.0/24"), cell("10.1.0.0/24")},
+		{cell("10.1.0.0/24"), cell()},
+		{cell(), cell("10.1.0.0/24")},
+	} {
+		if errs := change[1].ValidateUpdate(ctx, change[0]); !strings.Contains(fmt.Sprint(errs), "immutable") {
+			t.Errorf("%v to %v: %v", change[0].Spec.HostRanges, change[1].Spec.HostRanges, errs)
+		}
+	}
+	same := cell("10.1.0.0/24")
+	same.Spec.Lifecycle = CellCordoned
+	if errs := same.ValidateUpdate(ctx, cell("10.1.0.0/24")); len(errs) > 0 {
+		t.Errorf("another change: %v", errs)
 	}
 }

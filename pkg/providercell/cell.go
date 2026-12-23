@@ -21,6 +21,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
+
+	"github.com/ectobase/ectobase/internal/hostrange"
 )
 
 // Cell is one cell, as the provider's own configuration describes it.
@@ -38,7 +40,8 @@ type Cell struct {
 	Kubeconfig string
 	// HostRanges hold the storage-network addresses the cell's hosts may have.
 	// The provider sends its backend no other address for the cell. Required;
-	// no two cells' overlap.
+	// no two cells' overlap. The rules are those of the ComputeCell's
+	// spec.hostRanges in central.
 	HostRanges []netip.Prefix
 }
 
@@ -62,21 +65,11 @@ func (c Cell) CheckAddresses(addresses []string) error {
 		if err != nil {
 			return fmt.Errorf("%q is no IP address", s)
 		}
-		if !c.contains(a.Unmap()) {
+		if !hostrange.Contains(c.HostRanges, a) {
 			return fmt.Errorf("address %s is outside the host ranges configured for cell %s", s, c.Name)
 		}
 	}
 	return nil
-}
-
-func (c Cell) contains(a netip.Addr) bool {
-	for _, r := range c.HostRanges {
-		// Contains is false for an address with a zone.
-		if r.Contains(a) {
-			return true
-		}
-	}
-	return false
 }
 
 // Validate checks that every cell is complete, and that no two have the same
@@ -95,21 +88,15 @@ func Validate(cells []Cell) error {
 		case len(c.HostRanges) == 0:
 			errs = append(errs, fmt.Errorf("cell %s has no host ranges", c.Name))
 		}
-		for _, r := range c.HostRanges {
-			if !r.IsValid() || r.Addr().Is4In6() {
-				errs = append(errs, fmt.Errorf("cell %s: host range %s is not valid", c.Name, r))
-			}
+		if err := hostrange.CheckAll(c.HostRanges); err != nil {
+			errs = append(errs, fmt.Errorf("cell %s: %w", c.Name, err))
 		}
 		for _, o := range cells[:i] {
 			if o.Name == c.Name || o.UID == c.UID {
 				errs = append(errs, fmt.Errorf("cells %s (%s) and %s (%s) have the same name or UID", o.Name, o.UID, c.Name, c.UID))
 			}
-			for _, r := range c.HostRanges {
-				for _, or := range o.HostRanges {
-					if r.Overlaps(or) {
-						errs = append(errs, fmt.Errorf("host range %s of cell %s overlaps %s of cell %s", r, c.Name, or, o.Name))
-					}
-				}
+			if r, or, found := hostrange.Overlap(c.HostRanges, o.HostRanges); found {
+				errs = append(errs, fmt.Errorf("host range %s of cell %s overlaps %s of cell %s", r, c.Name, or, o.Name))
 			}
 		}
 	}
@@ -151,7 +138,7 @@ func Load(path string) ([]Cell, error) {
 			c.Kubeconfig = filepath.Join(filepath.Dir(path), c.Kubeconfig)
 		}
 		for _, s := range e.HostRanges {
-			r, err := netip.ParsePrefix(s)
+			r, err := hostrange.Parse(s)
 			if err != nil {
 				return nil, fmt.Errorf("the cells' configuration %s: cell %s: %w", path, e.Name, err)
 			}

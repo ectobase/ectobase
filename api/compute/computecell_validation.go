@@ -6,12 +6,15 @@ package compute
 import (
 	"context"
 	"net"
+	"net/netip"
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase/internal/hostrange"
 )
 
 // MaxCellNameLength keeps the cell's heartbeat Lease name, "cell-<name>",
@@ -78,6 +81,13 @@ func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) fiel
 		return errs
 	}
 	spec := field.NewPath("spec")
+	// Fences were made by them, and other cells' are held against them: a change
+	// would give an address to another cell while it is still fenced as one of
+	// this cell. From the creation on, as a registration is admitted by what is
+	// stored (admission plugin HostRanges).
+	if !slices.Equal(o.Spec.HostRanges, prev.Spec.HostRanges) {
+		errs = append(errs, field.Forbidden(spec.Child("hostRanges"), "is immutable: other ranges need a new cell"))
+	}
 	from, to := prev.Spec.Lifecycle, o.Spec.Lifecycle
 	if from != to {
 		allowed := false
@@ -90,6 +100,27 @@ func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) fiel
 		case retiredFinal(prev):
 			errs = append(errs, field.Forbidden(spec.Child("lifecycle"), "the cell is Retired and empty: Retired is final"))
 		}
+	}
+	return errs
+}
+
+// validateHostRanges checks a cell's ranges by themselves; those of other cells
+// are the admission plugin's (HostRanges).
+func validateHostRanges(ranges []string, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	var parsed []netip.Prefix
+	for i, s := range ranges {
+		r, err := hostrange.Parse(s)
+		if err != nil {
+			errs = append(errs, field.Invalid(p.Index(i), s, err.Error()))
+		}
+		parsed = append(parsed, r)
+	}
+	if len(errs) > 0 {
+		return errs
+	}
+	if err := hostrange.CheckAll(parsed); err != nil {
+		errs = append(errs, field.Invalid(p, len(ranges), err.Error()))
 	}
 	return errs
 }
@@ -113,6 +144,7 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	if !valid {
 		errs = append(errs, field.NotSupported(spec.Child("lifecycle"), c.Spec.Lifecycle, cellLifecycles))
 	}
+	errs = append(errs, validateHostRanges(c.Spec.HostRanges, spec.Child("hostRanges"))...)
 	if r := c.Status.Registration; r != nil {
 		p := status.Child("registration")
 		if r.CellIdentityUID == "" {
