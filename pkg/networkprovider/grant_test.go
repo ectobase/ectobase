@@ -8,9 +8,11 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -206,6 +208,66 @@ var _ = Describe("grants", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
 			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseConstrained))
+		}).Should(Succeed())
+	})
+
+	It("says on a grant that is not Ready yet that its endpoint is not ready, and touches no other", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		ready := b.newGrant(ns, "ready", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, ready).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		// Bound and committed, it is looked at every resync, in the outage too.
+		bind(ready, "node-1")
+		Eventually(func(g Gomega) {
+			readyOf(g, ready)
+			g.Expect(ready.Status.CommittedEpoch).To(Equal(ready.Spec.Epoch))
+		}).Should(Succeed())
+		constrained := b.newGrant(ns, "constrained", 1, active, false)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, constrained).Reason).To(Equal(runtimev1alpha1.ReasonPending))
+			g.Expect(constrained.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseConstrained))
+		}).Should(Succeed())
+		beforeReady, beforeConstrained := ready.DeepCopy(), constrained.DeepCopy()
+
+		By("the endpoint runs, but is not ready")
+		b.network.SetUnready(true)
+		Eventually(func(g Gomega) {
+			p := &networkingv1alpha1.NetworkPlugin{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, p)).To(Succeed())
+			g.Expect(meta.IsStatusConditionFalse(p.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady)).To(BeTrue())
+		}).Should(Succeed())
+		says := func(na *runtimev1alpha1.NetworkAttachment) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				c := readyOf(g, na)
+				g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonProviderUnavailable))
+				g.Expect(c.Message).To(ContainSubstring("NetworkPlugin " + b.plugin))
+			}).Should(Succeed())
+		}
+		// A Constrained grant is looked at again once something changes it, as
+		// its placement does.
+		constrained.Annotations = map[string]string{"example.com/touched": "true"}
+		Expect(central.Update(ctx, constrained)).To(Succeed())
+		says(constrained)
+		fresh := b.newGrant(ns, "fresh", 1, active, true)
+		says(fresh)
+		Expect(fresh.Status.Phase).To(BeEmpty())
+		constrained.Status.Conditions, beforeConstrained.Status.Conditions = nil, nil
+		Expect(constrained.Status).To(Equal(beforeConstrained.Status), "it only says so")
+		said := fresh.ResourceVersion
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(ready), ready)).To(Succeed())
+			g.Expect(ready).To(Equal(beforeReady), "a Ready grant is not touched")
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(fresh), fresh)).To(Succeed())
+			g.Expect(fresh.ResourceVersion).To(Equal(said), "it says so once")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		b.network.SetUnready(false)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, fresh).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(readyOf(g, constrained).Reason).To(Equal(runtimev1alpha1.ReasonPending))
 		}).Should(Succeed())
 	})
 

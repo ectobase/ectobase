@@ -46,7 +46,8 @@ const (
 	// provider still cuts the host off.
 	ReasonOutstandingHostFence = "OutstandingHostFence"
 	// ReasonProviderUnavailable (Ready False or Unknown): the provider
-	// cannot say, or cannot serve anyone.
+	// cannot say, or cannot serve anyone. On a grant that is not Ready yet:
+	// its provider is not ready to serve it.
 	ReasonProviderUnavailable = "ProviderUnavailable"
 	// ReasonAssessmentUnimplemented (Ready False): the provider does not
 	// implement AssessHosts, so nothing says that it serves the host.

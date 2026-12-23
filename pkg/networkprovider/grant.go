@@ -46,6 +46,8 @@ type grantReconciler struct {
 }
 
 // Reconcile drives one NetworkAttachment of the plugin:
+//   - while the endpoint fails its check: only say so on a grant that is not
+//     Ready yet (see showEndpoint)
 //   - unplaced: Constrain, then phase Constrained with the topology and
 //     liveMigration it gave (a grant placed before it was constrained is
 //     constrained first)
@@ -71,7 +73,11 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if na.Labels[runtimev1alpha1.LabelProvider] != r.plugin {
 		return ctrl.Result{}, nil
 	}
-	if !r.eps.Ready() {
+	ready := r.eps.Ready()
+	if err := r.showEndpoint(ctx, na, ready); err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ready {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
 	uid, err := registration(ctx, r.reader, r.plugin)
@@ -142,6 +148,39 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			notReady(runtimev1alpha1.ReasonSuperseded, fmt.Sprintf("the Fence %s of its Machine covers the grant", fence)), facts)
 	}
 	return r.commit(ctx, na, facts)
+}
+
+// showEndpoint says on na, a grant that is not Ready yet, why it does not
+// become so while the endpoint fails its check:
+// Ready=False/ProviderUnavailable. Once the endpoint passes it is
+// Ready=False/Pending until the pass finds more: one that finds nothing to
+// write (a hook that is retried) must not leave the provider blamed.
+//
+// It decides nothing, and the phase and the context stay. A Ready grant is
+// not touched: an outage changes nothing for a Machine that runs or is
+// placed. Nor is a held one (see HeldGrant), which the overwritten reason
+// would release, or one of another registration of the plugin.
+func (r *grantReconciler) showEndpoint(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, ready bool) error {
+	if !na.DeletionTimestamp.IsZero() || na.Status.Phase == runtimev1alpha1.GrantPhaseReady || HeldGrant(na) {
+		return nil
+	}
+	c := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionReady)
+	if shown := c != nil && c.Reason == runtimev1alpha1.ReasonProviderUnavailable; shown == !ready {
+		return nil
+	}
+	show := notReady(runtimev1alpha1.ReasonPending, fmt.Sprintf("waiting for the provider of NetworkPlugin %s to serve the grant", r.plugin))
+	if !ready {
+		uid, err := registration(ctx, r.reader, r.plugin)
+		if err != nil {
+			return err
+		}
+		if !servedBy(na, uid) {
+			return nil // see refuse
+		}
+		show = notReady(runtimev1alpha1.ReasonProviderUnavailable,
+			fmt.Sprintf("the provider of NetworkPlugin %s is not ready to serve the grant: see the plugin's Ready condition", r.plugin))
+	}
+	return r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context, show, factsOf(na))
 }
 
 // refuse reports on na, a grant of another registration of the plugin than

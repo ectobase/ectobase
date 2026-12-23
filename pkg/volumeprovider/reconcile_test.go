@@ -522,8 +522,9 @@ func TestGrantWaitsForItsEndpoint(t *testing.T) {
 	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Publish_FullMethodName); n != 0 {
 		t.Fatalf("%d Publish calls while the endpoint is not ready", n)
 	}
-	if len(h.applies()) != 0 {
-		t.Fatalf("applied %v while the endpoint is not ready", h.applies())
+	// It only says so (see showEndpoint).
+	if n := len(h.applies()); n != 1 {
+		t.Fatalf("%d applies while the endpoint is not ready, want 1", n)
 	}
 }
 

@@ -7,7 +7,10 @@ import "time"
 
 const (
 	// ConditionVolumesReady reports whether every volumeRef volume of the
-	// Machine has its VolumeAttachment at the current epoch.
+	// Machine has its VolumeAttachment at the current epoch. It is also False
+	// while the storage provider of one that is not Ready yet does not run
+	// (NoProvider) or is not ready (ProviderUnavailable); the reasons that a
+	// volume has no attachment come first.
 	ConditionVolumesReady = "VolumesReady"
 	// ReasonVolumesReady: every volume has its attachment.
 	ReasonVolumesReady = "VolumesReady"
@@ -21,7 +24,8 @@ const (
 	// ConditionNetworkReady reports, while it is False, that an interface of
 	// the Machine's current epoch has no usable network grant; it is absent
 	// otherwise. Its reasons, the first that holds wins: ClassNotFound,
-	// NoProvider, HostFencingUnavailable, BindingConflict.
+	// NoProvider, HostFencingUnavailable, ProviderUnavailable,
+	// BindingConflict.
 	ConditionNetworkReady = "NetworkReady"
 	// ReasonClassNotFound: an interface has no grant to copy (its first, or
 	// its class changed) and its NetworkAttachmentClass does not exist. No
@@ -34,8 +38,13 @@ const (
 	// no networkprovider serving its plugin, or belongs to an earlier
 	// registration of it, or the plugin of an interface's class is not
 	// registered (no NetworkPlugin of its name) and no grant of the epoch is
-	// created until it is.
+	// created until it is. On VolumesReady: a volume grant has no
+	// volumeprovider serving its VolumePool.
 	ReasonNoProvider = "NoProvider"
+	// ReasonProviderUnavailable (NetworkReady, VolumesReady): the provider of
+	// a grant of the current epoch runs, but its backend is not ready, and the
+	// grant was not Ready before. One that was is not affected.
+	ReasonProviderUnavailable = "ProviderUnavailable"
 	// ReasonHostFencingUnavailable: an interface has no grant to copy, its
 	// NetworkAttachmentClass requires host fencing (hostFencing), and the
 	// class's NetworkPlugin does not declare address-fencing. No grant of the

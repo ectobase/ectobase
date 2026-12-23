@@ -27,6 +27,8 @@ type Identity struct {
 	mu sync.RWMutex
 	// instanceID names this process of the fake; made on first use.
 	instanceID string
+	// unready: see SetUnready.
+	unready bool
 }
 
 // instance returns the fake's instance_id, the same until Restart.
@@ -84,8 +86,20 @@ func (i *Identity) GetInfo(context.Context, *identityv1alpha1.GetInfoRequest) (*
 	}, nil
 }
 
+// SetUnready makes Probe answer from now on that the endpoint runs but
+// cannot serve, as one does whose backend is out, or that it can again. It
+// is safe while the fake serves.
+func (i *Identity) SetUnready(unready bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.unready = unready
+}
+
 func (i *Identity) Probe(context.Context, *identityv1alpha1.ProbeRequest) (*identityv1alpha1.ProbeResponse, error) {
-	return &identityv1alpha1.ProbeResponse{Ready: true, InstanceId: i.instance()}, nil
+	instance := i.instance()
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return &identityv1alpha1.ProbeResponse{Ready: !i.unready, InstanceId: instance}, nil
 }
 
 // capability returns the value GetInfo reports under key.

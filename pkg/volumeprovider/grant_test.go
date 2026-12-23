@@ -68,6 +68,58 @@ var _ = Describe("grant reconciler", func() {
 		}).Should(Succeed())
 	})
 
+	It("says on a grant that is not Ready yet that its endpoint is not ready, and touches no other", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := availableVolume(b, ns)
+		ready := newGrant(vol, "ready.e1.root", 5, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, ready).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		By("a grant refused for its epoch, one Constrained, and one whose Volume the backend has not created")
+		held := newGrant(vol, "held.e1.root", 3, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, held).Reason).To(Equal(runtimev1alpha1.ReasonSuperseded)) }).Should(Succeed())
+		Expect(held.Status.Phase).NotTo(Equal(runtimev1alpha1.GrantPhaseReady))
+		constrained := newGrant(vol, "constrained.e1.root", 6, false)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, constrained).Reason).To(Equal(runtimev1alpha1.ReasonPending))
+			g.Expect(constrained.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseConstrained))
+		}).Should(Succeed())
+		b.calls.failWith(createVolume, status.Error(codes.Unavailable, "backend busy"))
+		waiting := newGrant(newVolume(ns, "slow", b.class, "10Gi", b.pool), "waiting.e1.root", 1, true)
+		beforeReady, beforeHeld, beforeConstrained := ready.DeepCopy(), held.DeepCopy(), constrained.DeepCopy()
+
+		By("the endpoint runs, but is not ready")
+		b.volumes.SetUnready(true)
+		for _, va := range []*runtimev1alpha1.VolumeAttachment{constrained, waiting} {
+			Eventually(func(g Gomega) {
+				c := readyOf(g, va)
+				g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonProviderUnavailable))
+				g.Expect(c.Message).To(ContainSubstring("VolumePool " + b.pool))
+			}).Should(Succeed())
+		}
+		Expect(waiting.Status.Phase).To(BeEmpty())
+		constrained.Status.Conditions, beforeConstrained.Status.Conditions = nil, nil
+		Expect(constrained.Status).To(Equal(beforeConstrained.Status), "it only says so")
+		said := waiting.ResourceVersion
+		Consistently(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(ready), ready)).To(Succeed())
+			g.Expect(ready).To(Equal(beforeReady), "a Ready grant is not touched")
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(held), held)).To(Succeed())
+			g.Expect(held).To(Equal(beforeHeld), "a held grant is not touched")
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(waiting), waiting)).To(Succeed())
+			g.Expect(waiting.ResourceVersion).To(Equal(said), "it says so once")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("the endpoint ready again, while the backend still creates no Volume")
+		b.volumes.SetUnready(false)
+		for _, va := range []*runtimev1alpha1.VolumeAttachment{constrained, waiting} {
+			Eventually(func(g Gomega) { g.Expect(readyOf(g, va).Reason).To(Equal(runtimev1alpha1.ReasonPending)) }).Should(Succeed())
+		}
+		b.calls.failWith(createVolume, nil)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, waiting).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+	})
+
 	It("constrains an unplaced grant to where its pool is reachable from", func() {
 		b := newBackend()
 		ns := newNamespace()

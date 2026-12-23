@@ -43,6 +43,8 @@ type grantReconciler struct {
 }
 
 // Reconcile drives one VolumeAttachment (spec §5):
+//   - while the endpoint fails its check, only say so on a grant that is not
+//     Ready yet (see showEndpoint)
 //   - wait while its Volume is not Available, is being deleted, or is
 //     another incarnation than the one its volume-uid label names
 //   - constrain it to the pool's reachability while it is not placed
@@ -68,7 +70,11 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if va.Labels[storagev1alpha1.LabelVolumePool] != r.pool {
 		return ctrl.Result{}, nil
 	}
-	if !r.eps.Ready() {
+	ready := r.eps.Ready()
+	if err := r.showEndpoint(ctx, va, ready); err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ready {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
 	if !va.DeletionTimestamp.IsZero() {
@@ -106,6 +112,39 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, classErr
 	}
 	return result, err
+}
+
+// showEndpoint says on va, a grant that is not Ready yet, why it does not
+// become so while the endpoint fails its check:
+// Ready=False/ProviderUnavailable. Once the endpoint passes it is
+// Ready=False/Pending until the pass finds more: one that finds nothing to
+// write (its Volume is not Available yet, a call without an answer) must not
+// leave the provider blamed.
+//
+// It decides nothing. The phase, the context and the authorization stay. A
+// Ready grant is not touched: an outage changes nothing for a Machine that
+// runs or is placed. Nor is a held one (see HeldGrant), which the overwritten
+// reason would release, or one whose volume is lost, which its Volume reads
+// (see lostGrant).
+func (r *grantReconciler) showEndpoint(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, ready bool) error {
+	if !va.DeletionTimestamp.IsZero() || va.Status.Phase == runtimev1alpha1.GrantPhaseReady || HeldGrant(va) {
+		return nil
+	}
+	var reason string
+	if c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); c != nil {
+		reason = c.Reason
+	}
+	var show metav1.Condition
+	switch {
+	case !ready && reason != ReasonVolumeLost:
+		show = notReady(runtimev1alpha1.ReasonProviderUnavailable,
+			fmt.Sprintf("the provider of VolumePool %s is not ready to serve the attachment: see the pool's Ready condition", r.pool))
+	case ready && reason == runtimev1alpha1.ReasonProviderUnavailable:
+		show = notReady(runtimev1alpha1.ReasonPending, fmt.Sprintf("waiting for the provider of VolumePool %s to serve the attachment", r.pool))
+	default:
+		return nil
+	}
+	return r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, show, factsOf(va))
 }
 
 // grant constrains or publishes va, a grant not held of an Available
