@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/blang/semver/v4 v4.0.0
 	github.com/distribution/reference v0.6.0
-	github.com/ectobase/ectobase/eri v0.0.0-20261223121504-193b10034d10
+	github.com/ectobase/ectobase/eri v0.0.0-20261223155507-a331c963c760
 	github.com/google/cel-go v0.30.0
 	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
