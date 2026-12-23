@@ -1,0 +1,34 @@
+{{- if eq (include "ectobase.mode" .) "cell" }}
+{{- $p := .Values.cell.networkPolicy }}
+{{- if and $p.providers (not $p.nodes) }}{{ fail "cell.networkPolicy.nodes is required with cell.networkPolicy.providers: the policy would keep the cell's computelets from the cell-apiserver" }}{{ end }}
+{{- if $p.nodes }}
+# Who connects to the cell-apiserver: this release's processes, the
+# computelets in their nodes' network, and the providers that serve the cell
+# directly. Each reaches its https port alone.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-apiserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range list "broker" "cell-scheduler" "cell-controller-manager" }}
+        - podSelector:
+            matchLabels:
+              {{- include "ectobase.selectorLabels" (list $ .) | nindent 14 }}
+        {{- end }}
+        {{- range concat $p.nodes ($p.providers | default list) }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        - port: https
+{{- end }}
+{{- end }}

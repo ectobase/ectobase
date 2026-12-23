@@ -224,6 +224,22 @@ cell:
   service:
     type: NodePort
     nodePort: 30443
+    # Local keeps the client's address for networkPolicy; cell.server must then
+    # name the node that runs the cell-apiserver (or a load balancer).
+    externalTrafficPolicy: Cluster
+  # networkPolicy limits who connects to the cell-apiserver, by address; which
+  # certificate a client has is checked as well, always. Both empty: no policy,
+  # everybody may connect. Each is a list of CIDRs, and opens the
+  # cell-apiserver's port, nothing else of the cell. The broker, the cell
+  # scheduler and the cell controller manager of this release are let in too.
+  networkPolicy:
+    # The cell's nodes: its computelets run in their network. Required with
+    # providers.
+    nodes: []
+    # Where the providers that serve the cell directly run: the addresses their
+    # connections arrive with. With externalTrafficPolicy Cluster a NodePort
+    # shows every client as a node.
+    providers: []
   # tlsSecret holds the serving certificate (tls.crt, tls.key) and the
   # cell CA (ca.crt) every client certificate is verified against.
   tlsSecret: ectobase-cell-tls
@@ -237,6 +253,11 @@ cell:
   # picked up without a restart.
   schedulerSecret: ectobase-cell-scheduler
   controllerManagerSecret: ectobase-cell-controller-manager
+  # A provider that serves the cell directly has a client certificate too (CN
+  # system:provider:<enforcer>, O ectobase:cell-providers). No pod of this
+  # chart uses it: its Secret is the provider's, in central
+  # (docs/deployment.md, "A provider that serves cells directly").
+  #
   # hosts are the cell's hosts: one computelet Deployment each, pinned to
   # its node, mounting only the Secret ectobase-hypervisor-<name> (tls.crt,
   # tls.key, ca.crt). The names are Host names: DNS-1123 labels.

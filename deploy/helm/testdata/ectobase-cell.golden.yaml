@@ -227,6 +227,7 @@ metadata:
 spec:
   # Every cell client reaches the cell-apiserver here (cell.server).
   type: NodePort
+  externalTrafficPolicy: Cluster
   selector:
     app.kubernetes.io/instance: ectobase
     app.kubernetes.io/component: apiserver

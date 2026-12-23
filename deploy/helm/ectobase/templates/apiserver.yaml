@@ -39,6 +39,9 @@ spec:
   {{- if $cell }}
   # Every cell client reaches the cell-apiserver here (cell.server).
   type: {{ .Values.cell.service.type }}
+  {{- if ne .Values.cell.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ .Values.cell.service.externalTrafficPolicy }}
+  {{- end }}
   {{- end }}
   selector:
     {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 4 }}
