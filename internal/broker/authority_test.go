@@ -119,6 +119,12 @@ func TestSyncCheck(t *testing.T) {
 		c.Spec.Role = runtimev1alpha1.RoleAssignment
 		return c
 	}
+	in := func(phase runtimev1alpha1.DelegationPhase, a *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
+		a.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: phase}
+		return a
+	}
+	const preparing, active, revoking, revoked = runtimev1alpha1.DelegationPhasePreparing, runtimev1alpha1.DelegationPhaseActive,
+		runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.DelegationPhaseRevoked
 	build := func(objs ...client.Object) client.Client {
 		return crfake.NewClientBuilder().WithScheme(testenv.Scheme()).WithObjects(objs...).Build()
 	}
@@ -148,6 +154,15 @@ func TestSyncCheck(t *testing.T) {
 		{"an execution whose assignment's copy is being deleted", build(), build(assigned("u-a", true), execution("web.e8", "u-a", 8)), confirmed, true},
 		{"an assignment central deletes, its copy not yet", build(assignment("u-a", true)), build(assigned("u-a", false)), confirmed, false},
 		{"an assignment central deletes, and its copy", build(assignment("u-a", true)), build(assigned("u-a", true), execution("web.e8", "u-a", 8)), confirmed, true},
+		{"an assignment central revokes, its copy still Active", build(in(revoking, assignment("u-a", false))), build(in(active, assigned("u-a", false)), execution("web.e8", "u-a", 8)), confirmed, false},
+		{"an assignment central revokes, its copy never told a phase", build(in(revoking, assignment("u-a", false))), build(assigned("u-a", false)), confirmed, false},
+		{"an assignment central revokes, the phase delivered", build(in(revoking, assignment("u-a", false))), build(in(revoking, assigned("u-a", false)), execution("web.e8", "u-a", 8)), confirmed, true},
+		{"an assignment central revokes, its copy being deleted", build(in(revoking, assignment("u-a", false))), build(in(active, assigned("u-a", true)), execution("web.e8", "u-a", 8)), confirmed, true},
+		{"an assignment central revoked, its copy Revoking", build(in(revoked, assignment("u-a", false))), build(in(revoking, assigned("u-a", false))), confirmed, false},
+		{"an assignment central revoked, the phase delivered", build(in(revoked, assignment("u-a", false))), build(in(revoked, assigned("u-a", false))), confirmed, true},
+		{"an assignment that is Preparing", build(in(preparing, assignment("u-a", false))), build(assigned("u-a", false)), confirmed, true},
+		{"an Active assignment, its copy not yet", build(in(active, assignment("u-a", false))), build(in(preparing, assigned("u-a", false))), confirmed, true},
+		{"an Active assignment, and its copy", build(in(active, assignment("u-a", false))), build(in(active, assigned("u-a", false)), execution("web.e8", "u-a", 8)), confirmed, true},
 		{"the registration not confirmed", build(), build(), func() bool { return false }, false},
 		{"central unreachable", failing, build(), confirmed, false},
 	} {

@@ -134,10 +134,14 @@ const DefaultSyncCheckInterval = 10 * time.Second
 // not being deleted has lost its central original (Superseded): what
 // central retired while the cell was away is on its way out before the
 // cell may start anything again. The copy of an assignment has lost it as soon
-// as central deletes the assignment, which waits for the cell. An execution is
-// no copy: it is judged by its assignment, as the cell runs it only under that,
-// and is on its way out when that assignment's copy is. It records when its last pass that passed
-// began; Synced answers from it.
+// as central deletes the assignment, which waits for the cell; and it does not
+// pass either while central has ended the delegation, Revoking or Revoked, and
+// the copy does not say so yet: the cell would still start executions of it.
+// Once the phase is delivered the cell retires them, and the copy passes. The
+// delivery needs no authority, so the check never waits for itself. An
+// execution is no copy: it is judged by its assignment, as the cell runs it
+// only under that, and is on its way out when that assignment's copy is. It
+// records when its last pass that passed began; Synced answers from it.
 type SyncCheck struct {
 	// Central reads central's ectobase API uncached, as the cell's
 	// principal; Cell reads the cell-apiserver uncached.
@@ -215,7 +219,7 @@ func (s *SyncCheck) check(ctx context.Context) (string, error) {
 			ending.Insert(types.UID(c.Labels[runtimev1alpha1.LabelCentralUID]))
 		}
 	}
-	stale := 0
+	stale, ended := 0, 0
 	for i := range copies.Items {
 		c := &copies.Items[i]
 		if !c.DeletionTimestamp.IsZero() {
@@ -241,12 +245,18 @@ func (s *SyncCheck) check(ctx context.Context) (string, error) {
 				return "", fmt.Errorf("reading the central original of %s: %w", client.ObjectKeyFromObject(c), err)
 			}
 		}
-		if live == nil || live.UID != uid || isAssignment(live) && !live.DeletionTimestamp.IsZero() {
+		switch {
+		case live == nil || live.UID != uid || isAssignment(live) && !live.DeletionTimestamp.IsZero():
 			stale++
+		case isAssignment(c) && behind(runtimev1alpha1.DelegationPhaseActive, phaseOf(live)) && behind(phaseOf(c), phaseOf(live)):
+			ended++
 		}
 	}
 	if stale > 0 {
 		return fmt.Sprintf("%d cell copies whose central original is gone are not deleted yet", stale), nil
+	}
+	if ended > 0 {
+		return fmt.Sprintf("%d cell copies do not say yet that central ended their delegation", ended), nil
 	}
 	return "", nil
 }
