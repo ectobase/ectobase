@@ -84,6 +84,12 @@ quick=(
   "MCDelegation DelegationReachReplace NeverReplacementRuns"
   "MCDelegation DelegationReachRestore NeverRecoveredFromRestore"
   "MCDelegation DelegationReachVolume NeverMovedWithVolume"
+  "SubjectRecord SubjectRecordCentral pass"
+  "SubjectRecord SubjectRecordCell pass"
+  "SubjectRecord SubjectRecordCentralLive pass"
+  "SubjectRecord SubjectRecordCellLive pass"
+  "SubjectRecord SubjectRecordNoSweep OrphanGoes"
+  "SubjectRecord SubjectRecordFrozenEntry RecordEmpties"
 )
 full=(
   "MCMigration MigrationFixedPaused pass"
@@ -173,6 +179,17 @@ mutations=(
   "MCDelegation DelegationVolumeTwo ReplacementAfterRevocation addUnrecorded"
   "MCDelegation DelegationVolumeTwo ReplacementAfterRevocation addAfterRevoking"
   "MCDelegation DelegationVolumeTwo ReplacementAfterRevocation unrecordBeforeCentralRelease"
+  "SubjectRecord SubjectRecordCentral HolderRecorded noTombstone"
+  "SubjectRecord SubjectRecordCentral HolderRecorded dropWhenAbsent"
+  "SubjectRecord SubjectRecordCentral HolderRecorded dropByName"
+  "SubjectRecord SubjectRecordCentral HolderRecorded finalizerLate"
+  "SubjectRecord SubjectRecordCentral HolderRecorded dropUnconditional"
+  "SubjectRecord SubjectRecordCell HolderRecorded noTombstone"
+  "SubjectRecord SubjectRecordCell HolderRecorded dropWhenAbsent"
+  "SubjectRecord SubjectRecordCell HolderRecorded dropByName"
+  "SubjectRecord SubjectRecordCell HolderRecorded finalizerLate"
+  "SubjectRecord SubjectRecordCell HolderRecorded dropUnconditional"
+  "SubjectRecord SubjectRecordCell HolderRecorded brokerOverwrites"
 )
 
 case $mode in
