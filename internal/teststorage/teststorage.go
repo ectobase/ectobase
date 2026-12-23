@@ -63,17 +63,25 @@ func (s *Storage) Restart() {
 	}
 }
 
-// Start runs, against central at cfg until the suite ends:
-//   - the volume scheduler, in its own manager
-//   - a volumeprovider serving pool, without leader election and with a 1s resync
-//
-// It also creates the VolumeClass Class, unless it exists. scheme must hold
-// the storage and runtime types (testenv.Scheme does).
+// Start is StartProvider, and the volume scheduler in a manager of its own,
+// for a suite that does not run central's controller manager
+// (centralmanager.Assemble).
+func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme *runtime.Scheme, pool string) *Storage {
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	gomega.Expect((&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(gomega.Succeed())
+	testenv.RunManager(mgr)
+	return StartProvider(ctx, central, cfg, pool)
+}
+
+// StartProvider runs a volumeprovider serving pool, against central at cfg
+// until the suite ends, without leader election and with a 1s resync. It
+// also creates the VolumeClass Class, unless it exists.
 //
 // A volumeprovider's finalizer holds every Volume and VolumeAttachment it
 // served until it released them on the backend, so a suite that deletes
 // either needs it running.
-func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme *runtime.Scheme, pool string) *Storage {
+func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config, pool string) *Storage {
 	class := &storagev1alpha1.VolumeClass{
 		ObjectMeta: metav1.ObjectMeta{Name: Class},
 		Spec:       storagev1alpha1.VolumeClassSpec{Provisioner: Provisioner, AllowExpansion: true, LiveMigration: true},
@@ -81,11 +89,6 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 	if err := central.Create(ctx, class); err != nil && !apierrors.IsAlreadyExists(err) {
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	}
-
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
-	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	gomega.Expect((&volumescheduler.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(gomega.Succeed())
-	testenv.RunManager(mgr)
 
 	// The fake implements the writer handoff for the suites' live
 	// migrations (design §4.24); a spec withdraws it with

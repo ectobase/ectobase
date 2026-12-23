@@ -56,11 +56,7 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
-	"github.com/ectobase/ectobase/internal/controllers/cell"
-	"github.com/ectobase/ectobase/internal/controllers/cellproviders"
-	"github.com/ectobase/ectobase/internal/controllers/instance"
-	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/internal/controllers/scheduler"
+	"github.com/ectobase/ectobase/internal/centralmanager"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
@@ -182,44 +178,33 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	By("starting central with the instance controller, the scheduler and the lifecycle controllers")
 	central, centralCfg = testenv.Start(scheme)
 	Expect(client.IgnoreAlreadyExists(central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.DefaultProviderLeaseNamespace}}))).To(Succeed())
-	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
+	o := centralmanager.Options{
+		CellGrace:               cellGrace,
+		CellHealthDeadline:      healthDeadline,
+		AssessmentDeadline:      assessmentDeadline,
+		AdvanceBackoff:          2 * time.Second,
+		MaxAdvanceBackoff:       10 * time.Second,
+		MigrationPrepareTimeout: prepareTimeout,
+		MigrationTimeout:        liveTimeout,
+		OfflineStopTimeout:      offlineStopTimeout,
+		RetryDelay:              retryDelay,
+	}
+	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Cache: centralmanager.CacheOptions(o)})
 	Expect(err).NotTo(HaveOccurred())
-	Expect((&instance.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&scheduler.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&scheduler.ProviderReconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&scheduler.VolumeProviderReconciler{ProviderReconciler: scheduler.ProviderReconciler{Client: centralMgr.GetClient()}}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&cellproviders.Reconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&cellproviders.ReportReconciler{Client: centralMgr.GetClient()}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&cellproviders.LivenessReconciler{Client: centralMgr.GetClient(), AssessmentDeadline: assessmentDeadline}).SetupWithManager(centralMgr)).To(Succeed())
-	Expect((&lifecycle.Reconciler{
-		Client:             centralMgr.GetClient(),
-		AdvanceBackoff:     2 * time.Second,
-		MaxAdvanceBackoff:  10 * time.Second,
-		PrepareTimeout:     prepareTimeout,
-		MigrationTimeout:   liveTimeout,
-		OfflineStopTimeout: offlineStopTimeout,
-		RetryDelay:         retryDelay,
-		DrainConcurrency:   1,
-	}).SetupWithManager(centralMgr)).To(Succeed())
 	// The CellReconciler makes each cell's principal, writes Registered,
 	// Connected and HealthReported, and declares a cell Lost once its
 	// heartbeat stayed expired for cellGrace (plan A interim).
 	testenv.CellClusterRole(ctx, central)
 	testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
-	Expect((&cell.Reconciler{
-		Client:         centralMgr.GetClient(),
-		APIReader:      centralMgr.GetAPIReader(),
-		CellGrace:      cellGrace,
-		HealthDeadline: healthDeadline,
-	}).SetupWithManager(centralMgr)).To(Succeed())
+	Expect(centralmanager.Assemble(centralMgr, o)).To(Succeed())
 	testenv.RunManager(centralMgr)
 
 	By("starting central's network provider: a networkprovider of the plugin evpn on a fake NetworkRuntime")
 	network = testnetwork.Start(central, centralCfg, "evpn")
 	testenv.CreateNetworkClass(ctx, central, "evpn", "evpn", networkingv1alpha1.HostFencingRequired)
 
-	By("starting central's storage: the volume scheduler and a volumeprovider on a fake VolumeRuntime")
-	storage = teststorage.Start(ctx, central, centralCfg, scheme, "vpool-golden")
+	By("starting central's storage: a volumeprovider on a fake VolumeRuntime")
+	storage = teststorage.StartProvider(ctx, central, centralCfg, "vpool-golden")
 
 	Expect(central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "small"},
