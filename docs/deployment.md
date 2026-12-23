@@ -301,6 +301,16 @@ never binds; only the cell scheduler binds (spec.hostRef, the host label,
 asks for recovery with reason `HostLost` or migration with reason
 `Drain`, and releases the holds of a deleted Host's copies.
 
+Of a delegated Machine the broker delivers the copy of its assignment and
+of the assignment's grants, and writes `status.delegation.phase`. The cell
+controller manager writes the cell's record beside it
+(`status.execution`), and alone makes and deletes the executions, their
+grants and the cell's Fences. The scheduler places executions, never an
+assignment. A provider answers for the grants and the Fence entries of its
+own pool or plugin. The order of these steps is checked for every writer, a
+cell admin included: an epoch follows only the Complete Fence of the one
+before.
+
 All Leases are in the cell's `ectobase-election`, which is the only
 namespace the cell admits them in: each binary refuses another
 `--leader-election-namespace`, and the two new ones refuse
