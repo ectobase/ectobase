@@ -176,7 +176,9 @@ var _ = Describe("host incarnations", Ordered, func() {
 		host = "inc-h"
 		ns   = "inc"
 	)
-	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
+	// A busy disk has kept etcd from answering for over a second: a process that
+	// loses its lease ends, and nothing here starts it again.
+	short := testenv.CellProcessOptions{LeaseDuration: 6 * time.Second, RenewDeadline: 5 * time.Second, RetryPeriod: 200 * time.Millisecond}
 	var (
 		cc       *testenv.Cell
 		admin    client.WithWatch
