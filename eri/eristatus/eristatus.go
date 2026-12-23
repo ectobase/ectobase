@@ -75,6 +75,11 @@ const (
 	ReasonStaleHostIncarnation = "STALE_HOST_INCARNATION"
 	ReasonProviderNotReady     = "PROVIDER_NOT_READY"
 	ReasonIntegrityIncident    = "INTEGRITY_INCIDENT"
+	// ReasonHostAddressesRequired: VolumeRuntime.Fence of a lost host
+	// (host_exclusion_required) whose exclusion the backend cannot establish
+	// without an address of it. Its code is FailedPrecondition; the holders
+	// are fenced, and only the confirmation is missing.
+	ReasonHostAddressesRequired = "HOST_ADDRESSES_REQUIRED"
 	// The binding-revision refusals of VolumeRuntime.AuthorizeHost, each with
 	// code FailedPrecondition; the authorization on record stands.
 	// STALE_BINDING_REVISION: a newer binding of the attachment is on

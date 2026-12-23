@@ -53,6 +53,13 @@ const FinalizerBroker = "runtime.ectobase.dev/broker"
 // had confirmed already. Once set it is never removed.
 const AnnotationHolderReleased = "runtime.ectobase.dev/holder-released"
 
+// AnnotationHostExclusionConfirmed, on a Fence with hostExclusionRequired, is
+// an operator's word that the lost host cannot write or send any more (it is
+// off, was rebooted, or is disconnected); its value says on what evidence. Of
+// central's operators on central's Fence, of the cell's admins on a cell's. No
+// controller, broker or provider sets it.
+const AnnotationHostExclusionConfirmed = "runtime.ectobase.dev/host-exclusion-confirmed"
+
 // FinalizerComputelet holds an instance copy, the network grant copies its
 // computelet attached, and the volume grant copies its machine uses, until the
 // computelet has released them on its host: detached the interface, and deleted

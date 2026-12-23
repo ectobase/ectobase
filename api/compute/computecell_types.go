@@ -30,6 +30,15 @@ type ComputeCellSpec struct {
 	Revoked bool
 	// FailureDomain is where the cell runs.
 	FailureDomain CellFailureDomain
+	// HostRanges are the prefixes that the storage-network addresses of the
+	// cell's hosts are in. An address says by them which cell it is of: central
+	// fences a lost host of the cell at no other address, and what another cell
+	// states about an address in them counts for nothing. They are canonical,
+	// set at creation and never changed, and no two cells' overlap. A cell
+	// without any has no address that central can fence.
+	// +optional
+	// +listType=atomic
+	HostRanges []string
 }
 
 // CellFailureDomain is where a cell runs.

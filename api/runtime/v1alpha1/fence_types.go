@@ -99,6 +99,13 @@ type FenceSpec struct {
 	// +optional
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`
+	// HostExclusionRequired is set when the host the epoch ran on is lost and
+	// nobody vouched for its exclusion (HostLost, and Manual for a lost host),
+	// whether or not an address of it is known. An enforcer that cannot tell
+	// that the host is cut off then does not report Enforced, until an operator
+	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
+	// +optional
+	HostExclusionRequired bool `json:"hostExclusionRequired,omitempty"`
 }
 
 // FenceNetwork is the network part of a Fence: subjects {machineUID,

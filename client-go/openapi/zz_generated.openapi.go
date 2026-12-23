@@ -968,6 +968,25 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref common.ReferenceCa
 							Ref:         ref(v1alpha1.CellFailureDomain{}.OpenAPIModelName()),
 						},
 					},
+					"hostRanges": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "HostRanges are the prefixes that the storage-network addresses of the cell's hosts are in. An address says by them which cell it is of: central fences a lost host of the cell at no other address, and what another cell states about an address in them counts for nothing. They are canonical, set at creation and never changed, and no two cells' overlap. A cell without any has no address that central can fence.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -3630,6 +3649,13 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 									},
 								},
 							},
+						},
+					},
+					"hostExclusionRequired": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostExclusionRequired is set when the host the epoch ran on is lost and nobody vouched for its exclusion (HostLost, and Manual for a lost host), whether or not an address of it is known. An enforcer that cannot tell that the host is cut off then does not report Enforced, until an operator confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).",
+							Type:        []string{"boolean"},
+							Format:      "",
 						},
 					},
 				},

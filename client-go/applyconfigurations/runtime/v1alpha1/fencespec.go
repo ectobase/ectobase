@@ -61,6 +61,12 @@ type FenceSpecApplyConfiguration struct {
 	// Migration, Terminated and BindingChanged one): fencing its addresses
 	// would cut off healthy workloads on it.
 	HostAddresses []string `json:"hostAddresses,omitempty"`
+	// HostExclusionRequired is set when the host the epoch ran on is lost and
+	// nobody vouched for its exclusion (HostLost, and Manual for a lost host),
+	// whether or not an address of it is known. An enforcer that cannot tell
+	// that the host is cut off then does not report Enforced, until an operator
+	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
+	HostExclusionRequired *bool `json:"hostExclusionRequired,omitempty"`
 }
 
 // FenceSpecApplyConfiguration constructs a declarative configuration of the FenceSpec type for use with
@@ -155,5 +161,13 @@ func (b *FenceSpecApplyConfiguration) WithHostAddresses(values ...string) *Fence
 	for i := range values {
 		b.HostAddresses = append(b.HostAddresses, values[i])
 	}
+	return b
+}
+
+// WithHostExclusionRequired sets the HostExclusionRequired field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostExclusionRequired field is set to the value of the last call.
+func (b *FenceSpecApplyConfiguration) WithHostExclusionRequired(value bool) *FenceSpecApplyConfiguration {
+	b.HostExclusionRequired = &value
 	return b
 }

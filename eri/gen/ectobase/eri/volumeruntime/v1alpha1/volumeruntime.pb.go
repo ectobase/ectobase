@@ -1168,8 +1168,17 @@ type FenceRequest struct {
 	// ends_delegation is set on central's Fence of a whole delegated range, and
 	// only there. With delegation set too: InvalidArgument.
 	EndsDelegation *v1alpha1.EndedDelegation `protobuf:"bytes,6,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// host_exclusion_required: the fenced epoch ran on a host that is lost, and
+	// nobody vouched for its exclusion. A backend that cannot establish, from
+	// host_addresses or by what it knows itself, that no client of a fenced
+	// holder can write any more, answers FailedPrecondition with reason
+	// HOST_ADDRESSES_REQUIRED. It first does everything else, durably: the
+	// watermark, the end of the delegation, the holders it knows and the
+	// addresses it was given. Repeated without the field, after an operator
+	// confirmed the exclusion, the same call is OK.
+	HostExclusionRequired bool `protobuf:"varint,7,opt,name=host_exclusion_required,json=hostExclusionRequired,proto3" json:"host_exclusion_required,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *FenceRequest) Reset() {
@@ -1242,6 +1251,13 @@ func (x *FenceRequest) GetEndsDelegation() *v1alpha1.EndedDelegation {
 		return x.EndsDelegation
 	}
 	return nil
+}
+
+func (x *FenceRequest) GetHostExclusionRequired() bool {
+	if x != nil {
+		return x.HostExclusionRequired
+	}
+	return false
 }
 
 type FenceResponse struct {
@@ -1774,7 +1790,7 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\n" +
 	"delegation\x18\x06 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
 	"delegation\"\x11\n" +
-	"\x0fPromoteResponse\"\xab\x02\n" +
+	"\x0fPromoteResponse\"\xe3\x02\n" +
 	"\fFenceRequest\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\x12\x16\n" +
@@ -1783,7 +1799,8 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\n" +
 	"delegation\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
 	"delegation\x12T\n" +
-	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegation\"\x0f\n" +
+	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegation\x126\n" +
+	"\x17host_exclusion_required\x18\a \x01(\bR\x15hostExclusionRequired\"\x0f\n" +
 	"\rFenceResponse\"x\n" +
 	"\x0eUnfenceRequest\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12I\n" +

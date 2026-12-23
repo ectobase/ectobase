@@ -190,7 +190,7 @@ func (in *ComputeCell) DeepCopyInto(out *ComputeCell) {
 	*out = *in
 	out.TypeMeta = in.TypeMeta
 	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
-	out.Spec = in.Spec
+	in.Spec.DeepCopyInto(&out.Spec)
 	in.Status.DeepCopyInto(&out.Status)
 	return
 }
@@ -250,6 +250,11 @@ func (in *ComputeCellList) DeepCopyObject() runtime.Object {
 func (in *ComputeCellSpec) DeepCopyInto(out *ComputeCellSpec) {
 	*out = *in
 	out.FailureDomain = in.FailureDomain
+	if in.HostRanges != nil {
+		in, out := &in.HostRanges, &out.HostRanges
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

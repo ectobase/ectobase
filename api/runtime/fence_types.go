@@ -65,6 +65,13 @@ type FenceSpec struct {
 	// epoch ran on: set for HostLost and CellLost, and for Manual when the
 	// operator recovers an epoch whose host is lost; never for a live host.
 	HostAddresses []string
+	// HostExclusionRequired is set when the host the epoch ran on is lost and
+	// nobody vouched for its exclusion (HostLost, and Manual for a lost host),
+	// whether or not an address of it is known. An enforcer that cannot tell
+	// that the host is cut off then does not report Enforced, until an operator
+	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
+	// +optional
+	HostExclusionRequired bool
 }
 
 // FenceNetwork is the network part of a Fence.

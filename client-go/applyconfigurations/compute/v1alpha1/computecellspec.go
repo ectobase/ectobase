@@ -25,6 +25,13 @@ type ComputeCellSpecApplyConfiguration struct {
 	Revoked *bool `json:"revoked,omitempty"`
 	// FailureDomain is where the cell runs.
 	FailureDomain *CellFailureDomainApplyConfiguration `json:"failureDomain,omitempty"`
+	// HostRanges are the prefixes that the storage-network addresses of the
+	// cell's hosts are in. An address says by them which cell it is of: central
+	// fences a lost host of the cell at no other address, and what another cell
+	// states about an address in them counts for nothing. They are canonical,
+	// set at creation and never changed, and no two cells' overlap. A cell
+	// without any has no address that central can fence.
+	HostRanges []string `json:"hostRanges,omitempty"`
 }
 
 // ComputeCellSpecApplyConfiguration constructs a declarative configuration of the ComputeCellSpec type for use with
@@ -54,5 +61,15 @@ func (b *ComputeCellSpecApplyConfiguration) WithRevoked(value bool) *ComputeCell
 // If called multiple times, the FailureDomain field is set to the value of the last call.
 func (b *ComputeCellSpecApplyConfiguration) WithFailureDomain(value *CellFailureDomainApplyConfiguration) *ComputeCellSpecApplyConfiguration {
 	b.FailureDomain = value
+	return b
+}
+
+// WithHostRanges adds the given value to the HostRanges field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the HostRanges field.
+func (b *ComputeCellSpecApplyConfiguration) WithHostRanges(values ...string) *ComputeCellSpecApplyConfiguration {
+	for i := range values {
+		b.HostRanges = append(b.HostRanges, values[i])
+	}
 	return b
 }

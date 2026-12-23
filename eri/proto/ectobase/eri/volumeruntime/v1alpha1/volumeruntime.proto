@@ -334,6 +334,15 @@ message FenceRequest {
   // ends_delegation is set on central's Fence of a whole delegated range, and
   // only there. With delegation set too: InvalidArgument.
   ectobase.eri.core.v1alpha1.EndedDelegation ends_delegation = 6;
+  // host_exclusion_required: the fenced epoch ran on a host that is lost, and
+  // nobody vouched for its exclusion. A backend that cannot establish, from
+  // host_addresses or by what it knows itself, that no client of a fenced
+  // holder can write any more, answers FailedPrecondition with reason
+  // HOST_ADDRESSES_REQUIRED. It first does everything else, durably: the
+  // watermark, the end of the delegation, the holders it knows and the
+  // addresses it was given. Repeated without the field, after an operator
+  // confirmed the exclusion, the same call is OK.
+  bool host_exclusion_required = 7;
 }
 message FenceResponse {}
 
