@@ -428,54 +428,47 @@ running machines until the next sweep and inventory.
 
 ## Restoring central's database
 
-**Restoring central from an older backup is a disaster-recovery operation,
-and this version has no complete procedure for it.** A central that was
-only down and comes back with its data needs nothing: its cells go on.
+A central that was only down and comes back with its data needs nothing:
+its cells go on.
 
-Two guarantees differ here:
+**Restoring central's database from an older backup is a disaster-recovery
+operation.** Once it is activated, the restored central is authoritative
+([Who decides](architecture.md#who-decides)): a Machine it does not
+contain, because it was created after the backup, is shut down, and so is
+an execution it knows only in an earlier epoch. Nothing recognizes a
+restore, and no cell adopts or keeps such a VM on its own.
 
-- **Storage exclusion** does not depend on central's memory. The backends
-  keep their own records, and a volume's fences and delegations stand.
-- **Workload availability does.** Central is authoritative. An instance a
-  cell runs and the restored database does not contain, because it was
-  created or moved after the backup, looks deleted: the cell's broker
-  retires its copy, and **the running VM is stopped**. That is consistent:
-  central decides what runs. Nothing in the broker or in central recognizes
-  a restore, so it happens at once, unless you prevent it as below.
+| Resource of a Machine the restored central does not contain | What should happen | This version |
+|---|---|---|
+| running VM, instance in the cell | shut down, removed | the cell's broker deletes the copy, the host stops the VM |
+| ephemeral disk, host reservation | released after the teardown | released by the cell |
+| persistent volume | kept, as orphaned | kept at the backend; nothing lists it |
+| storage credential | revoked | **stays**, until an operator fences or removes it at the backend |
+| network attachment | withdrawn | **stays announced**, until an operator removes it at the provider |
+| IP and MAC address | released after the teardown or an exclusion | **stay leased**, so they are not reused |
 
-A volume created after the backup is unknown to central; its data stays at
-the backend. Epochs in the restored database may lie below those the
-backends have seen, which they refuse. The providers' own records (evpn's
-network leases, for example) are not in central's etcd: an address leased to
-such a VM stays taken until its lease is cleaned up. If you restore those
-records to an older state as well, an address may be given out again while
-a VM that is not stopped yet still uses it.
+The last three stay because a provider releases a grant when central
+deletes it, and the restored central never had it. That errs on the safe
+side: nothing is reused, but it needs cleaning up by hand.
 
-To keep such VMs until their ownership is decided, **suspend
-reconciliation before the restored API can be reached** by anything but
-you:
+The providers' records are not part of central's database. evpn keeps its
+leases and address claims in Kubernetes objects of its own, and checks
+them before it allocates; Ceph's are in the Ceph cluster. Restoring only
+central's database frees nothing there. If a provider's records are rolled
+back too, an address can be allocated again while a VM that is not stopped
+yet still uses it: do not create Machines before every cell has converged.
 
-1. Stop central's controller manager (`<release>-controller-manager`)
-   and the broker of **every** cell (`<release>-broker`, in the cell's
-   cluster): scale the Deployments to 0. A cell whose broker you cannot stop must not
-   reach the restored central.
-2. Restore central's database and start its apiservers.
-3. Establish ownership. For every cell, compare its `MachineInstance`s
-   with central's: a copy's label `runtime.ectobase.dev/central-uid` must
-   be the UID of the central instance of its name. A copy without such an
-   original is stopped as soon as that cell's broker runs. Compare the
-   volumes, the network allocations and the backends' records as well.
-4. Keep all of them stopped until each difference is resolved.
-
-While the brokers are stopped, running guests keep running, but cells
-lose their authority: nothing gated (a start, a new binding) goes ahead.
+**To preserve VMs created after the backup**, decide so before central is
+activated. Stop central's controller manager
+(`<release>-controller-manager`) and the broker of every cell
+(`<release>-broker`, in the cell's cluster) before the restored API can be
+reached, and keep a cell whose broker you cannot stop away from it. Then
+compare each cell's `MachineInstance`s with central's: a copy whose label
+`runtime.ectobase.dev/central-uid` is not the UID of the central instance
+of its name is shut down as soon as that cell's broker runs. Meanwhile
+running guests keep running, but nothing gated (a start, a new binding)
+goes ahead. There is no tool yet that adopts such an instance; controlled
+recovery is planned for [M6](roadmap.md#m6-engineering-preview).
 
 Do not delete a volume at a backend because the restored central does not
-know it. Where it is unclear who owns a volume, keep it, as an orphan,
-until someone decides.
-
-There is no tool yet that adopts a surviving instance into a restored
-central. Controlled recovery, in which central adopts or retires each
-surviving record before normal reconciliation resumes, is planned for
-[M6](roadmap.md#m6-engineering-preview). Until then, prefer a central
-database that does not have to be restored: run it replicated.
+know it: keep it until someone decides about it.

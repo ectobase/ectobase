@@ -305,6 +305,21 @@ flowchart TB
 
 A resource has one authoritative owner for each category of state. Copies are projections with explicit freshness and generation metadata, not competing sources of truth.
 
+### Who decides
+
+**Central decides what should exist. Cells decide how to execute what they have been delegated. Providers decide when resources can safely be reused.**
+
+Central owns desired state. A cell may continue executing its last accepted assignments while central is unavailable. Once communication with an authoritative central is restored, the cell converges to central's desired state, and executions without a valid assignment are retired. Persistent data without a known owner is retained for explicit administrative resolution. Resource identities (an address, a host reservation, write access) are reused only after confirmed release or effective exclusion.
+
+| Situation | Decision |
+|---|---|
+| Central unreachable | Preserve the existing execution |
+| Central reachable, assignment valid | Continue |
+| Central reachable, assignment absent or superseded | Retire the execution |
+| Central restored with older data and deliberately activated | Follow the restored desired state |
+
+Deciding to terminate a VM and confirming that its resources are safe to reuse are two steps. The first is central's; the second is the provider's, on evidence of the teardown or an exclusion at the backend.
+
 | State | Authoritative store | Central projection |
 |---|---|---|
 | Organizations, tenants, policy and quota | Central control plane | Authoritative records |
@@ -858,7 +873,7 @@ The host supplies evidence about local setup. Core does not judge a binding's co
 ## Invariants
 
 - No VM stops merely because it cannot reach a management server.
-- Missing desired state is not a deletion instruction; use explicit UID-bound tombstones/operations.
+- Desired state that is missing because central cannot be read, or only from a cache, is not a deletion instruction. An assignment that a live read of an authoritative central does not contain is retired ([Who decides](#who-decides)).
 - No active VM is registered to two host ownership epochs simultaneously; enforce at the effective fencing boundary, not just in a database.
 - No two owners may acquire a single-writer disk or exclusive PCI allocation.
 - No committed allocation is reclaimed because a management heartbeat expired.
@@ -867,7 +882,7 @@ The host supplies evidence about local setup. Core does not judge a binding's co
 
 Use storage fencing (e.g., enforced writer tokens where supported), network isolation and/or independent host fencing appropriate to the deployment. If fencing cannot be established, freeze failover for that instance. A database epoch alone cannot stop a disconnected QEMU process. Local autonomous restart on the same host is allowed only under documented restart policy and retained ownership.
 
-DR restores are especially sensitive: a restored database can be older than actual running allocations. Before re-enabling new allocation, isolate the failed authority, reconcile surviving hosts and external attachments, rebuild reservations, and issue a new fenced epoch. Backups cannot substitute for runtime ownership verification.
+DR restores are especially sensitive: a restored database can be older than actual running allocations (for central: [Restoring central's database](operations.md#restoring-centrals-database)). Before re-enabling new allocation, isolate the failed authority, reconcile surviving hosts and external attachments, rebuild reservations, and issue a new fenced epoch. Backups cannot substitute for runtime ownership verification.
 
 ## Network and storage independence
 
