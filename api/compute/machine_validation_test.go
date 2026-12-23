@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -616,6 +617,46 @@ func TestValidateMachineUpdateKeepsTheAttemptID(t *testing.T) {
 			m, old := validMachine(), validMachine()
 			m.Status.Epoch, old.Status.Epoch = 2, 2
 			m.Status.Migration, old.Status.Migration = tt.new, tt.old
+			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
+
+// TestValidateMachineDelegation: every epoch a cell may have used is below
+// the next one central hands out, whatever order the writes take.
+func TestValidateMachineDelegation(t *testing.T) {
+	st := func(epoch, upTo, execution int64) MachineStatus {
+		return MachineStatus{Epoch: epoch, DelegatedUpToEpoch: upTo, ExecutionEpoch: execution}
+	}
+	for _, tt := range []struct {
+		name     string
+		old, new MachineStatus
+		wantErr  string
+	}{
+		{name: "first epoch, delegated", old: st(0, 0, 0), new: st(1, 1001, 0)},
+		{name: "first epoch, not delegated", old: st(0, 0, 0), new: st(1, 0, 0)},
+		{name: "the cell reports an execution", old: st(1, 1001, 0), new: st(1, 1001, 4)},
+		{name: "the next range", old: st(1, 1001, 4), new: st(1002, 2002, 4)},
+		{name: "no longer delegated", old: st(1, 1001, 4), new: st(1002, 1001, 0)},
+		{name: "the epoch after that", old: st(1002, 1001, 0), new: st(1003, 1001, 0)},
+		{name: "delegated later", old: st(3, 0, 0), new: st(4, 1004, 0)},
+		{name: "an epoch of the range", old: st(1, 1001, 4), new: st(2, 1002, 0), wantErr: "status.epoch: Invalid value"},
+		{name: "the last epoch of the range", old: st(1, 1001, 4), new: st(1001, 2001, 0), wantErr: "status.epoch: Invalid value"},
+		{name: "the range dropped", old: st(1, 1001, 4), new: st(1, 0, 0), wantErr: "status.delegatedUpToEpoch: Invalid value"},
+		{name: "the range dropped with a new epoch", old: st(1, 1001, 4), new: st(1002, 0, 0), wantErr: "status.delegatedUpToEpoch: Invalid value"},
+		{name: "a running epoch delegated", old: st(1, 0, 0), new: st(1, 1001, 0), wantErr: "status.delegatedUpToEpoch: Forbidden"},
+		{name: "a short range", old: st(0, 0, 0), new: st(1, 1000, 0), wantErr: "status.delegatedUpToEpoch: Invalid value"},
+		{name: "an empty range", old: st(0, 0, 0), new: st(1, 1, 0), wantErr: "status.delegatedUpToEpoch: Invalid value"},
+		{name: "a negative range", old: st(0, 0, 0), new: st(1, -1, 0), wantErr: "status.delegatedUpToEpoch: Invalid value"},
+		{name: "a range without an epoch", old: st(0, 0, 0), new: st(0, 1000, 0), wantErr: "status.delegatedUpToEpoch: Invalid value"},
+		{name: "the last range", old: st(1, 0, 0), new: st(math.MaxUint32-1000, math.MaxUint32, 0)},
+		{name: "a range above 32 bits", old: st(1, 0, 0), new: st(math.MaxUint32-999, math.MaxUint32+1, 0), wantErr: "status.delegatedUpToEpoch: Invalid value"},
+		{name: "an execution above the range", old: st(1, 1001, 0), new: st(1, 1001, 1002), wantErr: "status.executionEpoch: Invalid value"},
+		{name: "an execution without a range", old: st(1, 0, 0), new: st(1, 0, 1), wantErr: "status.executionEpoch: Invalid value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			old, m := validMachine(), validMachine()
+			old.Status, m.Status = tt.old, tt.new
 			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
 		})
 	}

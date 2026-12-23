@@ -40,6 +40,13 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, validateHostBindingUpdate(o.Status.HostBinding, prev.Status.HostBinding)...)
 	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, spec.Child("cellRef"))...)
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
+	errs = append(errs, validateGrantDelegationUpdate(o.Spec.Delegation, prev.Spec.Delegation, o.Spec.AssignmentRef, prev.Spec.AssignmentRef)...)
+	if o.Spec.Delegation != nil || o.Spec.AssignmentRef != nil {
+		// Its epoch and interface name what is delegated, and its attachment
+		// at the backend.
+		errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
+		errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Interface, prev.Spec.Interface, spec.Child("interface"))...)
+	}
 	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)
 	return errs
 }
@@ -47,7 +54,17 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 func (o *NetworkAttachment) validate() field.ErrorList {
 	errs := append(o.validateStatus(), o.validatePins()...)
 	errs = append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
+	errs = append(errs, o.validateDelegation()...)
 	return append(errs, validateInstanceUID(o.Spec.InstanceUID)...)
+}
+
+func (o *NetworkAttachment) validateDelegation() field.ErrorList {
+	return validateGrantDelegation(grantDelegation{
+		delegation: o.Spec.Delegation, ref: o.Spec.AssignmentRef, epoch: o.Spec.Epoch, limit: MaxDelegatedMachineEpoch,
+		mode: o.Spec.Mode, cellRef: o.Spec.CellRef, promoted: o.Status.PromotedEpoch, labels: o.Labels, annotations: o.Annotations,
+		held: map[string]bool{"hostBinding": o.Status.HostBinding != nil, "binding": o.Status.Binding != nil,
+			"committedBinding": o.Status.CommittedBinding != nil, "committedEpoch": o.Status.CommittedEpoch != 0},
+	})
 }
 
 // validatePins checks what the grant pinned of its class: a plugin by

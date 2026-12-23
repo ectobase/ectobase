@@ -27,6 +27,14 @@ type FenceSpecApplyConfiguration struct {
 	// Fence covers the grants of those burned epochs too, a migration target
 	// a recovery cut short above all, and fences no network above it.
 	BurnedUpToEpoch *int64 `json:"burnedUpToEpoch,omitempty"`
+	// DelegatedUpToEpoch, when set, is the end of the range delegated after
+	// Epoch: central's Fence of an assignment covers the whole range, for the
+	// network and for each volume, and ends the delegation at every backend.
+	DelegatedUpToEpoch *int64 `json:"delegatedUpToEpoch,omitempty"`
+	// AssignmentRef, when set, says the Fence is a cell's: it fences one
+	// execution of that assignment, at Epoch, and never ends the delegation.
+	// It is set on every Fence served by a cell, and on none of central's.
+	AssignmentRef *AssignmentReferenceApplyConfiguration `json:"assignmentRef,omitempty"`
 	// Network fences the Machine's interfaces up to Epoch, or up to the
 	// epoch of a burned migration target above it that the epoch's recovery
 	// cuts off too, at most BurnedUpToEpoch.
@@ -88,6 +96,22 @@ func (b *FenceSpecApplyConfiguration) WithReason(value runtimev1alpha1.FenceReas
 // If called multiple times, the BurnedUpToEpoch field is set to the value of the last call.
 func (b *FenceSpecApplyConfiguration) WithBurnedUpToEpoch(value int64) *FenceSpecApplyConfiguration {
 	b.BurnedUpToEpoch = &value
+	return b
+}
+
+// WithDelegatedUpToEpoch sets the DelegatedUpToEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DelegatedUpToEpoch field is set to the value of the last call.
+func (b *FenceSpecApplyConfiguration) WithDelegatedUpToEpoch(value int64) *FenceSpecApplyConfiguration {
+	b.DelegatedUpToEpoch = &value
+	return b
+}
+
+// WithAssignmentRef sets the AssignmentRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AssignmentRef field is set to the value of the last call.
+func (b *FenceSpecApplyConfiguration) WithAssignmentRef(value *AssignmentReferenceApplyConfiguration) *FenceSpecApplyConfiguration {
+	b.AssignmentRef = value
 	return b
 }
 

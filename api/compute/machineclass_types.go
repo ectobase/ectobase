@@ -29,6 +29,12 @@ type MachineClassRecovery struct {
 	// Policy is empty or one of FenceAndRecover, Wait and Manual; empty means
 	// FenceAndRecover.
 	Policy RecoveryPolicy
+	// Delegated asks that a Machine's cell recover and move it among its
+	// hosts by itself, with or without central. Every persistent volume and
+	// every network of the Machine must support delegation, and at least one
+	// volume be persistent; otherwise the Machine does not start and says
+	// why (DelegationReady). Such a Machine never migrates live.
+	Delegated bool
 }
 
 // MachineClassMigration is how Machines of the class may migrate.

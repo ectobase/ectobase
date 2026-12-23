@@ -42,6 +42,12 @@ type MachineInstanceSpec struct {
 	// Volumes are the machine's disks, in the Machine's order. The first
 	// entry is the boot volume.
 	Volumes []InstanceVolume
+	// Delegation is the range of Machine epochs an assignment's cell may use:
+	// required on role Assignment, forbidden on any other. Immutable.
+	Delegation *EpochDelegation
+	// AssignmentRef is the assignment an execution belongs to: required on
+	// role Execution, forbidden on any other. Immutable.
+	AssignmentRef *AssignmentReference
 }
 
 // InstanceInterface links an interface to its NetworkAttachment.
@@ -82,7 +88,16 @@ type MachineInstanceStatus struct {
 	// kept once the Host is gone. The Fence of the instance's epoch
 	// fences them when that host is lost.
 	HostAddresses []string
-	Conditions    []metav1.Condition
+	// Delegation is, on an assignment, the state of its delegation; absent
+	// means Preparing. Central writes it: the instance controller Active, the
+	// lifecycle controller Revoking and Revoked.
+	Delegation *InstanceDelegationStatus
+	// Execution is, on an assignment, the execution that runs its Machine.
+	// On the cell's copy it is the authoritative record, written by the cell's
+	// controller manager alone; on the central assignment it is the broker's
+	// report of it, from which nothing is decided.
+	Execution  *InstanceExecution
+	Conditions []metav1.Condition
 }
 
 // HostCapabilityLiveMigration is the host capability, in a central

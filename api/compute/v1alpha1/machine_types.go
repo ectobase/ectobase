@@ -226,6 +226,15 @@ type MachineStatus struct {
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	// +optional
 	Epoch int64 `json:"epoch,omitempty"`
+	// DelegatedUpToEpoch is the end of the last range of epochs that was
+	// delegated to a cell: epoch+1000 while the current epoch is an
+	// assignment. It never goes down, and the next epoch is above it.
+	// +optional
+	DelegatedUpToEpoch int64 `json:"delegatedUpToEpoch,omitempty"`
+	// ExecutionEpoch is the epoch at which the cell of a delegated Machine
+	// last reported to run it. It is an observation.
+	// +optional
+	ExecutionEpoch int64 `json:"executionEpoch,omitempty"`
 	// Migration is the lifecycle controller's account of the Machine's
 	// migration; nil until the Machine was first asked to migrate.
 	// +optional
@@ -234,6 +243,8 @@ type MachineStatus struct {
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and
 	// Migration, written by the lifecycle controller while it migrates it.
+	// DelegationReady and LocalEpochsAvailable are written by the instance
+	// controller for a Machine whose class asks for local recovery.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

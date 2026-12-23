@@ -43,6 +43,14 @@ type FenceSpec struct {
 	// Fence was made). The Fence covers the grants of those burned epochs
 	// too, and fences no network above it.
 	BurnedUpToEpoch int64
+	// DelegatedUpToEpoch, when set, is the end of the range delegated after
+	// Epoch: central's Fence of an assignment covers the whole range, for the
+	// network and for each volume, and ends the delegation at every backend.
+	DelegatedUpToEpoch int64
+	// AssignmentRef, when set, says the Fence is a cell's: it fences one
+	// execution of that assignment, at Epoch, and never ends the delegation.
+	// It is set on every Fence served by a cell, and on none of central's.
+	AssignmentRef *AssignmentReference
 	// Network fences the Machine's interfaces up to Epoch, or up to a burned
 	// epoch's, at most BurnedUpToEpoch.
 	Network *FenceNetwork

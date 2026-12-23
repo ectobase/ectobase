@@ -113,6 +113,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.AllocationQuarantineApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("AllocationResources"):
 		return &applyconfigurationsruntimev1alpha1.AllocationResourcesApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("AssignmentReference"):
+		return &applyconfigurationsruntimev1alpha1.AssignmentReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellAuthority"):
 		return &applyconfigurationsruntimev1alpha1.CellAuthorityApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CellConfiguration"):
@@ -135,6 +137,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.CentralEndpointApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("EpochDelegation"):
+		return &applyconfigurationsruntimev1alpha1.EpochDelegationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Fence"):
 		return &applyconfigurationsruntimev1alpha1.FenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceEnforcerStatus"):
@@ -155,6 +159,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.ForeignMachineApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ForeignUsage"):
 		return &applyconfigurationsruntimev1alpha1.ForeignUsageApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("GrantAssignmentReference"):
+		return &applyconfigurationsruntimev1alpha1.GrantAssignmentReferenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Host"):
 		return &applyconfigurationsruntimev1alpha1.HostApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostAllocation"):
@@ -183,6 +189,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.InstanceClassApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceClassMigration"):
 		return &applyconfigurationsruntimev1alpha1.InstanceClassMigrationApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceDelegationStatus"):
+		return &applyconfigurationsruntimev1alpha1.InstanceDelegationStatusApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceExecution"):
+		return &applyconfigurationsruntimev1alpha1.InstanceExecutionApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceInterface"):
 		return &applyconfigurationsruntimev1alpha1.InstanceInterfaceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceMigration"):

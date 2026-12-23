@@ -26,10 +26,10 @@ import (
 // no list places.
 var (
 	instanceSpecFields = []string{"machineRef", "epoch", "role", "power", "class", "cellSelector", "cellRef", "previousCellRef",
-		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes"} // not hostRef: the cell scheduler's
+		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes", "delegation"} // not hostRef: the cell scheduler's; not assignmentRef: central has none
 	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "cellRef",
-		"epoch", "mode", "pluginRef", "selectors", "deviceKinds", "liveMigration", "hostFencing"}
-	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef"}
+		"epoch", "mode", "pluginRef", "selectors", "deviceKinds", "liveMigration", "hostFencing", "delegation"} // not assignmentRef: an execution's
+	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef", "delegation"}
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"committedBinding", "conditions"} // not binding: the computelet's; not hostBinding: central's only
 	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch",

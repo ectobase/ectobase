@@ -51,6 +51,13 @@ type NetworkAttachmentSpecApplyConfiguration struct {
 	// HostFencing is the class's, pinned with PluginRef; empty means
 	// Required. Immutable.
 	HostFencing *runtimev1alpha1.HostFencing `json:"hostFencing,omitempty"`
+	// Delegation is the range of Machine epochs a cell may use after
+	// this grant's own: set on every grant of an assignment, which no host
+	// ever holds, and on no other. Immutable.
+	Delegation *EpochDelegationApplyConfiguration `json:"delegation,omitempty"`
+	// AssignmentRef is set on every grant of an execution, and on no other:
+	// the assignment, and its grant this one derives from. Immutable.
+	AssignmentRef *GrantAssignmentReferenceApplyConfiguration `json:"assignmentRef,omitempty"`
 }
 
 // NetworkAttachmentSpecApplyConfiguration constructs a declarative configuration of the NetworkAttachmentSpec type for use with
@@ -175,5 +182,21 @@ func (b *NetworkAttachmentSpecApplyConfiguration) WithLiveMigration(value bool) 
 // If called multiple times, the HostFencing field is set to the value of the last call.
 func (b *NetworkAttachmentSpecApplyConfiguration) WithHostFencing(value runtimev1alpha1.HostFencing) *NetworkAttachmentSpecApplyConfiguration {
 	b.HostFencing = &value
+	return b
+}
+
+// WithDelegation sets the Delegation field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Delegation field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithDelegation(value *EpochDelegationApplyConfiguration) *NetworkAttachmentSpecApplyConfiguration {
+	b.Delegation = value
+	return b
+}
+
+// WithAssignmentRef sets the AssignmentRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AssignmentRef field is set to the value of the last call.
+func (b *NetworkAttachmentSpecApplyConfiguration) WithAssignmentRef(value *GrantAssignmentReferenceApplyConfiguration) *NetworkAttachmentSpecApplyConfiguration {
+	b.AssignmentRef = value
 	return b
 }

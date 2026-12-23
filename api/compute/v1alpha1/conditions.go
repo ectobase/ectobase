@@ -66,6 +66,51 @@ const (
 )
 
 const (
+	// ConditionDelegationReady reports, on a Machine whose class asks for
+	// local recovery (spec.recovery.delegated), whether its current epoch is
+	// delegated to its cell; it is absent otherwise. While it is False the
+	// Machine does not start, or a delegation is being ended; it never falls
+	// back to recovery by central. The message names the volume or interface
+	// and its provider.
+	//
+	// A volume or interface added later that cannot be delegated is not
+	// added, and does not change this condition: VolumesReady or NetworkReady
+	// is False with ReasonProviderDoesNotSupportDelegation.
+	ConditionDelegationReady = "DelegationReady"
+	// ReasonDelegated (True): every backend holds the delegation, and the
+	// assignment is Active.
+	ReasonDelegated = "Delegated"
+	// ReasonDelegationPreparing: the assignment exists, and a backend has not
+	// accepted its delegation yet; the message gives the grant's reason
+	// (its Delegated condition).
+	ReasonDelegationPreparing = "DelegationPreparing"
+	// ReasonDelegationRevoking: central ends the delegation, to move the
+	// Machine away from its cell or to delete it, and a backend has not
+	// confirmed it yet.
+	ReasonDelegationRevoking = "DelegationRevoking"
+	// ReasonProviderDoesNotSupportDelegation: the provider of a persistent
+	// volume or an interface does not advertise the delegation capability.
+	// No instance is created until it does, or the Machine or its class
+	// changes.
+	ReasonProviderDoesNotSupportDelegation = "ProviderDoesNotSupportDelegation"
+	// ReasonNoPersistentVolume: the Machine has no persistent volume, so
+	// nothing would keep two executions of it apart.
+	ReasonNoPersistentVolume = "NoPersistentVolume"
+	// ReasonIntegrityIncident: a provider reports an open integrity incident.
+	// (One that is not ready is ReasonProviderUnavailable, one that does not
+	// run ReasonNoProvider.)
+	ReasonIntegrityIncident = "IntegrityIncident"
+	// ReasonEpochsExhausted: the Machine's or a Volume's epochs leave no room
+	// for another range (MaxDelegatedMachineEpoch, MaxDelegatedVolumeEpoch).
+	ReasonEpochsExhausted = "EpochsExhausted"
+
+	// ConditionLocalEpochsAvailable is that of the current assignment (the
+	// runtime API's), with its reason and message, unchanged; absent while
+	// the current epoch is not delegated.
+	ConditionLocalEpochsAvailable = "LocalEpochsAvailable"
+)
+
+const (
 	// FinalizerCellProtection holds a ComputeCell until it is Retired and
 	// empty (cell-controllers spec §3.6).
 	FinalizerCellProtection = "compute.ectobase.dev/cell-protection"

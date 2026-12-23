@@ -79,6 +79,19 @@ func TestValidateMachineClass(t *testing.T) {
 		{name: "offline only", mutate: func(c *MachineClass) {
 			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
 		}},
+		{name: "delegated", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Delegated: true} }},
+		{name: "delegated, with a policy, offline only", mutate: func(c *MachineClass) {
+			c.Spec.Recovery = &MachineClassRecovery{Delegated: true, Policy: RecoveryPolicyWait}
+			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
+		}},
+		{
+			name: "delegated and live",
+			mutate: func(c *MachineClass) {
+				c.Spec.Recovery = &MachineClassRecovery{Delegated: true}
+				c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline, MigrationModeLive}}
+			},
+			wantErr: "spec.migration.modes: Forbidden",
+		},
 		{name: "never migrates", mutate: func(c *MachineClass) { c.Spec.Migration = &MachineClassMigration{} }},
 		{
 			name: "Auto is no class mode",

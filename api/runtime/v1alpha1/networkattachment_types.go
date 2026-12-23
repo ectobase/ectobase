@@ -72,6 +72,15 @@ type NetworkAttachmentSpec struct {
 	// Required. Immutable.
 	// +optional
 	HostFencing HostFencing `json:"hostFencing,omitempty"`
+	// Delegation is the range of Machine epochs a cell may use after
+	// this grant's own: set on every grant of an assignment, which no host
+	// ever holds, and on no other. Immutable.
+	// +optional
+	Delegation *EpochDelegation `json:"delegation,omitempty"`
+	// AssignmentRef is set on every grant of an execution, and on no other:
+	// the assignment, and its grant this one derives from. Immutable.
+	// +optional
+	AssignmentRef *GrantAssignmentReference `json:"assignmentRef,omitempty"`
 }
 
 // RequiresHostFencing reports whether the grant needs a plugin that can cut

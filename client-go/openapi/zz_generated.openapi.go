@@ -72,6 +72,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.AllocationInterface{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_AllocationInterface(ref),
 		runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_AllocationQuarantine(ref),
 		runtimev1alpha1.AllocationResources{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_AllocationResources(ref),
+		runtimev1alpha1.AssignmentReference{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_AssignmentReference(ref),
 		runtimev1alpha1.CELSelector{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CELSelector(ref),
 		runtimev1alpha1.CellAuthority{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_CellAuthority(ref),
 		runtimev1alpha1.CellConfiguration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_CellConfiguration(ref),
@@ -85,6 +86,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.CellRestore{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CellRestore(ref),
 		runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
+		runtimev1alpha1.EpochDelegation{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
 		runtimev1alpha1.FenceList{}.OpenAPIModelName():                     schema_ectobase_api_runtime_v1alpha1_FenceList(ref),
@@ -96,6 +98,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.ForeignAttachment{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ForeignAttachment(ref),
 		runtimev1alpha1.ForeignMachine{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_ForeignMachine(ref),
 		runtimev1alpha1.ForeignUsage{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_ForeignUsage(ref),
+		runtimev1alpha1.GrantAssignmentReference{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_GrantAssignmentReference(ref),
 		runtimev1alpha1.Host{}.OpenAPIModelName():                          schema_ectobase_api_runtime_v1alpha1_Host(ref),
 		runtimev1alpha1.HostAllocation{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostAllocation(ref),
 		runtimev1alpha1.HostAllocationList{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostAllocationList(ref),
@@ -113,6 +116,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.HostStatus{}.OpenAPIModelName():                    schema_ectobase_api_runtime_v1alpha1_HostStatus(ref),
 		runtimev1alpha1.InstanceClass{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref),
 		runtimev1alpha1.InstanceClassMigration{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_InstanceClassMigration(ref),
+		runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_InstanceDelegationStatus(ref),
+		runtimev1alpha1.InstanceExecution{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref),
 		runtimev1alpha1.InstanceInterface{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref),
 		runtimev1alpha1.InstanceMigration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref),
 		runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref),
@@ -1316,6 +1321,13 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref common.Refere
 							Format:      "",
 						},
 					},
+					"delegated": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Delegated asks that a Machine's cell recover and move it among its hosts by itself, with or without central. Every persistent volume and every network of the Machine must support delegation, and at least one volume be persistent; otherwise the Machine does not start and says why (DelegationReady). Such a Machine never migrates live.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
@@ -1677,6 +1689,20 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Format:      "int64",
 						},
 					},
+					"delegatedUpToEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DelegatedUpToEpoch is the end of the last range of epochs that was delegated to a cell: epoch+1000 while the current epoch is an assignment. It never goes down, and the next epoch is above it.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"executionEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ExecutionEpoch is the epoch at which the cell of a delegated Machine last reported to run it. It is an observation.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 					"migration": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Migration is the lifecycle controller's account of the Machine's migration; nil until the Machine was first asked to migrate.",
@@ -1693,7 +1719,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions holds VolumesReady, written by the instance controller, Recovery, written by the lifecycle controller while it recovers the Machine from a lost host or cell or on the recover annotation, and Migration, written by the lifecycle controller while it migrates it.",
+							Description: "Conditions holds VolumesReady, written by the instance controller, Recovery, written by the lifecycle controller while it recovers the Machine from a lost host or cell or on the recover annotation, and Migration, written by the lifecycle controller while it migrates it. DelegationReady and LocalEpochsAvailable are written by the instance controller for a Machine whose class asks for local recovery.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2635,6 +2661,35 @@ func schema_ectobase_api_runtime_v1alpha1_AllocationResources(ref common.Referen
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_AssignmentReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AssignmentReference names the assignment a cell's own object belongs to: the instance of role Assignment in the same namespace.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UID is the central instance's UID, which is the identity of the delegation at every backend: not that of the cell's copy.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name", "uid"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_CELSelector(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3156,6 +3211,28 @@ func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCa
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "EpochDelegation is the range of epochs a cell may use after the epoch of the object that carries it: spec.epoch+1 to UpToEpoch. The epoch itself is never used by anyone.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"upToEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UpToEpoch is the last epoch of the range: spec.epoch+DelegatedEpochs.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+				},
+				Required: []string{"upToEpoch"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_Fence(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3428,6 +3505,19 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							Format:      "int64",
 						},
 					},
+					"delegatedUpToEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DelegatedUpToEpoch, when set, is the end of the range delegated after Epoch: central's Fence of an assignment covers the whole range, for the network and for each volume, and ends the delegation at every backend.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"assignmentRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AssignmentRef, when set, says the Fence is a cell's: it fences one execution of that assignment, at Epoch, and never ends the delegation. It is set on every Fence served by a cell, and on none of central's.",
+							Ref:         ref(runtimev1alpha1.AssignmentReference{}.OpenAPIModelName()),
+						},
+					},
 					"network": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Network fences the Machine's interfaces up to Epoch, or up to the epoch of a burned migration target above it that the epoch's recovery cuts off too, at most BurnedUpToEpoch.",
@@ -3495,7 +3585,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.FenceNetwork{}.OpenAPIModelName(), runtimev1alpha1.FenceVolume{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName()},
+			runtimev1alpha1.AssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.FenceNetwork{}.OpenAPIModelName(), runtimev1alpha1.FenceVolume{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName()},
 	}
 }
 
@@ -3716,6 +3806,43 @@ func schema_ectobase_api_runtime_v1alpha1_ForeignUsage(ref common.ReferenceCallb
 						},
 					},
 				},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_GrantAssignmentReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "GrantAssignmentReference is an AssignmentReference of an execution's grant, with the assignment's grant it derives from.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UID is the central instance's UID (AssignmentReference).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"grantUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "GrantUID is the UID of the assignment's central grant of the same volume or interface.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name", "uid", "grantUID"},
 			},
 		},
 	}
@@ -4722,6 +4849,65 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceClassMigration(ref common.Refe
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_InstanceDelegationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceDelegationStatus is the state of an assignment's delegation over all its backends.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"phase": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Phase is written by central, and delivered to the cell by the broker.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"revokeReason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RevokeReason is the reason of the Fence that ends the delegation: CellLost, Manual or Migration. It is set with Revoking, and never changes. Empty with Revoking: the assignment is deleted, and the release of its grants ends it; a Fence may still be needed, which then sets it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"phase"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceExecution is the cell's record of the execution that runs an assignment's Machine.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"epoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Epoch is the epoch of the current execution, in the assignment's range. It only rises, and never goes: the cell moves the Machine by raising it, once the Fence of the epoch before is Complete.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"hostRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostRef is the host the execution was last seen bound to. It is a report: every decision reads the execution's own spec.hostRef.",
+							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"epoch"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -5236,12 +5422,24 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 							},
 						},
 					},
+					"delegation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Delegation is the range of Machine epochs an assignment's cell may use: required on role Assignment, forbidden on any other. Immutable.",
+							Ref:         ref(runtimev1alpha1.EpochDelegation{}.OpenAPIModelName()),
+						},
+					},
+					"assignmentRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AssignmentRef is the assignment an execution belongs to: required on role Execution, forbidden on any other. Immutable.",
+							Ref:         ref(runtimev1alpha1.AssignmentReference{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"machineRef", "epoch", "role", "class"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.AssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.EpochDelegation{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -5323,6 +5521,18 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							},
 						},
 					},
+					"delegation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Delegation is, on an assignment, the state of its delegation; absent means Preparing. Central writes it: the instance controller Active, the lifecycle controller Revoking and Revoked.",
+							Ref:         ref(runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName()),
+						},
+					},
+					"execution": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Execution is, on an assignment, the execution that runs its Machine. On the cell's copy it is the authoritative record, written by the cell's controller manager alone; on the central assignment it is the broker's report of it, from which nothing is decided.",
+							Ref:         ref(runtimev1alpha1.InstanceExecution{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -5347,7 +5557,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceExecution{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -5599,12 +5809,24 @@ func schema_ectobase_api_runtime_v1alpha1_NetworkAttachmentSpec(ref common.Refer
 							Format:      "",
 						},
 					},
+					"delegation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Delegation is the range of Machine epochs a cell may use after this grant's own: set on every grant of an assignment, which no host ever holds, and on no other. Immutable.",
+							Ref:         ref(runtimev1alpha1.EpochDelegation{}.OpenAPIModelName()),
+						},
+					},
+					"assignmentRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AssignmentRef is set on every grant of an execution, and on no other: the assignment, and its grant this one derives from. Immutable.",
+							Ref:         ref(runtimev1alpha1.GrantAssignmentReference{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"className", "instanceName", "instanceUID", "interface", "epoch", "mode"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
+			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.EpochDelegation{}.OpenAPIModelName(), runtimev1alpha1.GrantAssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), runtimev1alpha1.TypedObjectReference{}.OpenAPIModelName(), runtime.RawExtension{}.OpenAPIModelName()},
 	}
 }
 
@@ -6376,12 +6598,24 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref common.Refere
 							Ref:         ref(runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()),
 						},
 					},
+					"delegation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Delegation is the range of volume epochs a cell may use after this grant's own: set on every grant of an assignment, which no host ever holds, and on no other. Immutable.",
+							Ref:         ref(runtimev1alpha1.EpochDelegation{}.OpenAPIModelName()),
+						},
+					},
+					"assignmentRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AssignmentRef is set on every grant of an execution, and on no other: the assignment, and its grant this one derives from. Immutable.",
+							Ref:         ref(runtimev1alpha1.GrantAssignmentReference{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"volumeRef", "instanceName", "instanceUID", "volume", "epoch", "mode"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()},
+			runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.EpochDelegation{}.OpenAPIModelName(), runtimev1alpha1.GrantAssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()},
 	}
 }
 

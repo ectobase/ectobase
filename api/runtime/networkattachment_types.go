@@ -61,6 +61,13 @@ type NetworkAttachmentSpec struct {
 	// HostFencing is the class's, pinned with PluginRef; empty means
 	// Required. Immutable.
 	HostFencing HostFencing
+	// Delegation is the range of Machine epochs a cell may use after
+	// this grant's own: set on every grant of an assignment, which no host
+	// ever holds, and on no other. Immutable.
+	Delegation *EpochDelegation
+	// AssignmentRef is set on every grant of an execution, and on no other:
+	// the assignment, and its grant this one derives from. Immutable.
+	AssignmentRef *GrantAssignmentReference
 }
 
 // PluginName is the name of the plugin that serves the grant, "" when it

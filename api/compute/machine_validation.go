@@ -16,6 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase/api/internal/delegation"
 )
 
 // MaxMachineInterfaces is the most interfaces a Machine has: its instance
@@ -42,6 +44,7 @@ func (o *Machine) ValidateUpdate(_ context.Context, old runtime.Object) field.Er
 	if prev, ok := old.(*Machine); ok {
 		errs = append(errs, validateBootVolumeUpdate(o, prev)...)
 		errs = append(errs, validateEpochUpdate(o, prev)...)
+		errs = append(errs, validateDelegatedUpdate(o, prev)...)
 		errs = append(errs, validateLastAttemptUpdate(o, prev)...)
 		errs = append(errs, validateAttemptStart(o, prev)...)
 		errs = append(errs, validateAttemptIDUpdate(o, prev)...)
@@ -58,6 +61,45 @@ func validateEpochUpdate(m, old *Machine) field.ErrorList {
 	if m.Status.Epoch < old.Status.Epoch {
 		return field.ErrorList{field.Invalid(field.NewPath("status", "epoch"), m.Status.Epoch,
 			fmt.Sprintf("may not decrease below %d", old.Status.Epoch))}
+	}
+	return nil
+}
+
+// validateDelegated checks the epochs the Machine's status names of a
+// delegation: the range is the current epoch's, or one of an earlier epoch.
+func validateDelegated(m *Machine) field.ErrorList {
+	status := field.NewPath("status")
+	st, p := m.Status, status.Child("delegatedUpToEpoch")
+	var errs field.ErrorList
+	switch end, err := delegation.RangeEnd(st.Epoch, delegation.MaxMachineEpoch); {
+	case st.DelegatedUpToEpoch < 0:
+		errs = append(errs, field.Invalid(p, st.DelegatedUpToEpoch, "must not be negative"))
+	case st.DelegatedUpToEpoch == 0 || st.DelegatedUpToEpoch < st.Epoch:
+	case err != nil:
+		errs = append(errs, field.Invalid(p, st.DelegatedUpToEpoch, err.Error()))
+	case st.DelegatedUpToEpoch != end:
+		errs = append(errs, field.Invalid(p, st.DelegatedUpToEpoch, fmt.Sprintf("must be status.epoch+%d, %d, or below status.epoch", delegation.Epochs, end)))
+	}
+	if e := st.ExecutionEpoch; e < 0 || e > max(0, st.DelegatedUpToEpoch) {
+		errs = append(errs, field.Invalid(status.Child("executionEpoch"), e, "must be an epoch of a delegated range (status.delegatedUpToEpoch)"))
+	}
+	return errs
+}
+
+// validateDelegatedUpdate keeps every epoch a cell may have used from being
+// handed out again: the end of the last range never goes down, a new epoch is
+// above it, and a range is taken only with a new epoch, in one write.
+func validateDelegatedUpdate(m, old *Machine) field.ErrorList {
+	status := field.NewPath("status")
+	p := status.Child("delegatedUpToEpoch")
+	was, now := old.Status.DelegatedUpToEpoch, m.Status.DelegatedUpToEpoch
+	switch {
+	case now < was:
+		return field.ErrorList{field.Invalid(p, now, fmt.Sprintf("may not decrease below %d", was))}
+	case m.Status.Epoch != old.Status.Epoch && m.Status.Epoch <= was:
+		return field.ErrorList{field.Invalid(status.Child("epoch"), m.Status.Epoch, fmt.Sprintf("must be above %d, the last epoch delegated to a cell", was))}
+	case m.Status.Epoch == old.Status.Epoch && now != was:
+		return field.ErrorList{field.Forbidden(p, "is set only with a new status.epoch")}
 	}
 	return nil
 }
@@ -134,6 +176,7 @@ func validateMachine(m *Machine) field.ErrorList {
 
 	errs = append(errs, ValidateMachineAnnotations(m.Annotations, field.NewPath("metadata", "annotations"))...)
 	errs = append(errs, validateMigrationStatus(m)...)
+	errs = append(errs, validateDelegated(m)...)
 	return errs
 }
 

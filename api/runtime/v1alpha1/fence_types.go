@@ -56,6 +56,16 @@ type FenceSpec struct {
 	// a recovery cut short above all, and fences no network above it.
 	// +optional
 	BurnedUpToEpoch int64 `json:"burnedUpToEpoch,omitempty"`
+	// DelegatedUpToEpoch, when set, is the end of the range delegated after
+	// Epoch: central's Fence of an assignment covers the whole range, for the
+	// network and for each volume, and ends the delegation at every backend.
+	// +optional
+	DelegatedUpToEpoch int64 `json:"delegatedUpToEpoch,omitempty"`
+	// AssignmentRef, when set, says the Fence is a cell's: it fences one
+	// execution of that assignment, at Epoch, and never ends the delegation.
+	// It is set on every Fence served by a cell, and on none of central's.
+	// +optional
+	AssignmentRef *AssignmentReference `json:"assignmentRef,omitempty"`
 	// Network fences the Machine's interfaces up to Epoch, or up to the
 	// epoch of a burned migration target above it that the epoch's recovery
 	// cuts off too, at most BurnedUpToEpoch.

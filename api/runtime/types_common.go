@@ -17,6 +17,13 @@ type Role string
 const (
 	RoleActive          Role = "Active"
 	RoleMigrationTarget Role = "MigrationTarget"
+	// RoleAssignment is central's instance of a Machine it handed to a cell:
+	// it runs on no host. Its cell runs the Machine as executions, in the
+	// epochs spec.delegation gives it.
+	RoleAssignment Role = "Assignment"
+	// RoleExecution is an instance a cell created of an assignment it holds,
+	// at one epoch of its range: it runs the Machine on a host of the cell.
+	RoleExecution Role = "Execution"
 )
 
 // GrantMode is the mode in which a grant is held.
@@ -93,6 +100,75 @@ type VolumeAuthorization struct {
 	// empty when the backend uses none. It is secret: never logged, and
 	// delivered only to the cell, and there to the host, it was given for.
 	Credential []byte
+}
+
+// EpochDelegation is the range of epochs a cell may use after the epoch of
+// the object that carries it: spec.epoch+1 to UpToEpoch. The epoch itself is
+// never used by anyone.
+type EpochDelegation struct {
+	// UpToEpoch is the last epoch of the range: spec.epoch+DelegatedEpochs.
+	UpToEpoch int64
+}
+
+// AssignmentReference names the assignment a cell's own object belongs to:
+// the instance of role Assignment in the same namespace.
+type AssignmentReference struct {
+	Name string
+	// UID is the central instance's UID, which is the identity of the
+	// delegation at every backend: not that of the cell's copy.
+	UID types.UID
+}
+
+// GrantAssignmentReference is an AssignmentReference of an execution's
+// grant, with the assignment's grant it derives from.
+type GrantAssignmentReference struct {
+	Name string
+	// UID is the central instance's UID (AssignmentReference).
+	UID types.UID
+	// GrantUID is the UID of the assignment's central grant of the same
+	// volume or interface.
+	GrantUID types.UID
+}
+
+// DelegationPhase is how far a delegation got. It only moves forward.
+type DelegationPhase string
+
+const (
+	// DelegationPhasePreparing: not every backend holds the delegation yet;
+	// nothing may run. An assignment without a phase is Preparing.
+	DelegationPhasePreparing DelegationPhase = "Preparing"
+	// DelegationPhaseActive: every backend holds it; the cell decides.
+	DelegationPhaseActive DelegationPhase = "Active"
+	// DelegationPhaseRevoking: central decided to end it. The cell starts
+	// nothing more, but a backend may still hold it.
+	DelegationPhaseRevoking DelegationPhase = "Revoking"
+	// DelegationPhaseRevoked: every backend ended it for good.
+	DelegationPhaseRevoked DelegationPhase = "Revoked"
+)
+
+// InstanceDelegationStatus is the state of an assignment's delegation over
+// all its backends.
+type InstanceDelegationStatus struct {
+	// Phase is written by central, and delivered to the cell by the broker.
+	Phase DelegationPhase
+	// RevokeReason is the reason of the Fence that ends the delegation:
+	// CellLost, Manual or Migration. It is set with Revoking, and never
+	// changes. Empty with Revoking: the assignment is deleted, and the
+	// release of its grants ends it; a Fence may still be needed, which then
+	// sets it.
+	RevokeReason FenceReason
+}
+
+// InstanceExecution is the cell's record of the execution that runs an
+// assignment's Machine.
+type InstanceExecution struct {
+	// Epoch is the epoch of the current execution, in the assignment's
+	// range. It only rises, and never goes: the cell moves the Machine by
+	// raising it, once the Fence of the epoch before is Complete.
+	Epoch int64
+	// HostRef is the host the execution was last seen bound to. It is a
+	// report: every decision reads the execution's own spec.hostRef.
+	HostRef *HostReference
 }
 
 // LocalObjectReference references an object by name in the same namespace.
@@ -329,6 +405,11 @@ func validateCellLabel(labels map[string]string, ref *CellObjectReference) field
 	}
 	return append(errs, field.Invalid(field.NewPath("metadata", "labels").Key(LabelCell), label, "is derived from spec.cellRef: absent, or its name"))
 }
+
+// LabelCentralUID, on a cell copy, carries the UID of its central original.
+// An object a cell created itself (an execution, its grants, its Fences) has
+// none.
+const LabelCentralUID = "runtime.ectobase.dev/central-uid"
 
 // LabelMachineUID carries the UID of the Machine a runtime object realizes.
 const LabelMachineUID = "runtime.ectobase.dev/machine-uid"

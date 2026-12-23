@@ -57,6 +57,7 @@ func validateFence(f *Fence) field.ErrorList {
 	if b := f.Spec.BurnedUpToEpoch; b != 0 && b <= f.Spec.Epoch {
 		errs = append(errs, field.Invalid(spec.Child("burnedUpToEpoch"), b, "must be above the fenced epoch, or unset"))
 	}
+	errs = append(errs, validateFenceDelegation(f)...)
 	// One Fence per epoch of a Machine: its name says which, so a second
 	// Fence for the same epoch can never be created.
 	if want := fmt.Sprintf("%s.e%d", f.Spec.MachineRef.Name, f.Spec.Epoch); f.Name != want {
@@ -106,13 +107,15 @@ func validateFence(f *Fence) field.ErrorList {
 		// it, which a recovery that ends the migration cuts off too: an epoch
 		// a migration attempt took is never handed out again. The Fence says
 		// how far the burned epochs go (burnedUpToEpoch), the Machine's
-		// lastAttemptEpoch when it was made; never beyond.
-		switch upTo := max(f.Spec.Epoch, f.Spec.BurnedUpToEpoch); {
-		case n.UpToEpoch < f.Spec.Epoch:
-			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch, "must be at least the fenced epoch"))
+		// lastAttemptEpoch when it was made; never beyond. A Fence that ends a
+		// delegation starts from the range's end instead.
+		from := max(f.Spec.Epoch, f.Spec.DelegatedUpToEpoch)
+		switch upTo := max(from, f.Spec.BurnedUpToEpoch); {
+		case n.UpToEpoch < from:
+			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch, fmt.Sprintf("must be at least %d, the fenced epoch or the end of its delegated range", from)))
 		case n.UpToEpoch > upTo:
 			errs = append(errs, field.Invalid(p.Child("upToEpoch"), n.UpToEpoch,
-				fmt.Sprintf("must be at most %d, the fenced epoch or the highest burned epoch above it (spec.burnedUpToEpoch)", upTo)))
+				fmt.Sprintf("must be at most %d, the fenced epoch, the end of its delegated range, or the highest burned epoch above it (spec.burnedUpToEpoch)", upTo)))
 		}
 		if networkEnforcers == 0 {
 			errs = append(errs, field.Invalid(p, "", "a fenced network needs at least one enforcer that is not a volume pool's"))

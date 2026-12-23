@@ -23,6 +23,7 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
 	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
 	errs = append(errs, validateAuthorization(o)...)
+	errs = append(errs, o.validateDelegation()...)
 	prev, ok := old.(*VolumeAttachment)
 	if !ok {
 		return errs
@@ -36,6 +37,7 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 		errs = append(errs, field.Forbidden(spec.Child("storageProviderRef"), "is set once and never changes"))
 	}
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
+	errs = append(errs, validateGrantDelegationUpdate(o.Spec.Delegation, prev.Spec.Delegation, o.Spec.AssignmentRef, prev.Spec.AssignmentRef)...)
 	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)
 	return append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeRef, prev.Spec.VolumeRef, spec.Child("volumeRef"))...)
 }
@@ -46,7 +48,16 @@ func (o *VolumeAttachment) Validate(_ context.Context) field.ErrorList {
 	errs = append(errs, validateStorageProvider(o.Labels, o.Spec.StorageProviderRef)...)
 	errs = append(errs, validateHostBinding(o.Status.HostBinding, o.Spec.InstanceUID)...)
 	errs = append(errs, validateAuthorization(o)...)
+	errs = append(errs, o.validateDelegation()...)
 	return append(errs, validateCellLabel(o.Labels, o.Spec.CellRef)...)
+}
+
+func (o *VolumeAttachment) validateDelegation() field.ErrorList {
+	return validateGrantDelegation(grantDelegation{
+		delegation: o.Spec.Delegation, ref: o.Spec.AssignmentRef, epoch: o.Spec.Epoch, limit: MaxDelegatedVolumeEpoch,
+		mode: o.Spec.Mode, cellRef: o.Spec.CellRef, promoted: o.Status.PromotedEpoch, labels: o.Labels, annotations: o.Annotations,
+		held: map[string]bool{"hostBinding": o.Status.HostBinding != nil, "authorization": o.Status.Authorization != nil},
+	})
 }
 
 // labelVolumePool is storage.ectobase.dev/volume-pool

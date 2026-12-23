@@ -49,6 +49,12 @@ type MachineInstanceSpecApplyConfiguration struct {
 	// Volumes are the machine's disks, in the Machine's order. The first entry
 	// is the boot volume.
 	Volumes []InstanceVolumeApplyConfiguration `json:"volumes,omitempty"`
+	// Delegation is the range of Machine epochs an assignment's cell may use:
+	// required on role Assignment, forbidden on any other. Immutable.
+	Delegation *EpochDelegationApplyConfiguration `json:"delegation,omitempty"`
+	// AssignmentRef is the assignment an execution belongs to: required on
+	// role Execution, forbidden on any other. Immutable.
+	AssignmentRef *AssignmentReferenceApplyConfiguration `json:"assignmentRef,omitempty"`
 }
 
 // MachineInstanceSpecApplyConfiguration constructs a declarative configuration of the MachineInstanceSpec type for use with
@@ -176,5 +182,21 @@ func (b *MachineInstanceSpecApplyConfiguration) WithVolumes(values ...*InstanceV
 		}
 		b.Volumes = append(b.Volumes, *values[i])
 	}
+	return b
+}
+
+// WithDelegation sets the Delegation field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Delegation field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithDelegation(value *EpochDelegationApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.Delegation = value
+	return b
+}
+
+// WithAssignmentRef sets the AssignmentRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the AssignmentRef field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithAssignmentRef(value *AssignmentReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.AssignmentRef = value
 	return b
 }

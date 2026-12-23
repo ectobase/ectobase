@@ -18,6 +18,12 @@ type MachineClassRecoveryApplyConfiguration struct {
 	// Policy is empty or one of FenceAndRecover, Wait and Manual; empty means
 	// FenceAndRecover.
 	Policy *computev1alpha1.RecoveryPolicy `json:"policy,omitempty"`
+	// Delegated asks that a Machine's cell recover and move it among its
+	// hosts by itself, with or without central. Every persistent volume and
+	// every network of the Machine must support delegation, and at least one
+	// volume be persistent; otherwise the Machine does not start and says
+	// why (DelegationReady). Such a Machine never migrates live.
+	Delegated *bool `json:"delegated,omitempty"`
 }
 
 // MachineClassRecoveryApplyConfiguration constructs a declarative configuration of the MachineClassRecovery type for use with
@@ -31,5 +37,13 @@ func MachineClassRecovery() *MachineClassRecoveryApplyConfiguration {
 // If called multiple times, the Policy field is set to the value of the last call.
 func (b *MachineClassRecoveryApplyConfiguration) WithPolicy(value computev1alpha1.RecoveryPolicy) *MachineClassRecoveryApplyConfiguration {
 	b.Policy = &value
+	return b
+}
+
+// WithDelegated sets the Delegated field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Delegated field is set to the value of the last call.
+func (b *MachineClassRecoveryApplyConfiguration) WithDelegated(value bool) *MachineClassRecoveryApplyConfiguration {
+	b.Delegated = &value
 	return b
 }

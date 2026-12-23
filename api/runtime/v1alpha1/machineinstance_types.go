@@ -57,6 +57,14 @@ type MachineInstanceSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	Volumes []InstanceVolume `json:"volumes,omitempty"`
+	// Delegation is the range of Machine epochs an assignment's cell may use:
+	// required on role Assignment, forbidden on any other. Immutable.
+	// +optional
+	Delegation *EpochDelegation `json:"delegation,omitempty"`
+	// AssignmentRef is the assignment an execution belongs to: required on
+	// role Execution, forbidden on any other. Immutable.
+	// +optional
+	AssignmentRef *AssignmentReference `json:"assignmentRef,omitempty"`
 }
 
 // InstanceInterface links an interface to its NetworkAttachment.
@@ -110,6 +118,17 @@ type MachineInstanceStatus struct {
 	// +optional
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`
+	// Delegation is, on an assignment, the state of its delegation; absent
+	// means Preparing. Central writes it: the instance controller Active, the
+	// lifecycle controller Revoking and Revoked.
+	// +optional
+	Delegation *InstanceDelegationStatus `json:"delegation,omitempty"`
+	// Execution is, on an assignment, the execution that runs its Machine.
+	// On the cell's copy it is the authoritative record, written by the cell's
+	// controller manager alone; on the central assignment it is the broker's
+	// report of it, from which nothing is decided.
+	// +optional
+	Execution *InstanceExecution `json:"execution,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

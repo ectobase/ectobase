@@ -207,9 +207,9 @@ func TestBrokerPathsCoverTheTypes(t *testing.T) {
 		listed   []string
 		excluded []string
 	}{
-		{runtimev1alpha1.MachineInstanceSpec{}, instanceSpecFields, []string{"hostRef"}},
-		{runtimev1alpha1.NetworkAttachmentSpec{}, networkSpecFields, nil},
-		{runtimev1alpha1.VolumeAttachmentSpec{}, volumeSpecFields, nil},
+		{runtimev1alpha1.MachineInstanceSpec{}, instanceSpecFields, []string{"hostRef", "assignmentRef"}},
+		{runtimev1alpha1.NetworkAttachmentSpec{}, networkSpecFields, []string{"assignmentRef"}},
+		{runtimev1alpha1.VolumeAttachmentSpec{}, volumeSpecFields, []string{"assignmentRef"}},
 		{runtimev1alpha1.NetworkAttachmentStatus{}, networkStatusFields, []string{"binding", "hostBinding"}},
 		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, []string{"hostBinding"}},
 	} {

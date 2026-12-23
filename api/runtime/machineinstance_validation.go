@@ -51,6 +51,7 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		// backdate it.
 		errs = append(errs, field.Forbidden(placedAt, "is set only in the update that sets spec.cellRef"))
 	}
+	errs = append(errs, validateInstanceRoleUpdate(o, prev)...)
 	// Whenever the stored or the written instance is bound (review minor
 	// 1): the bind itself is checked against the reservation of the stored
 	// demand, so it changes none of it.
@@ -106,6 +107,7 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	errs := validateCellLabel(inst.Labels, inst.Spec.CellRef)
 	spec, status := field.NewPath("spec"), field.NewPath("status")
 	errs = append(errs, validateCellRef(inst.Spec.PreviousCellRef, spec.Child("previousCellRef"))...)
+	errs = append(errs, validateInstanceRole(inst)...)
 	if v, ok := inst.Annotations[AnnotationPlacedAt]; ok {
 		if _, err := time.Parse(time.RFC3339, v); err != nil {
 			errs = append(errs, field.Invalid(field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt), v, "must be an RFC 3339 time"))

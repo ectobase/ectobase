@@ -1,0 +1,342 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+var instanceRoles = []Role{RoleActive, RoleMigrationTarget, RoleAssignment, RoleExecution}
+
+// delegatedRole reports whether an instance of role r belongs to a delegated
+// Machine.
+func delegatedRole(r Role) bool { return r == RoleAssignment || r == RoleExecution }
+
+// forbidden collects a Forbidden error for each field that is set.
+type forbidden struct {
+	errs field.ErrorList
+	why  string
+}
+
+func (f *forbidden) when(set bool, p *field.Path) {
+	if set {
+		f.errs = append(f.errs, field.Forbidden(p, f.why))
+	}
+}
+
+// validateInstanceRole checks what each role of an instance requires and
+// forbids. The role is explicit: no field stands in for it.
+//   - Assignment: a range, and never a host;
+//   - Execution: an assignment and a cell; it delegates nothing;
+//   - any other (an empty one counts as Active): none of it.
+func validateInstanceRole(inst *MachineInstance) field.ErrorList {
+	spec, status := field.NewPath("spec"), field.NewPath("status")
+	hostLabel := field.NewPath("metadata", "labels").Key(LabelHost)
+	switch inst.Spec.Role {
+	case "", RoleActive, RoleMigrationTarget:
+		f := forbidden{why: "only on role " + string(RoleAssignment)}
+		f.when(inst.Spec.Delegation != nil, spec.Child("delegation"))
+		f.when(inst.Status.Delegation != nil, status.Child("delegation"))
+		f.when(inst.Status.Execution != nil, status.Child("execution"))
+		f.why = "only on role " + string(RoleExecution)
+		f.when(inst.Spec.AssignmentRef != nil, spec.Child("assignmentRef"))
+		return f.errs
+
+	case RoleAssignment:
+		f := forbidden{errs: validateInstanceName(inst), why: "an assignment runs on no host: its cell runs executions of it"}
+		f.when(inst.Spec.HostRef != nil, spec.Child("hostRef"))
+		f.when(inst.Labels[LabelHost] != "", hostLabel)
+		f.when(inst.Spec.TargetHostRef != nil, spec.Child("targetHostRef"))
+		f.why = "a delegated Machine never migrates live"
+		f.when(inst.Spec.Migration != nil, spec.Child("migration"))
+		f.when(inst.Spec.MigrationGroup != "", spec.Child("migrationGroup"))
+		f.why = "only on role " + string(RoleExecution)
+		f.when(inst.Spec.AssignmentRef != nil, spec.Child("assignmentRef"))
+		if inst.Spec.Delegation == nil {
+			f.errs = append(f.errs, field.Required(spec.Child("delegation"), "an assignment gives its cell a range of epochs"))
+			return f.errs
+		}
+		f.errs = append(f.errs, validateDelegation(inst.Spec.Delegation, inst.Spec.Epoch, MaxDelegatedMachineEpoch)...)
+		f.errs = append(f.errs, validateDelegationStatus(inst.Status.Delegation, status.Child("delegation"))...)
+		return append(f.errs, validateExecutionRecord(inst, status.Child("execution"))...)
+
+	case RoleExecution:
+		f := forbidden{errs: validateInstanceName(inst), why: "an execution delegates nothing: only on role " + string(RoleAssignment)}
+		f.when(inst.Spec.Delegation != nil, spec.Child("delegation"))
+		f.when(inst.Status.Delegation != nil, status.Child("delegation"))
+		f.when(inst.Status.Execution != nil, status.Child("execution"))
+		f.why = "a delegated Machine never migrates live"
+		f.when(inst.Spec.Migration != nil, spec.Child("migration"))
+		f.when(inst.Spec.MigrationGroup != "", spec.Child("migrationGroup"))
+		f.when(inst.Spec.TargetHostRef != nil, spec.Child("targetHostRef"))
+		f.why = "an execution stays in its assignment's cell"
+		f.when(inst.Spec.CellSelector != nil, spec.Child("cellSelector"))
+		f.when(inst.Spec.PreviousCellRef != nil, spec.Child("previousCellRef"))
+		if inst.Spec.CellRef == nil {
+			f.errs = append(f.errs, field.Required(spec.Child("cellRef"), "the assignment's cell"))
+		}
+		return append(f.errs, validateAssignmentRef(inst.Spec.AssignmentRef, spec.Child("assignmentRef"))...)
+	}
+	return field.ErrorList{field.NotSupported(spec.Child("role"), inst.Spec.Role, instanceRoles)}
+}
+
+// validateInstanceName: an instance of a delegated Machine is named after
+// its epoch, so no epoch has two.
+func validateInstanceName(inst *MachineInstance) field.ErrorList {
+	if want := fmt.Sprintf("%s.e%d", inst.Spec.MachineRef.Name, inst.Spec.Epoch); inst.Name != want {
+		return field.ErrorList{field.Invalid(field.NewPath("metadata", "name"), inst.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want)}
+	}
+	return nil
+}
+
+// validateInstanceRoleUpdate: what makes an instance an assignment or an
+// execution never changes, and its delegation and its execution only move
+// forward.
+func validateInstanceRoleUpdate(cur, old *MachineInstance) field.ErrorList {
+	spec, status := field.NewPath("spec"), field.NewPath("status")
+	if cur.Spec.Role != old.Spec.Role && (delegatedRole(cur.Spec.Role) || delegatedRole(old.Spec.Role)) {
+		return field.ErrorList{field.Forbidden(spec.Child("role"), fmt.Sprintf("is %q for good: no instance becomes or ceases to be an assignment or an execution", old.Spec.Role))}
+	}
+	if !delegatedRole(cur.Spec.Role) {
+		return nil
+	}
+	errs := apimachineryvalidation.ValidateImmutableField(cur.Spec.Epoch, old.Spec.Epoch, spec.Child("epoch"))
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.MachineRef, old.Spec.MachineRef, spec.Child("machineRef"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.Delegation, old.Spec.Delegation, spec.Child("delegation"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.AssignmentRef, old.Spec.AssignmentRef, spec.Child("assignmentRef"))...)
+	errs = append(errs, validateDelegationStatusUpdate(cur, old, status.Child("delegation"))...)
+
+	p := status.Child("execution")
+	switch was, now := old.Status.Execution, cur.Status.Execution; {
+	case was == nil:
+	case now == nil:
+		errs = append(errs, field.Forbidden(p, "is never removed: its epochs would be used again"))
+	case now.Epoch < was.Epoch:
+		errs = append(errs, field.Invalid(p.Child("epoch"), now.Epoch, fmt.Sprintf("may not decrease below %d", was.Epoch)))
+	}
+	return errs
+}
+
+// validateDelegation checks a range after epoch: DelegatedEpochs long, and
+// ending at limit at most.
+func validateDelegation(d *EpochDelegation, epoch, limit int64) field.ErrorList {
+	if d == nil {
+		return nil
+	}
+	p := field.NewPath("spec", "delegation", "upToEpoch")
+	want, err := DelegatedRangeEnd(epoch, limit)
+	switch {
+	case err != nil:
+		return field.ErrorList{field.Invalid(p, d.UpToEpoch, err.Error())}
+	case d.UpToEpoch != want:
+		return field.ErrorList{field.Invalid(p, d.UpToEpoch, fmt.Sprintf("must be spec.epoch+%d, %d", DelegatedEpochs, want))}
+	}
+	return nil
+}
+
+func validateAssignmentRef(ref *AssignmentReference, p *field.Path) field.ErrorList {
+	if ref == nil {
+		return field.ErrorList{field.Required(p, "the assignment it belongs to")}
+	}
+	var errs field.ErrorList
+	if ref.Name == "" {
+		errs = append(errs, field.Required(p.Child("name"), ""))
+	}
+	if ref.UID == "" {
+		errs = append(errs, field.Required(p.Child("uid"), "the central instance's UID"))
+	}
+	return errs
+}
+
+var delegationPhases = []DelegationPhase{DelegationPhasePreparing, DelegationPhaseActive, DelegationPhaseRevoking, DelegationPhaseRevoked}
+
+// revokeReasons are the reasons of central's Fence of a whole range.
+var revokeReasons = []FenceReason{FenceReasonCellLost, FenceReasonManual, FenceReasonMigration}
+
+func validateDelegationStatus(s *InstanceDelegationStatus, p *field.Path) field.ErrorList {
+	if s == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	if !slices.Contains(delegationPhases, s.Phase) {
+		errs = append(errs, field.NotSupported(p.Child("phase"), s.Phase, delegationPhases))
+	}
+	switch {
+	case s.RevokeReason == "":
+	case s.Phase != DelegationPhaseRevoking && s.Phase != DelegationPhaseRevoked:
+		errs = append(errs, field.Forbidden(p.Child("revokeReason"), "only once the delegation is being revoked"))
+	case !slices.Contains(revokeReasons, s.RevokeReason):
+		errs = append(errs, field.NotSupported(p.Child("revokeReason"), s.RevokeReason, revokeReasons))
+	}
+	return errs
+}
+
+// validateDelegationStatusUpdate: a delegation's phase never goes back, and
+// central takes every step of it: Revoked only after Revoking, which is
+// written before anything is fenced. A cell copy may skip a phase its broker
+// did not see.
+func validateDelegationStatusUpdate(cur, old *MachineInstance, p *field.Path) field.ErrorList {
+	was, now := old.Status.Delegation, cur.Status.Delegation
+	if was == nil {
+		was = &InstanceDelegationStatus{Phase: DelegationPhasePreparing}
+	} else if now == nil {
+		return field.ErrorList{field.Forbidden(p, "is never removed")}
+	}
+	if now == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	from, to := slices.Index(delegationPhases, was.Phase), slices.Index(delegationPhases, now.Phase)
+	switch {
+	case to < from:
+		errs = append(errs, field.Forbidden(p.Child("phase"), fmt.Sprintf("is %s and never goes back to %s", was.Phase, now.Phase)))
+	case now.Phase == DelegationPhaseRevoked && from < slices.Index(delegationPhases, DelegationPhaseRevoking) && cur.Labels[LabelCentralUID] == "":
+		errs = append(errs, field.Forbidden(p.Child("phase"), fmt.Sprintf("is %s: it is Revoking before it is Revoked", was.Phase)))
+	}
+	if was.RevokeReason != "" && now.RevokeReason != was.RevokeReason {
+		errs = append(errs, field.Forbidden(p.Child("revokeReason"), "is set once and never changes"))
+	}
+	return errs
+}
+
+// validateExecutionRecord checks an assignment's status.execution: an epoch
+// of its range, never the assignment's own.
+func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorList {
+	e := inst.Status.Execution
+	if e == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	if e.Epoch <= inst.Spec.Epoch || e.Epoch > inst.Spec.Delegation.UpToEpoch {
+		errs = append(errs, field.Invalid(p.Child("epoch"), e.Epoch,
+			fmt.Sprintf("must be an epoch of the delegated range, %d to %d", inst.Spec.Epoch+1, inst.Spec.Delegation.UpToEpoch)))
+	}
+	if e.HostRef != nil {
+		errs = append(errs, validateHostRef(*e.HostRef, p.Child("hostRef"))...)
+	}
+	return errs
+}
+
+// grantDelegation is what validateGrantDelegation needs of either grant kind.
+type grantDelegation struct {
+	delegation  *EpochDelegation
+	ref         *GrantAssignmentReference
+	epoch       int64
+	limit       int64
+	mode        GrantMode
+	cellRef     *CellObjectReference
+	promoted    int64
+	labels      map[string]string
+	annotations map[string]string
+	// held are the status fields a grant has once a host holds it, by name.
+	held map[string]bool
+}
+
+// validateGrantDelegation checks the grant of an assignment (delegation is
+// set), which no host ever holds, and that of an execution (ref is set).
+func validateGrantDelegation(g grantDelegation) field.ErrorList {
+	if g.delegation == nil && g.ref == nil {
+		return nil
+	}
+	spec, status, meta := field.NewPath("spec"), field.NewPath("status"), field.NewPath("metadata")
+	if g.delegation != nil && g.ref != nil {
+		return field.ErrorList{field.Forbidden(spec.Child("assignmentRef"), "a grant is an assignment's (spec.delegation) or an execution's (spec.assignmentRef), never both")}
+	}
+	var errs field.ErrorList
+	if g.mode != GrantModeActive {
+		errs = append(errs, field.Invalid(spec.Child("mode"), g.mode, "a delegated Machine's grant is Active: it never migrates live"))
+	}
+	if g.promoted != 0 {
+		errs = append(errs, field.Forbidden(status.Child("promotedEpoch"), "a delegated Machine's grant is never promoted"))
+	}
+	if g.delegation != nil {
+		errs = append(errs, validateDelegation(g.delegation, g.epoch, g.limit)...)
+		f := forbidden{errs: errs, why: "no host holds an assignment's grant: its executions have grants of their own"}
+		f.when(g.labels[LabelHost] != "", meta.Child("labels").Key(LabelHost))
+		f.when(g.annotations[AnnotationHostUID] != "", meta.Child("annotations").Key(AnnotationHostUID))
+		for _, name := range slices.Sorted(maps.Keys(g.held)) {
+			f.when(g.held[name], status.Child(name))
+		}
+		return f.errs
+	}
+	p := spec.Child("assignmentRef")
+	errs = append(errs, validateAssignmentRef(&AssignmentReference{Name: g.ref.Name, UID: g.ref.UID}, p)...)
+	if g.ref.GrantUID == "" {
+		errs = append(errs, field.Required(p.Child("grantUID"), "the UID of the assignment's grant"))
+	}
+	if g.cellRef == nil {
+		errs = append(errs, field.Required(spec.Child("cellRef"), "the assignment's cell"))
+	}
+	return errs
+}
+
+// validateGrantDelegationUpdate: what makes a grant an assignment's or an
+// execution's never changes.
+func validateGrantDelegationUpdate(d, oldD *EpochDelegation, ref, oldRef *GrantAssignmentReference) field.ErrorList {
+	spec := field.NewPath("spec")
+	errs := apimachineryvalidation.ValidateImmutableField(d, oldD, spec.Child("delegation"))
+	return append(errs, apimachineryvalidation.ValidateImmutableField(ref, oldRef, spec.Child("assignmentRef"))...)
+}
+
+// cellFenceReasons are the reasons of a cell's own Fence of an execution.
+var cellFenceReasons = []FenceReason{FenceReasonHostLost, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged}
+
+// validateFenceDelegation checks a Fence of a delegated Machine: central's
+// covers the whole range of the assignment it fences; a cell's fences one
+// execution.
+func validateFenceDelegation(f *Fence) field.ErrorList {
+	spec := field.NewPath("spec")
+	upTo, ref := f.Spec.DelegatedUpToEpoch, f.Spec.AssignmentRef
+	var errs field.ErrorList
+	switch {
+	case upTo != 0 && ref != nil:
+		return field.ErrorList{field.Forbidden(spec.Child("delegatedUpToEpoch"), "a cell's Fence (spec.assignmentRef) never covers the whole range: only central ends a delegation")}
+	case upTo != 0:
+		p := spec.Child("delegatedUpToEpoch")
+		if want, err := DelegatedRangeEnd(f.Spec.Epoch, MaxDelegatedMachineEpoch); err != nil {
+			errs = append(errs, field.Invalid(p, upTo, err.Error()))
+		} else if upTo != want {
+			errs = append(errs, field.Invalid(p, upTo, fmt.Sprintf("must be spec.epoch+%d, %d", DelegatedEpochs, want)))
+		}
+		if !slices.Contains(revokeReasons, f.Spec.Reason) {
+			errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason, revokeReasons))
+		}
+		for i, v := range f.Spec.Volumes {
+			if v.UpToEpoch <= DelegatedEpochs {
+				errs = append(errs, field.Invalid(spec.Child("volumes").Index(i).Child("upToEpoch"), v.UpToEpoch,
+					fmt.Sprintf("must be the end of the volume's range, its grant's epoch+%d", DelegatedEpochs)))
+			}
+		}
+	case ref != nil:
+		errs = append(errs, validateAssignmentRef(ref, spec.Child("assignmentRef"))...)
+		if !slices.Contains(cellFenceReasons, f.Spec.Reason) {
+			errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason, cellFenceReasons))
+		}
+		if f.Spec.BurnedUpToEpoch != 0 {
+			errs = append(errs, field.Forbidden(spec.Child("burnedUpToEpoch"), "a cell's Fence covers one execution"))
+		}
+	}
+	return errs
+}
+
+// BackendAttachmentID is the identity a grant has at its provider's backend
+// and on its host, the attachment_id of every ERI call: of an execution's
+// grant, the UID of the assignment's central grant and the grant's own epoch,
+// joined by a dot (core.Delegation); of any other, the UID of the central
+// grant, which is its own unless it is a cell copy.
+func BackendAttachmentID(labels map[string]string, uid types.UID, ref *GrantAssignmentReference, epoch int64) string {
+	if ref != nil {
+		return fmt.Sprintf("%s.%d", ref.GrantUID, epoch)
+	}
+	if central := labels[LabelCentralUID]; central != "" {
+		return central
+	}
+	return string(uid)
+}

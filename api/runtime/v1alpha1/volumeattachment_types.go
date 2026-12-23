@@ -28,6 +28,15 @@ type VolumeAttachmentSpec struct {
 	// host.
 	// +optional
 	StorageProviderRef *StorageProviderReference `json:"storageProviderRef,omitempty"`
+	// Delegation is the range of volume epochs a cell may use after
+	// this grant's own: set on every grant of an assignment, which no host
+	// ever holds, and on no other. Immutable.
+	// +optional
+	Delegation *EpochDelegation `json:"delegation,omitempty"`
+	// AssignmentRef is set on every grant of an execution, and on no other:
+	// the assignment, and its grant this one derives from. Immutable.
+	// +optional
+	AssignmentRef *GrantAssignmentReference `json:"assignmentRef,omitempty"`
 }
 
 // VolumeAttachmentStatus is written by the volumeprovider of the Volume's pool:

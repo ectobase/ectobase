@@ -19,7 +19,7 @@ const (
 	// on (spec.cellRef's); brokers select by it.
 	LabelCell = runtimeapi.LabelCell
 	// LabelCentralUID, on a cell copy, carries the UID of its central original.
-	LabelCentralUID = "runtime.ectobase.dev/central-uid"
+	LabelCentralUID = runtimeapi.LabelCentralUID
 	// LabelHost, on a cell instance copy, carries the host the host
 	// scheduler bound it to; computelets select their instances by it.
 	LabelHost = runtimeapi.LabelHost
@@ -63,6 +63,14 @@ const FinalizerComputelet = "runtime.ectobase.dev/computelet"
 // provider (pkg/networkprovider) prepared, until it withdrew the grant from
 // its backend and released what it prepared.
 const FinalizerNetworkProvider = "runtime.ectobase.dev/networkprovider"
+
+// FinalizerDelegation holds a central assignment until its delegation is
+// Revoked: every one of its grants was released, or a Complete Fence of its
+// whole range covers it. The assignment is the only record of the phase, so
+// it outlives its grants. The instance controller sets it when it creates the
+// assignment; the lifecycle controller removes it in or after the write of
+// Revoked.
+const FinalizerDelegation = "runtime.ectobase.dev/delegation"
 
 // DefaultHostLeaseNamespace is the cell namespace in which computelets
 // renew their hosts' Leases, one per Host and named after it, unless

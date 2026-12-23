@@ -39,8 +39,17 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// stay fenceable. The lifecycle controller copies it into the
 	// Fence of the instance's epoch when that host is lost
 	// (spec.hostAddresses).
-	HostAddresses []string                         `json:"hostAddresses,omitempty"`
-	Conditions    []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	HostAddresses []string `json:"hostAddresses,omitempty"`
+	// Delegation is, on an assignment, the state of its delegation; absent
+	// means Preparing. Central writes it: the instance controller Active, the
+	// lifecycle controller Revoking and Revoked.
+	Delegation *InstanceDelegationStatusApplyConfiguration `json:"delegation,omitempty"`
+	// Execution is, on an assignment, the execution that runs its Machine.
+	// On the cell's copy it is the authoritative record, written by the cell's
+	// controller manager alone; on the central assignment it is the broker's
+	// report of it, from which nothing is decided.
+	Execution  *InstanceExecutionApplyConfiguration `json:"execution,omitempty"`
+	Conditions []v1.ConditionApplyConfiguration     `json:"conditions,omitempty"`
 }
 
 // MachineInstanceStatusApplyConfiguration constructs a declarative configuration of the MachineInstanceStatus type for use with
@@ -106,6 +115,22 @@ func (b *MachineInstanceStatusApplyConfiguration) WithHostAddresses(values ...st
 	for i := range values {
 		b.HostAddresses = append(b.HostAddresses, values[i])
 	}
+	return b
+}
+
+// WithDelegation sets the Delegation field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Delegation field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithDelegation(value *InstanceDelegationStatusApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
+	b.Delegation = value
+	return b
+}
+
+// WithExecution sets the Execution field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Execution field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithExecution(value *InstanceExecutionApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
+	b.Execution = value
 	return b
 }
 

@@ -27,6 +27,13 @@ type VolumeAttachmentSpec struct {
 	// it, never from a label (design §4.26); a grant without one fits no
 	// host.
 	StorageProviderRef *StorageProviderReference
+	// Delegation is the range of volume epochs a cell may use after
+	// this grant's own: set on every grant of an assignment, which no host
+	// ever holds, and on no other. Immutable.
+	Delegation *EpochDelegation
+	// AssignmentRef is set on every grant of an execution, and on no other:
+	// the assignment, and its grant this one derives from. Immutable.
+	AssignmentRef *GrantAssignmentReference
 }
 
 // VolumeAttachmentStatus is written by the volumeprovider of the Volume's pool:

@@ -44,6 +44,11 @@ func (in AllocationResources) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AssignmentReference) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.AssignmentReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CELSelector) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.CELSelector"
 }
@@ -109,6 +114,11 @@ func (in EmptyDiskSource) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in EpochDelegation) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.EpochDelegation"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Fence) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.Fence"
 }
@@ -161,6 +171,11 @@ func (in ForeignMachine) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ForeignUsage) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.ForeignUsage"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in GrantAssignmentReference) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.GrantAssignmentReference"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -246,6 +261,16 @@ func (in InstanceClass) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceClassMigration) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceClassMigration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceDelegationStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceDelegationStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceExecution) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceExecution"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

@@ -194,6 +194,13 @@ type MachineStatus struct {
 	Host string
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch int64
+	// DelegatedUpToEpoch is the end of the last range of epochs that was
+	// delegated to a cell: epoch+1000 while the current epoch is an
+	// assignment. It never goes down, and the next epoch is above it.
+	DelegatedUpToEpoch int64
+	// ExecutionEpoch is the epoch at which the cell of a delegated Machine
+	// last reported to run it. It is an observation.
+	ExecutionEpoch int64
 	// Migration is the lifecycle controller's account of the Machine's
 	// migration; nil until the Machine was first asked to migrate.
 	Migration *MachineMigrationStatus
@@ -201,6 +208,8 @@ type MachineStatus struct {
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and
 	// Migration, written by the lifecycle controller while it migrates it.
+	// DelegationReady and LocalEpochsAvailable are written by the instance
+	// controller for a Machine whose class asks for local recovery.
 	Conditions []metav1.Condition
 }
 

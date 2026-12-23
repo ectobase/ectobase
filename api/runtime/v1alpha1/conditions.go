@@ -257,6 +257,61 @@ const (
 	ReasonPreviousBindingNotRevoked = "PreviousBindingNotRevoked"
 )
 
+// ConditionDelegated reports, on every grant of an assignment, whether its
+// backend holds the delegation (the ERI Delegate). The provider library
+// writes it: True once Delegate was answered, before it prepares the grant and
+// before Ready. The assignment becomes Active only once every one of its
+// grants shows True. After that it is a report, and the assignment's phase is
+// what counts.
+//
+// False with one of the reasons below, with ProviderNotReady, or with
+// Superseded (an epoch at or below one the backend held or fenced), Conflict
+// (IN_USE: an earlier holder is not released yet) or Invalid. On an
+// execution's grant the reasons of the ERI's refusals are Ready's.
+const (
+	ConditionDelegated = "Delegated"
+	// ReasonDelegated (True): the backend holds the delegation.
+	ReasonDelegated = "Delegated"
+	// ReasonDelegationUnsupported: the provider's backend does not advertise
+	// eri.ectobase.dev/delegation. Central creates no such grant; one seen
+	// anyway was created before the backend changed.
+	ReasonDelegationUnsupported = "ProviderDoesNotSupportDelegation"
+	// ReasonDelegationEnded: the delegation was ended, for good
+	// (DELEGATION_ENDED); never retried.
+	ReasonDelegationEnded = "DelegationEnded"
+	// ReasonNotDelegated: the backend has no record of a delegation
+	// (NOT_DELEGATED); retried.
+	ReasonNotDelegated = "NotDelegated"
+	// ReasonDelegatedToAnother: another delegation is active at the backend
+	// (DELEGATED_TO_ANOTHER); retried, as it may be revoked yet.
+	ReasonDelegatedToAnother = "DelegatedToAnother"
+	// ReasonDelegatedRangeExceeded: the epoch is above the range
+	// (DELEGATED_RANGE_EXCEEDED); never retried.
+	ReasonDelegatedRangeExceeded = "DelegatedRangeExceeded"
+	// ReasonDelegatedRangeNotCovered: a Fence of central ends below the
+	// delegation the backend holds (DELEGATED_RANGE_NOT_COVERED). It is the
+	// start of the message of the Fence's Failed enforcer, which names the
+	// range's end.
+	ReasonDelegatedRangeNotCovered = "DelegatedRangeNotCovered"
+)
+
+// ConditionLocalEpochsAvailable reports, on an assignment, whether its cell
+// can still move the Machine: epochs of the range are left. The cell's
+// controller manager writes it with status.execution, the broker reflects it
+// to central, and the instance controller to the Machine.
+const (
+	ConditionLocalEpochsAvailable = "LocalEpochsAvailable"
+	// ReasonLocalEpochsAvailable (True): fewer than DelegatedEpochsLow epochs
+	// of the range are used.
+	ReasonLocalEpochsAvailable = "LocalEpochsAvailable"
+	// ReasonLocalEpochsLow (True): DelegatedEpochsLow epochs are used. A move
+	// central makes gives the Machine a new range.
+	ReasonLocalEpochsLow = "LocalEpochsLow"
+	// ReasonLocalEpochsUsedUp (False): the last epoch runs. The cell neither
+	// recovers nor drains the Machine any more; central has to move it.
+	ReasonLocalEpochsUsedUp = "LocalEpochsUsedUp"
+)
+
 // ConditionIdentityConflict reports, on a CellIdentity, that the broker
 // found central's record of the cell, or the central endpoint, disagreeing
 // with this identity and stopped synchronizing (cell-controllers spec §3.5).

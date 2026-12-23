@@ -94,6 +94,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*AssignmentReference)(nil), (*apiruntime.AssignmentReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_AssignmentReference_To_runtime_AssignmentReference(a.(*AssignmentReference), b.(*apiruntime.AssignmentReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.AssignmentReference)(nil), (*AssignmentReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_AssignmentReference_To_v1alpha1_AssignmentReference(a.(*apiruntime.AssignmentReference), b.(*AssignmentReference), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*CELSelector)(nil), (*apiruntime.CELSelector)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_CELSelector_To_runtime_CELSelector(a.(*CELSelector), b.(*apiruntime.CELSelector), scope)
 	}); err != nil {
@@ -224,6 +234,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*EpochDelegation)(nil), (*apiruntime.EpochDelegation)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_EpochDelegation_To_runtime_EpochDelegation(a.(*EpochDelegation), b.(*apiruntime.EpochDelegation), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.EpochDelegation)(nil), (*EpochDelegation)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_EpochDelegation_To_v1alpha1_EpochDelegation(a.(*apiruntime.EpochDelegation), b.(*EpochDelegation), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*Fence)(nil), (*apiruntime.Fence)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_Fence_To_runtime_Fence(a.(*Fence), b.(*apiruntime.Fence), scope)
 	}); err != nil {
@@ -331,6 +351,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*apiruntime.ForeignUsage)(nil), (*ForeignUsage)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_runtime_ForeignUsage_To_v1alpha1_ForeignUsage(a.(*apiruntime.ForeignUsage), b.(*ForeignUsage), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*GrantAssignmentReference)(nil), (*apiruntime.GrantAssignmentReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_GrantAssignmentReference_To_runtime_GrantAssignmentReference(a.(*GrantAssignmentReference), b.(*apiruntime.GrantAssignmentReference), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.GrantAssignmentReference)(nil), (*GrantAssignmentReference)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_GrantAssignmentReference_To_v1alpha1_GrantAssignmentReference(a.(*apiruntime.GrantAssignmentReference), b.(*GrantAssignmentReference), scope)
 	}); err != nil {
 		return err
 	}
@@ -501,6 +531,26 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*apiruntime.InstanceClassMigration)(nil), (*InstanceClassMigration)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_runtime_InstanceClassMigration_To_v1alpha1_InstanceClassMigration(a.(*apiruntime.InstanceClassMigration), b.(*InstanceClassMigration), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*InstanceDelegationStatus)(nil), (*apiruntime.InstanceDelegationStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_InstanceDelegationStatus_To_runtime_InstanceDelegationStatus(a.(*InstanceDelegationStatus), b.(*apiruntime.InstanceDelegationStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.InstanceDelegationStatus)(nil), (*InstanceDelegationStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_InstanceDelegationStatus_To_v1alpha1_InstanceDelegationStatus(a.(*apiruntime.InstanceDelegationStatus), b.(*InstanceDelegationStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*InstanceExecution)(nil), (*apiruntime.InstanceExecution)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_InstanceExecution_To_runtime_InstanceExecution(a.(*InstanceExecution), b.(*apiruntime.InstanceExecution), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*apiruntime.InstanceExecution)(nil), (*InstanceExecution)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_runtime_InstanceExecution_To_v1alpha1_InstanceExecution(a.(*apiruntime.InstanceExecution), b.(*InstanceExecution), scope)
 	}); err != nil {
 		return err
 	}
@@ -1007,6 +1057,26 @@ func Convert_runtime_AllocationResources_To_v1alpha1_AllocationResources(in *api
 	return autoConvert_runtime_AllocationResources_To_v1alpha1_AllocationResources(in, out, s)
 }
 
+func autoConvert_v1alpha1_AssignmentReference_To_runtime_AssignmentReference(in *AssignmentReference, out *apiruntime.AssignmentReference, s conversion.Scope) error {
+	*out = *(*apiruntime.AssignmentReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_AssignmentReference_To_runtime_AssignmentReference is an autogenerated conversion function.
+func Convert_v1alpha1_AssignmentReference_To_runtime_AssignmentReference(in *AssignmentReference, out *apiruntime.AssignmentReference, s conversion.Scope) error {
+	return autoConvert_v1alpha1_AssignmentReference_To_runtime_AssignmentReference(in, out, s)
+}
+
+func autoConvert_runtime_AssignmentReference_To_v1alpha1_AssignmentReference(in *apiruntime.AssignmentReference, out *AssignmentReference, s conversion.Scope) error {
+	*out = *(*AssignmentReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_AssignmentReference_To_v1alpha1_AssignmentReference is an autogenerated conversion function.
+func Convert_runtime_AssignmentReference_To_v1alpha1_AssignmentReference(in *apiruntime.AssignmentReference, out *AssignmentReference, s conversion.Scope) error {
+	return autoConvert_runtime_AssignmentReference_To_v1alpha1_AssignmentReference(in, out, s)
+}
+
 func autoConvert_v1alpha1_CELSelector_To_runtime_CELSelector(in *CELSelector, out *apiruntime.CELSelector, s conversion.Scope) error {
 	*out = *(*apiruntime.CELSelector)(unsafe.Pointer(in))
 	return nil
@@ -1289,6 +1359,26 @@ func Convert_runtime_EmptyDiskSource_To_v1alpha1_EmptyDiskSource(in *apiruntime.
 	return autoConvert_runtime_EmptyDiskSource_To_v1alpha1_EmptyDiskSource(in, out, s)
 }
 
+func autoConvert_v1alpha1_EpochDelegation_To_runtime_EpochDelegation(in *EpochDelegation, out *apiruntime.EpochDelegation, s conversion.Scope) error {
+	*out = *(*apiruntime.EpochDelegation)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_EpochDelegation_To_runtime_EpochDelegation is an autogenerated conversion function.
+func Convert_v1alpha1_EpochDelegation_To_runtime_EpochDelegation(in *EpochDelegation, out *apiruntime.EpochDelegation, s conversion.Scope) error {
+	return autoConvert_v1alpha1_EpochDelegation_To_runtime_EpochDelegation(in, out, s)
+}
+
+func autoConvert_runtime_EpochDelegation_To_v1alpha1_EpochDelegation(in *apiruntime.EpochDelegation, out *EpochDelegation, s conversion.Scope) error {
+	*out = *(*EpochDelegation)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_EpochDelegation_To_v1alpha1_EpochDelegation is an autogenerated conversion function.
+func Convert_runtime_EpochDelegation_To_v1alpha1_EpochDelegation(in *apiruntime.EpochDelegation, out *EpochDelegation, s conversion.Scope) error {
+	return autoConvert_runtime_EpochDelegation_To_v1alpha1_EpochDelegation(in, out, s)
+}
+
 func autoConvert_v1alpha1_Fence_To_runtime_Fence(in *Fence, out *apiruntime.Fence, s conversion.Scope) error {
 	out.ObjectMeta = in.ObjectMeta
 	if err := Convert_v1alpha1_FenceSpec_To_runtime_FenceSpec(&in.Spec, &out.Spec, s); err != nil {
@@ -1521,6 +1611,26 @@ func autoConvert_runtime_ForeignUsage_To_v1alpha1_ForeignUsage(in *apiruntime.Fo
 // Convert_runtime_ForeignUsage_To_v1alpha1_ForeignUsage is an autogenerated conversion function.
 func Convert_runtime_ForeignUsage_To_v1alpha1_ForeignUsage(in *apiruntime.ForeignUsage, out *ForeignUsage, s conversion.Scope) error {
 	return autoConvert_runtime_ForeignUsage_To_v1alpha1_ForeignUsage(in, out, s)
+}
+
+func autoConvert_v1alpha1_GrantAssignmentReference_To_runtime_GrantAssignmentReference(in *GrantAssignmentReference, out *apiruntime.GrantAssignmentReference, s conversion.Scope) error {
+	*out = *(*apiruntime.GrantAssignmentReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_GrantAssignmentReference_To_runtime_GrantAssignmentReference is an autogenerated conversion function.
+func Convert_v1alpha1_GrantAssignmentReference_To_runtime_GrantAssignmentReference(in *GrantAssignmentReference, out *apiruntime.GrantAssignmentReference, s conversion.Scope) error {
+	return autoConvert_v1alpha1_GrantAssignmentReference_To_runtime_GrantAssignmentReference(in, out, s)
+}
+
+func autoConvert_runtime_GrantAssignmentReference_To_v1alpha1_GrantAssignmentReference(in *apiruntime.GrantAssignmentReference, out *GrantAssignmentReference, s conversion.Scope) error {
+	*out = *(*GrantAssignmentReference)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_GrantAssignmentReference_To_v1alpha1_GrantAssignmentReference is an autogenerated conversion function.
+func Convert_runtime_GrantAssignmentReference_To_v1alpha1_GrantAssignmentReference(in *apiruntime.GrantAssignmentReference, out *GrantAssignmentReference, s conversion.Scope) error {
+	return autoConvert_runtime_GrantAssignmentReference_To_v1alpha1_GrantAssignmentReference(in, out, s)
 }
 
 func autoConvert_v1alpha1_Host_To_runtime_Host(in *Host, out *apiruntime.Host, s conversion.Scope) error {
@@ -1903,6 +2013,46 @@ func autoConvert_runtime_InstanceClassMigration_To_v1alpha1_InstanceClassMigrati
 // Convert_runtime_InstanceClassMigration_To_v1alpha1_InstanceClassMigration is an autogenerated conversion function.
 func Convert_runtime_InstanceClassMigration_To_v1alpha1_InstanceClassMigration(in *apiruntime.InstanceClassMigration, out *InstanceClassMigration, s conversion.Scope) error {
 	return autoConvert_runtime_InstanceClassMigration_To_v1alpha1_InstanceClassMigration(in, out, s)
+}
+
+func autoConvert_v1alpha1_InstanceDelegationStatus_To_runtime_InstanceDelegationStatus(in *InstanceDelegationStatus, out *apiruntime.InstanceDelegationStatus, s conversion.Scope) error {
+	*out = *(*apiruntime.InstanceDelegationStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_InstanceDelegationStatus_To_runtime_InstanceDelegationStatus is an autogenerated conversion function.
+func Convert_v1alpha1_InstanceDelegationStatus_To_runtime_InstanceDelegationStatus(in *InstanceDelegationStatus, out *apiruntime.InstanceDelegationStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_InstanceDelegationStatus_To_runtime_InstanceDelegationStatus(in, out, s)
+}
+
+func autoConvert_runtime_InstanceDelegationStatus_To_v1alpha1_InstanceDelegationStatus(in *apiruntime.InstanceDelegationStatus, out *InstanceDelegationStatus, s conversion.Scope) error {
+	*out = *(*InstanceDelegationStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_InstanceDelegationStatus_To_v1alpha1_InstanceDelegationStatus is an autogenerated conversion function.
+func Convert_runtime_InstanceDelegationStatus_To_v1alpha1_InstanceDelegationStatus(in *apiruntime.InstanceDelegationStatus, out *InstanceDelegationStatus, s conversion.Scope) error {
+	return autoConvert_runtime_InstanceDelegationStatus_To_v1alpha1_InstanceDelegationStatus(in, out, s)
+}
+
+func autoConvert_v1alpha1_InstanceExecution_To_runtime_InstanceExecution(in *InstanceExecution, out *apiruntime.InstanceExecution, s conversion.Scope) error {
+	*out = *(*apiruntime.InstanceExecution)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_InstanceExecution_To_runtime_InstanceExecution is an autogenerated conversion function.
+func Convert_v1alpha1_InstanceExecution_To_runtime_InstanceExecution(in *InstanceExecution, out *apiruntime.InstanceExecution, s conversion.Scope) error {
+	return autoConvert_v1alpha1_InstanceExecution_To_runtime_InstanceExecution(in, out, s)
+}
+
+func autoConvert_runtime_InstanceExecution_To_v1alpha1_InstanceExecution(in *apiruntime.InstanceExecution, out *InstanceExecution, s conversion.Scope) error {
+	*out = *(*InstanceExecution)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_runtime_InstanceExecution_To_v1alpha1_InstanceExecution is an autogenerated conversion function.
+func Convert_runtime_InstanceExecution_To_v1alpha1_InstanceExecution(in *apiruntime.InstanceExecution, out *InstanceExecution, s conversion.Scope) error {
+	return autoConvert_runtime_InstanceExecution_To_v1alpha1_InstanceExecution(in, out, s)
 }
 
 func autoConvert_v1alpha1_InstanceInterface_To_runtime_InstanceInterface(in *InstanceInterface, out *apiruntime.InstanceInterface, s conversion.Scope) error {

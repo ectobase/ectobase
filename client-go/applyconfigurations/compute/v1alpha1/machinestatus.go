@@ -18,6 +18,13 @@ type MachineStatusApplyConfiguration struct {
 	Host *string `json:"host,omitempty"`
 	// Epoch is the current realization epoch; 0 means not yet expanded.
 	Epoch *int64 `json:"epoch,omitempty"`
+	// DelegatedUpToEpoch is the end of the last range of epochs that was
+	// delegated to a cell: epoch+1000 while the current epoch is an
+	// assignment. It never goes down, and the next epoch is above it.
+	DelegatedUpToEpoch *int64 `json:"delegatedUpToEpoch,omitempty"`
+	// ExecutionEpoch is the epoch at which the cell of a delegated Machine
+	// last reported to run it. It is an observation.
+	ExecutionEpoch *int64 `json:"executionEpoch,omitempty"`
 	// Migration is the lifecycle controller's account of the Machine's
 	// migration; nil until the Machine was first asked to migrate.
 	Migration *MachineMigrationStatusApplyConfiguration `json:"migration,omitempty"`
@@ -25,6 +32,8 @@ type MachineStatusApplyConfiguration struct {
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and
 	// Migration, written by the lifecycle controller while it migrates it.
+	// DelegationReady and LocalEpochsAvailable are written by the instance
+	// controller for a Machine whose class asks for local recovery.
 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
@@ -55,6 +64,22 @@ func (b *MachineStatusApplyConfiguration) WithHost(value string) *MachineStatusA
 // If called multiple times, the Epoch field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithEpoch(value int64) *MachineStatusApplyConfiguration {
 	b.Epoch = &value
+	return b
+}
+
+// WithDelegatedUpToEpoch sets the DelegatedUpToEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DelegatedUpToEpoch field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithDelegatedUpToEpoch(value int64) *MachineStatusApplyConfiguration {
+	b.DelegatedUpToEpoch = &value
+	return b
+}
+
+// WithExecutionEpoch sets the ExecutionEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ExecutionEpoch field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithExecutionEpoch(value int64) *MachineStatusApplyConfiguration {
+	b.ExecutionEpoch = &value
 	return b
 }
 
