@@ -343,3 +343,32 @@ func TestAnEndWaitsForTheFenceOfASubjectWithoutAGrant(t *testing.T) {
 		}
 	}
 }
+
+// A grant is deleted only once no VM can use it any more: its execution is
+// gone or was made without it, or a Complete Fence cut the epoch off.
+func TestAGrantOutlivesTheVMThatUsesIt(t *testing.T) {
+	fence := func(status metav1.ConditionStatus) *runtimev1alpha1.Fence {
+		f := (&state{asg: assignment(6)}).fenceFor(nil)
+		f.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: status, Reason: "Enforced"}}
+		return f
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*state)
+		want   bool
+	}{
+		{"its execution has it", func(*state) {}, false},
+		{"its execution is being deleted", func(s *state) { now := metav1.Now(); s.executions[0].DeletionTimestamp = &now }, false},
+		{"the Fence is not Complete", func(s *state) { s.fences = append(s.fences, fence(metav1.ConditionFalse)) }, false},
+		{"the Fence is Complete", func(s *state) { s.fences = append(s.fences, fence(metav1.ConditionTrue)) }, true},
+		{"its execution no longer has it", func(s *state) { s.executions[0].Spec.Volumes = nil }, true},
+		{"its execution is gone", func(s *state) { s.executions = nil }, true},
+		{"there is another execution of that name", func(s *state) { s.executions[0].UID = "another" }, true},
+	} {
+		s := &state{asg: assignment(6), executions: []*runtimev1alpha1.MachineInstance{execution(6)}}
+		tc.change(s)
+		if got := s.unused(volumeGrant(executionGrant(6, "base"))); got != tc.want {
+			t.Errorf("%s: may go %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
