@@ -41,6 +41,15 @@ func TestNetworkReady(t *testing.T) {
 	if c == nil || c.Reason != computev1alpha1.ReasonNoProvider || !strings.Contains(c.Message, "interface eth2: no networkprovider serves plugin ghost.test") {
 		t.Errorf("NoProvider wins over BindingConflict: %+v", c)
 	}
+	unavailable := grant("eth4", runtimev1alpha1.ReasonProviderUnavailable)
+	c = NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth1", runtimev1alpha1.ReasonBindingConflict), unavailable})
+	if c == nil || c.Reason != computev1alpha1.ReasonProviderUnavailable || c.Message != "interface eth4: eth4 refused" {
+		t.Errorf("ProviderUnavailable wins over BindingConflict: %+v", c)
+	}
+	c = NetworkReady([]runtimev1alpha1.NetworkAttachment{unavailable, noProvider})
+	if c == nil || c.Reason != computev1alpha1.ReasonNoProvider || strings.Contains(c.Message, "eth4") {
+		t.Errorf("NoProvider wins over ProviderUnavailable: %+v", c)
+	}
 	// A grant of an earlier registration, which its plugin's provider refuses
 	// to serve, is told once, whatever ProviderAvailable says.
 	for _, available := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse} {

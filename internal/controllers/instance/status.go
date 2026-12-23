@@ -176,6 +176,8 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 //     (ProviderAvailable=False/NoProvider on the grant), or it belongs to
 //     an earlier registration of the plugin, which nobody serves
 //     (Ready=False/NoProvider)
+//   - False/ProviderUnavailable while a grant's networkprovider is not ready
+//     to serve it (Ready=False/ProviderUnavailable)
 //   - False/BindingConflict while a grant's provider reports that the
 //     backend refused its binding
 //
@@ -184,33 +186,76 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 // for an interface (RecoveryRequested=BindingChanged); this shows a conflict whatever caused
 // it.
 func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
-	var conflicts, unserved []string
+	var conflicts []string
+	var out outages
 	for i := range nets {
-		failed := func(typ, reason string) *metav1.Condition {
-			c := meta.FindStatusCondition(nets[i].Status.Conditions, typ)
-			if c == nil || c.Status != metav1.ConditionFalse || c.Reason != reason {
-				return nil
-			}
-			return c
-		}
-		if c := failed(runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonNoProvider); c != nil {
-			unserved = append(unserved, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
-		} else if c := failed(runtimev1alpha1.ConditionProviderAvailable, runtimev1alpha1.ReasonNoProvider); c != nil {
-			unserved = append(unserved, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
-		}
-		if c := failed(runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonBindingConflict); c != nil {
-			conflicts = append(conflicts, fmt.Sprintf("interface %s: %s", nets[i].Spec.Interface, c.Message))
+		of := "interface " + nets[i].Spec.Interface
+		out.add(of, nets[i].Status.Conditions)
+		if c := failed(nets[i].Status.Conditions, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonBindingConflict); c != nil {
+			conflicts = append(conflicts, of+": "+c.Message)
 		}
 	}
-	switch {
-	case len(unserved) > 0:
-		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
-			Reason: computev1alpha1.ReasonNoProvider, Message: strings.Join(unserved, "; ")}
-	case len(conflicts) > 0:
+	if c := out.condition(computev1alpha1.ConditionNetworkReady); c != nil {
+		return c
+	}
+	if len(conflicts) > 0 {
 		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
 			Reason: computev1alpha1.ReasonBindingConflict, Message: strings.Join(conflicts, "; ")}
 	}
 	return nil
+}
+
+// VolumesUnserved returns the Machine's VolumesReady condition while the
+// provider of one of its current epoch's volume grants vols does not serve
+// it, or nil: False/NoProvider while a grant's pool has no volumeprovider
+// (ProviderAvailable=False/NoProvider on the grant), else
+// False/ProviderUnavailable while one is not ready to serve it. The volumes
+// are named, in the order given; the grant's message names the pool. The
+// VolumeIssues go before it (see VolumesReady).
+func VolumesUnserved(vols []runtimev1alpha1.VolumeAttachment) *metav1.Condition {
+	var out outages
+	for i := range vols {
+		out.add("volume "+vols[i].Spec.Volume, vols[i].Status.Conditions)
+	}
+	return out.condition(computev1alpha1.ConditionVolumesReady)
+}
+
+// outages are the grants whose provider does not run, or is not ready.
+type outages struct{ unserved, unavailable []string }
+
+// add notes what conds, a grant's, say of its provider. A grant that shows
+// both has none that runs: what it said last no longer holds.
+func (o *outages) add(of string, conds []metav1.Condition) {
+	c := failed(conds, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonNoProvider)
+	if c == nil {
+		c = failed(conds, runtimev1alpha1.ConditionProviderAvailable, runtimev1alpha1.ReasonNoProvider)
+	}
+	if c != nil {
+		o.unserved = append(o.unserved, of+": "+c.Message)
+	} else if c := failed(conds, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonProviderUnavailable); c != nil {
+		o.unavailable = append(o.unavailable, of+": "+c.Message)
+	}
+}
+
+// condition is the condition typ that shows o: NoProvider before
+// ProviderUnavailable, nil without either.
+func (o *outages) condition(typ string) *metav1.Condition {
+	switch {
+	case len(o.unserved) > 0:
+		return &metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonNoProvider, Message: strings.Join(o.unserved, "; ")}
+	case len(o.unavailable) > 0:
+		return &metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonProviderUnavailable, Message: strings.Join(o.unavailable, "; ")}
+	}
+	return nil
+}
+
+// failed is the condition typ of conds while it is False with reason, or nil.
+func failed(conds []metav1.Condition, typ, reason string) *metav1.Condition {
+	c := meta.FindStatusCondition(conds, typ)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != reason {
+		return nil
+	}
+	return c
 }
 
 // ClassNotFound returns the Machine's NetworkReady condition while err names

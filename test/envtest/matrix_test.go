@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -67,7 +68,8 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 	)
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
-	// create creates the Machine <prefix>-<workload>.
+	// create creates the Machine <prefix>-<workload>, and its Volume unless
+	// it exists already.
 	create := func(prefix string, w matrixWorkload) *computev1alpha1.Machine {
 		GinkgoHelper()
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: prefix + "-" + w.name},
@@ -76,9 +78,10 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 			m.Spec.Interfaces = []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}}
 		}
 		if w.storage {
-			vol := teststorage.NewVolume(ctx, central, ns.Name, m.Name)
-			volumes = append(volumes, vol)
-			m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}}
+			if !slices.ContainsFunc(volumes, func(v *storagev1alpha1.Volume) bool { return v.Name == m.Name }) {
+				volumes = append(volumes, teststorage.NewVolume(ctx, central, ns.Name, m.Name))
+			}
+			m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: m.Name}}}
 		}
 		Expect(central.Create(ctx, m)).To(Succeed())
 		return m
@@ -359,6 +362,149 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 			names: func() []string {
 				return []string{"volume data: volume plugin " + hosts[0].volumePlugin.Provider + ", which serves driver fake, fails its check"}
 			},
+		}),
+	)
+
+	// Above, only the assessments say that the provider is out. Here its
+	// endpoint does (the Ceph provider's does an operation on the OSDs), or
+	// the provider does not run at all: a fresh Machine's grant is never
+	// constrained, so central places it in no cell, and its VolumesReady or
+	// NetworkReady alone says why.
+	type outage struct {
+		// down makes the provider unavailable, up available again.
+		down, up  func()
+		needs     func(matrixWorkload) bool
+		condition string
+		reason    string
+		// names is what the message names.
+		names func() string
+	}
+	// cephEndpoint and evpnEndpoint make a provider's endpoint ready, or not,
+	// and wait until the provider noticed.
+	cephEndpoint := func(ready bool) {
+		GinkgoHelper()
+		storage.Backend.SetUnready(!ready)
+		Eventually(func(g Gomega) {
+			p := &storagev1alpha1.VolumePool{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: storage.Pool}, p)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(p.Status.Conditions, storagev1alpha1.ConditionReady)).To(Equal(ready))
+		}).Should(Succeed())
+	}
+	evpnEndpoint := func(ready bool) {
+		GinkgoHelper()
+		network.Backend.SetUnready(!ready)
+		Eventually(func(g Gomega) {
+			p := &networkingv1alpha1.NetworkPlugin{}
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: network.Plugin}, p)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(p.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady)).To(Equal(ready))
+		}).Should(Succeed())
+	}
+	DescribeTable("a provider that serves nobody", func(prefix string, o outage) {
+		var fresh, waiting []*computev1alpha1.Machine
+		By("the fresh Machines' Volumes, created and placed before the outage")
+		for _, w := range matrixWorkloads {
+			if w.storage {
+				vol := teststorage.NewVolume(ctx, central, ns.Name, prefix+"-"+w.name)
+				volumes = append(volumes, vol)
+				Eventually(func(g Gomega) {
+					g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+					g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+				}).Should(Succeed())
+			}
+		}
+		// grants are the running Machines' grants, by name.
+		grants := func(g Gomega) map[string]client.Object {
+			out := map[string]client.Object{}
+			vas, nas := &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}
+			g.Expect(central.List(ctx, vas, client.InNamespace(ns.Name))).To(Succeed())
+			g.Expect(central.List(ctx, nas, client.InNamespace(ns.Name))).To(Succeed())
+			for i := range vas.Items {
+				if running[vas.Items[i].Labels[runtimev1alpha1.LabelMachine]] != nil {
+					out["volume "+vas.Items[i].Name] = &vas.Items[i]
+				}
+			}
+			for i := range nas.Items {
+				if running[nas.Items[i].Labels[runtimev1alpha1.LabelMachine]] != nil {
+					out["network "+nas.Items[i].Name] = &nas.Items[i]
+				}
+			}
+			return out
+		}
+		// machines are the running Machines' statuses, by name.
+		machines := func(g Gomega) map[string]computev1alpha1.MachineStatus {
+			out := map[string]computev1alpha1.MachineStatus{}
+			for name := range running {
+				m := &computev1alpha1.Machine{}
+				g.Expect(central.Get(ctx, key(name), m)).To(Succeed())
+				out[name] = m.Status
+			}
+			return out
+		}
+		grantsBefore, machinesBefore := grants(Default), machines(Default)
+		Expect(grantsBefore).To(HaveLen(4))
+
+		DeferCleanup(o.up)
+		o.down()
+		for _, w := range matrixWorkloads {
+			m := create(prefix, w)
+			fresh = append(fresh, m)
+			if o.needs(w) {
+				waiting = append(waiting, m)
+			}
+		}
+		says := func(g Gomega, m *computev1alpha1.Machine) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.State).To(Equal(computev1alpha1.MachineStatePending))
+			c := meta.FindStatusCondition(got.Status.Conditions, o.condition)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse), c.Message)
+			g.Expect(c.Reason).To(Equal(o.reason), c.Message)
+			g.Expect(c.Message).To(ContainSubstring(o.names()))
+		}
+		for i, w := range matrixWorkloads {
+			if o.needs(w) {
+				Eventually(says).WithArguments(fresh[i]).Should(Succeed(), fresh[i].Name)
+			} else {
+				waitRunning(fresh[i], 1)
+			}
+		}
+		hold(waiting)
+		for _, m := range waiting {
+			says(Default, m)
+		}
+		Expect(grants(Default)).To(Equal(grantsBefore), "the running Machines' grants are not touched")
+		Expect(machines(Default)).To(Equal(machinesBefore), "nor is what the Machines show")
+
+		By("the provider back: the waiting Machines run, and no longer say why they did not")
+		o.up()
+		recovered(waiting, nil)
+		for _, m := range waiting {
+			Eventually(func(g Gomega) {
+				got := &computev1alpha1.Machine{}
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+				g.Expect(meta.IsStatusConditionFalse(got.Status.Conditions, o.condition)).To(BeFalse())
+			}).Should(Succeed())
+		}
+		recovered(nil, fresh)
+	},
+		Entry("Ceph's endpoint not ready", "ceph-unready", outage{
+			down:  func() { cephEndpoint(false) },
+			up:    func() { cephEndpoint(true) },
+			needs: needsStorage, condition: computev1alpha1.ConditionVolumesReady, reason: computev1alpha1.ReasonProviderUnavailable,
+			names: func() string { return "volume data: the provider of VolumePool " + storage.Pool },
+		}),
+		Entry("no volumeprovider", "ceph-dead", outage{
+			down:  func() { storage.Stop() },
+			up:    func() { storage.Restart() },
+			needs: needsStorage, condition: computev1alpha1.ConditionVolumesReady, reason: computev1alpha1.ReasonNoProvider,
+			names: func() string { return fmt.Sprintf("volume data: no volumeprovider serves pool %q", storage.Pool) },
+		}),
+		Entry("EVPN's endpoint not ready", "evpn-unready", outage{
+			down:  func() { evpnEndpoint(false) },
+			up:    func() { evpnEndpoint(true) },
+			needs: needsNetwork, condition: computev1alpha1.ConditionNetworkReady, reason: computev1alpha1.ReasonProviderUnavailable,
+			names: func() string { return "interface eth0: the provider of NetworkPlugin " + network.Plugin },
 		}),
 	)
 

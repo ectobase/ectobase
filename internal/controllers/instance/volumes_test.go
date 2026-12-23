@@ -99,6 +99,48 @@ func TestVolumesReady(t *testing.T) {
 	}
 }
 
+// TestVolumesUnserved: a grant whose provider does not run, or is not ready,
+// makes VolumesReady False, naming the volume; every other grant gives no
+// condition.
+func TestVolumesUnserved(t *testing.T) {
+	grant := func(volume string, conds ...metav1.Condition) runtimev1alpha1.VolumeAttachment {
+		return runtimev1alpha1.VolumeAttachment{Spec: runtimev1alpha1.VolumeAttachmentSpec{Volume: volume},
+			Status: runtimev1alpha1.VolumeAttachmentStatus{Conditions: conds}}
+	}
+	cond := func(typ string, status metav1.ConditionStatus, reason string) metav1.Condition {
+		return metav1.Condition{Type: typ, Status: status, Reason: reason, Message: reason + " of pool-a"}
+	}
+	none := cond(runtimev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse, runtimev1alpha1.ReasonNoProvider)
+	out := cond(runtimev1alpha1.ConditionReady, metav1.ConditionFalse, runtimev1alpha1.ReasonProviderUnavailable)
+	pending := cond(runtimev1alpha1.ConditionReady, metav1.ConditionFalse, runtimev1alpha1.ReasonPending)
+	ready := cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
+
+	for _, tc := range []struct {
+		name            string
+		vols            []runtimev1alpha1.VolumeAttachment
+		reason, message string
+	}{
+		{"no grants", nil, "", ""},
+		{"nothing said, Pending or Ready", []runtimev1alpha1.VolumeAttachment{grant("a"), grant("b", pending), grant("c", ready)}, "", ""},
+		{"not ready", []runtimev1alpha1.VolumeAttachment{grant("a", ready), grant("b", out), grant("c", out)},
+			computev1alpha1.ReasonProviderUnavailable, "volume b: ProviderUnavailable of pool-a; volume c: ProviderUnavailable of pool-a"},
+		{"not running", []runtimev1alpha1.VolumeAttachment{grant("a", none)}, computev1alpha1.ReasonNoProvider, "volume a: NoProvider of pool-a"},
+		{"not ready, then not running", []runtimev1alpha1.VolumeAttachment{grant("a", out, none)}, computev1alpha1.ReasonNoProvider, "volume a: NoProvider of pool-a"},
+		{"NoProvider wins", []runtimev1alpha1.VolumeAttachment{grant("a", out), grant("b", none)}, computev1alpha1.ReasonNoProvider, "volume b: NoProvider of pool-a"},
+	} {
+		c := VolumesUnserved(tc.vols)
+		if tc.reason == "" {
+			if c != nil {
+				t.Errorf("%s: %+v, want nil", tc.name, c)
+			}
+			continue
+		}
+		if c == nil || c.Type != computev1alpha1.ConditionVolumesReady || c.Status != metav1.ConditionFalse || c.Reason != tc.reason || c.Message != tc.message {
+			t.Errorf("%s: %+v, want False/%s %q", tc.name, c, tc.reason, tc.message)
+		}
+	}
+}
+
 func TestPlacedPool(t *testing.T) {
 	vol := &storagev1alpha1.Volume{}
 	if got := PlacedPool(vol); got != "" {

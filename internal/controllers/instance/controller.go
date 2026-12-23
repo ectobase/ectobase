@@ -190,7 +190,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing the epoch's volume grants: %w", err)
 	}
-	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, VolumesReady(volumes.issues), NetworkReady(nets.Items), VolumesAuthorized(vols.Items), metav1.Now())); err != nil || res.RequeueAfter > 0 {
+	volumesReady := VolumesReady(volumes.issues)
+	if c := VolumesUnserved(vols.Items); c != nil && len(volumes.issues) == 0 {
+		volumesReady = *c
+	}
+	if res, err := r.applyStatus(ctx, ProjectStatusWith(m, current, volumesReady, NetworkReady(nets.Items), VolumesAuthorized(vols.Items), metav1.Now())); err != nil || res.RequeueAfter > 0 {
 		return res, err
 	}
 	if targetErr != nil || targetStop != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	"google.golang.org/grpc"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,6 +43,24 @@ type Storage struct {
 	Pool string
 	// Backend is the fake VolumeRuntime the volumeprovider drives.
 	Backend *fake.VolumeRuntime
+
+	run, stop func()
+}
+
+// Stop ends the volumeprovider's process: nothing renews its Lease, and its
+// reports turn stale. The backend stays.
+func (s *Storage) Stop() {
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
+	}
+}
+
+// Restart runs the volumeprovider, unless it runs.
+func (s *Storage) Restart() {
+	if s.stop == nil {
+		s.run()
+	}
 }
 
 // Start runs, against central at cfg until the suite ends:
@@ -75,20 +94,30 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 	backend.Capabilities[volumeprovider.CapabilityVolumeWriterHandoff] = "true"
 	// The pool is registered with its own provider identity, which the
 	// volumeprovider runs as (design §4.26).
-	Serve(testenv.RegisterVolumePool(ctx, central, cfg, pool, pool), pool, Provisioner, backend)
-	return &Storage{Pool: pool, Backend: backend}
+	providerCfg := testenv.RegisterVolumePool(ctx, central, cfg, pool, pool)
+	conn := fake.Serve(ginkgo.GinkgoT(), backend.Register)
+	s := &Storage{Pool: pool, Backend: backend}
+	s.run = func() { s.stop = run(providerCfg, pool, Provisioner, conn) }
+	s.Restart()
+	ginkgo.DeferCleanup(s.Stop)
+	return s
 }
 
 // Serve runs a volumeprovider serving pool on backend as providerCfg's
 // identity, without leader election and with a 1s resync, until the suite,
 // or the spec that called it, ends.
 func Serve(providerCfg *rest.Config, pool, provisioner string, backend *fake.VolumeRuntime) {
+	ginkgo.DeferCleanup(run(providerCfg, pool, provisioner, fake.Serve(ginkgo.GinkgoT(), backend.Register)))
+}
+
+// run is Serve on conn, a backend's, until stop.
+func run(providerCfg *rest.Config, pool, provisioner string, conn grpc.ClientConnInterface) (stop func()) {
 	p, err := volumeprovider.New(volumeprovider.Options{
 		Pool:                  pool,
 		Provisioner:           provisioner,
 		Capacity:              resource.MustParse("1Ti"),
 		Config:                providerCfg,
-		VolumeRuntime:         fake.Serve(ginkgo.GinkgoT(), backend.Register),
+		VolumeRuntime:         conn,
 		ResyncInterval:        time.Second,
 		DisableLeaderElection: true,
 	})
@@ -100,10 +129,10 @@ func Serve(providerCfg *rest.Config, pool, provisioner string, backend *fake.Vol
 		defer close(done)
 		gomega.Expect(p.Start(pctx)).To(gomega.Succeed())
 	}()
-	ginkgo.DeferCleanup(func() {
+	return func() {
 		cancel()
 		<-done
-	})
+	}
 }
 
 // NewVolume creates a 1Gi Volume of Class named name in namespace.
