@@ -299,7 +299,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 
 		By("central: the slice cell, its classes, a networkprovider per plugin")
-		testenv.CreateCell(ctx, central, sliceCell, map[string]string{"slice": "true"})
+		testenv.CreateCell(ctx, central, sliceCell, map[string]string{"slice": "true"}, "10.9.0.0/16")
 		testnetwork.Start(central, centralCfg, "evpn.test")
 		routedNet = testnetwork.Start(central, centralCfg, "routed.test")
 		newClass("slice-evpn", "evpn.test", networkingv1alpha1.HostFencingRequired, `plugin.attributes["evpn.test/fabric"].string == "default"`)

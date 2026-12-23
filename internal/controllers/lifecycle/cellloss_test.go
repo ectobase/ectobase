@@ -53,7 +53,7 @@ var _ = Describe("a Lost cell", func() {
 	}
 
 	It("is declared by its heartbeat, and its Machine waits for the operator's confirmation of that loss", func() {
-		cc := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, nil)
+		cc := testenv.CreateCell(ctx, k8sClient, "cell-"+ns.Name, nil, hostRange())
 		testenv.RegisterCell(ctx, k8sClient, cc, "identity-"+ns.Name)
 		stop := testenv.StartCellHeartbeat(ctx, k8sClient, cc.Name, "identity-"+ns.Name, 2)
 		m := newMachine("small")
@@ -120,7 +120,7 @@ var _ = Describe("a Lost cell", func() {
 
 		By("a host lost in a Lost cell")
 		m := newMachineNamed("hostlost", "small")
-		cc := testenv.CreateCell(ctx, k8sClient, "hostlost-"+ns.Name, nil)
+		cc := testenv.CreateCell(ctx, k8sClient, "hostlost-"+ns.Name, nil, hostRange())
 		place("hostlost.e1", cc)
 		testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-hl-"+ns.Name, time.Now().Add(time.Second))
 		asBroker("hostlost.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
@@ -131,6 +131,7 @@ var _ = Describe("a Lost cell", func() {
 		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, "loss-hl-"+ns.Name)
 		Eventually(func(g Gomega) {
 			g.Expect(fenceOf(g, "hostlost.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(fenceOf(g, "hostlost.e1").Spec.HostExclusionRequired).To(BeFalse(), "the operator confirmed the exclusion of the whole cell")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 	})

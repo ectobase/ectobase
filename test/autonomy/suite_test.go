@@ -78,6 +78,7 @@ const (
 const (
 	ns          = "tenant"
 	cellName    = "cell-a"
+	hostRange   = "10.60.0.0/24"
 	pool        = "pool-a"
 	plugin      = "fabric"
 	provisioner = "fake.storage.ectobase.dev"
@@ -138,7 +139,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 				Recovery: &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyFenceAndRecover, Delegated: delegated}}})).To(Succeed())
 	}
 	central.startControllers()
-	cellUID = string(testenv.CreateCell(ctx, central, cellName, nil).UID)
+	cellUID = string(testenv.CreateCell(ctx, central, cellName, nil, hostRange).UID)
 
 	By("starting the cell")
 	admin, cell = testenv.StartCellClient(testenv.CellScheme())
@@ -153,7 +154,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	volumeConn, networkConn := fake.Serve(GinkgoT(), volumes.Register), fake.Serve(GinkgoT(), network.Register)
 	rawVolumes, rawNetwork = volumeruntimev1alpha1.NewVolumeRuntimeClient(volumeConn), networkruntimev1alpha1.NewNetworkRuntimeClient(networkConn)
 	served := func(enforcer string) []providercell.Cell {
-		return []providercell.Cell{{Name: cellName, UID: types.UID(cellUID), Config: cell.ProviderConfig(enforcer), HostRanges: []netip.Prefix{netip.MustParsePrefix("10.60.0.0/24")}}}
+		return []providercell.Cell{{Name: cellName, UID: types.UID(cellUID), Config: cell.ProviderConfig(enforcer), HostRanges: []netip.Prefix{netip.MustParsePrefix(hostRange)}}}
 	}
 	storageProvider = &provider{make: func() (func(context.Context) error, error) {
 		p, err := volumeprovider.New(volumeprovider.Options{Pool: pool, Provisioner: provisioner, Capacity: resource.MustParse("1Ti"), Config: storageIdentity,

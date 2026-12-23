@@ -218,7 +218,9 @@ func (d *delegated) fence(k int64, reason runtimev1alpha1.FenceReason, addresses
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: d.asg.Spec.MachineRef, Epoch: 5 + k, Reason: reason, HostAddresses: addresses,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(d.central)},
 			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(d.machineUID), UpToEpoch: 5 + k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
-			Volumes:       r.Subjects.Volumes, Enforcers: []string{evpn, ssd}}}
+			Volumes:       r.Subjects.Volumes, Enforcers: []string{evpn, ssd},
+
+			HostExclusionRequired: reason == runtimev1alpha1.FenceReasonHostLost}}
 }
 
 // report has c write the entry of enforcer on f.
@@ -406,7 +408,23 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		Expect(writeStatus(ctx, d, admin, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: other}},
 			func(h *runtimev1alpha1.Host) { h.Status.Addresses = []string{"10.9.0.2"} })).To(Succeed())
 		refused(d.manager.Create(ctx, d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1", "10.9.0.2")), "that no healthy host reports, [10.9.0.1]")
-		Expect(d.manager.Create(ctx, d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1"))).To(Succeed())
+		f := d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1")
+		f.Spec.HostExclusionRequired = false
+		refused(d.manager.Create(ctx, f), "spec.hostExclusionRequired")
+		f = d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1")
+		f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
+		refused(d.manager.Create(ctx, f), "an administrator of the cell sets it")
+		f.Annotations = nil
+		Expect(d.manager.Create(ctx, f)).To(Succeed())
+
+		By("the word that the host is off, which is an administrator's alone")
+		confirm := func(c client.Client) error {
+			return c.Patch(ctx, f.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationHostExclusionConfirmed+`":"off"}}}`)))
+		}
+		for who, c := range map[string]client.Client{"the manager": d.manager, "the broker": d.broker, "the scheduler": d.scheduler, "the volume provider": d.pool, "the network provider": d.evpn} {
+			notAllowed(confirm(c), who+" confirms the exclusion")
+		}
+		Expect(confirm(admin)).To(Succeed())
 	})
 
 	It("lets each identity write its own part alone", func(ctx SpecContext) {

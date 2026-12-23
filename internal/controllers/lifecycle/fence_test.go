@@ -5,11 +5,11 @@ package lifecycle
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -62,7 +62,7 @@ func TestFenceFor(t *testing.T) {
 		volume("unplaced", "v-new", "", 1),
 		volume("unlabelled", "", "vpool-a", 4),
 	}
-	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1", "fd00::1"}, nets, vols)
+	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, HostCut{Addresses: []string{"10.0.0.1", "fd00::1"}, Required: true}, nets, vols)
 
 	if got.Namespace != "tenant-a" || got.Name != "web.e2" {
 		t.Fatalf("named %s/%s, want tenant-a/web.e2", got.Namespace, got.Name)
@@ -91,6 +91,8 @@ func TestFenceFor(t *testing.T) {
 		},
 		Enforcers:     []string{"evpn", "sriov", "volumepool/vpool-a", "volumepool/vpool-b"},
 		HostAddresses: []string{"10.0.0.1", "fd00::1"},
+
+		HostExclusionRequired: true,
 	}
 	if !reflect.DeepEqual(got.Spec, want) {
 		t.Fatalf("spec =\n%+v\nwant\n%+v", got.Spec, want)
@@ -98,7 +100,7 @@ func TestFenceFor(t *testing.T) {
 }
 
 func TestFenceForAnEpochWithoutGrants(t *testing.T) {
-	got := FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonManual, nil, nil, nil)
+	got := FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonManual, HostCut{}, nil, nil)
 	if got.Spec.Network != nil || got.Spec.Volumes != nil || got.Spec.Enforcers != nil {
 		t.Fatalf("spec = %+v, want nothing to fence and no enforcer", got.Spec)
 	}
@@ -134,7 +136,7 @@ func TestFenceForKeepsTheHighestEpochOfAVolume(t *testing.T) {
 		{volume("data", "v-data", "vpool-a", 3), volume("again", "v-data", "vpool-a", 5)},
 		{volume("again", "v-data", "vpool-a", 5), volume("data", "v-data", "vpool-a", 3)},
 	} {
-		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, nil, nil, vols)
+		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, HostCut{}, nil, vols)
 		want := []runtimev1alpha1.FenceVolume{{VolumeUID: "v-data", UpToEpoch: 5, Pool: "vpool-a"}}
 		if !reflect.DeepEqual(got.Spec.Volumes, want) {
 			t.Errorf("volumes = %+v, want one entry up to the highest volume epoch the epoch held", got.Spec.Volumes)
@@ -159,7 +161,7 @@ func TestCovers(t *testing.T) {
 		g.Labels = ofMachine(g.Labels, uid)
 		return &g
 	}
-	f := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, nil,
+	f := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, HostCut{},
 		[]runtimev1alpha1.NetworkAttachment{*na("eth0", 2, "m-uid")},
 		[]runtimev1alpha1.VolumeAttachment{*va("v-data", "vpool-a", 4, "m-uid")})
 
@@ -186,7 +188,7 @@ func TestCovers(t *testing.T) {
 		}
 	}
 
-	noNetwork := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, nil, nil, nil)
+	noNetwork := FenceFor(m, 2, runtimev1alpha1.FenceReasonHostLost, HostCut{}, nil, nil)
 	if Covers(noNetwork, na("eth0", 2, "m-uid")) {
 		t.Error("a Fence without a network part covers a network grant")
 	}
@@ -199,7 +201,7 @@ func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
 		volume("moved", "v-data", "vpool-b", 4),
 		volume("again", "v-data", "vpool-a", 2),
 	}
-	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonCellLost, nil, nil, vols)
+	got := FenceFor(m, 2, runtimev1alpha1.FenceReasonCellLost, HostCut{}, nil, vols)
 	want := []runtimev1alpha1.FenceVolume{
 		{VolumeUID: "v-data", UpToEpoch: 3, Pool: "vpool-a"},
 		{VolumeUID: "v-data", UpToEpoch: 4, Pool: "vpool-b"},
@@ -251,22 +253,25 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 		{runtimev1alpha1.FenceReasonBindingChanged, nil},
 	} {
 		t.Run(string(tt.reason), func(t *testing.T) {
-			got := FenceFor(testMachine(), 2, tt.reason, addrs, []runtimev1alpha1.NetworkAttachment{network("eth0", "evpn", "evpn")}, nil)
+			got := FenceFor(testMachine(), 2, tt.reason, HostCut{Addresses: addrs, Required: true}, []runtimev1alpha1.NetworkAttachment{network("eth0", "evpn", "evpn")}, nil)
 			if !reflect.DeepEqual(got.Spec.HostAddresses, tt.want) {
 				t.Fatalf("hostAddresses = %v, want %v", got.Spec.HostAddresses, tt.want)
+			}
+			if got.Spec.HostExclusionRequired != (tt.want != nil) {
+				t.Fatalf("hostExclusionRequired = %v", got.Spec.HostExclusionRequired)
 			}
 		})
 	}
 	t.Run("a copy", func(t *testing.T) {
 		in := []string{"10.0.0.1"}
-		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, in, nil, nil)
+		got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, HostCut{Addresses: in}, nil, nil)
 		in[0] = "10.0.0.9"
 		if got.Spec.HostAddresses[0] != "10.0.0.1" {
 			t.Fatal("the Fence shares the instance's slice")
 		}
 	})
 	t.Run("none known", func(t *testing.T) {
-		if got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, nil, nil, nil); got.Spec.HostAddresses != nil {
+		if got := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonHostLost, HostCut{}, nil, nil); got.Spec.HostAddresses != nil {
 			t.Fatalf("hostAddresses = %v, want none", got.Spec.HostAddresses)
 		}
 	})
@@ -293,10 +298,10 @@ func TestSharedHostAddresses(t *testing.T) {
 	const docker0, unique, sharedWithLost = "172.17.0.1", "10.0.0.1", "10.0.9.9"
 	self := on("web.e1", "cell-a", "host-1", true, unique, docker0, sharedWithLost)
 	for _, tt := range []struct {
-		name      string
-		others    []runtimev1alpha1.MachineInstance
-		lostCells []string
-		want      []string
+		name     string
+		others   []runtimev1alpha1.MachineInstance
+		cellLost bool
+		want     []string
 	}{
 		{name: "none else", want: nil},
 		{
@@ -313,26 +318,26 @@ func TestSharedHostAddresses(t *testing.T) {
 			want: nil,
 		},
 		{
-			name:      "addresses shared only with hosts of a lost cell",
-			others:    []runtimev1alpha1.MachineInstance{on("db.e1", "cell-b", "host-1", false, docker0)},
-			lostCells: []string{"uid-cell-b"},
-			want:      nil,
+			name:     "every host of a lost cell is lost",
+			others:   []runtimev1alpha1.MachineInstance{on("db.e1", "cell-a", "host-2", false, docker0)},
+			cellLost: true,
+			want:     nil,
 		},
 		{
-			name:   "a host of the same name in another cell is another host",
-			others: []runtimev1alpha1.MachineInstance{on("db.e1", "cell-b", "host-1", false, docker0)},
-			want:   []string{docker0},
+			// It could keep the lost host's address from being fenced.
+			name:   "what another cell states plays no part",
+			others: []runtimev1alpha1.MachineInstance{on("db.e1", "cell-b", "host-2", false, unique, docker0)},
+			want:   nil,
 		},
 		{
-			// A cell recreated under the name is another cell: its host-1 is
-			// another host, which is not lost.
-			name: "a host of the same name in a recreated cell of the name is another host",
+			// A cell recreated under the name is another cell.
+			name: "nor does what a recreated cell of the name states",
 			others: func() []runtimev1alpha1.MachineInstance {
 				other := on("db.e1", "cell-a", "host-1", false, docker0)
 				other.Spec.CellRef.UID = "uid-of-a-recreated-cell-a"
 				return []runtimev1alpha1.MachineInstance{other}
 			}(),
-			want: []string{docker0},
+			want: nil,
 		},
 		{
 			// Neither shows status.host: their computelet never reported them.
@@ -367,9 +372,43 @@ func TestSharedHostAddresses(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			all := append([]runtimev1alpha1.MachineInstance{self}, tt.others...)
-			got := SharedHostAddresses(self.Status.HostAddresses, &self, all, sets.New(tt.lostCells...))
+			got := SharedHostAddresses(self.Status.HostAddresses, &self, all, tt.cellLost)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("SharedHostAddresses = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestOwnAddresses: an address is its cell's own only if it is in its ranges and
+// in no other cell's.
+func TestOwnAddresses(t *testing.T) {
+	cell := func(name string, ranges ...string) computev1alpha1.ComputeCell {
+		return computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)}, Spec: computev1alpha1.ComputeCellSpec{HostRanges: ranges}}
+	}
+	cells := []computev1alpha1.ComputeCell{
+		cell("a", "10.1.0.0/16", "fd00:1::/64", "10.9.0.0/24"),
+		cell("b", "10.2.0.0/16", "10.9.0.0/16"), // overlaps a: neither has 10.9.0.0/24
+		cell("bare"),
+	}
+	for _, tt := range []struct {
+		name, cell           string
+		stated, own, foreign []string
+	}{
+		{name: "in its ranges", cell: "a", stated: []string{"10.1.0.5", "fd00:1::5"}, own: []string{"10.1.0.5", "fd00:1::5"}},
+		{name: "another cell's", cell: "a", stated: []string{"10.2.0.5"}, foreign: []string{"10.2.0.5"}},
+		{name: "nobody's", cell: "a", stated: []string{"172.17.0.1", "10.1.0.5"}, own: []string{"10.1.0.5"}, foreign: []string{"172.17.0.1"}},
+		{name: "in two cells' ranges, for the one", cell: "a", stated: []string{"10.9.0.5"}, foreign: []string{"10.9.0.5"}},
+		{name: "and for the other", cell: "b", stated: []string{"10.9.0.5", "10.9.1.5"}, own: []string{"10.9.1.5"}, foreign: []string{"10.9.0.5"}},
+		{name: "a cell without ranges", cell: "bare", stated: []string{"10.1.0.5"}, foreign: []string{"10.1.0.5"}},
+		{name: "a cell that is gone", cell: "gone", stated: []string{"10.1.0.5"}, foreign: []string{"10.1.0.5"}},
+		{name: "one address in two forms", cell: "a", stated: []string{"::ffff:10.1.0.5", "10.1.0.5"}, own: []string{"10.1.0.5"}},
+		{name: "no address", cell: "a", stated: []string{"host-1"}, foreign: []string{"host-1"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			own, foreign := OwnAddresses(tt.stated, types.UID("uid-"+tt.cell), cells)
+			if !slices.Equal(own, tt.own) || !slices.Equal(foreign, tt.foreign) {
+				t.Fatalf("OwnAddresses = %v, %v, want %v, %v", own, foreign, tt.own, tt.foreign)
 			}
 		})
 	}
@@ -400,7 +439,7 @@ func TestFenceForABurnedTarget(t *testing.T) {
 	source.Spec.Epoch, target.Spec.Epoch = 1, 2
 	m := testMachine()
 	m.Status.Epoch, m.Status.Migration = 1, &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 2, SourceEpoch: 1}
-	got := FenceFor(m, 1, runtimev1alpha1.FenceReasonManual, nil,
+	got := FenceFor(m, 1, runtimev1alpha1.FenceReasonManual, HostCut{},
 		[]runtimev1alpha1.NetworkAttachment{target, source},
 		[]runtimev1alpha1.VolumeAttachment{volume("data", "v-data", "vpool-a", 3), volume("data", "v-data", "vpool-a", 5)})
 	if n := got.Spec.Network; n == nil || n.UpToEpoch != 2 || !reflect.DeepEqual(n.Interfaces, []string{"eth0"}) {
@@ -413,7 +452,7 @@ func TestFenceForABurnedTarget(t *testing.T) {
 		t.Fatalf("burnedUpToEpoch = %d, want the last attempt's epoch, 2", got.Spec.BurnedUpToEpoch)
 	}
 	m.Status.Epoch = 2
-	if got := FenceFor(m, 2, runtimev1alpha1.FenceReasonManual, nil, nil, nil); got.Spec.BurnedUpToEpoch != 0 {
+	if got := FenceFor(m, 2, runtimev1alpha1.FenceReasonManual, HostCut{}, nil, nil); got.Spec.BurnedUpToEpoch != 0 {
 		t.Fatalf("burnedUpToEpoch = %d for an epoch at the last attempt's, want none", got.Spec.BurnedUpToEpoch)
 	}
 	if got.Spec.Epoch != 1 || got.Name != "web.e1" {
@@ -464,7 +503,7 @@ func TestFenceForLabelsItsCells(t *testing.T) {
 	net.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}
 	vol := volume("root", "v-root", "vpool-b", 7)
 	vol.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}
-	f := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonManual, nil,
+	f := FenceFor(testMachine(), 2, runtimev1alpha1.FenceReasonManual, HostCut{},
 		[]runtimev1alpha1.NetworkAttachment{net}, []runtimev1alpha1.VolumeAttachment{vol, volume("data", "v-data", "vpool-b", 3)})
 	for _, cell := range []string{"cell-a", "cell-b"} {
 		if _, ok := f.Labels[runtimev1alpha1.FenceCellLabel(cell)]; !ok {

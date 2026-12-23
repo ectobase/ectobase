@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -545,11 +544,12 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // says), then the grants of the epoch and of the burned epochs above it the
 // Machine as read shows (see CoversEpoch: a migration target a recovery cuts
 // short is fenced with the epoch), terminating ones included (they may still
-// be published), and, for a lost host, the host addresses the epoch's central
-// instance reflects. The host is lost for reason HostLost or CellLost, and for
-// Manual when the instance shows its host's loss (HostLossRequested) or is on a
-// Lost cell whose exclusion is confirmed: the operator's order cuts off a lost
-// host as an automatic recovery does. It returns nil, and creates nothing, when
+// be published), and, for a lost host, its own addresses and whether it still
+// has to be excluded (hostCut). The host is lost for reason HostLost or
+// CellLost, and for Manual when the instance shows its host's loss
+// (HostLossRequested) or is on a Lost cell whose exclusion is confirmed: the
+// operator's order cuts off a lost host as an automatic recovery does. It
+// returns nil, and creates nothing, when
 // the Machine moved on or is gone, or when reason is CellLost and the cell is
 // not Lost, its exclusion confirmed, as the apiserver shows it. A Fence
 // created meanwhile under the name is returned.
@@ -596,13 +596,13 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		// the Machine.
 		return nil, nil
 	}
-	var addresses, shared []string
+	var cut HostCut
 	if HostIsLost(reason) || reason == runtimev1alpha1.FenceReasonManual {
-		if addresses, shared, err = r.hostAddresses(ctx, live, epoch, HostIsLost(reason) || confirmed); err != nil {
+		if cut, err = r.hostCut(ctx, live, epoch, reason, confirmed); err != nil {
 			return nil, err
 		}
 	}
-	fence := FenceFor(live, epoch, reason, addresses, nets.Items, vols.Items)
+	fence := FenceFor(live, epoch, reason, cut, nets.Items, vols.Items)
 	if err := r.Create(ctx, fence, client.FieldOwner(FieldManager)); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return nil, fmt.Errorf("creating the fence of epoch %d: %w", epoch, err)
@@ -616,54 +616,85 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		}
 		return existing, nil
 	}
-	if len(shared) > 0 && r.Recorder != nil {
-		r.Recorder.Eventf(live, fence, corev1.EventTypeWarning, ReasonSharedHostAddresses, "Fence",
-			"not fencing host addresses %s of epoch %d: a host that is not lost reports them too", strings.Join(shared, ", "), epoch)
-	}
+	r.leftOut(live, fence, cut)
 	return fence, nil
 }
 
-// hostAddresses returns the storage-network addresses at which the host of m's
-// epoch is fenced, if it is lost (lost, or its instance shows it:
-// HostLossRequested), and those it is not fenced at (shared), as the
-// apiserver shows them. They are the epoch's central instance's (the broker's
-// reflection, status.hostAddresses, kept once its Host is gone), none when
-// there is no such instance, less those a different host that is not lost
-// reports too (see SharedHostAddresses), read from every central instance and
-// ComputeCell. An instance is trusted as currentInstance trusts it.
-func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machine, epoch int64, lost bool) (fenced, shared []string, err error) {
+// leftOut records on m which addresses of the host fence does not name, and
+// why.
+func (r *Reconciler) leftOut(m *computev1alpha1.Machine, fence *runtimev1alpha1.Fence, cut HostCut) {
+	if r.Recorder == nil {
+		return
+	}
+	if len(cut.Shared) > 0 {
+		r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, ReasonSharedHostAddresses, "Fence",
+			"not fencing host addresses %s of epoch %d: a host that is not lost reports them too", strings.Join(cut.Shared, ", "), fence.Spec.Epoch)
+	}
+	if len(cut.Foreign) > 0 {
+		r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, ReasonForeignHostAddresses, "Fence",
+			"not fencing host addresses %s of epoch %d: they are not in the host ranges of the cell alone", strings.Join(cut.Foreign, ", "), fence.Spec.Epoch)
+	}
+}
+
+// hostCut is what the Fence of m's epoch, made for reason, says of the host the
+// epoch ran on, as the apiserver shows it. That host is lost when the reason
+// says so, when the operator confirmed the exclusion of its Lost cell
+// (confirmed), or when the epoch's instance shows it (HostLossRequested), as
+// under a Manual order; otherwise it is alive, and the Fence says nothing.
+//
+// Its addresses are those the epoch's central instance states (the broker's
+// reflection, status.hostAddresses, kept once its Host is gone), none without
+// such an instance, less those that are not the cell's own (OwnAddresses), and
+// of the rest less those that another host of the cell shows, which is not lost
+// (SharedHostAddresses). In that order: whose an address is does not depend on
+// who else states it. An instance is trusted as currentInstance trusts it.
+//
+// Required is set even if no address is left. That is when it matters: nothing
+// else then tells the enforcers that the host may still write.
+func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, confirmed bool) (HostCut, error) {
+	cut := HostCut{Required: reason == runtimev1alpha1.FenceReasonHostLost && !confirmed}
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}, inst); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil, nil
+			return cut, nil
 		}
-		return nil, nil, fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
+		return cut, fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
 	}
-	if inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID || inst.Spec.Epoch != epoch ||
-		len(inst.Status.HostAddresses) == 0 || !lost && !HostLossRequested(inst) {
-		return nil, nil, nil
+	if inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID || inst.Spec.Epoch != epoch {
+		return cut, nil
 	}
-	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.APIReader.List(ctx, instances); err != nil {
-		return nil, nil, fmt.Errorf("listing the instances whose hosts may share the addresses of epoch %d's: %w", epoch, err)
+	if !HostIsLost(reason) && !confirmed {
+		if !HostLossRequested(inst) {
+			return cut, nil
+		}
+		cut.Required = true
+	}
+	if len(inst.Status.HostAddresses) == 0 || inst.Spec.CellRef == nil {
+		return cut, nil
 	}
 	cells := &computev1alpha1.ComputeCellList{}
 	if err := r.APIReader.List(ctx, cells); err != nil {
-		return nil, nil, fmt.Errorf("listing the cells whose hosts may share the addresses of epoch %d's: %w", epoch, err)
+		return cut, fmt.Errorf("listing the cells whose host ranges the addresses of epoch %d's host are held against: %w", epoch, err)
 	}
-	lostCells := sets.New[string]()
-	for i := range cells.Items {
-		if meta.IsStatusConditionTrue(cells.Items[i].Status.Conditions, computev1alpha1.ConditionLost) {
-			lostCells.Insert(string(cells.Items[i].UID))
+	var own []string
+	own, cut.Foreign = OwnAddresses(inst.Status.HostAddresses, inst.Spec.CellRef.UID, cells.Items)
+	if len(own) == 0 {
+		return cut, nil
+	}
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.APIReader.List(ctx, instances); err != nil {
+		return cut, fmt.Errorf("listing the instances whose hosts may share the addresses of epoch %d's: %w", epoch, err)
+	}
+	cellLost := slices.ContainsFunc(cells.Items, func(c computev1alpha1.ComputeCell) bool {
+		return c.UID == inst.Spec.CellRef.UID && meta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionLost)
+	})
+	cut.Shared = SharedHostAddresses(own, inst, instances.Items, cellLost)
+	for _, a := range own {
+		if !slices.Contains(cut.Shared, a) {
+			cut.Addresses = append(cut.Addresses, a)
 		}
 	}
-	shared = SharedHostAddresses(inst.Status.HostAddresses, inst, instances.Items, lostCells)
-	for _, a := range inst.Status.HostAddresses {
-		if !slices.Contains(shared, a) {
-			fenced = append(fenced, a)
-		}
-	}
-	return fenced, shared, nil
+	return cut, nil
 }
 
 // complete marks f Complete, guarded by its UID: every enforcer it requires

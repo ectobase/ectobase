@@ -267,9 +267,9 @@ var _ = Describe("registration", func() {
 
 // createCell creates the cell name without a registration; the spec's end
 // deletes it.
-func createCell(ctx context.Context, name string) {
+func createCell(ctx context.Context, name string, hostRanges ...string) {
 	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
+		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive, HostRanges: hostRanges}}
 	Expect(central.Create(ctx, cell)).To(Succeed())
 	DeferCleanup(func(ctx context.Context) {
 		_ = central.Delete(ctx, cell)

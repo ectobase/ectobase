@@ -28,8 +28,9 @@ import (
 // HealthReported, SchedulingReady True): a cell central's scheduler places
 // on once it reports capacity, for suites that run no CellReconciler and
 // no broker. It returns the cell.
-func CreatePlaceableCell(ctx context.Context, c client.Client, name string, labels map[string]string) *computev1alpha1.ComputeCell {
-	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+func CreatePlaceableCell(ctx context.Context, c client.Client, name string, labels map[string]string, ranges ...string) *computev1alpha1.ComputeCell {
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+		Spec: computev1alpha1.ComputeCellSpec{HostRanges: ranges}}
 	gomega.Expect(c.Create(ctx, cell)).To(gomega.Succeed())
 	now := metav1.Now()
 	for _, t := range PlaceableConditions {
@@ -60,8 +61,11 @@ func CreateCellNamespaces(ctx context.Context, c client.Client, clusterRole stri
 // does: no condition is written. With a CellReconciler running, the cell
 // is not deleted at the end of the spec (its finalizer waits for
 // retirement).
-func CreateCell(ctx context.Context, c client.Client, name string, labels map[string]string) *computev1alpha1.ComputeCell {
-	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+// ranges are its host ranges: without them none of the addresses its hosts report
+// is ever fenced, and no other cell may have them while it exists.
+func CreateCell(ctx context.Context, c client.Client, name string, labels map[string]string, ranges ...string) *computev1alpha1.ComputeCell {
+	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels},
+		Spec: computev1alpha1.ComputeCellSpec{HostRanges: ranges}}
 	gomega.Expect(c.Create(ctx, cell)).To(gomega.Succeed())
 	return cell
 }

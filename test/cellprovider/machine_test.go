@@ -340,7 +340,9 @@ func (e *execution) fence(reason runtimev1alpha1.FenceReason) *runtimev1alpha1.F
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: e.asg.Spec.MachineRef, Epoch: machGen + e.k, Reason: reason, HostAddresses: addresses,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(e.assignment)},
 			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(e.ids.machine), UpToEpoch: machGen + e.k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
-			Volumes:       r.Subjects.Volumes, Enforcers: []string{e.b.plugin, e.b.volumeEnforcer()}}}
+			Volumes:       r.Subjects.Volumes, Enforcers: []string{e.b.plugin, e.b.volumeEnforcer()},
+
+			HostExclusionRequired: reason == runtimev1alpha1.FenceReasonHostLost}}
 	Expect(e.s.manager.Create(ctx, f)).To(Succeed())
 	return f
 }

@@ -41,9 +41,9 @@ func startOtherCell(ctx context.Context) *fakeHost {
 // placement. mutate adjusts the host before its computelet starts.
 func startNamedCell(ctx context.Context, name, hostName string, mutate ...func(*fakeHost)) *fakeHost {
 	c, cell := testenv.StartCellClient(scheme)
-	testenv.CreateCell(ctx, central, name, map[string]string{"golden": name})
-	stopBroker := startCell(cell, name)
 	h := newFakeHost(hostName, c, cell)
+	testenv.CreateCell(ctx, central, name, map[string]string{"golden": name}, h.elsewhere()...)
+	stopBroker := startCell(cell, name)
 	for _, m := range mutate {
 		m(h)
 	}

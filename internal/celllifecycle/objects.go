@@ -107,8 +107,9 @@ func (s *state) grantFor(e entry, base *grant, x *runtimev1alpha1.MachineInstanc
 }
 
 // fenceFor is the Fence of the frozen epoch, made of the record alone, with
-// the storage addresses of its host if that one is Lost. It starts held, so
-// that it stays until everything it covers is released.
+// the storage addresses of its host if that one is Lost. A lost host's exclusion
+// is required whether or not an address is known (M5 contracts, 12.3). It starts
+// held, so that it stays until everything it covers is released.
 func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
 	e := s.record()
 	f := &runtimev1alpha1.Fence{
@@ -120,6 +121,8 @@ func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
 			Reason:        e.FenceReason,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()},
 			HostAddresses: addresses,
+
+			HostExclusionRequired: e.FenceReason == runtimev1alpha1.FenceReasonHostLost,
 		},
 	}
 	if e.Subjects == nil {

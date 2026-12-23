@@ -44,7 +44,7 @@ const (
 // two Machines of delegatedClass, until the spec ends or stop is called, which
 // stops those three alone: what runs in the cell runs on.
 func delegatedCell(ctx context.Context, group, name, address string) (cc *computev1alpha1.ComputeCell, stop func()) {
-	cc = testenv.CreateCell(ctx, central, name, map[string]string{"golden": group})
+	cc = testenv.CreateCell(ctx, central, name, map[string]string{"golden": group}, address+"/32")
 	cell := testenv.StartCell()
 	stop = sync.OnceFunc(startCell(cell, name))
 	DeferCleanup(stop)

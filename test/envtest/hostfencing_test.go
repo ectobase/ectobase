@@ -82,8 +82,7 @@ var _ = Describe("host fencing", func() {
 			c := condition(g, m, computev1alpha1.ConditionRecovery)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-			g.Expect(c.Message).To(And(ContainSubstring("does not declare address-fencing"),
-				ContainSubstring("annotate the Machine "+computev1alpha1.AnnotationRecover+"=1, then delete this Fence")))
+			g.Expect(c.Message).To(ContainSubstring("does not declare address-fencing"))
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
@@ -157,19 +156,28 @@ var _ = Describe("host fencing", func() {
 		deleteVolume(vol)
 	})
 
-	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, then deleting the Fence", func() {
+	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, deleting the Fence, and the confirmation", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "byhand", "small", vol, goldenOnly), 1)
 		addressFencing(false)
 		lostHost, back := waits(m)
 
-		// As the Recovery condition says (see waits).
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 			metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
 			g.Expect(central.Update(ctx, m)).To(Succeed())
 		}).Should(Succeed())
 		Expect(central.Delete(ctx, &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "byhand.e1"}})).To(Succeed())
+
+		By("the operator's word on the new Fence, which requires the exclusion of a lost host too")
+		Eventually(func(g Gomega) {
+			f := &runtimev1alpha1.Fence{}
+			g.Expect(central.Get(ctx, key("byhand.e1"), f)).To(Succeed())
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+			metav1.SetMetaDataAnnotation(&f.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off")
+			g.Expect(central.Update(ctx, f)).To(Succeed())
+		}).Should(Succeed())
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))

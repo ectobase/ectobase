@@ -123,7 +123,7 @@ var _ = Describe("instance controller and migration", func() {
 		Expect(k8sClient.List(ctx, nets, client.InNamespace(ns.Name), client.MatchingLabels{
 			runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10),
 		})).To(Succeed())
-		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(got, epoch, runtimev1alpha1.FenceReasonMigration, nil, nets.Items, nil))).To(Succeed())
+		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(got, epoch, runtimev1alpha1.FenceReasonMigration, lifecycle.HostCut{}, nets.Items, nil))).To(Succeed())
 	}
 	gone := func(obj client.Object, name string) {
 		Eventually(k8sClient.Get).WithArguments(ctx, key(name), obj).Should(Satisfy(apierrors.IsNotFound), name)

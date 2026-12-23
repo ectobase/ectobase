@@ -71,6 +71,8 @@ var (
 	hostAddress string
 	// specs counts the specs begun, to give each its own hosts and addresses.
 	specs int
+	// home is the current spec's cell, once atHome made it.
+	home *computev1alpha1.ComputeCell
 )
 
 func TestLifecycle(t *testing.T) {
@@ -163,16 +165,44 @@ var _ = BeforeEach(func() {
 	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
 	Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 	specs++
+	home = nil
 	hostAddress = address(1)
 })
 
-// host names the current spec's host n, and address is an address of its own.
-// No other spec has either: SharedHostAddresses compares a lost host with the
-// hosts of every instance there is, and envtest never deletes the instances
-// of earlier specs, nor what they say of their hosts.
+// host names the current spec's host n, and address is an address of its own, in
+// hostRange. No other spec has either: envtest never deletes the instances and
+// cells of earlier specs, and no two cells' ranges overlap. otherAddress and
+// otherRange are for a second cell of the spec.
 func host(n int) string { return fmt.Sprintf("host-%d-%d", specs, n) }
 
-func address(n int) string { return fmt.Sprintf("10.%d.%d.%d", n, specs/250, specs%250+1) }
+func address(n int) string { return fmt.Sprintf("10.%d.%d.%d", specs/250, specs%250+1, n) }
+
+func hostRange() string { return fmt.Sprintf("10.%d.%d.0/24", specs/250, specs%250+1) }
+
+func otherAddress(n int) string { return fmt.Sprintf("11.%d.%d.%d", specs/250, specs%250+1, n) }
+
+func otherRange() string { return fmt.Sprintf("11.%d.%d.0/24", specs/250, specs%250+1) }
+
+// placeOn commits the central instance name to cc, as the scheduler does.
+func placeOn(name string, cc *computev1alpha1.ComputeCell) {
+	GinkgoHelper()
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	Expect(k8sClient.Apply(ctx, runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
+		WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID))),
+		client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+}
+
+// atHome is the cell of the current spec's instances that it places on none,
+// with hostRange: a host's addresses are its cell's to fence, and an instance
+// without a cell has none.
+func atHome() *computev1alpha1.ComputeCell {
+	GinkgoHelper()
+	if home == nil {
+		home = testenv.CreateCell(ctx, k8sClient, "home-"+ns.Name, nil, hostRange())
+	}
+	return home
+}
 
 func key(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
@@ -209,13 +239,16 @@ func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine
 
 // asBroker applies status to the central instance name, as the broker
 // reflects its cell copy, under the broker's field manager. A copy that reports
-// a host is bound to it.
+// a host is bound to it, and one with addresses of its host is in a cell.
 func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
 	if status.Host != nil && *status.Host != "" && status.HostRef == nil {
 		status.WithHostRef(runtimeac.HostReference().WithName(*status.Host).WithUID(types.UID("uid-" + *status.Host)))
 	}
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	if len(status.HostAddresses) > 0 && inst.Spec.CellRef == nil {
+		placeOn(name, atHome())
+	}
 	obj := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(status)
 	Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 }

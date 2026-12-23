@@ -40,6 +40,12 @@ var seq atomic.Int64
 // objects of its own, so one spec's revocations touch no other's.
 func uniq(base string) string { return fmt.Sprintf("%s-%d", base, seq.Add(1)) }
 
+// uniqRange returns the host range of one more cell, and its first address.
+func uniqRange() (hostRange, address string) {
+	n := seq.Add(1)
+	return fmt.Sprintf("10.%d.%d.0/24", 80+n>>8, n&0xff), fmt.Sprintf("10.%d.%d.1", 80+n>>8, n&0xff)
+}
+
 // cellFixture is a registered cell and its principal.
 type cellFixture struct {
 	Name    string
@@ -66,8 +72,9 @@ func (f *cellFixture) On(r *envtest.Replica) *rest.Config {
 // newCell creates a registered cell and its principal.
 func newCell(ctx context.Context, base string) *cellFixture {
 	f := &cellFixture{Name: uniq("cell-" + base)}
+	hostRange, _ := uniqRange()
 	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: f.Name},
-		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
+		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive, HostRanges: []string{hostRange}}}
 	Expect(central.Create(ctx, cell)).To(Succeed())
 	f.CellUID = cell.UID
 	DeferCleanup(func(ctx context.Context) {

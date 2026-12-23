@@ -39,6 +39,7 @@ var _ = Describe("lifecycle controller", func() {
 				Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}))
 			g.Expect(f.Spec.Enforcers).To(Equal([]string{"evpn"}))
 			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost host is fenced at the addresses its instance reflects")
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			g.Expect(f.OwnerReferences).To(HaveLen(1))
 			g.Expect(f.OwnerReferences[0].UID).To(Equal(m.UID))
 			c := recoveryOf(g, m)
@@ -74,7 +75,7 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("never fences a lost host's address that a host which is not lost reports too, and says so in an event", func() {
-		docker0, lostOnly := "172.17.0.1", address(7)
+		docker0, lostOnly := address(100), address(7)
 		network.HoldFence(key("web.e1"))
 		DeferCleanup(network.ReleaseFence, key("web.e1"))
 
@@ -136,7 +137,7 @@ var _ = Describe("lifecycle controller", func() {
 		m := newMachine("small")
 		e1 := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
-		cc := testenv.CreateCell(ctx, k8sClient, "dead-"+ns.Name, nil)
+		cc := testenv.CreateCell(ctx, k8sClient, "dead-"+ns.Name, nil, hostRange())
 		// place plays a scheduler that keeps placing on the Lost cell, as one
 		// whose cache has not seen Lost yet does.
 		place := func(name string) {
@@ -354,6 +355,7 @@ var _ = Describe("lifecycle controller", func() {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonBindingChanged))
 			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
+			g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
 			g.Expect(lifecycle.Complete(f)).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
@@ -367,6 +369,7 @@ var _ = Describe("lifecycle controller", func() {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonTerminated))
 			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
+			g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
 			g.Expect(lifecycle.Complete(f)).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
@@ -523,6 +526,7 @@ var _ = Describe("lifecycle controller", func() {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost host is fenced at its addresses, whoever asks for the recovery")
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(Equal([]string{hostAddress}), "the network provider got the lost host's address")
@@ -542,6 +546,7 @@ var _ = Describe("lifecycle controller", func() {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
+			g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty())
@@ -563,14 +568,13 @@ var _ = Describe("lifecycle controller", func() {
 				c := recoveryOf(g, m)
 				g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-				g.Expect(c.Message).To(And(ContainSubstring("the lost host was not cut off"), ContainSubstring(cause),
-					ContainSubstring("annotate the Machine "+computev1alpha1.AnnotationRecover+"=1, then delete this Fence")))
+				g.Expect(c.Message).To(And(ContainSubstring("the lost host was not cut off"), ContainSubstring(cause)))
 				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 			}
 			Eventually(held).Should(Succeed())
 			Consistently(held).WithTimeout(2 * time.Second).Should(Succeed())
 
-			By("doing what the condition says")
+			By("ordering the recovery, and confirming that the host is off")
 			first := fenceOf(Default, "web.e1")
 			annotate(m, "1")
 			Consistently(held).WithTimeout(2*time.Second).Should(Succeed(), "the annotation alone overrides no Fence")
@@ -580,8 +584,11 @@ var _ = Describe("lifecycle controller", func() {
 				g.Expect(f.UID).NotTo(Equal(first.UID))
 				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a shared address is withheld from a Manual Fence too")
-				g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue(), "the order to recover vouches for no host")
+				metav1.SetMetaDataAnnotation(&f.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off")
+				g.Expect(k8sClient.Update(ctx, f)).To(Succeed())
 			}).Should(Succeed())
+			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 			runs("web.e2")
 			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())

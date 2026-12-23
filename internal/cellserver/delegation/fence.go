@@ -10,6 +10,7 @@ import (
 	"maps"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
@@ -32,6 +33,8 @@ func (p *Plugin) fenceCreate(ctx context.Context, cur *runtimeapi.Fence) error {
 		return errors.New("a cell never ends a delegation (spec.delegatedUpToEpoch): only central does")
 	case !apiequality.Semantic.DeepEqual(cur.Status, runtimeapi.FenceStatus{}):
 		return errors.New("a Fence is created without a status: each enforcer reports its own")
+	case metav1.HasAnnotation(cur.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed):
+		return fmt.Errorf("a Fence is created without %s: an administrator of the cell sets it, once the host is excluded", runtimev1alpha1.AnnotationHostExclusionConfirmed)
 	}
 	asg, err := p.assignmentOf(ctx, cur.Namespace, *cur.Spec.AssignmentRef)
 	if err != nil {
@@ -47,6 +50,8 @@ func (p *Plugin) fenceCreate(ctx context.Context, cur *runtimeapi.Fence) error {
 		return fmt.Errorf("epoch %d is not frozen: the record stands still (status.execution.fenceReason) before its Fence is made", e.Epoch)
 	case e.FenceReason != cur.Spec.Reason:
 		return fmt.Errorf("the reason is the frozen one, %s", e.FenceReason)
+	case cur.Spec.HostExclusionRequired != (e.FenceReason == runtimeapi.FenceReasonHostLost):
+		return errors.New("spec.hostExclusionRequired must be set if the epoch's host is lost (HostLost), and only then")
 	case asg.Spec.Delegation == nil || e.Epoch >= asg.Spec.Delegation.UpToEpoch:
 		return fmt.Errorf("epoch %d is the last of the range: only central ends it", e.Epoch)
 	}

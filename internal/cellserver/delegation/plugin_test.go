@@ -175,7 +175,7 @@ func fence(reason runtimeapi.FenceReason) *runtimeapi.Fence {
 			Volumes:       subjects(1).Volumes, Enforcers: []string{"volumepool/ssd", "evpn"}},
 	}
 	if reason == runtimeapi.FenceReasonHostLost {
-		f.Spec.HostAddresses = []string{"10.0.0.2", "10.0.0.1"}
+		f.Spec.HostAddresses, f.Spec.HostExclusionRequired = []string{"10.0.0.2", "10.0.0.1"}, true
 	}
 	return f
 }
@@ -589,6 +589,11 @@ func TestFenceCreate(t *testing.T) {
 		"of a network not recorded": {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution.Subjects.Plugins = nil }, "spec.network.plugins"},
 		"with an enforcer beside":   {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "volumepool/hdd") }, "spec.enforcers"},
 
+		"a lost host's, without requiring its exclusion": {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostExclusionRequired = false }, "spec.hostExclusionRequired"},
+		"a move that requires an exclusion":              {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostExclusionRequired = true }, "spec.hostExclusionRequired"},
+		"with the operator's confirmation": {lost, func(_ *world, f *runtimeapi.Fence) {
+			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
+		}, "an administrator of the cell sets it"},
 		"a move with addresses":             {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, "spec.hostAddresses"},
 		"another host's addresses":          {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.9"} }, "spec.hostAddresses"},
 		"more than its addresses":           {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = append(f.Spec.HostAddresses, "10.0.0.9") }, "spec.hostAddresses"},

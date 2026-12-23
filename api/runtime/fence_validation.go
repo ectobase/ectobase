@@ -25,6 +25,10 @@ const volumePoolEnforcerPrefix = "volumepool/"
 // sets once every enforcer is Enforced (v1alpha1.ConditionComplete).
 const fenceConditionComplete = "Complete"
 
+// fenceAnnotationExclusion is an operator's confirmation of a lost host's
+// exclusion (v1alpha1.AnnotationHostExclusionConfirmed).
+const fenceAnnotationExclusion = "runtime.ectobase.dev/host-exclusion-confirmed"
+
 // Validate implements apiserver-kit's Validater (create).
 func (o *Fence) Validate(_ context.Context) field.ErrorList {
 	return validateFence(o)
@@ -78,6 +82,18 @@ func validateFence(f *Fence) field.ErrorList {
 		case FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged:
 			errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "a "+string(f.Spec.Reason)+" Fence never fences its host's addresses: the host is alive"))
 		}
+	}
+	// The exclusion of a live host is not required, nor that of a lost cell's: a
+	// CellLost Fence exists only once an operator confirmed it for the cell.
+	if f.Spec.HostExclusionRequired {
+		switch f.Spec.Reason {
+		case FenceReasonHostLost, FenceReasonManual:
+		default:
+			errs = append(errs, field.Forbidden(spec.Child("hostExclusionRequired"), "only a HostLost or Manual Fence requires the exclusion of its host, not a "+string(f.Spec.Reason)+" one"))
+		}
+	}
+	if v, ok := f.Annotations[fenceAnnotationExclusion]; ok && strings.TrimSpace(v) == "" {
+		errs = append(errs, field.Required(field.NewPath("metadata", "annotations").Key(fenceAnnotationExclusion), "say on what evidence the host cannot write any more"))
 	}
 	errs = append(errs, validateHostAddresses(f.Spec.HostAddresses, spec.Child("hostAddresses"))...)
 	enforcers := sets.New[string]()

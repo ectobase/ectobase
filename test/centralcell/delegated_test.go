@@ -52,12 +52,14 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 
 	// served is a cell with its broker and what runs in it.
 	type served struct {
-		name  string
-		cfg   *rest.Config
-		cell  *testenv.Cell
-		local client.Client
-		runs  *testenv.CellDelegates
-		stop  func() // the broker
+		// address is one of the cell's host range.
+		address string
+		name    string
+		cfg     *rest.Config
+		cell    *testenv.Cell
+		local   client.Client
+		runs    *testenv.CellDelegates
+		stop    func() // the broker
 	}
 	start := func(s *served) {
 		s.stop = testenv.StartBroker(s.cell, central.Scheme(), broker.Config{Cell: s.name, CentralConfig: s.cfg, DisableHealthReports: true, HeartbeatDuration: 4 * time.Second})
@@ -66,7 +68,9 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 	serve := func(ctx context.Context, opts ...testenv.CellOption) *served {
 		GinkgoHelper()
 		s := &served{name: uniq("cell-dg"), cell: testenv.StartCell(opts...)}
-		createCell(ctx, s.name)
+		var hostRange string
+		hostRange, s.address = uniqRange()
+		createCell(ctx, s.name, hostRange)
 		cc := &computev1alpha1.ComputeCell{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: s.name}, cc)).To(Succeed())
 		for _, obj := range cell.Objects(cc) { // its principal's right to renew its Lease
@@ -213,14 +217,14 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 
 	It("is delivered once it is Active, runs, and central shows its current execution", func(ctx SpecContext) {
 		s := serve(ctx)
-		s.runs.RunOn(ctx, "h1", "10.80.0.1", room, plugin)
+		s.runs.RunOn(ctx, "h1", s.address, room, plugin)
 		m := delegate(ctx, s)
 		shows(m, 1, runtimev1alpha1.InstanceStateRunning)
 		// The record and the execution are two objects: either may be seen first.
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m.asg), m.asg)).To(Succeed())
 			g.Expect(m.asg.Status.Host).To(Equal("h1"))
-			g.Expect(m.asg.Status.HostAddresses).To(Equal([]string{"10.80.0.1"}))
+			g.Expect(m.asg.Status.HostAddresses).To(Equal([]string{s.address}))
 			g.Expect(m.asg.Status.Execution.HostRef).NotTo(BeNil())
 			g.Expect(m.asg.Status.Execution.HostRef.Name).To(Equal("h1"))
 		}).Should(Succeed())
@@ -287,7 +291,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 
 	It("loses a volume and an interface while it runs, each only once the cell let go of it", func(ctx SpecContext) {
 		s := serve(ctx)
-		s.runs.RunOn(ctx, "h1", "10.80.1.1", room, plugin)
+		s.runs.RunOn(ctx, "h1", s.address, room, plugin)
 		m := delegate(ctx, s)
 		shows(m, 1, runtimev1alpha1.InstanceStateRunning)
 		x := execution(Default, m, 1)

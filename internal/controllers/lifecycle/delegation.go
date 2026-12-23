@@ -11,9 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -320,77 +318,70 @@ func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alph
 	if err != nil {
 		return nil, err
 	}
-	var addresses, shared []string
+	var cut HostCut
 	switch reason := a.Status.Delegation.RevokeReason; {
 	case reason == runtimev1alpha1.FenceReasonMigration:
 		// Its host is alive.
 	case confirmed:
-		addresses, shared, err = r.cellAddresses(ctx, a.Spec.CellRef)
+		cut, err = r.cellCut(ctx, a.Spec.CellRef)
 	case reason == runtimev1alpha1.FenceReasonManual:
-		addresses, shared, err = r.hostAddresses(ctx, m, a.Spec.Epoch, false)
+		cut, err = r.hostCut(ctx, m, a.Spec.Epoch, reason, false)
 	}
 	if err != nil {
 		return nil, err
 	}
-	fence := DelegationFenceFor(m, a, addresses)
+	fence := DelegationFenceFor(m, a, cut)
 	if err := r.Create(ctx, fence, client.FieldOwner(FieldManager)); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return r.fencePastCache(ctx, m, a.Spec.Epoch)
 		}
 		return nil, fmt.Errorf("creating the fence of epoch %d's delegation: %w", a.Spec.Epoch, err)
 	}
-	if len(shared) > 0 && r.Recorder != nil && m.ResourceVersion != "" {
-		r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, ReasonSharedHostAddresses, "Fence",
-			"not fencing host addresses %s of epoch %d: a host that is not lost reports them too", strings.Join(shared, ", "), a.Spec.Epoch)
+	if m.ResourceVersion != "" {
+		r.leftOut(m, fence, cut)
 	}
 	return fence, nil
 }
 
-// cellAddresses returns every storage-network address central knows of the
-// hosts of the Lost cell ref, on any of which the Machine may run: central
-// knows only which the cell reported last. They are the cell's own list and
-// what its instances reflect, less those a host of a cell that is not Lost
-// has too (shared; see SharedHostAddresses).
-func (r *Reconciler) cellAddresses(ctx context.Context, ref *runtimev1alpha1.CellObjectReference) (fenced, shared []string, err error) {
+// cellCut is what the Fence of an assignment on the Lost cell ref says of its
+// hosts: all of the cell's own addresses that central knows (OwnAddresses), as
+// the Machine may run on any host there, and central knows only which one the
+// cell reported last. They are of the cell's own list and of what its instances
+// reflect. None is left out as shared: every host of the cell is lost, and what
+// other cells state plays no part. Nor is a further exclusion required: the
+// operator confirmed the cell's.
+func (r *Reconciler) cellCut(ctx context.Context, ref *runtimev1alpha1.CellObjectReference) (HostCut, error) {
 	cells := &computev1alpha1.ComputeCellList{}
 	if err := r.APIReader.List(ctx, cells); err != nil {
-		return nil, nil, fmt.Errorf("listing the cells: %w", err)
+		return HostCut{}, fmt.Errorf("listing the cells: %w", err)
 	}
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.APIReader.List(ctx, instances); err != nil {
-		return nil, nil, fmt.Errorf("listing the instances: %w", err)
+		return HostCut{}, fmt.Errorf("listing the instances: %w", err)
 	}
-	own, elsewhere, lost := sets.New[string](), sets.New[string](), sets.New[types.UID]()
-	add := func(cell types.UID, addresses []string) {
-		if cell == ref.UID {
-			own.Insert(addresses...)
-		} else if !lost.Has(cell) {
-			elsewhere.Insert(addresses...)
-		}
-	}
+	stated := sets.New[string]()
 	for i := range cells.Items {
-		if meta.IsStatusConditionTrue(cells.Items[i].Status.Conditions, computev1alpha1.ConditionLost) {
-			lost.Insert(cells.Items[i].UID)
-		}
-	}
-	for i := range cells.Items {
-		for _, h := range cells.Items[i].Status.Hosts {
-			add(cells.Items[i].UID, h.Addresses)
+		if c := &cells.Items[i]; c.UID == ref.UID {
+			for _, h := range c.Status.Hosts {
+				stated.Insert(h.Addresses...)
+			}
 		}
 	}
 	for i := range instances.Items {
-		if inst := &instances.Items[i]; inst.Spec.CellRef != nil && !HostLossRequested(inst) || inst.Spec.CellRef != nil && inst.Spec.CellRef.UID == ref.UID {
-			add(inst.Spec.CellRef.UID, inst.Status.HostAddresses)
+		if inst := &instances.Items[i]; inst.Spec.CellRef != nil && inst.Spec.CellRef.UID == ref.UID {
+			stated.Insert(inst.Status.HostAddresses...)
 		}
 	}
-	return sets.List(own.Difference(elsewhere)), sets.List(own.Intersection(elsewhere)), nil
+	var cut HostCut
+	cut.Addresses, cut.Foreign = OwnAddresses(sets.List(stated), ref.UID, cells.Items)
+	return cut, nil
 }
 
 // DelegationFenceFor returns the Fence that ends the delegation of m's
 // assignment a: a copy of its frozen record, for its whole range, with the
-// reason of its Revoking. addresses are its host addresses. A record without
+// reason of its Revoking. cut is what it says of the lost host or hosts. A record without
 // an entry makes a Fence without an enforcer.
-func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, addresses []string) *runtimev1alpha1.Fence {
+func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, cut HostCut) *runtimev1alpha1.Fence {
 	enforcers := sets.New[string]()
 	record := a.Status.Delegation.Subjects
 	if record == nil {
@@ -437,7 +428,9 @@ func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineIn
 			AssignmentRef:      &runtimev1alpha1.AssignmentReference{Name: a.Name, UID: a.UID},
 			Network:            network,
 			Volumes:            slices.Clone(record.Volumes),
-			HostAddresses:      addresses,
+			HostAddresses:      cut.Addresses,
+
+			HostExclusionRequired: cut.Required,
 		},
 	}
 	if enforcers.Len() > 0 {

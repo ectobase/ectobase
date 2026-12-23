@@ -192,8 +192,8 @@ var _ = Describe("a delegated Machine", func() {
 		It("holds it until the exclusion is confirmed, then fences every host address of the cell", func() {
 			m, vol := machine()
 			active(1)
-			cc := testenv.CreateCell(ctx, k8sClient, "dcell-"+ns.Name, nil)
-			healthy := testenv.CreateCell(ctx, k8sClient, "healthy-"+ns.Name, nil)
+			cc := testenv.CreateCell(ctx, k8sClient, "dcell-"+ns.Name, nil, hostRange())
+			healthy := testenv.CreateCell(ctx, k8sClient, "healthy-"+ns.Name, nil, otherRange())
 			hosts := func(cell *computev1alpha1.ComputeCell, addresses ...string) {
 				Eventually(func(g Gomega) {
 					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cell), cell)).To(Succeed())
@@ -204,10 +204,10 @@ var _ = Describe("a delegated Machine", func() {
 					g.Expect(k8sClient.Status().Update(ctx, cell)).To(Succeed())
 				}).Should(Succeed())
 			}
-			hosts(cc, address(1), address(2), address(9))
+			hosts(cc, address(1), address(2), address(9), otherAddress(1))
 			hosts(healthy, address(9))
 			place(cc)
-			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1), address(3)).WithState(runtimev1alpha1.InstanceStateRunning))
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1), address(3), otherAddress(2)).WithState(runtimev1alpha1.InstanceStateRunning))
 			loss := "loss-" + ns.Name
 			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
 			Eventually(func(g Gomega) {
@@ -224,7 +224,9 @@ var _ = Describe("a delegated Machine", func() {
 			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
 				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
-				g.Expect(f.Spec.HostAddresses).To(ConsistOf(address(1), address(2), address(3)), "less the one a healthy cell's host has")
+				g.Expect(f.Spec.HostAddresses).To(ConsistOf(address(1), address(2), address(3), address(9)),
+					"all of the cell's own, also the one a healthy cell claims, and none of that cell's")
+				g.Expect(f.Spec.HostExclusionRequired).To(BeFalse(), "the operator confirmed the cell's exclusion")
 			}).Should(Succeed())
 			movedOn(m, vol, 1)
 		})
@@ -370,7 +372,7 @@ var _ = Describe("a delegated Machine", func() {
 		Expect(late(func(d *runtimev1alpha1.InstanceDelegationStatus) {
 			d.Subjects.Volumes = append(d.Subjects.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: "late", Pool: "dpool", UpToEpoch: 1 + w})
 		})).To(Satisfy(apierrors.IsConflict), "an addition")
-		Expect(k8sClient.Create(ctx, lifecycle.DelegationFenceFor(m, frozen, nil))).To(Satisfy(apierrors.IsAlreadyExists), "a second Fence")
+		Expect(k8sClient.Create(ctx, lifecycle.DelegationFenceFor(m, frozen, lifecycle.HostCut{}))).To(Satisfy(apierrors.IsAlreadyExists), "a second Fence")
 		Expect(instance.RecordOf(assignment(Default, 1))).To(Equal(instance.RecordOf(frozen)))
 	})
 
@@ -550,7 +552,7 @@ var _ = Describe("a delegated Machine", func() {
 	It("leaves its host to its cell", func() {
 		m, _ := machine()
 		active(1)
-		cc := testenv.CreateCell(ctx, k8sClient, "hosts-"+ns.Name, nil)
+		cc := testenv.CreateCell(ctx, k8sClient, "hosts-"+ns.Name, nil, hostRange())
 		place(cc)
 		a := assignment(Default, 1)
 		reports := func(t, reason string) *metav1ac.ConditionApplyConfiguration {

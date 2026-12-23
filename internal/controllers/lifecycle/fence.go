@@ -6,6 +6,7 @@ package lifecycle
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,12 +20,25 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hostrange"
 )
 
 // FenceName is the name of the Fence of m's epoch: "<machine>.e<epoch>", the
 // name of the instance it fences.
 func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 	return fmt.Sprintf("%s.e%d", m.Name, epoch)
+}
+
+// HostCut is what the Fence of a lost host says of that host.
+type HostCut struct {
+	// Addresses are the storage-network addresses it is fenced at.
+	Addresses []string
+	// Required: nobody vouched for the host's exclusion, so an enforcer that
+	// cannot tell that it is cut off refuses (hostExclusionRequired).
+	Required bool
+	// Shared and Foreign are the addresses its cell states that are left out:
+	// also of a healthy host of the cell, and not the cell's own.
+	Shared, Foreign []string
 }
 
 // FenceFor returns the Fence that cuts m's epoch off at the shared backends,
@@ -46,17 +60,15 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //   - network.plugins: each network enforcer's interfaces, those it has a
 //     grant on, so a plugin fences only its own; an interface whose plugin
 //     changed between epochs belongs to both
-//   - hostAddresses: hostAddresses, the storage-network addresses its
-//     central instance reflects of the host the epoch ran on, given when
-//     that host is lost as a whole: always for HostLost and CellLost, for
-//     Manual when createFence saw the loss. A Migration, Terminated or
-//     BindingChanged Fence never carries them, whatever it is given: it runs
-//     while the host is alive, and fencing the host's addresses would cut
-//     off healthy workloads on it.
+//   - hostAddresses, hostExclusionRequired: cut, given when that host is lost as
+//     a whole: always for HostLost and CellLost, for Manual when createFence saw
+//     the loss. A Migration, Terminated or BindingChanged Fence never carries
+//     them, whatever it is given: it runs while the host is alive, and fencing
+//     the host's addresses would cut off healthy workloads on it.
 //
 // It is named after the epoch's instance, labelled with the Machine's UID,
 // name and the epoch, and owned (not controlled) by the Machine.
-func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, hostAddresses []string,
+func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, cut HostCut,
 	nets []runtimev1alpha1.NetworkAttachment, vols []runtimev1alpha1.VolumeAttachment) *runtimev1alpha1.Fence {
 	enforcers := sets.New[string]()
 	var network *runtimev1alpha1.FenceNetwork
@@ -130,9 +142,8 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	if st := m.Status.Migration; st != nil && st.LastAttemptEpoch > epoch {
 		burned = st.LastAttemptEpoch
 	}
-	var addresses []string
-	if (HostIsLost(reason) || reason == runtimev1alpha1.FenceReasonManual) && len(hostAddresses) > 0 {
-		addresses = slices.Clone(hostAddresses)
+	if !HostIsLost(reason) && reason != runtimev1alpha1.FenceReasonManual {
+		cut = HostCut{}
 	}
 	labels := map[string]string{
 		runtimev1alpha1.LabelMachineUID: string(m.UID),
@@ -170,7 +181,9 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			Network:         network,
 			Volumes:         volumes,
 			Enforcers:       enforcerList,
-			HostAddresses:   addresses,
+			HostAddresses:   slices.Clone(cut.Addresses),
+
+			HostExclusionRequired: cut.Required,
 		},
 	}
 }
@@ -267,56 +280,90 @@ func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonCellLost
 }
 
-// SharedHostAddresses returns those of addrs, the addresses of self's lost
-// host, that a different host which is not lost also reports, in the order of
-// addrs: a lost host's Fence never fences them. They are a docker0 bridge, a
-// VIP or NAT address every host shares, or another host's address a host
-// claims; fencing them would cut off healthy hosts. instances are the central
-// instances, as their status.hostRef and status.hostAddresses reflect their
-// hosts; lostCells the UIDs of the ComputeCells that are Lost.
+// OwnAddresses splits the addresses that the cell states of its hosts into its
+// own, in canonical form, and the foreign ones. Its own are those in its host
+// ranges, and in no other cell's: an address in the ranges of two cells is
+// nobody's (M5 contracts, 12.1). A cell may state whatever address it likes, so
+// without this it could have another cell's hosts cut off. A cell that is gone,
+// or has no ranges, has none of its own.
+func OwnAddresses(stated []string, cell types.UID, cells []computev1alpha1.ComputeCell) (own, foreign []string) {
+	var ranges, others []netip.Prefix
+	for i := range cells {
+		if r := hostrange.ParseStored(cells[i].Spec.HostRanges); cells[i].UID == cell {
+			ranges = r
+		} else {
+			others = append(others, r...)
+		}
+	}
+	for _, s := range stated {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !hostrange.Contains(ranges, a) || hostrange.Contains(others, a) {
+			foreign = append(foreign, s)
+			continue
+		}
+		if c := a.Unmap().String(); !slices.Contains(own, c) {
+			own = append(own, c)
+		}
+	}
+	return own, foreign
+}
+
+// SharedHostAddresses returns those of addrs, own addresses of the cell
+// (OwnAddresses) and stated of self's lost host, that a different host of the
+// same cell which is not lost also reports, in the order of addrs: a lost host's
+// Fence never fences them. They are a VIP or NAT address every host of the cell
+// shares, or another host's address; fencing them would cut off healthy hosts.
+// instances are the central instances, as their status.hostRef and
+// status.hostAddresses reflect their hosts.
 //
-// A host is its cell (by UID) and the name in status.hostRef, which is there
-// from the binding on: a host may be lost before its computelet reported the
-// instance (status.host). Self's is the lost one, and an instance bound to no
-// host shows none. A host is lost when one of its
-// instances asks for recovery from a lost host (HostLossRequested, which its
-// cell sets for every instance of a lost host; a machine that terminated on
-// a live host says nothing of its host) or its cell is Lost. Another instance on self's
-// host counts as that host whatever it shows, so a lost host whose other
-// instances are not asked to recover yet never loses its own addresses.
-func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, instances []runtimev1alpha1.MachineInstance, lostCells sets.Set[string]) []string {
-	if len(addrs) == 0 {
+// Only the cell's own instances count. What another cell states about an address
+// says nothing of it: that cell could keep it from being fenced, and a lost host
+// here would go on writing.
+//
+// A host is the name in status.hostRef, which is there from the binding on: a
+// host may be lost before its computelet reported the instance (status.host).
+// Self's is the lost one, and an instance bound to no host shows none. A host is
+// lost when one of its instances asks for recovery from a lost host
+// (HostLossRequested, which its cell sets for every instance of a lost host; a
+// machine that terminated on a live host says nothing of its host), and every
+// host is when the cell is (cellLost). Another instance on self's host counts as
+// that host whatever it shows, so a lost host whose other instances are not
+// asked to recover yet never loses its own addresses.
+func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, instances []runtimev1alpha1.MachineInstance, cellLost bool) []string {
+	if len(addrs) == 0 || cellLost || self.Spec.CellRef == nil {
 		return nil
 	}
-	type host struct{ cell, name string }
-	hostOf := func(inst *runtimev1alpha1.MachineInstance) host {
-		h := host{}
-		if inst.Status.HostRef != nil {
-			h.name = inst.Status.HostRef.Name
+	hostOf := func(inst *runtimev1alpha1.MachineInstance) string {
+		if inst.Status.HostRef == nil {
+			return ""
 		}
-		if inst.Spec.CellRef != nil {
-			h.cell = string(inst.Spec.CellRef.UID)
-		}
-		return h
+		return inst.Status.HostRef.Name
+	}
+	inCell := func(inst *runtimev1alpha1.MachineInstance) bool {
+		return inst.Spec.CellRef != nil && inst.Spec.CellRef.UID == self.Spec.CellRef.UID
 	}
 	lost := sets.New(hostOf(self))
 	for i := range instances {
-		inst := &instances[i]
-		if h := hostOf(inst); lostCells.Has(h.cell) || HostLossRequested(inst) {
-			lost.Insert(h)
+		if inst := &instances[i]; inCell(inst) && HostLossRequested(inst) {
+			lost.Insert(hostOf(inst))
 		}
 	}
-	elsewhere := sets.New[string]()
+	elsewhere := sets.New[netip.Addr]()
 	for i := range instances {
 		inst := &instances[i]
-		if h := hostOf(inst); h.name != "" && !lost.Has(h) && inst.UID != self.UID {
-			elsewhere.Insert(inst.Status.HostAddresses...)
+		if h := hostOf(inst); !inCell(inst) || h == "" || lost.Has(h) || inst.UID == self.UID {
+			continue
+		}
+		for _, s := range inst.Status.HostAddresses {
+			if a, err := netip.ParseAddr(s); err == nil {
+				elsewhere.Insert(a.Unmap())
+			}
 		}
 	}
 	var shared []string
-	for _, a := range addrs {
-		if elsewhere.Has(a) {
-			shared = append(shared, a)
+	for _, s := range addrs {
+		if a, err := netip.ParseAddr(s); err == nil && elsewhere.Has(a.Unmap()) {
+			shared = append(shared, s)
 		}
 	}
 	return shared

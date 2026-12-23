@@ -46,6 +46,24 @@ func TestValidateFence(t *testing.T) {
 			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostAddresses = FenceReasonBindingChanged, []string{"10.0.0.1"} },
 			wantErr: "spec.hostAddresses: Forbidden",
 		},
+		{name: "a lost host whose exclusion is required", mutate: func(f *Fence) { f.Spec.HostExclusionRequired = true }},
+		{name: "the same by an operator's order", mutate: func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonManual, true }},
+		{
+			name:    "the exclusion of a live host",
+			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonMigration, true },
+			wantErr: "spec.hostExclusionRequired: Forbidden",
+		},
+		{
+			name:    "the exclusion of a lost cell's host, confirmed already",
+			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonCellLost, true },
+			wantErr: "spec.hostExclusionRequired: Forbidden",
+		},
+		{name: "a confirmation with its evidence", mutate: func(f *Fence) { f.Annotations = map[string]string{fenceAnnotationExclusion: "off, ticket 7"} }},
+		{
+			name:    "a confirmation without evidence",
+			mutate:  func(f *Fence) { f.Annotations = map[string]string{fenceAnnotationExclusion: " "} },
+			wantErr: "metadata.annotations[runtime.ectobase.dev/host-exclusion-confirmed]: Required",
+		},
 		{
 			name: "interfaces by plugin",
 			mutate: func(f *Fence) {
@@ -300,6 +318,7 @@ func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
 		{name: "reason changed", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }, wantErr: "spec: Forbidden"},
 		{name: "volume epoch raised", mutate: func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 4 }, wantErr: "spec: Forbidden"},
 		{name: "enforcer added", mutate: func(f *Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "other") }, wantErr: "spec: Forbidden"},
+		{name: "exclusion required", mutate: func(f *Fence) { f.Spec.HostExclusionRequired = !f.Spec.HostExclusionRequired }, wantErr: "spec: Forbidden"},
 		{name: "host addresses added", mutate: func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, wantErr: "spec: Forbidden"},
 	}
 	for _, tt := range tests {

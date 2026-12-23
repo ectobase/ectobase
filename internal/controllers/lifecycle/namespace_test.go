@@ -221,7 +221,7 @@ var _ = Describe("a namespace being deleted", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
 		na.ObjectMeta = metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1.again", Labels: na.Labels}
 		refused(na)
-		f := lifecycle.DelegationFenceFor(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", UID: a.Spec.MachineRef.UID}}, a, nil)
+		f := lifecycle.DelegationFenceFor(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web", UID: a.Spec.MachineRef.UID}}, a, lifecycle.HostCut{})
 		f.Name, f.Spec.Reason = "web.e7", runtimev1alpha1.FenceReasonManual
 		refused(f)
 	})

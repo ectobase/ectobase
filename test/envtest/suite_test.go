@@ -215,7 +215,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	})).To(Succeed())
 	// No status: the cell's capacity reporter reports it. Its label is
 	// what the specs' cell selectors match.
-	testenv.CreateCell(ctx, central, goldenName, map[string]string{"golden": goldenName})
+	testenv.CreateCell(ctx, central, goldenName, map[string]string{"golden": goldenName}, "10.0.0.0/16", "fd00:10::/64")
 
 	By("starting the golden cell with its broker, a registered cell principal, its cell scheduler and its cell controller manager")
 	golden, goldenEnv = testenv.StartCellClient(scheme)
@@ -312,7 +312,8 @@ var hostSeq atomic.Int64
 var migrationLink = fake.NewMigrationLink()
 
 // newFakeHost serves a fake host named name in cell, which c (a cell
-// admin) reaches; start runs its computelet.
+// admin) reaches; start runs its computelet. Its addresses are the golden
+// cell's; elsewhere gives it others.
 func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
@@ -337,6 +338,14 @@ func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 	h.volumePluginConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), s: h.stagings}
 	h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
 	return h
+}
+
+// elsewhere gives h addresses outside the golden cell, before it starts, and
+// returns the host ranges of a cell whose only host it is.
+func (h *fakeHost) elsewhere() (ranges []string) {
+	n := hostSeq.Add(1)
+	h.storageAddresses = []string{fmt.Sprintf("10.1.%d.%d", n/250, n%250+1), fmt.Sprintf("fd00:11::%x", n)}
+	return []string{h.storageAddresses[0] + "/32", h.storageAddresses[1] + "/128"}
 }
 
 // start runs a computelet for h until stop is called, with h's certificate:

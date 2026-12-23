@@ -33,3 +33,7 @@ const MigrationFieldManager = "ectobase-lifecycle-migration"
 // creates leaves out addresses of the lost host that a host which is not lost
 // reports too (see SharedHostAddresses). Its note names them.
 const ReasonSharedHostAddresses = "SharedHostAddressesNotFenced"
+
+// ReasonForeignHostAddresses is the reason of the Warning event for the
+// addresses it leaves out because they are not the cell's own (OwnAddresses).
+const ReasonForeignHostAddresses = "ForeignHostAddressesNotFenced"

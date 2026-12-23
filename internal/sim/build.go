@@ -70,11 +70,11 @@ type builder struct {
 	central client.Client
 	config  *rest.Config
 	storage *teststorage.Storage
-	hosts   int
 }
 
 type simulatedCell struct {
 	wire.Cell
+	index  int
 	env    *testenv.Cell
 	client client.Client
 }
@@ -107,7 +107,7 @@ func (b *builder) build(ctx context.Context) ([]wire.Cell, error) {
 	cells := make([]*simulatedCell, b.Cells)
 	for i := range cells {
 		name := wire.CellName(i + 1)
-		if err := step(name, func(ctx context.Context) { cells[i] = b.startCell(ctx, name) }); err != nil {
+		if err := step(name, func(ctx context.Context) { cells[i] = b.startCell(ctx, name, i) }); err != nil {
 			return nil, err
 		}
 		if err := step("the hosts of "+name, func(context.Context) { b.startHosts(cells[i]) }); err != nil {
@@ -171,9 +171,9 @@ func (b *builder) startControllers(ctx context.Context) {
 	}))
 }
 
-func (b *builder) startCell(ctx context.Context, name string) *simulatedCell {
-	testenv.CreateCell(ctx, b.central, name, map[string]string{cellLabel: name})
-	c := &simulatedCell{Cell: wire.Cell{Name: name}}
+func (b *builder) startCell(ctx context.Context, name string, index int) *simulatedCell {
+	c := &simulatedCell{Cell: wire.Cell{Name: name}, index: index}
+	testenv.CreateCell(ctx, b.central, name, map[string]string{cellLabel: name}, c.address(0)+"/20")
 	c.client, c.env = testenv.StartCellClient(b.scheme)
 	succeed(writeKubeconfig(c.env.AdminConfig(), name, wire.CellKubeconfig(b.Dir, name)))
 
@@ -194,19 +194,24 @@ func (b *builder) startCell(ctx context.Context, name string) *simulatedCell {
 	return c
 }
 
+// address is the storage address of the cell's host n, from 1. Each cell has a
+// /20 of 10.0.0.0/8 as its host range, which is room for all the hosts and all
+// the cells that sim.Options allows.
+func (c *simulatedCell) address(n int) string {
+	return fmt.Sprintf("10.%d.%d.%d", c.index>>4, c.index&0xf<<4|n>>8, n&0xff)
+}
+
 func (b *builder) startHosts(c *simulatedCell) {
 	for i := range b.HostsPerCell {
 		name := wire.HostName(c.Name, i+1)
-		b.startHost(c, name)
+		b.startHost(c, name, c.address(i+1))
 		c.Hosts = append(c.Hosts, name)
 	}
 }
 
 // startHost runs a computelet that reaches its fake runtime and plugins over
 // sockets, as on a host, so that a real one can take a fake's place.
-func (b *builder) startHost(c *simulatedCell, name string) {
-	b.hosts++
-	address := fmt.Sprintf("10.0.%d.%d", b.hosts>>8, b.hosts&0xff)
+func (b *builder) startHost(c *simulatedCell, name, address string) {
 	dir, plugins := filepath.Join(b.Dir, wire.Hosts, name), wire.PluginDir(b.SocketDir, name)
 	succeed(os.MkdirAll(dir, 0o700))
 	succeed(os.MkdirAll(plugins, 0o700))

@@ -556,7 +556,7 @@ var _ = Describe("an offline migration under a stale cache", func() {
 		By("its Migration Fence of epoch 1, which the cache has not seen")
 		live := &computev1alpha1.Machine{}
 		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
-		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(live, 1, runtimev1alpha1.FenceReasonMigration, nil, nil, nil))).To(Succeed())
+		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(live, 1, runtimev1alpha1.FenceReasonMigration, lifecycle.HostCut{}, nil, nil))).To(Succeed())
 		reader := newStaleClient(k8sClient)
 		reader.HideFences()
 		r := &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}

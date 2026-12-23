@@ -30,10 +30,10 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 		const name = "cell-unconfigured"
 		By("a cell whose installer has not created its CellConfiguration yet, with its three processes and one host")
 		c, cell := testenv.StartCellClient(scheme, testenv.WithoutCellConfiguration())
-		cc := testenv.CreateCell(ctx, central, name, map[string]string{"golden": name})
+		h := newFakeHost("host-u1", c, cell)
+		cc := testenv.CreateCell(ctx, central, name, map[string]string{"golden": name}, h.elsewhere()...)
 		b := testenv.RunBroker(cell, scheme, brokerConfig(name))
 		stopControllers := testenv.StartCellControllers(cell, scheme)
-		h := newFakeHost("host-u1", c, cell)
 		h.start()
 		DeferCleanup(func(ctx SpecContext) {
 			h.stop()
