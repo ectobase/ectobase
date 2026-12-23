@@ -131,7 +131,7 @@ type volumePublication struct {
 func NewVolumeRuntime() *VolumeRuntime {
 	return &VolumeRuntime{
 		Hosts:        NewBindings(),
-		records:      records{},
+		records:      records{stored: map[string][]byte{}},
 		volumes:      map[string]*fakeVolume{},
 		publications: map[string]*volumePublication{},
 		released:     map[string]released{},
@@ -258,7 +258,7 @@ func (f *VolumeRuntime) DeleteVolume(_ context.Context, req *volumeruntimev1alph
 		return nil, err
 	}
 	// The record goes with the volume: an unknown one takes no Delegate.
-	delete(f.records, req.GetVolumeId())
+	delete(f.records.stored, req.GetVolumeId())
 	delete(f.volumes, req.GetVolumeId())
 	return &volumeruntimev1alpha1.DeleteVolumeResponse{}, nil
 }

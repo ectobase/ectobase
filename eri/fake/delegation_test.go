@@ -5,6 +5,7 @@ package fake_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -115,6 +116,31 @@ func TestWithoutDelegation(t *testing.T) {
 	expectErr(t, err, codes.Unimplemented, "", "Delegate")
 	_, err = c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: "g.11", Epoch: 11, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cellRef})
 	expectErr(t, err, codes.FailedPrecondition, eristatus.ReasonNotDelegated, "a cell's Publish")
+}
+
+// TestObserve: a backend tells every state it stores, in order, and nothing of a
+// call it refuses.
+func TestObserve(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	c := newVolume(t, f)
+	var seen []string
+	f.Observe(func(id string, st subject.SubjectState) {
+		seen = append(seen, fmt.Sprintf("%s fenced=%d holders=%d", id, st.FencedUpTo, len(st.Holders)))
+	})
+	publish := func(epoch int64) error {
+		_, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: fmt.Sprintf("a.%d", epoch), Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
+		return err
+	}
+	if err := publish(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 2}); err != nil {
+		t.Fatal(err)
+	}
+	expectErr(t, publish(2), codes.FailedPrecondition, eristatus.ReasonFenced, "a fenced epoch")
+	if want := []string{"vol fenced=0 holders=1", "vol fenced=2 holders=1"}; !slices.Equal(seen, want) {
+		t.Fatalf("seen %q, want %q", seen, want)
+	}
 }
 
 // TestDelegatedAddressFences: a Fence that changes nothing fences no address,

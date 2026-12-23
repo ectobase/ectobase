@@ -60,7 +60,7 @@ type Route struct {
 func NewNetworkRuntime() *NetworkRuntime {
 	return &NetworkRuntime{
 		Hosts:     NewBindings(),
-		records:   records{},
+		records:   records{stored: map[string][]byte{}},
 		commits:   map[string]*networkruntimev1alpha1.CommitRequest{},
 		released:  map[string]released{},
 		preferred: map[string]string{},
