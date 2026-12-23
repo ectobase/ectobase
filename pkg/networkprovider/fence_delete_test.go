@@ -5,6 +5,7 @@ package networkprovider_test
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -58,6 +59,10 @@ var _ = Describe("deleted fences", func() {
 		})
 		return eristatus.Reason(err) == eristatus.ReasonFenced
 	}
+	// lifted reports whether the backend was given an Unfence of uid's iface.
+	lifted := func(b *backend, uid types.UID, iface string) bool {
+		return slices.Contains(unfencedInterfaces(b, string(uid)), iface)
+	}
 	// deleteHeld deletes f, which the lifecycle controller holds, then drops
 	// its hold, as the lifecycle controller does for a Fence being deleted.
 	deleteHeld := func(f *runtimev1alpha1.Fence) {
@@ -100,7 +105,7 @@ var _ = Describe("deleted fences", func() {
 
 		By("deleting the Machine: its deleted Fences are lifted")
 		Expect(central.Delete(ctx, m)).To(Succeed())
-		Eventually(func() bool { return fencedAt(b, m.UID, "eth0", 4) || fencedAt(b, m.UID, "eth1", 3) }).WithTimeout(30 * time.Second).Should(BeFalse())
+		Eventually(func() bool { return lifted(b, m.UID, "eth0") && lifted(b, m.UID, "eth1") }).WithTimeout(30 * time.Second).Should(BeTrue())
 	})
 
 	It("unfences the interfaces of a deleted Fence no standing Fence of its Machine covers, and the rest once that one goes", func() {
@@ -112,10 +117,11 @@ var _ = Describe("deleted fences", func() {
 		second := fenceOf(ns, "gone", gone, 4, b.plugin, "eth0")
 
 		Expect(central.Delete(ctx, first)).To(Succeed())
-		Eventually(func() bool { return fencedAt(b, gone, "eth1", 3) }).Should(BeFalse(), "no standing Fence covers eth1")
-		Consistently(func() bool { return fencedAt(b, gone, "eth0", 4) }).WithTimeout(2*time.Second).Should(BeTrue(), "the second Fence covers eth0")
+		Eventually(func() bool { return lifted(b, gone, "eth1") }).Should(BeTrue(), "no standing Fence covers eth1")
+		Consistently(func() bool { return lifted(b, gone, "eth0") }).WithTimeout(2*time.Second).Should(BeFalse(), "the second Fence covers eth0")
 
 		Expect(central.Delete(ctx, second)).To(Succeed())
-		Eventually(func() bool { return fencedAt(b, gone, "eth0", 4) }).Should(BeFalse())
+		Eventually(func() bool { return lifted(b, gone, "eth0") }).Should(BeTrue())
+		Expect(fencedAt(b, gone, "eth0", 4)).To(BeTrue(), "an Unfence never lowers a watermark")
 	})
 })

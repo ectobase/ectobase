@@ -33,6 +33,18 @@ const (
 	unfenceCall = networkruntimev1alpha1.NetworkRuntime_Unfence_FullMethodName
 )
 
+// unfencedInterfaces is every interface of the Machine with uid that the
+// backend was given an Unfence of.
+func unfencedInterfaces(b *backend, uid string) []string {
+	var out []string
+	for _, r := range b.calls.requests(unfenceCall) {
+		if s := r.(*networkruntimev1alpha1.UnfenceRequest).GetSubject(); s.GetMachineId() == uid {
+			out = append(out, s.GetInterface())
+		}
+	}
+	return out
+}
+
 var _ = Describe("fences", func() {
 	// newFence creates, as the lifecycle controller would, the Fence of
 	// Machine web's epoch, fencing eth0 and eth1 up to it.
@@ -360,8 +372,9 @@ var _ = Describe("fences", func() {
 		complete(second)
 		letGo(second)
 		Eventually(func() int { return b.calls.count(unfenceCall) }).Should(BeNumerically(">=", 2))
+		Eventually(func() []string { return unfencedInterfaces(b, "m-web") }).Should(ContainElements("eth0", "eth1"))
 		for _, iface := range []string{"eth0", "eth1"} {
-			Expect(commitAt(b, "after-"+iface, iface, 4)).To(Succeed(), "the fence on %s is lifted", iface)
+			Expect(eristatus.Reason(commitAt(b, "after-"+iface, iface, 4))).To(Equal(eristatus.ReasonFenced), "an Unfence never lowers a watermark: %s", iface)
 		}
 	})
 
@@ -405,8 +418,6 @@ var _ = Describe("fences", func() {
 
 		Expect(central.Delete(ctx, second)).To(Succeed())
 		Eventually(func() int { return b.calls.count(unfenceCall) }).Should(BeNumerically(">=", 2))
-		for _, iface := range []string{"eth0", "eth1"} {
-			Expect(commitAt(b, "after-"+iface, iface, 4)).To(Succeed(), "the fence on %s is lifted once the Machine's Fences are gone", iface)
-		}
+		Eventually(func() []string { return unfencedInterfaces(b, "m-web") }).Should(ContainElements("eth0", "eth1"), "once the Machine's Fences are gone")
 	})
 })
