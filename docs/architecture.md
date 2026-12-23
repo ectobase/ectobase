@@ -320,6 +320,8 @@ Central owns desired state. A cell may continue executing its last accepted assi
 
 Deciding to terminate a VM and confirming that its resources are safe to reuse are two steps. The first is central's; the second is the provider's, on evidence of the teardown or an exclusion at the backend.
 
+**Which addresses are a lost host's.** Backends may exclude a lost host by its addresses, and only its cell states them. An operator therefore gives each `ComputeCell` its `hostRanges`, fixed at creation and overlapping no other cell's. Central's Fence names the addresses in the ranges of the cell that states them, less those another of its hosts that is not lost has too; what any other cell states plays no part. A range proves that an address is in the cell's administrative domain, not that the cell disclosed every address through which an old writer reaches storage. So filtered addresses alone are no exclusion: the Fence of a lost host requires one (`hostExclusionRequired`), and if the backend cannot establish it, the recovery waits until an operator confirms on that Fence that the host cannot write any more.
+
 | State | Authoritative store | Central projection |
 |---|---|---|
 | Organizations, tenants, policy and quota | Central control plane | Authoritative records |

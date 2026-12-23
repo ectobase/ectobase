@@ -533,19 +533,25 @@ func (m *labMachine) volumePass(ctx context.Context) {
 		m.say(ctx, m.pool, was, g)
 	}
 	for _, f := range m.fences(ctx) {
-		if !slices.Contains(f.Spec.Enforcers, ssd) || runtimev1alpha1.EnforcerStatus(f, ssd) != nil {
+		if e := runtimev1alpha1.EnforcerStatus(f, ssd); !slices.Contains(f.Spec.Enforcers, ssd) || e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
 			continue
 		}
+		required := f.Spec.HostExclusionRequired && f.Annotations[runtimev1alpha1.AnnotationHostExclusionConfirmed] == ""
 		for _, v := range f.Spec.Volumes {
 			if m.forgetful {
 				continue
 			}
 			_, err := m.volumes.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: string(v.VolumeUID), UpToEpoch: v.UpToEpoch,
-				Reason: string(f.Spec.Reason), HostAddresses: f.Spec.HostAddresses, Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
-			Expect(over(err)).To(BeTrue(), "%v", err)
+				Reason: string(f.Spec.Reason), HostAddresses: f.Spec.HostAddresses, HostExclusionRequired: required, Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
+			Expect(over(err) || required && eristatus.Reason(err) == eristatus.ReasonHostAddressesRequired).To(BeTrue(), "%v", err)
 			if v.VolumeUID == "v1" {
 				m.fencedUpTo = max(m.fencedUpTo, v.UpToEpoch)
 			}
+		}
+		// The pool cuts a lost host off by address, and knows no other way.
+		if required && len(f.Spec.HostAddresses) == 0 {
+			m.waitsForExclusion(ctx, m.pool, f, ssd)
+			continue
 		}
 		m.enforced(ctx, m.pool, f, ssd)
 	}
@@ -644,6 +650,20 @@ func (m *labMachine) say(ctx context.Context, c client.Client, was, g client.Obj
 		err := c.Status().Update(ctx, g)
 		Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err) // the next pass says it again
 	}
+}
+
+// waitsForExclusion reports, as a library does, that the lost host of f may
+// still write until an administrator says otherwise.
+func (m *labMachine) waitsForExclusion(ctx context.Context, c client.Client, f *runtimev1alpha1.Fence, enforcer string) {
+	GinkgoHelper()
+	if runtimev1alpha1.EnforcerStatus(f, enforcer) != nil {
+		return
+	}
+	err := writeStatus(ctx, m.delegated, c, f, func(f *runtimev1alpha1.Fence) {
+		f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: enforcer, Phase: runtimev1alpha1.FenceEnforcerFailed,
+			Message: "the lost host may still write: annotate this Fence " + runtimev1alpha1.AnnotationHostExclusionConfirmed + "=<your evidence>"})
+	})
+	Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
 }
 
 // enforced reports enforcer's part of f. After a conflict the next pass does.

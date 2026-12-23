@@ -143,15 +143,27 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{old.ip}))
 	})
 
-	It("lets a lost host go once an operator deletes it", func(ctx SpecContext) {
+	It("holds a lost host none of whose addresses are known, until an administrator says that it is off", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 2)
 		m := l.deliver(ctx)
 		old := l.starts(ctx, m, 6)
 		old.away = true
 		Expect(l.admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: old.name}})).To(Succeed())
+		l.until(ctx, "the recovery waits for the Fence", func() bool { return m.why(ctx) == runtimev1alpha1.ReasonWaitingForFence })
+		l.settle(ctx)
+		f := m.fences(ctx)[0]
+		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+		Expect(f.Spec.HostAddresses).To(BeEmpty(), "nobody can say any more what they were")
+		Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+		Expect(lifecycle.Complete(f)).To(BeFalse())
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)), "no later epoch gets the volume")
+		c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		Expect(c.Message).To(And(ContainSubstring(f.Namespace+"/web.e6"), ContainSubstring("no address of that host"),
+			ContainSubstring("annotate that Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed)))
+
+		f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "powered off"}
+		Expect(l.admin.Update(ctx, f)).To(Succeed())
 		l.starts(ctx, m, 7)
-		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
-		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(BeEmpty(), "nobody can say any more what they were")
 	})
 
 	DescribeTable("leaves an epoch whose host lives, without cutting the host off",

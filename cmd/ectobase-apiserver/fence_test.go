@@ -5,10 +5,13 @@ package main_test
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.opendefense.cloud/kit/envtest"
@@ -54,6 +57,50 @@ var _ = Describe("fences", func() {
 		got := &runtimev1alpha1.Fence{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
 		Expect(got.Spec.Volumes[0].UpToEpoch).To(Equal(int64(3)))
+	})
+
+	It("takes the confirmation of a lost host's exclusion from an operator alone, not from whoever may update it", func() {
+		name := ns.Name + "-manager"
+		sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}}
+		// The rights of central's controller manager on Fences.
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}, Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{runtimev1alpha1.GroupName}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch", "create", "update", "patch", "delete"}}}}
+		for _, o := range []client.Object{sa, role, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: ns.Name, Name: name}},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}}} {
+			Expect(k8sClient.Create(ctx, o)).To(Succeed())
+		}
+		as := rest.CopyConfig(testEnv.GetRESTConfig())
+		as.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + ns.Name + ":" + name}
+		manager, err := client.New(as, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+
+		set := func(c client.Client, evidence string) error {
+			return c.Patch(ctx, fence.DeepCopy(), client.RawPatch(types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationHostExclusionConfirmed+`":`+evidence+`}}}`)))
+		}
+		Eventually(func() error {
+			return manager.Patch(ctx, fence.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"x":"y"}}}`)))
+		}).Should(Succeed(), "it may update the Fence")
+		beForbidden := Satisfy(apierrors.IsForbidden)
+		Expect(set(manager, `"off"`)).To(beForbidden)
+		Expect(set(provider, `"off"`)).To(beForbidden)
+		Expect(apierrors.IsInvalid(set(k8sClient, `""`))).To(BeTrue(), "without evidence")
+		Expect(set(k8sClient, `"powered off, ticket 7"`)).To(Succeed())
+		Expect(set(manager, `null`)).To(beForbidden)
+
+		By("a status write, which carries the metadata too")
+		got := &runtimev1alpha1.Fence{}
+		Expect(manager.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
+		got.Annotations[runtimev1alpha1.AnnotationHostExclusionConfirmed] = "forged"
+		_ = manager.Status().Update(ctx, got)
+		Expect(manager.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
+		Expect(got.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off, ticket 7"))
+
+		By("a Fence created with it")
+		confirmed := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2", Annotations: got.Annotations}, Spec: *fence.Spec.DeepCopy()}
+		confirmed.Spec.Epoch, confirmed.Spec.Network.UpToEpoch = 2, 2
+		Expect(manager.Create(ctx, confirmed)).To(beForbidden)
 	})
 
 	It("merges each enforcer's own entry and the Complete condition", func() {

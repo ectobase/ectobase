@@ -18,6 +18,7 @@ import (
 
 	"github.com/ectobase/ectobase/api/networking"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/api/storage"
 	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
 )
@@ -31,6 +32,9 @@ var (
 	groupOnly  = &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{providerprincipal.PrincipalGroup}}
 	broker     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
 	admin      = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
+	// manager is central's controllers: RBAC lets them update Fences, and gives
+	// them no verb of an operator's. Every other user of these tests has it.
+	manager = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-system:ectobase-controller-manager"}
 	// installer may update the registrations named "installed", and no other.
 	installer = &user.DefaultInfo{Name: "system:serviceaccount:installers:evpn"}
 )
@@ -72,7 +76,10 @@ func plugin(l *lookup) *providerprincipal.Plugin {
 	p := providerprincipal.New()
 	providerprincipal.Initializer{Lookup: l}.Initialize(p)
 	p.SetAuthorizer(authorizer.AuthorizerFunc(func(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
-		if a.GetVerb() == "update" && a.IsResourceRequest() && (a.GetUser().GetName() == admin.Name || a.GetName() == "installed") {
+		if a.GetVerb() == providerprincipal.VerbConfirmExclusion && a.GetResource() == "fences" && a.GetNamespace() == "t" && a.GetUser().GetName() != manager.Name {
+			return authorizer.DecisionAllow, "", nil
+		}
+		if a.GetVerb() == "update" && a.IsResourceRequest() && (a.GetUser().GetName() == admin.Name || a.GetName() == "installed" || a.GetResource() == "fences") {
 			return authorizer.DecisionAllow, "", nil
 		}
 		return authorizer.DecisionNoOpinion, "", nil
@@ -335,6 +342,32 @@ func TestFenceEntries(t *testing.T) {
 		{"a provider completes it", cephA, admission.Update, "status", complete, f, false},
 		{"a Fence created with an entry", admin, admission.Create, "", entry("evpn"), nil, false},
 		{"an entry of an unknown enforcer", cephA, admission.Update, "status", entry("routed"), f, false},
+	})
+}
+
+// TestExclusionConfirmation: only an operator says that a lost host is
+// excluded, or takes it back (M5 contracts, 12.4); a provider and a cell never
+// do, whatever RBAC gives them, and nobody does at the Fence's creation.
+func TestExclusionConfirmation(t *testing.T) {
+	bare := &runtimeapi.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e3"}, Spec: runtimeapi.FenceSpec{HostExclusionRequired: true}}
+	says := func(evidence string) *runtimeapi.Fence {
+		f := bare.DeepCopy()
+		f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: evidence}
+		return f
+	}
+	held := says("off")
+	held.Finalizers = []string{"x/y"}
+	check(t, plugin(newLookup()), []row{
+		{"an operator confirms", admin, admission.Update, "", says("off"), bare, true},
+		{"an operator takes it back", admin, admission.Update, "", bare, says("off"), true},
+		{"the controllers confirm", manager, admission.Update, "", says("off"), bare, false},
+		{"the controllers change it", manager, admission.Update, "", says("gone"), says("off"), false},
+		{"the controllers remove it", manager, admission.Update, "", bare, says("off"), false},
+		{"the controllers leave it", manager, admission.Update, "", held, says("off"), true},
+		{"a provider confirms", cephA, admission.Update, "", says("off"), bare, false},
+		{"a broker confirms", broker, admission.Update, "", says("off"), bare, false},
+		{"it is created confirmed", admin, admission.Create, "", says("off"), nil, false},
+		{"it is created without", manager, admission.Create, "", bare, nil, true},
 	})
 }
 

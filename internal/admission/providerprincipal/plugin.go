@@ -42,6 +42,13 @@
 // status.exclusionGuarantee Provided) cannot withdraw it while it has
 // outstanding obligations (a Fence naming it an enforcer) or dependent
 // grants.
+//
+// What stands in for a provider's own proof is guarded the other way: the
+// annotation runtimev1alpha1.AnnotationHostExclusionConfirmed on a Fence, the
+// word that a lost host cannot write any more, comes only from an operator
+// (M5 contracts, 12.4). That is a caller authorized for VerbConfirmExclusion on
+// the Fence, and neither a provider nor a cell. No role of the chart has the
+// verb, central's controllers' included.
 package providerprincipal
 
 import (
@@ -77,6 +84,10 @@ const PluginName = "ProviderWrites"
 
 // principalPrefix is the user name prefix of every provider identity.
 const principalPrefix = "system:serviceaccount:" + runtimev1alpha1.ProviderNamespace + ":"
+
+// VerbConfirmExclusion is the RBAC verb on fences (runtime.ectobase.dev) that
+// lets an operator confirm a lost host's exclusion. A cluster admin has it.
+const VerbConfirmExclusion = "confirm-exclusion"
 
 // PrincipalGroup is the group of the providers' ServiceAccounts.
 const PrincipalGroup = "system:serviceaccounts:" + runtimev1alpha1.ProviderNamespace
@@ -199,7 +210,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 				err = p.mayRegister(ctx, a)
 			}
 		case admission.Update:
-			err = w.update(sub, a.GetObject(), a.GetOldObject())
+			if err = w.update(sub, a.GetObject(), a.GetOldObject()); err == nil && sub == "" {
+				err = w.confirmation(a)
+			}
 		}
 	}
 	if err == nil {
@@ -232,6 +245,40 @@ func (p *Plugin) mayRegister(ctx context.Context, a admission.Attributes) error 
 		return apierrors.NewInternalError(fmt.Errorf("authorizing the registration of %s %s: %w", gvr.Resource, a.GetName(), err))
 	}
 	return fmt.Errorf("only a caller that may update %s %s registers it", gvr.Resource, a.GetName())
+}
+
+// confirmation admits a change of a Fence's confirmation annotation, its removal
+// included, only from an operator. A status write cannot change it: that keeps
+// the stored metadata.
+func (w write) confirmation(a admission.Attributes) error {
+	cur, ok := a.GetObject().(*runtimeapi.Fence)
+	if !ok {
+		return nil
+	}
+	old, ok := a.GetOldObject().(*runtimeapi.Fence)
+	if !ok {
+		return errors.New("the stored object is no Fence")
+	}
+	const annotation = runtimev1alpha1.AnnotationHostExclusionConfirmed
+	was, had := old.Annotations[annotation]
+	if is, has := cur.Annotations[annotation]; is == was && has == had {
+		return nil
+	}
+	if w.provider || w.cell {
+		return fmt.Errorf("%s is an operator's word, never a provider's or a cell's", annotation)
+	}
+	gvr := a.GetResource()
+	decision, _, err := w.p.authz.Authorize(w.ctx, authorizer.AttributesRecord{
+		User: a.GetUserInfo(), Verb: VerbConfirmExclusion, ResourceRequest: true, Namespace: a.GetNamespace(),
+		APIGroup: gvr.Group, APIVersion: gvr.Version, Resource: gvr.Resource, Name: a.GetName(),
+	})
+	switch {
+	case decision == authorizer.DecisionAllow:
+		return nil
+	case err != nil:
+		return apierrors.NewInternalError(fmt.Errorf("authorizing the confirmation on the Fence %s: %w", a.GetName(), err))
+	}
+	return fmt.Errorf("%s is an operator's word: it takes the verb %s on fences", annotation, VerbConfirmExclusion)
 }
 
 func isCell(u user.Info) bool {
@@ -317,6 +364,9 @@ func createdBare(cur runtime.Object) error {
 	case *runtimeapi.Fence:
 		if len(c.Status.Enforcers) > 0 {
 			return errors.New("a Fence is created without enforcer entries: each enforcer writes its own")
+		}
+		if metav1.HasAnnotation(c.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed) {
+			return fmt.Errorf("a Fence is created without %s: an operator sets it, once the host is excluded", runtimev1alpha1.AnnotationHostExclusionConfirmed)
 		}
 	case *storage.Volume:
 		if slices.ContainsFunc(c.Status.Conditions, isIntegrity) {

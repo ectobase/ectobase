@@ -5,6 +5,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,7 +36,28 @@ func Fencing(f *runtimev1alpha1.Fence) metav1.Condition {
 	if len(missing) > 0 {
 		msg += "; waiting for: " + strings.Join(missing, ", ")
 	}
+	msg += WaitsForExclusion(f)
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: msg}
+}
+
+// WaitsForExclusion says, to be appended to a message, that f waits until an
+// operator confirms the exclusion of its lost host, what is missing, and how to
+// confirm it; "" if it does not. An enforcer that waits for it is Failed and
+// names the annotation (M5 contracts, 12.3 and 12.4); one that failed for
+// another reason needs no word of an operator's.
+func WaitsForExclusion(f *runtimev1alpha1.Fence) string {
+	const confirmed = runtimev1alpha1.AnnotationHostExclusionConfirmed
+	_, failed := Unenforced(f)
+	if !f.Spec.HostExclusionRequired || strings.TrimSpace(f.Annotations[confirmed]) != "" ||
+		!slices.ContainsFunc(failed, func(e runtimev1alpha1.FenceEnforcerStatus) bool { return strings.Contains(e.Message, confirmed) }) {
+		return ""
+	}
+	named := "no address of that host"
+	if len(f.Spec.HostAddresses) > 0 {
+		named = "only its addresses " + strings.Join(f.Spec.HostAddresses, ", ")
+	}
+	return fmt.Sprintf("; the Fence %s/%s waits for the exclusion of the lost host and names %s: once the host is off, rebooted or disconnected, annotate that Fence %s=<evidence>",
+		f.Namespace, f.Name, named, confirmed)
 }
 
 // AwaitingOperator is the Recovery condition while the policy waits for the

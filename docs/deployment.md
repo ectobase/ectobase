@@ -485,7 +485,39 @@ spec:
   lifecycle: Active           # Active (default) | Cordoned | Draining | Retired
   revoked: false              # emergency revocation
   failureDomain: {zone: zone-a}
+  hostRanges: [10.20.0.0/16]  # the storage addresses of its hosts; fixed at creation
 ```
+
+`hostRanges` say which host addresses are the cell's to have fenced. When a
+host or the whole cell is lost, central cuts off those of the addresses the
+cell states that are in its ranges, less any that another host of the cell
+which is not lost has too. It drops every other address, with the event
+`ForeignHostAddressesNotFenced` on the Machine, so no cell can have another
+cell's hosts cut off, or keep them from being cut off. List every network a
+host reaches the storage and the fabric from, and no address that hosts share
+(a bridge's, a NAT's). The prefixes are canonical, at most 64, and overlap no
+other cell's; they cannot be changed, and a cell without them has no address
+fenced. A cell created with ranges that contain an address a standing Fence of
+another cell names is refused until that Fence is gone. A range proves that an
+address is in the cell's administrative domain, not that the cell disclosed
+every address through which an old writer reaches the storage.
+
+The Fence of a lost host therefore says `hostExclusionRequired`. A provider
+that cannot establish from the addresses that the host is cut off reports
+`Failed`, and the recovery waits: the Machine's `Recovery` condition (in the
+cell, the assignment's `LocalRecovery`) names the Fence, what is missing and
+the way out. Once the host is off, rebooted or disconnected, an operator
+annotates that Fence with the evidence:
+
+```sh
+kubectl -n <namespace> annotate fence <machine>.e<epoch> \
+  runtime.ectobase.dev/host-exclusion-confirmed="powered off, ticket 4711"
+```
+
+On a Fence of central's that takes the RBAC verb `confirm-exclusion` on
+`fences` in `runtime.ectobase.dev`, which a cluster admin has and no role of
+the chart. On a cell's own Fence it takes a cell admin. No controller, broker
+or provider can set it, and no Fence is created with it.
 
 The cell's labels are its placement topology: a Machine's
 `spec.cellSelector`, a grant's `status.allowedTopology` (its provider's) and
@@ -1228,7 +1260,7 @@ back. When the fence ends is the provider's to say.
 ## RBAC
 
 In central, the controller manager gets the four ectobase API groups (all
-verbs), Leases, events (create, patch) and namespaces (get, list, watch);
+verbs but an operator's `confirm-exclusion` on Fences, [Cells](#cells)), Leases, events (create, patch) and namespaces (get, list, watch);
 it creates no namespaces. In `ectobase-cells` and `ectobase-cell-agents`
 it gets the rights to make each cell's objects ([Cells](#cells)). The
 cells' principals share the ClusterRole `<release>-cell`, bound once to

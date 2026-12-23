@@ -112,6 +112,51 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 	}
 }
 
+// TestFencingNamesTheMissingExclusion: a recovery that waits for an operator's
+// word says so, with the Fence, what it lacks and the annotation; any other
+// failure does not ask for one.
+func TestFencingNamesTheMissingExclusion(t *testing.T) {
+	fence := func(change func(*runtimev1alpha1.Fence)) *runtimev1alpha1.Fence {
+		f := &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3"},
+			Spec:       runtimev1alpha1.FenceSpec{Epoch: 3, Reason: runtimev1alpha1.FenceReasonHostLost, HostExclusionRequired: true, Enforcers: []string{"volumepool/a"}},
+			Status: runtimev1alpha1.FenceStatus{Enforcers: []runtimev1alpha1.FenceEnforcerStatus{{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed,
+				Message: "the lost host may still write: annotate this Fence " + runtimev1alpha1.AnnotationHostExclusionConfirmed + "=<your evidence>"}}},
+		}
+		if change != nil {
+			change(f)
+		}
+		return f
+	}
+	const how = "annotate that Fence " + runtimev1alpha1.AnnotationHostExclusionConfirmed + "=<evidence>"
+	for _, tt := range []struct {
+		name   string
+		change func(*runtimev1alpha1.Fence)
+		want   []string
+	}{
+		{"no address", nil, []string{"Fence tenant-a/web.e3 ", "names no address of that host", how}},
+		{"not enough of them", func(f *runtimev1alpha1.Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, []string{"names only its addresses 10.0.0.1:", how}},
+		{"confirmed", func(f *runtimev1alpha1.Fence) {
+			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
+		}, nil},
+		{"not required", func(f *runtimev1alpha1.Fence) { f.Spec.HostExclusionRequired = false }, nil},
+		{"another failure", func(f *runtimev1alpha1.Fence) { f.Status.Enforcers[0].Message = "backend down" }, nil},
+		{"no answer yet", func(f *runtimev1alpha1.Fence) { f.Status.Enforcers = nil }, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := Fencing(fence(tt.change)).Message
+			if tt.want == nil && strings.Contains(msg, "waits for the exclusion") {
+				t.Fatalf("message %q asks for a confirmation", msg)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(msg, w) {
+					t.Errorf("message %q, want %q in it", msg, w)
+				}
+			}
+		})
+	}
+}
+
 func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonHostLost}}
 	if c := BackingOff(f, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 3); c.Reason != computev1alpha1.ReasonBackingOff {
