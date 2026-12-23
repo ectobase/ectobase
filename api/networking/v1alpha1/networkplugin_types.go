@@ -24,6 +24,11 @@ const (
 // a lost host's storage-network addresses to no other network provider.
 const NetworkPluginCapabilityAddressFencing = "address-fencing"
 
+// NetworkPluginCapabilityDelegation is the capability of a plugin whose
+// NetworkRuntime advertises eri.ectobase.dev/delegation: a Machine that its
+// cell recovers by itself has interfaces of such plugins only.
+const NetworkPluginCapabilityDelegation = "delegation"
+
 // NetworkPluginSpec is the operator's registration of a network plugin's
 // provider: identity only. The provider's own configuration stays in the
 // provider's API.
