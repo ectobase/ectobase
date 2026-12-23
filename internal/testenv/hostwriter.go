@@ -9,10 +9,10 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/onsi/ginkgo/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
 // cells are the cells StartCell started that still run: a fixture writes

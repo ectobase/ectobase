@@ -7,7 +7,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,6 +19,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
+	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
 // Fenced is cfg, the identity of the fenced role (policy.GroupCellScheduler

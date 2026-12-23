@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,6 +22,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/centralcell"
+	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
 // CentralOption configures Start.

@@ -7,7 +7,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -22,6 +21,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
+	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
 // ReconciledCellPrincipal is CellPrincipal for a cell whose ServiceAccount

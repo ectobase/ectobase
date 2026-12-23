@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,6 +34,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellfaults"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
 // Cell is ectobase-apiserver --mode=cell on an etcd of its own: no

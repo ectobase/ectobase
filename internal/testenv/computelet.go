@@ -12,12 +12,12 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	"google.golang.org/grpc"
 	"k8s.io/client-go/rest"
 
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
