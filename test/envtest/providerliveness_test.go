@@ -55,6 +55,24 @@ var _ = Describe("a provider whose assessments stall", func() {
 				g.Expect(ready).To(Equal(all))
 			}).Should(Succeed())
 		}
+		// A provider applies to a cell while a host's profile or a grant names
+		// it, and central deletes its reports otherwise. An earlier spec may just
+		// have restarted every host: a Machine's grant keeps evpn, and with it
+		// the reports, whatever the profiles list meanwhile.
+		selector := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}}
+		keeper := waitRunning(createMachine(ns.Name, "keeper", "small", selector), 1)
+		reports := func(g Gomega) []runtimev1alpha1.HostProviderStatus {
+			l := &runtimev1alpha1.HostProviderStatusList{}
+			g.Expect(central.List(ctx, l, client.MatchingLabels{runtimev1alpha1.LabelProvider: network.Plugin, runtimev1alpha1.LabelCell: goldenName})).To(Succeed())
+			g.Expect(len(l.Items)).To(BeNumerically(">=", len(hosts)))
+			return l.Items
+		}
+		Eventually(func(g Gomega) {
+			for _, r := range reports(g) {
+				g.Expect(meta.IsStatusConditionTrue(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady)).To(BeTrue(), r.Spec.HostRef.Name)
+				g.Expect(r.Status.ObservedGeneration).To(Equal(r.Generation), r.Spec.HostRef.Name)
+			}
+		}).Should(Succeed())
 		allCurrent(runtimev1alpha1.ProviderNetworkPlugin)
 		allCurrent(runtimev1alpha1.ProviderVolumePool)
 
@@ -72,15 +90,12 @@ var _ = Describe("a provider whose assessments stall", func() {
 			g.Expect(ready).To(BeZero())
 			stalled = lease(g)
 		}).Should(Succeed())
-		reports := &runtimev1alpha1.HostProviderStatusList{}
-		Expect(central.List(ctx, reports, client.MatchingLabels{runtimev1alpha1.LabelProvider: network.Plugin})).To(Succeed())
-		for _, r := range reports.Items {
+		for _, r := range reports(Default) {
 			Expect(meta.IsStatusConditionTrue(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady)).To(BeTrue(), "the last assessment said Ready: only its age blocks")
 			Expect(r.Status.ObservedGeneration).To(BeNumerically("<", r.Generation))
 		}
 
 		By("a Machine that needs evpn staying unplaced, naming it")
-		selector := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}}
 		blocked := createMachine(ns.Name, "blocked", "small", selector)
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
@@ -125,6 +140,7 @@ var _ = Describe("a provider whose assessments stall", func() {
 		}).Should(Succeed())
 
 		releaseMachine(blocked, 1, golden, hosts)
+		releaseMachine(keeper, 1, golden, hosts)
 		deleteVolume(vol)
 	})
 })
