@@ -439,21 +439,25 @@ Two guarantees differ here:
 - **Workload availability does.** Central is authoritative. An instance a
   cell runs and the restored database does not contain, because it was
   created or moved after the backup, looks deleted: the cell's broker
-  retires its copy, and **the running VM is stopped**. Nothing in the
-  broker or in central recognizes a restore.
+  retires its copy, and **the running VM is stopped**. That is consistent:
+  central decides what runs. Nothing in the broker or in central recognizes
+  a restore, so it happens at once, unless you prevent it as below.
 
-The other records are at risk in the same way. An address allocated after
-the backup may look free while a surviving VM uses it, and epochs may lie
-below those the backends have seen, which they refuse. A volume created
-after the backup is unknown to central; its data stays at the backend.
+A volume created after the backup is unknown to central; its data stays at
+the backend. Epochs in the restored database may lie below those the
+backends have seen, which they refuse. The providers' own records (evpn's
+network leases, for example) are not in central's etcd: an address leased to
+such a VM stays taken until its lease is cleaned up. If you restore those
+records to an older state as well, an address may be given out again while
+a VM that is not stopped yet still uses it.
 
-**Suspend reconciliation before the restored API can be reached**, by
-anything but you:
+To keep such VMs until their ownership is decided, **suspend
+reconciliation before the restored API can be reached** by anything but
+you:
 
-1. Stop central's controller manager (`<release>-controller-manager`),
-   the broker of **every** cell (`<release>-broker`, in the cell's
-   cluster) and every provider's control plane that reads central. Scale
-   the Deployments to 0. A cell whose broker you cannot stop must not
+1. Stop central's controller manager (`<release>-controller-manager`)
+   and the broker of **every** cell (`<release>-broker`, in the cell's
+   cluster): scale the Deployments to 0. A cell whose broker you cannot stop must not
    reach the restored central.
 2. Restore central's database and start its apiservers.
 3. Establish ownership. For every cell, compare its `MachineInstance`s
