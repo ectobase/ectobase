@@ -664,7 +664,7 @@ var cellLoss = scenario("cell-loss",
 	}, TwoCells)
 
 var cleanup = scenario("cleanup",
-	"After Machines were deleted in every state, nothing of them is left in central, in the cells and on the hosts.",
+	"After Machines were deleted in every state, and a namespace with a Machine in it, nothing of them is left in central, in the cells and on the hosts.",
 	func(ctx context.Context, w *world) error {
 		more, err := w.more(ctx, w.cells[0], true)
 		if err != nil {
@@ -731,5 +731,31 @@ var cleanup = scenario("cleanup",
 		if err := wait(); err != nil {
 			return err
 		}
-		return w.deleteAll(ctx)
+		if err := w.deleteAll(ctx); err != nil {
+			return err
+		}
+
+		// The whole namespace, with a Machine that runs in it.
+		if err := w.create(ctx, w.machine("last", w.cells)); err != nil {
+			return err
+		}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: w.ns}}
+		if err := w.central.Delete(ctx, ns); err != nil {
+			return err
+		}
+		if err := w.await(ctx, "the deleted namespace "+w.ns+" is gone from central", func() error {
+			err := isGone(ctx, w.central, client.ObjectKey{Name: w.ns}, ns)
+			if err == nil {
+				return nil
+			}
+			for _, c := range ns.Status.Conditions {
+				if c.Status == corev1.ConditionTrue {
+					err = fmt.Errorf("%w; %s: %s", err, c.Reason, c.Message)
+				}
+			}
+			return err
+		}, w.inCentral("get namespace "+w.ns+" -o yaml")); err != nil {
+			return err
+		}
+		return w.nothingLeft(ctx)
 	})
