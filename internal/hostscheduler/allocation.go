@@ -149,7 +149,7 @@ func (r *AllocationReconciler) create(ctx context.Context, h *runtimev1alpha1.Ho
 		// An earlier incarnation of the name still has bindings: its
 		// effects may outlive it, and its own deadline is gone with its
 		// record (§4.21).
-		rec.Spec.LostQuarantineUntil = later(rec.Spec.LostQuarantineUntil, ptrTime(now.Add(cfg.LostHostQuarantine.Duration)))
+		rec.Spec.LostQuarantineUntil = later(rec.Spec.LostQuarantineUntil, upToSecond(now.Add(cfg.LostHostQuarantine.Duration)))
 	}
 	if err := r.Create(ctx, rec, client.FieldOwner(FieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("creating the allocation record of host %s: %w", h.Name, err)
@@ -423,7 +423,7 @@ func (r *AllocationReconciler) retire(ctx context.Context, rec *runtimev1alpha1.
 			// retired incarnation is lost anew.
 			floor := r.now().Add(cfg.LostHostQuarantine.Duration)
 			if u := want.Spec.LostQuarantineUntil; u == nil || u.Add(time.Minute).Before(floor) {
-				want.Spec.LostQuarantineUntil = ptrTime(floor)
+				want.Spec.LostQuarantineUntil = upToSecond(floor)
 			}
 		}
 	}
@@ -621,7 +621,15 @@ func raise(rec *runtimev1alpha1.HostAllocation, deadline *metav1.Time) *metav1.T
 	return later(rec.Spec.LostQuarantineUntil, deadline)
 }
 
-func ptrTime(t time.Time) *metav1.Time { return &metav1.Time{Time: t.Truncate(time.Second)} }
+// upToSecond is t rounded up to a second, the precision the API stores: a
+// quarantine never ends before t, and admission, which allows only for the
+// clock skew, never finds it too short.
+func upToSecond(t time.Time) *metav1.Time {
+	if s := t.Truncate(time.Second); s.Before(t) {
+		t = s.Add(time.Second)
+	}
+	return &metav1.Time{Time: t}
+}
 
 // nonce returns a new quarantine nonce, never the one h's inventory echoes
 // already (review I1).
