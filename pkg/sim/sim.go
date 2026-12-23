@@ -34,7 +34,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,8 +125,8 @@ type Env struct {
 	cells     []*Cell
 
 	cmd    *exec.Cmd
-	stdin  io.Closer
 	answer *json.Decoder
+	end    func() // asks for the end
 
 	stop    sync.Once
 	stopped chan struct{} // closed when Stop was called or ctx ended
@@ -137,17 +136,24 @@ type Env struct {
 }
 
 // Central is the environment's central control plane.
-type Central struct{ config *rest.Config }
+type Central struct {
+	env    *Env
+	config *rest.Config
+}
 
 // Cell is one cell.
 type Cell struct {
+	env    *Env
 	name   string
 	config *rest.Config
 	hosts  []*Host
 }
 
 // Host is a simulated host.
-type Host struct{ name string }
+type Host struct {
+	env  *Env
+	name string
+}
 
 // Start starts an environment and returns once every cell takes Machines.
 //
@@ -237,7 +243,7 @@ func (e *Env) launch(o Options) error {
 	// The simulator has its own descriptor of it, and with it the lock.
 	defer func() { _ = lock.Close() }()
 
-	sockets, err := e.socketDir(o)
+	sockets, control, err := e.socketDirs(o)
 	if err != nil {
 		return err
 	}
@@ -250,6 +256,7 @@ func (e *Env) launch(o Options) error {
 	config, err := json.Marshal(wire.Config{
 		Dir:                e.dir,
 		SocketDir:          sockets,
+		ControlSocket:      wire.ControlSocket(control),
 		Temporary:          e.temporary,
 		KubernetesBinaries: o.KubernetesBinaries,
 		Cells:              o.Cells,
@@ -276,7 +283,13 @@ func (e *Env) launch(o Options) error {
 	if err := e.cmd.Start(); err != nil {
 		return err
 	}
-	e.stdin, e.answer = stdin, json.NewDecoder(stdout)
+	e.answer = json.NewDecoder(stdout)
+	e.end = func() {
+		_ = stdin.Close()
+		kill := time.AfterFunc(stopTimeout, func() { _ = e.cmd.Process.Kill() })
+		<-e.done
+		kill.Stop()
+	}
 	// A simulator that died already shows in its missing answer.
 	_, _ = stdin.Write(config)
 	return nil
@@ -322,7 +335,7 @@ func (e *Env) openDir(dir string) (*os.File, error) {
 	}
 	for _, entry := range entries {
 		n := entry.Name()
-		if n == wire.LogFile || n == wire.Hosts || n == wire.Bin || n == wire.Tmp || wire.IsKubeconfig(n) {
+		if n == wire.LogFile || n == wire.Hosts || n == wire.Bin || n == wire.Tmp || n == wire.Control || wire.IsKubeconfig(n) {
 			if err := os.RemoveAll(filepath.Join(dir, n)); err != nil {
 				return nil, errors.Join(err, lock.Close())
 			}
@@ -348,9 +361,10 @@ func lockDir(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// socketDir is where the hosts' sockets go: with the hosts' other files, or
-// in a directory of its own if their paths would be too long for a socket.
-func (e *Env) socketDir(o Options) (string, error) {
+// socketDirs are where the hosts' sockets and the control socket go: with
+// the environment's other files, or in a directory of their own if the hosts'
+// paths would be too long for a socket.
+func (e *Env) socketDirs(o Options) (hosts, control string, err error) {
 	host := wire.HostName(wire.CellName(o.Cells), o.HostsPerCell)
 	fits := func(dir string) bool {
 		return max(len(wire.RuntimeSocket(dir, host)),
@@ -358,22 +372,22 @@ func (e *Env) socketDir(o Options) (string, error) {
 			len(filepath.Join(wire.PluginDir(dir, host), wire.VolumeSocket))) <= maxSocketPath
 	}
 	if dir := filepath.Join(e.dir, wire.Hosts); fits(dir) {
-		return dir, nil
+		return dir, e.dir, nil
 	}
 	for _, parent := range []string{os.TempDir(), "/tmp"} {
 		dir, err := os.MkdirTemp(parent, "ectobase-sim-")
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if fits(dir) {
 			e.temporary = append(e.temporary, dir)
-			return dir, nil
+			return dir, dir, nil
 		}
 		if err := os.RemoveAll(dir); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return "", fmt.Errorf("the paths of the hosts' sockets are longer than %d bytes in %s, and in the temporary directory too", maxSocketPath, e.dir)
+	return "", "", fmt.Errorf("the paths of the hosts' sockets are longer than %d bytes in %s, and in the temporary directory too", maxSocketPath, e.dir)
 }
 
 // ready waits for the simulator's answer, and then leaves it to run.
@@ -465,15 +479,15 @@ func (e *Env) connect(s wire.Status) error {
 	if err != nil {
 		return err
 	}
-	e.central = &Central{config: config}
+	e.central = &Central{env: e, config: config}
 	for _, c := range s.Cells {
 		config, err := load(wire.CellKubeconfig(e.dir, c.Name))
 		if err != nil {
 			return err
 		}
-		cell := &Cell{name: c.Name, config: config}
+		cell := &Cell{env: e, name: c.Name, config: config}
 		for _, h := range c.Hosts {
-			cell.hosts = append(cell.hosts, &Host{name: h})
+			cell.hosts = append(cell.hosts, &Host{env: e, name: h})
 		}
 		e.cells = append(e.cells, cell)
 	}
@@ -490,15 +504,13 @@ func load(kubeconfig string) (*rest.Config, error) {
 	return c, nil
 }
 
-// Stop stops the environment and returns when none of its processes is left.
+// Stop stops the environment and returns when none of its processes is left. An
+// environment of Attach runs on.
 // It may be called again, and from several goroutines.
 func (e *Env) Stop() error {
 	e.stop.Do(func() {
 		close(e.stopped)
-		_ = e.stdin.Close()
-		kill := time.AfterFunc(stopTimeout, func() { _ = e.cmd.Process.Kill() })
-		<-e.done
-		kill.Stop()
+		e.end()
 	})
 	<-e.done
 	return e.stopErr

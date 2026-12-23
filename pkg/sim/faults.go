@@ -1,0 +1,206 @@
+//go:build unix
+
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package sim
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/ectobase/ectobase/internal/sim/wire"
+)
+
+// The faults act on the simulated parts and on the processes around them,
+// and return once they have taken effect there; what the control plane makes
+// of them shows in its APIs. Repeating one is no error: a killed host stays
+// killed. If ctx ends first, the fault may still happen.
+//
+// A fault lasts until it is undone. A test that shares an environment undoes
+// its own.
+
+// ErrExternal is the error of a fault in a part that is not simulated.
+var ErrExternal = errors.New("not simulated")
+
+// CrashPoint is where a computelet crashes (Host.CrashAt).
+type CrashPoint string
+
+const (
+	// CrashBeforeCall is after the computelet recorded in its journal that
+	// it will call a provider, and before the call.
+	CrashBeforeCall CrashPoint = wire.CrashBeforeCall
+	// CrashAfterCall is after the provider did what the computelet asked
+	// for, and before the computelet recorded that.
+	CrashAfterCall CrashPoint = wire.CrashAfterCall
+)
+
+// Kill ends the host's computelet as a crash or the loss of its network
+// does: no request leaves it any more. The machines on the host run on. The
+// cell declares the host lost after a while.
+func (h *Host) Kill(ctx context.Context) error { return h.ask(ctx, wire.HostKill) }
+
+// Start starts the host's computelet with the journal it had, if it does not
+// run. After CrashAt it first waits for the crash.
+//
+// The cell refuses a host that it declared lost, until an operator removes
+// the annotation runtime.ectobase.dev/lost from the host's Lease and the
+// condition Lost from its Host.
+func (h *Host) Start(ctx context.Context) error { return h.ask(ctx, wire.HostStart) }
+
+// Pause holds the computelet's requests to the cell until Resume.
+func (h *Host) Pause(ctx context.Context) error { return h.ask(ctx, wire.HostPause) }
+
+// Resume sends the requests that Pause held.
+func (h *Host) Resume(ctx context.Context) error { return h.ask(ctx, wire.HostResume) }
+
+// Reboot is Kill and Start of a host that rebooted in between: of what was
+// on it, only the computelet's journal is left.
+func (h *Host) Reboot(ctx context.Context) error { return h.ask(ctx, wire.HostReboot) }
+
+// LoseAnswers makes the host's machine runtime do what the next n calls of
+// method ask for, and answer UNAVAILABLE. method is a call that changes a
+// machine, such as "CreateMachine".
+func (h *Host) LoseAnswers(ctx context.Context, method string, n int) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostLoseAnswers, Name: h.name, Method: method, Count: n})
+}
+
+// CrashAt makes the computelet crash the next time it comes to point, in
+// whatever call. Start waits for that.
+func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostCrashAt, Name: h.name, Point: string(point)})
+}
+
+func (h *Host) ask(ctx context.Context, do string) error {
+	return h.env.ask(ctx, wire.Request{Do: do, Name: h.name})
+}
+
+// Disconnect cuts the cell off from central. Its own control plane and its
+// hosts run on, and other cells are not affected.
+func (c *Cell) Disconnect(ctx context.Context) error {
+	return c.env.ask(ctx, wire.Request{Do: wire.CellCut, Name: c.name})
+}
+
+// Connect undoes Disconnect.
+func (c *Cell) Connect(ctx context.Context) error {
+	return c.env.ask(ctx, wire.Request{Do: wire.CellJoin, Name: c.name})
+}
+
+// Stop stops central's API servers and controllers. What central stored
+// stays, and so do the simulated providers.
+func (c *Central) Stop(ctx context.Context) error {
+	return c.env.ask(ctx, wire.Request{Do: wire.CentralStop})
+}
+
+// Start undoes Stop, and returns once central's API is served again. Config
+// stays valid.
+func (c *Central) Start(ctx context.Context) error {
+	return c.env.ask(ctx, wire.Request{Do: wire.CentralStart})
+}
+
+// Provider is a provider's controller at central.
+type Provider struct {
+	env  *Env
+	name string
+}
+
+// Provider is the provider of the NetworkPlugin or VolumePool name. Its
+// methods fail if there is none.
+func (e *Env) Provider(name string) *Provider { return &Provider{env: e, name: name} }
+
+// Stop stops the provider's controller. What it did in its backend stays,
+// and so do its plugins on the hosts.
+func (p *Provider) Stop(ctx context.Context) error {
+	return p.env.ask(ctx, wire.Request{Do: wire.ProviderStop, Name: p.name})
+}
+
+// Start undoes Stop.
+func (p *Provider) Start(ctx context.Context) error {
+	return p.env.ask(ctx, wire.Request{Do: wire.ProviderStart, Name: p.name})
+}
+
+// Attach is the running environment in dir, which another process started.
+// Its Stop only lets go of it, and its Wait returns when the environment
+// ends or Stop was called.
+func Attach(dir string) (*Env, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	e := &Env{dir: dir, stopped: make(chan struct{}), done: make(chan struct{})}
+	conn, err := e.dial(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("attaching to the environment in %s: %w", dir, err)
+	}
+	status := wire.Status{}
+	answers := json.NewDecoder(conn)
+	if err = json.NewEncoder(conn).Encode(wire.Request{Do: wire.AttachRequest}); err == nil {
+		if err = answers.Decode(&status); err == nil {
+			err = e.connect(status)
+		}
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("attaching to the environment in %s: %w", dir, err)
+	}
+	e.end = func() { _ = conn.Close() }
+	go func() {
+		// It says no more: this returns when the connection ends.
+		_ = answers.Decode(&status)
+		select {
+		case <-e.stopped:
+		default:
+			e.err = fmt.Errorf("the environment in %s ended", dir)
+			_ = conn.Close()
+		}
+		close(e.done)
+	}()
+	return e, nil
+}
+
+// ask sends r to the simulator and waits for its answer.
+func (e *Env) ask(ctx context.Context, r wire.Request) error {
+	what := strings.TrimSpace(r.Do + " " + r.Name)
+	conn, err := e.dial(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	defer func() { _ = conn.Close() }()
+	// The simulator sees the end of the connection and gives up.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	answer := wire.Status{}
+	if err = json.NewEncoder(conn).Encode(r); err == nil {
+		err = json.NewDecoder(conn).Decode(&answer)
+	}
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return fmt.Errorf("%s: %w", what, context.Cause(ctx))
+	case err != nil:
+		return fmt.Errorf("%s: the simulator does not answer: %w", what, err)
+	case answer.External:
+		return fmt.Errorf("%s: %w", what, ErrExternal)
+	case answer.Error != "":
+		return fmt.Errorf("%s: %s", what, answer.Error)
+	}
+	return nil
+}
+
+func (e *Env) dial(ctx context.Context) (net.Conn, error) {
+	path := wire.ControlSocket(e.dir)
+	// The path of the link may be too long for a socket.
+	if target, err := os.Readlink(path); err == nil {
+		path = target
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("no environment runs there, or it is still starting: %w", err)
+	}
+	return conn, nil
+}

@@ -62,7 +62,7 @@ func Serve() int {
 		end(errStopped)
 	}()
 
-	err := run(ctx, end, c, log, func(cells []wire.Cell) error { return out.Encode(wire.Status{Cells: cells}) })
+	err := run(ctx, end, c, log, func(s wire.Status) error { return out.Encode(s) })
 	// A caller that is still there reads the log first, and then removes
 	// them itself.
 	if callerGone.Load() {
@@ -80,7 +80,7 @@ func Serve() int {
 
 // run starts the environment, tells ready, and stops it when ctx ends. end
 // ends ctx with a failure in the background.
-func run(ctx context.Context, end context.CancelCauseFunc, c wire.Config, log logr.Logger, ready func([]wire.Cell) error) (err error) {
+func run(ctx context.Context, end context.CancelCauseFunc, c wire.Config, log logr.Logger, ready func(wire.Status) error) (err error) {
 	bin, tmp := filepath.Join(c.Dir, wire.Bin), filepath.Join(c.Dir, wire.Tmp)
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return err
@@ -112,13 +112,12 @@ func run(ctx context.Context, end context.CancelCauseFunc, c wire.Config, log lo
 		err = errors.Join(err, program.Cleanup())
 		log.Info("stopped")
 	}()
-	b := &builder{Config: c, program: program, log: log}
+	parts := &environment{program: program, log: log, broken: end,
+		links: map[string]*testenv.Link{}, hosts: map[string]*host{}, providers: map[string]provider{}}
+	b := &builder{Config: c, program: program, log: log, env: parts}
 	cells, err := b.build(ctx)
 	if err == nil {
-		log.Info("ready")
-		if err = ready(cells); err == nil {
-			<-ctx.Done()
-		}
+		err = parts.operate(ctx, c, wire.Status{Cells: cells}, ready)
 	}
 	// What ended the environment says more than the step it interrupted.
 	if cause := context.Cause(ctx); cause != nil {

@@ -10,6 +10,9 @@
 // The simulator answers on stdout with a Status once it is ready or has
 // failed, and with another one if it ends by itself later. Its stderr is the
 // log.
+//
+// A ready simulator listens on Config.ControlSocket. Each connection has one
+// Request, which is answered with a Status, in JSON.
 package wire
 
 import (
@@ -33,6 +36,8 @@ const (
 	// Bin and Tmp are the running simulator's own.
 	Bin = "bin"
 	Tmp = "tmp"
+	// Control is the control socket, or a link to it.
+	Control = "control.sock"
 
 	kubeconfigSuffix = ".kubeconfig"
 )
@@ -54,6 +59,9 @@ const (
 	VolumeClass  = "standard"
 )
 
+// CellLabel is on every ComputeCell, with the name of the cell.
+const CellLabel = "cell"
+
 // The timings (Config.Timings).
 const (
 	FastTimings    = ""
@@ -65,6 +73,8 @@ type Config struct {
 	Dir string
 	// SocketDir holds the hosts' Unix sockets.
 	SocketDir string
+	// ControlSocket is ControlSocket(Dir), or a shorter path.
+	ControlSocket string
 	// Temporary directories are removed when the environment ends.
 	Temporary []string
 	// KubernetesBinaries is the directory of the KubernetesExecutables.
@@ -76,7 +86,9 @@ type Config struct {
 // Status is the simulator's answer: Error, or the environment.
 type Status struct {
 	Error string `json:",omitempty"`
-	Cells []Cell `json:",omitempty"`
+	// External: the part is not simulated, so it has no faults.
+	External bool   `json:",omitempty"`
+	Cells    []Cell `json:",omitempty"`
 }
 
 // Cell is a cell and the names of its hosts.
@@ -119,3 +131,46 @@ func Tail(log []byte, lines int) string {
 	all := strings.Split(strings.TrimRight(string(log), "\n"), "\n")
 	return strings.Join(all[max(0, len(all)-lines):], "\n")
 }
+
+// ControlSocket is where the control socket of the environment in dir is
+// found: the socket, or a symbolic link to it if the path is too long for one.
+func ControlSocket(dir string) string { return filepath.Join(dir, Control) }
+
+// Request asks for a fault (Request.Do), or attaches the caller.
+type Request struct {
+	Do string
+	// Name is the host, cell or provider.
+	Name string `json:",omitempty"`
+
+	Method string `json:",omitempty"` // HostLoseAnswers
+	Count  int    `json:",omitempty"` // HostLoseAnswers
+	Point  string `json:",omitempty"` // HostCrashAt
+}
+
+// What a Request can ask for. The faults of "ectobase-sim ctl" have their
+// names there.
+const (
+	// AttachRequest is answered with the ready Status. The connection then
+	// stays open until the environment ends.
+	AttachRequest = "attach"
+
+	HostKill        = "host kill"
+	HostStart       = "host start"
+	HostPause       = "host pause"
+	HostResume      = "host resume"
+	HostReboot      = "host reboot"
+	HostLoseAnswers = "host lose-answers"
+	HostCrashAt     = "host crash-at"
+	CellCut         = "cell cut"
+	CellJoin        = "cell join"
+	CentralStop     = "central stop"
+	CentralStart    = "central start"
+	ProviderStop    = "provider stop"
+	ProviderStart   = "provider start"
+)
+
+// The points of HostCrashAt.
+const (
+	CrashBeforeCall = "before-call"
+	CrashAfterCall  = "after-call"
+)

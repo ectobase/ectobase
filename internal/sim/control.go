@@ -1,0 +1,251 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package sim
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/go-logr/logr"
+
+	"github.com/ectobase/ectobase/internal/harness"
+	"github.com/ectobase/ectobase/internal/sim/wire"
+	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/computelet"
+)
+
+// environment is the parts of an environment that a fault acts on.
+type environment struct {
+	program *harness.Program
+	log     logr.Logger
+	// broken ends the environment.
+	broken context.CancelCauseFunc
+
+	// mu lets one fault act at a time. It also guards the parts.
+	mu      sync.Mutex
+	central *central
+	// links are the cells' connections to central, by cell.
+	links     map[string]*testenv.Link
+	hosts     map[string]*host
+	providers map[string]provider
+}
+
+// provider is a simulated provider's controller. Its backend stays.
+type provider interface {
+	Stop()
+	Restart()
+}
+
+// control answers the requests on the socket (package wire) until the
+// returned func is called, which waits for those under way.
+func (e *environment) control(ctx context.Context, c wire.Config, status wire.Status) (stop func(), err error) {
+	lis, err := net.Listen("unix", c.ControlSocket)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(c.ControlSocket, 0o600); err != nil {
+		return nil, errors.Join(err, lis.Close())
+	}
+	if link := wire.ControlSocket(c.Dir); link != c.ControlSocket {
+		if err := os.Symlink(c.ControlSocket, link); err != nil {
+			return nil, errors.Join(err, lis.Close())
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var requests sync.WaitGroup
+	requests.Go(func() {
+		for {
+			conn, err := lis.Accept()
+			if err != nil {
+				if ctx.Err() == nil {
+					e.broken(fmt.Errorf("the control socket: %w", err))
+				}
+				return
+			}
+			requests.Go(func() { e.serve(ctx, conn, status) })
+		}
+	})
+	return func() {
+		cancel()
+		_ = lis.Close()
+		if link := wire.ControlSocket(c.Dir); link != c.ControlSocket {
+			_ = os.Remove(link)
+		}
+		requests.Wait()
+	}, nil
+}
+
+// serve answers the one request of conn. The connection of an attached
+// caller stays open until the environment ends.
+func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Status) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	unblock := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer unblock()
+	defer func() { _ = conn.Close() }()
+	r := wire.Request{}
+	if err := json.NewDecoder(conn).Decode(&r); err != nil {
+		return
+	}
+	if r.Do == wire.AttachRequest {
+		_ = json.NewEncoder(conn).Encode(status)
+		_, _ = io.Copy(io.Discard, conn)
+		return
+	}
+	go func() {
+		// The caller gave up.
+		_, _ = io.Copy(io.Discard, conn)
+		cancel()
+	}()
+	answer := wire.Status{}
+	if err := e.act(ctx, r); err != nil {
+		answer.Error = err.Error()
+	}
+	e.log.Info("fault", "do", r.Do, "name", r.Name, "error", answer.Error)
+	_ = json.NewEncoder(conn).Encode(answer)
+}
+
+// act does what r asks. An error that it finds before it changes anything is
+// the caller's. A part that fails half way ends the environment, because
+// nobody can rely on it any more.
+func (e *environment) act(ctx context.Context, r wire.Request) error {
+	if r.Do == wire.HostStart {
+		if err := e.awaitCrash(ctx, r.Name); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := e.fault(r)
+	if err != nil {
+		return err
+	}
+	if err := e.program.Do(f); err != nil {
+		err = fmt.Errorf("%s %s: %w", r.Do, r.Name, err)
+		e.broken(err)
+		return err
+	}
+	return nil
+}
+
+// fault is what r asks for, if it can be done.
+func (e *environment) fault(r wire.Request) (func(), error) {
+	switch r.Do {
+	case wire.CentralStop:
+		return e.central.stop, nil
+	case wire.CentralStart:
+		return e.central.start, nil
+
+	case wire.CellCut, wire.CellJoin:
+		link, ok := e.links[r.Name]
+		if !ok {
+			return nil, fmt.Errorf("no cell %q", r.Name)
+		}
+		if r.Do == wire.CellCut {
+			return link.Cut, nil
+		}
+		return link.Join, nil
+
+	case wire.ProviderStop, wire.ProviderStart:
+		p, ok := e.providers[r.Name]
+		if !ok {
+			return nil, fmt.Errorf("no provider %q", r.Name)
+		}
+		if r.Do == wire.ProviderStop {
+			return p.Stop, nil
+		}
+		if e.central.down {
+			return nil, errors.New("a provider cannot start while central is stopped")
+		}
+		return p.Restart, nil
+	}
+
+	h, ok := e.hosts[r.Name]
+	if !ok {
+		return nil, fmt.Errorf("no host %q", r.Name)
+	}
+	switch r.Do {
+	case wire.HostKill:
+		return h.kill, nil
+	case wire.HostStart:
+		return h.start, nil
+	case wire.HostReboot:
+		return func() {
+			h.kill()
+			h.shutDown()
+			h.boot()
+			h.start()
+		}, nil
+	case wire.HostLoseAnswers:
+		if err := droppable(r.Method); err != nil {
+			return nil, err
+		}
+		if r.Count < 1 {
+			return nil, fmt.Errorf("%d answers cannot be lost", r.Count)
+		}
+		return func() { h.machines.DropAnswers(r.Method, r.Count) }, nil
+	}
+
+	if !h.running() {
+		return nil, fmt.Errorf("the host %q does not run", r.Name)
+	}
+	switch r.Do {
+	case wire.HostPause:
+		return func() { h.run.pause(true) }, nil
+	case wire.HostResume:
+		return func() { h.run.pause(false) }, nil
+	case wire.HostCrashAt:
+		point, ok := map[string]string{wire.CrashBeforeCall: computelet.JournalFaultIntentRecorded, wire.CrashAfterCall: computelet.JournalFaultOutcome}[r.Point]
+		if !ok {
+			return nil, fmt.Errorf("no crash point %q", r.Point)
+		}
+		return func() { h.run.crashAt(point) }, nil
+	}
+	return nil, fmt.Errorf("unknown request %q", r.Do)
+}
+
+// awaitCrash waits until the host's computelet reached the point where it is
+// to crash, if there is one.
+func (e *environment) awaitCrash(ctx context.Context, name string) error {
+	e.mu.Lock()
+	var crashed <-chan struct{}
+	if h, ok := e.hosts[name]; ok && h.run != nil {
+		crashed = h.run.crash()
+	}
+	e.mu.Unlock()
+	if crashed == nil {
+		return nil
+	}
+	select {
+	case <-crashed:
+		return nil
+	case <-ctx.Done():
+		return errors.New("the computelet has not come to the point where it is to crash")
+	}
+}
+
+// operate tells ready, and answers requests until ctx ends.
+func (e *environment) operate(ctx context.Context, c wire.Config, status wire.Status, ready func(wire.Status) error) error {
+	stop, err := e.control(ctx, c, status)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	e.log.Info("ready")
+	if err := ready(status); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
+}
