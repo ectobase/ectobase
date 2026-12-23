@@ -639,6 +639,7 @@ var _ = Describe("a provider's identity in a cell (M5 contracts, sections 5 to 7
 			{verb: "patch", resource: "fences", sub: "status", ns: ns, name: "x"},
 			{verb: "list", resource: "hostproviderstatuses"},
 			{verb: "patch", resource: "hostproviderstatuses", sub: "status", name: "x"},
+			{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
 			{verb: "create", resource: "leases", ns: el, name: lease, body: leaseBody(lease)},
 			{verb: "patch", resource: "leases", ns: el, name: lease},
 		} {
@@ -660,7 +661,9 @@ var _ = Describe("a provider's identity in a cell (M5 contracts, sections 5 to 7
 			{verb: "patch", resource: "machineinstances", sub: "status", ns: ns, name: "x"},
 			{verb: "list", resource: "hosts"},
 			{verb: "list", resource: "hostallocations"},
-			{verb: "get", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+			{verb: "list", resource: "cellidentities"},
+			{verb: "patch", resource: "cellidentities", name: runtimev1alpha1.CellIdentityName},
+			{verb: "patch", resource: "cellidentities", sub: "status", name: runtimev1alpha1.CellIdentityName},
 			{verb: "get", resource: "cellconfigurations", name: runtimev1alpha1.CellConfigurationName},
 			{verb: "list", resource: "revokedhostcredentials"},
 			{verb: "patch", resource: "leases", ns: el, name: policy.LeaseControllerManager},
