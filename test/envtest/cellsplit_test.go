@@ -31,6 +31,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
@@ -778,6 +779,14 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Consistently(func(g Gomega) { migrationRequested(g, golden) }).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 
 		By("an instance copy waiting in the cell is bound nowhere: without central synchronization the cell's execution authority ran out (M2)")
+		// The broker renews the authority until its last synchronization is too
+		// old, and what it granted last runs on: only then is the copy created.
+		gate := cellauthority.Gate{Reader: golden, MaxClockSkew: cellConfiguration().MaxClockSkew.Duration}
+		Eventually(func(g Gomega) {
+			why, err := gate.Check(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(why).NotTo(BeEmpty(), "the cell still holds execution authority")
+		}).WithTimeout(6 * cellLease).Should(Succeed())
 		fresh := failoverInstance(ns.Name, "fresh.e1", goldenName)
 		Expect(golden.Create(ctx, fresh)).To(Succeed())
 		Eventually(func(g Gomega) {
