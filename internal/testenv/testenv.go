@@ -57,19 +57,23 @@ func Start(scheme *runtime.Scheme, opts ...CentralOption) (client.Client, *rest.
 	for _, o := range opts {
 		o()
 	}
+	if apiServer != "" {
+		c := StartCentral(scheme)
+		return c.Client, c.Config
+	}
+	env, c, cfg := start(scheme, apiServiceDir())
+	centralEnv = env
+	centralConfig = cfg
+	return c, cfg
+}
+
+// apiServiceDir is a directory with central's APIServices, until the suite ends.
+func apiServiceDir() string {
 	dir, err := os.MkdirTemp("", "ectobase-apiservice-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	ginkgo.DeferCleanup(os.RemoveAll, dir)
 	gomega.Expect(os.CopyFS(dir, apiservice.FS)).To(gomega.Succeed())
-	if apiServer != "" {
-		c, cfg := startPrebuilt(scheme, dir)
-		centralConfig = cfg
-		return c, cfg
-	}
-	env, c, cfg := start(scheme, dir)
-	centralEnv = env
-	centralConfig = cfg
-	return c, cfg
+	return dir
 }
 
 // CreateNetworkClass creates the NetworkAttachmentClass name, served by
