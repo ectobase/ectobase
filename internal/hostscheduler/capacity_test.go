@@ -4,6 +4,7 @@
 package hostscheduler
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -521,5 +522,71 @@ func TestLiveHostsLeavesHostsThatAreNotReadyOut(t *testing.T) {
 	always := func(*coordinationv1.Lease) bool { return true }
 	if names := hostNames(LiveHosts([]runtimev1alpha1.Host{notReady, unreported, ready}, leases, nil, always, now, cfg)); !reflect.DeepEqual(names, []string{"h-ready"}) {
 		t.Fatalf("live hosts = %v, want only h-ready", names)
+	}
+}
+
+// delegatedMachine is the assignment's copy of Machine name, of class small,
+// with its current execution at epoch (0: none yet), frozen for reason.
+func delegatedMachine(name string, epoch int64, reason runtimev1alpha1.FenceReason) runtimev1alpha1.MachineInstance {
+	asg := instance(name+".e5", "small", res("1", "1Gi"), "")
+	asg.Spec.Role, asg.Spec.Epoch = runtimev1alpha1.RoleAssignment, 5
+	asg.Labels = map[string]string{runtimev1alpha1.LabelCentralUID: "central-" + name}
+	if epoch > 0 {
+		asg.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: epoch, FenceReason: reason}
+	}
+	return asg
+}
+
+// executionOf is Machine name's execution at epoch, on hostName unless empty.
+func executionOf(name string, epoch int64, hostName string) runtimev1alpha1.MachineInstance {
+	x := instance(fmt.Sprintf("%s.e%d", name, epoch), "small", res("1", "1Gi"), hostName)
+	x.Spec.Role, x.Spec.Epoch = runtimev1alpha1.RoleExecution, epoch
+	x.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: name + ".e5", UID: apitypes.UID("central-" + name)}
+	return x
+}
+
+// TestCapacityOfADelegatedMachine: a delegated Machine is counted as an
+// undelegated one in the same situation is, whatever executions it has.
+func TestCapacityOfADelegatedMachine(t *testing.T) {
+	classes := map[string]corev1.ResourceList{"small": res("1", "1Gi")}
+	lost, drain := runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonMigration
+	undelegated := func(hosts ...string) []runtimev1alpha1.MachineInstance {
+		var out []runtimev1alpha1.MachineInstance
+		for i, h := range hosts {
+			out = append(out, instance(fmt.Sprintf("plain-%d", i), "small", res("1", "1Gi"), h))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name            string
+		delegated, like []runtimev1alpha1.MachineInstance
+	}{
+		{"no execution yet", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 0, "")}, undelegated("")},
+		{"its execution unbound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "")}, undelegated("")},
+		{"its execution bound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1")}, undelegated("h1")},
+		{"frozen after its host was lost", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, lost), executionOf("a", 6, "h1")}, undelegated("")},
+		{"frozen for a drain", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, drain), executionOf("a", 6, "h1")}, undelegated("")},
+		{"the next execution unbound beside the old one",
+			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 7, ""), executionOf("a", 6, "h1"), executionOf("a", 7, "")}, undelegated("")},
+		{"the next one bound, the old one terminating",
+			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 7, ""), terminating(executionOf("a", 6, "h1")), executionOf("a", 7, "h2")}, undelegated("h2")},
+		{"the assignment being deleted, its execution still bound",
+			[]runtimev1alpha1.MachineInstance{terminating(delegatedMachine("a", 6, "")), executionOf("a", 6, "h1")},
+			[]runtimev1alpha1.MachineInstance{terminating(undelegated("h1")[0])}},
+		{"two Machines, one running at an epoch the other waits at",
+			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1"), delegatedMachine("b", 6, ""), executionOf("b", 6, "")},
+			undelegated("h1", "")},
+		{"two Machines, both running",
+			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1"), delegatedMachine("b", 6, ""), executionOf("b", 6, "h2")},
+			undelegated("h1", "h2")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The hosts' free room is the records', the same for both.
+			hosts := []HostInfo{{Name: "h1", Capacity: res("4", "4Gi")}, {Name: "h2", Capacity: res("4", "4Gi")}}
+			got, want := Capacity(hosts, tc.delegated, classes), Capacity(hosts, tc.like, classes)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("Capacity = %+v, want %+v as without a delegation", got, want)
+			}
+		})
 	}
 }

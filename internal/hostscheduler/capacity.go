@@ -245,19 +245,43 @@ type ClassCapacity struct {
 // Capacity computes a cell's capacity per class from its live hosts and its
 // instances:
 //   - allocated(c) is the instances of class c, bound or queued, not terminating
-//   - allocatable(c) is max(0, Σ_h fits_h(c) − queued_unbound(c))
+//   - allocatable(c) is max(0, Σ_h fits_h(c) − queued(c)), queued(c) being
+//     those of them that still need a host's room
+//
+// A delegated Machine counts as its assignment, once, as in central's own
+// count: its executions are how the cell runs it. The assignment has no host
+// itself, so it needs room unless its current execution holds one (runs).
 //
 // classes maps every class to report to its resources. The result is sorted
 // by class name.
 func Capacity(hosts []HostInfo, instances []runtimev1alpha1.MachineInstance, classes map[string]corev1.ResourceList) []ClassCapacity {
+	// The executions that hold a host, by assignment and epoch.
+	type execution struct {
+		assignment types.UID
+		epoch      int64
+	}
+	bound := sets.New[execution]()
+	for i := range instances {
+		if s := &instances[i].Spec; s.Role == runtimev1alpha1.RoleExecution && s.AssignmentRef != nil && s.HostRef != nil {
+			bound.Insert(execution{s.AssignmentRef.UID, s.Epoch})
+		}
+	}
+	// runs: assignment inst's current execution holds a host. An execution of
+	// another epoch does not count, nor a frozen one: the Machine needs room
+	// again, and what the old execution still holds is out of the free count.
+	runs := func(inst *runtimev1alpha1.MachineInstance) bool {
+		e := inst.Status.Execution
+		return inst.Spec.Role == runtimev1alpha1.RoleAssignment && e != nil && e.FenceReason == "" &&
+			bound.Has(execution{types.UID(inst.Labels[runtimev1alpha1.LabelCentralUID]), e.Epoch})
+	}
 	allocated, queued := map[string]int64{}, map[string]int64{}
 	for i := range instances {
 		inst := &instances[i]
-		if !inst.DeletionTimestamp.IsZero() {
+		if !inst.DeletionTimestamp.IsZero() || inst.Spec.Role == runtimev1alpha1.RoleExecution {
 			continue
 		}
 		allocated[inst.Spec.Class.Name]++
-		if inst.Spec.HostRef == nil {
+		if inst.Spec.HostRef == nil && !runs(inst) {
 			queued[inst.Spec.Class.Name]++
 		}
 	}
