@@ -3,22 +3,25 @@
 Ectobase is a proof of concept. Milestone M1, the cell PoC, runs the
 [cell architecture](architecture.md) end to end: one central control
 plane and two compute cells, with the real charts and providers (Ceph
-for volumes, evpn for networks, Cloud Hypervisor for VMs). This page
-says what works, how to run it, and what does not work yet. The
-[roadmap](roadmap.md) says what comes next.
+for volumes, evpn and a plain Linux bridge for networks, Cloud
+Hypervisor for VMs). This page says what works, how to run it, and what
+does not work yet. The [roadmap](roadmap.md) says what comes next.
 
 ## What works
 
 The end-to-end suite, [ectobase-e2e](https://github.com/ectobase/ectobase-e2e),
-is the PoC's acceptance test (milestones M1 to M3). Its scenarios run in order on one environment:
+is the PoC's acceptance test (milestones M1 to M4). Its scenarios run in order on one environment:
 
 | Scenario | What it shows |
 |---|---|
 | Environment | Every host is Ready through its cell. Each cell reaches only its own cell-apiserver and central's external endpoint: not the Kubernetes that hosts it, not central's in-cluster Services, not the other cell. |
-| GoldenPath | A Machine with a Network, a boot Volume imported from an OCI disk artifact, DHCP, host binding and ping; its data survives a power cycle. |
+| GoldenPath | A Machine with a Network, a boot Volume imported from an OCI disk artifact, DHCP, host binding and ping; its data survives a power cycle. The volume grant is authorized for the Machine's host, and no other host reads its credential. |
 | CellIsolation | A cell-apiserver accepts only its own cell's certificates. In central, each cell's principal, with the token its broker uses, reads and writes only the objects assigned to its own cell: not another cell's grants or the volume credentials in them, and no cell changes a committed assignment. |
 | DrainOffline | A Machine moves offline to another host, and a host drain moves a Machine offline. |
 | OfflineMigration | A data volume added to a running VM is staged (not hot-plugged), is present after an offline move, and is then hot-unplugged. |
+| SameHostRecovery | The VMM of a Machine is killed, and the only host that fits is the one it ran on: its epoch is fenced and it recovers there with its data, never with two writers on the volume. |
+| BridgeNetwork | A second network provider beside evpn: a Machine on its host's bridge gets a DHCP address there, and one with an evpn and a bridge interface uses both. A class that requires host fencing gets no grant from the bridge provider (`HostFencingUnavailable`). |
+| ProviderIndependence | An outage of the Ceph or the evpn provider blocks exactly the new Machines that need it, and each says what it waits for. Running VMs notice nothing, and every blocked Machine starts once the provider is back, without an operator. |
 | CentralLoss | Central as a whole is down for five minutes (its endpoint, apiserver and controller manager). The VMs keep running, a cell's broker and a computelet restart meanwhile, every cell's execution authority runs out and comes back on its own afterwards, reconciliation resumes, nothing moves, and a power cycle completes. |
 | HostLoss | A host loses its cell-apiserver (a partition): it is fenced, its Machine recovers elsewhere, and the VM left on it is cut off. |
 | CellDisconnect | An offline move across cells to cell-b, after which the moved instance and its grants are cell-b's alone and the retired ones are gone for cell-a; then cell-b is partitioned from central past its grace: it is Lost, its VM runs on, nothing recovers until an operator confirms the loss, and a readmission gives cell-b its authority back. |
@@ -56,8 +59,9 @@ make e2e-up     # make the environment and leave it running
 make e2e-down   # remove it
 ```
 
-A full `make e2e` takes about half an hour (on 2026-12-21: 5 minutes to
-make the environment, 21 for the scenarios). With `make e2e-up` you can
+A full `make e2e` takes about 36 minutes (on 2026-12-23: 6 minutes to
+make the environment, 29 for the scenarios); a first run also builds the
+images. With `make e2e-up` you can
 create a Machine of your own (a Network, a Volume imported from the
 guest artifact and a Machine; the README's *A Machine of your own* has
 the manifests), reach its serial console, move it and power it off.
@@ -74,7 +78,7 @@ namespace:
   (`ectobase-cell-b`, one host): each has its own cell-apiserver
   and etcd, broker, cell scheduler and cell controller manager on the
   infra node, and a computelet, the Cloud Hypervisor runtime, the krbd
-  volume plugin and the evpn agent on each of its hosts.
+  volume plugin, the evpn agent and the bridge agent on each of its hosts.
 
 A cell reaches central only through central's external endpoint, and a
 NetworkPolicy keeps it away from the hosting Kubernetes: a cell needs
@@ -85,14 +89,17 @@ processes and credentials.
 ## Provider identities
 
 Central admits a provider's facts only from the identity an operator
-registered for it ([Provider identities](deployment.md#provider-identities)):
-a ServiceAccount in `ectobase-providers`, by name and UID, named in the
-`spec.identityRef` of the provider's VolumePool (Ceph) or NetworkPlugin
-(evpn, `evpn.ectobase.dev`). Core's chart brings the namespace and the
-providers' rights. The suite creates the ServiceAccounts and
-the registrations before it installs the provider charts; neither chart
-does it yet. The Cloud Hypervisor runtime runs inside the cell, on each
-host, and has no central identity.
+registered for it ([Provider
+identities](deployment.md#provider-identities)): a ServiceAccount in
+`ectobase-providers`, by name and UID, named in the `spec.identityRef`
+of the provider's VolumePool (Ceph) or NetworkPlugin
+(`evpn.ectobase.dev`, `bridge.ectobase.dev`). Core's chart brings the
+namespace and the providers' rights. Each provider's chart brings its
+ServiceAccount and registers it with a post-install hook Job, which
+makes the VolumePool or NetworkPlugin; core's central chart is installed
+first. The computelets find the hosts' plugins by their sockets in
+`--plugin-dir`. The Cloud Hypervisor runtime runs inside the cell, on
+each host, and has no central identity.
 
 ## Moves are offline
 
@@ -123,10 +130,13 @@ on the target. Scratch disks (`emptyDisk`) do not survive a move.
 - **A refusal does not always name the provider.** When a provider answers
   but is ready for no host of a cell, central refuses the cell without
   saying which one it is.
-- **Uncertain operations need an operator.** No provider declares
-  `eri.ectobase.dev/safe-retry`. A call whose outcome the computelet does
-  not know (for example a `CreateMachine` whose answer was lost) keeps
-  the host quarantined until it resolves on its own or an operator runs
+- **Some uncertain operations need an operator.** The evpn and the bridge
+  plugin declare `eri.ectobase.dev/safe-retry` for `Attach`, so the
+  computelet repeats an attach whose answer was lost, and the answer
+  settles it. The Cloud Hypervisor runtime and the Ceph volume plugin
+  declare it for nothing: such a call to them (for example a
+  `CreateMachine`) keeps the host quarantined until it resolves on its own
+  or an operator runs
   `ectobase-computelet journal resolve`
   ([Uncertain operations](operations.md#uncertain-operations-and-foreign-machines)).
 - **An authorized host keeps its credential.** The volume credential is
