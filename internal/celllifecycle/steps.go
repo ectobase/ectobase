@@ -378,17 +378,18 @@ func (r *Reconciler) cutOff(ctx context.Context, s *state) (next outcome, f *run
 }
 
 // addresses are those the Fence of the frozen e cuts off beside its subjects:
-// the storage addresses of the lost host, if it is Lost still. A host that
-// came back or was deleted is cut off by the epoch alone.
+// what hosteligibility.FenceAddresses leaves of the lost host's. The cell
+// admits the Fence with exactly these, by the same function. If a report came
+// between the two, the create is refused and tried again.
 func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceExecution) ([]string, error) {
 	if e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.HostRef == nil {
 		return nil, nil
 	}
-	h, err := r.host(ctx, e.HostRef)
-	if err != nil || h == nil || !hosteligibility.Lost(h) {
-		return nil, err
+	hosts := &runtimev1alpha1.HostList{}
+	if err := r.APIReader.List(ctx, hosts); err != nil {
+		return nil, fmt.Errorf("listing the hosts: %w", err)
 	}
-	return h.Status.Addresses, nil
+	return hosteligibility.FenceAddresses(*e.HostRef, hosts.Items), nil
 }
 
 // advance raises the epoch by one, now that the Complete Fence f cut the

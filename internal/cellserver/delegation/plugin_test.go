@@ -48,8 +48,15 @@ func stored[T any](w *world, m map[string]*T) func(context.Context, string, stri
 
 func (w *world) plugin() *Plugin {
 	return New(Options{
-		Host: func(ctx context.Context, name string) (*runtimeapi.Host, error) {
-			return stored(w, w.hosts)(ctx, "", name)
+		Hosts: func(context.Context) ([]runtimeapi.Host, error) {
+			if _, ok := w.hosts[w.fail]; ok {
+				return nil, errors.New("etcd is away")
+			}
+			var list []runtimeapi.Host
+			for _, h := range w.hosts {
+				list = append(list, *h)
+			}
+			return list, nil
 		},
 		Instance: stored(w, w.instances), NetworkAttachment: stored(w, w.networks), VolumeAttachment: stored(w, w.volumes), Fence: stored(w, w.fences),
 	})
@@ -193,6 +200,15 @@ func runningWorld(e *runtimeapi.InstanceExecution) *world {
 		volumes:   map[string]*runtimeapi.VolumeAttachment{"web.e5.disk": baseVolume(), "web.e6.disk": v},
 		fences:    map[string]*runtimeapi.Fence{},
 	}
+}
+
+// hostB is a second host.
+func hostB(lost bool, addresses ...string) *runtimeapi.Host {
+	h := &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "b", UID: "b-uid"}, Status: runtimeapi.HostStatus{Addresses: addresses}}
+	if lost {
+		h.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue}}
+	}
+	return h
 }
 
 // judge is the answer to an admin's write of cur over old (nil: a create):
@@ -573,13 +589,18 @@ func TestFenceCreate(t *testing.T) {
 		"of a network not recorded": {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution.Subjects.Plugins = nil }, "spec.network.plugins"},
 		"with an enforcer beside":   {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "volumepool/hdd") }, "spec.enforcers"},
 
-		"a move with addresses":    {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, "spec.hostAddresses"},
-		"another host's addresses": {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.9"} }, "spec.hostAddresses"},
-		"more than its addresses":  {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = append(f.Spec.HostAddresses, "10.0.0.9") }, "spec.hostAddresses"},
-		"not all of its addresses": {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = f.Spec.HostAddresses[:1] }, "spec.hostAddresses"},
-		"the host came back":       {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].Status.Conditions = nil }, "spec.hostAddresses"},
-		"the host is another now":  {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].UID = "a-new" }, "spec.hostAddresses"},
-		"the host is gone":         {lost, func(w *world, _ *runtimeapi.Fence) { delete(w.hosts, "a") }, "spec.hostAddresses"},
+		"a move with addresses":             {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, "spec.hostAddresses"},
+		"another host's addresses":          {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.9"} }, "spec.hostAddresses"},
+		"more than its addresses":           {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = append(f.Spec.HostAddresses, "10.0.0.9") }, "spec.hostAddresses"},
+		"not all of its addresses":          {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = f.Spec.HostAddresses[:1] }, "spec.hostAddresses"},
+		"the host came back":                {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].Status.Conditions = nil }, "spec.hostAddresses"},
+		"the host is another now":           {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].UID = "a-new" }, "spec.hostAddresses"},
+		"the host is gone":                  {lost, func(w *world, _ *runtimeapi.Fence) { delete(w.hosts, "a") }, "spec.hostAddresses"},
+		"an address a healthy host has too": {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["b"] = hostB(false, "10.0.0.2") }, "that no healthy host reports, [10.0.0.1]"},
+		"without the address a healthy host has too": {lost, func(w *world, f *runtimeapi.Fence) {
+			w.hosts["b"], f.Spec.HostAddresses = hostB(false, "10.0.0.2"), []string{"10.0.0.1"}
+		}, ""},
+		"an address another lost host has too": {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["b"] = hostB(true, "10.0.0.2") }, ""},
 		"it came back, and no address is named": {lost, func(w *world, f *runtimeapi.Fence) {
 			w.hosts["a"].Status.Conditions, f.Spec.HostAddresses = nil, nil
 		}, ""},

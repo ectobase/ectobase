@@ -4,12 +4,14 @@
 package hosteligibility_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -167,5 +169,38 @@ func TestNextRecordQuarantineEnd(t *testing.T) {
 		if got := hosteligibility.Sooner(tc.a, tc.b); got != tc.want {
 			t.Errorf("Sooner(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+func TestFenceAddresses(t *testing.T) {
+	host := func(name string, lost metav1.ConditionStatus, addresses ...string) runtimev1alpha1.Host {
+		h := runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name + "-uid")}, Status: runtimev1alpha1.HostStatus{Addresses: addresses}}
+		if lost != "" {
+			h.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: lost}}
+		}
+		return h
+	}
+	const own, vip, docker0 = "10.0.0.1", "10.0.0.100", "172.17.0.1"
+	a := host("a", metav1.ConditionTrue, own, vip, docker0)
+	for name, tc := range map[string]struct {
+		uid   types.UID
+		hosts []runtimev1alpha1.Host
+		want  []string
+	}{
+		"alone":                               {"a-uid", []runtimev1alpha1.Host{a}, []string{own, vip, docker0}},
+		"a VIP moved, and docker0 everywhere": {"a-uid", []runtimev1alpha1.Host{host("b", "", vip), a, host("c", metav1.ConditionFalse, "10.0.0.3", docker0)}, []string{own}},
+		"shared only with another Lost host":  {"a-uid", []runtimev1alpha1.Host{a, host("b", metav1.ConditionTrue, vip, docker0)}, []string{own, vip, docker0}},
+		"every address is shared":             {"a-uid", []runtimev1alpha1.Host{a, host("b", "", docker0, vip, own)}, nil},
+		"it came back":                        {"a-uid", []runtimev1alpha1.Host{host("a", metav1.ConditionFalse, own)}, nil},
+		"the name is another host's now":      {"earlier", []runtimev1alpha1.Host{a}, nil},
+		"it is gone":                          {"a-uid", []runtimev1alpha1.Host{host("b", metav1.ConditionTrue, own)}, nil},
+	} {
+		got := hosteligibility.FenceAddresses(runtimev1alpha1.HostReference{Name: "a", UID: tc.uid}, tc.hosts)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	if len(a.Status.Addresses) != 3 || a.Status.Addresses[1] != vip {
+		t.Errorf("the Host was changed: %v", a.Status.Addresses)
 	}
 }

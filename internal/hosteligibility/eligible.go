@@ -8,10 +8,12 @@
 package hosteligibility
 
 import (
+	"slices"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostlease"
@@ -119,4 +121,24 @@ func Sooner(a, b time.Duration) time.Duration {
 		return b
 	}
 	return a
+}
+
+// FenceAddresses returns the storage addresses that the Fence of a lost host
+// cuts off beside its epoch: those of the incarnation ref names while it is
+// Lost, but none that a Host which is not Lost reports as well. A VIP moves
+// to a healthy host when its host is lost, and a docker0 address is on every
+// host: fencing one cuts off healthy hosts. A host that came back or was
+// deleted has none. hosts are all of the cell's, read past the cache.
+func FenceAddresses(ref runtimev1alpha1.HostReference, hosts []runtimev1alpha1.Host) []string {
+	var addresses []string
+	elsewhere := sets.New[string]()
+	for i := range hosts {
+		switch h := &hosts[i]; {
+		case !Lost(h):
+			elsewhere.Insert(h.Status.Addresses...)
+		case h.Name == ref.Name && h.UID == ref.UID:
+			addresses = h.Status.Addresses
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(addresses), elsewhere.Has)
 }

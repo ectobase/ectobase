@@ -124,6 +124,25 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{now.ip}))
 	})
 
+	It("cuts off no address that a healthy host has too", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		for _, h := range l.hosts {
+			l.reports(ctx, h, h.ip, labBridge)
+		}
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		l.reports(ctx, old, old.ip, labVIP, labBridge)
+		By("the host vanishing, and its VIP moving to another before it is declared Lost")
+		old.away = true
+		next := l.hosts[slices.IndexFunc(l.hosts, func(h *labHost) bool { return h != old })]
+		l.reports(ctx, next, next.ip, labVIP, labBridge)
+		l.lose(ctx, old)
+		l.starts(ctx, m, 7)
+		l.settle(ctx)
+		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
+		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{old.ip}))
+	})
+
 	It("lets a lost host go once an operator deletes it", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 2)
 		m := l.deliver(ctx)
@@ -594,6 +613,14 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(asg.Status.Execution.Epoch).To(Equal(int64(6)))
 			Expect(asg.Status.Execution.Subjects).To(BeNil(), "the backends hold nothing any more")
 			Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+			By("what waits for the host: its computelet's hold on the VM and its grants, and with them the Fence and the copy")
+			Expect(m.executions(ctx)).To(HaveLen(1))
+			for _, g := range m.volumeGrants(ctx) {
+				Expect(g.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
+			}
+			Expect(m.fences(ctx)).To(HaveLen(1))
+			Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{old.ip}))
+			Expect(asg.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 			old.away = false
 			gone(ctx, l, m)
 		})

@@ -10,12 +10,12 @@ import (
 	"maps"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
 // fenceCreate: a cell's Fence is the frozen record of the current execution
@@ -97,25 +97,28 @@ func asRecorded(f *runtimeapi.Fence, s *runtimeapi.DelegatedSubjects) error {
 }
 
 // hostAddresses: cutting an address off cuts off every workload behind it, so
-// a Fence names only those of the host it is made for, and only while that
-// incarnation is Lost. If it came back, or was deleted, the Fence of its
-// epoch is made without them: the epoch is cut off by its number.
+// a Fence names only those of the host it is made for, only while that
+// incarnation is Lost, and none that a healthy host has too. The controller
+// makes it with the same function on its own read of the Hosts; if a report
+// came between the two reads, it is refused here and tries again.
 func (p *Plugin) hostAddresses(ctx context.Context, f *runtimeapi.Fence, e *runtimeapi.InstanceExecution) error {
 	var lost []string
 	if e.FenceReason == runtimeapi.FenceReasonHostLost && e.HostRef != nil {
-		if p.o.Host == nil {
+		if p.o.Hosts == nil {
 			return errReaders
 		}
-		h, err := p.o.Host(ctx, e.HostRef.Name)
+		list, err := p.o.Hosts(ctx)
 		if err != nil {
-			return refusal.ReadFailed("host "+e.HostRef.Name, err)
+			return refusal.ReadFailed("the hosts", err)
 		}
-		if h != nil && h.UID == e.HostRef.UID && meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
-			lost = h.Status.Addresses
+		hosts := &runtimev1alpha1.HostList{}
+		if err := runtimev1alpha1.Convert_runtime_HostList_To_v1alpha1_HostList(&runtimeapi.HostList{Items: list}, hosts, nil); err != nil {
+			return refusal.ReadFailed("the hosts", err)
 		}
+		lost = hosteligibility.FenceAddresses(runtimev1alpha1.HostReference{Name: e.HostRef.Name, UID: e.HostRef.UID}, hosts.Items)
 	}
 	if !sets.New(lost...).Equal(sets.New(f.Spec.HostAddresses...)) {
-		return fmt.Errorf("spec.hostAddresses must be the storage addresses of the lost host, %v: none unless the reason is HostLost and that Host is Lost", lost)
+		return fmt.Errorf("spec.hostAddresses must be the storage addresses of the lost host that no healthy host reports, %v: none unless the reason is HostLost and that Host is Lost", lost)
 	}
 	return nil
 }

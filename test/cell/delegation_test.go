@@ -399,7 +399,14 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
 		refused(d.manager.Create(ctx, d.fence(1, runtimev1alpha1.FenceReasonHostLost)), "spec.hostAddresses")
 		refused(d.manager.Create(ctx, d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1", "10.9.0.2", "10.9.0.3")), "spec.hostAddresses")
-		Expect(d.manager.Create(ctx, d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1", "10.9.0.2"))).To(Succeed())
+
+		By("once one of them is on a healthy host too")
+		other := "h-" + uuidShort()
+		registerHost(ctx, other)
+		Expect(writeStatus(ctx, d, admin, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: other}},
+			func(h *runtimev1alpha1.Host) { h.Status.Addresses = []string{"10.9.0.2"} })).To(Succeed())
+		refused(d.manager.Create(ctx, d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1", "10.9.0.2")), "that no healthy host reports, [10.9.0.1]")
+		Expect(d.manager.Create(ctx, d.fence(1, runtimev1alpha1.FenceReasonHostLost, "10.9.0.1"))).To(Succeed())
 	})
 
 	It("lets each identity write its own part alone", func(ctx SpecContext) {

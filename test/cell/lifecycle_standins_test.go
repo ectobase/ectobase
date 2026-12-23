@@ -140,10 +140,14 @@ func fast(cfg *rest.Config) client.Client {
 	return clientFor(cfg)
 }
 
+// The addresses the certificate of every host of a lab names beside its own: a
+// VIP that moves, and a bridge that all of them have.
+const labVIP, labBridge = "10.9.1.1", "172.17.0.1"
+
 func (l *lab) addHost(ctx context.Context) *labHost {
 	GinkgoHelper()
 	h := &labHost{name: "h-" + uuidShort(), ip: fmt.Sprintf("10.9.0.%d", len(l.hosts)+1), vms: map[types.UID]*labVM{}}
-	h.c = fast(l.c.HostConfig(h.name, net.ParseIP(h.ip)))
+	h.c = fast(l.c.HostConfig(h.name, net.ParseIP(h.ip), net.ParseIP(labVIP), net.ParseIP(labBridge)))
 	l.hosts = append(l.hosts, h)
 	l.register(ctx, h)
 	return h
@@ -155,9 +159,21 @@ func (l *lab) register(ctx context.Context, h *labHost) {
 	obj := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name},
 		Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}}}
 	Expect(h.c.Create(ctx, obj)).To(Succeed())
-	obj.Status.Addresses = []string{h.ip}
-	Expect(h.c.Status().Update(ctx, obj)).To(Succeed())
 	h.uid = obj.UID
+	l.reports(ctx, h, h.ip)
+}
+
+// reports has h's computelet report its storage addresses.
+func (l *lab) reports(ctx context.Context, h *labHost, addresses ...string) {
+	GinkgoHelper()
+	Eventually(func() error {
+		obj := &runtimev1alpha1.Host{}
+		if err := h.c.Get(ctx, client.ObjectKey{Name: h.name}, obj); err != nil {
+			return err
+		}
+		obj.Status.Addresses = addresses
+		return h.c.Status().Update(ctx, obj)
+	}).Should(Succeed())
 }
 
 // lose has h vanish and be declared Lost, as the hostwatch does. Its VMs run

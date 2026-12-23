@@ -5,6 +5,7 @@ package boundary
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -121,6 +122,19 @@ func (b *Boundary) InstancesOnHost(ctx context.Context, host string) ([]runtimea
 		return nil, err
 	}
 	return obj.(*runtimeapi.MachineInstanceList).Items, nil
+}
+
+// Hosts lists every Host at etcd's current revision, as InstancesOnHost does
+// the instance copies.
+func (b *Boundary) Hosts(ctx context.Context) ([]runtimeapi.Host, error) {
+	if b.hosts == nil {
+		return nil, errors.New("the Host storage is not installed")
+	}
+	obj, err := b.hosts.List(genericapirequest.WithNamespace(ctx, metav1.NamespaceNone), &metainternalversion.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return obj.(*runtimeapi.HostList).Items, nil
 }
 
 // failRead is the injected failure of a read of name (Hooks.FailAdmissionReads).

@@ -42,7 +42,7 @@ const PluginName = "Delegation"
 // object that does not exist; a rule fails closed on an error, and on a
 // reader that is not set.
 type Options struct {
-	Host              func(ctx context.Context, name string) (*runtimeapi.Host, error)
+	Hosts             func(ctx context.Context) ([]runtimeapi.Host, error)
 	Instance          func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error)
 	NetworkAttachment func(ctx context.Context, namespace, name string) (*runtimeapi.NetworkAttachment, error)
 	VolumeAttachment  func(ctx context.Context, namespace, name string) (*runtimeapi.VolumeAttachment, error)
