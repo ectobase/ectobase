@@ -62,6 +62,7 @@ var (
 	ctx       = context.Background()
 	k8sClient client.Client
 	network   *testnetwork.Network
+	delegates *testenv.Delegates
 	// ns is the current spec's namespace.
 	ns *corev1.Namespace
 	// hostAddress is host(1)'s storage-network address in the current spec,
@@ -111,6 +112,20 @@ var _ = BeforeSuite(func() {
 		})).To(Succeed())
 	}
 
+	for name, policy := range map[string]computev1alpha1.RecoveryPolicy{
+		"delegated":         "",
+		"delegated-careful": computev1alpha1.RecoveryPolicyWait,
+		"delegated-manual":  computev1alpha1.RecoveryPolicyManual,
+	} {
+		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: computev1alpha1.MachineClassSpec{
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: policy, Delegated: true},
+			},
+		})).To(Succeed())
+	}
+
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
@@ -135,6 +150,10 @@ var _ = BeforeSuite(func() {
 	// their Fences.
 	network = testnetwork.Start(k8sClient, cfg, "evpn")
 	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingRequired)
+	// The providers of the delegated Machines.
+	delegates = testenv.StartDelegates(ctx, k8sClient, cfg, "delegates")
+	delegates.Pool(ctx, "dpool")
+	delegates.Plugin(ctx, "dnet")
 	// The CellReconciler declares nothing Lost for a grace period after it starts.
 	time.Sleep(cellGrace)
 })

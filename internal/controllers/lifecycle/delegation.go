@@ -1,0 +1,759 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
+)
+
+// A delegated Machine's epoch is an assignment, and its cell decides about
+// its host. Central ends the delegation, for a Lost cell, by the operator's
+// order, for a move or because the Machine is deleted, and only then takes
+// the next epoch (contracts note, sections 2.4 and 2.5):
+//
+//	Revoking (with its reason) → the Fence of the whole range, a copy of the
+//	frozen record → Complete → Revoked → the next epoch
+//
+//	Revoking (without one: it is deleted) → each base grant is released →
+//	Revoked, once the record is empty
+//
+// Every step reads the assignment past the cache, and every write of its
+// phase is guarded by the resourceVersion of that read. So a pass resumes
+// after any write, and a deposed controller's late write loses.
+
+func (r *Reconciler) records() instance.Records {
+	return instance.Records{Client: r.Client, Reader: r.APIReader, Owner: client.FieldOwner(FieldManager)}
+}
+
+// assignmentOf reads the assignment of m's epoch past the cache, nil if there
+// is none of m.
+func (r *Reconciler) assignmentOf(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.MachineInstance, error) {
+	a := &runtimev1alpha1.MachineInstance{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}, a); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading the assignment of epoch %d: %w", epoch, err)
+	}
+	if a.Spec.MachineRef.UID != m.UID || a.Spec.Epoch != epoch || a.Spec.Role != runtimev1alpha1.RoleAssignment {
+		return nil, nil
+	}
+	return a, nil
+}
+
+// reconcileDelegated drives the delegated Machine m at its epoch.
+func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
+	a, err := r.assignmentOf(ctx, m, m.Status.Epoch)
+	if err != nil || a == nil {
+		// The instance controller creates it, which enqueues m.
+		return ctrl.Result{}, err
+	}
+	if err := r.showExecution(ctx, m, a); stale(err) {
+		return ctrl.Result{RequeueAfter: staleRetry}, nil
+	} else if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !instance.DelegationEnding(a) {
+		if res, ending, err := r.decideEnd(ctx, m, a); err != nil || !ending {
+			return res, err
+		}
+	}
+	if instance.DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhaseRevoked {
+		end, err := r.endDelegation(ctx, m, a)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !end.revoked {
+			return r.showEnding(ctx, m, end)
+		}
+	}
+	return r.nextDelegation(ctx, m, a)
+}
+
+// decideEnd decides whether the delegation of m's epoch, the assignment a,
+// is to be ended, and if so writes Revoking with the reason, once everything
+// the Fence waits for holds: a Lost cell's exclusion is confirmed, and the
+// machine of a planned move was stopped, or had its time to. From that write
+// on there is no way back, and the Fence follows from a alone.
+func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (res ctrl.Result, ending bool, err error) {
+	reason, late, err := r.endReason(ctx, m, a)
+	if err != nil {
+		return ctrl.Result{}, false, err
+	}
+	if a.DeletionTimestamp.IsZero() {
+		stopped, res, handled, err := r.moveDelegated(ctx, m, a, reason)
+		if err != nil || handled {
+			return res, false, err
+		}
+		if stopped {
+			reason = runtimev1alpha1.FenceReasonMigration
+		}
+	}
+	switch {
+	case reason == runtimev1alpha1.FenceReasonCellLost && a.DeletionTimestamp.IsZero() && Decide(PolicyOf(a), reason) == AwaitOperator:
+		res, err := r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, reason, false))
+		return res, false, err
+	case reason != "":
+	case !a.DeletionTimestamp.IsZero():
+		// Released, not fenced: its cell answers.
+		return r.writeRevoking(ctx, a, "")
+	case late != "":
+		res, err := r.setRecovery(ctx, m, a.Spec.Epoch, PlacedOnLostCell(a.Spec.Epoch, late))
+		return res, false, err
+	default:
+		res, err := r.settle(ctx, m, a)
+		return res, false, err
+	}
+	confirmed, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
+	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
+		res, err := r.showEnding(ctx, m, endState{awaits: held})
+		return res, false, err
+	}
+	if err != nil {
+		return ctrl.Result{}, false, err
+	}
+	if reason == runtimev1alpha1.FenceReasonCellLost && !confirmed {
+		// The cache's cell is Lost, the apiserver's is not any more.
+		return ctrl.Result{}, false, nil
+	}
+	return r.writeRevoking(ctx, a, reason)
+}
+
+// endReason is why a's delegation must be ended by a Fence, "" for nothing:
+//  1. the operator's recover annotation names the epoch, whatever its phase
+//  2. a Fence of the epoch exists: what it cut off is not handed back
+//  3. a's cell is Lost, and a was placed there before (else late names it)
+//
+// What the cell reports of its hosts, their loss and their drain, is the
+// cell's to act on. The class's recovery policy, which the cell applies to a
+// lost host, is central's for a lost cell, as for any Machine.
+func (r *Reconciler) endReason(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (reason runtimev1alpha1.FenceReason, late string, err error) {
+	if RecoveryAsked(m) && a.Spec.Epoch == m.Status.Epoch {
+		return runtimev1alpha1.FenceReasonManual, "", nil
+	}
+	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
+	if err != nil && !errors.Is(err, errForeignFence) {
+		return "", "", err
+	}
+	if f != nil {
+		switch f.Spec.Reason {
+		case runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual, runtimev1alpha1.FenceReasonMigration:
+			return f.Spec.Reason, "", nil
+		}
+		return runtimev1alpha1.FenceReasonManual, "", nil
+	}
+	lost, late, err := r.cellLost(ctx, a)
+	if lost {
+		reason = runtimev1alpha1.FenceReasonCellLost
+	}
+	return reason, late, err
+}
+
+// writeRevoking writes a's phase Revoking with reason. ending is false if a
+// changed since it was read: the pass is repeated on what it is then.
+func (r *Reconciler) writeRevoking(ctx context.Context, a *runtimev1alpha1.MachineInstance, reason runtimev1alpha1.FenceReason) (res ctrl.Result, ending bool, err error) {
+	err = r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) {
+		d.Phase, d.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, reason
+	})
+	if stale(err) {
+		return ctrl.Result{RequeueAfter: staleRetry}, false, nil
+	}
+	return ctrl.Result{}, err == nil, err
+}
+
+// stale reports whether err is a write refused because its object changed,
+// or went, since it was read.
+func stale(err error) bool { return apierrors.IsConflict(err) || (err != nil && applyutil.IsGone(err)) }
+
+// endState is how far the end of a delegation is.
+type endState struct {
+	revoked bool
+	// awaits is the Lost cell whose exclusion is not confirmed.
+	awaits *awaitingExclusion
+	// fence is the Fence that waits for its enforcers, uncovered why it is
+	// not one that ends the delegation.
+	fence     *runtimev1alpha1.Fence
+	uncovered string
+	// again is when to look again without an event.
+	again ctrl.Result
+}
+
+// endDelegation goes on with the end of a's delegation, whose phase is
+// Revoking, as far as it can. m is a's Machine; of one that is gone only its
+// reference is known.
+func (r *Reconciler) endDelegation(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (endState, error) {
+	if a.Status.Delegation.RevokeReason != "" {
+		return r.endByFence(ctx, m, a)
+	}
+	// The cell may be Lost since, or the operator ask: what is left of the
+	// record is then fenced.
+	reason, _, err := r.endReason(ctx, m, a)
+	if err != nil {
+		return endState{}, err
+	}
+	var awaits *awaitingExclusion
+	if reason != "" {
+		confirmed, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
+		if held, ok := errors.AsType[*awaitingExclusion](err); ok {
+			awaits = held
+		} else if err != nil {
+			return endState{}, err
+		} else if confirmed || reason != runtimev1alpha1.FenceReasonCellLost {
+			err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.RevokeReason = reason })
+			if stale(err) {
+				return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, nil
+			}
+			if err != nil {
+				return endState{}, err
+			}
+			return r.endByFence(ctx, m, a)
+		}
+	}
+	return r.endByRelease(ctx, a, awaits)
+}
+
+// endByRelease releases every subject of a's record, and writes Revoked once
+// it is empty.
+func (r *Reconciler) endByRelease(ctx context.Context, a *runtimev1alpha1.MachineInstance, awaits *awaitingExclusion) (endState, error) {
+	end := endState{awaits: awaits}
+	live, _, err := r.records().Settle(ctx, a, true, func(instance.Subject, client.Object) bool { return true })
+	switch {
+	case stale(err) || (err == nil && live == nil):
+		end.again = ctrl.Result{RequeueAfter: staleRetry}
+		return end, nil
+	case err != nil:
+		return end, err
+	case live.Status.Delegation.RevokeReason != "" || len(instance.RecordOf(live)) > 0:
+		// The grants' events bring the next step.
+		return end, nil
+	}
+	return r.writeRevoked(ctx, a, live)
+}
+
+// writeRevoked writes Revoked on what was read of a, live, and leaves that in
+// a.
+func (r *Reconciler) writeRevoked(ctx context.Context, a, live *runtimev1alpha1.MachineInstance) (endState, error) {
+	err := r.records().Update(ctx, live, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Phase = runtimev1alpha1.DelegationPhaseRevoked })
+	if stale(err) {
+		return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, nil
+	}
+	if err != nil {
+		return endState{}, err
+	}
+	*a = *live
+	return endState{revoked: true}, nil
+}
+
+// endByFence creates the Fence of a's whole range from the frozen record and
+// the reason, unless it exists, completes it, and writes Revoked. Revoked
+// goes by the record: only a Complete Fence of this assignment that names
+// every entry, up to its end or above, counts.
+func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (endState, error) {
+	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
+	if err == nil && f == nil {
+		f, err = r.createDelegationFence(ctx, m, a)
+	}
+	switch held, awaits := errors.AsType[*awaitingExclusion](err); {
+	case awaits:
+		return endState{awaits: held}, nil
+	case errors.Is(err, errForeignFence):
+		return endState{again: ctrl.Result{RequeueAfter: foreignRetry}}, nil
+	case err != nil:
+		return endState{}, err
+	case f == nil:
+		return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, nil
+	}
+	if why := Uncovered(f, a); why != "" {
+		return endState{fence: f, uncovered: why}, nil
+	}
+	if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
+		return endState{fence: f}, nil
+	}
+	if !Complete(f) {
+		return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, r.complete(ctx, f)
+	}
+	return r.writeRevoked(ctx, a, a)
+}
+
+// fencePastCache is fenceOf past the cache.
+func (r *Reconciler) fencePastCache(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.Fence, error) {
+	f := &runtimev1alpha1.Fence{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: FenceName(m, epoch)}, f); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading the fence of epoch %d: %w", epoch, err)
+	}
+	if !fenceOfEpoch(f, m, epoch) {
+		return nil, errForeignFence
+	}
+	return f, nil
+}
+
+// createDelegationFence creates the Fence that ends a's delegation, or returns
+// the one created meanwhile. What asked for it may have gone since Revoking
+// was written; a cell that is Lost now, and whose exclusion is not confirmed,
+// still holds it back.
+func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.Fence, error) {
+	confirmed, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var addresses, shared []string
+	switch reason := a.Status.Delegation.RevokeReason; {
+	case reason == runtimev1alpha1.FenceReasonMigration:
+		// Its host is alive.
+	case confirmed:
+		addresses, shared, err = r.cellAddresses(ctx, a.Spec.CellRef)
+	case reason == runtimev1alpha1.FenceReasonManual:
+		addresses, shared, err = r.hostAddresses(ctx, m, a.Spec.Epoch, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	fence := DelegationFenceFor(m, a, addresses)
+	if err := r.Create(ctx, fence, client.FieldOwner(FieldManager)); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return r.fencePastCache(ctx, m, a.Spec.Epoch)
+		}
+		return nil, fmt.Errorf("creating the fence of epoch %d's delegation: %w", a.Spec.Epoch, err)
+	}
+	if len(shared) > 0 && r.Recorder != nil && m.ResourceVersion != "" {
+		r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, ReasonSharedHostAddresses, "Fence",
+			"not fencing host addresses %s of epoch %d: a host that is not lost reports them too", strings.Join(shared, ", "), a.Spec.Epoch)
+	}
+	return fence, nil
+}
+
+// cellAddresses returns every storage-network address central knows of the
+// hosts of the Lost cell ref, on any of which the Machine may run: central
+// knows only which the cell reported last. They are the cell's own list and
+// what its instances reflect, less those a host of a cell that is not Lost
+// has too (shared; see SharedHostAddresses).
+func (r *Reconciler) cellAddresses(ctx context.Context, ref *runtimev1alpha1.CellObjectReference) (fenced, shared []string, err error) {
+	cells := &computev1alpha1.ComputeCellList{}
+	if err := r.APIReader.List(ctx, cells); err != nil {
+		return nil, nil, fmt.Errorf("listing the cells: %w", err)
+	}
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.APIReader.List(ctx, instances); err != nil {
+		return nil, nil, fmt.Errorf("listing the instances: %w", err)
+	}
+	own, elsewhere, lost := sets.New[string](), sets.New[string](), sets.New[types.UID]()
+	add := func(cell types.UID, addresses []string) {
+		if cell == ref.UID {
+			own.Insert(addresses...)
+		} else if !lost.Has(cell) {
+			elsewhere.Insert(addresses...)
+		}
+	}
+	for i := range cells.Items {
+		if meta.IsStatusConditionTrue(cells.Items[i].Status.Conditions, computev1alpha1.ConditionLost) {
+			lost.Insert(cells.Items[i].UID)
+		}
+	}
+	for i := range cells.Items {
+		for _, h := range cells.Items[i].Status.Hosts {
+			add(cells.Items[i].UID, h.Addresses)
+		}
+	}
+	for i := range instances.Items {
+		if inst := &instances.Items[i]; inst.Spec.CellRef != nil && !HostLossRequested(inst) || inst.Spec.CellRef != nil && inst.Spec.CellRef.UID == ref.UID {
+			add(inst.Spec.CellRef.UID, inst.Status.HostAddresses)
+		}
+	}
+	return sets.List(own.Difference(elsewhere)), sets.List(own.Intersection(elsewhere)), nil
+}
+
+// DelegationFenceFor returns the Fence that ends the delegation of m's
+// assignment a: a copy of its frozen record, for its whole range, with the
+// reason of its Revoking. addresses are its host addresses. A record without
+// an entry makes a Fence without an enforcer.
+func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, addresses []string) *runtimev1alpha1.Fence {
+	enforcers := sets.New[string]()
+	record := a.Status.Delegation.Subjects
+	if record == nil {
+		record = &runtimev1alpha1.DelegatedSubjects{}
+	}
+	upTo := a.Spec.Delegation.UpToEpoch
+	var network *runtimev1alpha1.FenceNetwork
+	if len(record.Plugins) > 0 {
+		interfaces := sets.New[string]()
+		network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: upTo}
+		for _, p := range record.Plugins {
+			network.Plugins = append(network.Plugins, *p.DeepCopy())
+			interfaces.Insert(p.Interfaces...)
+			enforcers.Insert(p.Plugin)
+		}
+		network.Interfaces = sets.List(interfaces)
+	}
+	for _, v := range record.Volumes {
+		enforcers.Insert(runtimev1alpha1.VolumePoolEnforcer(v.Pool))
+	}
+	labels := map[string]string{
+		runtimev1alpha1.LabelMachineUID: string(m.UID),
+		runtimev1alpha1.LabelMachine:    m.Name,
+		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(a.Spec.Epoch, 10),
+	}
+	if a.Spec.CellRef != nil {
+		labels[runtimev1alpha1.FenceCellLabel(a.Spec.CellRef.Name)] = ""
+	}
+	owner := metav1.OwnerReference{APIVersion: computev1alpha1.SchemeGroupVersion.String(), Kind: "Machine", Name: m.Name, UID: m.UID}
+	if m.ResourceVersion == "" {
+		// The Machine is gone: owned by it, the Fence would be collected.
+		owner = metav1.OwnerReference{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: a.Name, UID: a.UID}
+	}
+	f := &runtimev1alpha1.Fence{
+		ObjectMeta: metav1.ObjectMeta{Namespace: a.Namespace, Name: a.Name, Labels: labels, OwnerReferences: []metav1.OwnerReference{owner}},
+		Spec: runtimev1alpha1.FenceSpec{
+			MachineRef:         runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID},
+			Epoch:              a.Spec.Epoch,
+			Reason:             a.Status.Delegation.RevokeReason,
+			DelegatedUpToEpoch: upTo,
+			AssignmentRef:      &runtimev1alpha1.AssignmentReference{Name: a.Name, UID: a.UID},
+			Network:            network,
+			Volumes:            slices.Clone(record.Volumes),
+			HostAddresses:      addresses,
+		},
+	}
+	if enforcers.Len() > 0 {
+		f.Spec.Enforcers = sets.List(enforcers)
+	}
+	return f
+}
+
+// Uncovered says what the Fence f lacks to end the delegation of a, "" if
+// nothing: it is of this assignment and its range, and names every entry of
+// a's record, up to its end or above, with the enforcer that cuts it off.
+func Uncovered(f *runtimev1alpha1.Fence, a *runtimev1alpha1.MachineInstance) string {
+	if ref := f.Spec.AssignmentRef; ref == nil || ref.UID != a.UID {
+		return "it is not of assignment " + string(a.UID)
+	}
+	if f.Spec.DelegatedUpToEpoch < a.Spec.Delegation.UpToEpoch {
+		return fmt.Sprintf("it does not end the range up to epoch %d", a.Spec.Delegation.UpToEpoch)
+	}
+	var missing []string
+	for _, s := range instance.RecordOf(a) {
+		covered := false
+		if s.VolumeUID != "" {
+			covered = slices.Contains(f.Spec.Enforcers, runtimev1alpha1.VolumePoolEnforcer(s.Pool)) &&
+				slices.ContainsFunc(f.Spec.Volumes, func(v runtimev1alpha1.FenceVolume) bool {
+					return v.VolumeUID == s.VolumeUID && v.Pool == s.Pool && v.UpToEpoch >= s.UpToEpoch
+				})
+		} else if n := f.Spec.Network; n != nil && n.UpToEpoch >= a.Spec.Delegation.UpToEpoch && slices.Contains(f.Spec.Enforcers, s.Plugin) {
+			covered = slices.ContainsFunc(n.Plugins, func(p runtimev1alpha1.FenceNetworkPlugin) bool {
+				return p.Plugin == s.Plugin && slices.Contains(p.Interfaces, s.Interface)
+			}) || (len(n.Plugins) == 0 && slices.Contains(n.Interfaces, s.Interface))
+		}
+		if !covered {
+			missing = append(missing, s.String())
+		}
+	}
+	if len(missing) > 0 {
+		return "it does not cover " + strings.Join(missing, ", ")
+	}
+	return ""
+}
+
+// showEnding shows on m how far the end of its delegation is: in the
+// Migration condition for a move, else in Recovery.
+func (r *Reconciler) showEnding(ctx context.Context, m *computev1alpha1.Machine, end endState) (ctrl.Result, error) {
+	epoch, again := m.Status.Epoch, end.again
+	var c metav1.Condition
+	switch {
+	case end.awaits != nil:
+		c = AwaitingExclusion(epoch, end.awaits.cell, end.awaits.loss)
+		again = ctrl.Result{RequeueAfter: exclusionRetry}
+	case end.uncovered != "":
+		c = metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFenceFailed,
+			Message: fmt.Sprintf("Fence %s does not end the delegation of epoch %d: %s", end.fence.Name, epoch, end.uncovered)}
+	case end.fence != nil:
+		c = Fencing(end.fence)
+	default:
+		return again, nil
+	}
+	var res ctrl.Result
+	var err error
+	if st := m.Status.Migration; computev1alpha1.MigrationActive(st) && m.DeletionTimestamp.IsZero() {
+		res, err = r.moveMessage(ctx, m, c.Message)
+	} else {
+		res, err = r.setRecovery(ctx, m, epoch, c)
+	}
+	if err != nil || !res.IsZero() {
+		return res, err
+	}
+	return again, nil
+}
+
+// moveMessage shows message on m's attempt in progress.
+func (r *Reconciler) moveMessage(ctx context.Context, m *computev1alpha1.Machine, message string) (ctrl.Result, error) {
+	next := *m.Status.Migration
+	next.Message = message
+	c := MigrationProgress(&next)
+	return r.setMigration(ctx, m, &next, &c)
+}
+
+// nextDelegation takes the next epoch, and its range, of m, whose assignment
+// a the apiserver shows Revoked: every backend ended a's delegation, or
+// released everything it held. The write is guarded by the resourceVersion m
+// was read at, whose epoch is a's. A Machine that cannot be delegated any
+// more stays without an epoch that runs, and says why: it does not fall back
+// to central recovery.
+func (r *Reconciler) nextDelegation(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
+	st := m.Status.Migration
+	if computev1alpha1.MigrationActive(st) && st.Phase == computev1alpha1.MigrationPhaseRollingBack {
+		// It was given up, but its Revoking had been written: the move goes on
+		// without the attempt's hints.
+		if res, err := r.endMigration(ctx, m, MigrationRolledBack(st.Message)); err != nil || !res.IsZero() {
+			return res, err
+		}
+		st = m.Status.Migration
+	}
+	moving := computev1alpha1.MigrationActive(st)
+	next := NextEpoch(m)
+	if moving {
+		next = st.TargetEpoch
+	}
+	refused, err := r.ineligible(ctx, m, next)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	reason := a.Status.Delegation.RevokeReason
+	if refused != nil {
+		message := fmt.Sprintf("the delegation of epoch %d has ended, and the Machine cannot be delegated again: %s", a.Spec.Epoch, refused.Message)
+		var res ctrl.Result
+		if moving {
+			res, err = r.moveMessage(ctx, m, message)
+		} else {
+			res, err = r.setRecovery(ctx, m, m.Status.Epoch, metav1.Condition{Status: metav1.ConditionFalse, Reason: refused.Reason, Message: message})
+		}
+		if err != nil || !res.IsZero() {
+			return res, err
+		}
+		return ctrl.Result{RequeueAfter: ineligibleRetry}, nil
+	}
+	if moving {
+		if st.Phase != computev1alpha1.MigrationPhaseSwitchingOver {
+			over := *st
+			over.Phase, over.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
+			c := MigrationProgress(&over)
+			if res, err := r.setMigration(ctx, m, &over, &c); err != nil || !res.IsZero() {
+				return res, err
+			}
+		}
+		return r.advanceTo(ctx, m, next)
+	}
+	if reason == "" {
+		return r.advanceTo(ctx, m, next)
+	}
+	if reason == runtimev1alpha1.FenceReasonCellLost && !RecoveryAsked(m) {
+		if Decide(PolicyOf(a), reason) != FenceThenAdvance {
+			return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingOperator(m.Status.Epoch, reason, true))
+		}
+		f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
+		if err != nil && !errors.Is(err, errForeignFence) {
+			return ctrl.Result{}, err
+		}
+		if f != nil {
+			at, err := r.nextAdvance(ctx, m, a, f)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if wait := at.Sub(r.now()); wait > 0 {
+				if res, err := r.setRecovery(ctx, m, m.Status.Epoch, BackingOff(f, at, next)); err != nil || !res.IsZero() {
+					return res, err
+				}
+				return ctrl.Result{RequeueAfter: wait}, nil
+			}
+		}
+	}
+	return r.setRecovery(ctx, m, next, AdvancingTo(m.Status.Epoch, next))
+}
+
+// endAssignments ends the delegation of every assignment m still has, and
+// lets each go: m is being deleted, or gone. A cell that answers releases it;
+// only a Lost one, with its exclusion confirmed, is fenced. It reports
+// whether none is left.
+func (r *Reconciler) endAssignments(ctx context.Context, m *computev1alpha1.Machine) (bool, endState, error) {
+	insts := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.APIReader.List(ctx, insts, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+		return false, endState{}, fmt.Errorf("listing the assignments of %s: %w", m.Name, err)
+	}
+	none, shown := true, endState{}
+	for i := range insts.Items {
+		a := &insts.Items[i]
+		if a.Spec.Role != runtimev1alpha1.RoleAssignment || !controllerutil.ContainsFinalizer(a, runtimev1alpha1.FinalizerDelegation) {
+			continue
+		}
+		gone, end, err := r.endAssignment(ctx, m, a)
+		if err != nil {
+			return false, end, err
+		}
+		if !gone {
+			none, shown = false, end
+		}
+	}
+	return none, shown, nil
+}
+
+func (r *Reconciler) endAssignment(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (bool, endState, error) {
+	if a.DeletionTimestamp.IsZero() {
+		// Its deletion is what tells the cell to stop it.
+		if err := r.Delete(ctx, a, client.Preconditions{UID: &a.UID}); err != nil && !stale(err) {
+			return false, endState{}, fmt.Errorf("deleting assignment %s: %w", a.Name, err)
+		}
+		live, err := r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
+		if err != nil || live == nil {
+			return live == nil, endState{}, err
+		}
+		a = live
+	}
+	if !instance.DelegationEnding(a) {
+		if res, ending, err := r.writeRevoking(ctx, a, ""); err != nil || !ending {
+			return false, endState{again: res}, err
+		}
+	}
+	if instance.DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhaseRevoked {
+		if end, err := r.endDelegation(ctx, m, a); err != nil || !end.revoked {
+			return false, end, err
+		}
+	}
+	gone, err := r.letAssignmentGo(ctx, a)
+	return gone, endState{}, err
+}
+
+// letAssignmentGo releases what is left of a, which is being deleted and
+// whose phase the apiserver shows Revoked: its base grants are deleted and,
+// once released, let go of; and once none is left, a is too. Until then a
+// stays, as the evidence that they may go.
+func (r *Reconciler) letAssignmentGo(ctx context.Context, a *runtimev1alpha1.MachineInstance) (bool, error) {
+	grants, err := r.records().BaseGrants(ctx, a)
+	if err != nil {
+		return false, err
+	}
+	for _, g := range grants {
+		if err := r.records().LetGo(ctx, g); err != nil {
+			return false, err
+		}
+	}
+	if len(grants) > 0 {
+		return false, nil
+	}
+	if err := applyutil.DropFinalizer(ctx, r.Client, r.APIReader, a, runtimev1alpha1.FinalizerDelegation); err != nil {
+		return false, fmt.Errorf("letting assignment %s go: %w", a.Name, err)
+	}
+	return true, nil
+}
+
+// releaseEnded lets the assignments below m's epoch go, which the instance
+// controller deleted once the epoch after them was applied.
+func (r *Reconciler) releaseEnded(ctx context.Context, m *computev1alpha1.Machine) error {
+	insts := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, insts, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+		return fmt.Errorf("listing the assignments of %s: %w", m.Name, err)
+	}
+	for i := range insts.Items {
+		a := &insts.Items[i]
+		if a.Spec.Role != runtimev1alpha1.RoleAssignment || a.Spec.Epoch >= m.Status.Epoch || a.DeletionTimestamp.IsZero() {
+			continue
+		}
+		live, err := r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
+		if err != nil {
+			return err
+		}
+		if live == nil || instance.DelegationPhaseOf(live) != runtimev1alpha1.DelegationPhaseRevoked {
+			continue
+		}
+		if _, err := r.letAssignmentGo(ctx, live); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// releaseStrays ends, under the Machine name, what no Machine of that name
+// answers for: assignments of a Machine that is gone (uid is empty), or of an
+// earlier incarnation, and base grants whose assignment is gone, created late
+// by a pass that had read it. It reports whether an assignment is left.
+func (r *Reconciler) releaseStrays(ctx context.Context, machine types.NamespacedName, uid types.UID) (bool, error) {
+	ofName := client.MatchingLabels{runtimev1alpha1.LabelMachine: machine.Name}
+	insts := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, insts, client.InNamespace(machine.Namespace), ofName); err != nil {
+		return false, fmt.Errorf("listing assignments: %w", err)
+	}
+	left := false
+	done := sets.New(uid)
+	known := sets.New[types.UID]()
+	for i := range insts.Items {
+		a := &insts.Items[i]
+		known.Insert(a.UID)
+		if a.Spec.Role != runtimev1alpha1.RoleAssignment || done.Has(a.Spec.MachineRef.UID) {
+			continue
+		}
+		done.Insert(a.Spec.MachineRef.UID)
+		none, _, err := r.endAssignments(ctx, &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{
+			Namespace: a.Namespace, Name: a.Spec.MachineRef.Name, UID: a.Spec.MachineRef.UID,
+		}})
+		if err != nil {
+			return true, err
+		}
+		left = left || !none
+	}
+	var grants []client.Object
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.List(ctx, nets, client.InNamespace(machine.Namespace), ofName); err != nil {
+		return true, fmt.Errorf("listing network attachments: %w", err)
+	}
+	for i := range nets.Items {
+		if !known.Has(nets.Items[i].Spec.InstanceUID) {
+			grants = append(grants, &nets.Items[i])
+		}
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, vols, client.InNamespace(machine.Namespace), ofName); err != nil {
+		return true, fmt.Errorf("listing volume attachments: %w", err)
+	}
+	for i := range vols.Items {
+		if !known.Has(vols.Items[i].Spec.InstanceUID) {
+			grants = append(grants, &vols.Items[i])
+		}
+	}
+	for _, g := range grants {
+		if !instance.IsBaseGrant(g) || !controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerDelegation) {
+			continue
+		}
+		name, of := instance.AssignmentOf(g)
+		a, err := r.records().Assignment(ctx, client.ObjectKey{Namespace: g.GetNamespace(), Name: name}, of)
+		if err != nil {
+			return true, err
+		}
+		if a != nil {
+			continue // the cache lags behind it
+		}
+		if err := r.records().LetGo(ctx, g); err != nil {
+			return true, err
+		}
+	}
+	return left, nil
+}

@@ -35,9 +35,10 @@ const (
 	StepDelegate DelegateStep = "Delegate"
 	// StepRelease drops the provider's finalizer of a base grant being deleted.
 	StepRelease DelegateStep = "Release"
-	// StepFence reports an enforcer of central's Fence Enforced.
-	StepFence DelegateStep = "Fence"
 )
+
+// StepFence reports enforcer of a Fence Enforced.
+func StepFence(enforcer string) DelegateStep { return DelegateStep("Fence by " + enforcer) }
 
 // Delegates writes to central what the provider libraries write for pools and
 // plugins that support delegation, without a backend: the capability, Ready
@@ -68,7 +69,7 @@ func StartDelegates(ctx context.Context, c client.Client, admin *rest.Config, id
 		defer close(done)
 		for runCtx.Err() == nil {
 			if err := d.pass(runCtx); err != nil && runCtx.Err() == nil {
-				fmt.Fprintf(ginkgo.GinkgoWriter, "delegates: %v\n", err)
+				_, _ = fmt.Fprintf(ginkgo.GinkgoWriter, "delegates: %v\n", err)
 			}
 			select {
 			case <-runCtx.Done():
@@ -237,7 +238,7 @@ func (d *Delegates) enforce(ctx context.Context, f *runtimev1alpha1.Fence, pools
 	for _, name := range f.Spec.Enforcers {
 		mine := slices.Contains(plugins, name) || slices.ContainsFunc(pools, func(p string) bool { return runtimev1alpha1.VolumePoolEnforcer(p) == name })
 		done := slices.ContainsFunc(f.Status.Enforcers, func(e runtimev1alpha1.FenceEnforcerStatus) bool { return e.Name == name })
-		if !mine || done || held(StepFence, f) {
+		if !mine || done || held(StepFence(name), f) {
 			continue
 		}
 		f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: name, Phase: runtimev1alpha1.FenceEnforcerEnforced})

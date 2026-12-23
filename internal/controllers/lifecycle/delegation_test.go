@@ -1,0 +1,613 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle_test
+
+import (
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+const w = int64(runtimev1alpha1.DelegatedEpochs)
+
+var _ = Describe("a delegated Machine", func() {
+	const poolEnforcer = runtimev1alpha1.VolumePoolEnforcerPrefix + "dpool"
+
+	newVolume := func(name string) *storagev1alpha1.Volume {
+		vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}}
+		Expect(k8sClient.Create(ctx, vol)).To(Succeed())
+		Expect(k8sClient.Status().Apply(ctx, storageac.Volume(name, ns.Name).WithStatus(storageac.VolumeStatus().
+			WithVolumePoolRef(storageac.LocalObjectReference().WithName("dpool"))), client.FieldOwner("test-volumescheduler"), client.ForceOwnership)).To(Succeed())
+		return vol
+	}
+
+	// machineOf creates Machine web, of class, with volume root and interface
+	// eth0; machine, of class delegated.
+	machineOf := func(class string) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
+		vol := newVolume("web-root")
+		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
+			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "web-root"}}},
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
+		}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		return m, vol
+	}
+	machine := func() (*computev1alpha1.Machine, *storagev1alpha1.Volume) { return machineOf("delegated") }
+
+	assignment := func(g Gomega, epoch int64) *runtimev1alpha1.MachineInstance {
+		a := &runtimev1alpha1.MachineInstance{}
+		g.Expect(k8sClient.Get(ctx, key(fmt.Sprintf("web.e%d", epoch)), a)).To(Succeed())
+		return a
+	}
+	inPhase := func(epoch int64, phase runtimev1alpha1.DelegationPhase) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		var a *runtimev1alpha1.MachineInstance
+		Eventually(func(g Gomega) {
+			a = assignment(g, epoch)
+			g.Expect(instance.DelegationPhaseOf(a)).To(Equal(phase))
+		}).Should(Succeed())
+		return a
+	}
+	active := func(epoch int64) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		return inPhase(epoch, runtimev1alpha1.DelegationPhaseActive)
+	}
+
+	// movedOn checks that m runs its next delegation, at the epoch after the
+	// range of epoch, and that nothing of epoch is left but its Fence.
+	movedOn := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, epoch int64) {
+		GinkgoHelper()
+		next := epoch + w + 1
+		a := active(next)
+		Expect(a.Spec.Delegation.UpToEpoch).To(Equal(next + w))
+		got := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		Expect(got.Status.Epoch).To(Equal(next))
+		Expect(got.Status.DelegatedUpToEpoch).To(Equal(next + w))
+		Eventually(func(g Gomega) {
+			for name, obj := range map[string]client.Object{
+				fmt.Sprintf("web.e%d", epoch):      &runtimev1alpha1.MachineInstance{},
+				fmt.Sprintf("web.e%d.root", epoch): &runtimev1alpha1.VolumeAttachment{},
+				fmt.Sprintf("web.e%d.eth0", epoch): &runtimev1alpha1.NetworkAttachment{},
+			} {
+				g.Expect(k8sClient.Get(ctx, key(name), obj)).To(Satisfy(apierrors.IsNotFound), name)
+			}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+			g.Expect(vol.Status.AttachmentEpoch).To(Equal(2 * (1 + w)))
+		}).Should(Succeed())
+	}
+
+	gone := func(names ...string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web"), &computev1alpha1.Machine{})).To(Satisfy(apierrors.IsNotFound))
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound))
+			for _, name := range append(names, "web.e1.root") {
+				g.Expect(k8sClient.Get(ctx, key(name), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound), name)
+			}
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+		}).Should(Succeed())
+	}
+
+	hold := func(steps ...testenv.DelegateStep) {
+		spec := ns.Name
+		delegates.Hold(func(s testenv.DelegateStep, obj client.Object) bool {
+			for _, step := range steps {
+				if s == step && obj.GetNamespace() == spec {
+					return true
+				}
+			}
+			return false
+		})
+		DeferCleanup(delegates.Hold, (func(testenv.DelegateStep, client.Object) bool)(nil))
+	}
+	release := func() { delegates.Hold(nil) }
+
+	place := func(cc *computev1alpha1.ComputeCell) {
+		a := assignment(Default, 1)
+		Expect(k8sClient.Apply(ctx, runtimeac.MachineInstance(a.Name, ns.Name).WithUID(a.UID).
+			WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID))),
+			client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+	}
+
+	records := func() instance.Records {
+		return instance.Records{Client: k8sClient, Reader: k8sClient, Owner: client.FieldOwner(lifecycle.FieldManager)}
+	}
+	// writes makes the write of a pass that then stopped.
+	writes := func(change func(*runtimev1alpha1.InstanceDelegationStatus)) {
+		GinkgoHelper()
+		Eventually(func() error { return records().Update(ctx, assignment(Default, 1), change) }).Should(Succeed())
+	}
+
+	Describe("the operator's recover annotation", func() {
+		It("fences the whole range by the record, then takes the epoch after it", func() {
+			hold(testenv.StepFence(poolEnforcer))
+			m, vol := machine()
+			a := active(1)
+			annotate(m, "1")
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+				g.Expect(f.Spec.DelegatedUpToEpoch).To(Equal(1 + w))
+				g.Expect(f.Spec.AssignmentRef).To(Equal(&runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: a.UID}))
+				g.Expect(f.Spec.Network.UpToEpoch).To(Equal(1 + w))
+				g.Expect(f.Spec.Network.Plugins).To(Equal([]runtimev1alpha1.FenceNetworkPlugin{{Plugin: "dnet", Interfaces: []string{"eth0"}}}))
+				g.Expect(f.Spec.Volumes).To(Equal([]runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, Pool: "dpool", UpToEpoch: 1 + w}}))
+				g.Expect(f.Spec.Enforcers).To(ConsistOf("dnet", poolEnforcer))
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty())
+				g.Expect(f.Status.Enforcers).To(HaveLen(1), "the network's backend ended it, the volume's did not")
+				g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFencing))
+			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				got := assignment(g, 1)
+				g.Expect(got.Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseRevoking))
+				g.Expect(got.Status.Delegation.RevokeReason).To(Equal(runtimev1alpha1.FenceReasonManual))
+				g.Expect(instance.RecordOf(got)).To(HaveLen(2))
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}).WithTimeout(time.Second).Should(Succeed(), "partly revoked is not revoked")
+
+			release()
+			movedOn(m, vol, 1)
+			Expect(recoveryOf(Default, m).Reason).To(Equal(computev1alpha1.ReasonAdvancing))
+			asBroker("web.e1002", runtimeac.MachineInstanceStatus().WithState(runtimev1alpha1.InstanceStateRunning))
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
+		})
+
+		It("is accepted while a backend has not accepted the delegation yet", func() {
+			hold(testenv.StepDelegate)
+			m, vol := machine()
+			Eventually(func(g Gomega) { g.Expect(instance.RecordOf(assignment(g, 1))).To(HaveLen(2)) }).Should(Succeed())
+			annotate(m, "1")
+			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(1 + w + 1)) }).Should(Succeed())
+			release()
+			movedOn(m, vol, 1)
+		})
+	})
+
+	Describe("a Lost cell", func() {
+		It("holds it until the exclusion is confirmed, then fences every host address of the cell", func() {
+			m, vol := machine()
+			active(1)
+			cc := testenv.CreateCell(ctx, k8sClient, "dcell-"+ns.Name, nil)
+			healthy := testenv.CreateCell(ctx, k8sClient, "healthy-"+ns.Name, nil)
+			hosts := func(cell *computev1alpha1.ComputeCell, addresses ...string) {
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cell), cell)).To(Succeed())
+					cell.Status.Hosts = nil
+					for i, a := range addresses {
+						cell.Status.Hosts = append(cell.Status.Hosts, computev1alpha1.CellHost{Name: host(i + 1), UID: cell.UID, Addresses: []string{a}})
+					}
+					g.Expect(k8sClient.Status().Update(ctx, cell)).To(Succeed())
+				}).Should(Succeed())
+			}
+			hosts(cc, address(1), address(2), address(9))
+			hosts(healthy, address(9))
+			place(cc)
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1), address(3)).WithState(runtimev1alpha1.InstanceStateRunning))
+			loss := "loss-" + ns.Name
+			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
+			Eventually(func(g Gomega) {
+				c := recoveryOf(g, m)
+				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingExclusion))
+				g.Expect(c.Message).To(ContainSubstring(loss))
+			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				noFence(g, "web.e1")
+				g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive), "nothing is decided yet")
+			}).WithTimeout(time.Second).Should(Succeed())
+
+			testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
+				g.Expect(f.Spec.HostAddresses).To(ConsistOf(address(1), address(2), address(3)), "less the one a healthy cell's host has")
+			}).Should(Succeed())
+			movedOn(m, vol, 1)
+		})
+
+		It("follows the class's policy: Manual ends nothing, and Wait takes no epoch, until the operator asks", func() {
+			lose := func() {
+				active(1)
+				cc := testenv.CreateCell(ctx, k8sClient, "policy-"+ns.Name, nil)
+				place(cc)
+				testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-"+ns.Name, time.Now().Add(time.Second))
+				testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, "loss-"+ns.Name)
+			}
+			awaitsOperator := func(m *computev1alpha1.Machine) {
+				Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator)) }).Should(Succeed())
+			}
+			m, vol := machineOf("delegated-manual")
+			lose()
+			awaitsOperator(m)
+			Consistently(func(g Gomega) {
+				noFence(g, "web.e1")
+				g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+			}).WithTimeout(time.Second).Should(Succeed())
+			annotate(m, "1")
+			movedOn(m, vol, 1)
+
+			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
+			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			m, vol = machineOf("delegated-careful")
+			lose()
+			inPhase(1, runtimev1alpha1.DelegationPhaseRevoked)
+			awaitsOperator(m)
+			Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
+			annotate(m, "1")
+			movedOn(m, vol, 1)
+		})
+
+		It("holds the operator's order, and a Fence decided before the loss, until the exclusion is confirmed", func() {
+			m, vol := machine()
+			active(1)
+			cc := testenv.CreateCell(ctx, k8sClient, "hold-"+ns.Name, nil)
+			place(cc)
+			loss := "loss-" + ns.Name
+			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
+			annotate(m, "1")
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingExclusion)) }).Should(Succeed())
+			Expect(assignment(Default, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+			// Revoking was written before the cell was lost, the Fence was not.
+			writes(func(d *runtimev1alpha1.InstanceDelegationStatus) {
+				d.Phase, d.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonManual
+			})
+			Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(time.Second).Should(Succeed())
+			testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
+			movedOn(m, vol, 1)
+			Expect(fenceOf(Default, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+		})
+
+		It("is resumed from Revoking alone when the cell came back before the Fence was made", func() {
+			m, vol := machine()
+			active(1)
+			cc := testenv.CreateCell(ctx, k8sClient, "back-"+ns.Name, nil)
+			place(cc)
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)))
+			writes(func(d *runtimev1alpha1.InstanceDelegationStatus) {
+				d.Phase, d.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonCellLost
+			})
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "its hosts are alive")
+			}).Should(Succeed())
+			movedOn(m, vol, 1)
+		})
+	})
+
+	It("is resumed after Revoked, and waits there while it cannot be delegated again", func() {
+		m, vol := machine()
+		active(1)
+		delegates.Says(ctx, "dnet", false, true)
+		DeferCleanup(func() { delegates.Says(ctx, "dnet", true, true) })
+		annotate(m, "1")
+		inPhase(1, runtimev1alpha1.DelegationPhaseRevoked)
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionDelegationReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation))
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed(), "no fall-back to an undelegated epoch")
+		delegates.Says(ctx, "dnet", true, true)
+		movedOn(m, vol, 1)
+	})
+
+	It("goes by a Fence made by hand that ends above its record, and by no other", func() {
+		m, vol := machine()
+		a := active(1)
+		byHand := func(assignment runtimev1alpha1.AssignmentReference) *runtimev1alpha1.Fence {
+			return &runtimev1alpha1.Fence{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1", Labels: map[string]string{
+					runtimev1alpha1.LabelMachine: "web", runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: "1"}},
+				Spec: runtimev1alpha1.FenceSpec{
+					MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: m.UID}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonManual,
+					DelegatedUpToEpoch: 1 + w, BurnedUpToEpoch: 5000, AssignmentRef: &assignment,
+					Network: &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: 5000, Interfaces: []string{"eth0"},
+						Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "dnet", Interfaces: []string{"eth0"}}}},
+					Volumes:   []runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, Pool: "dpool", UpToEpoch: 7000}},
+					Enforcers: []string{"dnet", poolEnforcer},
+				},
+			}
+		}
+		other := byHand(runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: "another"})
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		inPhase(1, runtimev1alpha1.DelegationPhaseRevoking)
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
+			g.Expect(c.Message).To(ContainSubstring("it is not of assignment " + string(a.UID)))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
+
+		// The controller makes its own once the name is free: either ends it.
+		Expect(k8sClient.Delete(ctx, other)).To(Succeed())
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, byHand(runtimev1alpha1.AssignmentReference{Name: "web.e1", UID: a.UID})))).To(Succeed())
+		movedOn(m, vol, 1)
+	})
+
+	It("refuses the late writes of a deposed controller", func() {
+		hold(testenv.StepFence(poolEnforcer))
+		m, _ := machine()
+		read := active(1)
+		annotate(m, "1")
+		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed())
+		frozen := assignment(Default, 1)
+
+		late := func(change func(*runtimev1alpha1.InstanceDelegationStatus)) error {
+			return records().Update(ctx, read.DeepCopy(), change)
+		}
+		Expect(late(func(d *runtimev1alpha1.InstanceDelegationStatus) {
+			d.Phase, d.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonMigration
+		})).To(Satisfy(apierrors.IsConflict), "another end of it")
+		Expect(late(func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Subjects = nil })).To(Satisfy(apierrors.IsConflict), "a shorter record")
+		Expect(late(func(d *runtimev1alpha1.InstanceDelegationStatus) {
+			d.Subjects.Volumes = append(d.Subjects.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: "late", Pool: "dpool", UpToEpoch: 1 + w})
+		})).To(Satisfy(apierrors.IsConflict), "an addition")
+		Expect(k8sClient.Create(ctx, lifecycle.DelegationFenceFor(m, frozen, nil))).To(Satisfy(apierrors.IsAlreadyExists), "a second Fence")
+		Expect(instance.RecordOf(assignment(Default, 1))).To(Equal(instance.RecordOf(frozen)))
+	})
+
+	Describe("a planned move", func() {
+		It("stops it first, then fences it, and goes on at the next range", func() {
+			m, vol := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
+			to := testenv.CreateCell(ctx, k8sClient, "to-"+ns.Name, nil)
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateRunning))
+			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			Eventually(func(g Gomega) { g.Expect(assignment(g, 1).Spec.Power).To(Equal(runtimev1alpha1.PowerOff)) }).Should(Succeed())
+			noFence(Default, "web.e1")
+			Expect(assignment(Default, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive), "it may still be given up")
+			st := expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "live refused")
+			Expect(st.TargetEpoch).To(Equal(1 + w + 1))
+
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped))
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
+				g.Expect(f.Spec.DelegatedUpToEpoch).To(Equal(1 + w))
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty())
+			}).Should(Succeed())
+			movedOn(m, vol, 1)
+			a := assignment(Default, 1+w+1)
+			Expect(a.Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff))
+			Expect(a.Spec.PreviousCellRef).To(Equal(&runtimev1alpha1.CellObjectReference{Name: to.Name, UID: to.UID}))
+			asBroker(a.Name, runtimeac.MachineInstanceStatus().WithState(runtimev1alpha1.InstanceStateRunning))
+			expectMigration(m, computev1alpha1.ReasonSucceeded, "")
+		})
+
+		It("is given up before the stop is over, and burns only its target epoch", func() {
+			m, _ := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "stay-"+ns.Name, nil))
+			annotateMigrate(m, "1", nil)
+			expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "")
+			annotateMigrate(m, "", nil)
+			expectMigration(m, computev1alpha1.ReasonRolledBack, "")
+			Eventually(func(g Gomega) { g.Expect(assignment(g, 1).Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff)) }).Should(Succeed())
+			noFence(Default, "web.e1")
+			active(1)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			Expect(lifecycle.NextEpoch(m)).To(Equal(1 + w + 2))
+		})
+	})
+
+	Describe("its deletion", func() {
+		It("releases every base grant, without a Fence, and is gone only then", func() {
+			hold(testenv.StepRelease)
+			m, vol := machine()
+			active(1)
+			for _, g := range []client.Object{&runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}} {
+				name := "web.e1.root"
+				if _, ok := g.(*runtimev1alpha1.NetworkAttachment); ok {
+					name = "web.e1.eth0"
+				}
+				Expect(k8sClient.Get(ctx, key(name), g)).To(Succeed())
+				holdAsBroker(g)
+			}
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			a := inPhase(1, runtimev1alpha1.DelegationPhaseRevoking)
+			Expect(a.Status.Delegation.RevokeReason).To(BeEmpty())
+			Expect(a.DeletionTimestamp).NotTo(BeNil(), "its deletion is what stops the machine")
+			Consistently(func(g Gomega) {
+				noFence(g, "web.e1")
+				g.Expect(instance.RecordOf(assignment(g, 1))).To(HaveLen(2))
+				g.Expect(k8sClient.Get(ctx, key("web"), &computev1alpha1.Machine{})).To(Succeed())
+			}).WithTimeout(time.Second).Should(Succeed())
+
+			By("the cell letting go of both, and one backend releasing its own")
+			for name, g := range map[string]client.Object{"web.e1.root": &runtimev1alpha1.VolumeAttachment{}, "web.e1.eth0": &runtimev1alpha1.NetworkAttachment{}} {
+				Eventually(func(g2 Gomega) {
+					g2.Expect(k8sClient.Get(ctx, key(name), g)).To(Succeed())
+					g2.Expect(g.GetDeletionTimestamp()).NotTo(BeNil())
+					controllerutil.RemoveFinalizer(g, runtimev1alpha1.FinalizerBroker)
+					g2.Expect(k8sClient.Update(ctx, g, client.FieldOwner(broker.FieldManager))).To(Succeed())
+				}).Should(Succeed())
+			}
+			spec := ns.Name
+			delegates.Hold(func(s testenv.DelegateStep, obj client.Object) bool {
+				_, isVolume := obj.(*runtimev1alpha1.VolumeAttachment)
+				return s == testenv.StepRelease && obj.GetNamespace() == spec && isVolume
+			})
+			Eventually(func(g Gomega) {
+				g.Expect(instance.RecordOf(assignment(g, 1))).To(Equal([]instance.Subject{{VolumeUID: vol.UID, Pool: "dpool", UpToEpoch: 1 + w}}))
+			}).Should(Succeed())
+			Expect(assignment(Default, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseRevoking), "partly released is not revoked")
+			release()
+			gone()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed(), "the volume is kept")
+		})
+
+		It("releases a recorded subject whose grant was never created", func() {
+			m, _ := machine()
+			data := newVolume("data")
+			active(1)
+			hold(testenv.StepRelease)
+			// A pass that recorded data stopped before its grant, and then the
+			// record was frozen: the entry is all there is of it.
+			writes(func(d *runtimev1alpha1.InstanceDelegationStatus) {
+				d.Phase = runtimev1alpha1.DelegationPhaseRevoking
+				d.Subjects.Volumes = append(d.Subjects.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: data.UID, Pool: "dpool", UpToEpoch: 1 + w})
+			})
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			name := "web.e1." + string(data.UID)
+			va := &runtimev1alpha1.VolumeAttachment{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, key(name), va)).To(Succeed())
+				g.Expect(va.DeletionTimestamp).NotTo(BeNil())
+				g.Expect(va.Finalizers).To(ConsistOf(storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerDelegation))
+			}).Should(Succeed())
+			release()
+			gone(name)
+		})
+
+		It("fences what is left once the cell is Lost and its exclusion confirmed", func() {
+			m, vol := machine()
+			active(1)
+			cc := testenv.CreateCell(ctx, k8sClient, "dead-"+ns.Name, nil)
+			place(cc)
+			va := &runtimev1alpha1.VolumeAttachment{}
+			Expect(k8sClient.Get(ctx, key("web.e1.root"), va)).To(Succeed())
+			holdAsBroker(va)
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(instance.RecordOf(assignment(g, 1))).To(Equal([]instance.Subject{{VolumeUID: vol.UID, Pool: "dpool", UpToEpoch: 1 + w}}))
+			}).Should(Succeed())
+			loss := "loss-" + ns.Name
+			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingExclusion)) }).Should(Succeed())
+			noFence(Default, "web.e1")
+			hold(testenv.StepFence(poolEnforcer))
+			testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
+				g.Expect(f.Spec.Network).To(BeNil(), "the interface was released")
+				g.Expect(f.Spec.Volumes).To(HaveLen(1))
+				g.Expect(assignment(g, 1).Status.Delegation.RevokeReason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
+			}).Should(Succeed())
+			release()
+			gone()
+		})
+	})
+
+	It("moves on when only its assignment is deleted: released, not fenced", func() {
+		m, vol := machine()
+		a := active(1)
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		movedOn(m, vol, 1)
+		noFence(Default, "web.e1")
+	})
+
+	It("lets go of base grants whose assignment is gone", func() {
+		hold(testenv.StepRelease)
+		m, _ := machine()
+		a := active(1)
+		annotate(m, "1")
+		active(1 + w + 1)
+
+		By("the ended assignment going while its grants are held")
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+			g.Expect(a.DeletionTimestamp).NotTo(BeNil())
+			g.Expect(a.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation), "held by its grants")
+			a.Finalizers = nil
+			g.Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), a).Should(Satisfy(apierrors.IsNotFound))
+		release()
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("leaves its host to its cell", func() {
+		m, _ := machine()
+		active(1)
+		cc := testenv.CreateCell(ctx, k8sClient, "hosts-"+ns.Name, nil)
+		place(cc)
+		a := assignment(Default, 1)
+		reports := func(t, reason string) *metav1ac.ConditionApplyConfiguration {
+			return metav1ac.Condition().WithType(t).WithStatus(metav1.ConditionTrue).WithReason(reason).WithMessage("host " + host(1)).
+				WithObservedGeneration(a.Generation).WithLastTransitionTime(metav1.Now())
+		}
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)).
+			WithState(runtimev1alpha1.InstanceStateRunning).
+			WithExecution(runtimeac.InstanceExecution().WithEpoch(3)).
+			WithConditions(reports(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
+				reports(runtimev1alpha1.ConditionMigrationRequested, "HostDraining")))
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.ExecutionEpoch).To(Equal(int64(3)))
+			g.Expect(got.Status.Host).To(Equal(host(1)))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			noFence(g, "web.e1")
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
+			g.Expect(got.Status.Migration).To(BeNil())
+			g.Expect(meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionRecovery)).To(BeNil())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		By("its next assignment, which reports no execution yet")
+		annotate(m, "1")
+		active(1 + w + 1)
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.ExecutionEpoch).To(BeZero())
+		}).Should(Succeed())
+	})
+
+	It("refuses to migrate live, or to a host, and says why", func() {
+		m, _ := machine()
+		active(1)
+		place(testenv.CreateCell(ctx, k8sClient, "live-"+ns.Name, nil))
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: string(computev1alpha1.MigrationModeLive)})
+		expectMigration(m, computev1alpha1.ReasonBlocked, "Live was asked for, but the Machine is delegated to its cell")
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateHost: host(2)})
+		expectMigration(m, computev1alpha1.ReasonBlocked, "which picks the host")
+		Expect(assignment(Default, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+		Expect(epochOf(Default, m)).To(Equal(int64(1)))
+	})
+
+	It("is a matter of its class: any other Machine is recovered as before", func() {
+		m := newMachine("small")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.DelegatedUpToEpoch).To(BeZero())
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+		got := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		Expect(got.Status.DelegatedUpToEpoch).To(BeZero())
+	})
+})

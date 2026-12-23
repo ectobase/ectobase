@@ -151,6 +151,17 @@ func IsBaseGrant(grant client.Object) bool {
 	return false
 }
 
+// AssignmentOf is the assignment, by name and UID, a base grant belongs to.
+func AssignmentOf(grant client.Object) (string, types.UID) {
+	switch g := grant.(type) {
+	case *runtimev1alpha1.VolumeAttachment:
+		return g.Spec.InstanceName, g.Spec.InstanceUID
+	case *runtimev1alpha1.NetworkAttachment:
+		return g.Spec.InstanceName, g.Spec.InstanceUID
+	}
+	return "", ""
+}
+
 // GrantConditions are the conditions of a grant.
 func GrantConditions(grant client.Object) []metav1.Condition {
 	switch g := grant.(type) {
@@ -273,7 +284,7 @@ func (r Records) Settle(ctx context.Context, a *runtimev1alpha1.MachineInstance,
 		of[record[i]] = append(of[record[i]], g)
 	}
 	for _, g := range strays {
-		if err := r.letGo(ctx, g); err != nil {
+		if err := r.LetGo(ctx, g); err != nil {
 			return nil, nil, err
 		}
 		left = append(left, g)
@@ -309,7 +320,7 @@ func (r Records) Settle(ctx context.Context, a *runtimev1alpha1.MachineInstance,
 			return nil, nil, err
 		}
 		for _, g := range released {
-			if err := r.letGo(ctx, g); err != nil {
+			if err := r.LetGo(ctx, g); err != nil {
 				return nil, nil, err
 			}
 			left = append(left, g)
@@ -318,9 +329,9 @@ func (r Records) Settle(ctx context.Context, a *runtimev1alpha1.MachineInstance,
 	return a, left, nil
 }
 
-// letGo ends a base grant no entry stands for: it is deleted, by its UID, and
+// LetGo ends a base grant no entry stands for: it is deleted, by its UID, and
 // FinalizerDelegation goes once the provider released it.
-func (r Records) letGo(ctx context.Context, g client.Object) error {
+func (r Records) LetGo(ctx context.Context, g client.Object) error {
 	if g.GetDeletionTimestamp().IsZero() {
 		return r.delete(ctx, g)
 	}

@@ -86,6 +86,10 @@ type Reconciler struct {
 	AdvanceBackoff, MaxAdvanceBackoff time.Duration
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// LeaseNamespace holds the provider Leases, by which a provider runs: a
+	// delegated Machine's next epoch needs its providers. Default
+	// runtimev1alpha1.DefaultProviderLeaseNamespace.
+	LeaseNamespace string
 
 	// PrepareTimeout is how long a live target may take to report its
 	// endpoint, MigrationTimeout how long a live attempt may take, and
@@ -101,6 +105,10 @@ type Reconciler struct {
 	// its cache may not show yet, by Machine UID (see pendingDrains).
 	mu          sync.Mutex
 	drainStarts map[types.UID]drainStart
+
+	// ineligible says why a Machine cannot be delegated at an epoch
+	// (instance.Reconciler.Ineligible).
+	ineligible func(context.Context, *computev1alpha1.Machine, int64) (*metav1.Condition, error)
 }
 
 // Reconcile drives one Machine at its current epoch N, one step per pass:
@@ -124,6 +132,8 @@ type Reconciler struct {
 // attempt in progress is driven (see migrate), a recovery trigger of its
 // source rolling it back first; a new attempt starts only while nothing
 // recovers the epoch.
+//
+// A delegated Machine is handled by reconcileDelegated instead.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	m := &computev1alpha1.Machine{}
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
@@ -134,12 +144,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if held {
+		left, err := r.releaseStrays(ctx, req.NamespacedName, "")
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if held || left {
 			return ctrl.Result{RequeueAfter: staleRetry}, nil
 		}
 		return ctrl.Result{}, nil
 	}
 	if _, err := r.releaseOrphans(ctx, req.NamespacedName, m.UID); err != nil {
+		return ctrl.Result{}, err
+	}
+	if _, err := r.releaseStrays(ctx, req.NamespacedName, m.UID); err != nil {
 		return ctrl.Result{}, err
 	}
 	if !m.DeletionTimestamp.IsZero() {
@@ -159,6 +176,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		} else if err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+
+	if err := r.releaseEnded(ctx, m); err != nil {
+		return ctrl.Result{}, err
+	}
+	if instance.Delegated(m) {
+		return r.reconcileDelegated(ctx, m)
 	}
 
 	epoch := m.Status.Epoch
@@ -976,10 +1000,27 @@ func (r *Reconciler) holdDeletion(ctx context.Context, m *computev1alpha1.Machin
 // completed covers nothing: what it would have fenced is released by its
 // cell, as without a Fence. The Fences are released even when m no longer
 // carries FinalizerRelease.
+//
+// A delegated Machine is held until every one of its delegations is Revoked
+// and released: nothing ends one after it is gone but releaseStrays.
 func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
+	none, end := true, endState{}
+	if m.Status.DelegatedUpToEpoch > 0 { // ever delegated
+		var err error
+		if none, end, err = r.endAssignments(ctx, m); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	_, held, err := r.releaseFenced(ctx, m, true)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if !none {
+		res, err := r.showEnding(ctx, m, end)
+		if err == nil && res.IsZero() && held {
+			res.RequeueAfter = staleRetry
+		}
+		return res, err
 	}
 	if held {
 		ctrl.LoggerFrom(ctx).Info("waiting for the release of the fenced grants before the Machine goes")
@@ -1017,6 +1058,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
 		r.Recorder = mgr.GetEventRecorder(FieldManager)
 	}
+	r.ineligible = (&instance.Reconciler{Client: r.Client, APIReader: r.APIReader, LeaseNamespace: r.LeaseNamespace}).Ineligible
 	toMachine := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		name := obj.GetLabels()[runtimev1alpha1.LabelMachine]
 		if name == "" {

@@ -108,6 +108,7 @@ func main() {
 		MigrationTimeout:   c.migrationTimeout,
 		OfflineStopTimeout: c.offlineStopTimeout,
 		DrainConcurrency:   c.drainConcurrency,
+		LeaseNamespace:     c.providerLeaseNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up the lifecycle controller")
 		os.Exit(1)
