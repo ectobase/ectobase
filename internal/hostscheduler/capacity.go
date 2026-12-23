@@ -183,13 +183,18 @@ func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease,
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,
-// Active or a migration target, and not terminating, and every grant it
-// names must have a Ready copy: a network grant at the instance's epoch and
-// owned by the instance (see grantOf), a volume grant for this instance (see
-// volumeReadyFor). nets and vols hold the grant copies by name.
+// Active, a migration target or an execution (never an assignment), and not
+// terminating, and every grant it names must have a Ready copy: a network
+// grant at the instance's epoch and owned by the instance (see grantOf), a
+// volume grant for this instance (see volumeReadyFor). nets and vols hold the
+// grant copies by name.
 func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
-	if inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() ||
-		(inst.Spec.Role != runtimev1alpha1.RoleActive && inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget) {
+	switch inst.Spec.Role {
+	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleMigrationTarget, runtimev1alpha1.RoleExecution:
+	default:
+		return false
+	}
+	if inst.Spec.HostRef != nil || !inst.DeletionTimestamp.IsZero() {
 		return false
 	}
 	for _, iface := range inst.Spec.Interfaces {
@@ -425,6 +430,11 @@ func RejectedHint(inst *runtimev1alpha1.MachineInstance, cell string) string {
 	rejected := RejectedHosts(inst)
 	if rejected.Len() == 0 {
 		return ""
+	}
+	if inst.Spec.Role == runtimev1alpha1.RoleExecution {
+		// Its epoch is the cell's: the Machine's annotation cannot name it.
+		return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to cell %s",
+			strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, cell)
 	}
 	return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to cell %s, or annotate the Machine %s=%d to move it to a new epoch",
 		strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, cell, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)

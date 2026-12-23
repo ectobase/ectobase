@@ -1,0 +1,233 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package hostscheduler
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+)
+
+// placeable is the execution web.e6 of the assignment web.e5, with what it is
+// placed on: the assignment's copy, Active, whose current execution it is,
+// and its Ready grants.
+type placeable struct {
+	asg, x *runtimev1alpha1.MachineInstance
+	disk   *runtimev1alpha1.VolumeAttachment
+	eth0   *runtimev1alpha1.NetworkAttachment
+}
+
+func newPlaceable() *placeable {
+	labels := map[string]string{storagev1alpha1.LabelVolumeUID: "v1"}
+	owner := []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: "web.e6", UID: "x-uid", Controller: ptr.To(true)}}
+	base := func(grant types.UID) *runtimev1alpha1.GrantAssignmentReference {
+		return &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "c-asg", GrantUID: grant}
+	}
+	machine := runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}
+	return &placeable{
+		asg: &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e5", UID: "copy-uid", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "c-asg"}},
+			Spec:       runtimev1alpha1.MachineInstanceSpec{MachineRef: machine, Epoch: 5, Role: runtimev1alpha1.RoleAssignment},
+			Status: runtimev1alpha1.MachineInstanceStatus{Delegation: &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseActive},
+				Execution: &runtimev1alpha1.InstanceExecution{Epoch: 6, Subjects: &runtimev1alpha1.DelegatedSubjects{
+					Volumes: []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 8}},
+					Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}}}},
+		x: &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e6", UID: "x-uid"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: machine, Epoch: 6, Role: runtimev1alpha1.RoleExecution,
+				AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "c-asg"},
+				Interfaces:    []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e6.eth0"}},
+				Volumes:       []runtimev1alpha1.InstanceVolume{{Name: "disk", AttachmentName: "web.e6.disk"}}}},
+		disk: &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e6.disk", UID: "x-disk", Labels: labels, OwnerReferences: owner},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web.e6", InstanceUID: "x-uid", Volume: "disk", Epoch: 8, Mode: runtimev1alpha1.GrantModeActive,
+				AssignmentRef: base("c-disk"), StorageProviderRef: &runtimev1alpha1.StorageProviderReference{Name: "ssd", UID: "pool-uid"}},
+			Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady}},
+		eth0: &runtimev1alpha1.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e6.eth0", UID: "x-eth0", OwnerReferences: owner},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e6", InstanceUID: "x-uid", Interface: "eth0", Epoch: 6, Mode: runtimev1alpha1.GrantModeActive,
+				AssignmentRef: base("c-eth0"), PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}},
+			Status: runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady}},
+	}
+}
+
+// stored is a client of a cell that holds p, whose reads go through get.
+func (p *placeable) stored(t *testing.T, get func(client.ObjectKey, client.Object) error) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	b := fake.NewClientBuilder().WithScheme(scheme)
+	for _, o := range []client.Object{p.asg, p.x} {
+		b = b.WithObjects(o)
+	}
+	if p.disk != nil {
+		b = b.WithObjects(p.disk)
+	}
+	if p.eth0 != nil {
+		b = b.WithObjects(p.eth0)
+	}
+	return b.WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if get != nil {
+			if err := get(key, obj); err != nil {
+				return err
+			}
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}}).Build()
+}
+
+// TestCheckExecution: an execution is placed on the evidence of its
+// assignment and its grants, as the cell holds them now; what is missing is a
+// refusal that waits for the event that brings it, not an error.
+func TestCheckExecution(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*placeable)
+		why    string // "" placed
+	}{
+		"all of it":                             {func(*placeable) {}, ""},
+		"the assignment is not Active yet":      {func(p *placeable) { p.asg.Status.Delegation = nil }, "is not Active"},
+		"the delegation is being revoked":       {func(p *placeable) { p.asg.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking }, "is not Active"},
+		"another assignment under its name":     {func(p *placeable) { p.asg.Labels[runtimev1alpha1.LabelCentralUID] = "c-other" }, "no copy of the assignment"},
+		"its epoch is frozen":                   {func(p *placeable) { p.asg.Status.Execution.FenceReason = runtimev1alpha1.FenceReasonHostLost }, "is frozen"},
+		"the next epoch is current":             {func(p *placeable) { p.asg.Status.Execution.Epoch = 7 }, "not the current execution"},
+		"no volume grant":                       {func(p *placeable) { p.disk = nil }, "has no grant"},
+		"no network grant":                      {func(p *placeable) { p.eth0 = nil }, "has no grant"},
+		"a volume grant that is not Ready":      {func(p *placeable) { p.disk.Status.Phase = runtimev1alpha1.GrantPhasePending }, "is not Ready"},
+		"a network grant that is not Ready":     {func(p *placeable) { p.eth0.Status.Phase = runtimev1alpha1.GrantPhasePending }, "is not Ready"},
+		"a volume grant at a later epoch":       {func(p *placeable) { p.disk.Spec.Epoch = 9 }, "has no volume v1 of pool ssd at epoch 9"},
+		"a network grant at an earlier epoch":   {func(p *placeable) { p.eth0.Spec.Epoch = 5 }, "has no interface eth0 of plugin evpn at epoch 5"},
+		"a volume that the record leaves out":   {func(p *placeable) { p.asg.Status.Execution.Subjects.Volumes = nil }, "has no volume v1"},
+		"the assignment is being deleted":       {func(p *placeable) { p.asg.DeletionTimestamp, p.asg.Finalizers = ptr.To(metav1.Now()), []string{"x/y"} }, "is being deleted"},
+		"the execution itself is being deleted": {func(p *placeable) { p.x.DeletionTimestamp, p.x.Finalizers = ptr.To(metav1.Now()), []string{"x/y"} }, "is being deleted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPlaceable()
+			cached := p.stored(t, func(key client.ObjectKey, _ client.Object) error {
+				return errors.New("read from the cache: " + key.Name)
+			})
+			tc.change(p)
+			live := p.stored(t, func(_ client.ObjectKey, obj client.Object) error {
+				if _, ok := obj.(*runtimev1alpha1.CellIdentity); ok {
+					t.Error("the cell's execution authority was read for an execution")
+				}
+				return nil
+			})
+			err := (&Reconciler{Client: cached, APIReader: live}).checkExecution(t.Context(), p.x)
+			refusal, refused := errors.AsType[*placementRefusal](err)
+			switch {
+			case tc.why == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.why == "":
+			case !refused || !strings.Contains(refusal.why, tc.why):
+				t.Fatalf("answer %v, want a refusal with %q", err, tc.why)
+			case refusal.reason != runtimev1alpha1.ReasonPending || refusal.retry != 0:
+				t.Fatalf("refused for %s, again after %v; want %s, on an event", refusal.reason, refusal.retry, runtimev1alpha1.ReasonPending)
+			}
+		})
+	}
+}
+
+// TestCheckExecutionReadFails: a read that failed says nothing of the
+// evidence; it is an error, which is tried again.
+func TestCheckExecutionReadFails(t *testing.T) {
+	for _, name := range []string{"web.e5", "web.e6.disk", "web.e6.eth0"} {
+		away := errors.New("the cell is away")
+		p := newPlaceable()
+		r := &Reconciler{Client: p.stored(t, func(key client.ObjectKey, _ client.Object) error {
+			if key.Name == name {
+				return away
+			}
+			return nil
+		})}
+		err := r.checkExecution(t.Context(), p.x)
+		if _, refused := errors.AsType[*placementRefusal](err); refused || !errors.Is(err, away) {
+			t.Errorf("reading %s fails: %v, want that error", name, err)
+		}
+	}
+}
+
+// TestOnlyExecutionsOfADelegatedMachineAreBindable: never its assignment,
+// whatever its grants are.
+func TestOnlyExecutionsOfADelegatedMachineAreBindable(t *testing.T) {
+	p := newPlaceable()
+	nets, vols := map[string]*runtimev1alpha1.NetworkAttachment{"web.e6.eth0": p.eth0}, map[string]*runtimev1alpha1.VolumeAttachment{"web.e6.disk": p.disk}
+	if !Bindable(p.x, nets, vols) {
+		t.Error("an execution with Ready grants is not bindable")
+	}
+	if Bindable(p.asg, nil, nil) {
+		t.Error("an assignment without grants is bindable")
+	}
+	p.x.Spec.Role = runtimev1alpha1.RoleAssignment
+	if Bindable(p.x, nets, vols) {
+		t.Error("an assignment with Ready grants is bindable")
+	}
+}
+
+// TestRejectedHintOfAnExecution names no annotation that would not help it.
+func TestRejectedHintOfAnExecution(t *testing.T) {
+	p := newPlaceable()
+	p.x.Annotations = map[string]string{runtimev1alpha1.AnnotationRejectedHosts: "h1"}
+	if hint := RejectedHint(p.x, "cell-a"); !strings.Contains(hint, "h1") || strings.Contains(hint, "annotate") {
+		t.Errorf("hint %q", hint)
+	}
+}
+
+// TestCurrentExecution: a change of an assignment's copy brings the execution
+// it records, and no other copy brings one.
+func TestCurrentExecution(t *testing.T) {
+	p := newPlaceable()
+	if got := currentExecution(t.Context(), p.asg); len(got) != 1 || got[0].Name != "web.e6" || got[0].Namespace != "t" {
+		t.Errorf("requests %v, want t/web.e6", got)
+	}
+	p.asg.Status.Execution = nil
+	if got := append(currentExecution(t.Context(), p.asg), currentExecution(t.Context(), p.x)...); len(got) != 0 {
+		t.Errorf("requests %v, want none", got)
+	}
+}
+
+// TestAGrantIsLabelledAfterItsBinding: an execution's grant gets the label of
+// its host, which shows it to that host, only once the cell recorded this
+// binding on it.
+func TestAGrantIsLabelledAfterItsBinding(t *testing.T) {
+	host := runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid"}
+	bound := runtimev1alpha1.HostBinding{Revision: 1, HostRef: host, InstanceUID: "x-uid", MachineEpoch: 6}
+	for name, tc := range map[string]struct {
+		change func(*runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding
+		want   bool
+	}{
+		"recorded":            {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { return b }, true},
+		"not recorded":        {func(*runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { return nil }, false},
+		"another host's":      {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { b.HostRef.UID = "h2-uid"; return b }, false},
+		"another execution's": {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { b.InstanceUID = "before"; return b }, false},
+		"another epoch's":     {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { b.MachineEpoch = 5; return b }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPlaceable()
+			p.disk.Status.HostBinding, p.eth0.Status.HostBinding = tc.change(bound.DeepCopy()), tc.change(bound.DeepCopy())
+			for _, g := range []client.Object{p.disk, p.eth0} {
+				if got := bindingRecorded(g, p.x, host); got != tc.want {
+					t.Errorf("%s: %t, want %t", g.GetName(), got, tc.want)
+				}
+			}
+		})
+	}
+	if bindingRecorded(&corev1.Pod{}, newPlaceable().x, host) {
+		t.Error("an object that is no grant has a binding")
+	}
+}

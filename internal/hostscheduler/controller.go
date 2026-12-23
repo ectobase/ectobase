@@ -216,10 +216,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
 		}
 		placed, err := r.place(ctx, inst, name, nets)
-		if refused, ok := errors.AsType[*authorityRefusal](err); ok {
+		if refused, ok := errors.AsType[*placementRefusal](err); ok {
 			// Nothing is rejected or released: it is tried again.
-			return ctrl.Result{RequeueAfter: authorityRetry}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse,
-				runtimev1alpha1.ReasonAuthorityUnavailable, "no host is reserved or bound: "+refused.why)
+			return ctrl.Result{RequeueAfter: refused.retry}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse,
+				refused.reason, "no host is reserved or bound: "+refused.why)
 		}
 		switch {
 		case err != nil:
@@ -400,7 +400,9 @@ func (r *Reconciler) setInterfacesReserved(ctx context.Context, inst *runtimev1a
 }
 
 // place reserves inst on host's record and binds it there (design §4.4
-// steps 3 to 8). It reports false when host is to be left out for the
+// steps 3 to 8), each of the two on what it runs on, read past the cache: the
+// cell's execution authority, or an execution's assignment and grants
+// (checkExecution). It reports false when host is to be left out for the
 // pass: its record or Host, read uncached, do not take the reservation, or
 // the cell refused it (403). A changed instance, or a bind the cell
 // refused for its revision (409), ends the pass without an error: the
@@ -409,8 +411,11 @@ func (r *Reconciler) setInterfacesReserved(ctx context.Context, inst *runtimev1a
 func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string, nets map[string]*runtimev1alpha1.NetworkAttachment) (bool, error) {
 	// The authority is read before the instance: a copy the broker deleted
 	// before it renewed the authority reads as deleted below.
-	if err := r.checkAuthority(ctx); err != nil {
-		return true, err
+	execution := inst.Spec.Role == runtimev1alpha1.RoleExecution
+	if !execution {
+		if err := r.checkAuthority(ctx); err != nil {
+			return true, err
+		}
 	}
 	fresh := &runtimev1alpha1.MachineInstance{}
 	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(inst), fresh); err != nil {
@@ -418,6 +423,11 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 	}
 	if fresh.UID != inst.UID || fresh.Spec.HostRef != nil || !fresh.DeletionTimestamp.IsZero() {
 		return true, nil // gone, or bound: the sticky path takes it from here
+	}
+	if execution {
+		if err := r.checkExecution(ctx, fresh); err != nil {
+			return true, err
+		}
 	}
 	entry, ok := r.entryOf(fresh, nets)
 	if !ok {
@@ -432,6 +442,8 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 			// again, and that pass reserves it as it is then.
 			return true, nil
 		}
+		// An execution frozen or revoked since is refused by the check above
+		// for the next host, or in the pass that the change enqueues.
 		logf.FromContext(ctx).Info("the cell refused the reservation; leaving the host out for this pass", "host", host, "reason", err.Error())
 		return false, nil
 	case err != nil:
@@ -442,12 +454,25 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 	// Bound, the copy may start: the authority is checked again. A
 	// refused binding leaves the entry Reserved, for the next pass to
 	// refresh or the record's reconcile to release.
-	if err := r.checkAuthority(ctx); err != nil {
+	check := func() error {
+		if execution {
+			return r.checkExecution(ctx, fresh)
+		}
+		return r.checkAuthority(ctx)
+	}
+	if err := check(); err != nil {
 		return true, err
 	}
 	if err := r.bind(ctx, fresh, *ref); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return true, nil // the entry stays Reserved; the change enqueues inst again
+		}
+		if execution && apierrors.IsForbidden(err) {
+			// The cell asks the same evidence again: frozen or revoked
+			// between the check and the binding.
+			if refused := r.checkExecution(ctx, fresh); refused != nil {
+				return true, refused
+			}
 		}
 		return true, err
 	}
@@ -464,13 +489,19 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 // execution authority refused is looked at again.
 const authorityRetry = 5 * time.Second
 
-// authorityRefusal is a reservation or binding the cell's execution
-// authority refused (M2): why says why.
-type authorityRefusal struct{ why string }
+// placementRefusal is a reservation or binding that what the instance runs on
+// refused: the cell's execution authority (M2), or, for an execution, its
+// assignment and grants (checkExecution). reason and why are for its
+// HostScheduled condition; retry is how soon it is looked at again, 0 when an
+// event says that it may have changed.
+type placementRefusal struct {
+	reason, why string
+	retry       time.Duration
+}
 
-func (a *authorityRefusal) Error() string { return a.why }
+func (p *placementRefusal) Error() string { return p.why }
 
-// checkAuthority returns an *authorityRefusal unless the cell holds valid
+// checkAuthority returns a *placementRefusal unless the cell holds valid
 // execution authority now, read past every cache.
 func (r *Reconciler) checkAuthority(ctx context.Context) error {
 	gate := r.Authority
@@ -485,7 +516,7 @@ func (r *Reconciler) checkAuthority(ctx context.Context) error {
 		return err
 	}
 	if why != "" {
-		return &authorityRefusal{why: why}
+		return &placementRefusal{reason: runtimev1alpha1.ReasonAuthorityUnavailable, why: why, retry: authorityRetry}
 	}
 	return nil
 }
@@ -824,6 +855,9 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 			// No NIC slot yet (G-label refuses it): growNICs first.
 			continue
 		}
+		if inst.Spec.Role == runtimev1alpha1.RoleExecution && !bindingRecorded(g, inst, host) {
+			continue // the record enqueues inst again (grantToInstance)
+		}
 		if err := r.Apply(ctx, hostLabel(g, host), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
 			return fmt.Errorf("labelling grant copy %s with host %s (%s): %w", g.GetName(), host.Name, host.UID, err)
 		}
@@ -1008,9 +1042,9 @@ func ignoreGone(err error) error {
 }
 
 // unbound returns a request for every instance of the cell that a host
-// with room could take now: placed, unbound, Active, not terminating, and
-// with every grant copy Ready (see Bindable). They are what a change that
-// may make room wakes up.
+// with room could take now: placed, unbound, not terminating, and with
+// every grant copy Ready (see Bindable). They are what a change that may
+// make room wakes up.
 func (r *Reconciler) unbound(ctx context.Context) []reconcile.Request {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances); err != nil {
@@ -1093,6 +1127,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.MachineInstance{}).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
+		Watches(&runtimev1alpha1.MachineInstance{}, handler.EnqueueRequestsFromMapFunc(currentExecution)).
 		Watches(&runtimev1alpha1.Host{}, waiting).
 		Watches(&coordinationv1.Lease{}, waiting, builder.WithPredicates(leaseWentLive)).
 		Watches(&runtimev1alpha1.MachineInstance{}, waiting, builder.WithPredicates(deleted)).
