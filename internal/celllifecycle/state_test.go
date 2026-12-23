@@ -223,6 +223,33 @@ func TestAnAuthorizationGoesWithItsBinding(t *testing.T) {
 	}
 }
 
+// The time a drain gives a guest starts when the VM was told to stop, however
+// long ago the drain was asked for, and a new leader reads it off the
+// execution.
+func TestTheStopIsTimedFromItsWrite(t *testing.T) {
+	x := execution(6)
+	x.Spec.Power = runtimev1alpha1.PowerOff
+	x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain,
+		LastTransitionTime: metav1.NewTime(time.Now().Add(-time.Hour))}}
+	for _, tc := range []struct {
+		ago   time.Duration
+		leave bool
+	}{{time.Minute, false}, {3 * time.Minute, true}} {
+		stop := metav1.NewTime(time.Now().Add(-tc.ago))
+		x.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: drainManager, Operation: metav1.ManagedFieldsOperationUpdate, Time: &stop,
+			FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:power":{}}}`)}}
+		r := reconciler(assignment(6), base(), host(false))
+		s, err := r.read(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e5"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := r.drain(context.Background(), s, x)
+		if err != nil || !m.off || m.leave != tc.leave || !tc.leave && (m.after <= 0 || m.after > time.Minute) {
+			t.Errorf("stopped %v ago: %+v, %v; want leave=%v", tc.ago, m, err, tc.leave)
+		}
+	}
+}
+
 // An added volume is recorded only once its grant can be created: a volume
 // that was there before under its name may still have to be released.
 func TestAnAddedVolumeWaitsForItsName(t *testing.T) {

@@ -64,6 +64,9 @@ type Reconciler struct {
 	// of a Machine whose epochs keep getting lost (lifecycle.NextAdvance).
 	// Zero means lifecycle's defaults.
 	AdvanceBackoff, MaxAdvanceBackoff time.Duration
+	// StopTimeout is how long a drain waits for a VM to stop before it cuts
+	// it off anyway; zero means lifecycle.DefaultOfflineStopTimeout.
+	StopTimeout time.Duration
 }
 
 // SetupWithManager registers the controller. Whatever happens to an object of

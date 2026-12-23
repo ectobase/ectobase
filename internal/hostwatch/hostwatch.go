@@ -20,10 +20,11 @@
 //     copy bound to it asks for recovery as if it were Lost, then the computelet
 //     finalizers of the copies are released, since their computelet can never
 //     release them
-//   - a draining Host (spec.drain) asks central to migrate every Active
-//     instance copy bound to it (MigrationRequested=True/Drain), and reports
-//     Drained: False with how many copies are still bound, True once none
-//     is. Both are taken back once the drain is unset.
+//   - a draining Host (spec.drain) asks for the move of every Active copy (of
+//     central) and every execution (of package celllifecycle) bound to it
+//     (MigrationRequested=True/Drain), and reports Drained: False with how
+//     many copies are still bound, True once none is. Both are taken back
+//     once the drain is unset.
 //
 // Only declaring a host Lost needs the cell's CellConfiguration; without
 // one the rest goes on.
@@ -511,10 +512,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // drain carries host's drain onto its copies and itself: while spec.drain is
-// set, MigrationRequested=True/Drain on every Active copy bound to it and not
-// being deleted, and Drained, False with the number of copies still bound
-// (any role, terminating ones included), True once none is. Otherwise both
-// are taken back. Everything is applied under DrainFieldManager.
+// set, MigrationRequested=True/Drain on every Active copy and every execution
+// bound to it and not being deleted, and Drained, False with the number of
+// copies still bound (any role, terminating ones included), True once none
+// is. Otherwise both are taken back. Everything is applied under
+// DrainFieldManager.
 func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
@@ -529,7 +531,8 @@ func (r *Reconciler) drain(ctx context.Context, host *runtimev1alpha1.Host) erro
 			continue
 		}
 		bound++
-		want := host.Spec.Drain && inst.DeletionTimestamp.IsZero() && inst.Spec.Role == runtimev1alpha1.RoleActive
+		want := host.Spec.Drain && inst.DeletionTimestamp.IsZero() &&
+			(inst.Spec.Role == runtimev1alpha1.RoleActive || inst.Spec.Role == runtimev1alpha1.RoleExecution)
 		if err := r.requestMigration(ctx, inst, want, host.Name); err != nil {
 			return err
 		}

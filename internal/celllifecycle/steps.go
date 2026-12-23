@@ -48,7 +48,8 @@ func (r *Reconciler) start(ctx context.Context, s *state) (outcome, error) {
 }
 
 // run keeps the current execution going as the assignment wants it, or freezes
-// its epoch if it is lost: from then on nothing is made or bound for it.
+// its epoch if it is lost or was moved away: from then on nothing is made or
+// bound for it.
 func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	x := s.current()
 	reason, host, err := r.lost(ctx, s, x)
@@ -69,6 +70,19 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	if x == nil {
 		return r.createExecution(ctx, s)
 	}
+	power, after := s.asg.Spec.Power, time.Duration(0)
+	if reason == "" {
+		m, err := r.drain(ctx, s, x)
+		switch {
+		case err != nil:
+			return waits, err
+		case m.leave:
+			return r.freeze(ctx, s, runtimev1alpha1.FenceReasonMigration, x.Spec.HostRef)
+		case m.off:
+			power = runtimev1alpha1.PowerOff
+		}
+		why, after = m.why, m.after
+	}
 	if x.DeletionTimestamp.IsZero() {
 		if next, err := r.createGrants(ctx, s, x); err != nil || next != waits {
 			return next, err
@@ -76,7 +90,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		if next, err := r.bind(ctx, s, x); err != nil || next != waits {
 			return next, err
 		}
-		if next, err := r.project(ctx, s, x); err != nil || next != waits {
+		if next, err := r.project(ctx, s, x, power); err != nil || next != waits {
 			return next, err
 		}
 	}
@@ -85,7 +99,11 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	if x.Spec.HostRef != nil {
 		e.HostRef = x.Spec.HostRef.DeepCopy()
 	}
-	return r.write(ctx, s, e, why)
+	next, err := r.write(ctx, s, e, why)
+	if next == waits {
+		next.after = after
+	}
+	return next, err
 }
 
 // lost says why the current epoch has to be left, "" if it has not, and the
@@ -374,10 +392,12 @@ func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceE
 }
 
 // advance raises the epoch by one, now that the Complete Fence f cut the
-// current one off.
+// current one off. The class's recovery policy is for losses: a drain is an
+// operator's wish already.
 func (r *Reconciler) advance(ctx context.Context, s *state, f *runtimev1alpha1.Fence) (outcome, error) {
 	stay := func(why *metav1.Condition) (outcome, error) { return r.write(ctx, s, s.record().DeepCopy(), why) }
-	if lifecycle.Decide(lifecycle.PolicyOf(s.asg), f.Spec.Reason) != lifecycle.FenceThenAdvance {
+	if f.Spec.Reason != runtimev1alpha1.FenceReasonMigration &&
+		lifecycle.Decide(lifecycle.PolicyOf(s.asg), f.Spec.Reason) != lifecycle.FenceThenAdvance {
 		return stay(waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d (%s) is cut off, and the class's recovery policy leaves the next one to an operator", f.Spec.Epoch, f.Spec.Reason))
 	}
 	if s.phase() != runtimev1alpha1.DelegationPhaseActive {

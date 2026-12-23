@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
@@ -17,9 +18,9 @@ import (
 // its grant (createGrants), and is given to x once that is Ready, so that x
 // never waits for it. One that went leaves x first, then its grant is deleted,
 // and its entry goes last, once the backend released it.
-func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
+func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance, power runtimev1alpha1.Power) (outcome, error) {
 	want := x.DeepCopy()
-	want.Spec.Power, want.Spec.Volumes, want.Spec.Interfaces = s.asg.Spec.Power, nil, nil
+	want.Spec.Power, want.Spec.Volumes, want.Spec.Interfaces = power, nil, nil
 	for _, v := range s.asg.Spec.Volumes {
 		if v.AttachmentName != "" {
 			if !s.serves(v.AttachmentName, x) {
@@ -36,7 +37,11 @@ func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.M
 		}
 	}
 	if !apiequality.Semantic.DeepEqual(want.Spec, x.Spec) {
-		return done(r.Update(ctx, want), "changing the execution "+x.Name)
+		var o []client.UpdateOption
+		if power == runtimev1alpha1.PowerOff && s.asg.Spec.Power != runtimev1alpha1.PowerOff {
+			o = append(o, client.FieldOwner(drainManager))
+		}
+		return done(r.Update(ctx, want, o...), "changing the execution "+x.Name)
 	}
 	for _, e := range entries(s.record()) {
 		if g := s.grantOf(e); g != nil && !s.wanted(e) && !g.deleting() && s.unused(g) {

@@ -332,6 +332,14 @@ for a host like any other. An assignment has 1000 epochs. From 900 on it
 says `LocalEpochsLow`, and at the last one the cell no longer moves the
 Machine: a move by central gives it a new range.
 
+A drain of a host (`spec.drain`) moves its delegated Machines inside the
+cell, one by one and whatever their recovery policy says: the VM is powered
+off, gets two minutes to stop, and its epoch is then cut off and left like a
+lost one. The next VM stops once the one before runs elsewhere, so a cell
+without room keeps the rest running where they are. Until the epoch is cut
+off, ending the drain powers the VM on again. A host drained for good shows
+`Drained=True`.
+
 All Leases are in the cell's `ectobase-election`, which is the only
 namespace the cell admits them in: each binary refuses another
 `--leader-election-namespace`, and the two new ones refuse
