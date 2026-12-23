@@ -185,6 +185,13 @@ issues a cell's certificates for the kind smoke test (`go run
 production installers issue their own with the same rules
 (`internal/cellpki`).
 
+A provider serves a cell only if the CellIdentity behind the kubeconfig it was
+given has the ComputeCell UID it was given. For any other it logs `wrong
+configuration of cell`, sets `ectobase_provider_cell_misconfigured{cell}` to 1,
+writes nothing there and tries again; its other cells are not affected. It
+never follows a redirect of a cell's API, so the kubeconfig must name the API
+itself.
+
 A controller identity's CN is its one group (cell-controllers spec §5.2):
 authentication refuses a certificate with two controller groups, a
 controller group together with `ectobase:hypervisors` or

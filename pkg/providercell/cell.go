@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -45,17 +46,38 @@ type Cell struct {
 	HostRanges []netip.Prefix
 }
 
-// RESTConfig is the configuration of a new connection to the cell's API.
+// RESTConfig is the configuration of a new connection to the cell's API. Every
+// request made with it, a watch too, fails on a redirect.
 func (c Cell) RESTConfig() (*rest.Config, error) {
+	var cfg *rest.Config
 	if c.Config != nil {
-		return rest.CopyConfig(c.Config), nil
+		cfg = rest.CopyConfig(c.Config)
+	} else {
+		var err error
+		if cfg, err = clientcmd.BuildConfigFromFlags("", c.Kubeconfig); err != nil {
+			return nil, fmt.Errorf("the kubeconfig of cell %s: %w", c.Name, err)
+		}
 	}
-	cfg, err := clientcmd.BuildConfigFromFlags("", c.Kubeconfig)
-	if err != nil {
-		return nil, fmt.Errorf("the kubeconfig of cell %s: %w", c.Name, err)
-	}
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return noRedirects{rt} })
 	return cfg, nil
 }
+
+// noRedirects turns a redirect into an error, before an HTTP client sees it. A
+// cell's API could otherwise send the provider's requests, with its credentials
+// for the cell, to any address the provider reaches.
+type noRedirects struct{ next http.RoundTripper }
+
+func (t noRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err != nil || resp.StatusCode < 300 || resp.StatusCode > 399 {
+		return resp, err
+	}
+	_ = resp.Body.Close()
+	return nil, fmt.Errorf("the cell's API answered with a redirect (%d), which is not followed", resp.StatusCode)
+}
+
+// WrappedRoundTripper lets client-go reach the transport below.
+func (t noRedirects) WrappedRoundTripper() http.RoundTripper { return t.next }
 
 // MaxHostAddresses is how many storage-network addresses one host of a cell may
 // have. A backend may keep each address of a lost host for years, in a record
