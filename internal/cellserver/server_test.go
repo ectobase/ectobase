@@ -58,8 +58,8 @@ func TestValidate(t *testing.T) {
 
 // TestChainOrder: the hypervisor admission's binding transitions (I1–I4,
 // and no binding change while the computelet holds a copy) run first, for
-// every writer, then the controllers' field ownership; each refuses what
-// the other would admit.
+// every writer, then the rules of delegated Machines, then the
+// controllers' field ownership; each refuses what the others would admit.
 func TestChainOrder(t *testing.T) {
 	o := &Options{HostLeaseNamespace: "ectobase-system", HostLeaseDurationMin: 20 * time.Second, HostLeaseDurationMax: time.Minute,
 		boundary: boundary.New(boundary.Hooks{}), progress: &fencingtoken.Progress{}}
@@ -81,6 +81,7 @@ func TestChainOrder(t *testing.T) {
 			APIVersion: "runtime.ectobase.dev/v1alpha1", FieldsType: "FieldsV1",
 			FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{"v:\"runtime.ectobase.dev/computelet\"":{}}}}`)}})
 	}
+	assignment := func(obj metav1.Object) { obj.(*runtimeapi.MachineInstance).Spec.Role = runtimeapi.RoleAssignment }
 	grant := func(h string) *runtimeapi.NetworkAttachment {
 		g := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0", UID: "g1",
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
@@ -194,6 +195,12 @@ func TestChainOrder(t *testing.T) {
 		// the binding changes); its ownership needs the Host gone.
 		{"the controller manager releases a grant of a live Host", mgr, admission.Update, upd, grant("a"), with(grant("a"), held), "is still"},
 		{"the controller manager releases a grant of a gone Host", mgr, admission.Update, upd, grant("b"), with(grant("b"), held), ""},
+
+		// The rules of delegated Machines (package delegation), for every
+		// writer: a copy without its original's UID, which the broker's
+		// ownership allows, and a host for an assignment.
+		{"the broker delivers an assignment without its central UID", brk, admission.Create, &metav1.CreateOptions{}, with(bound(""), assignment), nil, "copy of a central assignment"},
+		{"an admin binds an assignment", id(policy.GroupCellAdmins), admission.Update, upd, with(bound("a"), assignment), with(bound(""), assignment), "never placed on a host"},
 	} {
 		err := validate(tt.u, tt.op, tt.opts, tt.cur, tt.old)
 		switch {
