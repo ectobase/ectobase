@@ -25,6 +25,94 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DelegateRequest struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Subject       *v1alpha1.NetworkSubject `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	Delegation    *v1alpha1.Delegation     `protobuf:"bytes,2,opt,name=delegation,proto3" json:"delegation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DelegateRequest) Reset() {
+	*x = DelegateRequest{}
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DelegateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DelegateRequest) ProtoMessage() {}
+
+func (x *DelegateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DelegateRequest.ProtoReflect.Descriptor instead.
+func (*DelegateRequest) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *DelegateRequest) GetSubject() *v1alpha1.NetworkSubject {
+	if x != nil {
+		return x.Subject
+	}
+	return nil
+}
+
+func (x *DelegateRequest) GetDelegation() *v1alpha1.Delegation {
+	if x != nil {
+		return x.Delegation
+	}
+	return nil
+}
+
+type DelegateResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DelegateResponse) Reset() {
+	*x = DelegateResponse{}
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DelegateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DelegateResponse) ProtoMessage() {}
+
+func (x *DelegateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DelegateResponse.ProtoReflect.Descriptor instead.
+func (*DelegateResponse) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{1}
+}
+
 type CommitRequest struct {
 	state        protoimpl.MessageState   `protogen:"open.v1"`
 	AttachmentId string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
@@ -39,14 +127,16 @@ type CommitRequest struct {
 	// central recorded it from the cell's broker (status.hostBinding of the
 	// grant), never as the host states it. A provider may check binding
 	// against it.
-	Host          *v1alpha1.HostIncarnation `protobuf:"bytes,9,opt,name=host,proto3" json:"host,omitempty"`
+	Host *v1alpha1.HostIncarnation `protobuf:"bytes,9,opt,name=host,proto3" json:"host,omitempty"`
+	// delegation is set on a cell's call only (core.Delegation).
+	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,10,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CommitRequest) Reset() {
 	*x = CommitRequest{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[0]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -58,7 +148,7 @@ func (x *CommitRequest) String() string {
 func (*CommitRequest) ProtoMessage() {}
 
 func (x *CommitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[0]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -71,7 +161,7 @@ func (x *CommitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitRequest.ProtoReflect.Descriptor instead.
 func (*CommitRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{0}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *CommitRequest) GetAttachmentId() string {
@@ -123,6 +213,13 @@ func (x *CommitRequest) GetHost() *v1alpha1.HostIncarnation {
 	return nil
 }
 
+func (x *CommitRequest) GetDelegation() *v1alpha1.DelegationRef {
+	if x != nil {
+		return x.Delegation
+	}
+	return nil
+}
+
 type CommitResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -131,7 +228,7 @@ type CommitResponse struct {
 
 func (x *CommitResponse) Reset() {
 	*x = CommitResponse{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[1]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -143,7 +240,7 @@ func (x *CommitResponse) String() string {
 func (*CommitResponse) ProtoMessage() {}
 
 func (x *CommitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[1]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -156,21 +253,31 @@ func (x *CommitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommitResponse.ProtoReflect.Descriptor instead.
 func (*CommitResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{1}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{3}
 }
 
 type WithdrawRequest struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	AttachmentId  string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
-	Subject       *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
-	Epoch         int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState   `protogen:"open.v1"`
+	AttachmentId string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	Subject      *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	Epoch        int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// delegation is set on a cell's call only (core.Delegation).
+	Delegation *v1alpha1.DelegationRef `protobuf:"bytes,4,opt,name=delegation,proto3" json:"delegation,omitempty"`
+	// ends_delegation is set on central's call only, for a grant that was
+	// delegated: attachment_id is its base_attachment_id and epoch its
+	// base_epoch, which nothing ever held. It ends that delegation
+	// (core.Delegation), also when the backend never recorded it: the ended
+	// range is then recorded, so that a delayed Delegate of it is refused. A
+	// delegation older than the one on record is over already, and the call
+	// succeeds and changes nothing. With delegation set too: InvalidArgument.
+	EndsDelegation *v1alpha1.Delegation `protobuf:"bytes,5,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *WithdrawRequest) Reset() {
 	*x = WithdrawRequest{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[2]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -182,7 +289,7 @@ func (x *WithdrawRequest) String() string {
 func (*WithdrawRequest) ProtoMessage() {}
 
 func (x *WithdrawRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[2]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -195,7 +302,7 @@ func (x *WithdrawRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithdrawRequest.ProtoReflect.Descriptor instead.
 func (*WithdrawRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{2}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *WithdrawRequest) GetAttachmentId() string {
@@ -219,6 +326,20 @@ func (x *WithdrawRequest) GetEpoch() int64 {
 	return 0
 }
 
+func (x *WithdrawRequest) GetDelegation() *v1alpha1.DelegationRef {
+	if x != nil {
+		return x.Delegation
+	}
+	return nil
+}
+
+func (x *WithdrawRequest) GetEndsDelegation() *v1alpha1.Delegation {
+	if x != nil {
+		return x.EndsDelegation
+	}
+	return nil
+}
+
 type WithdrawResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -227,7 +348,7 @@ type WithdrawResponse struct {
 
 func (x *WithdrawResponse) Reset() {
 	*x = WithdrawResponse{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[3]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -239,7 +360,7 @@ func (x *WithdrawResponse) String() string {
 func (*WithdrawResponse) ProtoMessage() {}
 
 func (x *WithdrawResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[3]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -252,21 +373,23 @@ func (x *WithdrawResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithdrawResponse.ProtoReflect.Descriptor instead.
 func (*WithdrawResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{3}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{5}
 }
 
 type PromoteRequest struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	AttachmentId  string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
-	Subject       *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
-	Epoch         int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	state        protoimpl.MessageState   `protogen:"open.v1"`
+	AttachmentId string                   `protobuf:"bytes,1,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	Subject      *v1alpha1.NetworkSubject `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	Epoch        int64                    `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// delegation is set on a cell's call only (core.Delegation).
+	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,4,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PromoteRequest) Reset() {
 	*x = PromoteRequest{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[4]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -278,7 +401,7 @@ func (x *PromoteRequest) String() string {
 func (*PromoteRequest) ProtoMessage() {}
 
 func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[4]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -291,7 +414,7 @@ func (x *PromoteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteRequest.ProtoReflect.Descriptor instead.
 func (*PromoteRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{4}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *PromoteRequest) GetAttachmentId() string {
@@ -315,6 +438,13 @@ func (x *PromoteRequest) GetEpoch() int64 {
 	return 0
 }
 
+func (x *PromoteRequest) GetDelegation() *v1alpha1.DelegationRef {
+	if x != nil {
+		return x.Delegation
+	}
+	return nil
+}
+
 type PromoteResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -323,7 +453,7 @@ type PromoteResponse struct {
 
 func (x *PromoteResponse) Reset() {
 	*x = PromoteResponse{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[5]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -335,7 +465,7 @@ func (x *PromoteResponse) String() string {
 func (*PromoteResponse) ProtoMessage() {}
 
 func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[5]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -348,7 +478,7 @@ func (x *PromoteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteResponse.ProtoReflect.Descriptor instead.
 func (*PromoteResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{5}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{7}
 }
 
 type FenceRequest struct {
@@ -368,13 +498,15 @@ type FenceRequest struct {
 	// also for a NetworkRuntime that does not declare
 	// eri.ectobase.dev/address-fencing: it fences the subject only.
 	HostAddresses []string `protobuf:"bytes,4,rep,name=host_addresses,json=hostAddresses,proto3" json:"host_addresses,omitempty"`
+	// delegation is set on a cell's call only (core.Delegation).
+	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,5,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FenceRequest) Reset() {
 	*x = FenceRequest{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[6]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -386,7 +518,7 @@ func (x *FenceRequest) String() string {
 func (*FenceRequest) ProtoMessage() {}
 
 func (x *FenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[6]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -399,7 +531,7 @@ func (x *FenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FenceRequest.ProtoReflect.Descriptor instead.
 func (*FenceRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{6}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *FenceRequest) GetSubject() *v1alpha1.NetworkSubject {
@@ -430,6 +562,13 @@ func (x *FenceRequest) GetHostAddresses() []string {
 	return nil
 }
 
+func (x *FenceRequest) GetDelegation() *v1alpha1.DelegationRef {
+	if x != nil {
+		return x.Delegation
+	}
+	return nil
+}
+
 type FenceResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// host_not_cut_off says, for an operator to read, why the request's
@@ -449,7 +588,7 @@ type FenceResponse struct {
 
 func (x *FenceResponse) Reset() {
 	*x = FenceResponse{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[7]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -461,7 +600,7 @@ func (x *FenceResponse) String() string {
 func (*FenceResponse) ProtoMessage() {}
 
 func (x *FenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[7]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -474,7 +613,7 @@ func (x *FenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FenceResponse.ProtoReflect.Descriptor instead.
 func (*FenceResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{7}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *FenceResponse) GetHostNotCutOff() string {
@@ -485,15 +624,17 @@ func (x *FenceResponse) GetHostNotCutOff() string {
 }
 
 type UnfenceRequest struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	Subject       *v1alpha1.NetworkSubject `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	state   protoimpl.MessageState   `protogen:"open.v1"`
+	Subject *v1alpha1.NetworkSubject `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	// delegation is set on a cell's call only (core.Delegation).
+	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,2,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UnfenceRequest) Reset() {
 	*x = UnfenceRequest{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[8]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -505,7 +646,7 @@ func (x *UnfenceRequest) String() string {
 func (*UnfenceRequest) ProtoMessage() {}
 
 func (x *UnfenceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[8]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -518,12 +659,19 @@ func (x *UnfenceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnfenceRequest.ProtoReflect.Descriptor instead.
 func (*UnfenceRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{8}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UnfenceRequest) GetSubject() *v1alpha1.NetworkSubject {
 	if x != nil {
 		return x.Subject
+	}
+	return nil
+}
+
+func (x *UnfenceRequest) GetDelegation() *v1alpha1.DelegationRef {
+	if x != nil {
+		return x.Delegation
 	}
 	return nil
 }
@@ -536,7 +684,7 @@ type UnfenceResponse struct {
 
 func (x *UnfenceResponse) Reset() {
 	*x = UnfenceResponse{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[9]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -548,7 +696,7 @@ func (x *UnfenceResponse) String() string {
 func (*UnfenceResponse) ProtoMessage() {}
 
 func (x *UnfenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[9]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -561,19 +709,25 @@ func (x *UnfenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnfenceResponse.ProtoReflect.Descriptor instead.
 func (*UnfenceResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{9}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{11}
 }
 
 type AssessHostsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Hosts         []*v1alpha1.HostTarget `protobuf:"bytes,1,rep,name=hosts,proto3" json:"hosts,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Hosts []*v1alpha1.HostTarget `protobuf:"bytes,1,rep,name=hosts,proto3" json:"hosts,omitempty"`
+	// cell_uid is the UID of the ComputeCell whose hosts these are when the
+	// provider reads them from that cell itself; empty when central lists them.
+	// What a backend keeps of hosts it was asked about, it keeps apart per
+	// cell_uid: one caller's hosts never replace or stand for another's, and a
+	// cell's call (core.DelegationRef) is judged by that cell's hosts only.
+	CellUid       string `protobuf:"bytes,2,opt,name=cell_uid,json=cellUid,proto3" json:"cell_uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AssessHostsRequest) Reset() {
 	*x = AssessHostsRequest{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[10]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -585,7 +739,7 @@ func (x *AssessHostsRequest) String() string {
 func (*AssessHostsRequest) ProtoMessage() {}
 
 func (x *AssessHostsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[10]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -598,7 +752,7 @@ func (x *AssessHostsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssessHostsRequest.ProtoReflect.Descriptor instead.
 func (*AssessHostsRequest) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{10}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *AssessHostsRequest) GetHosts() []*v1alpha1.HostTarget {
@@ -606,6 +760,13 @@ func (x *AssessHostsRequest) GetHosts() []*v1alpha1.HostTarget {
 		return x.Hosts
 	}
 	return nil
+}
+
+func (x *AssessHostsRequest) GetCellUid() string {
+	if x != nil {
+		return x.CellUid
+	}
+	return ""
 }
 
 type AssessHostsResponse struct {
@@ -619,7 +780,7 @@ type AssessHostsResponse struct {
 
 func (x *AssessHostsResponse) Reset() {
 	*x = AssessHostsResponse{}
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[11]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -631,7 +792,7 @@ func (x *AssessHostsResponse) String() string {
 func (*AssessHostsResponse) ProtoMessage() {}
 
 func (x *AssessHostsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[11]
+	mi := &file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -644,7 +805,7 @@ func (x *AssessHostsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AssessHostsResponse.ProtoReflect.Descriptor instead.
 func (*AssessHostsResponse) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{11}
+	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *AssessHostsResponse) GetHosts() []*v1alpha1.HostReadiness {
@@ -658,7 +819,13 @@ var File_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto protoreflect.
 
 const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "" +
 	"\n" +
-	"9ectobase/eri/networkruntime/v1alpha1/networkruntime.proto\x12$ectobase.eri.networkruntime.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\xd7\x02\n" +
+	"9ectobase/eri/networkruntime/v1alpha1/networkruntime.proto\x12$ectobase.eri.networkruntime.v1alpha1\x1a%ectobase/eri/core/v1alpha1/core.proto\"\x9f\x01\n" +
+	"\x0fDelegateRequest\x12D\n" +
+	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12F\n" +
+	"\n" +
+	"delegation\x18\x02 \x01(\v2&.ectobase.eri.core.v1alpha1.DelegationR\n" +
+	"delegation\"\x12\n" +
+	"\x10DelegateResponse\"\xa2\x03\n" +
 	"\rCommitRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
@@ -666,33 +833,52 @@ const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "
 	"\x04mode\x18\x04 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12\x18\n" +
 	"\acontext\x18\x05 \x01(\fR\acontext\x12\x18\n" +
 	"\abinding\x18\b \x01(\fR\abinding\x12?\n" +
-	"\x04host\x18\t \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04hostJ\x04\b\x06\x10\aJ\x04\b\a\x10\bR\x04nodeR\x03mac\"\x10\n" +
-	"\x0eCommitResponse\"\x92\x01\n" +
+	"\x04host\x18\t \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12I\n" +
+	"\n" +
+	"delegation\x18\n" +
+	" \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
+	"delegationJ\x04\b\x06\x10\aJ\x04\b\a\x10\bR\x04nodeR\x03mac\"\x10\n" +
+	"\x0eCommitResponse\"\xae\x02\n" +
 	"\x0fWithdrawRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x12\n" +
-	"\x10WithdrawResponse\"\x91\x01\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12I\n" +
+	"\n" +
+	"delegation\x18\x04 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
+	"delegation\x12O\n" +
+	"\x0fends_delegation\x18\x05 \x01(\v2&.ectobase.eri.core.v1alpha1.DelegationR\x0eendsDelegation\"\x12\n" +
+	"\x10WithdrawResponse\"\xdc\x01\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12D\n" +
 	"\asubject\x18\x02 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\"\x11\n" +
-	"\x0fPromoteResponse\"\xb3\x01\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12I\n" +
+	"\n" +
+	"delegation\x18\x04 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
+	"delegation\"\x11\n" +
+	"\x0fPromoteResponse\"\xfe\x01\n" +
 	"\fFenceRequest\x12D\n" +
 	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12%\n" +
-	"\x0ehost_addresses\x18\x04 \x03(\tR\rhostAddresses\"8\n" +
+	"\x0ehost_addresses\x18\x04 \x03(\tR\rhostAddresses\x12I\n" +
+	"\n" +
+	"delegation\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
+	"delegation\"8\n" +
 	"\rFenceResponse\x12'\n" +
-	"\x10host_not_cut_off\x18\x01 \x01(\tR\rhostNotCutOff\"V\n" +
+	"\x10host_not_cut_off\x18\x01 \x01(\tR\rhostNotCutOff\"\xa1\x01\n" +
 	"\x0eUnfenceRequest\x12D\n" +
-	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\"\x11\n" +
-	"\x0fUnfenceResponse\"R\n" +
+	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12I\n" +
+	"\n" +
+	"delegation\x18\x02 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
+	"delegation\"\x11\n" +
+	"\x0fUnfenceResponse\"m\n" +
 	"\x12AssessHostsRequest\x12<\n" +
-	"\x05hosts\x18\x01 \x03(\v2&.ectobase.eri.core.v1alpha1.HostTargetR\x05hosts\"V\n" +
+	"\x05hosts\x18\x01 \x03(\v2&.ectobase.eri.core.v1alpha1.HostTargetR\x05hosts\x12\x19\n" +
+	"\bcell_uid\x18\x02 \x01(\tR\acellUid\"V\n" +
 	"\x13AssessHostsResponse\x12?\n" +
-	"\x05hosts\x18\x01 \x03(\v2).ectobase.eri.core.v1alpha1.HostReadinessR\x05hosts2\xe7\x05\n" +
-	"\x0eNetworkRuntime\x12s\n" +
+	"\x05hosts\x18\x01 \x03(\v2).ectobase.eri.core.v1alpha1.HostReadinessR\x05hosts2\xe2\x06\n" +
+	"\x0eNetworkRuntime\x12y\n" +
+	"\bDelegate\x125.ectobase.eri.networkruntime.v1alpha1.DelegateRequest\x1a6.ectobase.eri.networkruntime.v1alpha1.DelegateResponse\x12s\n" +
 	"\x06Commit\x123.ectobase.eri.networkruntime.v1alpha1.CommitRequest\x1a4.ectobase.eri.networkruntime.v1alpha1.CommitResponse\x12y\n" +
 	"\bWithdraw\x125.ectobase.eri.networkruntime.v1alpha1.WithdrawRequest\x1a6.ectobase.eri.networkruntime.v1alpha1.WithdrawResponse\x12v\n" +
 	"\aPromote\x124.ectobase.eri.networkruntime.v1alpha1.PromoteRequest\x1a5.ectobase.eri.networkruntime.v1alpha1.PromoteResponse\x12p\n" +
@@ -713,53 +899,67 @@ func file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(
 	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescData
 }
 
-var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_goTypes = []any{
-	(*CommitRequest)(nil),            // 0: ectobase.eri.networkruntime.v1alpha1.CommitRequest
-	(*CommitResponse)(nil),           // 1: ectobase.eri.networkruntime.v1alpha1.CommitResponse
-	(*WithdrawRequest)(nil),          // 2: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
-	(*WithdrawResponse)(nil),         // 3: ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
-	(*PromoteRequest)(nil),           // 4: ectobase.eri.networkruntime.v1alpha1.PromoteRequest
-	(*PromoteResponse)(nil),          // 5: ectobase.eri.networkruntime.v1alpha1.PromoteResponse
-	(*FenceRequest)(nil),             // 6: ectobase.eri.networkruntime.v1alpha1.FenceRequest
-	(*FenceResponse)(nil),            // 7: ectobase.eri.networkruntime.v1alpha1.FenceResponse
-	(*UnfenceRequest)(nil),           // 8: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest
-	(*UnfenceResponse)(nil),          // 9: ectobase.eri.networkruntime.v1alpha1.UnfenceResponse
-	(*AssessHostsRequest)(nil),       // 10: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
-	(*AssessHostsResponse)(nil),      // 11: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
-	(*v1alpha1.NetworkSubject)(nil),  // 12: ectobase.eri.core.v1alpha1.NetworkSubject
-	(v1alpha1.GrantMode)(0),          // 13: ectobase.eri.core.v1alpha1.GrantMode
-	(*v1alpha1.HostIncarnation)(nil), // 14: ectobase.eri.core.v1alpha1.HostIncarnation
-	(*v1alpha1.HostTarget)(nil),      // 15: ectobase.eri.core.v1alpha1.HostTarget
-	(*v1alpha1.HostReadiness)(nil),   // 16: ectobase.eri.core.v1alpha1.HostReadiness
+	(*DelegateRequest)(nil),          // 0: ectobase.eri.networkruntime.v1alpha1.DelegateRequest
+	(*DelegateResponse)(nil),         // 1: ectobase.eri.networkruntime.v1alpha1.DelegateResponse
+	(*CommitRequest)(nil),            // 2: ectobase.eri.networkruntime.v1alpha1.CommitRequest
+	(*CommitResponse)(nil),           // 3: ectobase.eri.networkruntime.v1alpha1.CommitResponse
+	(*WithdrawRequest)(nil),          // 4: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
+	(*WithdrawResponse)(nil),         // 5: ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
+	(*PromoteRequest)(nil),           // 6: ectobase.eri.networkruntime.v1alpha1.PromoteRequest
+	(*PromoteResponse)(nil),          // 7: ectobase.eri.networkruntime.v1alpha1.PromoteResponse
+	(*FenceRequest)(nil),             // 8: ectobase.eri.networkruntime.v1alpha1.FenceRequest
+	(*FenceResponse)(nil),            // 9: ectobase.eri.networkruntime.v1alpha1.FenceResponse
+	(*UnfenceRequest)(nil),           // 10: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest
+	(*UnfenceResponse)(nil),          // 11: ectobase.eri.networkruntime.v1alpha1.UnfenceResponse
+	(*AssessHostsRequest)(nil),       // 12: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
+	(*AssessHostsResponse)(nil),      // 13: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
+	(*v1alpha1.NetworkSubject)(nil),  // 14: ectobase.eri.core.v1alpha1.NetworkSubject
+	(*v1alpha1.Delegation)(nil),      // 15: ectobase.eri.core.v1alpha1.Delegation
+	(v1alpha1.GrantMode)(0),          // 16: ectobase.eri.core.v1alpha1.GrantMode
+	(*v1alpha1.HostIncarnation)(nil), // 17: ectobase.eri.core.v1alpha1.HostIncarnation
+	(*v1alpha1.DelegationRef)(nil),   // 18: ectobase.eri.core.v1alpha1.DelegationRef
+	(*v1alpha1.HostTarget)(nil),      // 19: ectobase.eri.core.v1alpha1.HostTarget
+	(*v1alpha1.HostReadiness)(nil),   // 20: ectobase.eri.core.v1alpha1.HostReadiness
 }
 var file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_depIdxs = []int32{
-	12, // 0: ectobase.eri.networkruntime.v1alpha1.CommitRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	13, // 1: ectobase.eri.networkruntime.v1alpha1.CommitRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
-	14, // 2: ectobase.eri.networkruntime.v1alpha1.CommitRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	12, // 3: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	12, // 4: ectobase.eri.networkruntime.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	12, // 5: ectobase.eri.networkruntime.v1alpha1.FenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	12, // 6: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
-	15, // 7: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest.hosts:type_name -> ectobase.eri.core.v1alpha1.HostTarget
-	16, // 8: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse.hosts:type_name -> ectobase.eri.core.v1alpha1.HostReadiness
-	0,  // 9: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:input_type -> ectobase.eri.networkruntime.v1alpha1.CommitRequest
-	2,  // 10: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:input_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
-	4,  // 11: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:input_type -> ectobase.eri.networkruntime.v1alpha1.PromoteRequest
-	6,  // 12: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:input_type -> ectobase.eri.networkruntime.v1alpha1.FenceRequest
-	8,  // 13: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:input_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceRequest
-	10, // 14: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:input_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
-	1,  // 15: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:output_type -> ectobase.eri.networkruntime.v1alpha1.CommitResponse
-	3,  // 16: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:output_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
-	5,  // 17: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:output_type -> ectobase.eri.networkruntime.v1alpha1.PromoteResponse
-	7,  // 18: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:output_type -> ectobase.eri.networkruntime.v1alpha1.FenceResponse
-	9,  // 19: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:output_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceResponse
-	11, // 20: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:output_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
-	15, // [15:21] is the sub-list for method output_type
-	9,  // [9:15] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	14, // 0: ectobase.eri.networkruntime.v1alpha1.DelegateRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	15, // 1: ectobase.eri.networkruntime.v1alpha1.DelegateRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.Delegation
+	14, // 2: ectobase.eri.networkruntime.v1alpha1.CommitRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	16, // 3: ectobase.eri.networkruntime.v1alpha1.CommitRequest.mode:type_name -> ectobase.eri.core.v1alpha1.GrantMode
+	17, // 4: ectobase.eri.networkruntime.v1alpha1.CommitRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	18, // 5: ectobase.eri.networkruntime.v1alpha1.CommitRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
+	14, // 6: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	18, // 7: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
+	15, // 8: ectobase.eri.networkruntime.v1alpha1.WithdrawRequest.ends_delegation:type_name -> ectobase.eri.core.v1alpha1.Delegation
+	14, // 9: ectobase.eri.networkruntime.v1alpha1.PromoteRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	18, // 10: ectobase.eri.networkruntime.v1alpha1.PromoteRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
+	14, // 11: ectobase.eri.networkruntime.v1alpha1.FenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	18, // 12: ectobase.eri.networkruntime.v1alpha1.FenceRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
+	14, // 13: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest.subject:type_name -> ectobase.eri.core.v1alpha1.NetworkSubject
+	18, // 14: ectobase.eri.networkruntime.v1alpha1.UnfenceRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
+	19, // 15: ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest.hosts:type_name -> ectobase.eri.core.v1alpha1.HostTarget
+	20, // 16: ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse.hosts:type_name -> ectobase.eri.core.v1alpha1.HostReadiness
+	0,  // 17: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Delegate:input_type -> ectobase.eri.networkruntime.v1alpha1.DelegateRequest
+	2,  // 18: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:input_type -> ectobase.eri.networkruntime.v1alpha1.CommitRequest
+	4,  // 19: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:input_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawRequest
+	6,  // 20: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:input_type -> ectobase.eri.networkruntime.v1alpha1.PromoteRequest
+	8,  // 21: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:input_type -> ectobase.eri.networkruntime.v1alpha1.FenceRequest
+	10, // 22: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:input_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceRequest
+	12, // 23: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:input_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsRequest
+	1,  // 24: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Delegate:output_type -> ectobase.eri.networkruntime.v1alpha1.DelegateResponse
+	3,  // 25: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Commit:output_type -> ectobase.eri.networkruntime.v1alpha1.CommitResponse
+	5,  // 26: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Withdraw:output_type -> ectobase.eri.networkruntime.v1alpha1.WithdrawResponse
+	7,  // 27: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Promote:output_type -> ectobase.eri.networkruntime.v1alpha1.PromoteResponse
+	9,  // 28: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Fence:output_type -> ectobase.eri.networkruntime.v1alpha1.FenceResponse
+	11, // 29: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.Unfence:output_type -> ectobase.eri.networkruntime.v1alpha1.UnfenceResponse
+	13, // 30: ectobase.eri.networkruntime.v1alpha1.NetworkRuntime.AssessHosts:output_type -> ectobase.eri.networkruntime.v1alpha1.AssessHostsResponse
+	24, // [24:31] is the sub-list for method output_type
+	17, // [17:24] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_init() }
@@ -773,7 +973,7 @@ func file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc), len(file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

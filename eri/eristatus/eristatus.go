@@ -8,6 +8,7 @@ package eristatus
 
 import (
 	"fmt"
+	"strconv"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -83,12 +84,40 @@ const (
 	ReasonStaleBindingRevision      = "STALE_BINDING_REVISION"
 	ReasonBindingRevisionConflict   = "BINDING_REVISION_CONFLICT"
 	ReasonPreviousBindingNotRevoked = "PREVIOUS_BINDING_NOT_REVOKED"
+	// The delegation refusals (core.Delegation), each with code
+	// FailedPrecondition; none changes anything.
+	// DELEGATION_ENDED: the delegation the call is made under is over: it
+	// was revoked, or its grant released. It never becomes active again, so
+	// the call is never repeated.
+	// NOT_DELEGATED: a cell's call on a subject no delegation is on record
+	// for. The call is repeated only once Delegate was answered.
+	// DELEGATED_TO_ANOTHER: an active delegation is on record and the call is
+	// not made under it: another cell's or assignment's, or central's own. It
+	// does not say whose.
+	// DELEGATED_RANGE_NOT_COVERED: central's Fence ends below the active
+	// delegation; nothing was fenced. DelegatedUpToEpoch is the end a Fence
+	// must reach.
+	// DELEGATED_RANGE_EXCEEDED: a cell's call above the epochs its delegation
+	// has for it (DelegatedUpToEpoch): the range is used up, and only a new
+	// delegation has more.
+	ReasonDelegationEnded          = "DELEGATION_ENDED"
+	ReasonNotDelegated             = "NOT_DELEGATED"
+	ReasonDelegatedToAnother       = "DELEGATED_TO_ANOTHER"
+	ReasonDelegatedRangeNotCovered = "DELEGATED_RANGE_NOT_COVERED"
+	ReasonDelegatedRangeExceeded   = "DELEGATED_RANGE_EXCEEDED"
 )
+
+// metadataUpToEpoch is the ErrorInfo metadata key of DelegatedUpToEpoch.
+const metadataUpToEpoch = "up_to_epoch"
 
 // New returns a gRPC error with code and an ERI ErrorInfo carrying reason.
 func New(code codes.Code, reason, format string, args ...any) error {
+	return newWith(code, reason, nil, format, args...)
+}
+
+func newWith(code codes.Code, reason string, metadata map[string]string, format string, args ...any) error {
 	st := status.New(code, fmt.Sprintf(format, args...))
-	if withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Domain: Domain, Reason: reason}); err == nil {
+	if withInfo, err := st.WithDetails(&errdetails.ErrorInfo{Domain: Domain, Reason: reason, Metadata: metadata}); err == nil {
 		st = withInfo
 	}
 	return st.Err()
@@ -150,16 +179,61 @@ func PromotionRequired(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonPromotionRequired, format, args...)
 }
 
+// DelegationEnded refuses a call under a delegation that is over.
+func DelegationEnded(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonDelegationEnded, format, args...)
+}
+
+// NotDelegated refuses a cell's call on a subject without a delegation.
+func NotDelegated(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonNotDelegated, format, args...)
+}
+
+// DelegatedToAnother refuses a call not made under the subject's active
+// delegation. A cell may read the message: it names no cell or assignment.
+func DelegatedToAnother(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonDelegatedToAnother, format, args...)
+}
+
+// DelegatedRangeNotCovered refuses central's Fence that ends below the
+// active delegation, whose last epoch is upTo.
+func DelegatedRangeNotCovered(upTo int64, format string, args ...any) error {
+	return newWith(codes.FailedPrecondition, ReasonDelegatedRangeNotCovered, upToEpoch(upTo), format, args...)
+}
+
+// DelegatedRangeExceeded refuses a cell's call above its delegation's
+// epochs, whose last is upTo.
+func DelegatedRangeExceeded(upTo int64, format string, args ...any) error {
+	return newWith(codes.FailedPrecondition, ReasonDelegatedRangeExceeded, upToEpoch(upTo), format, args...)
+}
+
+func upToEpoch(n int64) map[string]string {
+	return map[string]string{metadataUpToEpoch: strconv.FormatInt(n, 10)}
+}
+
 // Reason returns the ERI reason err carries, or "" if it carries none.
 func Reason(err error) string {
+	return info(err).GetReason()
+}
+
+// DelegatedUpToEpoch returns the last epoch of the delegation a
+// DELEGATED_RANGE_NOT_COVERED or DELEGATED_RANGE_EXCEEDED names, and false if
+// err names none.
+func DelegatedUpToEpoch(err error) (int64, bool) {
+	n, perr := strconv.ParseInt(info(err).GetMetadata()[metadataUpToEpoch], 10, 64)
+	return n, perr == nil
+}
+
+// info returns the ERI ErrorInfo err carries, nil if it carries none.
+func info(err error) *errdetails.ErrorInfo {
 	st, ok := status.FromError(err)
 	if !ok {
-		return ""
+		return nil
 	}
 	for _, d := range st.Details() {
 		if info, ok := d.(*errdetails.ErrorInfo); ok && info.Domain == Domain {
-			return info.Reason
+			return info
 		}
 	}
-	return ""
+	return nil
 }

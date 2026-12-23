@@ -28,6 +28,11 @@ func TestErrors(t *testing.T) {
 		{Cancelled("attempt %s was cancelled", "a"), codes.FailedPrecondition, ReasonCancelled},
 		{ExecutionStateLost("machine %s has no VMM", "m"), codes.FailedPrecondition, ReasonExecutionStateLost},
 		{PromotionRequired("machine %s is a received target", "m"), codes.FailedPrecondition, ReasonPromotionRequired},
+		{DelegationEnded("assignment %s ended", "a"), codes.FailedPrecondition, ReasonDelegationEnded},
+		{NotDelegated("volume %s", "v"), codes.FailedPrecondition, ReasonNotDelegated},
+		{DelegatedToAnother("volume %s", "v"), codes.FailedPrecondition, ReasonDelegatedToAnother},
+		{DelegatedRangeNotCovered(1007, "up to %d", 7), codes.FailedPrecondition, ReasonDelegatedRangeNotCovered},
+		{DelegatedRangeExceeded(1007, "epoch %d", 1008), codes.FailedPrecondition, ReasonDelegatedRangeExceeded},
 	}
 	for _, tt := range tests {
 		if got := status.Code(tt.err); got != tt.code {
@@ -60,5 +65,34 @@ func TestFailedVolumeReasons(t *testing.T) {
 func TestInsufficientCapacityWire(t *testing.T) {
 	if ReasonInsufficientCapacity != "INSUFFICIENT_CAPACITY" {
 		t.Errorf("reason %q", ReasonInsufficientCapacity)
+	}
+}
+
+// TestDelegationWire pins the wire values of the delegation refusals, and the
+// range end two of them carry: providers in other repositories answer them.
+func TestDelegationWire(t *testing.T) {
+	for reason, want := range map[string]string{
+		ReasonDelegationEnded:          "DELEGATION_ENDED",
+		ReasonNotDelegated:             "NOT_DELEGATED",
+		ReasonDelegatedToAnother:       "DELEGATED_TO_ANOTHER",
+		ReasonDelegatedRangeNotCovered: "DELEGATED_RANGE_NOT_COVERED",
+		ReasonDelegatedRangeExceeded:   "DELEGATED_RANGE_EXCEEDED",
+	} {
+		if reason != want {
+			t.Errorf("reason %q, want %q", reason, want)
+		}
+	}
+	for _, err := range []error{DelegatedRangeNotCovered(1007, "x"), DelegatedRangeExceeded(1007, "x")} {
+		if n, ok := DelegatedUpToEpoch(err); !ok || n != 1007 {
+			t.Errorf("DelegatedUpToEpoch(%v) = %d, %v", err, n, ok)
+		}
+		if got := info(err).GetMetadata()["up_to_epoch"]; got != "1007" {
+			t.Errorf("%v: metadata up_to_epoch %q", err, got)
+		}
+	}
+	for _, err := range []error{nil, errors.New("plain"), NotDelegated("x")} {
+		if n, ok := DelegatedUpToEpoch(err); ok {
+			t.Errorf("DelegatedUpToEpoch(%v) = %d", err, n)
+		}
 	}
 }

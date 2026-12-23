@@ -39,6 +39,84 @@ enum GrantMode {
   GRANT_MODE_MIGRATION_TARGET = 2;
 }
 
+// Delegation hands a range of a subject's epochs to one cell: the cell's
+// calls hold the subject at the epochs base_epoch+1 to up_to_epoch, and
+// central's hold it at none, until central ends the delegation. The subject is
+// the one of the request that carries it: a volume, or one interface of a
+// Machine. Delegate (VolumeRuntime, NetworkRuntime) establishes it.
+//
+// Identity. assignment_uid names the delegation, in every call, record and
+// audit line. The backend keeps the subject's last delegation in the
+// subject's durable record, with whether it is active or ended. An ended one
+// is never active again, and its record is never dropped while the subject may
+// be named again (for a network subject: never; a volume's goes with the
+// volume): a call that arrives late must meet it.
+//
+// Whose call it is. A request that carries a DelegationRef is a cell's; one
+// without is central's. Whoever connects to the backend for a cell sets it
+// from its own connection to that cell, never from what the cell states, but
+// for assignment_uid, which the backend compares with its record.
+//
+// A cell's call (Publish, AuthorizeHost, Commit, Unpublish, Withdraw, Fence,
+// Unfence) is answered by the subject's record, before any other rule:
+//   - no delegation on record: NOT_DELEGATED;
+//   - an active one of another cell or assignment: DELEGATED_TO_ANOTHER,
+//     without saying whose;
+//   - an ended one: DELEGATION_ENDED;
+//   - an epoch at or below base_epoch: STALE_EPOCH; above up_to_epoch:
+//     DELEGATED_RANGE_EXCEEDED. A cell's Fence stays below up_to_epoch: the
+//     last epoch has no successor, and only central ends the delegation;
+//   - an attachment_id other than <base_attachment_id>.<epoch>:
+//     InvalidArgument, so a cell names no other cell's attachment;
+//   - GRANT_MODE_MIGRATION_TARGET, and every Promote: MODE_CONFLICT. A
+//     delegated subject is never migrated live.
+// Then the rules of every call apply (ERI spec §3). Unpublish and
+// Withdraw of an attachment that is the ended delegation's own succeed.
+//
+// Central's call, while a delegation is active:
+//   - Publish, AuthorizeHost, Commit, Promote: DELEGATED_TO_ANOTHER, at
+//     whatever epoch;
+//   - Fence with up_to_epoch below the delegation's:
+//     DELEGATED_RANGE_NOT_COVERED, which names the end
+//     (eristatus.DelegatedUpToEpoch), and nothing is fenced;
+//   - Fence at or above it ends the delegation: in one durable write the
+//     watermark rises to the Fence's up_to_epoch, every holder up to it is
+//     fenced, and the delegation is ended;
+//   - Unpublish or Withdraw with ends_delegation releases the subject. It
+//     ends the delegation by the same write, up to its up_to_epoch, and
+//     releases every attachment of it. An attachment the cell did not release
+//     is excluded first, as by a Fence.
+//
+// Unfence never lowers the watermark of a subject with a delegation on
+// record, whoever calls: it ends address fences only, and a cell's ends only
+// those a Fence above base_epoch set, never one of central's.
+//
+// Every one of these answers is read from the durable record, and every
+// change is one write of it, so a restarted or another replica of the backend
+// answers the same.
+message Delegation {
+  // assignment_uid is the UID of the central MachineInstance the cell was
+  // given.
+  string assignment_uid = 1;
+  // cell_uid is the UID of the ComputeCell it was given to.
+  string cell_uid = 2;
+  // base_epoch is the epoch of central's own grant of the subject. Nothing
+  // ever holds the subject at it.
+  int64 base_epoch = 3;
+  // up_to_epoch is the last epoch of the range, above base_epoch.
+  int64 up_to_epoch = 4;
+  // base_attachment_id is the UID of that grant. The cell's attachments of
+  // the subject are named <base_attachment_id>.<epoch>.
+  string base_attachment_id = 5;
+}
+
+// DelegationRef says that a call is a cell's, and under which delegation
+// (Delegation).
+message DelegationRef {
+  string assignment_uid = 1;
+  string cell_uid = 2;
+}
+
 // NetworkSubject is what network grants realize across epochs: one interface of one Machine.
 message NetworkSubject {
   string machine_id = 1;

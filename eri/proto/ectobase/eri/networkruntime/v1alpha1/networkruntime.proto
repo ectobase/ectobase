@@ -10,6 +10,21 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 // NetworkRuntime makes network attachments reachable at the provider's
 // backend. Backend tier: fencing happens here, never on a host.
 service NetworkRuntime {
+  // Delegate gives a cell a range of the subject's epochs (core.Delegation).
+  // Central alone calls it, before it hands the cell the grant, and it is
+  // durable before it is answered:
+  //   - no delegation on record, or an ended one, and base_epoch above every
+  //     epoch the subject was held or fenced at and above the ended range:
+  //     recorded, active;
+  //   - the active delegation, every field the same: OK, and nothing changes;
+  //   - any other while one is active: DELEGATED_TO_ANOTHER;
+  //   - one at or below an ended range (the ended one again, delayed):
+  //     DELEGATION_ENDED. At or below the fence watermark otherwise: FENCED;
+  //     at or below the active epoch: STALE_EPOCH;
+  //   - while a holder is neither released nor fenced: IN_USE.
+  // A range that is empty, or above what the backend can order, is
+  // InvalidArgument. An unknown subject gets a record.
+  rpc Delegate(DelegateRequest) returns (DelegateResponse);
   // Commit makes an attachment, plumbed on its host as binding says, the
   // subject's holder at an epoch. How a MIGRATION_TARGET is held beside the
   // active holder until it is promoted is the provider's; the active holder
@@ -28,6 +43,12 @@ service NetworkRuntime {
   rpc AssessHosts(AssessHostsRequest) returns (AssessHostsResponse);
 }
 
+message DelegateRequest {
+  ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;
+  ectobase.eri.core.v1alpha1.Delegation delegation = 2;
+}
+message DelegateResponse {}
+
 message CommitRequest {
   // 6 and 7 were node and mac: binding holds what the provider needs.
   reserved 6, 7;
@@ -45,6 +66,8 @@ message CommitRequest {
   // grant), never as the host states it. A provider may check binding
   // against it.
   ectobase.eri.core.v1alpha1.HostIncarnation host = 9;
+  // delegation is set on a cell's call only (core.Delegation).
+  ectobase.eri.core.v1alpha1.DelegationRef delegation = 10;
 }
 message CommitResponse {}
 
@@ -52,6 +75,16 @@ message WithdrawRequest {
   string attachment_id = 1;
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
+  // delegation is set on a cell's call only (core.Delegation).
+  ectobase.eri.core.v1alpha1.DelegationRef delegation = 4;
+  // ends_delegation is set on central's call only, for a grant that was
+  // delegated: attachment_id is its base_attachment_id and epoch its
+  // base_epoch, which nothing ever held. It ends that delegation
+  // (core.Delegation), also when the backend never recorded it: the ended
+  // range is then recorded, so that a delayed Delegate of it is refused. A
+  // delegation older than the one on record is over already, and the call
+  // succeeds and changes nothing. With delegation set too: InvalidArgument.
+  ectobase.eri.core.v1alpha1.Delegation ends_delegation = 5;
 }
 message WithdrawResponse {}
 
@@ -59,6 +92,8 @@ message PromoteRequest {
   string attachment_id = 1;
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 2;
   int64 epoch = 3;
+  // delegation is set on a cell's call only (core.Delegation).
+  ectobase.eri.core.v1alpha1.DelegationRef delegation = 4;
 }
 message PromoteResponse {}
 
@@ -78,6 +113,8 @@ message FenceRequest {
   // also for a NetworkRuntime that does not declare
   // eri.ectobase.dev/address-fencing: it fences the subject only.
   repeated string host_addresses = 4;
+  // delegation is set on a cell's call only (core.Delegation).
+  ectobase.eri.core.v1alpha1.DelegationRef delegation = 5;
 }
 message FenceResponse {
   // host_not_cut_off says, for an operator to read, why the request's
@@ -95,11 +132,19 @@ message FenceResponse {
 
 message UnfenceRequest {
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;
+  // delegation is set on a cell's call only (core.Delegation).
+  ectobase.eri.core.v1alpha1.DelegationRef delegation = 2;
 }
 message UnfenceResponse {}
 
 message AssessHostsRequest {
   repeated ectobase.eri.core.v1alpha1.HostTarget hosts = 1;
+  // cell_uid is the UID of the ComputeCell whose hosts these are when the
+  // provider reads them from that cell itself; empty when central lists them.
+  // What a backend keeps of hosts it was asked about, it keeps apart per
+  // cell_uid: one caller's hosts never replace or stand for another's, and a
+  // cell's call (core.DelegationRef) is judged by that cell's hosts only.
+  string cell_uid = 2;
 }
 message AssessHostsResponse {
   // hosts holds one assessment per requested host, in any order; a host

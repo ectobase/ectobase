@@ -56,6 +56,12 @@ message GetInfoResponse {
   //     not the host's (FenceResponse.host_not_cut_off), and AssessHosts
   //     judges a host by them (core.HostTarget.addresses). Any other value,
   //     or no key, is false: the addresses mean nothing to the provider.
+  //   eri.ectobase.dev/delegation: on a VolumeRuntime or NetworkRuntime,
+  //     "true" when it implements Delegate and every rule of
+  //     core.Delegation. A VolumeRuntime that declares it also promises that
+  //     a fenced or released attachment can no longer write, so a volume of
+  //     it can carry a Machine's exclusion. Any other value, or no key, is
+  //     false: a Machine with such a volume or network is never delegated.
   //   eri.ectobase.dev/volume-writer-handoff: on a VolumeRuntime, "true"
   //     when the VolumeRuntime, its VolumePlugins and MachineRuntime.Promote
   //     together implement the writer handoff of a live migration (cell

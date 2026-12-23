@@ -22,6 +22,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	NetworkRuntime_Delegate_FullMethodName    = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Delegate"
 	NetworkRuntime_Commit_FullMethodName      = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Commit"
 	NetworkRuntime_Withdraw_FullMethodName    = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Withdraw"
 	NetworkRuntime_Promote_FullMethodName     = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Promote"
@@ -37,6 +38,21 @@ const (
 // NetworkRuntime makes network attachments reachable at the provider's
 // backend. Backend tier: fencing happens here, never on a host.
 type NetworkRuntimeClient interface {
+	// Delegate gives a cell a range of the subject's epochs (core.Delegation).
+	// Central alone calls it, before it hands the cell the grant, and it is
+	// durable before it is answered:
+	//   - no delegation on record, or an ended one, and base_epoch above every
+	//     epoch the subject was held or fenced at and above the ended range:
+	//     recorded, active;
+	//   - the active delegation, every field the same: OK, and nothing changes;
+	//   - any other while one is active: DELEGATED_TO_ANOTHER;
+	//   - one at or below an ended range (the ended one again, delayed):
+	//     DELEGATION_ENDED. At or below the fence watermark otherwise: FENCED;
+	//     at or below the active epoch: STALE_EPOCH;
+	//   - while a holder is neither released nor fenced: IN_USE.
+	// A range that is empty, or above what the backend can order, is
+	// InvalidArgument. An unknown subject gets a record.
+	Delegate(ctx context.Context, in *DelegateRequest, opts ...grpc.CallOption) (*DelegateResponse, error)
 	// Commit makes an attachment, plumbed on its host as binding says, the
 	// subject's holder at an epoch. How a MIGRATION_TARGET is held beside the
 	// active holder until it is promoted is the provider's; the active holder
@@ -61,6 +77,16 @@ type networkRuntimeClient struct {
 
 func NewNetworkRuntimeClient(cc grpc.ClientConnInterface) NetworkRuntimeClient {
 	return &networkRuntimeClient{cc}
+}
+
+func (c *networkRuntimeClient) Delegate(ctx context.Context, in *DelegateRequest, opts ...grpc.CallOption) (*DelegateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DelegateResponse)
+	err := c.cc.Invoke(ctx, NetworkRuntime_Delegate_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *networkRuntimeClient) Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error) {
@@ -130,6 +156,21 @@ func (c *networkRuntimeClient) AssessHosts(ctx context.Context, in *AssessHostsR
 // NetworkRuntime makes network attachments reachable at the provider's
 // backend. Backend tier: fencing happens here, never on a host.
 type NetworkRuntimeServer interface {
+	// Delegate gives a cell a range of the subject's epochs (core.Delegation).
+	// Central alone calls it, before it hands the cell the grant, and it is
+	// durable before it is answered:
+	//   - no delegation on record, or an ended one, and base_epoch above every
+	//     epoch the subject was held or fenced at and above the ended range:
+	//     recorded, active;
+	//   - the active delegation, every field the same: OK, and nothing changes;
+	//   - any other while one is active: DELEGATED_TO_ANOTHER;
+	//   - one at or below an ended range (the ended one again, delayed):
+	//     DELEGATION_ENDED. At or below the fence watermark otherwise: FENCED;
+	//     at or below the active epoch: STALE_EPOCH;
+	//   - while a holder is neither released nor fenced: IN_USE.
+	// A range that is empty, or above what the backend can order, is
+	// InvalidArgument. An unknown subject gets a record.
+	Delegate(context.Context, *DelegateRequest) (*DelegateResponse, error)
 	// Commit makes an attachment, plumbed on its host as binding says, the
 	// subject's holder at an epoch. How a MIGRATION_TARGET is held beside the
 	// active holder until it is promoted is the provider's; the active holder
@@ -156,6 +197,9 @@ type NetworkRuntimeServer interface {
 // pointer dereference when methods are called.
 type UnimplementedNetworkRuntimeServer struct{}
 
+func (UnimplementedNetworkRuntimeServer) Delegate(context.Context, *DelegateRequest) (*DelegateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Delegate not implemented")
+}
 func (UnimplementedNetworkRuntimeServer) Commit(context.Context, *CommitRequest) (*CommitResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Commit not implemented")
 }
@@ -193,6 +237,24 @@ func RegisterNetworkRuntimeServer(s grpc.ServiceRegistrar, srv NetworkRuntimeSer
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&NetworkRuntime_ServiceDesc, srv)
+}
+
+func _NetworkRuntime_Delegate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DelegateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NetworkRuntimeServer).Delegate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NetworkRuntime_Delegate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NetworkRuntimeServer).Delegate(ctx, req.(*DelegateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _NetworkRuntime_Commit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -310,6 +372,10 @@ var NetworkRuntime_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "ectobase.eri.networkruntime.v1alpha1.NetworkRuntime",
 	HandlerType: (*NetworkRuntimeServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Delegate",
+			Handler:    _NetworkRuntime_Delegate_Handler,
+		},
 		{
 			MethodName: "Commit",
 			Handler:    _NetworkRuntime_Commit_Handler,

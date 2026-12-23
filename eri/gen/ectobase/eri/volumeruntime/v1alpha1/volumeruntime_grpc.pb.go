@@ -25,6 +25,7 @@ const (
 	VolumeRuntime_CreateVolume_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/CreateVolume"
 	VolumeRuntime_ExpandVolume_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/ExpandVolume"
 	VolumeRuntime_DeleteVolume_FullMethodName  = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/DeleteVolume"
+	VolumeRuntime_Delegate_FullMethodName      = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Delegate"
 	VolumeRuntime_Publish_FullMethodName       = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Publish"
 	VolumeRuntime_AuthorizeHost_FullMethodName = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/AuthorizeHost"
 	VolumeRuntime_Unpublish_FullMethodName     = "/ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime/Unpublish"
@@ -94,6 +95,23 @@ type VolumeRuntimeClient interface {
 	// CreateVolume of the same volume_id creates a new volume and starts a new
 	// import, from scratch.
 	DeleteVolume(ctx context.Context, in *DeleteVolumeRequest, opts ...grpc.CallOption) (*DeleteVolumeResponse, error)
+	// Delegate gives a cell a range of the volume's epochs (core.Delegation).
+	// Central alone calls it, before it hands the cell the grant, and it is
+	// durable before it is answered:
+	//   - no delegation on record, or an ended one, and base_epoch above every
+	//     epoch the volume was held or fenced at and above the ended range:
+	//     recorded, active;
+	//   - the active delegation, every field the same: OK, and nothing changes;
+	//   - any other while one is active: DELEGATED_TO_ANOTHER;
+	//   - one at or below an ended range (the ended one again, delayed):
+	//     DELEGATION_ENDED. At or below the fence watermark otherwise: FENCED;
+	//     at or below the active epoch: STALE_EPOCH;
+	//   - while a holder is neither released nor fenced: IN_USE.
+	// A range that is empty, or above what the backend can order, is
+	// InvalidArgument. An unknown volume is NotFound, and one that is not
+	// VOLUME_STATE_READY FailedPrecondition. While a delegation is active,
+	// DeleteVolume is IN_USE, though nothing holds the volume.
+	Delegate(ctx context.Context, in *DelegateRequest, opts ...grpc.CallOption) (*DelegateResponse, error)
 	// Publish makes an attachment a holder of the volume and returns its
 	// per-attachment connection, without a credential: no host can use the
 	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
@@ -193,6 +211,16 @@ func (c *volumeRuntimeClient) DeleteVolume(ctx context.Context, in *DeleteVolume
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DeleteVolumeResponse)
 	err := c.cc.Invoke(ctx, VolumeRuntime_DeleteVolume_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *volumeRuntimeClient) Delegate(ctx context.Context, in *DelegateRequest, opts ...grpc.CallOption) (*DelegateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DelegateResponse)
+	err := c.cc.Invoke(ctx, VolumeRuntime_Delegate_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -329,6 +357,23 @@ type VolumeRuntimeServer interface {
 	// CreateVolume of the same volume_id creates a new volume and starts a new
 	// import, from scratch.
 	DeleteVolume(context.Context, *DeleteVolumeRequest) (*DeleteVolumeResponse, error)
+	// Delegate gives a cell a range of the volume's epochs (core.Delegation).
+	// Central alone calls it, before it hands the cell the grant, and it is
+	// durable before it is answered:
+	//   - no delegation on record, or an ended one, and base_epoch above every
+	//     epoch the volume was held or fenced at and above the ended range:
+	//     recorded, active;
+	//   - the active delegation, every field the same: OK, and nothing changes;
+	//   - any other while one is active: DELEGATED_TO_ANOTHER;
+	//   - one at or below an ended range (the ended one again, delayed):
+	//     DELEGATION_ENDED. At or below the fence watermark otherwise: FENCED;
+	//     at or below the active epoch: STALE_EPOCH;
+	//   - while a holder is neither released nor fenced: IN_USE.
+	// A range that is empty, or above what the backend can order, is
+	// InvalidArgument. An unknown volume is NotFound, and one that is not
+	// VOLUME_STATE_READY FailedPrecondition. While a delegation is active,
+	// DeleteVolume is IN_USE, though nothing holds the volume.
+	Delegate(context.Context, *DelegateRequest) (*DelegateResponse, error)
 	// Publish makes an attachment a holder of the volume and returns its
 	// per-attachment connection, without a credential: no host can use the
 	// volume until AuthorizeHost. A volume that is not VOLUME_STATE_READY is
@@ -412,6 +457,9 @@ func (UnimplementedVolumeRuntimeServer) ExpandVolume(context.Context, *ExpandVol
 }
 func (UnimplementedVolumeRuntimeServer) DeleteVolume(context.Context, *DeleteVolumeRequest) (*DeleteVolumeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteVolume not implemented")
+}
+func (UnimplementedVolumeRuntimeServer) Delegate(context.Context, *DelegateRequest) (*DelegateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Delegate not implemented")
 }
 func (UnimplementedVolumeRuntimeServer) Publish(context.Context, *PublishRequest) (*PublishResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Publish not implemented")
@@ -505,6 +553,24 @@ func _VolumeRuntime_DeleteVolume_Handler(srv interface{}, ctx context.Context, d
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(VolumeRuntimeServer).DeleteVolume(ctx, req.(*DeleteVolumeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _VolumeRuntime_Delegate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DelegateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(VolumeRuntimeServer).Delegate(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: VolumeRuntime_Delegate_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(VolumeRuntimeServer).Delegate(ctx, req.(*DelegateRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -653,6 +719,10 @@ var VolumeRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteVolume",
 			Handler:    _VolumeRuntime_DeleteVolume_Handler,
+		},
+		{
+			MethodName: "Delegate",
+			Handler:    _VolumeRuntime_Delegate_Handler,
 		},
 		{
 			MethodName: "Publish",
