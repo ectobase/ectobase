@@ -46,7 +46,7 @@ var _ = Describe("a cell-apiserver", func() {
 		Expect(testenv.HTTPStatus(cfg, http.MethodGet, "/apis")).To(Equal(http.StatusUnauthorized))
 	})
 
-	It("serves the runtime group without Fences but with its CellIdentity and CellConfiguration, and Leases, and nothing of the core API", func() {
+	It("serves the runtime group with its CellIdentity, CellConfiguration and Fences, and Leases, and nothing of the core API", func() {
 		dc := discovery.NewDiscoveryClientForConfigOrDie(cell.AdminConfig())
 		rt, err := dc.ServerResourcesForGroupVersion(runtimev1alpha1.SchemeGroupVersion.String())
 		Expect(err).NotTo(HaveOccurred())
@@ -54,8 +54,7 @@ var _ = Describe("a cell-apiserver", func() {
 		for _, r := range rt.APIResources {
 			names = append(names, r.Name)
 		}
-		Expect(names).To(ContainElements("machineinstances", "networkattachments", "volumeattachments", "hosts", "cellidentities", "cellconfigurations", "hostallocations", "hostproviderstatuses"))
-		Expect(names).NotTo(ContainElement("fences"))
+		Expect(names).To(ContainElements("machineinstances", "networkattachments", "volumeattachments", "hosts", "cellidentities", "cellconfigurations", "hostallocations", "hostproviderstatuses", "fences"))
 		co, err := dc.ServerResourcesForGroupVersion(coordinationv1.SchemeGroupVersion.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(co.APIResources).To(ContainElement(HaveField("Name", "leases")))

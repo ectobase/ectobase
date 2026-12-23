@@ -50,7 +50,7 @@ func TestServesRuntimeKind(t *testing.T) {
 		serve bool
 	}{
 		{modeCentral, "MachineInstance", true}, {modeCell, "MachineInstance", true},
-		{modeCentral, "Fence", true}, {modeCell, "Fence", false},
+		{modeCentral, "Fence", true}, {modeCell, "Fence", true},
 		{modeCentral, "CellIdentity", false}, {modeCell, "CellIdentity", true},
 		{modeCentral, "CellConfiguration", false}, {modeCell, "CellConfiguration", true},
 		{modeCentral, "HostAllocation", false}, {modeCell, "HostAllocation", true},

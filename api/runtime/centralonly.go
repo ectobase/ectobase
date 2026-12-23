@@ -5,10 +5,11 @@ package runtime
 
 // CentralOnlyKinds are the runtime.ectobase.dev kinds that only central
 // serves (--mode=central): a cell (--mode=cell) serves the rest of the
-// group. A Fence is central only: the lifecycle controller and the
-// enforcers work against central, and the broker never copies it. The
-// apiserver registers the runtime group from this list and CellOnlyKinds.
-var CentralOnlyKinds = []string{"Fence"}
+// group. There are none: a cell advances a delegated Machine itself, so it
+// fences its own executions and serves Fence for that. The two sides'
+// Fences are different objects: the broker copies neither. The apiserver
+// registers the runtime group from this list and CellOnlyKinds.
+var CentralOnlyKinds []string
 
 // CellOnlyKinds are the runtime.ectobase.dev kinds that only a cell serves:
 // a CellIdentity is the cell's own (cell-controllers spec §3.5), and so are

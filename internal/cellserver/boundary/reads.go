@@ -85,6 +85,16 @@ func (b *Boundary) VolumeAttachment(ctx context.Context, namespace, name string)
 	return obj.(*runtimeapi.VolumeAttachment), nil
 }
 
+// CellFence reads the Fence namespace/name as stored (a quorum read);
+// (nil, nil) if there is none.
+func (b *Boundary) CellFence(ctx context.Context, namespace, name string) (*runtimeapi.Fence, error) {
+	obj, err := b.get(ctx, "fences", namespace, name)
+	if obj == nil || err != nil {
+		return nil, err
+	}
+	return obj.(*runtimeapi.Fence), nil
+}
+
 // CellConfiguration reads the cell's configuration as stored (a quorum
 // read); (nil, nil) if there is none.
 func (b *Boundary) CellConfiguration(ctx context.Context) (*runtimeapi.CellConfiguration, error) {
