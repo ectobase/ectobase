@@ -29,8 +29,10 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
@@ -50,8 +52,12 @@ const fenceWorkers = 4
 // address fence of a subject, whichever Fence set it. Each runs under the
 // Machine's lock (see machineLocks), which covers the read of the Machine's
 // other Fences and the calls.
+//
+// In a cell it enforces the Fences of the cell's own executions
+// (cellconn.OursToFence), through a cellconn.Conn.
 type fenceReconciler struct {
 	client.Client
+	inCell bool
 	// reader reads past the cache: an Unfence decides on the Machine's
 	// Fences as the apiserver shows them.
 	reader      client.Reader
@@ -85,14 +91,15 @@ func (l *machineLocks) lock(uid types.UID) func() {
 // Reconcile enforces one Fence naming the plugin, or unfences it once it is
 // let go (see LetGo) or deleted. Its entry only moves forward: once it is
 // Enforced, the Fence is only looked at to unfence it. Every call is bounded
-// by the call timeout; NotFound counts as done. A transient error retries
-// with backoff and reports nothing; any other refusal reports Failed with
-// the error, and retries after the resync interval. So does a Fence that
-// covers a grant another registration of the plugin may still hold (see
-// unconfirmed): this provider's backend cannot fence it. And so does the
-// HostLost Fence that did not cut the host off at the network, for whatever
-// reason, while an interface needs it (see hostCut): the interfaces are
-// fenced as they can be, and the recovery waits.
+// by the call timeout; NotFound counts as done, but not for a delegated
+// Machine (see done). A transient error retries with backoff and reports
+// nothing; any other refusal reports Failed with the error, and retries after
+// the resync interval. So does a Fence that covers a grant another
+// registration of the plugin may still hold (see unconfirmed): this
+// provider's backend cannot fence it. And so does the HostLost Fence that did
+// not cut the host off at the network, for whatever reason, while an interface
+// needs it (see hostCut): the interfaces are fenced as they can be, and the
+// recovery waits.
 func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	f := &runtimev1alpha1.Fence{}
 	err := r.Get(ctx, req.NamespacedName, f)
@@ -108,7 +115,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if retry {
 		res.RequeueAfter = r.resync
 	}
-	if !found || !slices.Contains(f.Spec.Enforcers, r.plugin) {
+	if !found || !slices.Contains(f.Spec.Enforcers, r.plugin) || !cellconn.OursToFence(f, r.inCell) {
 		return res, nil
 	}
 	if !r.eps.Ready() {
@@ -121,21 +128,31 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		_, err := r.lift(ctx, f)
 		return res, err
 	}
+	if msg := cellconn.WholeInCell(f); r.inCell && msg != "" {
+		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, msg)
+	}
 	grants, err := r.covered(ctx, f)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	held, err := r.unconfirmed(ctx, grants)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if held != "" {
-		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, held)
+	// A cell knows no registration: its grants are made from the assignment's,
+	// which central checked.
+	if !r.inCell {
+		held, err := r.unconfirmed(ctx, grants)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if held != "" {
+			return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, held)
+		}
 	}
 	unlock := r.locks.lock(f.Spec.MachineRef.UID)
 	addresses, missed, err := r.fence(ctx, f)
 	unlock()
 	if err != nil {
+		if msg := cellconn.FenceRefusal(f, "machine "+f.Spec.MachineRef.Name, err); msg != "" {
+			return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, msg)
+		}
 		if computelet.Classify(err) == computelet.Transient {
 			return ctrl.Result{}, err
 		}
@@ -148,8 +165,13 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	if !cut && f.Spec.Reason == runtimev1alpha1.FenceReasonHostLost {
 		if required := requiresHostFencing(f, r.plugin, grants); len(required) > 0 {
-			message += fmt.Sprintf(". Its interface(s) %s require that (hostFencing). To recover by hand: make sure that the host is off, annotate the Machine %s=%d, then delete this Fence",
-				strings.Join(required, ", "), computev1alpha1.AnnotationRecover, f.Spec.Epoch)
+			message += fmt.Sprintf(". Its interface(s) %s require that (hostFencing). ", strings.Join(required, ", "))
+			if r.inCell {
+				message += "To recover by hand: make sure that the host is off, then recover the Machine in central"
+			} else {
+				message += fmt.Sprintf("To recover by hand: make sure that the host is off, annotate the Machine %s=%d, then delete this Fence",
+					computev1alpha1.AnnotationRecover, f.Spec.Epoch)
+			}
 			return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, message)
 		}
 	}
@@ -216,9 +238,13 @@ func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (
 			return false, nil, err
 		}
 	}
+	ctx = r.of(ctx, f)
 	for _, fr := range FenceRequests(f, r.plugin, addresses) {
+		if fr.GetEndsDelegation() != nil && !r.eps.delegates() {
+			return false, nil, cellconn.ErrUnsupported
+		}
 		resp, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
-		if err = ignoreERINotFound(err); err != nil {
+		if err = r.done(f, err); err != nil {
 			return false, nil, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
 		}
 		if why := resp.GetHostNotCutOff(); why != "" && len(fr.GetHostAddresses()) > 0 {
@@ -226,6 +252,30 @@ func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (
 		}
 	}
 	return addresses, missed, nil
+}
+
+// of returns ctx for the calls of f: in a cell, with f's own assignment, also
+// where f is another than the Fence reconciled (see lift).
+func (r *fenceReconciler) of(ctx context.Context, f *runtimev1alpha1.Fence) context.Context {
+	if r.inCell {
+		return cellconn.WithAssignment(ctx, f.Spec.AssignmentRef.UID)
+	}
+	return ctx
+}
+
+// done returns err, the answer to a call for f, unless it says that nothing is
+// left to do: NotFound for an undelegated Machine, and in a cell that the
+// delegation is over (cellconn.Over). For a delegated Machine NotFound says
+// nothing, as the NetworkRuntime creates the record it does not have (M5
+// contracts, 1.2).
+func (r *fenceReconciler) done(f *runtimev1alpha1.Fence, err error) error {
+	switch {
+	case f.Spec.AssignmentRef == nil:
+		return ignoreERINotFound(err)
+	case r.inCell && cellconn.Over(err):
+		return nil
+	}
+	return err
 }
 
 // addressFencing reports whether the backend at conn declares that it fences
@@ -250,9 +300,11 @@ func LetGo(f *runtimev1alpha1.Fence) bool {
 }
 
 // standing reports whether f is a Fence of the plugin's that still stands:
-// it names the plugin and a network part, and is not let go.
+// it names the plugin and a network part, is this side's to enforce, and is
+// not let go.
 func (r *fenceReconciler) standing(f *runtimev1alpha1.Fence) bool {
-	return f.Spec.Network != nil && slices.Contains(f.Spec.Enforcers, r.plugin) && !LetGo(f)
+	return f.Spec.Network != nil && slices.Contains(f.Spec.Enforcers, r.plugin) && !LetGo(f) &&
+		cellconn.OursToFence(f, r.inCell) && (!r.inCell || cellconn.WholeInCell(f) == "")
 }
 
 // liftGone lifts the Fences deleted under name (see gone), other than the
@@ -273,6 +325,12 @@ func (r *fenceReconciler) liftGone(ctx context.Context, name types.NamespacedNam
 		ok, err := r.liftable(ctx, f)
 		if err != nil {
 			return true, err
+		}
+		if !ok && r.inCell {
+			// Nothing in the cell says later that the host may be back: the
+			// address fences stay until the backend ends them.
+			r.gone.Delete(f.UID)
+			continue
 		}
 		if !ok {
 			retry = true
@@ -298,10 +356,14 @@ func (r *fenceReconciler) liftGone(ctx context.Context, name types.NamespacedNam
 // cache. A Fence an operator deleted while the lifecycle controller held it
 // (under the Wait policy, say), or before it was Complete, fences an epoch
 // its Machine may still run at: it stays fenced while the Machine lives,
-// and the lifecycle controller fences the epoch anew.
+// and the lifecycle controller fences the epoch anew. A cell has no Machine:
+// there only a Fence that was let go may be lifted.
 func (r *fenceReconciler) liftable(ctx context.Context, f *runtimev1alpha1.Fence) (bool, error) {
 	if lifecycle.Complete(f) && !controllerutil.ContainsFinalizer(f, lifecycle.FinalizerRelease) && f.DeletionTimestamp.IsZero() {
 		return true, nil
+	}
+	if r.inCell {
+		return false, nil
 	}
 	m := &computev1alpha1.Machine{}
 	if err := r.reader.Get(ctx, client.ObjectKey{Namespace: f.Namespace, Name: f.Spec.MachineRef.Name}, m); err != nil {
@@ -327,8 +389,12 @@ func (r *fenceReconciler) liftable(ctx context.Context, f *runtimev1alpha1.Fence
 // been lifted. Unfence is idempotent: a restart may repeat it. A transient
 // error retries with backoff; any other refusal of an Unfence is logged,
 // as the fence then simply stays.
+//
+// Unfence ends address fences and never a watermark, so the second Fence
+// restores those only. In a cell an Unfence of a delegation that is over, or
+// that the backend does not have, is done.
 func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (int, error) {
-	if f.Spec.Network == nil || !slices.Contains(f.Spec.Enforcers, r.plugin) {
+	if f.Spec.Network == nil || !slices.Contains(f.Spec.Enforcers, r.plugin) || !cellconn.OursToFence(f, r.inCell) || r.inCell && cellconn.WholeInCell(f) != "" {
 		return 0, nil
 	}
 	defer r.locks.lock(f.Spec.MachineRef.UID)()
@@ -350,8 +416,8 @@ func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (i
 			blocked++
 			continue
 		}
-		_, err := eriCall(ctx, r.callTimeout, r.network.Unfence, req)
-		if err = ignoreERINotFound(err); err == nil {
+		_, err := eriCall(r.of(ctx, f), r.callTimeout, r.network.Unfence, req)
+		if err = ignoreERINotFound(err); err == nil || r.inCell && (cellconn.Over(err) || eristatus.Reason(err) == eristatus.ReasonNotDelegated) {
 			continue
 		}
 		if computelet.Classify(err) == computelet.Transient {
@@ -364,7 +430,14 @@ func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (i
 	}
 	for i := range others {
 		if r.standing(&others[i]) {
-			if _, _, err := r.fence(ctx, &others[i]); err != nil {
+			_, _, err := r.fence(ctx, &others[i])
+			if e := runtimev1alpha1.EnforcerStatus(&others[i], r.plugin); eristatus.Reason(err) == eristatus.ReasonDelegatedRangeNotCovered &&
+				e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
+				// A later delegation is active by now; what this Fence cut off
+				// stays cut off (M5 contracts, section 6).
+				continue
+			}
+			if err != nil {
 				return 0, fmt.Errorf("fencing again the fence %s after an unfence: %w", others[i].Name, err)
 			}
 		}
@@ -390,7 +463,9 @@ func (r *fenceReconciler) siblings(ctx context.Context, f *runtimev1alpha1.Fence
 
 // report applies the plugin's own entry of f's status, guarded by f's UID,
 // under the plugin's enforcer field manager. It writes nothing when f
-// already shows the entry; a Fence gone is done.
+// already shows the entry; a Fence gone is done. Enforced stays: for a
+// delegated Machine another entry is conditional on f as it was read, because
+// a later answer may be about a later delegation (M5 contracts, section 6).
 func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, phase runtimev1alpha1.FenceEnforcerPhase, message string) error {
 	if e := runtimev1alpha1.EnforcerStatus(f, r.plugin); e != nil && e.Phase == phase && e.Message == message {
 		return nil
@@ -401,6 +476,9 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 			WithName(r.plugin).
 			WithPhase(phase).
 			WithMessage(message)))
+	if f.Spec.AssignmentRef != nil && phase != runtimev1alpha1.FenceEnforcerEnforced {
+		obj.WithResourceVersion(f.ResourceVersion)
+	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(r.plugin)), client.ForceOwnership); err != nil {
 		if err := applyutil.IgnoreGone(err); err != nil {
 			return fmt.Errorf("reporting the fence %s: %w", f.Name, err)
@@ -409,12 +487,15 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 	return nil
 }
 
-// SetupWithManager registers the reconciler. Fences are few and live in
-// central only; the cache holds them all, and Fences that do not name the
-// plugin are left alone. A Fence's update (its completion, its hold going)
-// enqueues it, and so do the other Fences of its Machine: one let go may
-// free another's unfence.
+// SetupWithManager registers the reconciler. Fences are few; the cache holds
+// them all, and Fences that do not name the plugin are left alone. A Fence's
+// update (its completion, its hold going) enqueues it, and so do the other
+// Fences of its Machine: one let go may free another's unfence.
 func (r *fenceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	options := controller.Options{MaxConcurrentReconciles: fenceWorkers}
+	if r.inCell {
+		options.RateLimiter = cellconn.Backoff(r.resync)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("networkprovider-fence").
 		For(&runtimev1alpha1.Fence{}, builder.WithPredicates(predicate.Funcs{DeleteFunc: func(e event.DeleteEvent) bool {
@@ -424,7 +505,7 @@ func (r *fenceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}
 			return true
 		}})).
-		WithOptions(controller.Options{MaxConcurrentReconciles: fenceWorkers}).
+		WithOptions(options).
 		Watches(&runtimev1alpha1.Fence{}, siblingFences(mgr.GetClient())).
 		Complete(r)
 }

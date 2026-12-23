@@ -24,6 +24,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 const (
@@ -101,6 +102,12 @@ type Options struct {
 	// MetricsBindAddress is where the networkprovider serves metrics; "0" or
 	// empty disables them.
 	MetricsBindAddress string
+	// Cells are the cells the networkprovider serves directly: the grants and
+	// Fences of a cell's own executions, from the cell's API, also while
+	// central is unreachable. In each it elects a leader and renews a provider
+	// Lease, as in central, in the namespace ectobase-election. No hook is
+	// called for them. Default: none, and everything goes over central.
+	Cells []providercell.Cell
 }
 
 // complete validates o and fills in its defaults.
@@ -124,6 +131,9 @@ func (o *Options) complete() error {
 	if err := capability.ValidName(o.Plugin); err != nil {
 		return fmt.Errorf("networkprovider options: Plugin: %w", err)
 	}
+	if err := providercell.Validate(o.Cells); err != nil {
+		return fmt.Errorf("networkprovider options: Cells: %w", err)
+	}
 	if o.CallTimeout < 0 {
 		return errors.New("networkprovider options: CallTimeout must not be negative")
 	}
@@ -145,9 +155,14 @@ func (o *Options) complete() error {
 	return nil
 }
 
-// managerOptions are the options of the networkprovider's manager. Its cache
-// holds the NetworkAttachments of its plugin, and every Fence: Fences are few,
-// and live in central only.
+// electionID is the name of the leader-election Lease, in central and in every
+// cell.
+func (o *Options) electionID() string {
+	return "networkprovider-" + o.Plugin + ".runtime.ectobase.dev"
+}
+
+// managerOptions are the options of the manager that serves central. Its cache
+// holds the NetworkAttachments of its plugin, and every Fence: Fences are few.
 func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 	ofPlugin := labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelProvider: o.Plugin})
 	return ctrl.Options{
@@ -157,7 +172,7 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		// providers that serve more than one plugin.
 		Controller:                    config.Controller{SkipNameValidation: ptr.To(true)},
 		LeaderElection:                !o.DisableLeaderElection,
-		LeaderElectionID:              "networkprovider-" + o.Plugin + ".runtime.ectobase.dev",
+		LeaderElectionID:              o.electionID(),
 		LeaderElectionNamespace:       o.LeaderElectionNamespace,
 		LeaderElectionReleaseOnCancel: true,
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{

@@ -31,9 +31,9 @@ var _ = Describe("host fencing", func() {
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 	addressFencing := func(declared bool) {
 		GinkgoHelper()
-		value, want := "", BeEmpty()
+		value, want := "", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityDelegation)
 		if declared {
-			value, want = "true", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityAddressFencing)
+			value, want = "true", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityAddressFencing, networkingv1alpha1.NetworkPluginCapabilityDelegation)
 		}
 		network.Backend.SetCapability(capability.AddressFencing, value)
 		Eventually(func(g Gomega) {

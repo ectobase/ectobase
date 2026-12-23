@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package networkprovider drives one network plugin's backend through
-// the ERI NetworkRuntime, against central (network-provider spec): the
-// network counterpart of pkg/volumeprovider.
+// the ERI NetworkRuntime (network-provider spec): the network counterpart of
+// pkg/volumeprovider. Against central:
 //   - it constrains and prepares the NetworkAttachments of its plugin (label
 //     runtime.ectobase.dev/provider) through the provider's Hooks
 //   - it commits each Ready grant once the host that attached it reported
@@ -13,8 +13,20 @@
 //   - it withdraws a grant, and has the provider release it, as it goes
 //   - it enforces the Fences that name its plugin, per interface subject, and
 //     unfences them once the lifecycle controller let them go
+//   - it prepares a base grant and delegates its epochs to the assignment's cell
+//     with the stored context (Delegate), and ends the delegation with the
+//     grant's release or a Fence of the whole range, if the backend declares
+//     eri.ectobase.dev/delegation
 //
-// It runs centrally, one active instance per plugin (leader election).
+// One instance per plugin is active (leader election).
+//
+// With Options.Cells it also serves each of those cells straight from its API:
+// it commits and withdraws the grants of the cell's own executions, with the
+// base grant's context, enforces and lifts their Fences, and reports on the
+// cell's hosts. No Hook is called for them. The rest is as in
+// pkg/volumeprovider: connections that do not wait for each other, no outer
+// leader election that needs central, and every call through internal/cellconn.
+//
 // Network providers embed it; cmd/ectobase-networkprovider wires it to an ERI
 // socket with trivial hooks for tests and e2e. Core stays dataplane-neutral:
 // the library knows grants, epochs and fences, never VNIs, routes or
@@ -27,7 +39,8 @@
 // and any Fence that covers them, wait until an operator confirmed that
 // they are torn down.
 //
-// Ids: the ERI attachment_id is the central NetworkAttachment UID, the
+// Ids: the ERI attachment_id is the central NetworkAttachment UID, for an
+// execution's grant followed by ".<epoch>" (BackendAttachmentID), the
 // subject is {machine_id: the Machine UID (label runtime.ectobase.dev/
 // machine-uid), interface: spec.interface}, and the epoch is spec.epoch, the
 // machine epoch (ERI §7.2).
@@ -46,6 +59,9 @@
 // (read past the cache, to decide whether a deleted Fence may be lifted). It
 // never writes a Fence's spec or metadata. Central's chart has the rights but
 // the Leases' as ClusterRole ectobase-network-provider.
+// In a cell the provider is system:provider:<plugin>, in the group
+// ectobase:cell-providers, by its client certificate, and its Leases are in the
+// namespace ectobase-election. The cell's API has the rights built in.
 // The broker needs patch on central NetworkAttachments' status to reflect
 // the binding, and the computelet patch on the pool copies' status to write it.
 //

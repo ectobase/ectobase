@@ -76,6 +76,12 @@ func TestHeldGrant(t *testing.T) {
 	if !held(runtimev1alpha1.ReasonInvalid, 2) || held(runtimev1alpha1.ReasonInvalid, 1) {
 		t.Error("an invalid grant is held at its generation only")
 	}
+	if !held(runtimev1alpha1.ReasonDelegationEnded, 2) || !held(runtimev1alpha1.ReasonDelegatedRangeExceeded, 2) {
+		t.Error("a refusal that never ends is not held")
+	}
+	if held(runtimev1alpha1.ReasonNotDelegated, 2) || held(runtimev1alpha1.ReasonDelegatedToAnother, 2) {
+		t.Error("a refusal that can end is held")
+	}
 	if held(runtimev1alpha1.ReasonBindingConflict, 2) || held(runtimev1alpha1.ReasonConflict, 2) {
 		t.Error("a conflict is retried, never held")
 	}

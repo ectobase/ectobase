@@ -54,7 +54,7 @@ func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alph
 		return nil, err
 	}
 	return &networkruntimev1alpha1.CommitRequest{
-		AttachmentId: string(na.UID),
+		AttachmentId: na.BackendAttachmentID(),
 		Subject:      subject,
 		Epoch:        na.Spec.Epoch,
 		Mode:         Mode(na),
@@ -65,13 +65,36 @@ func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alph
 }
 
 // WithdrawRequest withdraws what CommitRequest committed: the same id,
-// subject and epoch.
+// subject and epoch. That of a base grant ends its delegation, also one the
+// backend never heard of.
 func WithdrawRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alpha1.WithdrawRequest, error) {
 	subject, err := Subject(na)
 	if err != nil {
 		return nil, err
 	}
-	return &networkruntimev1alpha1.WithdrawRequest{AttachmentId: string(na.UID), Subject: subject, Epoch: na.Spec.Epoch}, nil
+	req := &networkruntimev1alpha1.WithdrawRequest{AttachmentId: na.BackendAttachmentID(), Subject: subject, Epoch: na.Spec.Epoch}
+	if d := na.Spec.Delegation; d != nil {
+		req.EndsDelegation = &corev1alpha1.EndedDelegation{AssignmentUid: string(na.Spec.InstanceUID), UpToEpoch: d.UpToEpoch}
+	}
+	return req, nil
+}
+
+// DelegateRequest gives the cell a base grant, na, is placed in the epochs
+// above na's, up to the end of its range, to commit with na's stored context
+// and no other.
+func DelegateRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alpha1.DelegateRequest, error) {
+	subject, err := Subject(na)
+	if err != nil {
+		return nil, err
+	}
+	if na.Spec.Delegation == nil || na.Spec.CellRef == nil {
+		return nil, fmt.Errorf("%w: grant %s delegates nothing to a cell", computelet.ErrInvalid, na.Name)
+	}
+	return &networkruntimev1alpha1.DelegateRequest{Subject: subject, Delegation: &corev1alpha1.Delegation{
+		AssignmentUid: string(na.Spec.InstanceUID), CellUid: string(na.Spec.CellRef.UID),
+		BaseEpoch: na.Spec.Epoch, UpToEpoch: na.Spec.Delegation.UpToEpoch, BaseAttachmentId: na.BackendAttachmentID(),
+		Context: bytes.Clone(na.Status.Context),
+	}}, nil
 }
 
 // PromoteRequest makes na, committed as a migration target, the subject's
@@ -81,7 +104,7 @@ func PromoteRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alp
 	if err != nil {
 		return nil, err
 	}
-	return &networkruntimev1alpha1.PromoteRequest{AttachmentId: string(na.UID), Subject: subject, Epoch: na.Spec.Epoch}, nil
+	return &networkruntimev1alpha1.PromoteRequest{AttachmentId: na.BackendAttachmentID(), Subject: subject, Epoch: na.Spec.Epoch}, nil
 }
 
 // Interfaces are the interfaces of f's network part that plugin fences:
@@ -107,7 +130,8 @@ func Interfaces(f *runtimev1alpha1.Fence, plugin string) []string {
 // interface it fences (see Interfaces): the subject {machineUID, interface}
 // up to its upToEpoch, with f's reason. They carry f's host addresses only
 // for a backend that fences by address (addressFencing). A Fence without a
-// network part has none.
+// network part has none. A Fence of a whole assignment (delegatedUpToEpoch)
+// also ends its delegation of each interface.
 func FenceRequests(f *runtimev1alpha1.Fence, plugin string, addressFencing bool) []*networkruntimev1alpha1.FenceRequest {
 	n := f.Spec.Network
 	ifaces := Interfaces(f, plugin)
@@ -120,6 +144,13 @@ func FenceRequests(f *runtimev1alpha1.Fence, plugin string, addressFencing bool)
 		}
 		if addressFencing {
 			req.HostAddresses = slices.Clone(f.Spec.HostAddresses)
+		}
+		if end := f.Spec.DelegatedUpToEpoch; end != 0 {
+			// Not n.UpToEpoch, which may be a burned epoch above the range.
+			req.EndsDelegation = &corev1alpha1.EndedDelegation{UpToEpoch: end}
+			if ref := f.Spec.AssignmentRef; ref != nil {
+				req.EndsDelegation.AssignmentUid = string(ref.UID)
+			}
 		}
 		reqs = append(reqs, req)
 	}

@@ -14,6 +14,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 // noHooks are hooks that do nothing.
@@ -54,6 +55,9 @@ func TestOptionsComplete(t *testing.T) {
 		"no runtime":        {func(o *Options) { o.NetworkRuntime = nil }, "NetworkRuntime"},
 		"plugin not a name": {func(o *Options) { o.Plugin = "Evpn_Plugin" }, "Plugin"},
 		"negative timeout":  {func(o *Options) { o.CallTimeout = -time.Second }, "CallTimeout"},
+		"a cell without hosts": {func(o *Options) {
+			o.Cells = []providercell.Cell{{Name: "a", UID: "u", Config: &rest.Config{}}}
+		}, "Cells"},
 	} {
 		o := valid()
 		tc.mutate(&o)

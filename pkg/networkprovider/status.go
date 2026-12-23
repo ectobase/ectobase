@@ -27,12 +27,15 @@ type grantFacts struct {
 	promotedEpoch, committedEpoch int64
 	// committedBinding is the binding it was committed with, nil for none.
 	committedBinding *runtimev1alpha1.NetworkBinding
+	// delegated is a base grant's Delegated condition, nil before the first
+	// answer.
+	delegated *metav1.Condition
 }
 
 // equal reports whether f and o say the same.
 func (f grantFacts) equal(o grantFacts) bool {
 	return f.liveMigration == o.liveMigration && f.promotedEpoch == o.promotedEpoch && f.committedEpoch == o.committedEpoch &&
-		equality.Semantic.DeepEqual(f.committedBinding, o.committedBinding)
+		equality.Semantic.DeepEqual(f.committedBinding, o.committedBinding) && equality.Semantic.DeepEqual(f.delegated, o.delegated)
 }
 
 // factsOf returns the facts na shows.
@@ -42,6 +45,7 @@ func factsOf(na *runtimev1alpha1.NetworkAttachment) grantFacts {
 		promotedEpoch:    na.Status.PromotedEpoch,
 		committedEpoch:   na.Status.CommittedEpoch,
 		committedBinding: na.Status.CommittedBinding,
+		delegated:        meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionDelegated),
 	}
 }
 
@@ -110,15 +114,18 @@ func GrantStatus(na *runtimev1alpha1.NetworkAttachment, phase runtimev1alpha1.Gr
 		bytes.Equal(na.Status.Context, grantContext) && facts.equal(factsOf(na)) {
 		return nil
 	}
-	status := runtimeac.NetworkAttachmentStatus().
-		WithPhase(phase).
-		WithConditions(metav1ac.Condition().
-			WithType(ready.Type).
-			WithStatus(ready.Status).
-			WithReason(ready.Reason).
-			WithMessage(ready.Message).
-			WithObservedGeneration(ready.ObservedGeneration).
-			WithLastTransitionTime(ready.LastTransitionTime))
+	status := runtimeac.NetworkAttachmentStatus().WithPhase(phase)
+	for _, c := range []*metav1.Condition{&ready, facts.delegated} {
+		if c != nil {
+			status.WithConditions(metav1ac.Condition().
+				WithType(c.Type).
+				WithStatus(c.Status).
+				WithReason(c.Reason).
+				WithMessage(c.Message).
+				WithObservedGeneration(c.ObservedGeneration).
+				WithLastTransitionTime(c.LastTransitionTime))
+		}
+	}
 	for i := range topology {
 		status.WithAllowedTopology(applyutil.LabelSelector(&topology[i]))
 	}
@@ -147,20 +154,25 @@ func GrantStatus(na *runtimev1alpha1.NetworkAttachment, phase runtimev1alpha1.Gr
 }
 
 // HeldGrant reports whether an earlier outcome stops the library from
-// committing na: it was superseded (STALE_EPOCH or FENCED; recovery moves
-// the Machine to a new epoch, with new grants), or found invalid at its
+// committing or delegating na: its epoch is over (STALE_EPOCH or FENCED, its
+// delegation ended, or above the delegation's range; recovery moves the
+// Machine to a new epoch, with new grants), or it was found invalid at its
 // current generation. A held grant is still withdrawn as it goes. A
-// conflict holds nothing: it is retried after the resync interval.
+// conflict holds nothing: it is retried after the resync interval. Neither
+// does what the backend finds invalid in a delegated Machine's grant: its spec
+// never changes, and the cause may be the provider's configuration. A hook's
+// ErrInvalid holds a base grant, which then shows no Delegated=False/Invalid.
 func HeldGrant(na *runtimev1alpha1.NetworkAttachment) bool {
 	c := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionReady)
 	if c == nil || c.Status != metav1.ConditionFalse {
 		return false
 	}
 	switch c.Reason {
-	case runtimev1alpha1.ReasonSuperseded:
+	case runtimev1alpha1.ReasonSuperseded, runtimev1alpha1.ReasonDelegationEnded, runtimev1alpha1.ReasonDelegatedRangeExceeded:
 		return true
 	case runtimev1alpha1.ReasonInvalid:
-		return c.ObservedGeneration == na.Generation
+		d := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionDelegated)
+		return c.ObservedGeneration == na.Generation && na.Spec.AssignmentRef == nil && (d == nil || d.Reason != runtimev1alpha1.ReasonInvalid)
 	default:
 		return false
 	}

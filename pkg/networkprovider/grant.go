@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -26,6 +27,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
@@ -34,6 +36,11 @@ import (
 // through their lifecycle (network-provider spec §4).
 type grantReconciler struct {
 	client.Client
+	// inCell: the reconciler serves a cell, and network is a cellconn.Conn. It
+	// is a property of the connection, never of an object. A cell's side serves
+	// the grants of the cell's own executions and nothing else, central's side
+	// every other (see ours). It has no hooks: those read central.
+	inCell bool
 	// reader reads past the cache: the plugin's registration, and, dropping
 	// the finalizer, a grant the patch found changed.
 	reader      client.Reader
@@ -59,6 +66,10 @@ type grantReconciler struct {
 //   - being deleted: Withdraw, then the provider's Release, then the
 //     finalizer goes (see finish)
 //
+// An assignment's grant is delegated instead of committed (see delegate). In
+// a cell a grant is Ready once the base grant's copy is, with its context (see
+// contextFromBase), and then committed and withdrawn as above.
+//
 // A grant of another registration of the plugin is not served (see refuse).
 // A pass that finds the cache stale stops there (see errStale).
 func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -70,8 +81,11 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, req.NamespacedName, na); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if na.Labels[runtimev1alpha1.LabelProvider] != r.plugin {
+	if na.Labels[runtimev1alpha1.LabelProvider] != r.plugin || !r.ours(na) {
 		return ctrl.Result{}, nil
+	}
+	if r.inCell {
+		ctx = cellconn.WithAssignment(ctx, na.Spec.AssignmentRef.UID)
 	}
 	ready := r.eps.Ready()
 	if err := r.showEndpoint(ctx, na, ready); err != nil {
@@ -80,12 +94,14 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !ready {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
-	uid, err := registration(ctx, r.reader, r.plugin)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !servedBy(na, uid) {
-		return ctrl.Result{}, r.refuse(ctx, na, uid)
+	if !r.inCell {
+		uid, err := registration(ctx, r.reader, r.plugin)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !servedBy(na, uid) {
+			return ctrl.Result{}, r.refuse(ctx, na, uid)
+		}
 	}
 	if !na.DeletionTimestamp.IsZero() {
 		return r.finish(ctx, na)
@@ -94,6 +110,19 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, nil
 	}
 	facts := factsOf(na)
+	if r.inCell {
+		// A provider cannot add its finalizer here, so what it committed
+		// without one would never be withdrawn.
+		if !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerNetworkProvider) {
+			return ctrl.Result{}, nil
+		}
+		if na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
+			if ready, err := r.contextFromBase(ctx, na, facts); err != nil || !ready {
+				return ctrl.Result{}, err
+			}
+		}
+		return r.commitBound(ctx, na, facts)
+	}
 
 	// A placed grant keeps the topology and liveMigration it shows; one placed
 	// before it was ever constrained is constrained first.
@@ -119,6 +148,9 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := setFinalizer(ctx, r.Client, r.reader, na, true); err != nil {
 		return ctrl.Result{}, err
 	}
+	if na.Spec.Delegation != nil {
+		return r.delegate(ctx, na, topology, facts)
+	}
 	if na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
 		// The cache may not show the Ready an earlier pass wrote: a live
 		// read keeps Prepare to the passes that need it.
@@ -133,6 +165,18 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{}, err
 		}
 	}
+	return r.commitBound(ctx, na, facts)
+}
+
+// ours reports whether na is this side's: in a cell the grants of its
+// executions, in central all but those. Any other gets no call and no status.
+func (r *grantReconciler) ours(na *runtimev1alpha1.NetworkAttachment) bool {
+	return r.inCell == (na.Spec.AssignmentRef != nil)
+}
+
+// commitBound commits na, a Ready grant, once it is bound at its epoch and no
+// Fence covers it.
+func (r *grantReconciler) commitBound(ctx context.Context, na *runtimev1alpha1.NetworkAttachment, facts grantFacts) (ctrl.Result, error) {
 	if !Bound(na) {
 		// The binding's reflection enqueues the grant.
 		return ctrl.Result{}, nil
@@ -169,7 +213,7 @@ func (r *grantReconciler) showEndpoint(ctx context.Context, na *runtimev1alpha1.
 		return nil
 	}
 	show := notReady(runtimev1alpha1.ReasonPending, fmt.Sprintf("waiting for the provider of NetworkPlugin %s to serve the grant", r.plugin))
-	if !ready {
+	if !ready && !r.inCell {
 		uid, err := registration(ctx, r.reader, r.plugin)
 		if err != nil {
 			return err
@@ -177,10 +221,20 @@ func (r *grantReconciler) showEndpoint(ctx context.Context, na *runtimev1alpha1.
 		if !servedBy(na, uid) {
 			return nil // see refuse
 		}
+	}
+	facts := factsOf(na)
+	if na.Spec.Delegation != nil {
+		facts.delegated = nil
+	}
+	if !ready {
 		show = notReady(runtimev1alpha1.ReasonProviderUnavailable,
 			fmt.Sprintf("the provider of NetworkPlugin %s is not ready to serve the grant: see the plugin's Ready condition", r.plugin))
+		if na.Spec.Delegation != nil {
+			facts.delegated = cellconn.Delegated(meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionDelegated), na.Generation,
+				metav1.ConditionFalse, runtimev1alpha1.ReasonProviderNotReady, show.Message)
+		}
 	}
-	return r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context, show, factsOf(na))
+	return r.setStatus(ctx, na, na.Status.Phase, na.Status.AllowedTopology, na.Status.Context, show, facts)
 }
 
 // refuse reports on na, a grant of another registration of the plugin than
@@ -210,7 +264,7 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 	}
 	// A target whose mode turned Active is promoted once its ACTIVE Commit
 	// conflicts (see PromoteOnConflict).
-	if PromoteOnConflict(na, err) {
+	if !r.inCell && PromoteOnConflict(na, err) {
 		err = r.promote(ctx, na, req, err, &facts)
 		if errors.Is(err, errPromoteStale) {
 			return ctrl.Result{RequeueAfter: r.resync}, nil
@@ -240,6 +294,15 @@ func (r *grantReconciler) fail(ctx context.Context, na *runtimev1alpha1.NetworkA
 	if phase == "" {
 		phase = runtimev1alpha1.GrantPhaseConstrained
 	}
+	if r.inCell {
+		if refused, ok := cellconn.RefusalOf(err); ok {
+			var result ctrl.Result
+			if !refused.Final {
+				result.RequeueAfter = r.resync
+			}
+			return result, r.setStatus(ctx, na, phase, na.Status.AllowedTopology, na.Status.Context, notReady(refused.Reason, err.Error()), facts)
+		}
+	}
 	outcome := computelet.Classify(err)
 	if outcome == computelet.Transient {
 		if ready := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && !facts.equal(factsOf(na)) {
@@ -254,7 +317,7 @@ func (r *grantReconciler) fail(ctx context.Context, na *runtimev1alpha1.NetworkA
 	switch {
 	case outcome == computelet.Conflict && eristatus.Reason(err) == eristatus.ReasonConflict:
 		reason, result.RequeueAfter = runtimev1alpha1.ReasonBindingConflict, r.resync
-	case outcome == computelet.Conflict, outcome == computelet.NoFit:
+	case outcome == computelet.Conflict, outcome == computelet.NoFit, r.inCell:
 		result.RequeueAfter = r.resync
 	}
 	return result, r.setStatus(ctx, na, phase, na.Status.AllowedTopology, na.Status.Context, notReady(reason, err.Error()), facts)
@@ -280,9 +343,12 @@ func (r *grantReconciler) setStatus(ctx context.Context, na *runtimev1alpha1.Net
 	if obj == nil {
 		return nil
 	}
-	c := obj.Status.Conditions[0]
-	written := metav1.Condition{Type: *c.Type, Status: *c.Status, Reason: *c.Reason, Message: *c.Message,
-		ObservedGeneration: *c.ObservedGeneration, LastTransitionTime: *c.LastTransitionTime}
+	// Read before the apply, whose answer overwrites obj.
+	var written []metav1.Condition
+	for _, c := range obj.Status.Conditions {
+		written = append(written, metav1.Condition{Type: *c.Type, Status: *c.Status, Reason: *c.Reason, Message: *c.Message,
+			ObservedGeneration: *c.ObservedGeneration, LastTransitionTime: *c.LastTransitionTime})
+	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return staleOr("writing the grant status", err)
 	}
@@ -290,7 +356,12 @@ func (r *grantReconciler) setStatus(ctx context.Context, na *runtimev1alpha1.Net
 	na.Status.Phase = phase
 	na.Status.AllowedTopology = topology
 	na.Status.Context = grantContext
-	meta.SetStatusCondition(&na.Status.Conditions, written)
+	if facts.delegated == nil {
+		meta.RemoveStatusCondition(&na.Status.Conditions, runtimev1alpha1.ConditionDelegated)
+	}
+	for _, c := range written {
+		meta.SetStatusCondition(&na.Status.Conditions, c)
+	}
 	na.Status.LiveMigration, na.Status.PromotedEpoch, na.Status.CommittedEpoch = facts.liveMigration, facts.promotedEpoch, facts.committedEpoch
 	na.Status.CommittedBinding = facts.committedBinding
 	return nil
@@ -315,11 +386,15 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return reqs
 	})
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named("networkprovider-grant").
 		For(&runtimev1alpha1.NetworkAttachment{}).
-		Watches(&runtimev1alpha1.Fence{}, fenceToGrants).
-		Complete(r)
+		Watches(&runtimev1alpha1.Fence{}, fenceToGrants)
+	if r.inCell {
+		b = b.WithOptions(controller.Options{RateLimiter: cellconn.Backoff(r.resync)}).
+			Watches(&runtimev1alpha1.NetworkAttachment{}, handler.EnqueueRequestsFromMapFunc(r.grantsOfBase))
+	}
+	return b.Complete(r)
 }
 
 // errPromoteStale ends a pass whose Promote answered STALE_EPOCH: the grant
@@ -402,7 +477,7 @@ func (r *grantReconciler) finish(ctx context.Context, na *runtimev1alpha1.Networ
 			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
 	}
-	return ctrl.Result{}, r.release(ctx, na)
+	return r.release(ctx, na)
 }
 
 // fenced returns the Fence of na's Machine that covers na
@@ -429,33 +504,57 @@ func (r *grantReconciler) fenced(ctx context.Context, na *runtimev1alpha1.Networ
 // staleness or fencing, so a superseded grant is withdrawn too; NotFound
 // counts as done. A grant without a subject had nothing committed: it is
 // logged and still released.
-func (r *grantReconciler) release(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) error {
+//
+// A delegated Machine's grant goes only on an answer of the backend, whatever
+// is wrong with it: central takes its finalizer's absence for the end of the
+// delegation, and the cell for the release of the holder. NotFound is none: the
+// NetworkRuntime creates the record it does not have (M5 contracts, 1.2). In a
+// cell the end of the delegation is one (see cellconn.Over), and there is
+// nothing to have the provider release: Prepare ran for the base grant.
+func (r *grantReconciler) release(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (ctrl.Result, error) {
+	delegated := na.Spec.Delegation != nil || r.inCell
 	req, err := WithdrawRequest(na)
-	switch {
-	case errors.Is(err, computelet.ErrInvalid):
-		ctrl.LoggerFrom(ctx).Info("withdrawing nothing: the grant has no subject", "reason", err.Error())
-	case err != nil:
-		return err
-	default:
-		if _, err := eriCall(ctx, r.callTimeout, r.network.Withdraw, req); ignoreERINotFound(err) != nil {
-			return fmt.Errorf("withdrawing: %w", err)
+	if err == nil && na.Spec.Delegation != nil && !r.eps.delegates() {
+		err = cellconn.ErrUnsupported
+	}
+	if err == nil {
+		_, err = eriCall(ctx, r.callTimeout, r.network.Withdraw, req)
+		if !delegated {
+			err = ignoreERINotFound(err)
+		} else if r.inCell && cellconn.Over(err) {
+			err = nil
 		}
 	}
-	if err := r.hooks.Release(ctx, na); err != nil {
-		return fmt.Errorf("releasing the grant: %w", err)
+	switch {
+	case err == nil:
+	case delegated:
+		return r.showRefusal(ctx, na, fmt.Errorf("withdrawing: %w", err))
+	case errors.Is(err, computelet.ErrInvalid):
+		ctrl.LoggerFrom(ctx).Info("withdrawing nothing: the grant has no subject", "reason", err.Error())
+	default:
+		return ctrl.Result{}, fmt.Errorf("withdrawing: %w", err)
 	}
-	return setFinalizer(ctx, r.Client, r.reader, na, false)
+	if !r.inCell {
+		if err := r.hooks.Release(ctx, na); err != nil {
+			return ctrl.Result{}, fmt.Errorf("releasing the grant: %w", err)
+		}
+	}
+	return ctrl.Result{}, setFinalizer(ctx, r.Client, r.reader, na, false)
 }
 
 // foreignFinalizers reports whether a finalizer other than the library's
-// holds na.
+// holds na. FinalizerDelegation holds nothing back: it goes after the
+// library's, once the grant is released (M5 contracts, 2.5).
 func foreignFinalizers(na *runtimev1alpha1.NetworkAttachment) bool {
-	return slices.ContainsFunc(na.Finalizers, func(f string) bool { return f != runtimev1alpha1.FinalizerNetworkProvider })
+	return slices.ContainsFunc(na.Finalizers, func(f string) bool {
+		return f != runtimev1alpha1.FinalizerNetworkProvider && f != runtimev1alpha1.FinalizerDelegation
+	})
 }
 
 // unprepared reads na past the cache, and returns an error wrapping
-// errStale when it is gone, another incarnation, or Ready already: an
-// earlier pass prepared it, and the cache catching up enqueues it again.
+// errStale when it is gone, another incarnation, or Ready already, or, for a
+// base grant, has a context: an earlier pass prepared it, and the cache
+// catching up enqueues it again.
 func (r *grantReconciler) unprepared(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) error {
 	live := &runtimev1alpha1.NetworkAttachment{}
 	if err := r.reader.Get(ctx, client.ObjectKeyFromObject(na), live); err != nil {
@@ -464,7 +563,7 @@ func (r *grantReconciler) unprepared(ctx context.Context, na *runtimev1alpha1.Ne
 		}
 		return fmt.Errorf("reading %s: %w", na.Name, err)
 	}
-	if live.UID != na.UID || live.Status.Phase == runtimev1alpha1.GrantPhaseReady {
+	if live.UID != na.UID || live.Status.Phase == runtimev1alpha1.GrantPhaseReady || na.Spec.Delegation != nil && len(live.Status.Context) > 0 {
 		return fmt.Errorf("%s was prepared already: %w", na.Name, errStale)
 	}
 	return nil

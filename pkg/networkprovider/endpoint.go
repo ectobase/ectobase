@@ -32,18 +32,31 @@ const endpointsRetry = time.Second
 // NetworkPlugin's status (PluginStatus). Grants and Fences are reconciled
 // only while the last check passed. It runs only while the networkprovider
 // leads.
+//
+// The cells' side has one of its own, which runs as long as the process and
+// reports nothing: central's runs while central is there.
 type endpoint struct {
+	// client writes the NetworkPlugin's status; nil on the cells' side.
 	client client.Client
 	// reader reads the NetworkPlugin past the cache.
 	reader            client.Reader
 	plugin            string
 	conn              grpc.ClientConnInterface
 	interval, timeout time.Duration
-	ready             atomic.Bool
+	// caps are what the endpoint advertised at the last check, if that passed;
+	// nil if not.
+	caps atomic.Pointer[map[string]string]
 }
 
 // Ready reports whether the last check passed; false before the first.
-func (e *endpoint) Ready() bool { return e.ready.Load() }
+func (e *endpoint) Ready() bool { return e.caps.Load() != nil }
+
+// delegates reports whether the backend advertised delegation at the last
+// check, which passed.
+func (e *endpoint) delegates() bool {
+	caps := e.caps.Load()
+	return caps != nil && (*caps)[capability.Delegation] == "true"
+}
 
 // Start checks the endpoint until ctx is done.
 func (e *endpoint) Start(ctx context.Context) error {
@@ -55,8 +68,12 @@ func (e *endpoint) Start(ctx context.Context) error {
 		if err != nil && ctx.Err() == nil {
 			log.Info("the NetworkRuntime endpoint failed its check", "error", err.Error())
 		}
-		e.ready.Store(err == nil)
-		if ctx.Err() == nil {
+		if err != nil {
+			e.caps.Store(nil)
+		} else {
+			e.caps.Store(&caps)
+		}
+		if ctx.Err() == nil && e.client != nil {
 			if rerr := e.report(ctx, caps, err); rerr != nil {
 				log.Error(rerr, "reporting the status of the NetworkPlugin", "plugin", e.plugin)
 			}
@@ -100,7 +117,10 @@ func PluginStatus(p *networkingv1alpha1.NetworkPlugin, caps map[string]string, c
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionTrue, networkingv1alpha1.ReasonReady, "the NetworkRuntime endpoint passed its probe and contract check"
 		s.Capabilities = nil
 		if caps[capability.AddressFencing] == "true" {
-			s.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityAddressFencing}
+			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilityAddressFencing)
+		}
+		if caps[capability.Delegation] == "true" {
+			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilityDelegation)
 		}
 	}
 	meta.SetStatusCondition(&s.Conditions, ready)

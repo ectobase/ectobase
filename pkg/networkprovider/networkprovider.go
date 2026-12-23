@@ -19,6 +19,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/providerreport"
 )
 
@@ -31,7 +32,13 @@ const FieldManager = "ectobase-networkprovider"
 // NetworkProvider is the agent of one network plugin. Create it with
 // New and run it with Start, or both with Run.
 type NetworkProvider struct {
+	// mgr serves central; nil with cells.
 	mgr manager.Manager
+	// connections are central and the cells, each kept up on its own.
+	connections []cellconn.Connection
+	// cells is what the cells' side knows of the backend. It is checked by
+	// this process itself: central's check needs central.
+	cells *endpoint
 }
 
 // New returns a networkprovider for the plugin opts describes.
@@ -39,6 +46,37 @@ func New(opts Options) (*NetworkProvider, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
 	}
+	if len(opts.Cells) == 0 {
+		mgr, err := newCentral(opts)
+		if err != nil {
+			return nil, err
+		}
+		return &NetworkProvider{mgr: mgr}, nil
+	}
+	p := &NetworkProvider{
+		connections: []cellconn.Connection{{Name: "central", New: func() (manager.Manager, error) { return newCentral(opts) }}},
+		cells:       &endpoint{plugin: opts.Plugin, conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout},
+	}
+	for _, cell := range opts.Cells {
+		p.connections = append(p.connections, cellconn.Connection{Name: "cell/" + cell.Name,
+			New: func() (manager.Manager, error) { return newCell(opts, cell, p.cells) }})
+	}
+	return p, nil
+}
+
+// Start runs the networkprovider until ctx is done. Without cells it also ends,
+// with an error, when it loses its leader election or cannot read central. With
+// cells it goes on: see cellconn.Run.
+func (p *NetworkProvider) Start(ctx context.Context) error {
+	if p.mgr != nil {
+		return p.mgr.Start(ctx)
+	}
+	go func() { _ = p.cells.Start(ctx) }()
+	return cellconn.Run(ctx, p.connections)
+}
+
+// newCentral returns a manager that serves central.
+func newCentral(opts Options) (manager.Manager, error) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, runtimev1alpha1.AddToScheme, computev1alpha1.AddToScheme, networkingv1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -93,31 +131,32 @@ func New(opts Options) (*NetworkProvider, error) {
 		UID: func(ctx context.Context) (types.UID, error) {
 			return registration(ctx, mgr.GetAPIReader(), opts.Plugin)
 		},
-		Assess: func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
-			addresses, err := addressFencing(ctx, opts.NetworkRuntime, opts.CallTimeout)
-			if err != nil {
-				return nil, err
-			}
-			if !addresses {
-				for _, h := range hosts {
-					h.Addresses = nil
-				}
-			}
-			resp, err := backend.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
-			return resp.GetHosts(), err
-		},
+		Assess:      assess(opts, backend),
 		Advance:     lease.Advance,
 		Resync:      opts.ResyncInterval,
 		CallTimeout: opts.CallTimeout,
 	}).SetupWithManager(mgr, "networkprovider-reports"); err != nil {
 		return nil, fmt.Errorf("setting up the host reports: %w", err)
 	}
-	return &NetworkProvider{mgr: mgr}, nil
+	return mgr, nil
 }
 
-// Start runs the networkprovider until ctx is done.
-func (p *NetworkProvider) Start(ctx context.Context) error {
-	return p.mgr.Start(ctx)
+// assess asks backend about hosts, with their addresses only if it fences by
+// them.
+func assess(opts Options, backend networkruntimev1alpha1.NetworkRuntimeClient) func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+	return func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+		addresses, err := addressFencing(ctx, opts.NetworkRuntime, opts.CallTimeout)
+		if err != nil {
+			return nil, err
+		}
+		if !addresses {
+			for _, h := range hosts {
+				h.Addresses = nil
+			}
+		}
+		resp, err := backend.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
+		return resp.GetHosts(), err
+	}
 }
 
 // Run creates a networkprovider for opts and runs it until ctx is done.
