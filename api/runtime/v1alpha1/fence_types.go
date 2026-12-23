@@ -163,8 +163,10 @@ type FenceEnforcerStatus struct {
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Fence cuts one epoch of one Machine off at the shared backends. It lives in
-// central only, is named <machine>.e<epoch>, and is owned by the Machine.
+// Fence cuts one epoch of one Machine off at the shared backends. It is named
+// <machine>.e<epoch>. Central's is owned by the Machine; a cell makes its own for
+// an execution of a delegated Machine, owned by the assignment's copy. Neither is
+// copied to the other side.
 type Fence struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

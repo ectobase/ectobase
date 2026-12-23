@@ -3289,7 +3289,7 @@ func schema_ectobase_api_runtime_v1alpha1_Fence(ref common.ReferenceCallback) co
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Fence cuts one epoch of one Machine off at the shared backends. It lives in central only, is named <machine>.e<epoch>, and is owned by the Machine.",
+				Description: "Fence cuts one epoch of one Machine off at the shared backends. It is named <machine>.e<epoch>. Central's is owned by the Machine; a cell makes its own for an execution of a delegated Machine, owned by the assignment's copy. Neither is copied to the other side.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {

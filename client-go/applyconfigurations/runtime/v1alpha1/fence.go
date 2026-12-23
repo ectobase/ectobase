@@ -14,8 +14,10 @@ import (
 // FenceApplyConfiguration represents a declarative configuration of the Fence type for use
 // with apply.
 //
-// Fence cuts one epoch of one Machine off at the shared backends. It lives in
-// central only, is named <machine>.e<epoch>, and is owned by the Machine.
+// Fence cuts one epoch of one Machine off at the shared backends. It is named
+// <machine>.e<epoch>. Central's is owned by the Machine; a cell makes its own for
+// an execution of a delegated Machine, owned by the assignment's copy. Neither is
+// copied to the other side.
 type FenceApplyConfiguration struct {
 	v1.TypeMetaApplyConfiguration    `json:""`
 	*v1.ObjectMetaApplyConfiguration `json:"metadata,omitempty"`
