@@ -360,9 +360,12 @@ type FenceRequest struct {
 	// of a host that is lost as a whole. The backend cuts off every client at
 	// these addresses, not only the fenced holders, until released on
 	// evidence; a backend that cannot keep the exclusion fails the Fence.
+	// Addresses that are not the host's do not fail it: the backend fences the
+	// subject, and says so (FenceResponse.host_not_cut_off).
 	// Empty for fences of a live host. reason does not tell the two apart: a
 	// Manual fence carries them when the operator recovers an epoch whose host
-	// is lost, so the backend acts on the addresses, never on reason. Empty also for a NetworkRuntime that does not declare
+	// is lost, so the backend acts on the addresses, never on reason. Empty
+	// also for a NetworkRuntime that does not declare
 	// eri.ectobase.dev/address-fencing: it fences the subject only.
 	HostAddresses []string `protobuf:"bytes,4,rep,name=host_addresses,json=hostAddresses,proto3" json:"host_addresses,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -428,7 +431,18 @@ func (x *FenceRequest) GetHostAddresses() []string {
 }
 
 type FenceResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// host_not_cut_off says, for an operator to read, why the request's
+	// host_addresses did not cut off the host the subject was held on: none of
+	// them is the address it was committed at, say. Empty when they did, and
+	// for a request without them. The subject is fenced either way, and the
+	// answer is OK: whether the recovery goes on without the cut is core's
+	// decision, not the provider's. A NetworkRuntime that declares
+	// eri.ectobase.dev/address-fencing never answers OK with it empty when it
+	// knows that the addresses missed the host, and answers a repeated Fence
+	// the same. One that does not declare it leaves it empty. It is no error: a
+	// fence that did not take effect, or not yet, fails the call.
+	HostNotCutOff string `protobuf:"bytes,1,opt,name=host_not_cut_off,json=hostNotCutOff,proto3" json:"host_not_cut_off,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -461,6 +475,13 @@ func (x *FenceResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use FenceResponse.ProtoReflect.Descriptor instead.
 func (*FenceResponse) Descriptor() ([]byte, []int) {
 	return file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *FenceResponse) GetHostNotCutOff() string {
+	if x != nil {
+		return x.HostNotCutOff
+	}
+	return ""
 }
 
 type UnfenceRequest struct {
@@ -661,8 +682,9 @@ const file_ectobase_eri_networkruntime_v1alpha1_networkruntime_proto_rawDesc = "
 	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12%\n" +
-	"\x0ehost_addresses\x18\x04 \x03(\tR\rhostAddresses\"\x0f\n" +
-	"\rFenceResponse\"V\n" +
+	"\x0ehost_addresses\x18\x04 \x03(\tR\rhostAddresses\"8\n" +
+	"\rFenceResponse\x12'\n" +
+	"\x10host_not_cut_off\x18\x01 \x01(\tR\rhostNotCutOff\"V\n" +
 	"\x0eUnfenceRequest\x12D\n" +
 	"\asubject\x18\x01 \x01(\v2*.ectobase.eri.core.v1alpha1.NetworkSubjectR\asubject\"\x11\n" +
 	"\x0fUnfenceResponse\"R\n" +

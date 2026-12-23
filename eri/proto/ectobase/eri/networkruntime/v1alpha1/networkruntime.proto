@@ -70,13 +70,28 @@ message FenceRequest {
   // of a host that is lost as a whole. The backend cuts off every client at
   // these addresses, not only the fenced holders, until released on
   // evidence; a backend that cannot keep the exclusion fails the Fence.
+  // Addresses that are not the host's do not fail it: the backend fences the
+  // subject, and says so (FenceResponse.host_not_cut_off).
   // Empty for fences of a live host. reason does not tell the two apart: a
   // Manual fence carries them when the operator recovers an epoch whose host
-  // is lost, so the backend acts on the addresses, never on reason. Empty also for a NetworkRuntime that does not declare
+  // is lost, so the backend acts on the addresses, never on reason. Empty
+  // also for a NetworkRuntime that does not declare
   // eri.ectobase.dev/address-fencing: it fences the subject only.
   repeated string host_addresses = 4;
 }
-message FenceResponse {}
+message FenceResponse {
+  // host_not_cut_off says, for an operator to read, why the request's
+  // host_addresses did not cut off the host the subject was held on: none of
+  // them is the address it was committed at, say. Empty when they did, and
+  // for a request without them. The subject is fenced either way, and the
+  // answer is OK: whether the recovery goes on without the cut is core's
+  // decision, not the provider's. A NetworkRuntime that declares
+  // eri.ectobase.dev/address-fencing never answers OK with it empty when it
+  // knows that the addresses missed the host, and answers a repeated Fence
+  // the same. One that does not declare it leaves it empty. It is no error: a
+  // fence that did not take effect, or not yet, fails the call.
+  string host_not_cut_off = 1;
+}
 
 message UnfenceRequest {
   ectobase.eri.core.v1alpha1.NetworkSubject subject = 1;

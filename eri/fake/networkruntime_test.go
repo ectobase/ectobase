@@ -140,3 +140,36 @@ func TestNetworkRuntimeRecordsFencedHostAddresses(t *testing.T) {
 		t.Fatalf("FencedHostAddresses of a subject never fenced = %v, want none", got)
 	}
 }
+
+// TestNetworkRuntimeMissHost: a Fence whose addresses miss the host says so,
+// and fences the subject all the same.
+func TestNetworkRuntimeMissHost(t *testing.T) {
+	f := fake.NewNetworkRuntime()
+	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
+	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
+	fence := func(want string, addresses ...string) {
+		t.Helper()
+		resp, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 1, Reason: "HostLost", HostAddresses: addresses})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.GetHostNotCutOff(); got != want {
+			t.Fatalf("host_not_cut_off = %q, want %q", got, want)
+		}
+	}
+	if err := f.MissHost(subj, "it was at 10.0.0.9"); err != nil {
+		t.Fatal(err)
+	}
+	fence("it was at 10.0.0.9", "10.0.0.1")
+	fence("")
+	_, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{
+		AttachmentId: "a", Subject: subj, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+	})
+	if eristatus.Reason(err) != eristatus.ReasonFenced {
+		t.Fatalf("Commit at the fenced epoch: %v, want FENCED", err)
+	}
+	if err := f.MissHost(subj, ""); err != nil {
+		t.Fatal(err)
+	}
+	fence("", "10.0.0.1")
+}

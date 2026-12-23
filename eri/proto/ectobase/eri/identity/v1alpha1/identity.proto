@@ -52,9 +52,10 @@ message GetInfoResponse {
   //     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
   //   eri.ectobase.dev/address-fencing: on a NetworkRuntime, "true" when its
   //     Fence cuts off every client at a lost host's storage-network
-  //     addresses (FenceRequest.host_addresses) and AssessHosts judges a
-  //     host by them (core.HostTarget.addresses). Any other value, or no
-  //     key, is false: the addresses mean nothing to the provider.
+  //     addresses (FenceRequest.host_addresses), and says so when they were
+  //     not the host's (FenceResponse.host_not_cut_off), and AssessHosts
+  //     judges a host by them (core.HostTarget.addresses). Any other value,
+  //     or no key, is false: the addresses mean nothing to the provider.
   //   eri.ectobase.dev/volume-writer-handoff: on a VolumeRuntime, "true"
   //     when the VolumeRuntime, its VolumePlugins and MachineRuntime.Promote
   //     together implement the writer handoff of a live migration (cell

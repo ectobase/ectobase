@@ -39,6 +39,8 @@ type NetworkRuntime struct {
 	preferred map[string]string
 	// fenced are the host addresses of every Fence, by subject.
 	fenced fencedAddresses
+	// missed are the reasons MissHost recorded, by subject.
+	missed map[string]string
 }
 
 // Route is where the fabric sends a subject's traffic: the preferred
@@ -55,6 +57,7 @@ func NewNetworkRuntime() *NetworkRuntime {
 		commits:   map[string]*networkruntimev1alpha1.CommitRequest{},
 		released:  map[string]released{},
 		preferred: map[string]string{},
+		missed:    map[string]string{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
@@ -190,7 +193,26 @@ func (f *NetworkRuntime) Fence(_ context.Context, req *networkruntimev1alpha1.Fe
 		delete(f.preferred, subj)
 	}
 	f.fenced.record(subj, req.GetHostAddresses())
-	return &networkruntimev1alpha1.FenceResponse{}, nil
+	resp := &networkruntimev1alpha1.FenceResponse{}
+	if len(req.GetHostAddresses()) > 0 {
+		resp.HostNotCutOff = f.missed[subj]
+	}
+	return resp, nil
+}
+
+// MissHost makes every Fence of subj that carries host addresses answer that
+// they did not cut its host off, for reason (FenceResponse host_not_cut_off),
+// as a backend does that knows the host at another address; it fences subj
+// all the same. An empty reason lets the addresses cut it off again.
+func (f *NetworkRuntime) MissHost(subj *corev1alpha1.NetworkSubject, reason string) error {
+	key, err := networkSubject(subj)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.missed[key] = reason
+	return nil
 }
 
 // FencedHostAddresses returns, sorted, every host address a Fence of subj
