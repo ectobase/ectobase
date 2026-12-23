@@ -12,6 +12,12 @@
         pkgs = import nixpkgs { inherit system; };
         lib = pkgs.lib;
         k8sSchemas = pkgs.callPackage ./nix/k8s-schemas.nix { };
+        # What the simulator (cmd/ectobase-sim) runs of Kubernetes, without the
+        # rest of it.
+        simKubernetes = pkgs.runCommand "ectobase-sim-kubernetes" { } ''
+          mkdir $out
+          ln -s ${pkgs.etcd}/bin/etcd ${pkgs.kubernetes}/bin/kube-{apiserver,controller-manager} $out
+        '';
       in
       {
         # The binaries and their images (nix/packages.nix), x86_64-linux
@@ -46,6 +52,7 @@
           ];
           # hack/test-chart.sh validates against these.
           ECTOBASE_K8S_SCHEMAS = k8sSchemas;
+          ECTOBASE_SIM_KUBERNETES_BINARIES = simKubernetes;
         };
 
         # The protocol models alone (make models, CI): TLC, pinned by flake.lock.
