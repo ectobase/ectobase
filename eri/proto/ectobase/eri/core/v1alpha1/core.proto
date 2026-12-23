@@ -48,9 +48,10 @@ enum GrantMode {
 // Identity. assignment_uid names the delegation, in every call, record and
 // audit line. The backend keeps the subject's last delegation in the
 // subject's durable record, with whether it is active or ended. An ended one
-// is never active again, and its record is never dropped while the subject may
-// be named again (for a network subject: never; a volume's goes with the
-// volume): a call that arrives late must meet it.
+// is never active again. The record of a subject with a delegation, active or
+// ended, is never dropped or collected: a call that arrives late must meet
+// it. (A volume's goes with the volume: an unknown volume_id is refused, and
+// neither Delegate nor a cell's call creates one.)
 //
 // Whose call it is. A request that carries a DelegationRef is a cell's; one
 // without is central's. Whoever connects to the backend for a cell sets it
@@ -82,14 +83,13 @@ enum GrantMode {
 //   - Fence at or above it ends the delegation: in one durable write the
 //     watermark rises to the Fence's up_to_epoch, every holder up to it is
 //     fenced, and the delegation is ended;
-//   - Unpublish or Withdraw with ends_delegation releases the subject. It
-//     ends the delegation by the same write, up to its up_to_epoch, and
-//     releases every attachment of it. An attachment the cell did not release
-//     is excluded first, as by a Fence.
+//   - Unpublish or Withdraw with ends_delegation releases the subject
+//     (EndedDelegation).
 //
-// Unfence never lowers the watermark of a subject with a delegation on
-// record, whoever calls: it ends address fences only, and a cell's ends only
-// those a Fence above base_epoch set, never one of central's.
+// Unfence never lowers a watermark, of any subject, delegated or not, whoever
+// calls: a delegation may have been ended before this backend recorded it. It
+// ends address fences only, and a cell's ends only those a Fence above
+// base_epoch set, never one of central's.
 //
 // Every one of these answers is read from the durable record, and every
 // change is one write of it, so a restarted or another replica of the backend
@@ -108,6 +108,32 @@ message Delegation {
   // base_attachment_id is the UID of that grant. The cell's attachments of
   // the subject are named <base_attachment_id>.<epoch>.
   string base_attachment_id = 5;
+}
+
+// EndedDelegation names a delegation that central ends, on the calls that end
+// one: a Fence of its whole range, and the release (Unpublish, Withdraw) of
+// the grant it was given with. In one durable write
+//   - the watermark rises to up_to_epoch, or to the Fence's if that is
+//     higher, and every holder up to it is fenced; a release also releases
+//     every attachment of the delegation, one the cell did not release only
+//     once it is excluded as by a Fence;
+//   - the record names this delegation, ended: also when the backend had no
+//     delegation on record, or no record of the subject at all. A Delegate of
+//     it that arrives later is then refused.
+//
+// A network backend therefore never answers NotFound to such a call. A
+// VolumeRuntime does for a volume it does not know, and only then: it refuses
+// a Delegate of that volume as well, so the caller takes NotFound as done.
+//
+// While another assignment's delegation is active, a Fence is judged by its
+// up_to_epoch alone (Delegation). A release is OK and changes nothing if that
+// one's base_epoch is above up_to_epoch, as this one is over already;
+// otherwise it is DELEGATED_TO_ANOTHER, and the caller must Fence.
+message EndedDelegation {
+  string assignment_uid = 1;
+  // up_to_epoch is the delegation's last epoch. On a Fence it is at most the
+  // Fence's; above it: InvalidArgument.
+  int64 up_to_epoch = 2;
 }
 
 // DelegationRef says that a call is a cell's, and under which delegation

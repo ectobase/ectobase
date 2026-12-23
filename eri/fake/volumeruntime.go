@@ -377,11 +377,12 @@ func (f *VolumeRuntime) FencedHostAddresses(id string) []string {
 	return f.fenced.of(id)
 }
 
+// Unfence changes nothing: the watermark never lowers, and the fake cuts off
+// no addresses.
 func (f *VolumeRuntime) Unfence(_ context.Context, req *volumeruntimev1alpha1.UnfenceRequest) (*volumeruntimev1alpha1.UnfenceResponse, error) {
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Unfence needs a volume_id")
 	}
-	f.tracker.Unfence(req.GetVolumeId())
 	return &volumeruntimev1alpha1.UnfenceResponse{}, nil
 }
 

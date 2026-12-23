@@ -145,9 +145,10 @@ func (DeviceKind) EnumDescriptor() ([]byte, []int) {
 // Identity. assignment_uid names the delegation, in every call, record and
 // audit line. The backend keeps the subject's last delegation in the
 // subject's durable record, with whether it is active or ended. An ended one
-// is never active again, and its record is never dropped while the subject may
-// be named again (for a network subject: never; a volume's goes with the
-// volume): a call that arrives late must meet it.
+// is never active again. The record of a subject with a delegation, active or
+// ended, is never dropped or collected: a call that arrives late must meet
+// it. (A volume's goes with the volume: an unknown volume_id is refused, and
+// neither Delegate nor a cell's call creates one.)
 //
 // Whose call it is. A request that carries a DelegationRef is a cell's; one
 // without is central's. Whoever connects to the backend for a cell sets it
@@ -180,14 +181,13 @@ func (DeviceKind) EnumDescriptor() ([]byte, []int) {
 //   - Fence at or above it ends the delegation: in one durable write the
 //     watermark rises to the Fence's up_to_epoch, every holder up to it is
 //     fenced, and the delegation is ended;
-//   - Unpublish or Withdraw with ends_delegation releases the subject. It
-//     ends the delegation by the same write, up to its up_to_epoch, and
-//     releases every attachment of it. An attachment the cell did not release
-//     is excluded first, as by a Fence.
+//   - Unpublish or Withdraw with ends_delegation releases the subject
+//     (EndedDelegation).
 //
-// Unfence never lowers the watermark of a subject with a delegation on
-// record, whoever calls: it ends address fences only, and a cell's ends only
-// those a Fence above base_epoch set, never one of central's.
+// Unfence never lowers a watermark, of any subject, delegated or not, whoever
+// calls: a delegation may have been ended before this backend recorded it. It
+// ends address fences only, and a cell's ends only those a Fence above
+// base_epoch set, never one of central's.
 //
 // Every one of these answers is read from the durable record, and every
 // change is one write of it, so a restarted or another replica of the backend
@@ -276,6 +276,79 @@ func (x *Delegation) GetBaseAttachmentId() string {
 	return ""
 }
 
+// EndedDelegation names a delegation that central ends, on the calls that end
+// one: a Fence of its whole range, and the release (Unpublish, Withdraw) of
+// the grant it was given with. In one durable write
+//   - the watermark rises to up_to_epoch, or to the Fence's if that is
+//     higher, and every holder up to it is fenced; a release also releases
+//     every attachment of the delegation, one the cell did not release only
+//     once it is excluded as by a Fence;
+//   - the record names this delegation, ended: also when the backend had no
+//     delegation on record, or no record of the subject at all. A Delegate of
+//     it that arrives later is then refused.
+//
+// A network backend therefore never answers NotFound to such a call. A
+// VolumeRuntime does for a volume it does not know, and only then: it refuses
+// a Delegate of that volume as well, so the caller takes NotFound as done.
+//
+// While another assignment's delegation is active, a Fence is judged by its
+// up_to_epoch alone (Delegation). A release is OK and changes nothing if that
+// one's base_epoch is above up_to_epoch, as this one is over already;
+// otherwise it is DELEGATED_TO_ANOTHER, and the caller must Fence.
+type EndedDelegation struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AssignmentUid string                 `protobuf:"bytes,1,opt,name=assignment_uid,json=assignmentUid,proto3" json:"assignment_uid,omitempty"`
+	// up_to_epoch is the delegation's last epoch. On a Fence it is at most the
+	// Fence's; above it: InvalidArgument.
+	UpToEpoch     int64 `protobuf:"varint,2,opt,name=up_to_epoch,json=upToEpoch,proto3" json:"up_to_epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndedDelegation) Reset() {
+	*x = EndedDelegation{}
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndedDelegation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndedDelegation) ProtoMessage() {}
+
+func (x *EndedDelegation) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndedDelegation.ProtoReflect.Descriptor instead.
+func (*EndedDelegation) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *EndedDelegation) GetAssignmentUid() string {
+	if x != nil {
+		return x.AssignmentUid
+	}
+	return ""
+}
+
+func (x *EndedDelegation) GetUpToEpoch() int64 {
+	if x != nil {
+		return x.UpToEpoch
+	}
+	return 0
+}
+
 // DelegationRef says that a call is a cell's, and under which delegation
 // (Delegation).
 type DelegationRef struct {
@@ -288,7 +361,7 @@ type DelegationRef struct {
 
 func (x *DelegationRef) Reset() {
 	*x = DelegationRef{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[1]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -300,7 +373,7 @@ func (x *DelegationRef) String() string {
 func (*DelegationRef) ProtoMessage() {}
 
 func (x *DelegationRef) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[1]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -313,7 +386,7 @@ func (x *DelegationRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DelegationRef.ProtoReflect.Descriptor instead.
 func (*DelegationRef) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{1}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *DelegationRef) GetAssignmentUid() string {
@@ -341,7 +414,7 @@ type NetworkSubject struct {
 
 func (x *NetworkSubject) Reset() {
 	*x = NetworkSubject{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[2]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -353,7 +426,7 @@ func (x *NetworkSubject) String() string {
 func (*NetworkSubject) ProtoMessage() {}
 
 func (x *NetworkSubject) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[2]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -366,7 +439,7 @@ func (x *NetworkSubject) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkSubject.ProtoReflect.Descriptor instead.
 func (*NetworkSubject) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{2}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *NetworkSubject) GetMachineId() string {
@@ -400,7 +473,7 @@ type NetworkDevice struct {
 
 func (x *NetworkDevice) Reset() {
 	*x = NetworkDevice{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[3]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -412,7 +485,7 @@ func (x *NetworkDevice) String() string {
 func (*NetworkDevice) ProtoMessage() {}
 
 func (x *NetworkDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[3]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -425,7 +498,7 @@ func (x *NetworkDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkDevice.ProtoReflect.Descriptor instead.
 func (*NetworkDevice) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{3}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *NetworkDevice) GetKind() isNetworkDevice_Kind {
@@ -524,7 +597,7 @@ type TapDevice struct {
 
 func (x *TapDevice) Reset() {
 	*x = TapDevice{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[4]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -536,7 +609,7 @@ func (x *TapDevice) String() string {
 func (*TapDevice) ProtoMessage() {}
 
 func (x *TapDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[4]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -549,7 +622,7 @@ func (x *TapDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TapDevice.ProtoReflect.Descriptor instead.
 func (*TapDevice) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{4}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *TapDevice) GetName() string {
@@ -575,7 +648,7 @@ type VhostUserDevice struct {
 
 func (x *VhostUserDevice) Reset() {
 	*x = VhostUserDevice{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[5]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -587,7 +660,7 @@ func (x *VhostUserDevice) String() string {
 func (*VhostUserDevice) ProtoMessage() {}
 
 func (x *VhostUserDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[5]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -600,7 +673,7 @@ func (x *VhostUserDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VhostUserDevice.ProtoReflect.Descriptor instead.
 func (*VhostUserDevice) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{5}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *VhostUserDevice) GetSocketPath() string {
@@ -620,7 +693,7 @@ type PCIDevice struct {
 
 func (x *PCIDevice) Reset() {
 	*x = PCIDevice{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[6]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -632,7 +705,7 @@ func (x *PCIDevice) String() string {
 func (*PCIDevice) ProtoMessage() {}
 
 func (x *PCIDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[6]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -645,7 +718,7 @@ func (x *PCIDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PCIDevice.ProtoReflect.Descriptor instead.
 func (*PCIDevice) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{6}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *PCIDevice) GetAddress() string {
@@ -664,7 +737,7 @@ type VDPADevice struct {
 
 func (x *VDPADevice) Reset() {
 	*x = VDPADevice{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[7]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -676,7 +749,7 @@ func (x *VDPADevice) String() string {
 func (*VDPADevice) ProtoMessage() {}
 
 func (x *VDPADevice) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[7]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -689,7 +762,7 @@ func (x *VDPADevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VDPADevice.ProtoReflect.Descriptor instead.
 func (*VDPADevice) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{7}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *VDPADevice) GetPath() string {
@@ -708,7 +781,7 @@ type MacvtapDevice struct {
 
 func (x *MacvtapDevice) Reset() {
 	*x = MacvtapDevice{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[8]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -720,7 +793,7 @@ func (x *MacvtapDevice) String() string {
 func (*MacvtapDevice) ProtoMessage() {}
 
 func (x *MacvtapDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[8]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -733,7 +806,7 @@ func (x *MacvtapDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MacvtapDevice.ProtoReflect.Descriptor instead.
 func (*MacvtapDevice) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{8}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *MacvtapDevice) GetName() string {
@@ -764,7 +837,7 @@ type VolumeConnection struct {
 
 func (x *VolumeConnection) Reset() {
 	*x = VolumeConnection{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[9]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -776,7 +849,7 @@ func (x *VolumeConnection) String() string {
 func (*VolumeConnection) ProtoMessage() {}
 
 func (x *VolumeConnection) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[9]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -789,7 +862,7 @@ func (x *VolumeConnection) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VolumeConnection.ProtoReflect.Descriptor instead.
 func (*VolumeConnection) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{9}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *VolumeConnection) GetDriver() string {
@@ -833,7 +906,7 @@ type AtRestKey struct {
 
 func (x *AtRestKey) Reset() {
 	*x = AtRestKey{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[10]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -845,7 +918,7 @@ func (x *AtRestKey) String() string {
 func (*AtRestKey) ProtoMessage() {}
 
 func (x *AtRestKey) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[10]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -858,7 +931,7 @@ func (x *AtRestKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AtRestKey.ProtoReflect.Descriptor instead.
 func (*AtRestKey) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{10}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *AtRestKey) GetKmsClass() string {
@@ -905,7 +978,7 @@ type VolumeDevice struct {
 
 func (x *VolumeDevice) Reset() {
 	*x = VolumeDevice{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[11]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -917,7 +990,7 @@ func (x *VolumeDevice) String() string {
 func (*VolumeDevice) ProtoMessage() {}
 
 func (x *VolumeDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[11]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -930,7 +1003,7 @@ func (x *VolumeDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VolumeDevice.ProtoReflect.Descriptor instead.
 func (*VolumeDevice) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{11}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *VolumeDevice) GetKind() isVolumeDevice_Kind {
@@ -1017,7 +1090,7 @@ type EmptyDisk struct {
 
 func (x *EmptyDisk) Reset() {
 	*x = EmptyDisk{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[12]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1029,7 +1102,7 @@ func (x *EmptyDisk) String() string {
 func (*EmptyDisk) ProtoMessage() {}
 
 func (x *EmptyDisk) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[12]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1042,7 +1115,7 @@ func (x *EmptyDisk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EmptyDisk.ProtoReflect.Descriptor instead.
 func (*EmptyDisk) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{12}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *EmptyDisk) GetSizeBytes() int64 {
@@ -1086,7 +1159,7 @@ type HostIncarnation struct {
 
 func (x *HostIncarnation) Reset() {
 	*x = HostIncarnation{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[13]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1098,7 +1171,7 @@ func (x *HostIncarnation) String() string {
 func (*HostIncarnation) ProtoMessage() {}
 
 func (x *HostIncarnation) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[13]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1111,7 +1184,7 @@ func (x *HostIncarnation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostIncarnation.ProtoReflect.Descriptor instead.
 func (*HostIncarnation) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{13}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *HostIncarnation) GetName() string {
@@ -1142,7 +1215,7 @@ type HostTarget struct {
 
 func (x *HostTarget) Reset() {
 	*x = HostTarget{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[14]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1154,7 +1227,7 @@ func (x *HostTarget) String() string {
 func (*HostTarget) ProtoMessage() {}
 
 func (x *HostTarget) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[14]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1167,7 +1240,7 @@ func (x *HostTarget) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostTarget.ProtoReflect.Descriptor instead.
 func (*HostTarget) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{14}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *HostTarget) GetHost() *HostIncarnation {
@@ -1197,7 +1270,7 @@ type ProviderIncident struct {
 
 func (x *ProviderIncident) Reset() {
 	*x = ProviderIncident{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[15]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1209,7 +1282,7 @@ func (x *ProviderIncident) String() string {
 func (*ProviderIncident) ProtoMessage() {}
 
 func (x *ProviderIncident) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[15]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1222,7 +1295,7 @@ func (x *ProviderIncident) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProviderIncident.ProtoReflect.Descriptor instead.
 func (*ProviderIncident) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{15}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ProviderIncident) GetId() string {
@@ -1266,7 +1339,7 @@ type HostReadiness struct {
 
 func (x *HostReadiness) Reset() {
 	*x = HostReadiness{}
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[16]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1278,7 +1351,7 @@ func (x *HostReadiness) String() string {
 func (*HostReadiness) ProtoMessage() {}
 
 func (x *HostReadiness) ProtoReflect() protoreflect.Message {
-	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[16]
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1291,7 +1364,7 @@ func (x *HostReadiness) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostReadiness.ProtoReflect.Descriptor instead.
 func (*HostReadiness) Descriptor() ([]byte, []int) {
-	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{16}
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *HostReadiness) GetHost() *HostIncarnation {
@@ -1355,7 +1428,10 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\n" +
 	"base_epoch\x18\x03 \x01(\x03R\tbaseEpoch\x12\x1e\n" +
 	"\vup_to_epoch\x18\x04 \x01(\x03R\tupToEpoch\x12,\n" +
-	"\x12base_attachment_id\x18\x05 \x01(\tR\x10baseAttachmentId\"Q\n" +
+	"\x12base_attachment_id\x18\x05 \x01(\tR\x10baseAttachmentId\"X\n" +
+	"\x0fEndedDelegation\x12%\n" +
+	"\x0eassignment_uid\x18\x01 \x01(\tR\rassignmentUid\x12\x1e\n" +
+	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\"Q\n" +
 	"\rDelegationRef\x12%\n" +
 	"\x0eassignment_uid\x18\x01 \x01(\tR\rassignmentUid\x12\x19\n" +
 	"\bcell_uid\x18\x02 \x01(\tR\acellUid\"M\n" +
@@ -1461,41 +1537,42 @@ func file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP() []byte {
 }
 
 var file_ectobase_eri_core_v1alpha1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_ectobase_eri_core_v1alpha1_core_proto_goTypes = []any{
 	(GrantMode)(0),           // 0: ectobase.eri.core.v1alpha1.GrantMode
 	(DeviceKind)(0),          // 1: ectobase.eri.core.v1alpha1.DeviceKind
 	(*Delegation)(nil),       // 2: ectobase.eri.core.v1alpha1.Delegation
-	(*DelegationRef)(nil),    // 3: ectobase.eri.core.v1alpha1.DelegationRef
-	(*NetworkSubject)(nil),   // 4: ectobase.eri.core.v1alpha1.NetworkSubject
-	(*NetworkDevice)(nil),    // 5: ectobase.eri.core.v1alpha1.NetworkDevice
-	(*TapDevice)(nil),        // 6: ectobase.eri.core.v1alpha1.TapDevice
-	(*VhostUserDevice)(nil),  // 7: ectobase.eri.core.v1alpha1.VhostUserDevice
-	(*PCIDevice)(nil),        // 8: ectobase.eri.core.v1alpha1.PCIDevice
-	(*VDPADevice)(nil),       // 9: ectobase.eri.core.v1alpha1.VDPADevice
-	(*MacvtapDevice)(nil),    // 10: ectobase.eri.core.v1alpha1.MacvtapDevice
-	(*VolumeConnection)(nil), // 11: ectobase.eri.core.v1alpha1.VolumeConnection
-	(*AtRestKey)(nil),        // 12: ectobase.eri.core.v1alpha1.AtRestKey
-	(*VolumeDevice)(nil),     // 13: ectobase.eri.core.v1alpha1.VolumeDevice
-	(*EmptyDisk)(nil),        // 14: ectobase.eri.core.v1alpha1.EmptyDisk
-	(*HostIncarnation)(nil),  // 15: ectobase.eri.core.v1alpha1.HostIncarnation
-	(*HostTarget)(nil),       // 16: ectobase.eri.core.v1alpha1.HostTarget
-	(*ProviderIncident)(nil), // 17: ectobase.eri.core.v1alpha1.ProviderIncident
-	(*HostReadiness)(nil),    // 18: ectobase.eri.core.v1alpha1.HostReadiness
-	nil,                      // 19: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	(*EndedDelegation)(nil),  // 3: ectobase.eri.core.v1alpha1.EndedDelegation
+	(*DelegationRef)(nil),    // 4: ectobase.eri.core.v1alpha1.DelegationRef
+	(*NetworkSubject)(nil),   // 5: ectobase.eri.core.v1alpha1.NetworkSubject
+	(*NetworkDevice)(nil),    // 6: ectobase.eri.core.v1alpha1.NetworkDevice
+	(*TapDevice)(nil),        // 7: ectobase.eri.core.v1alpha1.TapDevice
+	(*VhostUserDevice)(nil),  // 8: ectobase.eri.core.v1alpha1.VhostUserDevice
+	(*PCIDevice)(nil),        // 9: ectobase.eri.core.v1alpha1.PCIDevice
+	(*VDPADevice)(nil),       // 10: ectobase.eri.core.v1alpha1.VDPADevice
+	(*MacvtapDevice)(nil),    // 11: ectobase.eri.core.v1alpha1.MacvtapDevice
+	(*VolumeConnection)(nil), // 12: ectobase.eri.core.v1alpha1.VolumeConnection
+	(*AtRestKey)(nil),        // 13: ectobase.eri.core.v1alpha1.AtRestKey
+	(*VolumeDevice)(nil),     // 14: ectobase.eri.core.v1alpha1.VolumeDevice
+	(*EmptyDisk)(nil),        // 15: ectobase.eri.core.v1alpha1.EmptyDisk
+	(*HostIncarnation)(nil),  // 16: ectobase.eri.core.v1alpha1.HostIncarnation
+	(*HostTarget)(nil),       // 17: ectobase.eri.core.v1alpha1.HostTarget
+	(*ProviderIncident)(nil), // 18: ectobase.eri.core.v1alpha1.ProviderIncident
+	(*HostReadiness)(nil),    // 19: ectobase.eri.core.v1alpha1.HostReadiness
+	nil,                      // 20: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
 }
 var file_ectobase_eri_core_v1alpha1_core_proto_depIdxs = []int32{
-	6,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
-	7,  // 1: ectobase.eri.core.v1alpha1.NetworkDevice.vhost_user:type_name -> ectobase.eri.core.v1alpha1.VhostUserDevice
-	8,  // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
-	9,  // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
-	10, // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
-	19, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
-	11, // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
-	14, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
-	15, // 8: ectobase.eri.core.v1alpha1.HostTarget.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	15, // 9: ectobase.eri.core.v1alpha1.HostReadiness.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	17, // 10: ectobase.eri.core.v1alpha1.HostReadiness.incidents:type_name -> ectobase.eri.core.v1alpha1.ProviderIncident
+	7,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
+	8,  // 1: ectobase.eri.core.v1alpha1.NetworkDevice.vhost_user:type_name -> ectobase.eri.core.v1alpha1.VhostUserDevice
+	9,  // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
+	10, // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
+	11, // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
+	20, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	12, // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
+	15, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
+	16, // 8: ectobase.eri.core.v1alpha1.HostTarget.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	16, // 9: ectobase.eri.core.v1alpha1.HostReadiness.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	18, // 10: ectobase.eri.core.v1alpha1.HostReadiness.incidents:type_name -> ectobase.eri.core.v1alpha1.ProviderIncident
 	11, // [11:11] is the sub-list for method output_type
 	11, // [11:11] is the sub-list for method input_type
 	11, // [11:11] is the sub-list for extension type_name
@@ -1508,14 +1585,14 @@ func file_ectobase_eri_core_v1alpha1_core_proto_init() {
 	if File_ectobase_eri_core_v1alpha1_core_proto != nil {
 		return
 	}
-	file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[3].OneofWrappers = []any{
+	file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[4].OneofWrappers = []any{
 		(*NetworkDevice_Tap)(nil),
 		(*NetworkDevice_VhostUser)(nil),
 		(*NetworkDevice_Vf)(nil),
 		(*NetworkDevice_Vdpa)(nil),
 		(*NetworkDevice_Macvtap)(nil),
 	}
-	file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[11].OneofWrappers = []any{
+	file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[12].OneofWrappers = []any{
 		(*VolumeDevice_BlockPath)(nil),
 		(*VolumeDevice_VhostUserBlkSocket)(nil),
 		(*VolumeDevice_Connection)(nil),
@@ -1527,7 +1604,7 @@ func file_ectobase_eri_core_v1alpha1_core_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc), len(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   18,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

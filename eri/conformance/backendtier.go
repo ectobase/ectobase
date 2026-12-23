@@ -11,8 +11,8 @@ import (
 
 // fenceRows checks the backend-tier fence rules (ERI spec §3, as revised by
 // §7.4) through g's verbs: FENCED at or below the watermark, idempotent Fence,
-// recovery above the watermark, Unfence, a watermark that never lowers, and
-// Promote under a fence.
+// recovery above the watermark, a watermark that nothing lowers, Unfence
+// included, and Promote under a fence.
 func fenceRows[S any](t *testing.T, g grants[S]) {
 	acq := g.acquireVerb
 	// fenced acquires a@1 and fences epoch 1.
@@ -40,11 +40,12 @@ func fenceRows[S any](t *testing.T, g grants[S]) {
 		expectOK(t, g.acquire(t, s, unique("b"), 2, active), acq+" b@2 ACTIVE")
 	})
 
-	t.Run("Unfence: a holder below the active epoch is still STALE_EPOCH", func(t *testing.T) {
-		s, _ := fenced(t)
-		expectOK(t, g.acquire(t, s, unique("b"), 2, active), acq+" b@2 ACTIVE")
+	t.Run("Unfence never lowers the watermark", func(t *testing.T) {
+		s, a := fenced(t)
 		expectOK(t, g.unfence(t, s), "Unfence")
-		expectReason(t, g.acquire(t, s, unique("c"), 1, active), eristatus.ReasonStaleEpoch, acq+" c@1 after Unfence")
+		expectReason(t, g.acquire(t, s, a, 1, active), eristatus.ReasonFenced, "re-"+acq+" of the fenced a@1 after Unfence")
+		expectOK(t, g.acquire(t, s, unique("b"), 2, active), acq+" b@2 ACTIVE")
+		expectReason(t, g.acquire(t, s, unique("c"), 1, active), eristatus.ReasonFenced, acq+" c@1 after Unfence")
 	})
 
 	t.Run("Fence: the watermark never lowers", func(t *testing.T) {

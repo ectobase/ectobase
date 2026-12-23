@@ -337,7 +337,7 @@ func (t *Tracker) Release(subject, id string) {
 }
 
 // Fence revokes every holder of subject at or below upTo, which must be at
-// least 1. The watermark never lowers except through Unfence.
+// least 1. The watermark never lowers.
 func (t *Tracker) Fence(subject string, upTo int64) error {
 	t.mustTier()
 	if upTo <= 0 {
@@ -350,14 +350,4 @@ func (t *Tracker) Fence(subject string, upTo int64) error {
 		s.fencedUpTo = upTo
 	}
 	return nil
-}
-
-// Unfence lifts subject's fence. An unknown subject gains no state.
-func (t *Tracker) Unfence(subject string) {
-	t.mustTier()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if s := t.lookup(subject); s != nil {
-		s.fencedUpTo = 0
-	}
 }

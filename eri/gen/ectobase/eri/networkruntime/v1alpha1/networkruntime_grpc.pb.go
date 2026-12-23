@@ -63,6 +63,9 @@ type NetworkRuntimeClient interface {
 	Withdraw(ctx context.Context, in *WithdrawRequest, opts ...grpc.CallOption) (*WithdrawResponse, error)
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
+	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
+	// subject. It never lowers its fence watermark: an epoch once fenced stays
+	// fenced.
 	Unfence(ctx context.Context, in *UnfenceRequest, opts ...grpc.CallOption) (*UnfenceResponse, error)
 	// AssessHosts reports the provider's readiness and fence integrity for
 	// each host incarnation (core.HostReadiness; added for provider
@@ -181,6 +184,9 @@ type NetworkRuntimeServer interface {
 	Withdraw(context.Context, *WithdrawRequest) (*WithdrawResponse, error)
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
+	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
+	// subject. It never lowers its fence watermark: an epoch once fenced stays
+	// fenced.
 	Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error)
 	// AssessHosts reports the provider's readiness and fence integrity for
 	// each host incarnation (core.HostReadiness; added for provider

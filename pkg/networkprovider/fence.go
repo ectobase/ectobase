@@ -46,8 +46,8 @@ const fenceWorkers = 4
 // status under its own field manager. Once the lifecycle controller let a
 // Fence go, or the Fence is deleted, it unfences its subjects.
 //
-// Fence and Unfence of one Machine never interleave: a subject has one
-// watermark, and Unfence resets it (ERI §3). Each runs under the Machine's
+// Fence and Unfence of one Machine never interleave: an Unfence
+// ends every address fence of a subject, whichever Fence set it. Each runs under the Machine's
 // lock (see machineLocks), which covers the read of the Machine's other
 // Fences and the calls.
 type fenceReconciler struct {

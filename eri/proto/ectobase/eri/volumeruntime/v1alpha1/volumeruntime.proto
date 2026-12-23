@@ -139,6 +139,9 @@ service VolumeRuntime {
   // Promote switches a MIGRATION_TARGET attachment to active.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
   rpc Fence(FenceRequest) returns (FenceResponse);
+  // Unfence ends the address fences (FenceRequest.host_addresses) set for the
+  // volume. It never lowers its fence watermark: an epoch once fenced stays
+  // fenced.
   rpc Unfence(UnfenceRequest) returns (UnfenceResponse);
   // AssessHosts reports the provider's readiness and fence integrity for
   // each host incarnation (core.HostReadiness; added for provider
@@ -285,14 +288,11 @@ message UnpublishRequest {
   bool holder_released = 4;
   // delegation is set on a cell's call only (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 5;
-  // ends_delegation is set on central's call only, for a grant that was
-  // delegated: attachment_id is its base_attachment_id and epoch its
-  // base_epoch, which nothing ever held. It ends that delegation
-  // (core.Delegation), also when the backend never recorded it: the ended
-  // range is then recorded, so that a delayed Delegate of it is refused. A
-  // delegation older than the one on record is over already, and the call
-  // succeeds and changes nothing. With delegation set too: InvalidArgument.
-  ectobase.eri.core.v1alpha1.Delegation ends_delegation = 6;
+  // ends_delegation is set on central's release of a grant that was delegated,
+  // and only there: attachment_id is then its base_attachment_id and epoch its
+  // base_epoch, which nothing ever held. With delegation set too:
+  // InvalidArgument.
+  ectobase.eri.core.v1alpha1.EndedDelegation ends_delegation = 6;
 }
 message UnpublishResponse {}
 
@@ -328,6 +328,9 @@ message FenceRequest {
   repeated string host_addresses = 4;
   // delegation is set on a cell's call only (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 5;
+  // ends_delegation is set on central's Fence of a whole delegated range, and
+  // only there. With delegation set too: InvalidArgument.
+  ectobase.eri.core.v1alpha1.EndedDelegation ends_delegation = 6;
 }
 message FenceResponse {}
 

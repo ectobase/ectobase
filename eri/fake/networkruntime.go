@@ -228,12 +228,12 @@ func (f *NetworkRuntime) FencedHostAddresses(subj *corev1alpha1.NetworkSubject) 
 	return f.fenced.of(key)
 }
 
+// Unfence changes nothing: the watermark never lowers, and the fake cuts off
+// no addresses.
 func (f *NetworkRuntime) Unfence(_ context.Context, req *networkruntimev1alpha1.UnfenceRequest) (*networkruntimev1alpha1.UnfenceResponse, error) {
-	subj, err := networkSubject(req.GetSubject())
-	if err != nil {
+	if _, err := networkSubject(req.GetSubject()); err != nil {
 		return nil, err
 	}
-	f.tracker.Unfence(subj)
 	return &networkruntimev1alpha1.UnfenceResponse{}, nil
 }
 

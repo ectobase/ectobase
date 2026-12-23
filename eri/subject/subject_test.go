@@ -128,14 +128,6 @@ var (
 	backendTier = []subject.Tier{subject.BackendTier}
 )
 
-func unfence(subj string) step {
-	return step{
-		desc: fmt.Sprintf("Unfence(%s)", subj),
-		op:   func(tr *subject.Tracker) error { tr.Unfence(subj); return nil },
-		want: ok,
-	}
-}
-
 func TestTracker(t *testing.T) {
 	// Rows run under every tier in tiers; nil means both tiers, because the
 	// rule they check is the same on either side of the node/backend split.
@@ -401,13 +393,14 @@ func TestTracker(t *testing.T) {
 			nil,
 		},
 		{
-			"27: unfencing restores the active holder",
+			"27: a fenced holder stays fenced; only a higher epoch acts",
 			[]step{
 				acquire("s", "a", 1, subject.Active, ok),
 				fence("s", 1),
 				use("s", "a", 1, reason(eristatus.ReasonFenced)),
-				unfence("s"),
-				use("s", "a", 1, ok),
+				acquire("s", "b", 2, subject.Active, ok),
+				use("s", "a", 1, reason(eristatus.ReasonFenced)),
+				use("s", "b", 2, ok),
 			},
 			nil,
 		},
@@ -648,11 +641,10 @@ func TestTracker(t *testing.T) {
 
 		// §7.9: unknown subjects create no state.
 		{
-			"51: Use, Release and Unfence of an unknown subject create no state",
+			"51: Use and Release of an unknown subject create no state",
 			[]step{
 				use("u", "x", 1, code(codes.NotFound)),
 				release("u", "x"),
-				unfence("u"),
 				subjects(0),
 				acquire("s", "a", 1, subject.Active, ok),
 				use("u2", "a", 1, code(codes.NotFound)),

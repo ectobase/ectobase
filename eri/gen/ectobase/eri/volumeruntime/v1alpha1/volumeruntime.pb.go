@@ -905,14 +905,11 @@ type UnpublishRequest struct {
 	HolderReleased bool `protobuf:"varint,4,opt,name=holder_released,json=holderReleased,proto3" json:"holder_released,omitempty"`
 	// delegation is set on a cell's call only (core.Delegation).
 	Delegation *v1alpha1.DelegationRef `protobuf:"bytes,5,opt,name=delegation,proto3" json:"delegation,omitempty"`
-	// ends_delegation is set on central's call only, for a grant that was
-	// delegated: attachment_id is its base_attachment_id and epoch its
-	// base_epoch, which nothing ever held. It ends that delegation
-	// (core.Delegation), also when the backend never recorded it: the ended
-	// range is then recorded, so that a delayed Delegate of it is refused. A
-	// delegation older than the one on record is over already, and the call
-	// succeeds and changes nothing. With delegation set too: InvalidArgument.
-	EndsDelegation *v1alpha1.Delegation `protobuf:"bytes,6,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
+	// ends_delegation is set on central's release of a grant that was delegated,
+	// and only there: attachment_id is then its base_attachment_id and epoch its
+	// base_epoch, which nothing ever held. With delegation set too:
+	// InvalidArgument.
+	EndsDelegation *v1alpha1.EndedDelegation `protobuf:"bytes,6,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -982,7 +979,7 @@ func (x *UnpublishRequest) GetDelegation() *v1alpha1.DelegationRef {
 	return nil
 }
 
-func (x *UnpublishRequest) GetEndsDelegation() *v1alpha1.Delegation {
+func (x *UnpublishRequest) GetEndsDelegation() *v1alpha1.EndedDelegation {
 	if x != nil {
 		return x.EndsDelegation
 	}
@@ -1167,9 +1164,12 @@ type FenceRequest struct {
 	// it never makes the Fence fail.
 	HostAddresses []string `protobuf:"bytes,4,rep,name=host_addresses,json=hostAddresses,proto3" json:"host_addresses,omitempty"`
 	// delegation is set on a cell's call only (core.Delegation).
-	Delegation    *v1alpha1.DelegationRef `protobuf:"bytes,5,opt,name=delegation,proto3" json:"delegation,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Delegation *v1alpha1.DelegationRef `protobuf:"bytes,5,opt,name=delegation,proto3" json:"delegation,omitempty"`
+	// ends_delegation is set on central's Fence of a whole delegated range, and
+	// only there. With delegation set too: InvalidArgument.
+	EndsDelegation *v1alpha1.EndedDelegation `protobuf:"bytes,6,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *FenceRequest) Reset() {
@@ -1233,6 +1233,13 @@ func (x *FenceRequest) GetHostAddresses() []string {
 func (x *FenceRequest) GetDelegation() *v1alpha1.DelegationRef {
 	if x != nil {
 		return x.Delegation
+	}
+	return nil
+}
+
+func (x *FenceRequest) GetEndsDelegation() *v1alpha1.EndedDelegation {
+	if x != nil {
+		return x.EndsDelegation
 	}
 	return nil
 }
@@ -1747,7 +1754,7 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\x15AuthorizeHostResponse\x12#\n" +
 	"\n" +
 	"credential\x18\x01 \x01(\fB\x03\x80\x01\x01R\n" +
-	"credential\"\xaf\x02\n" +
+	"credential\"\xb4\x02\n" +
 	"\x10UnpublishRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
@@ -1755,8 +1762,8 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\x0fholder_released\x18\x04 \x01(\bR\x0eholderReleased\x12I\n" +
 	"\n" +
 	"delegation\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
-	"delegation\x12O\n" +
-	"\x0fends_delegation\x18\x06 \x01(\v2&.ectobase.eri.core.v1alpha1.DelegationR\x0eendsDelegation\"\x13\n" +
+	"delegation\x12T\n" +
+	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegation\"\x13\n" +
 	"\x11UnpublishResponse\"\x9f\x02\n" +
 	"\x0ePromoteRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
@@ -1767,7 +1774,7 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\n" +
 	"delegation\x18\x06 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
 	"delegation\"\x11\n" +
-	"\x0fPromoteResponse\"\xd5\x01\n" +
+	"\x0fPromoteResponse\"\xab\x02\n" +
 	"\fFenceRequest\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\x12\x16\n" +
@@ -1775,7 +1782,8 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\x0ehost_addresses\x18\x04 \x03(\tR\rhostAddresses\x12I\n" +
 	"\n" +
 	"delegation\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
-	"delegation\"\x0f\n" +
+	"delegation\x12T\n" +
+	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegation\"\x0f\n" +
 	"\rFenceResponse\"x\n" +
 	"\x0eUnfenceRequest\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12I\n" +
@@ -1868,8 +1876,9 @@ var file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_goTypes = []any
 	(*v1alpha1.DelegationRef)(nil),    // 31: ectobase.eri.core.v1alpha1.DelegationRef
 	(*v1alpha1.VolumeConnection)(nil), // 32: ectobase.eri.core.v1alpha1.VolumeConnection
 	(*v1alpha1.HostIncarnation)(nil),  // 33: ectobase.eri.core.v1alpha1.HostIncarnation
-	(*v1alpha1.HostTarget)(nil),       // 34: ectobase.eri.core.v1alpha1.HostTarget
-	(*v1alpha1.HostReadiness)(nil),    // 35: ectobase.eri.core.v1alpha1.HostReadiness
+	(*v1alpha1.EndedDelegation)(nil),  // 34: ectobase.eri.core.v1alpha1.EndedDelegation
+	(*v1alpha1.HostTarget)(nil),       // 35: ectobase.eri.core.v1alpha1.HostTarget
+	(*v1alpha1.HostReadiness)(nil),    // 36: ectobase.eri.core.v1alpha1.HostReadiness
 }
 var file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_depIdxs = []int32{
 	0,  // 0: ectobase.eri.volumeruntime.v1alpha1.VolumeInfo.state:type_name -> ectobase.eri.volumeruntime.v1alpha1.VolumeState
@@ -1886,42 +1895,43 @@ var file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_depIdxs = []int
 	33, // 11: ectobase.eri.volumeruntime.v1alpha1.AuthorizeHostRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
 	31, // 12: ectobase.eri.volumeruntime.v1alpha1.AuthorizeHostRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
 	31, // 13: ectobase.eri.volumeruntime.v1alpha1.UnpublishRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
-	29, // 14: ectobase.eri.volumeruntime.v1alpha1.UnpublishRequest.ends_delegation:type_name -> ectobase.eri.core.v1alpha1.Delegation
+	34, // 14: ectobase.eri.volumeruntime.v1alpha1.UnpublishRequest.ends_delegation:type_name -> ectobase.eri.core.v1alpha1.EndedDelegation
 	33, // 15: ectobase.eri.volumeruntime.v1alpha1.PromoteRequest.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
 	31, // 16: ectobase.eri.volumeruntime.v1alpha1.PromoteRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
 	31, // 17: ectobase.eri.volumeruntime.v1alpha1.FenceRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
-	31, // 18: ectobase.eri.volumeruntime.v1alpha1.UnfenceRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
-	23, // 19: ectobase.eri.volumeruntime.v1alpha1.VolumeSource.oci:type_name -> ectobase.eri.volumeruntime.v1alpha1.OCIImage
-	24, // 20: ectobase.eri.volumeruntime.v1alpha1.OCIImage.registry_auth:type_name -> ectobase.eri.volumeruntime.v1alpha1.RegistryAuth
-	34, // 21: ectobase.eri.volumeruntime.v1alpha1.AssessHostsRequest.hosts:type_name -> ectobase.eri.core.v1alpha1.HostTarget
-	35, // 22: ectobase.eri.volumeruntime.v1alpha1.AssessHostsResponse.hosts:type_name -> ectobase.eri.core.v1alpha1.HostReadiness
-	2,  // 23: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.CreateVolume:input_type -> ectobase.eri.volumeruntime.v1alpha1.CreateVolumeRequest
-	4,  // 24: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.ExpandVolume:input_type -> ectobase.eri.volumeruntime.v1alpha1.ExpandVolumeRequest
-	6,  // 25: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.DeleteVolume:input_type -> ectobase.eri.volumeruntime.v1alpha1.DeleteVolumeRequest
-	8,  // 26: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Delegate:input_type -> ectobase.eri.volumeruntime.v1alpha1.DelegateRequest
-	10, // 27: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Publish:input_type -> ectobase.eri.volumeruntime.v1alpha1.PublishRequest
-	12, // 28: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AuthorizeHost:input_type -> ectobase.eri.volumeruntime.v1alpha1.AuthorizeHostRequest
-	14, // 29: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unpublish:input_type -> ectobase.eri.volumeruntime.v1alpha1.UnpublishRequest
-	16, // 30: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Promote:input_type -> ectobase.eri.volumeruntime.v1alpha1.PromoteRequest
-	18, // 31: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Fence:input_type -> ectobase.eri.volumeruntime.v1alpha1.FenceRequest
-	20, // 32: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unfence:input_type -> ectobase.eri.volumeruntime.v1alpha1.UnfenceRequest
-	25, // 33: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AssessHosts:input_type -> ectobase.eri.volumeruntime.v1alpha1.AssessHostsRequest
-	3,  // 34: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.CreateVolume:output_type -> ectobase.eri.volumeruntime.v1alpha1.CreateVolumeResponse
-	5,  // 35: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.ExpandVolume:output_type -> ectobase.eri.volumeruntime.v1alpha1.ExpandVolumeResponse
-	7,  // 36: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.DeleteVolume:output_type -> ectobase.eri.volumeruntime.v1alpha1.DeleteVolumeResponse
-	9,  // 37: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Delegate:output_type -> ectobase.eri.volumeruntime.v1alpha1.DelegateResponse
-	11, // 38: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Publish:output_type -> ectobase.eri.volumeruntime.v1alpha1.PublishResponse
-	13, // 39: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AuthorizeHost:output_type -> ectobase.eri.volumeruntime.v1alpha1.AuthorizeHostResponse
-	15, // 40: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unpublish:output_type -> ectobase.eri.volumeruntime.v1alpha1.UnpublishResponse
-	17, // 41: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Promote:output_type -> ectobase.eri.volumeruntime.v1alpha1.PromoteResponse
-	19, // 42: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Fence:output_type -> ectobase.eri.volumeruntime.v1alpha1.FenceResponse
-	21, // 43: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unfence:output_type -> ectobase.eri.volumeruntime.v1alpha1.UnfenceResponse
-	26, // 44: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AssessHosts:output_type -> ectobase.eri.volumeruntime.v1alpha1.AssessHostsResponse
-	34, // [34:45] is the sub-list for method output_type
-	23, // [23:34] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	34, // 18: ectobase.eri.volumeruntime.v1alpha1.FenceRequest.ends_delegation:type_name -> ectobase.eri.core.v1alpha1.EndedDelegation
+	31, // 19: ectobase.eri.volumeruntime.v1alpha1.UnfenceRequest.delegation:type_name -> ectobase.eri.core.v1alpha1.DelegationRef
+	23, // 20: ectobase.eri.volumeruntime.v1alpha1.VolumeSource.oci:type_name -> ectobase.eri.volumeruntime.v1alpha1.OCIImage
+	24, // 21: ectobase.eri.volumeruntime.v1alpha1.OCIImage.registry_auth:type_name -> ectobase.eri.volumeruntime.v1alpha1.RegistryAuth
+	35, // 22: ectobase.eri.volumeruntime.v1alpha1.AssessHostsRequest.hosts:type_name -> ectobase.eri.core.v1alpha1.HostTarget
+	36, // 23: ectobase.eri.volumeruntime.v1alpha1.AssessHostsResponse.hosts:type_name -> ectobase.eri.core.v1alpha1.HostReadiness
+	2,  // 24: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.CreateVolume:input_type -> ectobase.eri.volumeruntime.v1alpha1.CreateVolumeRequest
+	4,  // 25: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.ExpandVolume:input_type -> ectobase.eri.volumeruntime.v1alpha1.ExpandVolumeRequest
+	6,  // 26: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.DeleteVolume:input_type -> ectobase.eri.volumeruntime.v1alpha1.DeleteVolumeRequest
+	8,  // 27: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Delegate:input_type -> ectobase.eri.volumeruntime.v1alpha1.DelegateRequest
+	10, // 28: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Publish:input_type -> ectobase.eri.volumeruntime.v1alpha1.PublishRequest
+	12, // 29: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AuthorizeHost:input_type -> ectobase.eri.volumeruntime.v1alpha1.AuthorizeHostRequest
+	14, // 30: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unpublish:input_type -> ectobase.eri.volumeruntime.v1alpha1.UnpublishRequest
+	16, // 31: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Promote:input_type -> ectobase.eri.volumeruntime.v1alpha1.PromoteRequest
+	18, // 32: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Fence:input_type -> ectobase.eri.volumeruntime.v1alpha1.FenceRequest
+	20, // 33: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unfence:input_type -> ectobase.eri.volumeruntime.v1alpha1.UnfenceRequest
+	25, // 34: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AssessHosts:input_type -> ectobase.eri.volumeruntime.v1alpha1.AssessHostsRequest
+	3,  // 35: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.CreateVolume:output_type -> ectobase.eri.volumeruntime.v1alpha1.CreateVolumeResponse
+	5,  // 36: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.ExpandVolume:output_type -> ectobase.eri.volumeruntime.v1alpha1.ExpandVolumeResponse
+	7,  // 37: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.DeleteVolume:output_type -> ectobase.eri.volumeruntime.v1alpha1.DeleteVolumeResponse
+	9,  // 38: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Delegate:output_type -> ectobase.eri.volumeruntime.v1alpha1.DelegateResponse
+	11, // 39: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Publish:output_type -> ectobase.eri.volumeruntime.v1alpha1.PublishResponse
+	13, // 40: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AuthorizeHost:output_type -> ectobase.eri.volumeruntime.v1alpha1.AuthorizeHostResponse
+	15, // 41: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unpublish:output_type -> ectobase.eri.volumeruntime.v1alpha1.UnpublishResponse
+	17, // 42: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Promote:output_type -> ectobase.eri.volumeruntime.v1alpha1.PromoteResponse
+	19, // 43: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Fence:output_type -> ectobase.eri.volumeruntime.v1alpha1.FenceResponse
+	21, // 44: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.Unfence:output_type -> ectobase.eri.volumeruntime.v1alpha1.UnfenceResponse
+	26, // 45: ectobase.eri.volumeruntime.v1alpha1.VolumeRuntime.AssessHosts:output_type -> ectobase.eri.volumeruntime.v1alpha1.AssessHostsResponse
+	35, // [35:46] is the sub-list for method output_type
+	24, // [24:35] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_init() }

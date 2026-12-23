@@ -147,10 +147,10 @@ func (f *KeyManagement) Fence(_ context.Context, req *kmsv1alpha1.FenceRequest) 
 	return &kmsv1alpha1.FenceResponse{}, nil
 }
 
+// Unfence changes nothing: the watermark never lowers.
 func (f *KeyManagement) Unfence(_ context.Context, req *kmsv1alpha1.UnfenceRequest) (*kmsv1alpha1.UnfenceResponse, error) {
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Unfence needs a volume_id")
 	}
-	f.tracker.Unfence(req.GetVolumeId())
 	return &kmsv1alpha1.UnfenceResponse{}, nil
 }

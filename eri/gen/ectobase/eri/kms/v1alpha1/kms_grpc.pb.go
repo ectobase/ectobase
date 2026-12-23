@@ -52,6 +52,8 @@ type KeyManagementClient interface {
 	// migration target is rolled back.
 	ReleaseKey(ctx context.Context, in *ReleaseKeyRequest, opts ...grpc.CallOption) (*ReleaseKeyResponse, error)
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
+	// Unfence never lowers the volume's fence watermark: an epoch once fenced
+	// stays fenced. A key service has no address fences, so it changes nothing.
 	Unfence(ctx context.Context, in *UnfenceRequest, opts ...grpc.CallOption) (*UnfenceResponse, error)
 }
 
@@ -145,6 +147,8 @@ type KeyManagementServer interface {
 	// migration target is rolled back.
 	ReleaseKey(context.Context, *ReleaseKeyRequest) (*ReleaseKeyResponse, error)
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
+	// Unfence never lowers the volume's fence watermark: an epoch once fenced
+	// stays fenced. A key service has no address fences, so it changes nothing.
 	Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error)
 	mustEmbedUnimplementedKeyManagementServer()
 }

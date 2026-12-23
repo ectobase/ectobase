@@ -25,6 +25,8 @@ service KeyManagement {
   // migration target is rolled back.
   rpc ReleaseKey(ReleaseKeyRequest) returns (ReleaseKeyResponse);
   rpc Fence(FenceRequest) returns (FenceResponse);
+  // Unfence never lowers the volume's fence watermark: an epoch once fenced
+  // stays fenced. A key service has no address fences, so it changes nothing.
   rpc Unfence(UnfenceRequest) returns (UnfenceResponse);
 }
 

@@ -132,7 +132,7 @@ func TestSnapshotRestoreProperty(t *testing.T) {
 		n := 1 + rng.IntN(16)
 		ops := make([]op, n+10)
 		for j := range ops {
-			ops[j] = op{kind: rng.IntN(6), id: ids[rng.IntN(len(ids))], epoch: int64(1 + rng.IntN(6)), mode: subject.Mode(1 + rng.IntN(2))}
+			ops[j] = op{kind: rng.IntN(5), id: ids[rng.IntN(len(ids))], epoch: int64(1 + rng.IntN(6)), mode: subject.Mode(1 + rng.IntN(2))}
 		}
 		src := subject.NewTracker(tier)
 		for _, o := range ops[:n] {
@@ -171,7 +171,7 @@ type op struct {
 }
 
 func (o op) String() string {
-	return fmt.Sprintf("%s(%s@%d %v)", [...]string{"Acquire", "Promote", "Release", "Fence", "Unfence", "Use"}[o.kind], o.id, o.epoch, o.mode)
+	return fmt.Sprintf("%s(%s@%d %v)", [...]string{"Acquire", "Promote", "Release", "Fence", "Use"}[o.kind], o.id, o.epoch, o.mode)
 }
 
 func (o op) apply(tr *subject.Tracker) error {
@@ -185,8 +185,6 @@ func (o op) apply(tr *subject.Tracker) error {
 	case 3:
 		return tr.Fence("vol", o.epoch)
 	case 4:
-		tr.Unfence("vol")
-	case 5:
 		return tr.Use("vol", o.id, o.epoch)
 	}
 	return nil
