@@ -18,7 +18,7 @@ cell-1   export KUBECONFIG=/tmp/ectobase-sim-1/cell-1.kubeconfig
 …
 ```
 
-Ctrl-C stops it. `up --help` lists the flags. With `--dir`, the log (`sim.log`) and the hosts' files stay after the end.
+Ctrl-C stops it. `go tool ectobase-sim` runs it in [another module](#in-a-go-test). `up --help` lists the flags. With `--dir`, the log (`sim.log`) and the hosts' files stay after the end.
 
 A Machine needs only the classes that every environment has:
 
@@ -63,6 +63,79 @@ replace go.opendefense.cloud/kit => github.com/trevex/apiserver-kit <the version
 ```
 
 The `tool` line builds the simulator at the required version of core. `$ECTOBASE_SIM_BINARY` names another one.
+
+## Breaking things
+
+`ectobase-sim ctl` breaks parts of a running environment, and repairs them:
+
+```console
+$ ectobase-sim ctl --dir /tmp/ectobase-sim-1 host kill cell-1-host-1
+$ ectobase-sim ctl --dir /tmp/ectobase-sim-1 cell cut cell-2
+$ ectobase-sim ctl --help
+```
+
+A program does the same with the methods of [`pkg/sim`](../pkg/sim/faults.go): `Host.Kill`, `Cell.Disconnect`, `Central.Stop`, `Provider.Stop` and their counterparts. Two exist only there, because they need a certain moment: `Host.LoseAnswers` has the machine runtime do what it is asked for and lose the answer, and `Host.CrashAt` ends the computelet between a call to a provider and the record of its result. `sim.Attach` gives a program an environment that another process started.
+
+A fault in a part that is not simulated returns `sim.ErrExternal`.
+
+A host or a cell that was declared lost does not return by itself. An operator returns it; [operations.md](operations.md) says how. `host start` and `cell join` do not do that.
+
+When central or a cell's connection comes back, it can take up to two minutes until all controllers go on, above all after a second interruption within two minutes. Kubernetes clients wait longer after each failed attempt, up to a minute, and may have to do that twice. Allow for it in a test.
+
+## The scenarios
+
+[`pkg/sim/scenarios`](../pkg/sim/scenarios) checks that the whole system behaves, through the APIs of central and the cells only. `ectobase-sim run --list` says what each scenario checks and needs.
+
+```console
+$ ectobase-sim run                          # all, in an environment of their own
+$ ectobase-sim run host-loss --output=json
+$ ectobase-sim run --attach /tmp/ectobase-sim-1 lifecycle
+```
+
+It exits with 1 if a scenario failed, and keeps the environment's log then. In a Go test:
+
+```go
+func TestScenarios(t *testing.T) {
+	env := simtest.Start(t, sim.Options{})
+	simtest.Run(t, env, scenarios.Options{
+		Fixture:   scenarios.Fixture{Network: myNetwork},
+		Mandatory: []string{"host-loss"},
+	})
+}
+```
+
+A `Fixture` makes the network and the volume class that the Machines of a scenario use. Without one they use the simulated providers.
+
+| Result | Meaning |
+|---|---|
+| PASS | The system behaved as it should. |
+| FAIL | It did not. The text says what was expected, what the APIs showed instead, and where to look. |
+| UNSUPPORTED | A provider lacks a capability that the scenario needs. |
+| SKIPPED | The environment is too small, a part that has to fail is not simulated, or the fixture returned `scenarios.ErrUnavailable`. |
+
+UNSUPPORTED and SKIPPED are no failures by themselves. `Mandatory`, or `--mandatory`, takes names of scenarios and needs, and makes it one if any of them did not run. Use it in CI: a run in which nothing ran is green otherwise. A scenario that did without one of its steps, for example because the machine runtime is not simulated, says so as "left out".
+
+The scenarios need the fast timings, and an environment without other Machines: they fill hosts, stop central and lose cells.
+
+## What a green run proves
+
+There are three levels, and each needs the ones before it:
+
+| Level | Runs against | Proves |
+|---|---|---|
+| ERI conformance ([`eri/conformance`](../eri/conformance)) | one provider service | the protocol: identity, retries, errors |
+| System conformance (the scenarios) | the simulator, with your provider in it | scheduling, reconciliation, authorization, recovery, the lifecycle of Machines |
+| Infrastructure qualification | real infrastructure | that storage excludes a fenced host, that networks carry packets, guests, real failures |
+
+A green run of the scenarios says nothing about:
+
+- packets, routes, disks and guests. No VM runs;
+- whether a fence works. A simulated provider that says "fenced" proves only that Ectobase asked, waited for the answer and kept the order;
+- the kernel, privileges, images, Helm charts and the start of the deployed binaries;
+- partitions as they happen on a real network, clocks that differ, and load;
+- live migration of a real guest.
+
+It is a reason to go on to the tests on real infrastructure, not to skip them.
 
 ## The Kubernetes binaries
 
