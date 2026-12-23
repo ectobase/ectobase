@@ -388,6 +388,9 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		}
 	}
 	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
+	// For the one that takes over, after which nobody does: a stall of etcd for
+	// a second or two on a busy machine must not cost it the lead.
+	patient := testenv.CellProcessOptions{LeaseDuration: 6 * time.Second, RenewDeadline: 4 * time.Second, RetryPeriod: 200 * time.Millisecond}
 
 	var (
 		cellEnv *testenv.Cell
@@ -510,7 +513,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		pause := cellEnv.ArmPause("machineinstances/a;holder=" + holder)
 		// L2 can never write a (the gate of §7 #2 for L2, never opened):
 		// whatever it decides about a, only L1's paused bind can bind it.
-		follow(withOn(second(), short, false, refuse(writeToAny("a"))))
+		follow(withOn(second(), patient, false, refuse(writeToAny("a"))))
 
 		By("L1 reserves a on " + free + " and binds it: the bind is admitted and paused")
 		a := newInstance(ctx, "a")
@@ -551,7 +554,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		// L2 never reserves or binds a: b is what it places.
 		var aUID atomic.Value
 		aUID.Store("")
-		follow(withOn(second(), short, false, refuse(either(writeToAny("a"), both(writeToRecord(free), bodyHas(func() string { return aUID.Load().(string) }))))))
+		follow(withOn(second(), patient, false, refuse(either(writeToAny("a"), both(writeToRecord(free), bodyHas(func() string { return aUID.Load().(string) }))))))
 
 		By("L1 reserves a on " + free + ": the record write is admitted and paused")
 		a := newInstance(ctx, "a")
@@ -690,7 +693,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		crashing := with(short, true)
 		crashing.CrashAfter = hostscheduler.StepReserve
 		l1, holder := lead(ctx, crashing)
-		follow(withOn(second(), short, false))
+		follow(withOn(second(), patient, false))
 
 		a := newInstance(ctx, "a")
 		Eventually(l1.Exited()).WithTimeout(30 * time.Second).Should(BeClosed())
@@ -741,7 +744,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 			DeferCleanup(removal.release)
 			// L2 writes a only to void it: its bind, and every other write of
 			// a, is refused (the gate of §7 #2 for L2, never opened).
-			follow(withOn(second(), short, false, void.wrap, removal.wrap,
+			follow(withOn(second(), patient, false, void.wrap, removal.wrap,
 				refuse(func(r *http.Request) bool { return writeToAny("a")(r) && !voidOfA(r) })))
 
 			By("L1 reserves a on " + free + " and binds it: the bind is admitted and paused")

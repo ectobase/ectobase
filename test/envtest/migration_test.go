@@ -349,6 +349,8 @@ func migrationHolds(vol *storagev1alpha1.Volume, m *computev1alpha1.Machine, hs 
 // the hosts live returns: a lost host's zombie keeps running, fenced, until
 // its computelet returns, and nothing can stop it meanwhile.
 func migrationHoldsAmid(vol *storagev1alpha1.Volume, m *computev1alpha1.Machine, hs, live func() []*fakeHost) func() error {
+	// The specs read into the objects they pass.
+	vol, m = vol.DeepCopy(), m.DeepCopy()
 	var (
 		mu    sync.Mutex
 		first error
