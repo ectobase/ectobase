@@ -87,6 +87,11 @@ type VolumeRuntimeFixture struct {
 	// NoAddressFencing: the backend ignores FenceRequest.host_addresses. The
 	// delegation rows on them are skipped then.
 	NoAddressFencing bool
+	// ExcludesWithoutAddresses: a Fence with host_exclusion_required needs no
+	// address of the lost host, as the backend cuts off the clients of a fenced
+	// holder by what it knows itself. Any other backend answers such a Fence
+	// without an address with HOST_ADDRESSES_REQUIRED.
+	ExcludesWithoutAddresses bool
 	// Eventually bounds how long an import may take to reach READY or
 	// FAILED. Default: DefaultEventually.
 	Eventually time.Duration

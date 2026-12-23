@@ -336,7 +336,19 @@ func TestVolumeRuntimeConformanceWithoutSources(t *testing.T) {
 func TestVolumeRuntimeConformanceWithoutDelegation(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	f.SetCapability(capability.Delegation, "")
+	f.ShowAddressFences()
 	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
+	expectClean(t, f)
+}
+
+// TestVolumeRuntimeConformanceExcludesWithoutAddresses runs the suite against a
+// fake that needs no address of a lost host to exclude its clients.
+func TestVolumeRuntimeConformanceExcludesWithoutAddresses(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	f.ShowAddressFences()
+	f.ExcludeWithoutAddresses()
+	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)),
+		Restart: func(*testing.T) { f.Restart() }, ExcludesWithoutAddresses: true})
 	expectClean(t, f)
 }
 

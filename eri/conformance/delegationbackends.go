@@ -85,7 +85,7 @@ func (v delegatedVolume) verbs(c volumeruntimev1alpha1.VolumeRuntimeClient) dele
 		},
 		fence: func(ctx context.Context, f fenceCall) error {
 			_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: v.id, UpToEpoch: f.upTo, Reason: fenceReason(f), HostAddresses: f.addresses,
-				Delegation: f.cell, EndsDelegation: f.ends})
+				HostExclusionRequired: f.exclusion, Delegation: f.cell, EndsDelegation: f.ends})
 			return err
 		},
 		unfence: func(ctx context.Context, cell *corev1alpha1.DelegationRef) error {
@@ -100,7 +100,7 @@ func (v delegatedVolume) verbs(c volumeruntimev1alpha1.VolumeRuntimeClient) dele
 }
 
 func fenceReason(f fenceCall) string {
-	if len(f.addresses) > 0 {
+	if len(f.addresses) > 0 || f.exclusion {
 		return "HostLost"
 	}
 	return "conformance"
@@ -126,16 +126,24 @@ func (s volumeDelegation) create(t *testing.T, req *volumeruntimev1alpha1.Create
 func (s volumeDelegation) rows(t *testing.T) {
 	// The subject and its volume, for the rows that need both.
 	var volume delegatedVolume
-	suite := delegationSuite{
-		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", restart: s.f.Restart, noAddressFences: s.f.NoAddressFencing,
-		newSubject: func(t *testing.T) func(*testing.T) delegable {
+	// newSubject's hosts have the addresses given.
+	newSubject := func(addresses []string) func(*testing.T) func(*testing.T) delegable {
+		return func(t *testing.T) func(*testing.T) delegable {
 			t.Helper()
 			v := s.named(unique("vol"))
+			v.addresses = addresses
 			s.create(t, s.createReq(v.id))
 			volume = v
 			return func(t *testing.T) delegable { return v.verbs(s.client(t)) }
-		},
+		}
 	}
+	suite := delegationSuite{
+		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", restart: s.f.Restart, noAddressFences: s.f.NoAddressFencing,
+		newSubject: newSubject(s.f.HostAddresses),
+	}
+	// The exclusion rows are about a host whose addresses nobody knows.
+	unknown := suite
+	unknown.newSubject = newSubject(nil)
 	held := func(t *testing.T) (*delegated, delegatedVolume, *corev1alpha1.Delegation, grantCall) {
 		t.Helper()
 		sub := suite.subject(t)
@@ -149,7 +157,27 @@ func (s volumeDelegation) rows(t *testing.T) {
 		return err
 	}
 
+	exclusionRow(t, unknown, s.f.ExcludesWithoutAddresses, "of central's holder", func(sub *delegated) lostHolder {
+		old := sub.central(5, active)
+		return lostHolder{old: old, fence: fenceCall{upTo: 5}, reason: eristatus.ReasonFenced,
+			next: grantCall{id: unique("att"), epoch: 6, mode: active}}
+	})
+
 	delegationRows(t, suite, func(t *testing.T) {
+		exclusionRow(t, unknown, s.f.ExcludesWithoutAddresses, "that ends a delegation", func(sub *delegated) lostHolder {
+			d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+			old := at(d, 11)
+			sub.serves(old, "of the cell")
+			return lostHolder{old: old, fence: fenceCall{upTo: delegatedEnd, ends: ended(d)}, reason: eristatus.ReasonDelegationEnded, ended: d,
+				next: grantCall{id: unique("att"), epoch: delegatedEnd + 1, mode: active}}
+		})
+		exclusionRow(t, unknown, s.f.ExcludesWithoutAddresses, "of a cell", func(sub *delegated) lostHolder {
+			d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+			old := at(d, 11)
+			sub.serves(old, "of the cell")
+			return lostHolder{old: old, fence: fenceCall{upTo: 11, cell: ref(d)}, reason: eristatus.ReasonFenced, next: at(d, 12)}
+		})
+
 		t.Run("Delegate, Publish and Fence of an unknown volume are NotFound", func(t *testing.T) {
 			v := s.named(unique("vol"))
 			verbs, d := v.verbs(s.client(t)), newDelegation(delegatedBase, delegatedEnd)

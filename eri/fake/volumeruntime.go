@@ -78,6 +78,8 @@ type VolumeRuntime struct {
 	// are the attachments HoldRevocation holds.
 	authorizations  map[string]*hostAuthorization
 	heldRevocations map[string]bool
+	// excludes is ExcludeWithoutAddresses.
+	excludes bool
 	// unpublished are the Unpublish calls' holder_released, by attachment:
 	// true once any call carried it.
 	unpublished map[string]bool
@@ -474,7 +476,20 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 		return nil, err
 	}
 	f.fenced.record(req.GetVolumeId(), req.GetUpToEpoch(), req.GetHostAddresses())
+	if req.GetHostExclusionRequired() && len(req.GetHostAddresses()) == 0 && !f.excludes {
+		return nil, eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostAddressesRequired,
+			"volume %s is fenced up to epoch %d, but without an address of the lost host its clients there cannot be cut off", req.GetVolumeId(), req.GetUpToEpoch())
+	}
 	return &volumeruntimev1alpha1.FenceResponse{}, nil
+}
+
+// ExcludeWithoutAddresses makes the fake a backend whose Fence needs no address
+// to exclude a lost host's clients. By default it answers a Fence that requires
+// their exclusion and names none with HOST_ADDRESSES_REQUIRED.
+func (f *VolumeRuntime) ExcludeWithoutAddresses() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.excludes = true
 }
 
 // FencedHostAddresses returns, sorted, every host address a Fence of volume

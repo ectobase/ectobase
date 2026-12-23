@@ -55,6 +55,7 @@ type fenceCall struct {
 	cell      *corev1alpha1.DelegationRef
 	ends      *corev1alpha1.EndedDelegation
 	addresses []string
+	exclusion bool // host_exclusion_required
 }
 
 // delegable are a service's verbs on one subject. authorize is nil on a
