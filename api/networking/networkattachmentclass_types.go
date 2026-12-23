@@ -42,8 +42,9 @@ const (
 	HostFencingRequired HostFencing = "Required"
 	// HostFencingNotRequired: any plugin serves the class. Machines are
 	// recovered though their lost host was not cut off (its plugin does not
-	// declare address-fencing, or its addresses are not known): one that still
-	// runs may use the same addresses as the Machine recovered elsewhere.
+	// declare address-fencing, or its addresses are not known, or not the ones
+	// the provider knows it by): one that still runs may use
+	// the same addresses as the Machine recovered elsewhere.
 	HostFencingNotRequired HostFencing = "NotRequired"
 )
 

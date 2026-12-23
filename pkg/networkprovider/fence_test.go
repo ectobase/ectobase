@@ -274,6 +274,37 @@ var _ = Describe("fences", func() {
 		Entry("no address in the Fence", true, nil, "the host was not cut off", "names no address of it"),
 	)
 
+	DescribeTable("fences every interface though the addresses missed the host of one, and says so",
+		func(reason runtimev1alpha1.FenceReason, hostFencing runtimev1alpha1.HostFencing, phase runtimev1alpha1.FenceEnforcerPhase, says ...string) {
+			b := newBackend()
+			ns := newNamespace()
+			// The first interface misses: the second is fenced nonetheless.
+			Expect(b.network.MissHost(&corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: "eth0"}, "it was committed at 10.0.0.9")).To(Succeed())
+			b.start()
+			grant(b, ns, 3, "eth0", hostFencing)
+			grant(b, ns, 3, "eth1", hostFencing)
+			f := newFence(ns, 3, reason, []string{"10.0.0.1"}, b.plugin)
+			Eventually(func(g Gomega) {
+				e := entryOf(g, f, b.plugin)
+				g.Expect(e).NotTo(BeNil())
+				g.Expect(e.Phase).To(Equal(phase))
+			}).Should(Succeed())
+			for _, s := range append(says, "the lost host was not cut off", "the Fence's addresses (10.0.0.1) missed it: interface eth0: it was committed at 10.0.0.9") {
+				Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(ContainSubstring(s))
+			}
+			for _, iface := range []string{"eth0", "eth1"} {
+				Expect(eristatus.Reason(commitAt(b, "late-"+iface, iface, 3))).To(Equal(eristatus.ReasonFenced), iface)
+				Expect(b.network.FencedHostAddresses(&corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface})).To(Equal([]string{"10.0.0.1"}))
+			}
+		},
+		Entry("HostLost, host fencing required: Failed, with the way out", runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.HostFencingRequired, runtimev1alpha1.FenceEnforcerFailed,
+			"interface(s) eth0, eth1 require", "annotate the Machine "+computev1alpha1.AnnotationRecover+"=3", "delete this Fence"),
+		Entry("HostLost, not required: Enforced", runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.HostFencingNotRequired, runtimev1alpha1.FenceEnforcerEnforced),
+		Entry("CellLost: Enforced", runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.HostFencingRequired, runtimev1alpha1.FenceEnforcerEnforced,
+			"the operator's confirmation of the cell's exclusion stands for it"),
+		Entry("Manual: Enforced", runtimev1alpha1.FenceReasonManual, runtimev1alpha1.HostFencingRequired, runtimev1alpha1.FenceEnforcerEnforced),
+	)
+
 	It("says nothing of the host for the Fence of a live one", func() {
 		b := newBackend()
 		ns := newNamespace()

@@ -58,7 +58,8 @@
 // A lost host's storage-network addresses go to the backend, with a Fence
 // or to be assessed, only if it declares eri.ectobase.dev/address-fencing.
 // A HostLost Fence that did not cut the host off, as the backend does not
-// declare it or the Fence names no address, is Failed while one of its
+// declare it, the Fence names no address, or the backend answers that they
+// missed the host (FenceResponse.host_not_cut_off), is Failed while one of its
 // interfaces requires host fencing (NetworkAttachment.spec.hostFencing), and
 // Enforced, with a message that says so, when none does. A CellLost Fence is
 // Enforced either way: the operator confirmed the cell's exclusion. So is
