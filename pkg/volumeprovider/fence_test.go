@@ -122,6 +122,59 @@ var _ = Describe("fence enforcement", func() {
 		Expect(b.volumes.FencedHostAddresses(string(vol.UID))).To(Equal([]string{"10.0.0.1", "fd00:10::1"}))
 	})
 
+	It("fences every volume of a lost host nobody knows an address of, but stays Failed until an operator vouches for the host", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		mine := runtimev1alpha1.VolumePoolEnforcer(b.pool)
+		var volumes []runtimev1alpha1.FenceVolume
+		for _, name := range []string{"data", "logs"} {
+			vol := newVolume(ns, name, b.class, "10Gi", b.pool)
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+				g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			}).Should(Succeed())
+			volumes = append(volumes, runtimev1alpha1.FenceVolume{VolumeUID: vol.UID, UpToEpoch: 2, Pool: b.pool})
+		}
+		f := &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1"},
+			Spec: runtimev1alpha1.FenceSpec{
+				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-web"},
+				Epoch:      1,
+				Reason:     runtimev1alpha1.FenceReasonManual,
+				Volumes:    volumes,
+				Enforcers:  []string{mine},
+
+				HostExclusionRequired: true,
+			},
+		}
+		Expect(central.Create(ctx, f)).To(Succeed())
+		Eventually(func(g Gomega) {
+			e := entryOf(g, f, mine)
+			g.Expect(e).NotTo(BeNil())
+			g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+			g.Expect(e.Message).To(And(ContainSubstring("the lost host may still write"), ContainSubstring(string(volumes[0].VolumeUID)), ContainSubstring(string(volumes[1].VolumeUID)),
+				ContainSubstring("annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")))
+		}).Should(Succeed())
+		for _, v := range volumes {
+			_, err := b.raw.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: "zombie", VolumeId: string(v.VolumeUID), Epoch: 2, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
+			Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "each volume is fenced all the same: got %v", err)
+		}
+		Consistently(func(g Gomega) {
+			g.Expect(entryOf(g, f, mine).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		By("the operator's evidence")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
+			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "powered off, ticket 4711"}
+			g.Expect(central.Update(ctx, f)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(entryOf(g, f, mine).Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
+		}).Should(Succeed())
+	})
+
 	It("lets two volumeproviders enforce one Fence side by side, each reporting its own entry under its own field manager", func() {
 		a, b := newBackend(), newBackend()
 		ns := newNamespace()

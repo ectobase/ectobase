@@ -313,43 +313,20 @@ network`, and the cause:
   provider declares `eri.ectobase.dev/address-fencing` again.
 - **`names no address of the host`**: the host reported no storage address,
   or a host that is not lost reports the same one. The Fence keeps the
-  addresses it was created with, so only the steps below help. Correct the
+  addresses it was created with, so only [your
+  confirmation](#confirming-that-a-lost-host-is-off) helps. Correct the
   hosts' `--storage-address` as well.
 - **`missed it`**: the provider knows the host by none of the Fence's
   addresses; the message lists them and gives the provider's reason. For
-  evpn, check that the host's VTEP address is among them. The same steps
-  help, and the same correction.
+  evpn, check that the host's VTEP address is among them. The same
+  confirmation helps, and the same correction.
 
 A change of the class does not help: the interface keeps the policy it was
-created with. To recover by hand:
+created with.
 
-1. Make sure that the host is off, or disconnected from the network.
-   Nothing checks this. If it still runs, the same MAC and IP address are
-   in use twice.
-2. Check that the instance shows the loss of its host
-   (`RecoveryRequested=True` on `<machine>.e<epoch>` in central), or that
-   its cell is Lost and you confirmed the exclusion. A Fence made by an
-   earlier annotation names no address.
-3. Ask for the recovery, and then delete the failed Fence of that epoch:
-
-   ```sh
-   kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
-   kubectl -n <namespace> delete fence <machine>.e<epoch>
-   ```
-
-   The annotation alone does not override the failed Fence. Once that is
-   deleted, the lifecycle controller creates it again with the reason
-   `Manual`, and the Machine recovers whether the network cut the host off
-   or not.
-
-A `Manual` Fence names the host's storage addresses if, when it is made,
-one of the two in step 2 holds. The storage, and a network provider that
-can, then still cut the host off. It leaves out an address that a host which
-is not lost reports too, and for a live host it names none.
-
-`Enforced` on a `Manual` Fence therefore does not prove that the network cut
-the host off. The message of the network provider's entry in the Fence's
-status says whether it did:
+`Enforced` does not prove that the network cut the host off: the class may
+not require it, or you confirmed the exclusion. The message of the network
+provider's entry in the Fence's status says whether it did:
 
 ```sh
 kubectl -n <namespace> get fence <machine>.e<epoch> -o yaml
@@ -360,6 +337,37 @@ the provider's fence of it ends, even once it is back:
 `HostScheduled=False/ProviderIneligible` names the provider, with
 `OutstandingHostFence` as its reason. The provider's operations guide says
 when a fence ends.
+
+## A recovery that waits for the storage
+
+`Recovery=False/FenceFailed` with `the lost host may still write` means: the
+storage revoked the lost host's access to the volumes, but could not
+establish that clients there have stopped writing, because the Fence names no
+address it can cut off. No other host gets the volumes until you
+[confirm that the host is off](#confirming-that-a-lost-host-is-off). Correct
+the hosts' `--storage-address` as well.
+
+## Confirming that a lost host is off
+
+A Fence with `spec.hostExclusionRequired` waits until each provider that
+needs it has excluded the lost host. If one cannot, it waits for your word:
+
+1. Make sure that the host is off, was rebooted since, or is disconnected
+   from the storage and the network. Nothing checks this. If a machine still
+   runs there, two write to the same volume, or use the same MAC and IP
+   address.
+2. Annotate the Fence with your evidence. Without a value the annotation
+   confirms nothing:
+
+   ```sh
+   kubectl -n <namespace> annotate fence <machine>.e<epoch> \
+     runtime.ectobase.dev/host-exclusion-confirmed="powered off, ticket 4711"
+   ```
+
+The providers then enforce the Fence, and the Machine recovers. What they cut
+off already stays cut off. A cell's own Fence has the same annotation, in the
+cell. Asking for the recovery with `compute.ectobase.dev/recover` does not
+replace it: the `Manual` Fence of a lost host waits too.
 
 ## A network provider that was registered again
 

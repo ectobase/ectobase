@@ -236,6 +236,38 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "%v", err)
 	})
 
+	It("wait for the operator's word on a lost host the Fence names no address of", func() {
+		b, i := newBackends(), newIDs()
+		b.delegate(i, siteA.uid)
+		b.network.SetCapability(capability.AddressFencing, "true")
+		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		h := siteA.host()
+		b.reports(siteA, h)
+		m := b.deliver(siteA, i)
+		e := m.run(1)
+		e.bind(h)
+		e.serving()
+		siteA.lose(h)
+		f := e.fence(runtimev1alpha1.FenceReasonHostLost)
+		for name, message := range siteA.entries(f, runtimev1alpha1.FenceEnforcerFailed) {
+			Expect(message).To(ContainSubstring("annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed), name)
+		}
+
+		By("fenced all the same")
+		cell := &corev1alpha1.DelegationRef{AssignmentUid: i.assignment, CellUid: siteA.uid}
+		_, err := b.rawVolumes.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: e.diskID(), VolumeId: i.volume, Epoch: diskGen + 1,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cell})
+		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "%v", err)
+
+		By("the cell's admin confirming that the host is off")
+		Eventually(func(g Gomega) {
+			g.Expect(siteA.admin.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
+			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "powered off"}
+			g.Expect(siteA.admin.Update(ctx, f)).To(Succeed())
+		}).Should(Succeed())
+		siteA.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
+	})
+
 	It("show each refusal as the cell's controller acts on it, and are tried again while it can end", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)

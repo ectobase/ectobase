@@ -1246,14 +1246,15 @@ addresses in its `--storage-address`, which for evpn must include the
 host's VTEP address. The Fence names none if the host reported none, or
 only addresses that a host which is not lost reports too: nothing is cut
 off then. Nor is the host if the provider answers that the Fence's addresses
-missed it. In both cases the recovery waits with `Required`, and goes on
-with `NotRequired`.
+missed it. In both cases the recovery waits with `Required` until an operator
+[confirms that the host is
+off](operations.md#confirming-that-a-lost-host-is-off), and goes on with
+`NotRequired`.
 
 The loss of a whole cell (`CellLost`) waits for no cut: the operator's
 [confirmation of its exclusion](#execution-authority-and-a-cells-loss)
-stands for it, and the Fence says so. Nor does a recovery an operator asks
-for by hand: its `Manual` Fence cuts the host off if it is known to be lost,
-and is `Enforced` either way.
+stands for it, and the Fence says so. Nor does the `Manual` Fence of a host
+that is not known to be lost. For a lost host it waits as any other.
 
 A host that a provider cut off is not Ready for that provider until its
 fence ends: it takes no new Machine that needs the provider, even once it is

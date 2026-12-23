@@ -14,6 +14,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -263,6 +264,8 @@ func FenceRequests(f *runtimev1alpha1.Fence, pool string) []*volumeruntimev1alph
 			UpToEpoch:     v.UpToEpoch,
 			Reason:        string(f.Spec.Reason),
 			HostAddresses: f.Spec.HostAddresses,
+
+			HostExclusionRequired: cellconn.ExclusionOpen(f),
 		}
 		if f.Spec.DelegatedUpToEpoch != 0 {
 			req.EndsDelegation = &corev1alpha1.EndedDelegation{UpToEpoch: v.UpToEpoch}

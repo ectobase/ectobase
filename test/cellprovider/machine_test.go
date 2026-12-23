@@ -62,8 +62,8 @@ func newSite(name, prefix string) *site {
 	return s
 }
 
-// host registers a fresh host in s, with address.
-func (s *site) host(address string) *runtimev1alpha1.Host {
+// host registers a fresh host in s, with addresses.
+func (s *site) host(addresses ...string) *runtimev1alpha1.Host {
 	GinkgoHelper()
 	h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h-" + short()}}
 	c, err := client.New(s.env.HostConfig(h.Name), client.Options{Scheme: testenv.CellScheme()})
@@ -71,7 +71,7 @@ func (s *site) host(address string) *runtimev1alpha1.Host {
 	Expect(c.Apply(ctx, runtimeac.Host(h.Name).WithLabels(map[string]string{"zone": "z"}).WithSpec(runtimeac.HostSpec().
 		WithResources(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")})),
 		client.FieldOwner("ectobase-computelet"), client.ForceOwnership)).To(Succeed())
-	writeStatus(s, s.admin, h, func(h *runtimev1alpha1.Host) { h.Status.Addresses = []string{address} })
+	writeStatus(s, s.admin, h, func(h *runtimev1alpha1.Host) { h.Status.Addresses = addresses })
 	return h
 }
 

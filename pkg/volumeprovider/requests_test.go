@@ -294,3 +294,25 @@ func TestFenceRequestsPassTheAddressesOnWhateverTheReason(t *testing.T) {
 		}
 	}
 }
+
+// TestFenceRequestsRequireTheHostsExclusion: as the Fence says, whatever its
+// reason, until an operator states the evidence.
+func TestFenceRequestsRequireTheHostsExclusion(t *testing.T) {
+	for _, c := range []struct {
+		required bool
+		evidence string
+		want     bool
+	}{{true, "", true}, {true, " ", true}, {true, "powered off", false}, {false, "", false}} {
+		f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
+			Reason:                runtimev1alpha1.FenceReasonManual,
+			HostExclusionRequired: c.required,
+			Volumes:               []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", UpToEpoch: 3, Pool: "vpool-a"}},
+		}}
+		if c.evidence != "" {
+			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: c.evidence}
+		}
+		if got := FenceRequests(f, "vpool-a")[0].GetHostExclusionRequired(); got != c.want {
+			t.Errorf("required %v with evidence %q: the request says %v", c.required, c.evidence, got)
+		}
+	}
+}

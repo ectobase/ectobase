@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
@@ -46,10 +45,10 @@ func unfencedInterfaces(b *backend, uid string) []string {
 }
 
 var _ = Describe("fences", func() {
-	// newFence creates, as the lifecycle controller would, the Fence of
-	// Machine web's epoch, fencing eth0 and eth1 up to it.
-	newFence := func(ns string, epoch int64, reason runtimev1alpha1.FenceReason, addresses []string, enforcers ...string) *runtimev1alpha1.Fence {
-		f := &runtimev1alpha1.Fence{
+	// fenceOf is the Fence the lifecycle controller would create of Machine
+	// web's epoch, of eth0 and eth1 up to it.
+	fenceOf := func(ns string, epoch int64, reason runtimev1alpha1.FenceReason, addresses []string, enforcers ...string) *runtimev1alpha1.Fence {
+		return &runtimev1alpha1.Fence{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("web.e%d", epoch), Labels: map[string]string{
 				runtimev1alpha1.LabelMachineUID: "m-web", runtimev1alpha1.LabelMachine: "web", runtimev1alpha1.LabelEpoch: fmt.Sprint(epoch),
 			}},
@@ -60,8 +59,13 @@ var _ = Describe("fences", func() {
 				Network:       &runtimev1alpha1.FenceNetwork{MachineUID: "m-web", UpToEpoch: epoch, Interfaces: []string{"eth0", "eth1"}},
 				Enforcers:     enforcers,
 				HostAddresses: addresses,
+
+				HostExclusionRequired: reason == runtimev1alpha1.FenceReasonHostLost,
 			},
 		}
+	}
+	create := func(f *runtimev1alpha1.Fence) *runtimev1alpha1.Fence {
+		GinkgoHelper()
 		Expect(central.Create(ctx, f)).To(Succeed())
 		DeferCleanup(func() {
 			Eventually(func(g Gomega) {
@@ -71,6 +75,10 @@ var _ = Describe("fences", func() {
 			}).Should(Succeed())
 		})
 		return f
+	}
+	newFence := func(ns string, epoch int64, reason runtimev1alpha1.FenceReason, addresses []string, enforcers ...string) *runtimev1alpha1.Fence {
+		GinkgoHelper()
+		return create(fenceOf(ns, epoch, reason, addresses, enforcers...))
 	}
 	entryOf := func(g Gomega, f *runtimev1alpha1.Fence, name string) *runtimev1alpha1.FenceEnforcerStatus {
 		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
@@ -189,7 +197,7 @@ var _ = Describe("fences", func() {
 		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingNotRequired)
 		grant(b, ns, 3, "eth1", "") // empty means Required
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1"}, b.plugin)
-		failed(f, b.plugin, "the lost host was not cut off", b.plugin+" does not declare address-fencing", "interface(s) eth1 require", "annotate the Machine "+computev1alpha1.AnnotationRecover+"=3, then delete this Fence")
+		failed(f, b.plugin, "the lost host was not cut off", b.plugin+" does not declare address-fencing", "interface(s) eth1 require", "annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")
 		withoutAddress(b)
 		Consistently(func(g Gomega) {
 			g.Expect(entryOf(g, f, b.plugin).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
@@ -222,11 +230,44 @@ var _ = Describe("fences", func() {
 		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingRequired)
 		f := newFence(ns, 3, runtimev1alpha1.FenceReasonHostLost, nil, b.plugin)
 		failed(f, b.plugin, "the lost host was not cut off", "names no address of the host", "interface(s) eth1 require",
-			"annotate the Machine "+computev1alpha1.AnnotationRecover+"=3, then delete this Fence")
+			"annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")
 		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).NotTo(ContainSubstring("does not declare"))
-		Consistently(func(g Gomega) {
-			g.Expect(entryOf(g, f, b.plugin).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
-		}).WithTimeout(3 * time.Second).Should(Succeed())
+		withoutAddress(b)
+
+		stays := func() {
+			GinkgoHelper()
+			Consistently(func(g Gomega) {
+				g.Expect(entryOf(g, f, b.plugin).Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+		}
+		confirm := func(evidence string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
+				f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: evidence}
+				g.Expect(central.Update(ctx, f)).To(Succeed())
+			}).Should(Succeed())
+		}
+		stays()
+		By("a confirmation without evidence")
+		confirm(" ")
+		stays()
+		By("the operator's evidence")
+		confirm("powered off, ticket 4711")
+		enforced(f, b.plugin)
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(And(ContainSubstring("the lost host was not cut off"),
+			ContainSubstring("the operator's confirmation of the host's exclusion stands for it")))
+	})
+
+	It("waits for the cut of a Manual Fence too, if its host is lost and an interface requires host fencing", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
+		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingNotRequired)
+		f := fenceOf(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		f.Spec.HostExclusionRequired = true
+		failed(create(f), b.plugin, "the lost host was not cut off", "names no address of the host", "interface(s) eth0 require")
 		withoutAddress(b)
 	})
 
@@ -261,7 +302,7 @@ var _ = Describe("fences", func() {
 		Entry("no address in the Fence", true, nil, "names no address of the host"),
 	)
 
-	DescribeTable("enforces a Manual Fence, the operator's order, though its grants require host fencing, and says whether the host was cut off",
+	DescribeTable("enforces a Manual Fence that does not require the host's exclusion, though its grants require host fencing, and says whether the host was cut off",
 		func(declared bool, addresses []string, says ...string) {
 			b := newBackend()
 			if !declared {
@@ -310,7 +351,7 @@ var _ = Describe("fences", func() {
 			}
 		},
 		Entry("HostLost, host fencing required: Failed, with the way out", runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.HostFencingRequired, runtimev1alpha1.FenceEnforcerFailed,
-			"interface(s) eth0, eth1 require", "annotate the Machine "+computev1alpha1.AnnotationRecover+"=3", "delete this Fence"),
+			"interface(s) eth0, eth1 require", "annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed),
 		Entry("HostLost, not required: Enforced", runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.HostFencingNotRequired, runtimev1alpha1.FenceEnforcerEnforced),
 		Entry("CellLost: Enforced", runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.HostFencingRequired, runtimev1alpha1.FenceEnforcerEnforced,
 			"the operator's confirmation of the cell's exclusion stands for it"),

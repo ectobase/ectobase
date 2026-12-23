@@ -6,6 +6,7 @@ package cellconn
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -55,9 +56,10 @@ func RefusalOf(err error) (Refusal, bool) {
 }
 
 // Over reports whether err says that the caller's delegation is over. For a
-// cell's Unpublish, Withdraw, Fence or Unfence that is as good as done: the
-// delegation ended with every holder excluded, or another one was accepted
-// since, which takes the same. NOT_DELEGATED says neither.
+// cell's Unpublish, Withdraw, Fence or Unfence that is as good as done: central
+// has fenced or released every holder and answers for a lost host's exclusion,
+// or another delegation was accepted since, which takes that. NOT_DELEGATED says
+// neither.
 func Over(err error) bool {
 	switch eristatus.Reason(err) {
 	case eristatus.ReasonDelegationEnded, eristatus.ReasonDelegatedToAnother:
@@ -111,6 +113,17 @@ func FenceRefusal(f *runtimev1alpha1.Fence, what string, err error) string {
 	}
 	return ""
 }
+
+// ExclusionOpen reports whether f waits for the exclusion of its lost host: f
+// requires it, and no operator confirmed it yet. Without evidence as its value
+// the annotation confirms nothing (M5 contracts, 12.3 and 12.4).
+func ExclusionOpen(f *runtimev1alpha1.Fence) bool {
+	return f.Spec.HostExclusionRequired && strings.TrimSpace(f.Annotations[runtimev1alpha1.AnnotationHostExclusionConfirmed]) == ""
+}
+
+// ConfirmExclusion is the way out for the operator while ExclusionOpen.
+const ConfirmExclusion = "Make sure that the host is off, was rebooted or is disconnected, then annotate this Fence " +
+	runtimev1alpha1.AnnotationHostExclusionConfirmed + "=<your evidence>"
 
 // OursToFence reports whether f is for the side of a library that serves a
 // cell (inCell), or central. In a cell those are the Fences of its executions.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -15,6 +16,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconn"
@@ -47,6 +49,11 @@ type fenceReconciler struct {
 // nothing; any other refusal reports Failed with the error, and retries
 // after the resync interval. In a cell, an answer that the delegation is over
 // is done too (cellconn.Over).
+//
+// A backend that cannot tell that a lost host stopped writing has fenced the
+// volume and says HOST_ADDRESSES_REQUIRED. The Fence's other volumes are fenced
+// all the same, and the entry is Failed until an operator vouches for the host
+// (cellconn.ExclusionOpen): no later epoch gets the volumes before.
 func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	f := &runtimev1alpha1.Fence{}
 	if err := r.Get(ctx, req.NamespacedName, f); err != nil {
@@ -72,6 +79,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		ctx = cellconn.WithAssignment(ctx, f.Spec.AssignmentRef.UID)
 	}
 	reqs := FenceRequests(f, r.pool)
+	var open []string
 	for _, fr := range reqs {
 		var err error
 		if fr.GetEndsDelegation() != nil && !r.eps.load().delegates() {
@@ -82,6 +90,10 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if err = ignoreERINotFound(err); err == nil || r.inCell && cellconn.Over(err) {
 			continue
 		}
+		if eristatus.Reason(err) == eristatus.ReasonHostAddressesRequired {
+			open = append(open, fmt.Sprintf("volume %s: %v", fr.GetVolumeId(), err))
+			continue
+		}
 		what := fmt.Sprintf("fencing volume %s up to epoch %d", fr.GetVolumeId(), fr.GetUpToEpoch())
 		if msg := cellconn.FenceRefusal(f, what, err); msg != "" {
 			return failed(msg)
@@ -90,6 +102,10 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{}, fmt.Errorf("fencing volume %s: %w", fr.GetVolumeId(), err)
 		}
 		return failed(fmt.Sprintf("%s: %v", what, err))
+	}
+	if len(open) > 0 {
+		return failed(fmt.Sprintf("fenced %d volume(s) of pool %s, but the lost host may still write: %s. %s",
+			len(reqs), r.pool, strings.Join(open, "; "), cellconn.ConfirmExclusion))
 	}
 	return ctrl.Result{}, r.report(ctx, f, name, runtimev1alpha1.FenceEnforcerEnforced,
 		fmt.Sprintf("fenced %d volume(s) of pool %s", len(reqs), r.pool))
