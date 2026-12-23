@@ -1,0 +1,527 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/computelet"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// executionHost is a host whose real computelet runs on fake providers.
+type executionHost struct {
+	name    string
+	ref     runtimev1alpha1.HostReference
+	opts    computelet.Options
+	rt      *fake.MachineRuntime
+	net     *fake.NetworkPlugin
+	volumes *fake.VolumePlugin
+	*testenv.Computelet
+}
+
+func newExecutionHost(c *testenv.Cell, name, address string) *executionHost {
+	h := &executionHost{name: name, rt: fake.NewMachineRuntime(), net: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin()}
+	h.net.Provider = evpn
+	h.opts = computelet.Options{
+		HostName: name, Config: c.HostConfig(name, net.ParseIP(address)), StorageAddresses: []string{address},
+		Resources:  corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")},
+		JournalDir: testenv.NewJournalDir(), ResyncInterval: 500 * time.Millisecond, LeaseDuration: 8 * time.Second,
+	}
+	return h
+}
+
+// start runs the computelet, and returns once the host takes instances.
+func (h *executionHost) start(ctx context.Context, c client.Client) {
+	GinkgoHelper()
+	o := h.opts
+	o.MachineRuntime = fake.Serve(GinkgoT(), h.rt.Register)
+	o.Plugins = []computelet.PluginEndpoint{{Endpoint: evpn, Conn: fake.Serve(GinkgoT(), h.net.Register)}, {Endpoint: "volumes", Conn: fake.Serve(GinkgoT(), h.volumes.Register)}}
+	h.Computelet = testenv.RunComputelet(o, nil)
+	Eventually(func(g Gomega) {
+		rec := &runtimev1alpha1.HostAllocation{}
+		g.Expect(c.Get(ctx, client.ObjectKey{Name: h.name}, rec)).To(Succeed())
+		g.Expect(rec.Spec.Quarantine).To(BeNil())
+	}).WithTimeout(time.Minute).Should(Succeed())
+	uid, err := testenv.HostUID(ctx, c, h.name)
+	Expect(err).NotTo(HaveOccurred())
+	h.ref = runtimev1alpha1.HostReference{Name: h.name, UID: uid}
+	Expect(testenv.ReportReady(ctx, c, h.name, evpn)).To(Succeed())
+	Expect(testenv.SetReport(ctx, c, h.name, runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ssd", UID: "pool-uid"}, nil)).To(Succeed())
+}
+
+// passes waits until the computelet has worked on the machine id twice more:
+// one whole pass began after what the spec wrote before.
+func (h *executionHost) passes(ctx context.Context, id types.UID) {
+	GinkgoHelper()
+	count := func() int { return strings.Count(strings.Join(h.Calls(), "\n")+"\n", "GetMachine "+string(id)+"\n") }
+	before := count()
+	Eventually(count).WithContext(ctx).WithTimeout(30 * time.Second).Should(BeNumerically(">=", before+2))
+}
+
+// expectNotStarted: nothing of the execution x was staged, created or powered on.
+func (h *executionHost) expectNotStarted(x *runtimev1alpha1.MachineInstance) {
+	GinkgoHelper()
+	Expect(h.Calls()).NotTo(ContainElement(HavePrefix("Stage ")))
+	Expect(h.Calls()).NotTo(ContainElement("CreateMachine " + string(x.UID)))
+	Expect(h.Calls()).NotTo(ContainElement("UpdatePower " + string(x.UID)))
+}
+
+// machines are the ids of the machines the host has.
+func (h *executionHost) machines(ctx context.Context) []string {
+	GinkgoHelper()
+	resp, err := h.rt.ListMachines(ctx, nil)
+	Expect(err).NotTo(HaveOccurred())
+	var ids []string
+	for _, m := range resp.GetMachines() {
+		ids = append(ids, m.GetRef().GetId())
+	}
+	return ids
+}
+
+// backend is the storage behind the pool, with web's volume delegated to the
+// cell: it admits a cell's grants and gives the permissions.
+type backend struct {
+	*fake.VolumeRuntime
+	c volumeruntimev1alpha1.VolumeRuntimeClient
+}
+
+const cellUID = "cell-uid" // the assignment's spec.cellRef
+
+func newBackend() *backend {
+	rt := fake.NewVolumeRuntime()
+	return &backend{rt, volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(GinkgoT(), rt.Register))}
+}
+
+func (b *backend) delegate(ctx context.Context, d *delegated) {
+	GinkgoHelper()
+	_, err := b.c.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v1", SizeBytes: 1})
+	Expect(err).NotTo(HaveOccurred())
+	_, err = b.c.Delegate(ctx, &volumeruntimev1alpha1.DelegateRequest{VolumeId: "v1", Delegation: &corev1alpha1.Delegation{
+		AssignmentUid: d.central, CellUid: cellUID, BaseEpoch: 7, UpToEpoch: 7 + runtimev1alpha1.DelegatedEpochs, BaseAttachmentId: "c-disk"}})
+	Expect(err).NotTo(HaveOccurred())
+}
+
+func (b *backend) publish(ctx context.Context, d *delegated, v *runtimev1alpha1.VolumeAttachment) error {
+	_, err := b.c.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{VolumeId: "v1", AttachmentId: v.BackendAttachmentID(), Epoch: v.Spec.Epoch,
+		Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: &corev1alpha1.DelegationRef{AssignmentUid: d.central, CellUid: cellUID}})
+	return err
+}
+
+// permission is the backend's answer for x's binding to host, for v.
+func (b *backend) permission(ctx context.Context, d *delegated, x *runtimev1alpha1.MachineInstance, v *runtimev1alpha1.VolumeAttachment, host runtimev1alpha1.HostReference) (*runtimev1alpha1.VolumeAuthorization, error) {
+	resp, err := b.c.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{VolumeId: "v1", AttachmentId: v.BackendAttachmentID(), Epoch: v.Spec.Epoch,
+		Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: &corev1alpha1.HostIncarnation{Name: host.Name, Uid: string(host.UID)}, CellUid: cellUID,
+		InstanceUid: string(x.UID), MachineEpoch: x.Spec.Epoch, BindingRevision: 1, Delegation: &corev1alpha1.DelegationRef{AssignmentUid: d.central, CellUid: cellUID}})
+	if err != nil {
+		return nil, err
+	}
+	return &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: host, Credential: resp.GetCredential()}, nil
+}
+
+// connected gives execution k's grants the contexts a host can use, as their
+// providers do.
+func (d *delegated) connected(ctx context.Context, v *runtimev1alpha1.VolumeAttachment, n *runtimev1alpha1.NetworkAttachment) {
+	GinkgoHelper()
+	Expect(writeStatus(ctx, d, d.pool, v, func(g *runtimev1alpha1.VolumeAttachment) { g.Status.Context = fakes.VolumeContext("v1") })).To(Succeed())
+	Expect(writeStatus(ctx, d, d.evpn, n, func(g *runtimev1alpha1.NetworkAttachment) { g.Status.Context = []byte("vrf") })).To(Succeed())
+}
+
+// recordBinding has the controller manager record x's binding on its grants.
+func (d *delegated) recordBinding(ctx context.Context, x *runtimev1alpha1.MachineInstance, v *runtimev1alpha1.VolumeAttachment, n *runtimev1alpha1.NetworkAttachment) {
+	GinkgoHelper()
+	b := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: *x.Spec.HostRef, InstanceUID: x.UID, MachineEpoch: x.Spec.Epoch}
+	Expect(writeStatus(ctx, d, d.manager, v, func(g *runtimev1alpha1.VolumeAttachment) { g.Status.HostBinding = b })).To(Succeed())
+	Expect(writeStatus(ctx, d, d.manager, n, func(g *runtimev1alpha1.NetworkAttachment) { g.Status.HostBinding = b })).To(Succeed())
+}
+
+// authorize has the pool answer v's binding (nil: take the answer back).
+func (d *delegated) authorize(ctx context.Context, v *runtimev1alpha1.VolumeAttachment, a *runtimev1alpha1.VolumeAuthorization) error {
+	GinkgoHelper()
+	return writeStatus(ctx, d, d.pool, v, func(g *runtimev1alpha1.VolumeAttachment) { g.Status.Authorization = a })
+}
+
+// boundTo waits until the scheduler bound x to host.
+func (d *delegated) boundTo(ctx context.Context, x *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		g.Expect(d.admin.Get(ctx, client.ObjectKeyFromObject(x), x)).To(Succeed())
+		g.Expect(x.Spec.HostRef).To(HaveValue(Equal(host)), "%+v", meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionHostScheduled))
+	}).WithTimeout(time.Minute).Should(Succeed())
+}
+
+// condition waits until x's condition t has reason, and returns it.
+func (d *delegated) condition(ctx context.Context, x *runtimev1alpha1.MachineInstance, t, reason string) *metav1.Condition {
+	GinkgoHelper()
+	var c *metav1.Condition
+	Eventually(func(g Gomega) {
+		g.Expect(d.admin.Get(ctx, client.ObjectKeyFromObject(x), x)).To(Succeed())
+		c = meta.FindStatusCondition(x.Status.Conditions, t)
+		g.Expect(c).NotTo(BeNil())
+		g.Expect(c.Reason).To(Equal(reason), c.Message)
+	}).WithTimeout(time.Minute).Should(Succeed())
+	return c
+}
+
+// end freezes execution k, which runs on host, and completes its Fence, which
+// the pool enforces at b.
+func (d *delegated) end(ctx context.Context, b *backend, k int64, host runtimev1alpha1.HostReference) {
+	GinkgoHelper()
+	Expect(d.freeze(ctx, d.manager, runtimev1alpha1.FenceReasonMigration, &host)).To(Succeed())
+	f := d.fence(k, runtimev1alpha1.FenceReasonMigration)
+	Expect(d.manager.Create(ctx, f)).To(Succeed())
+	_, err := b.c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "v1", UpToEpoch: f.Spec.Volumes[0].UpToEpoch,
+		Delegation: &corev1alpha1.DelegationRef{AssignmentUid: d.central, CellUid: cellUID}})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(d.report(ctx, d.pool, f, ssd, runtimev1alpha1.FenceEnforcerEnforced)).To(Succeed())
+	Expect(d.report(ctx, d.evpn, f, evpn, runtimev1alpha1.FenceEnforcerEnforced)).To(Succeed())
+	Expect(d.complete(ctx, d.manager, f)).To(Succeed())
+}
+
+func gone(ctx context.Context, d *delegated, x *runtimev1alpha1.MachineInstance) {
+	GinkgoHelper()
+	Eventually(func() error {
+		return d.admin.Get(ctx, client.ObjectKeyFromObject(x), &runtimev1alpha1.MachineInstance{})
+	}).WithTimeout(time.Minute).Should(MatchError(ContainSubstring("not found")))
+}
+
+// The cell's authority has run out: central has been away for long. The real
+// scheduler and the real computelets run the executions of a delegated
+// Machine, and nothing else.
+var _ = Describe("a delegated Machine in a cell without execution authority", Ordered, func() {
+	var (
+		disks  *backend
+		cc     *testenv.Cell
+		s      *testenv.Process
+		h1, h2 *executionHost
+		d      *delegated
+		x      *runtimev1alpha1.MachineInstance
+		v      *runtimev1alpha1.VolumeAttachment
+		n      *runtimev1alpha1.NetworkAttachment
+	)
+	BeforeAll(func() {
+		cc = testenv.StartCell()
+		testenv.SetCellAuthority(context.Background(), clientFor(cc.BrokerConfig()),
+			&runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(-time.Minute).Truncate(time.Second)}})
+		s = testenv.RunCellScheduler(cc, testenv.CellScheme(), testenv.CellProcessOptions{})
+		DeferCleanup(func() { s.Stop() })
+		disks = newBackend()
+		h1, h2 = newExecutionHost(cc, "x-one", "10.251.0.1"), newExecutionHost(cc, "x-two", "10.251.0.2")
+		for _, h := range []*executionHost{h1, h2} {
+			h.volumes.Authority, h.volumes.CheckCredential = disks.Hosts, disks.CheckCredential
+		}
+	})
+
+	It("places and starts an execution on its evidence, and no ordinary instance", func(ctx SpecContext) {
+		adm := cellAdmin(cc)
+		h1.start(ctx, adm)
+		d = deliverToScheduler(ctx, cc)
+
+		By("an ordinary instance beside it")
+		plain := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: "plain.e1", Labels: map[string]string{
+			runtimev1alpha1.LabelCentralUID: "c-plain", runtimev1alpha1.LabelMachineUID: "m-plain"}},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "plain", UID: "m-plain"}, Epoch: 1,
+				Role: runtimev1alpha1.RoleActive, Class: d.asg.Spec.Class, CellRef: d.asg.Spec.CellRef}}
+		Expect(d.broker.Create(ctx, plain)).To(Succeed())
+		d.condition(ctx, plain, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable)
+
+		By("the execution: bound, and told nothing of its grants before its binding is recorded on them")
+		d.accepted(ctx)
+		disks.delegate(ctx, d)
+		x, v, n = d.run(ctx, 1)
+		Expect(disks.publish(ctx, d, v)).To(Succeed())
+		d.connected(ctx, v, n)
+		d.boundTo(ctx, x, h1.ref)
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonWaitingForGrants)
+		for _, g := range []client.Object{v, n} {
+			Expect(adm.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
+			Expect(g.GetLabels()).NotTo(HaveKey(runtimev1alpha1.LabelHost), g.GetName())
+		}
+		h1.expectNotStarted(x)
+
+		By("the binding recorded beside a permission for another host: the cell does not show the host the disk")
+		other := &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: "x-other", UID: "other-uid"}, Credential: []byte("other")}
+		Expect(d.authorize(ctx, v, other)).To(Succeed(), "given before the binding was recorded")
+		d.recordBinding(ctx, x, v, n)
+		Consistently(func(g Gomega) {
+			g.Expect(adm.Get(ctx, client.ObjectKeyFromObject(v), v)).To(Succeed())
+			g.Expect(v.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		h1.expectNotStarted(x)
+
+		By("no permission")
+		Expect(d.authorize(ctx, v, nil)).To(Succeed())
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonWaitingForAuthorization)
+		h1.passes(ctx, x.UID)
+		h1.expectNotStarted(x)
+		Expect(d.authorize(ctx, v, other)).NotTo(Succeed(), "the cell takes only the recorded binding's")
+
+		By("the permission for this binding")
+		p, err := disks.permission(ctx, d, x, v, h1.ref)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(d.authorize(ctx, v, p)).To(Succeed())
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonReady)
+		Expect(h1.Calls()).To(ContainElements("Attach c-eth0.6", "Stage c-disk.8", "CreateMachine "+string(x.UID)))
+		Expect(h1.volumes.AttachmentIDs()).To(ConsistOf("c-disk.8"))
+		Expect(h1.machines(ctx)).To(ConsistOf(string(x.UID)))
+
+		By("the ordinary instance has waited all along")
+		c := d.condition(ctx, plain, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(plain.Spec.HostRef).To(BeNil())
+		// The next specs count what the hosts have.
+		Expect(d.broker.Delete(ctx, plain)).To(Succeed())
+	})
+
+	It("adopts the running execution after the computelet restarts, whatever its authorization is by then", func(ctx SpecContext) {
+		h1.Stop() // with the spec before, at the latest
+		Expect(d.authorize(ctx, v, nil)).To(Succeed())
+		h1.start(ctx, d.admin)
+		h1.passes(ctx, x.UID)
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonReady)
+		h1.expectNotStarted(x)
+		for _, call := range []string{"DeleteMachine ", "Detach ", "Unstage "} {
+			Expect(h1.Calls()).NotTo(ContainElement(HavePrefix(call)))
+		}
+		Expect(h1.machines(ctx)).To(ConsistOf(string(x.UID)))
+		Eventually(func(g Gomega) {
+			h := &runtimev1alpha1.Host{}
+			g.Expect(d.admin.Get(ctx, client.ObjectKey{Name: h1.name}, h)).To(Succeed())
+			g.Expect(h.Status.Inventory).NotTo(BeNil())
+			g.Expect(h.Status.Inventory.ForeignMachines).To(BeEmpty())
+			g.Expect(h.Status.Inventory.ForeignAttachments).To(BeEmpty())
+			g.Expect(h.Status.Inventory.Explained).To(BeEquivalentTo(1))
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+	})
+
+	// resume has the controller manager's tenure and the hosts' computelets
+	// again: those of the spec before ended with it.
+	resume := func(ctx context.Context, hosts ...*executionHost) {
+		GinkgoHelper()
+		d.manager = clientFor(cc.Fenced(context.Background(), cc.ControllerManagerConfig(), policy.GroupCellControllerManager))
+		for _, h := range hosts {
+			h.start(ctx, d.admin)
+		}
+	}
+	// next ends execution k, which runs on from, and brings up the next one, unbound.
+	next := func(ctx context.Context, k int64, from *executionHost) *runtimev1alpha1.MachineInstance {
+		GinkgoHelper()
+		last, lastDisk := x, v
+		d.end(ctx, disks, k, from.ref)
+		_, err := disks.permission(ctx, d, last, lastDisk, from.ref)
+		Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "%v", err)
+		var x2 *runtimev1alpha1.MachineInstance
+		x2, v, n = d.run(ctx, k+1)
+		Expect(disks.publish(ctx, d, v)).To(Succeed())
+		d.connected(ctx, v, n)
+		return x2
+	}
+	runs := func(ctx context.Context, x *runtimev1alpha1.MachineInstance, h *executionHost) {
+		GinkgoHelper()
+		d.boundTo(ctx, x, h.ref)
+		d.recordBinding(ctx, x, v, n)
+		p, err := disks.permission(ctx, d, x, v, h.ref)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(d.authorize(ctx, v, p)).To(Succeed())
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonReady)
+	}
+
+	It("cleans up a superseded execution under its own ids while its successor runs on another host", func(ctx SpecContext) {
+		resume(ctx, h1, h2)
+		Expect(testenv.SetReport(ctx, d.admin, h1.name, runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: evpn, UID: testenv.PluginUID},
+			&metav1.Condition{Status: metav1.ConditionFalse, Reason: "Down", Message: "set by the spec"})).To(Succeed())
+		old := x
+		x = next(ctx, 1, h1)
+		runs(ctx, x, h2)
+		Expect(h2.Calls()).To(ContainElements("Attach c-eth0.7", "Stage c-disk.9", "CreateMachine "+string(x.UID)))
+		Expect(h1.machines(ctx)).To(ConsistOf(string(old.UID)), "nothing tells the host that its execution is superseded: the Fence of its epoch does the work")
+
+		Expect(d.manager.Delete(ctx, old)).To(Succeed())
+		gone(ctx, d, old)
+		Expect(h1.Calls()).To(ContainElements("DeleteMachine "+string(old.UID), "Detach c-eth0.6", "Unstage c-disk.8"))
+		Expect(h1.machines(ctx)).To(BeEmpty())
+		Expect(h1.volumes.AttachmentIDs()).To(BeEmpty())
+
+		h2.passes(ctx, x.UID)
+		Expect(h2.machines(ctx)).To(ConsistOf(string(x.UID)))
+		Expect(h2.volumes.AttachmentIDs()).To(ConsistOf("c-disk.9"))
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonReady)
+	})
+
+	It("starts a successor on the same host only once the host has let the old execution go", func(ctx SpecContext) {
+		resume(ctx, h2)
+		old := x
+		x = next(ctx, 2, h2)
+		By("the old execution still holds the one ready host's entry of the Machine")
+		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonProviderIneligible)
+		Expect(x.Spec.HostRef).To(BeNil())
+
+		Expect(d.manager.Delete(ctx, old)).To(Succeed())
+		runs(ctx, x, h2)
+		gone(ctx, d, old)
+		Expect(h2.Calls()).To(ContainElements("DeleteMachine "+string(old.UID), "Detach c-eth0.7", "Unstage c-disk.9", "Stage c-disk.10", "CreateMachine "+string(x.UID)))
+		for _, call := range []string{"DeleteMachine " + string(x.UID), "Detach c-eth0.8", "Unstage c-disk.10"} {
+			Expect(h2.Calls()).NotTo(ContainElement(call))
+		}
+		Expect(h2.machines(ctx)).To(ConsistOf(string(x.UID)))
+		Expect(h2.volumes.AttachmentIDs()).To(ConsistOf("c-disk.10"))
+	})
+
+	DescribeTable("a freeze or a revocation between the scheduler's check and its write is an answer to wait on",
+		func(ctx SpecContext, write string, freeze bool, why string) {
+			s.Stop()
+			h2.start(ctx, cellAdmin(cc))
+			between := &interposer{}
+			cfg := cc.SchedulerConfig()
+			cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { between.next = rt; return between })
+			s = testenv.RunCellScheduler(cc, testenv.CellScheme(), testenv.CellProcessOptions{Config: cfg})
+
+			d := deliverToScheduler(ctx, cc)
+			d.accepted(ctx)
+			Expect(d.advance(ctx, d.manager, 1)).To(Succeed())
+			x := d.execution(1)
+			Expect(d.manager.Create(ctx, x)).To(Succeed())
+			revoke := func() {
+				GinkgoHelper()
+				Expect(writeStatus(ctx, d, d.broker, d.asg, func(i *runtimev1alpha1.MachineInstance) {
+					i.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+				})).To(Succeed())
+			}
+			waitsFor := func(why string) {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					g.Expect(d.admin.Get(ctx, client.ObjectKeyFromObject(x), x)).To(Succeed())
+					c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+					g.Expect(c).NotTo(BeNil())
+					g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPending))
+					g.Expect(c.Message).To(ContainSubstring(why))
+				}).WithTimeout(time.Minute).Should(Succeed())
+			}
+			var once sync.Once
+			between.before(write, x.UID, func() {
+				once.Do(func() {
+					defer GinkgoRecover()
+					if freeze {
+						Expect(d.freeze(ctx, d.manager, runtimev1alpha1.FenceReasonMigration, nil)).To(Succeed())
+						return
+					}
+					revoke()
+				})
+			})
+			failed := schedulerErrors()
+			v, n := d.grants(1, x)
+			Expect(d.manager.Create(ctx, v)).To(Succeed())
+			Expect(d.manager.Create(ctx, n)).To(Succeed())
+			Expect(writeStatus(ctx, d, d.pool, v, ready[*runtimev1alpha1.VolumeAttachment])).To(Succeed())
+			Expect(writeStatus(ctx, d, d.evpn, n, ready[*runtimev1alpha1.NetworkAttachment])).To(Succeed())
+
+			waitsFor(why)
+			Expect(between.seen()).To(Equal(1), "the write the cell refused")
+			Consistently(between.seen).WithTimeout(3*time.Second).Should(Equal(1), "it is not tried again for nothing")
+			Expect(schedulerErrors()).To(Equal(failed), "an expected answer is no error")
+			Expect(x.Spec.HostRef).To(BeNil())
+			if freeze {
+				By("the assignment changing: it is looked at again")
+				revoke()
+				waitsFor("is not Active")
+			}
+		},
+		Entry("a freeze before the reservation", "/hostallocations/", true, "is frozen"),
+		Entry("a freeze before the binding", "/machineinstances/", true, "is frozen"),
+		Entry("a revocation before the reservation", "/hostallocations/", false, "is not Active"),
+		Entry("a revocation before the binding", "/machineinstances/", false, "is not Active"),
+	)
+})
+
+// schedulerErrors counts the failed passes of the host schedulers this process ran.
+func schedulerErrors() float64 {
+	GinkgoHelper()
+	families, err := metrics.Registry.Gather()
+	Expect(err).NotTo(HaveOccurred())
+	n := 0.0
+	for _, f := range families {
+		if f.GetName() != "controller_runtime_reconcile_errors_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "controller" && l.GetValue() == "host-scheduler" {
+					n += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return n
+}
+
+// interposer calls do before each write of a reservation or a binding: a write
+// to path whose body names the instance uid and, for an instance, a hostRef.
+type interposer struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	path string
+	uid  types.UID
+	do   func()
+	n    int
+}
+
+func (i *interposer) before(path string, uid types.UID, do func()) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.path, i.uid, i.do, i.n = path, uid, do, 0
+}
+
+func (i *interposer) seen() int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.n
+}
+
+func (i *interposer) RoundTrip(r *http.Request) (*http.Response, error) {
+	i.mu.Lock()
+	path, uid, do := i.path, i.uid, i.do
+	i.mu.Unlock()
+	if do == nil || r.Body == nil || r.Method == http.MethodGet || !strings.Contains(r.URL.Path, path) || strings.HasSuffix(r.URL.Path, "/status") {
+		return i.next.RoundTrip(r)
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	_ = r.Body.Close()
+	r = r.Clone(r.Context())
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if bytes.Contains(body, []byte(uid)) && (path != "/machineinstances/" || bytes.Contains(body, []byte("hostRef"))) {
+		i.mu.Lock()
+		i.n++
+		i.mu.Unlock()
+		do()
+	}
+	return i.next.RoundTrip(r)
+}

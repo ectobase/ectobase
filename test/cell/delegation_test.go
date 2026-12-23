@@ -51,11 +51,19 @@ type delegated struct {
 // and its grants, not yet Ready, and the controller manager hold the copy.
 func deliverDelegated(ctx context.Context, c *testenv.Cell) *delegated {
 	GinkgoHelper()
+	d := deliverToScheduler(ctx, c)
+	d.scheduler = clientFor(c.Fenced(context.Background(), c.SchedulerConfig(), policy.GroupCellScheduler))
+	return d
+}
+
+// deliverToScheduler is deliverDelegated on a cell whose scheduler runs: the
+// spec has no client of its identity, which would take its tenure.
+func deliverToScheduler(ctx context.Context, c *testenv.Cell) *delegated {
+	GinkgoHelper()
 	d := &delegated{c: c, ns: "ecto-" + uuidShort(), machineUID: "m-" + uuidShort(), central: "c-" + uuidShort(),
 		admin: cellAdmin(c), broker: clientFor(c.BrokerConfig()),
-		scheduler: clientFor(c.Fenced(context.Background(), c.SchedulerConfig(), policy.GroupCellScheduler)),
-		manager:   clientFor(c.Fenced(context.Background(), c.ControllerManagerConfig(), policy.GroupCellControllerManager)),
-		pool:      clientFor(c.ProviderConfig(ssd)), evpn: clientFor(c.ProviderConfig(evpn))}
+		manager: clientFor(c.Fenced(context.Background(), c.ControllerManagerConfig(), policy.GroupCellControllerManager)),
+		pool:    clientFor(c.ProviderConfig(ssd)), evpn: clientFor(c.ProviderConfig(evpn))}
 	cellRef := &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"}
 	d.asg = &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: "web.e5", Labels: d.labels(5, runtimev1alpha1.LabelCentralUID, d.central)},
 		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID(d.machineUID)}, Epoch: 5,

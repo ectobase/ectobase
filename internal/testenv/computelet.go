@@ -32,8 +32,9 @@ type Computelet struct {
 }
 
 // Calls are the ERI calls the computelet made, in order, each
-// "<method> <machine id>" ("ListMachines" alone): the fake provider call
-// log of design §7, Mechanisms. A call is logged when it is sent.
+// "<method> <machine id>" ("ListMachines" alone), a plugin's
+// "<method> <attachment id>": the fake provider call log of design §7,
+// Mechanisms. A call is logged when it is sent.
 func (c *Computelet) Calls() []string { return c.log.all() }
 
 // Called reports whether the computelet made call ("CreateMachine x").
@@ -199,6 +200,8 @@ func (l *callLog) add(method string, req any) {
 		call += " " + r.GetRef().GetId()
 	case interface{ GetId() string }:
 		call += " " + r.GetId()
+	case interface{ GetAttachmentId() string }:
+		call += " " + r.GetAttachmentId()
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
