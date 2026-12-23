@@ -220,7 +220,8 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		m, _ := newMachine()
 		a := placed(1)
 		reports(a, runtimev1alpha1.InstanceStateRunning)
-		plain := waitRunning(recoveryMachine(ns.Name, "rec", "small", teststorage.NewVolume(ctx, central, ns.Name, "data"), goldenOnly), 1)
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		plain := waitRunning(recoveryMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
 
 		Eventually(func(g Gomega) {
 			for _, obj := range []*computev1alpha1.Machine{m, plain} {
@@ -235,6 +236,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonManual, nil, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
 		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		releaseMachine(plain, 2, golden, hosts)
+		deleteVolume(vol)
 		Expect(central.Delete(ctx, m)).To(Succeed())
 		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
 	})
