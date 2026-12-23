@@ -241,9 +241,11 @@ func validRecorded() *MachineInstance {
 	return i
 }
 
-// validCopy is the cell's copy of it, which runs 7+3.
+// validCopy is the cell's copy of it, which runs 7+3: it has the phase alone
+// of central's record.
 func validCopy() *MachineInstance {
 	i := validRecorded()
+	i.Status.Delegation.Subjects = nil
 	i.Labels = map[string]string{LabelCentralUID: "a-uid"}
 	i.Status.Execution.Subjects = subjects(6)
 	return i
@@ -269,6 +271,9 @@ func TestSubjectRecord(t *testing.T) {
 		}, nil},
 		{"the cell's, unheld", validCopy, func(i *MachineInstance) { i.Finalizers = nil }, []string{"metadata.finalizers: Required"}},
 		{"a copy before its first execution, unheld", validCopy, func(i *MachineInstance) { i.Finalizers, i.Status.Execution = nil, nil }, nil},
+		{"central's record on a copy", validCopy, func(i *MachineInstance) {
+			i.Status.Delegation = &InstanceDelegationStatus{Phase: DelegationPhaseRevoking, RevokeReason: FenceReasonManual, Subjects: subjects(1003)}
+		}, []string{central + ": Forbidden", "status.delegation.revokeReason: Forbidden"}},
 		{"a volume without its range", validRecorded, func(i *MachineInstance) { i.Status.Delegation.Subjects = subjects(3) }, []string{central + ".volumes[0].upToEpoch: Invalid"}},
 		{"a volume without its offset", validCopy, func(i *MachineInstance) { i.Status.Execution.Subjects = subjects(3) }, []string{cell + ".volumes[0].upToEpoch: Invalid"}},
 		{"a volume twice", validRecorded, func(i *MachineInstance) { withVolume(i.Status.Delegation.Subjects, "v1", 1009) }, []string{central + ".volumes[1].volumeUID: Duplicate"}},
@@ -321,6 +326,9 @@ func TestSubjectRecordUpdate(t *testing.T) {
 	released := func(i *MachineInstance) { i.Status.Delegation.Subjects.Volumes = nil }
 	newRange := func(i *MachineInstance) { i.Status.Delegation.Subjects = subjects(2004) }
 	revoking := phase(DelegationPhaseRevoking, FenceReasonCellLost)
+	ending := phase(DelegationPhaseRevoking, "")
+	emptied := func(i *MachineInstance) { i.Status.Execution.Subjects = nil }
+	unheld := func(i *MachineInstance) { i.Finalizers = nil }
 
 	cellAdded := func(i *MachineInstance) { withVolume(i.Status.Execution.Subjects, "v2", 53) }
 	cellReleased := func(i *MachineInstance) { i.Status.Execution.Subjects.Volumes = nil }
@@ -348,8 +356,6 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"central releases one", validRecorded, same, released, nil},
 		{"central releases one under a freeze", validRecorded, revoking, both(revoking, released), nil},
 		{"central changes a range", validRecorded, same, newRange, []string{central + ": Forbidden"}},
-		{"a copy sees a release and a new range at once", validCopy, same, newRange, nil},
-		{"a copy sees an addition and the freeze at once", validCopy, same, both(added, revoking), nil},
 
 		{"the first execution", validCopy, none, at(8), nil},
 		{"the first execution skips an epoch", validCopy, none, at(9), []string{"status.execution.epoch: Invalid"}},
@@ -359,18 +365,22 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"the cell adds a volume", validCopy, same, cellAdded, nil},
 		{"the cell adds in the freezing write", validCopy, same, both(cellAdded, frozen), nil},
 		{"the cell adds under a freeze", validCopy, frozen, both(cellAdded, frozen), []string{cell + ": Forbidden"}},
-		{"the cell adds while central revokes", validCopy, revoking, both(revoking, cellAdded), []string{cell + ": Forbidden"}},
+		{"the cell adds while central revokes", validCopy, ending, both(ending, cellAdded), []string{cell + ": Forbidden"}},
 		{"the cell changes a volume's epoch", validCopy, same, func(i *MachineInstance) { i.Status.Execution.Subjects = subjects(7) }, []string{cell + ": Forbidden"}},
 		{"the cell releases one under a freeze", validCopy, frozen, both(frozen, cellReleased), nil},
 		{"the freeze taken back", validCopy, frozen, same, []string{"status.execution.fenceReason: Forbidden"}},
 		{"another reason", validCopy, frozen, func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonTerminated }, []string{"status.execution.fenceReason: Forbidden"}},
 		{"another host under a freeze", validCopy, frozen, func(i *MachineInstance) { frozen(i); i.Status.Execution.HostRef.UID = "h2" }, []string{"status.execution.hostRef: Forbidden"}},
-		{"frozen while central revokes", validCopy, revoking, both(revoking, frozen), nil},
+		{"frozen while central revokes", validCopy, ending, both(ending, frozen), nil},
+		{"frozen, then central revokes, and the Fence stands in for a grant never created", validCopy, both(frozen, ending, deleting), both(frozen, ending, deleting, emptied), nil},
+		{"then the copy is let go", validCopy, both(frozen, ending, deleting, emptied), both(frozen, ending, deleting, emptied, unheld), nil},
+		{"the copy let go with a record", validCopy, both(frozen, ending, deleting), both(frozen, ending, deleting, unheld), []string{"metadata.finalizers: Required"}},
+		{"central revokes a frozen one", validCopy, frozen, both(frozen, ending), nil},
 		{"the next execution", validCopy, frozen, at(11), nil},
 		{"the next execution, with a volume more", validCopy, frozen, both(at(11), func(i *MachineInstance) { withVolume(i.Status.Execution.Subjects, "v2", 54) }), nil},
 		{"the next execution of an epoch not frozen", validCopy, same, at(11), []string{"status.execution.epoch: Forbidden"}},
 		{"the next execution skips an epoch", validCopy, frozen, at(12), []string{"status.execution.epoch: Invalid"}},
-		{"the next execution while central revokes", validCopy, both(frozen, revoking), both(at(11), revoking), []string{"status.execution.epoch: Forbidden"}},
+		{"the next execution while central revokes", validCopy, both(frozen, ending), both(at(11), ending), []string{"status.execution.epoch: Forbidden"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			old, cur := tt.valid(), tt.valid()
@@ -394,7 +404,7 @@ func TestFenceOfARecord(t *testing.T) {
 	copied := validCopy()
 	wantErrs(t, fence(10, copied.Status.Execution.Subjects, FenceReasonHostLost).Validate(context.Background()))
 	central := func() *Fence {
-		f := fence(7, copied.Status.Delegation.Subjects, FenceReasonManual)
+		f := fence(7, validRecorded().Status.Delegation.Subjects, FenceReasonManual)
 		f.Spec.DelegatedUpToEpoch, f.Spec.Network.UpToEpoch = 1007, 1007
 		return f
 	}

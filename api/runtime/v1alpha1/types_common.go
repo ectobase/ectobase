@@ -151,8 +151,9 @@ const (
 // (status.delegation), or its execution (status.execution), has grants for,
 // in the form its Fence takes them: spec.volumes and spec.network.plugins. A
 // subject is recorded before its grant is created, and goes only once that
-// grant is released at its backend, so there is no grant of a subject that is
-// not here. From the write that begins the fencing on, none is added. The
+// grant is released at its backend, or a Complete Fence of its epoch names
+// it. A grant that is not of an entry here (by epoch and base grant, never by
+// name) is deleted. From the write that begins the fencing on, none is added. The
 // Fence, Revoked and the next epoch go by this record, never by the grants
 // that happen to exist.
 type DelegatedSubjects struct {
@@ -171,17 +172,19 @@ type DelegatedSubjects struct {
 // InstanceDelegationStatus is the state of an assignment's delegation over
 // all its backends.
 type InstanceDelegationStatus struct {
-	// Phase is written by central, and delivered to the cell by the broker.
+	// Phase is written by central. The broker delivers it to the cell's copy,
+	// and nothing else of this status.
 	Phase DelegationPhase `json:"phase"`
 	// RevokeReason is the reason of the Fence that ends the delegation:
 	// CellLost, Manual or Migration. It is set with Revoking, and never
 	// changes. Empty with Revoking: the assignment is deleted, and the
 	// release of its grants ends it; a Fence may still be needed, which then
-	// sets it.
+	// sets it. On central's assignment only.
 	// +optional
 	RevokeReason FenceReason `json:"revokeReason,omitempty"`
 	// Subjects is the record of the delegated subjects. Revoking freezes it.
 	// Revoked without a RevokeReason needs it empty: all of it was released.
+	// On central's assignment only.
 	// +optional
 	Subjects *DelegatedSubjects `json:"subjects,omitempty"`
 }

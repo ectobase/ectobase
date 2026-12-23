@@ -77,7 +77,9 @@ const FinalizerNetworkProvider = "runtime.ectobase.dev/networkprovider"
 //     provider's was released at the backend: whoever deleted it then takes
 //     the subject out of the record, and after that removes this one. So a
 //     recorded subject without a grant is one whose grant was never created,
-//     not one that was released.
+//     not one that was released. A grant no entry stands for (its create
+//     committed after the entry went) is deleted, and this one removed once
+//     the provider's is gone.
 const FinalizerDelegation = runtimeapi.FinalizerDelegation
 
 // DefaultHostLeaseNamespace is the cell namespace in which computelets

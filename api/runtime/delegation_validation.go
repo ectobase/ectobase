@@ -165,6 +165,12 @@ func validateDelegationStatus(inst *MachineInstance, p *field.Path) field.ErrorL
 	if !slices.Contains(delegationPhases, s.Phase) {
 		errs = append(errs, field.NotSupported(p.Child("phase"), s.Phase, delegationPhases))
 	}
+	if isCopy(inst) {
+		f := forbidden{errs: errs, why: "only on central's assignment: the broker delivers the phase alone"}
+		f.when(s.RevokeReason != "", p.Child("revokeReason"))
+		f.when(s.Subjects != nil, p.Child("subjects"))
+		return f.errs
+	}
 	switch {
 	case s.RevokeReason == "":
 	case s.Phase != DelegationPhaseRevoking && s.Phase != DelegationPhaseRevoked:
@@ -177,7 +183,7 @@ func validateDelegationStatus(inst *MachineInstance, p *field.Path) field.ErrorL
 		switch {
 		case s.Phase == DelegationPhaseRevoked && s.RevokeReason == "":
 			errs = append(errs, field.Forbidden(p.Child("subjects"), "a delegation is Revoked without a Fence (revokeReason) only once every subject was released"))
-		case s.Phase != DelegationPhaseRevoked && !isCopy(inst) && !slices.Contains(inst.Finalizers, FinalizerDelegation):
+		case s.Phase != DelegationPhaseRevoked && !slices.Contains(inst.Finalizers, FinalizerDelegation):
 			errs = append(errs, errRecordUnheld())
 		}
 	}
@@ -213,8 +219,7 @@ func validateDelegationStatusUpdate(cur, old *MachineInstance, p *field.Path) fi
 	switch sp := p.Child("subjects"); {
 	case len(added)+len(changed) > 0 && from >= slices.Index(delegationPhases, DelegationPhaseRevoking):
 		errs = append(errs, field.Forbidden(sp, fmt.Sprintf("is frozen since the delegation is %s: %s", was.Phase, strings.Join(append(added, changed...), ", "))))
-	case len(changed) > 0 && !isCopy(cur):
-		// A cell copy may see the release and the new range at once.
+	case len(changed) > 0:
 		errs = append(errs, field.Forbidden(sp, "a recorded subject stays as it is until it is released: "+strings.Join(changed, ", ")))
 	}
 	return errs

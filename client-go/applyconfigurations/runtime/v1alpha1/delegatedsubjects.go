@@ -12,8 +12,9 @@ package v1alpha1
 // (status.delegation), or its execution (status.execution), has grants for,
 // in the form its Fence takes them: spec.volumes and spec.network.plugins. A
 // subject is recorded before its grant is created, and goes only once that
-// grant is released at its backend, so there is no grant of a subject that is
-// not here. From the write that begins the fencing on, none is added. The
+// grant is released at its backend, or a Complete Fence of its epoch names
+// it. A grant that is not of an entry here (by epoch and base grant, never by
+// name) is deleted. From the write that begins the fencing on, none is added. The
 // Fence, Revoked and the next epoch go by this record, never by the grants
 // that happen to exist.
 type DelegatedSubjectsApplyConfiguration struct {

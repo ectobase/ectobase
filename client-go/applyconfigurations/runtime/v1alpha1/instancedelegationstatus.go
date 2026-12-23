@@ -15,16 +15,18 @@ import (
 // InstanceDelegationStatus is the state of an assignment's delegation over
 // all its backends.
 type InstanceDelegationStatusApplyConfiguration struct {
-	// Phase is written by central, and delivered to the cell by the broker.
+	// Phase is written by central. The broker delivers it to the cell's copy,
+	// and nothing else of this status.
 	Phase *runtimev1alpha1.DelegationPhase `json:"phase,omitempty"`
 	// RevokeReason is the reason of the Fence that ends the delegation:
 	// CellLost, Manual or Migration. It is set with Revoking, and never
 	// changes. Empty with Revoking: the assignment is deleted, and the
 	// release of its grants ends it; a Fence may still be needed, which then
-	// sets it.
+	// sets it. On central's assignment only.
 	RevokeReason *runtimev1alpha1.FenceReason `json:"revokeReason,omitempty"`
 	// Subjects is the record of the delegated subjects. Revoking freezes it.
 	// Revoked without a RevokeReason needs it empty: all of it was released.
+	// On central's assignment only.
 	Subjects *DelegatedSubjectsApplyConfiguration `json:"subjects,omitempty"`
 }
 
