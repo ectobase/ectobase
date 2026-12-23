@@ -120,9 +120,9 @@ on the target. Scratch disks (`emptyDisk`) do not survive a move.
   `eri.ectobase.dev/address-fencing` or its class must say
   `hostFencing: NotRequired`. Each provider's repository says which core
   it needs.
-- **A refusal does not always name the provider.** When a provider is out
-  on every host of a cell, central refuses the cell without saying which
-  one it is.
+- **A refusal does not always name the provider.** When a provider answers
+  but is ready for no host of a cell, central refuses the cell without
+  saying which one it is.
 - **Uncertain operations need an operator.** No provider declares
   `eri.ectobase.dev/safe-retry`. A call whose outcome the computelet does
   not know (for example a `CreateMachine` whose answer was lost) keeps

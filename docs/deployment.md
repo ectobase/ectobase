@@ -1071,8 +1071,8 @@ equal the controller manager's flag of that name. The provider needs `get`,
 `create`, `update` and `patch` on that one Lease by name; the chart's
 admission policy `ectobase-provider-leases` lets nobody else create it. A
 Pending grant whose provider has no live Lease shows
-`ProviderAvailable=False/NoProvider`, and for a network grant its Machine
-`NetworkReady=False/NoProvider`.
+`ProviderAvailable=False/NoProvider`, and its Machine
+`VolumesReady=False/NoProvider` or `NetworkReady=False/NoProvider`.
 
 ### Provider readiness and placement
 
@@ -1091,12 +1091,19 @@ advances at least every 90s (the assessments make progress). When either
 stops, central makes all of the provider's reports stale until it has
 assessed the hosts again.
 
-An instance that waits shows `HostScheduled=False` on its Machine:
+A Machine that waits says why in its conditions. The first two rows show
+before central has placed it in a cell: a provider that is out as a whole
+serves no new grant.
 
-| Reason | Meaning |
+| Condition of the Machine | Meaning |
 |---|---|
-| `ProviderIneligible` | a host has room, but a provider is not ready for it; the message names the provider and why |
-| `NoFit` | no host has the capacity, the plugins or the volume drivers |
+| `VolumesReady=False` or `NetworkReady=False`, `NoProvider` | no provider process serves the pool or the plugin; the message names it and the volume or interface |
+| the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
+| `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why |
+| `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers |
+
+`ProviderUnavailable` shows only on a grant that is not Ready yet. The grants
+of a running or placed Machine are not touched by an outage.
 
 The reasons a message gives for a provider are `ProviderNotRegistered`,
 `NoProviderReport`, `StaleProviderReport`, `ProviderNotReady`,
@@ -1155,7 +1162,9 @@ PoC](poc.md#known-limitations)). The provider knows the host by the
 addresses in its `--storage-address`, which for evpn must include the
 host's VTEP address. The Fence names none if the host reported none, or
 only addresses that a host which is not lost reports too: nothing is cut
-off then, and with `Required` the recovery waits.
+off then. Nor is the host if the provider answers that the Fence's addresses
+missed it. In both cases the recovery waits with `Required`, and goes on
+with `NotRequired`.
 
 The loss of a whole cell (`CellLost`) waits for no cut: the operator's
 [confirmation of its exclusion](#execution-authority-and-a-cells-loss)

@@ -288,12 +288,24 @@ causes clear on their own:
 
 A Machine that runs keeps its volumes, whatever the condition says.
 
+A Machine that central has not placed yet shows an outage of the storage in
+`VolumesReady=False` instead, naming the volume and the VolumePool:
+
+- **`ProviderUnavailable`**: the volume provider runs, but its backend is not
+  ready. Bring the backend back; the VolumePool's `Ready` condition says what
+  failed.
+- **`NoProvider`**: no volume provider serves the pool. Start it.
+
+The Machine then goes on by itself. A Volume created during the outage is
+placed on no pool until one is Ready: its own `Scheduled=False` says so, and
+the Machine can name no pool.
+
 ## A recovery that waits for the network
 
 A lost host's Machine whose interface requires host fencing recovers only
 after the network provider cut the host off. Otherwise the Machine shows
 `Recovery=False/FenceFailed` with `the lost host was not cut off at the
-network`, and one of two causes:
+network`, and the cause:
 
 - **`does not declare address-fencing`**: the recovery goes on once the
   provider declares `eri.ectobase.dev/address-fencing` again.
@@ -301,6 +313,10 @@ network`, and one of two causes:
   or a host that is not lost reports the same one. The Fence keeps the
   addresses it was created with, so only the steps below help. Correct the
   hosts' `--storage-address` as well.
+- **`missed it`**: the provider knows the host by none of the Fence's
+  addresses; the message lists them and gives the provider's reason. For
+  evpn, check that the host's VTEP address is among them. The same steps
+  help, and the same correction.
 
 A change of the class does not help: the interface keeps the policy it was
 created with. To recover by hand:
