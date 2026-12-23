@@ -45,15 +45,20 @@ func (c *Cell) Fenced(ctx context.Context, cfg *rest.Config, role string) *rest.
 		return coordinationv1.LeaseSpec{HolderIdentity: ptr.To("testenv_" + string(uuid.NewUUID())), LeaseDurationSeconds: ptr.To[int32](3600),
 			AcquireTime: &now, RenewTime: &now, LeaseTransitions: ptr.To(transitions)}
 	}
-	switch err := admin.Get(ctx, key, l); {
-	case apierrors.IsNotFound(err):
-		l = &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}, Spec: spec(0)}
-		gomega.Expect(admin.Create(ctx, l)).To(gomega.Succeed())
-	default:
-		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	// Again on a conflict: a holder that is still up renews meanwhile.
+	gomega.Expect(retry(ctx, func(ctx context.Context) error {
+		l = &coordinationv1.Lease{}
+		err := admin.Get(ctx, key, l)
+		if apierrors.IsNotFound(err) {
+			l = &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}, Spec: spec(0)}
+			return admin.Create(ctx, l)
+		}
+		if err != nil {
+			return err
+		}
 		l.Spec = spec(ptr.Deref(l.Spec.LeaseTransitions, 0) + 1)
-		gomega.Expect(admin.Update(ctx, l)).To(gomega.Succeed())
-	}
+		return admin.Update(ctx, l)
+	})).To(gomega.Succeed())
 	tok := fencingtoken.Of(l)
 	// The cell times a tenure by the renewals it sees, never by renewTime
 	// (design §4.28): the fixture renews as an elected holder would, every
