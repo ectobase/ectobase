@@ -249,8 +249,12 @@ var _ = Describe("fences", func() {
 			}).Should(Succeed())
 		}
 		stays()
-		By("a confirmation without evidence")
-		confirm(" ")
+		By("a confirmation without evidence, which the API refuses")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
+			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: " "}
+			g.Expect(central.Update(ctx, f)).To(MatchError(ContainSubstring("say on what evidence")))
+		}).Should(Succeed())
 		stays()
 		By("the operator's evidence")
 		confirm("powered off, ticket 4711")
