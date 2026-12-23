@@ -173,7 +173,9 @@ copy could otherwise run again beside its recovery.
    (`CellLost`, at its host's storage addresses) and recovers it as its
    class's policy says: `FenceAndRecover` moves it to another cell, `Wait`
    fences and waits for `compute.ectobase.dev/recover=<epoch>`, `Manual`
-   waits for that annotation before fencing.
+   waits for that annotation before fencing. The `Manual` Fence it then
+   makes names the host's storage addresses too, as the exclusion is
+   confirmed.
 4. When the cell comes back, its broker reconnects with its authority
    still revoked and deletes the copies central retired. Check in the
    cell that none of the recovered epochs remains:
@@ -324,7 +326,11 @@ created with. To recover by hand:
 1. Make sure that the host is off, or disconnected from the network.
    Nothing checks this. If it still runs, the same MAC and IP address are
    in use twice.
-2. Ask for the recovery, and then delete the Fence of that epoch:
+2. Check that the instance shows the loss of its host
+   (`RecoveryRequested=True` on `<machine>.e<epoch>` in central), or that
+   its cell is Lost and you confirmed the exclusion. A Fence made by an
+   earlier annotation names no address.
+3. Ask for the recovery, and then delete the failed Fence of that epoch:
 
    ```sh
    kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
@@ -333,9 +339,21 @@ created with. To recover by hand:
 
    The annotation alone does not override the failed Fence. Once that is
    deleted, the lifecycle controller creates it again with the reason
-   `Manual`. It names the lost host's addresses, so the storage, and a
-   network provider that can, still cut the host off; the network's entry
-   says whether it did. The Machine recovers either way.
+   `Manual`, and the Machine recovers whether the network cut the host off
+   or not.
+
+A `Manual` Fence names the host's storage addresses if, when it is made,
+one of the two in step 2 holds. The storage, and a network provider that
+can, then still cut the host off. It leaves out an address that a host which
+is not lost reports too, and for a live host it names none.
+
+`Enforced` on a `Manual` Fence therefore does not prove that the network cut
+the host off. The message of the network provider's entry in the Fence's
+status says whether it did:
+
+```sh
+kubectl -n <namespace> get fence <machine>.e<epoch> -o yaml
+```
 
 The host that was cut off takes no new Machine that needs the provider until
 the provider's fence of it ends, even once it is back:
