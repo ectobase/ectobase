@@ -30,6 +30,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/pkg/netclass"
 )
 
@@ -90,7 +91,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, inst); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !inst.DeletionTimestamp.IsZero() {
+	// An assignment whose delegation is ending gets no cell, nor do its
+	// grants. The placement is guarded by the resourceVersion of this read,
+	// so one decided before Revoking was written is refused.
+	if !inst.DeletionTimestamp.IsZero() || instance.DelegationEnding(inst) {
 		return ctrl.Result{}, nil
 	}
 

@@ -9,10 +9,12 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/managedfields"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -210,5 +212,68 @@ func TestPlacementChanged(t *testing.T) {
 		if got := scheduler.PlacementChanged(base(), cur); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestEndingDelegationIsNotPlaced: an assignment gets no cell once its
+// delegation is Revoking, and a placement decided on a read from before that
+// write is refused.
+func TestEndingDelegationIsNotPlaced(t *testing.T) {
+	ctx := context.Background()
+	assignment := func(phase runtimev1alpha1.DelegationPhase) (client.Client, *runtimev1alpha1.MachineInstance) {
+		inst, na := freshInstance()
+		na.Spec.CellRef = nil
+		inst.Spec.Role = runtimev1alpha1.RoleAssignment
+		inst.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: phase}
+		return fake.NewClientBuilder().WithScheme(testenv.Scheme()).
+			WithTypeConverters(managedfields.NewDeducedTypeConverter()).
+			WithObjects(append(feasibleCell(), inst, na)...).WithStatusSubresource(inst, na).Build(), inst
+	}
+	for phase, placed := range map[runtimev1alpha1.DelegationPhase]bool{
+		runtimev1alpha1.DelegationPhasePreparing: true,
+		runtimev1alpha1.DelegationPhaseActive:    true,
+		runtimev1alpha1.DelegationPhaseRevoking:  false,
+		runtimev1alpha1.DelegationPhaseRevoked:   false,
+	} {
+		c, inst := assignment(phase)
+		r := &scheduler.Reconciler{Client: c}
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+			t.Fatal(err)
+		}
+		if got := inst.Spec.CellRef != nil; got != placed {
+			t.Errorf("%s: placed %v, want %v (%+v)", phase, got, placed, inst.Status.Conditions)
+		}
+	}
+
+	// Revoking is written after the scheduler's read, before its commit.
+	c, inst := assignment(runtimev1alpha1.DelegationPhaseActive)
+	revoked := false
+	r := &scheduler.Reconciler{Client: interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Apply: func(ctx context.Context, w client.WithWatch, obj kruntime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			if !revoked {
+				revoked = true
+				live := &runtimev1alpha1.MachineInstance{}
+				if err := w.Get(ctx, client.ObjectKeyFromObject(inst), live); err != nil {
+					return err
+				}
+				live.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+				if err := w.Status().Update(ctx, live); err != nil {
+					return err
+				}
+			}
+			return w.Apply(ctx, obj, opts...)
+		},
+	})}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked || inst.Spec.CellRef != nil {
+		t.Fatalf("placed after Revoking: %+v", inst.Spec.CellRef)
 	}
 }
