@@ -25,6 +25,40 @@
 // This residual gap is accepted: the resurrected holder is an orphan that any
 // newer epoch supersedes, and the caller must reconcile it away (e.g. a
 // computelet diffing the host's observed state against its grants).
+//
+// # Backends with delegation
+//
+// A backend that offers eri.ectobase.dev/delegation (a VolumeRuntime or a
+// NetworkRuntime) uses Record, one per subject, and no Tracker. A Record's
+// verbs take the ERI request itself, find out from it whose call it is, and ask
+// the delegation (core.Delegation) before the epoch rules. There is no verb
+// without that check, and Tracker.Restore refuses a state with a delegation, so
+// a verb still on a Tracker fails instead of passing it by.
+//
+//	rec, err := subject.LoadRecord(volumeID, stored.Subject) // nil: no record yet
+//	if err := rec.Acquire(req); err != nil {                 // req: the PublishRequest
+//		return nil, err
+//	}
+//	// ... the backend's own rules ...
+//	stored.Subject = rec.State()
+//	// one conditional write of stored, then the answer
+//
+// What a backend does:
+//
+//   - It stores State in the same write as what it keeps itself of the subject,
+//     conditional on the version it read. The delegation and the epochs are one
+//     value. After an error it stores nothing.
+//   - Its own checks come after the Record's. If one has to come earlier, it
+//     asks CheckDelegation before that one.
+//   - It releases exactly the attachments Release returns, and leaves
+//     host_addresses alone when Fence returns false.
+//   - Where a holder is cut off by more than the record (a blocklist), it
+//     excludes and verifies between the verb and the write.
+//   - It never drops the record of a subject with a delegation, active or ended
+//     (SubjectState.Delegation), unless the subject itself is gone and unknown
+//     from then on (Delete).
+//   - It checks what a Record cannot know: that the subject exists, the highest
+//     epoch it can order (ValidateDelegation), the host's addresses.
 package subject
 
 import (
@@ -93,6 +127,8 @@ type state struct {
 	// releasedTargets are tombstones of epochs whose MIGRATION_TARGET holder
 	// was released: they can never be a target again (ERI spec §7.5).
 	releasedTargets map[int64]struct{}
+	// delegation is the last one; only a Record sets it.
+	delegation *DelegationState
 }
 
 // Tracker enforces the ERI epoch rules for many subjects of one tier. Create

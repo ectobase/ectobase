@@ -40,7 +40,7 @@ func TestSnapshotRestoreRoundTrip(t *testing.T) {
 		t.Fatal("Snapshot reported a known subject unknown")
 	}
 	want := subject.SubjectState{
-		Version:         subject.SubjectStateVersion,
+		Version:         1,
 		Active:          2,
 		ActiveID:        "b",
 		FencedUpTo:      1,
@@ -78,7 +78,7 @@ func TestSnapshotRestoreWithAPendingTarget(t *testing.T) {
 	must(t, src.Acquire("vol", "b", 2, subject.MigrationTarget))
 	snap, _ := src.Snapshot("vol")
 	want := subject.SubjectState{
-		Version:  subject.SubjectStateVersion,
+		Version:  1,
 		Active:   1,
 		ActiveID: "a",
 		Target:   2,
@@ -96,14 +96,14 @@ func TestSnapshotRestoreWithAPendingTarget(t *testing.T) {
 }
 
 // TestRestoreAcceptsAnUnversionedState: a state persisted before the
-// version field existed is version 1.
+// version field existed is version 1, as is every one without a delegation.
 func TestRestoreAcceptsAnUnversionedState(t *testing.T) {
 	var st subject.SubjectState
 	must(t, json.Unmarshal([]byte(`{"active":1,"activeID":"a","holders":{"a":{"epoch":1,"mode":"Active"}}}`), &st))
 	tr := subject.NewTracker(subject.BackendTier)
 	must(t, tr.Restore("vol", st))
-	if got, _ := tr.Snapshot("vol"); got.Version != subject.SubjectStateVersion {
-		t.Fatalf("Snapshot after restoring an unversioned state has version %d, want %d", got.Version, subject.SubjectStateVersion)
+	if got, _ := tr.Snapshot("vol"); got.Version != 1 {
+		t.Fatalf("Snapshot after restoring an unversioned state has version %d, want 1", got.Version)
 	}
 }
 

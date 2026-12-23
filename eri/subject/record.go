@@ -1,0 +1,482 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package subject
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/ectobase/ectobase/eri/eristatus"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+)
+
+// The requests a Record judges. The ERI messages of VolumeRuntime and
+// NetworkRuntime implement them: a backend passes the request it was sent,
+// so it cannot leave out whose call it is.
+type (
+	// GrantRequest is a request that takes, uses or promotes an attachment.
+	GrantRequest interface {
+		GetAttachmentId() string
+		GetEpoch() int64
+		GetDelegation() *corev1alpha1.DelegationRef
+	}
+	// AcquireRequest is a Publish or a Commit.
+	AcquireRequest interface {
+		GrantRequest
+		GetMode() corev1alpha1.GrantMode
+	}
+	// AuthorizeRequest is an AuthorizeHost.
+	AuthorizeRequest interface {
+		AcquireRequest
+		GetCellUid() string
+	}
+	// ReleaseRequest is an Unpublish or a Withdraw.
+	ReleaseRequest interface {
+		GrantRequest
+		GetEndsDelegation() *corev1alpha1.EndedDelegation
+	}
+	// FenceRequest is a Fence.
+	FenceRequest interface {
+		GetUpToEpoch() int64
+		GetDelegation() *corev1alpha1.DelegationRef
+		GetEndsDelegation() *corev1alpha1.EndedDelegation
+	}
+	// UnfenceRequest is an Unfence.
+	UnfenceRequest interface {
+		GetDelegation() *corev1alpha1.DelegationRef
+	}
+)
+
+// Record is the durable value of one subject of a backend that cells may be
+// delegated epochs of: its epochs and its last delegation. Every verb judges
+// whose call the request is before it applies the epoch rules
+// (core.Delegation; package doc). It serves one call of the backend, and is
+// not safe for concurrent use.
+type Record struct {
+	name string
+	t    *Tracker
+}
+
+// LoadRecord returns the record of subject name as State returned it; a nil
+// st is a subject without one. name is used in messages only.
+func LoadRecord(name string, st *SubjectState) (*Record, error) {
+	r := &Record{name: name, t: NewTracker(BackendTier)}
+	if st == nil {
+		return r, nil
+	}
+	if err := r.t.restore(name, *st); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// State is what the backend stores, in one write, before it answers OK. It is
+// nil while there is nothing to store.
+func (r *Record) State() *SubjectState {
+	st, ok := r.t.Snapshot(r.name)
+	if !ok {
+		return nil
+	}
+	return &st
+}
+
+func (r *Record) delegation() *DelegationState {
+	if s := r.t.lookup(r.name); s != nil {
+		return s.delegation
+	}
+	return nil
+}
+
+func (d *DelegationState) active() bool { return d != nil && !d.Ended }
+
+// attachment is the id of the cell's attachment at epoch.
+func (d *DelegationState) attachment(epoch int64) string {
+	return d.BaseAttachmentID + "." + strconv.FormatInt(epoch, 10)
+}
+
+// isOf reports whether id is an attachment of the delegation given with grant
+// base: that grant, or one of the cell's.
+func isOf(base, id string) bool {
+	if base == "" {
+		return false
+	}
+	return id == base || strings.HasPrefix(id, base+".")
+}
+
+// ValidateDelegation checks a Delegate's delegation: InvalidArgument if a field
+// is missing, the range is empty, or it ends above maxEpoch, the highest
+// epoch the backend can order. A backend checks it before it looks the subject
+// up.
+func ValidateDelegation(d *corev1alpha1.Delegation, maxEpoch int64) error {
+	switch {
+	case d.GetAssignmentUid() == "" || d.GetCellUid() == "" || d.GetBaseAttachmentId() == "" || d.GetBaseEpoch() < 1:
+		return status.Error(codes.InvalidArgument, "a delegation needs an assignment_uid, a cell_uid, a base_attachment_id and a base_epoch")
+	case d.GetUpToEpoch() <= d.GetBaseEpoch():
+		return status.Errorf(codes.InvalidArgument, "a delegation from epoch %d up to %d has no epoch", d.GetBaseEpoch(), d.GetUpToEpoch())
+	case d.GetUpToEpoch() > maxEpoch:
+		return status.Errorf(codes.InvalidArgument, "a delegation up to epoch %d: the highest epoch is %d", d.GetUpToEpoch(), maxEpoch)
+	}
+	return nil
+}
+
+// Delegate records d as the subject's active delegation. Repeating the active
+// one is OK and changes nothing.
+func (r *Record) Delegate(d *corev1alpha1.Delegation) error {
+	if err := ValidateDelegation(d, math.MaxInt64); err != nil {
+		return err
+	}
+	next := DelegationState{
+		AssignmentUID: d.GetAssignmentUid(), CellUID: d.GetCellUid(),
+		BaseEpoch: d.GetBaseEpoch(), UpToEpoch: d.GetUpToEpoch(), BaseAttachmentID: d.GetBaseAttachmentId(),
+	}
+	last := r.delegation()
+	if last.active() {
+		if *last == next {
+			return nil
+		}
+		return r.delegatedToAnother()
+	}
+	if last != nil && next.BaseEpoch <= last.UpToEpoch {
+		return eristatus.DelegationEnded("a delegation of subject %s up to epoch %d has ended; one from epoch %d is refused", r.name, last.UpToEpoch, next.BaseEpoch)
+	}
+	s := r.t.state(r.name)
+	if err := s.admit(r.name, next.BaseEpoch); err != nil {
+		return err
+	}
+	if next.BaseEpoch == s.active {
+		return eristatus.StaleEpoch("subject %s was held at epoch %d; a delegation starts above it", r.name, s.active)
+	}
+	for id, h := range s.holders {
+		if h.epoch > s.fencedUpTo {
+			return eristatus.InUse("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, id, h.epoch)
+		}
+	}
+	s.delegation = &next
+	return nil
+}
+
+func (r *Record) delegatedToAnother() error {
+	return eristatus.DelegatedToAnother("subject %s is delegated, and not to the caller", r.name)
+}
+
+// delegated returns the active delegation ref names, or refuses the cell's
+// call.
+func (r *Record) delegated(ref *corev1alpha1.DelegationRef) (*DelegationState, error) {
+	switch d := r.delegation(); {
+	case d == nil:
+		return nil, eristatus.NotDelegated("subject %s is not delegated", r.name)
+	case d.Ended:
+		return nil, eristatus.DelegationEnded("the delegation of subject %s has ended", r.name)
+	case !d.names(ref):
+		return nil, r.delegatedToAnother()
+	default:
+		return d, nil
+	}
+}
+
+func (d *DelegationState) names(ref *corev1alpha1.DelegationRef) bool {
+	return d.CellUID != "" && d.AssignmentUID == ref.GetAssignmentUid() && d.CellUID == ref.GetCellUid()
+}
+
+// covers checks that req, a cell's above the base epoch, names an epoch of d
+// and the attachment of that epoch.
+func (r *Record) covers(d *DelegationState, req GrantRequest) error {
+	if req.GetEpoch() > d.UpToEpoch {
+		return eristatus.DelegatedRangeExceeded(d.UpToEpoch, "subject %s is delegated up to epoch %d; epoch %d rejected", r.name, d.UpToEpoch, req.GetEpoch())
+	}
+	if want := d.attachment(req.GetEpoch()); req.GetAttachmentId() != want {
+		return status.Errorf(codes.InvalidArgument, "the attachment of subject %s at epoch %d is %s, not %s", r.name, req.GetEpoch(), want, req.GetAttachmentId())
+	}
+	return nil
+}
+
+// CheckDelegation answers the delegation's rules for req alone and changes
+// nothing. Acquire, Authorize and Promote ask it themselves; a backend with
+// checks of its own before them asks it first, as it goes before every other
+// rule. A request without a mode is a Promote.
+func (r *Record) CheckDelegation(req GrantRequest) error {
+	ref := req.GetDelegation()
+	if ref == nil {
+		if r.delegation().active() {
+			return r.delegatedToAnother()
+		}
+		return nil
+	}
+	d, err := r.delegated(ref)
+	if err != nil {
+		return err
+	}
+	if req.GetEpoch() <= d.BaseEpoch {
+		return eristatus.StaleEpoch("subject %s is delegated above epoch %d; epoch %d is stale", r.name, d.BaseEpoch, req.GetEpoch())
+	}
+	if err := r.covers(d, req); err != nil {
+		return err
+	}
+	if m, takes := req.(AcquireRequest); !takes || m.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+		return eristatus.ModeConflict("subject %s is delegated: it is not migrated live", r.name)
+	}
+	return nil
+}
+
+// alone refuses a cell's call at epoch while a holder at a lower one is neither
+// released nor fenced. A higher epoch supersedes a holder of central's, which
+// knows them all; a cell may have forgotten one (restored from a backup).
+func (r *Record) alone(epoch int64) error {
+	s := r.t.state(r.name)
+	if err := s.admit(r.name, epoch); err != nil {
+		return err
+	}
+	for id, h := range s.holders {
+		if h.epoch < epoch && h.epoch > s.fencedUpTo {
+			return eristatus.InUse("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, id, h.epoch)
+		}
+	}
+	return nil
+}
+
+// Acquire makes req's attachment a holder (Publish, Commit): Tracker.Acquire.
+func (r *Record) Acquire(req AcquireRequest) error {
+	if err := r.CheckDelegation(req); err != nil {
+		return err
+	}
+	var mode Mode
+	switch req.GetMode() {
+	case corev1alpha1.GrantMode_GRANT_MODE_ACTIVE:
+		mode = Active
+	case corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET:
+		mode = MigrationTarget
+	default:
+		return status.Errorf(codes.InvalidArgument, "grant mode %v is not allowed", req.GetMode())
+	}
+	if req.GetDelegation() != nil {
+		if err := r.alone(req.GetEpoch()); err != nil {
+			return err
+		}
+	}
+	return r.t.Acquire(r.name, req.GetAttachmentId(), req.GetEpoch(), mode)
+}
+
+// Authorize checks that req's attachment, a holder, may still act
+// (AuthorizeHost): Tracker.Use. It changes nothing.
+func (r *Record) Authorize(req AuthorizeRequest) error {
+	if err := r.CheckDelegation(req); err != nil {
+		return err
+	}
+	if ref := req.GetDelegation(); ref != nil {
+		if req.GetCellUid() != ref.GetCellUid() {
+			return status.Errorf(codes.InvalidArgument, "a cell's AuthorizeHost names cell_uid %q, and its delegation %q", req.GetCellUid(), ref.GetCellUid())
+		}
+		if err := r.alone(req.GetEpoch()); err != nil {
+			return err
+		}
+	}
+	return r.t.Use(r.name, req.GetAttachmentId(), req.GetEpoch())
+}
+
+// Promote makes the migration target at req's epoch the active holder:
+// Tracker.Promote. The backend checks that the target is req's attachment.
+func (r *Record) Promote(req GrantRequest) error {
+	if err := r.CheckDelegation(req); err != nil {
+		return err
+	}
+	return r.t.Promote(r.name, req.GetEpoch())
+}
+
+// Release releases req's attachment for good (Unpublish, Withdraw). With
+// ends_delegation it ends that delegation too, and raises the watermark to its
+// end.
+//
+// It returns the ids the backend gives up, which it may never have seen: req's
+// own, and with ends_delegation every holder up to that delegation's end. None
+// means OK, and nothing to do. With ends_delegation the epochs up to
+// State().FencedUpTo are fenced as well. A backend that enforces outside its
+// record (a credential, a route) does so before it stores the record.
+func (r *Record) Release(req ReleaseRequest) (released []string, err error) {
+	ref, ends, id := req.GetDelegation(), req.GetEndsDelegation(), req.GetAttachmentId()
+	if err := validEnds(ref, ends); err != nil {
+		return nil, err
+	}
+	last := r.delegation()
+	switch {
+	case ends != nil:
+		return r.releaseDelegation(id, ends)
+	case ref == nil:
+		if last.active() && isOf(last.BaseAttachmentID, id) {
+			return nil, r.delegatedToAnother()
+		}
+		r.t.Release(r.name, id)
+		return []string{id}, nil
+	case last != nil && last.Ended && last.names(ref) && req.GetEpoch() > last.BaseEpoch && r.covers(last, req) == nil:
+		// Its own attachment of the ended delegation: fenced or released already.
+	default:
+		d, err := r.delegated(ref)
+		if err != nil {
+			return nil, err
+		}
+		if req.GetEpoch() <= d.BaseEpoch {
+			return nil, nil // released or fenced before d was accepted
+		}
+		if err := r.covers(d, req); err != nil {
+			return nil, err
+		}
+	}
+	// Also one the backend never saw: the acquire this call overtook stays out.
+	r.t.Tombstone(r.name, id)
+	return []string{id}, nil
+}
+
+// releaseDelegation is central's release of base grant id: it ends the delegation
+// given with it, fences every epoch up to its end and releases what held one.
+func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation) ([]string, error) {
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "ends_delegation comes with the attachment_id of the base grant")
+	}
+	last, end := r.delegation(), ends.GetUpToEpoch()
+	if last.active() {
+		if last.BaseEpoch > end {
+			return nil, nil // a later one: the one released is over already
+		}
+		if last.AssignmentUID != ends.GetAssignmentUid() {
+			return nil, r.delegatedToAnother()
+		}
+		end = max(end, last.UpToEpoch)
+	}
+	if err := r.t.Fence(r.name, end); err != nil {
+		return nil, err
+	}
+	s := r.t.state(r.name)
+	s.endDelegation(ends)
+	released := map[string]struct{}{id: {}}
+	for holder, h := range s.holders {
+		if h.epoch <= end {
+			released[holder] = struct{}{}
+		}
+	}
+	for holder := range released {
+		r.t.Release(r.name, holder)
+	}
+	return slices.Sorted(maps.Keys(released)), nil
+}
+
+// endDelegation ends the active delegation, and records the one ends names,
+// ended, unless there is a later one.
+func (s *state) endDelegation(ends *corev1alpha1.EndedDelegation) {
+	if s.delegation != nil {
+		s.delegation.Ended = true
+	}
+	if ends != nil && (s.delegation == nil || ends.GetUpToEpoch() > s.delegation.UpToEpoch) {
+		s.delegation = &DelegationState{AssignmentUID: ends.GetAssignmentUid(), UpToEpoch: ends.GetUpToEpoch(), Ended: true}
+	}
+}
+
+// validEnds checks the ends_delegation of a call.
+func validEnds(ref *corev1alpha1.DelegationRef, ends *corev1alpha1.EndedDelegation) error {
+	switch {
+	case ends == nil:
+		return nil
+	case ref != nil:
+		return status.Error(codes.InvalidArgument, "a cell's call ends no delegation: delegation and ends_delegation are both set")
+	case ends.GetAssignmentUid() == "" || ends.GetUpToEpoch() < 1:
+		return status.Error(codes.InvalidArgument, "ends_delegation needs an assignment_uid and an up_to_epoch")
+	}
+	return nil
+}
+
+// Fence revokes every holder at or below req's up_to_epoch: Tracker.Fence.
+// Central's, at or above the end of the active delegation, ends it.
+//
+// If fenced is false, the answer is OK and nothing changes: the backend does
+// nothing with the request's host_addresses either.
+func (r *Record) Fence(req FenceRequest) (fenced bool, err error) {
+	ref, ends, upTo := req.GetDelegation(), req.GetEndsDelegation(), req.GetUpToEpoch()
+	if err := validEnds(ref, ends); err != nil {
+		return false, err
+	}
+	if ref != nil {
+		d, err := r.delegated(ref)
+		if err != nil {
+			return false, err
+		}
+		if upTo <= d.BaseEpoch {
+			return false, nil // every older holder was released or fenced before d
+		}
+		if upTo >= d.UpToEpoch {
+			return false, eristatus.DelegatedRangeExceeded(d.UpToEpoch, "subject %s is delegated up to epoch %d, which only central fences; a Fence up to %d rejected", r.name, d.UpToEpoch, upTo)
+		}
+		return true, r.t.Fence(r.name, upTo)
+	}
+	if ends.GetUpToEpoch() > upTo {
+		return false, status.Errorf(codes.InvalidArgument, "a Fence up to epoch %d does not end a delegation up to %d", upTo, ends.GetUpToEpoch())
+	}
+	d := r.delegation()
+	if d.active() && upTo >= d.BaseEpoch && upTo < d.UpToEpoch {
+		return false, eristatus.DelegatedRangeNotCovered(d.UpToEpoch, "subject %s is delegated up to epoch %d; a Fence up to %d ends short of it", r.name, d.UpToEpoch, upTo)
+	}
+	if err := r.t.Fence(r.name, upTo); err != nil {
+		return false, err
+	}
+	if !d.active() || upTo >= d.UpToEpoch {
+		r.t.state(r.name).endDelegation(ends)
+	}
+	return true, nil
+}
+
+// Unfence answers which address fences req ends: those that Fences above epoch
+// above set. For central that is every one. It lowers no watermark.
+func (r *Record) Unfence(req UnfenceRequest) (above int64, err error) {
+	ref := req.GetDelegation()
+	if ref == nil {
+		return 0, nil
+	}
+	d, err := r.delegated(ref)
+	if err != nil {
+		return 0, err
+	}
+	return d.BaseEpoch, nil
+}
+
+// Delete checks that the subject may go for good, with its record
+// (DeleteVolume): IN_USE while it is delegated or has a holder. Only a subject
+// whose name the backend refuses from then on may go. Any other keeps its record
+// once it had a delegation.
+func (r *Record) Delete() error {
+	s := r.t.lookup(r.name)
+	if s == nil {
+		return nil
+	}
+	if s.delegation.active() {
+		return eristatus.InUse("subject %s is delegated", r.name)
+	}
+	for id := range s.holders {
+		return eristatus.InUse("subject %s still has holder %s", r.name, id)
+	}
+	r.t.Forget(r.name)
+	return nil
+}
+
+// validate checks a stored delegation against the epochs stored with it.
+func (d *DelegationState) validate(st SubjectState) error {
+	switch {
+	case d == nil:
+		return nil
+	case d.AssignmentUID == "" || d.UpToEpoch < 1:
+		return fmt.Errorf("delegation of assignment %q up to epoch %d", d.AssignmentUID, d.UpToEpoch)
+	case d.Ended && st.FencedUpTo < d.UpToEpoch:
+		return fmt.Errorf("the delegation up to epoch %d ended, but epochs are fenced up to %d only", d.UpToEpoch, st.FencedUpTo)
+	case d.Ended:
+		return nil
+	case d.CellUID == "" || d.BaseAttachmentID == "" || d.BaseEpoch < 1 || d.UpToEpoch <= d.BaseEpoch:
+		return fmt.Errorf("active delegation to cell %q from epoch %d up to %d, base attachment %q", d.CellUID, d.BaseEpoch, d.UpToEpoch, d.BaseAttachmentID)
+	case st.FencedUpTo >= d.UpToEpoch || st.Active > d.UpToEpoch:
+		return fmt.Errorf("the delegation up to epoch %d is active, but the subject is at epoch %d and fenced up to %d", d.UpToEpoch, st.Active, st.FencedUpTo)
+	}
+	return nil
+}

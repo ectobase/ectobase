@@ -53,9 +53,23 @@ type HolderState struct {
 	Promoted bool `json:"promoted,omitempty"`
 }
 
-// SubjectStateVersion is the SubjectState schema Snapshot writes. Restore
-// rejects a higher version: it may carry state this code would drop.
-const SubjectStateVersion = 1
+// SubjectStateVersion is the newest SubjectState schema. Restore rejects a
+// higher version: it may carry state this code would drop. Version 2 added
+// Delegation; a state without one is still written as version 1.
+const SubjectStateVersion = 2
+
+// DelegationState is a subject's last delegation (core.Delegation). In a record
+// that only an EndedDelegation made, CellUID, BaseEpoch and BaseAttachmentID are
+// empty.
+type DelegationState struct {
+	AssignmentUID    string `json:"assignmentUID"`
+	CellUID          string `json:"cellUID,omitempty"`
+	BaseEpoch        int64  `json:"baseEpoch,omitempty"`
+	UpToEpoch        int64  `json:"upToEpoch"`
+	BaseAttachmentID string `json:"baseAttachmentID,omitempty"`
+	// Ended: it is over, and never active again.
+	Ended bool `json:"ended,omitempty"`
+}
 
 // SubjectState is everything a Tracker keeps about one subject: what a
 // provider must persist across restarts (package doc). Snapshot exports it
@@ -79,6 +93,9 @@ type SubjectState struct {
 	ReleasedIDs []string `json:"releasedIDs,omitempty"`
 	// ReleasedTargets are the tombstoned target epochs, sorted.
 	ReleasedTargets []int64 `json:"releasedTargets,omitempty"`
+	// Delegation is the subject's last delegation, active or ended. A subject
+	// with one is never collected.
+	Delegation *DelegationState `json:"delegation,omitempty"`
 }
 
 // Snapshot returns subject's state, and false for an unknown subject. It
@@ -92,7 +109,7 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 		return SubjectState{}, false
 	}
 	out := SubjectState{
-		Version:         SubjectStateVersion,
+		Version:         1,
 		Active:          s.active,
 		ActiveID:        s.activeID,
 		Target:          s.target,
@@ -107,12 +124,24 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 			out.Holders[id] = HolderState{Epoch: h.epoch, Mode: h.mode, Promoted: h.promoted}
 		}
 	}
+	if s.delegation != nil {
+		d := *s.delegation
+		out.Version, out.Delegation = 2, &d
+	}
 	return out, true
 }
 
 // Restore replaces subject's state with st, as Snapshot returned it. An
-// inconsistent st is an error and changes nothing.
+// inconsistent st is an error and changes nothing. So is one with a
+// delegation: a Tracker does not know whose call it judges (LoadRecord does).
 func (t *Tracker) Restore(subject string, st SubjectState) error {
+	if st.Delegation != nil {
+		return fmt.Errorf("subject %s has a delegation, which only a Record judges", subject)
+	}
+	return t.restore(subject, st)
+}
+
+func (t *Tracker) restore(subject string, st SubjectState) error {
 	t.mustTier()
 	if err := st.validate(); err != nil {
 		return fmt.Errorf("subject %s: %w", subject, err)
@@ -135,6 +164,10 @@ func (t *Tracker) Restore(subject string, st SubjectState) error {
 	}
 	for _, e := range st.ReleasedTargets {
 		s.releasedTargets[e] = struct{}{}
+	}
+	if st.Delegation != nil {
+		d := *st.Delegation
+		s.delegation = &d
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -200,7 +233,10 @@ func (st SubjectState) validate() error {
 			return fmt.Errorf("target epoch %d is below the active epoch %d", st.Target, st.Active)
 		}
 	}
-	return nil
+	if st.Delegation != nil && st.Version < 2 {
+		return fmt.Errorf("a delegation in state version %d", st.Version)
+	}
+	return st.Delegation.validate(st)
 }
 
 // SubjectIDs returns the subjects t keeps state for, sorted.
