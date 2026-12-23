@@ -94,6 +94,11 @@ var _ = Describe("host authorization", func() {
 		})
 		By("placed on the cell and published, before the cell hears of it")
 		expectPlaceable()
+		// While the broker is down central keeps the capacity it reported last:
+		// it must no longer be that of hosts an earlier spec filled.
+		Eventually(func(g Gomega) {
+			g.Expect(goldenCell(g).Status.Classes).To(ContainElement(And(HaveField("Name", "small"), HaveField("Allocatable", BeNumerically(">", 0)))))
+		}).Should(Succeed())
 		stopGoldenBroker()
 		brokerStopped := true
 		DeferCleanup(func() {
