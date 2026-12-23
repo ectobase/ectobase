@@ -16,7 +16,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/teststorage"
@@ -115,7 +114,9 @@ var _ = Describe("a VolumePool registered after its Machine", func() {
 
 		By("the pool registered, and served: the grant copy names it, and the Machine runs")
 		cfg := testenv.RegisterVolumePool(ctx, central, centralCfg, pool, pool)
-		teststorage.Serve(cfg, pool, provisioner, fake.NewVolumeRuntime())
+		// On the suite's backend: the hosts' volume plugins stage only what that
+		// one authorized.
+		teststorage.Serve(cfg, pool, provisioner, storage.Backend)
 		registered := &storagev1alpha1.VolumePool{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: pool}, registered)).To(Succeed())
 		waitRunning(m, 1)
