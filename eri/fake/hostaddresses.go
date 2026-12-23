@@ -6,6 +6,8 @@ package fake
 import (
 	"maps"
 	"slices"
+
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 )
 
 // addressFence is one host address a Fence cut off, with the Fence's epoch.
@@ -21,6 +23,8 @@ type addressFence struct {
 type fencedAddresses struct {
 	seen     map[string]map[string]struct{}
 	standing map[string]map[addressFence]struct{}
+	// shown: AssessHosts tells of them (ShowAddressFences).
+	shown bool
 }
 
 // record adds addrs, the host addresses of a Fence of subject up to upTo.
@@ -44,6 +48,22 @@ func add[K comparable](sets *map[string]map[K]struct{}, subject string, k K) {
 // unfence ends the address fences of subject that Fences above epoch above set.
 func (a *fencedAddresses) unfence(subject string, above int64) {
 	maps.DeleteFunc(a.standing[subject], func(f addressFence, _ struct{}) bool { return f.upTo > above })
+}
+
+// cutOff makes every one of hosts not Ready that has an address some Fence of
+// any subject cut off.
+func (a *fencedAddresses) cutOff(targets []*corev1alpha1.HostTarget, hosts []*corev1alpha1.HostReadiness) {
+	standing := map[string]bool{}
+	for subject := range a.standing {
+		for _, addr := range a.stand(subject) {
+			standing[addr] = true
+		}
+	}
+	for i, t := range targets {
+		if slices.ContainsFunc(t.GetAddresses(), func(addr string) bool { return standing[addr] }) {
+			hosts[i].Ready, hosts[i].ReadyReason, hosts[i].Message = false, "OutstandingHostFence", "an address fence cuts the host off"
+		}
+	}
 }
 
 // of returns every host address a Fence of subject carried, sorted.

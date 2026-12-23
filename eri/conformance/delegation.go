@@ -5,6 +5,8 @@ package conformance
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,10 +28,11 @@ import (
 // Of the provider boundary's eight cases, a backend answers seven, and the rows
 // cover them: a subject delegated to another cell, a Fence above the own range,
 // a cell's call that would end the delegation, an attachment_id of another
-// cell, a call delayed past the revocation, a restart after it (with the
-// fixture's Restart), and a subject without a record. The eighth, a Fence of
-// another cell's host addresses, is not the backend's: the provider process
-// checks a cell's addresses against its own configuration.
+// cell, a call delayed past the revocation, a restart after it, and a subject
+// without a record. The eighth, a Fence of another cell's host addresses, is
+// not the backend's: the provider process checks a cell's addresses against its
+// own configuration. What the backend owes there is to cut off no host for a
+// Fence it refuses or that fences nothing (addressRows).
 
 const (
 	// delegatedBase and delegatedEnd are the range the rows delegate: the
@@ -48,9 +51,10 @@ type grantCall struct {
 }
 
 type fenceCall struct {
-	upTo int64
-	cell *corev1alpha1.DelegationRef
-	ends *corev1alpha1.EndedDelegation
+	upTo      int64
+	cell      *corev1alpha1.DelegationRef
+	ends      *corev1alpha1.EndedDelegation
+	addresses []string
 }
 
 // delegable are a service's verbs on one subject. authorize is nil on a
@@ -60,6 +64,8 @@ type delegable struct {
 	acquire, authorize, promote, release func(context.Context, grantCall) error
 	fence                                func(context.Context, fenceCall) error
 	unfence                              func(context.Context, *corev1alpha1.DelegationRef) error
+	// assess asks about hosts for the cell with this UID, "" for central.
+	assess func(ctx context.Context, cell string, hosts ...*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error)
 }
 
 // delegationSuite adapts one service to the delegation rows.
@@ -71,6 +77,8 @@ type delegationSuite struct {
 	// of its own.
 	maxEpoch int64
 	restart  func(t *testing.T)
+	// noAddressFences: the backend ignores a Fence's host_addresses.
+	noAddressFences bool
 	// newSubject returns a subject no other subtest uses, as a function that
 	// connects to the backend and returns the verbs on it.
 	newSubject func(t *testing.T) (connect func(t *testing.T) delegable)
@@ -279,6 +287,7 @@ func delegationRows(t *testing.T, s delegationSuite, extra func(t *testing.T)) {
 		}
 		delegateRows(t, s)
 		cellRows(t, s)
+		addressRows(t, s)
 		centralRows(t, s)
 		endRows(t, s)
 		restartRows(t, s)
@@ -399,6 +408,106 @@ func delegateRows(t *testing.T, s delegationSuite) {
 		sub.mustRelease(old)
 		sub.mustFence(fenceCall{upTo: 5})
 		sub.give(d)
+	})
+}
+
+// testHost is a host of a row's own. Its address is one of those set aside for
+// benchmarks (RFC 2544): fenced, it cuts off nobody, also where a backend keeps
+// the fence until an operator releases it.
+func testHost() *corev1alpha1.HostTarget {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return &corev1alpha1.HostTarget{Host: testIncarnation(), Addresses: []string{fmt.Sprintf("198.%d.%d.%d", 18+b[0]%2, b[1], b[2])}}
+}
+
+func testIncarnation() *corev1alpha1.HostIncarnation {
+	return &corev1alpha1.HostIncarnation{Name: unique("host"), Uid: unique("host-uid")}
+}
+
+// expectServed checks that the backend serves h, or that an address fence cuts
+// it off, whoever asks: the cell of the row's first delegation, or central.
+func (d *delegated) expectServed(h *corev1alpha1.HostTarget, served bool, when string) {
+	d.t.Helper()
+	callers := []string{""}
+	if len(d.given) > 0 {
+		callers = append(callers, d.given[0].GetCellUid())
+	}
+	for _, caller := range callers {
+		got, err := d.assess(d.t.Context(), caller, h)
+		expectOK(d.t, err, "AssessHosts "+when)
+		if len(got) != 1 {
+			d.t.Fatalf("AssessHosts %s: %d answers for one host", when, len(got))
+		}
+		if got[0].GetReady() != served {
+			d.t.Fatalf("AssessHosts %s: the host is Ready %v, want %v (%s: %s)", when, got[0].GetReady(), served, got[0].GetReadyReason(), got[0].GetMessage())
+		}
+	}
+}
+
+// addressRows checks which Fences cut a host off by its addresses. The backend
+// tells through AssessHosts.
+func addressRows(t *testing.T, s delegationSuite) {
+	needsAddressFences := func(t *testing.T) {
+		t.Helper()
+		if s.noAddressFences {
+			t.Skip("the backend does not fence by address")
+		}
+	}
+
+	t.Run("a Fence that is refused, or that fences nothing, cuts off no host", func(t *testing.T) {
+		needsAddressFences(t)
+		sub := s.subject(t)
+		none, h := newDelegation(delegatedBase, delegatedEnd), testHost()
+		expectRefused(t, sub.fence(t.Context(), fenceCall{upTo: 11, cell: ref(none), addresses: h.GetAddresses()}), eristatus.ReasonNotDelegated, "a cell's Fence without a delegation")
+		sub.expectServed(h, true, "after a cell's Fence without a delegation")
+
+		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+		held := at(d, 11)
+		sub.serves(held, "of the cell")
+		for _, c := range []struct {
+			what   string
+			fence  fenceCall
+			reason string
+		}{
+			{"a cell's Fence below its base", fenceCall{upTo: delegatedBase - 1, cell: ref(d)}, ""},
+			{"a cell's Fence at its base", fenceCall{upTo: delegatedBase, cell: ref(d)}, ""},
+			{"a cell's Fence up to the end", fenceCall{upTo: delegatedEnd, cell: ref(d)}, eristatus.ReasonDelegatedRangeExceeded},
+			{"another cell's Fence", fenceCall{upTo: 11, cell: ref(none)}, eristatus.ReasonDelegatedToAnother},
+			{"central's Fence short of the end", fenceCall{upTo: 11}, eristatus.ReasonDelegatedRangeNotCovered},
+		} {
+			h := testHost()
+			c.fence.addresses = h.GetAddresses()
+			if err := sub.fence(t.Context(), c.fence); c.reason != "" {
+				expectRefused(t, err, c.reason, c.what)
+			} else {
+				expectOK(t, err, c.what)
+			}
+			sub.expectServed(h, true, "after "+c.what)
+			sub.serves(held, "after "+c.what)
+		}
+		// Without this the others would say nothing.
+		h = testHost()
+		sub.mustFence(fenceCall{upTo: 11, cell: ref(d), addresses: h.GetAddresses()})
+		sub.expectServed(h, false, "after a cell's Fence in its range")
+
+		sub.mustFence(fenceCall{upTo: delegatedEnd})
+		h = testHost()
+		expectRefused(t, sub.fence(t.Context(), fenceCall{upTo: 12, cell: ref(d), addresses: h.GetAddresses()}), eristatus.ReasonDelegationEnded, "a cell's Fence after the end")
+		sub.expectServed(h, true, "after a cell's Fence of an ended delegation")
+	})
+
+	t.Run("a cell's Unfence leaves central's address fences", func(t *testing.T) {
+		needsAddressFences(t)
+		sub := s.subject(t)
+		before, below, own := testHost(), testHost(), testHost()
+		sub.mustFence(fenceCall{upTo: 5, addresses: before.GetAddresses()})
+		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+		sub.mustFence(fenceCall{upTo: 6, addresses: below.GetAddresses()})
+		sub.serves(at(d, 11), "of the cell")
+		sub.mustFence(fenceCall{upTo: 11, cell: ref(d), addresses: own.GetAddresses()})
+		expectOK(t, sub.unfence(t.Context(), ref(d)), "a cell's Unfence")
+		sub.expectServed(before, false, "after a cell's Unfence, fenced before the delegation")
+		sub.expectServed(below, false, "after a cell's Unfence, fenced below its base")
 	})
 }
 
@@ -838,13 +947,24 @@ func endRows(t *testing.T, s delegationSuite) {
 	})
 }
 
+// requireRestart fails a row on what outlives the backend's process if the
+// fixture cannot restart it. A skipped one would let a backend pass that keeps
+// its delegations in memory.
+func requireRestart(t interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}, restart func(*testing.T)) {
+	t.Helper()
+	if restart == nil {
+		t.Fatalf("the backend advertises %s, so the fixture's Restart is required", capability.Delegation)
+	}
+}
+
 // restartRows checks that the answers come from what the backend stored.
 func restartRows(t *testing.T, s delegationSuite) {
 	acq, rel := s.acquireVerb, s.releaseVerb
 	t.Run("a restarted backend answers from its record", func(t *testing.T) {
-		if s.restart == nil {
-			t.Skip("the fixture's Restart is not set")
-		}
+		requireRestart(t, s.restart)
 		sub := s.subject(t)
 		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
 		sub.restart()

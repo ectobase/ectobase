@@ -81,9 +81,12 @@ type VolumeRuntimeFixture struct {
 	// revoked do so only with it.
 	CredentialWorks func(t *testing.T, attachmentID string, credential []byte) bool
 	// Restart restarts the backend's process on the same storage and returns
-	// once it serves again; the suite dials again after it. The row that
-	// checks that a delegation outlives the process is skipped without it.
+	// once it serves again; the suite dials again after it. Required of a
+	// backend that advertises delegation.
 	Restart func(t *testing.T)
+	// NoAddressFencing: the backend ignores FenceRequest.host_addresses. The
+	// delegation rows on them are skipped then.
+	NoAddressFencing bool
 	// Eventually bounds how long an import may take to reach READY or
 	// FAILED. Default: DefaultEventually.
 	Eventually time.Duration

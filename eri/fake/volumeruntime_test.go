@@ -49,6 +49,7 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime) {
 	f.SetImportDelay(200 * time.Millisecond)
 	unpullable := "registry.example.com/disks/missing:1"
 	f.FailImport(unpullable, "", "manifest unknown")
+	f.ShowAddressFences()
 	invalid := "registry.example.com/disks/backed:1"
 	f.FailImport(invalid, eristatus.ReasonSourceInvalid, "the disk has a backing file")
 	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{
@@ -325,7 +326,8 @@ func TestVolumeRuntimeAdvertisesOCIDisk(t *testing.T) {
 func TestVolumeRuntimeConformanceWithoutSources(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	f.SetCapability("eri.ectobase.dev/volume-sources", "")
-	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
+	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)),
+		Restart: func(*testing.T) { f.Restart() }, NoAddressFencing: true})
 	expectClean(t, f)
 }
 

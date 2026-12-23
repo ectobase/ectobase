@@ -34,20 +34,30 @@ type NetworkRuntimeFixture struct {
 	// MaxEpoch is the highest epoch the backend can order, if that is below
 	// 2^63-1: a Delegate above it is InvalidArgument. Not checked at 0.
 	MaxEpoch int64
+	// BindingAt returns the binding the provider's NetworkPlugin would answer
+	// for an attachment of subject on a host whose storage-network address is
+	// address: the same bytes every time. The delegation rows commit with it
+	// in place of SourceBinding and TargetBinding, on hosts assessed with those
+	// addresses, and check that a cell's Commit with another host's binding is
+	// refused. Required of a backend that advertises delegation and
+	// address-fencing, unless its bindings are empty.
+	BindingAt func(t *testing.T, subject *corev1alpha1.NetworkSubject, address string) []byte
 	// Restart restarts the backend's process on the same storage and returns
-	// once it serves again; the suite dials again after it. The row that
-	// checks that a delegation outlives the process is skipped without it.
+	// once it serves again; the suite dials again after it. Required of a
+	// backend that advertises delegation.
 	Restart func(t *testing.T)
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
 
 // network is a subject with what its attachments commit: their context, and
-// their binding on each host, by the parity of the epoch.
+// their binding on each host, by the parity of the epoch. hosts are those of
+// the delegation rows.
 type network struct {
 	subject  *corev1alpha1.NetworkSubject
 	context  []byte
 	bindings [2][]byte
+	hosts    [2]*corev1alpha1.HostTarget
 }
 
 // commitReq commits attachment id at epoch in mode, with the binding of the

@@ -77,13 +77,19 @@
 // that released or superseded what it sets up, never recreates it.
 //
 // The delegation rows run on both backend services, when the endpoint reports
-// eri.ectobase.dev/delegation, and need nothing from the fixture. They check
-// what the backend answers from its record of the delegation: Delegate, a
-// cell's calls and central's. Without the capability one row checks that
-// Delegate is Unimplemented, and the others are skipped. Two things a backend
-// cannot check are not rows, but the provider process's: that a call comes from
-// the cell it names, and that a cell fences and authorizes only addresses of
-// its own hosts.
+// eri.ectobase.dev/delegation. They check what the backend answers from its
+// record of the delegation: Delegate, a cell's calls and central's. Such a
+// backend's fixture has a Restart, and a NetworkRuntime's a BindingAt if its
+// bindings are not empty: without them the suite fails. Without the capability
+// one row checks that Delegate is Unimplemented, and the others are skipped.
+// Two things a backend cannot check are not rows, but the provider process's:
+// that a call comes from the cell it names, and that a cell fences and
+// authorizes only addresses of its own hosts.
+//
+// Which hosts an address fence cuts off is read from AssessHosts: such a host
+// is not Ready. The addresses are of 198.18.0.0/15 (RFC 2544), and a backend
+// that keeps an address fence until an operator releases it still has those of
+// the suite afterwards.
 //
 // Subtests use unique subject ids, so one long-lived server can serve them
 // all. Failures name the expected reason.

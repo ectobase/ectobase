@@ -6,11 +6,13 @@ package conformance
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
@@ -82,14 +84,26 @@ func (v delegatedVolume) verbs(c volumeruntimev1alpha1.VolumeRuntimeClient) dele
 			return err
 		},
 		fence: func(ctx context.Context, f fenceCall) error {
-			_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: v.id, UpToEpoch: f.upTo, Reason: "conformance", Delegation: f.cell, EndsDelegation: f.ends})
+			_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: v.id, UpToEpoch: f.upTo, Reason: fenceReason(f), HostAddresses: f.addresses,
+				Delegation: f.cell, EndsDelegation: f.ends})
 			return err
 		},
 		unfence: func(ctx context.Context, cell *corev1alpha1.DelegationRef) error {
 			_, err := c.Unfence(ctx, &volumeruntimev1alpha1.UnfenceRequest{VolumeId: v.id, Delegation: cell})
 			return err
 		},
+		assess: func(ctx context.Context, cell string, hosts ...*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+			resp, err := c.AssessHosts(ctx, &volumeruntimev1alpha1.AssessHostsRequest{CellUid: cell, Hosts: hosts})
+			return resp.GetHosts(), err
+		},
 	}
+}
+
+func fenceReason(f fenceCall) string {
+	if len(f.addresses) > 0 {
+		return "HostLost"
+	}
+	return "conformance"
 }
 
 func (s volumeDelegation) named(id string) delegatedVolume {
@@ -113,7 +127,7 @@ func (s volumeDelegation) rows(t *testing.T) {
 	// The subject and its volume, for the rows that need both.
 	var volume delegatedVolume
 	suite := delegationSuite{
-		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", restart: s.f.Restart,
+		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", restart: s.f.Restart, noAddressFences: s.f.NoAddressFencing,
 		newSubject: func(t *testing.T) func(*testing.T) delegable {
 			t.Helper()
 			v := s.named(unique("vol"))
@@ -229,16 +243,26 @@ func (s volumeDelegation) rows(t *testing.T) {
 			sub.serves(holder, "after the refused AuthorizeHost")
 		})
 
-		assess := func(ctx context.Context, cell string, h *corev1alpha1.HostIncarnation) error {
-			_, err := s.client(t).AssessHosts(ctx, &volumeruntimev1alpha1.AssessHostsRequest{CellUid: cell, Hosts: hostTargets(h)})
-			return err
-		}
+		t.Run("a cell's AuthorizeHost without its host's name and UID is InvalidArgument", func(t *testing.T) {
+			sub := suite.subject(t)
+			v, d := volume, sub.give(newDelegation(delegatedBase, delegatedEnd))
+			holder := at(d, 11)
+			expectOK(t, sub.tryAcquire(holder), "a cell's Publish")
+			for _, h := range nameless() {
+				req := v.authorizeReq(holder)
+				req.Host = h
+				_, err := s.client(t).AuthorizeHost(t.Context(), req)
+				expectCode(t, err, codes.InvalidArgument, "a cell's AuthorizeHost for host {"+h.String()+"}")
+			}
+			sub.serves(holder, "after the refused AuthorizeHosts")
+		})
+
 		t.Run("a cell's AuthorizeHost is judged by the hosts of that cell", func(t *testing.T) {
 			sub, v, d, _ := held(t)
 			sub.mustFence(fenceCall{upTo: 11, cell: ref(d)})
 			next := at(d, 12)
-			own := v.authorizeReq(next).GetHost()
-			assessSameNamed(t, assess, d.GetCellUid(), own)
+			own := v.authorizeReq(next)
+			assessSameNamed(t, sub, d.GetCellUid(), &corev1alpha1.HostTarget{Host: own.GetHost(), Addresses: own.GetAddresses()})
 			sub.serves(next, "on a host whose name other callers' hosts have too")
 		})
 	})
@@ -253,9 +277,15 @@ type networkDelegation struct {
 	newNetwork func(t *testing.T) network
 }
 
-// verbs are c's on the subject of n.
+// verbs are c's on the subject of n. A cell has its hosts assessed before every
+// Commit, as after a restart or another cell's list it may have to.
 func (n network) verbs(c networkruntimev1alpha1.NetworkRuntimeClient) delegable {
+	assess := func(ctx context.Context, cell string, hosts ...*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
+		resp, err := c.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{CellUid: cell, Hosts: hosts})
+		return resp.GetHosts(), err
+	}
 	return delegable{
+		assess: assess,
 		delegate: func(ctx context.Context, d *corev1alpha1.Delegation) error {
 			if d != nil && d.GetContext() == nil {
 				// The rows of both services know no context.
@@ -266,6 +296,11 @@ func (n network) verbs(c networkruntimev1alpha1.NetworkRuntimeClient) delegable 
 			return err
 		},
 		acquire: func(ctx context.Context, g grantCall) error {
+			if g.cell.GetCellUid() != "" {
+				if _, err := assess(ctx, g.cell.GetCellUid(), n.hosts[:]...); err != nil {
+					return fmt.Errorf("AssessHosts: %w", err)
+				}
+			}
 			_, err := c.Commit(ctx, n.delegatedCommit(g))
 			return err
 		},
@@ -278,7 +313,8 @@ func (n network) verbs(c networkruntimev1alpha1.NetworkRuntimeClient) delegable 
 			return err
 		},
 		fence: func(ctx context.Context, f fenceCall) error {
-			_, err := c.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: f.upTo, Reason: "conformance", Delegation: f.cell, EndsDelegation: f.ends})
+			_, err := c.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: f.upTo, Reason: fenceReason(f), HostAddresses: f.addresses,
+				Delegation: f.cell, EndsDelegation: f.ends})
 			return err
 		},
 		unfence: func(ctx context.Context, cell *corev1alpha1.DelegationRef) error {
@@ -288,19 +324,33 @@ func (n network) verbs(c networkruntimev1alpha1.NetworkRuntimeClient) delegable 
 	}
 }
 
+// delegatedCommit is the Commit of g; a cell's names the host its binding is of.
 func (n network) delegatedCommit(g grantCall) *networkruntimev1alpha1.CommitRequest {
 	req := n.commitReq(g.id, g.epoch, g.mode)
-	req.Delegation = g.cell
+	if req.Delegation = g.cell; g.cell != nil {
+		req.Host = n.hosts[g.epoch%2].GetHost()
+	}
 	return req
 }
 
 func (s networkDelegation) rows(t *testing.T) {
 	var subject network
+	fencing := advertises(t, s.f.Dial, s.tm, capability.AddressFencing)
 	suite := delegationSuite{
-		dial: s.f.Dial, tm: s.tm, acquireVerb: "Commit", releaseVerb: "Withdraw", maxEpoch: s.f.MaxEpoch, restart: s.f.Restart,
+		dial: s.f.Dial, tm: s.tm, acquireVerb: "Commit", releaseVerb: "Withdraw", maxEpoch: s.f.MaxEpoch, restart: s.f.Restart, noAddressFences: !fencing,
 		newSubject: func(t *testing.T) func(*testing.T) delegable {
 			t.Helper()
 			n := s.newNetwork(t)
+			for i := range n.hosts {
+				n.hosts[i] = testHost()
+				if s.f.BindingAt != nil {
+					n.bindings[i] = s.f.BindingAt(t, n.subject, n.hosts[i].GetAddresses()[0])
+				}
+				if !fencing {
+					// Core gives addresses to no other backend.
+					n.hosts[i].Addresses = nil
+				}
+			}
 			subject = n
 			return func(t *testing.T) delegable { return n.verbs(s.client(t)) }
 		},
@@ -370,9 +420,7 @@ func (s networkDelegation) rows(t *testing.T) {
 		})
 
 		t.Run("a restarted backend knows the context of the delegation", func(t *testing.T) {
-			if s.f.Restart == nil {
-				t.Skip("the fixture's Restart is not set")
-			}
+			requireRestart(t, s.f.Restart)
 			sub := suite.subject(t)
 			n, d := subject, sub.give(newDelegation(delegatedBase, delegatedEnd))
 			sub.restart()
@@ -381,43 +429,128 @@ func (s networkDelegation) rows(t *testing.T) {
 			sub.serves(at(d, 11), "after a restart")
 		})
 
-		assess := func(ctx context.Context, cell string, h *corev1alpha1.HostIncarnation) error {
-			_, err := s.client(t).AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{CellUid: cell, Hosts: hostTargets(h)})
-			return err
-		}
-		t.Run("a cell's Commit is judged by the hosts of that cell", func(t *testing.T) {
-			sub, n, d, _ := held(t)
-			sub.mustFence(fenceCall{upTo: 11, cell: ref(d)})
+		// The rows below send a Commit without the assessment the suite's own
+		// calls begin with. fresh is a delegated subject and the Commit of its
+		// cell at 12: nothing of a refused one may stay, or 11 would be stale.
+		fresh := func(t *testing.T) (*delegated, network, *corev1alpha1.Delegation, *networkruntimev1alpha1.CommitRequest) {
+			t.Helper()
+			sub := suite.subject(t)
+			d := sub.give(newDelegation(delegatedBase, delegatedEnd))
 			next := at(d, 12)
 			sub.calls = append(sub.calls, next)
-			req := n.delegatedCommit(next)
-			req.Host = &corev1alpha1.HostIncarnation{Name: unique("host"), Uid: unique("host-uid")}
-			assessSameNamed(t, assess, d.GetCellUid(), req.GetHost())
+			return sub, subject, d, subject.delegatedCommit(next)
+		}
+		commit := func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error {
+			_, err := s.client(t).Commit(t.Context(), req)
+			return err
+		}
+		// changedNothing goes on with the first epoch of d, and then with req.
+		changedNothing := func(t *testing.T, sub *delegated, n network, d *corev1alpha1.Delegation, req *networkruntimev1alpha1.CommitRequest) {
+			t.Helper()
+			sub.serves(at(d, 11), "after the refused Commits")
+			sub.mustFence(fenceCall{upTo: 11, cell: ref(d)})
+			_, err := sub.assess(t.Context(), d.GetCellUid(), n.hosts[:]...)
+			expectOK(t, err, "AssessHosts of the cell")
+			expectOK(t, commit(t, req), "a cell's Commit on a host assessed for it")
+		}
+
+		t.Run("a cell's Commit without its host's name and UID is InvalidArgument", func(t *testing.T) {
+			sub, n, d, req := fresh(t)
+			_, err := sub.assess(t.Context(), d.GetCellUid(), n.hosts[:]...)
+			expectOK(t, err, "AssessHosts of the cell")
+			for _, h := range nameless() {
+				bad := proto.CloneOf(req)
+				bad.Host = h
+				expectCode(t, commit(t, bad), codes.InvalidArgument, "a cell's Commit for host {"+h.String()+"}")
+			}
+			changedNothing(t, sub, n, d, req)
+		})
+
+		t.Run("a cell's Commit on a host not assessed for that cell is Unavailable", func(t *testing.T) {
+			sub, n, d, req := fresh(t)
+			expectCode(t, commit(t, req), codes.Unavailable, "a cell's Commit on a host nobody asked about")
+			for _, other := range []string{unique("cell"), ""} {
+				_, err := sub.assess(t.Context(), other, n.hosts[:]...)
+				expectOK(t, err, "AssessHosts of another caller")
+				expectCode(t, commit(t, req), codes.Unavailable, "a cell's Commit on a host only another caller asked about")
+			}
+			changedNothing(t, sub, n, d, req)
+		})
+
+		t.Run("a restarted backend waits for the hosts of a cell, for its Commit alone", func(t *testing.T) {
+			requireRestart(t, s.f.Restart)
+			sub, n, d, req := fresh(t)
+			held := at(d, 11)
+			sub.serves(held, "of the cell")
+			sub.restart()
+			// A host that is lost by now is fenced all the same.
+			sub.mustFence(fenceCall{upTo: 11, cell: ref(d), addresses: n.hosts[1].GetAddresses()})
+			sub.mustRelease(held)
+			expectCode(t, commit(t, req), codes.Unavailable, "a cell's Commit after a restart")
+			_, err := sub.assess(t.Context(), d.GetCellUid(), n.hosts[:]...)
+			expectOK(t, err, "AssessHosts of the cell")
+			expectOK(t, commit(t, req), "a cell's Commit on a host assessed after the restart")
+		})
+
+		t.Run("a cell's Commit on an earlier incarnation of its host is STALE_HOST_INCARNATION", func(t *testing.T) {
+			sub, n, d, req := fresh(t)
+			now := proto.CloneOf(n.hosts[0])
+			now.Host.Uid = unique("host-uid")
+			_, err := sub.assess(t.Context(), d.GetCellUid(), now)
+			expectOK(t, err, "AssessHosts of the cell")
+			expectRefused(t, commit(t, req), eristatus.ReasonStaleHostIncarnation, "a cell's Commit on an earlier incarnation")
+		})
+
+		t.Run("a cell's Commit with the binding of another cell's host is CONFLICT", func(t *testing.T) {
+			switch {
+			case s.f.BindingAt != nil && fencing:
+			case fencing && len(s.newNetwork(t).bindings[0]) > 0:
+				t.Fatalf("the backend advertises %s and has bindings, so the fixture's BindingAt is required", capability.Delegation)
+			default:
+				t.Skip("the backend's bindings are empty, or it is given no address to hold them against")
+			}
+			sub, n, d, req := fresh(t)
+			foreign := testHost()
+			_, err := sub.assess(t.Context(), unique("cell"), foreign)
+			expectOK(t, err, "AssessHosts of the other cell")
+			_, err = sub.assess(t.Context(), d.GetCellUid(), n.hosts[:]...)
+			expectOK(t, err, "AssessHosts of the cell")
+			bad := proto.CloneOf(req)
+			bad.Binding = s.f.BindingAt(t, n.subject, foreign.GetAddresses()[0])
+			expectReason(t, commit(t, bad), eristatus.ReasonConflict, "a cell's Commit at another cell's host")
+			changedNothing(t, sub, n, d, req)
+		})
+
+		t.Run("a cell's Commit is judged by the hosts of that cell", func(t *testing.T) {
+			sub, n, d, req := fresh(t)
+			assessSameNamed(t, sub, d.GetCellUid(), n.hosts[0])
 			for range 2 {
-				_, err := s.client(t).Commit(t.Context(), req)
-				expectOK(t, err, "a cell's Commit on a host whose name other callers' hosts have too")
+				expectOK(t, commit(t, req), "a cell's Commit on a host whose name other callers' hosts have too")
 			}
 		})
 	})
 }
 
-func hostTargets(h *corev1alpha1.HostIncarnation) []*corev1alpha1.HostTarget {
-	return []*corev1alpha1.HostTarget{{Host: h, Addresses: []string{"192.0.2.20", "2001:db8::20"}}}
+// nameless are hosts a cell's call must not name.
+func nameless() []*corev1alpha1.HostIncarnation {
+	return []*corev1alpha1.HostIncarnation{nil, {}, {Name: unique("host")}, {Uid: unique("host-uid")}}
 }
 
 // assessSameNamed asks about host own for cell, and then for another cell and
 // for central about another host of its name. It skips the row on a backend
 // that assesses no hosts.
-func assessSameNamed(t *testing.T, assess func(ctx context.Context, cell string, h *corev1alpha1.HostIncarnation) error, cell string, own *corev1alpha1.HostIncarnation) {
+func assessSameNamed(t *testing.T, sub *delegated, cell string, own *corev1alpha1.HostTarget) {
 	t.Helper()
-	switch err := assess(t.Context(), cell, own); {
+	switch _, err := sub.assess(t.Context(), cell, own); {
 	case isUnimplemented(err):
 		t.Skip("the backend does not implement AssessHosts")
 	default:
 		expectOK(t, err, "AssessHosts of the cell")
 	}
 	for _, other := range []string{unique("cell"), ""} {
-		h := &corev1alpha1.HostIncarnation{Name: own.GetName(), Uid: unique("host-uid")}
-		expectOK(t, assess(t.Context(), other, h), "AssessHosts of another caller")
+		h := testHost()
+		h.Host.Name = own.GetHost().GetName()
+		_, err := sub.assess(t.Context(), other, h)
+		expectOK(t, err, "AssessHosts of another caller")
 	}
 }

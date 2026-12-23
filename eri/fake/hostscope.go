@@ -205,16 +205,38 @@ func (b *Bindings) Assessed(cellUID string) []*corev1alpha1.HostTarget {
 }
 
 // admitCell judges the host of a cell's call by that cell's own hosts:
-// STALE_HOST_INCARNATION if the cell has another incarnation of it. A call
-// without a host, or of one it was not asked about yet, passes.
+// STALE_HOST_INCARNATION if the cell has another incarnation of it. A call of
+// one it was not asked about passes: see admitCommit.
 func (b *Bindings) admitCell(ref *corev1alpha1.DelegationRef, host *corev1alpha1.HostIncarnation) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	known := b.assessed[ref.GetCellUid()][host.GetName()]
-	if ref == nil || host == nil || known == nil || known.GetHost().GetUid() == host.GetUid() {
+	if ref == nil || known == nil || known.GetHost().GetUid() == host.GetUid() {
 		return nil
 	}
 	return eristatus.New(codes.FailedPrecondition, eristatus.ReasonStaleHostIncarnation, "host %s is incarnation %s now, not %s", host.GetName(), known.GetHost().GetUid(), host.GetUid())
+}
+
+// admitCommit is admitCell for a Commit. Its binding names where the host is,
+// and only what was assessed can say whether that is so: a host the process was
+// not asked about for the cell is Unavailable. at is the address the binding
+// names, "" if the fake cannot tell.
+func (b *Bindings) admitCommit(ref *corev1alpha1.DelegationRef, host *corev1alpha1.HostIncarnation, at string) error {
+	if ref == nil {
+		return nil
+	}
+	if err := b.admitCell(ref, host); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch known := b.assessed[ref.GetCellUid()][host.GetName()]; {
+	case known == nil:
+		return status.Errorf(codes.Unavailable, "host %s of the cell was not assessed yet", host.GetName())
+	case at != "" && !slices.Contains(known.GetAddresses(), at):
+		return eristatus.Conflict("the binding's address %s is none of host %s", at, host.GetName())
+	}
+	return nil
 }
 
 // restart forgets what a process keeps in memory only.

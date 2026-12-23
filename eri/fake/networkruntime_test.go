@@ -5,6 +5,7 @@ package fake_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -20,8 +21,18 @@ import (
 
 func TestNetworkRuntimeConformance(t *testing.T) {
 	f := fake.NewNetworkRuntime()
+	f.ShowAddressFences()
+	f.ReadBindings(func(binding []byte) string {
+		if address, ok := strings.CutPrefix(string(binding), "at/"); ok {
+			return address
+		}
+		return ""
+	})
 	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{
-		Dial:          dialer(fake.Serve(t, f.Register)),
+		Dial: dialer(fake.Serve(t, f.Register)),
+		BindingAt: func(_ *testing.T, _ *corev1alpha1.NetworkSubject, address string) []byte {
+			return []byte("at/" + address)
+		},
 		NewContext:    fakeNetworkContext,
 		SourceBinding: func(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte { return []byte("source/" + s.GetMachineId()) },
 		TargetBinding: func(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte { return []byte("target/" + s.GetMachineId()) },
@@ -44,7 +55,19 @@ func TestNetworkRuntimeConformanceWithoutDelegation(t *testing.T) {
 // NetworkPlugin answers no binding passes the suite as it is.
 func TestNetworkRuntimeConformanceWithoutBindings(t *testing.T) {
 	f := fake.NewNetworkRuntime()
-	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext})
+	f.ShowAddressFences()
+	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
+		Restart: func(*testing.T) { f.Restart() }})
+	expectClean(t, f)
+}
+
+// TestNetworkRuntimeConformanceWithoutAddressFencing: the rows on addresses do
+// not run, and the others need none.
+func TestNetworkRuntimeConformanceWithoutAddressFencing(t *testing.T) {
+	f := fake.NewNetworkRuntime()
+	f.SetCapability(capability.AddressFencing, "")
+	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
+		Restart: func(*testing.T) { f.Restart() }})
 	expectClean(t, f)
 }
 

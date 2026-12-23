@@ -620,7 +620,23 @@ func (f *VolumeRuntime) importsOCI() bool {
 // AssessHosts reports the provider's readiness per host (Hosts), and keeps the
 // hosts apart per cell_uid.
 func (f *VolumeRuntime) AssessHosts(_ context.Context, req *volumeruntimev1alpha1.AssessHostsRequest) (*volumeruntimev1alpha1.AssessHostsResponse, error) {
-	return &volumeruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())}, nil
+	hosts := f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fenced.shown {
+		f.fenced.cutOff(req.GetHosts(), hosts)
+	}
+	return &volumeruntimev1alpha1.AssessHostsResponse{Hosts: hosts}, nil
+}
+
+// ShowAddressFences makes AssessHosts report a host not Ready
+// (OutstandingHostFence) while an address fence cuts one of its addresses off,
+// as a real backend does. By default the fake leaves that to SetReady: core
+// ends no address fence of a volume, so a host once fenced would stay out.
+func (f *VolumeRuntime) ShowAddressFences() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fenced.shown = true
 }
 
 // Unpublished reports whether attachment id was unpublished, and whether

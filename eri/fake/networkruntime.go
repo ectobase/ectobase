@@ -48,6 +48,8 @@ type NetworkRuntime struct {
 	fenced fencedAddresses
 	// missed are the reasons MissHost recorded, by subject.
 	missed map[string]string
+	// addressOf reads a host's address from a binding (ReadBindings).
+	addressOf func(binding []byte) string
 }
 
 // Route is where the fabric sends a subject's traffic: the preferred
@@ -153,6 +155,11 @@ func (f *NetworkRuntime) commit(req *networkruntimev1alpha1.CommitRequest) (*net
 	if err := rec.CheckDelegation(req); err != nil {
 		return nil, err
 	}
+	if req.GetDelegation() != nil {
+		if err := ValidHost(req.GetHost()); err != nil {
+			return nil, err
+		}
+	}
 	mode, err := grantMode(req.GetMode())
 	if err != nil {
 		return nil, err
@@ -172,7 +179,11 @@ func (f *NetworkRuntime) commit(req *networkruntimev1alpha1.CommitRequest) (*net
 		}
 		return &networkruntimev1alpha1.CommitResponse{}, nil
 	}
-	if err := f.Hosts.admitCell(req.GetDelegation(), req.GetHost()); err != nil {
+	at := ""
+	if f.addressOf != nil {
+		at = f.addressOf(req.GetBinding())
+	}
+	if err := f.Hosts.admitCommit(req.GetDelegation(), req.GetHost(), at); err != nil {
 		return nil, err
 	}
 	if err := f.records.store(subj, rec); err != nil {
@@ -396,5 +407,28 @@ func (f *NetworkRuntime) Delegation(subj *corev1alpha1.NetworkSubject) *subject.
 // AssessHosts reports the provider's readiness per host (Hosts), and keeps the
 // hosts apart per cell_uid.
 func (f *NetworkRuntime) AssessHosts(_ context.Context, req *networkruntimev1alpha1.AssessHostsRequest) (*networkruntimev1alpha1.AssessHostsResponse, error) {
-	return &networkruntimev1alpha1.AssessHostsResponse{Hosts: f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())}, nil
+	hosts := f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fenced.shown {
+		f.fenced.cutOff(req.GetHosts(), hosts)
+	}
+	return &networkruntimev1alpha1.AssessHostsResponse{Hosts: hosts}, nil
+}
+
+// ShowAddressFences is VolumeRuntime.ShowAddressFences.
+func (f *NetworkRuntime) ShowAddressFences() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fenced.shown = true
+}
+
+// ReadBindings gives the fake what it cannot know of an opaque binding: the
+// address of the host it was made on, "" if it names none. From then on a
+// cell's Commit is CONFLICT unless that is an address its host was assessed
+// with.
+func (f *NetworkRuntime) ReadBindings(addressOf func(binding []byte) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.addressOf = addressOf
 }
