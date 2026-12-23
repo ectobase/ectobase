@@ -446,7 +446,7 @@ func failoverInstance(ns, name, cell string) *runtimev1alpha1.MachineInstance {
 			Class: runtimev1alpha1.InstanceClass{Name: "one", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
-			CellRef: &runtimev1alpha1.CellObjectReference{Name: cell, UID: types.UID("uid-" + cell)},
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: cell, UID: testenv.CellUID},
 		},
 	}
 }
@@ -787,7 +787,10 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(why).NotTo(BeEmpty(), "the cell still holds execution authority")
 		}).WithTimeout(6 * cellLease).Should(Succeed())
+		id := &runtimev1alpha1.CellIdentity{}
+		Expect(golden.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
 		fresh := failoverInstance(ns.Name, "fresh.e1", goldenName)
+		fresh.Spec.CellRef.UID = id.Spec.ComputeCellRef.UID
 		Expect(golden.Create(ctx, fresh)).To(Succeed())
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}

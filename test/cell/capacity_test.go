@@ -82,7 +82,8 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		host = "cap-h"
 		ns   = "cap"
 	)
-	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
+	// Over a busy disk's slow etcd: see the incarnation specs.
+	short := testenv.CellProcessOptions{LeaseDuration: 6 * time.Second, RenewDeadline: 5 * time.Second, RetryPeriod: 200 * time.Millisecond}
 	mem := func(m string) corev1.ResourceList {
 		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse(m)}
 	}
