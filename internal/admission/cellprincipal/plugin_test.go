@@ -275,6 +275,64 @@ func TestMachineInstance(t *testing.T) {
 	}
 }
 
+// Of an assignment a cell reports besides which execution it runs, by epoch
+// and host, and its own conditions of it; never its record, nor how far the
+// delegation got, which are central's to write there. Of no other instance.
+func TestAssignment(t *testing.T) {
+	p := plugin(valid)
+	assignment := func() *runtimeapi.MachineInstance {
+		i := instance()
+		i.Spec.Role = runtimeapi.RoleAssignment
+		i.Status.Delegation = &runtimeapi.InstanceDelegationStatus{Phase: runtimeapi.DelegationPhaseActive}
+		return i
+	}
+	running := func() *runtimeapi.MachineInstance {
+		i := assignment()
+		i.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 7}
+		return i
+	}
+	cond := func(t string) func(*runtimeapi.MachineInstance) {
+		return func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionFalse})
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		old   func() *runtimeapi.MachineInstance
+		mut   func(*runtimeapi.MachineInstance)
+		admit bool
+	}{
+		{"its first execution", assignment, func(i *runtimeapi.MachineInstance) {
+			i.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 6, HostRef: &runtimeapi.HostReference{Name: "h1", UID: "u1"}}
+		}, true},
+		{"the next", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Epoch = 8 }, true},
+		{"why the cell froze it", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost }, false},
+		{"the cell's record", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Subjects = &runtimeapi.DelegatedSubjects{} }, false},
+		{"no execution any more", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil }, false},
+		{"LocalEpochsAvailable", assignment, cond(runtimev1alpha1.ConditionLocalEpochsAvailable), true},
+		{"LocalRecovery", assignment, cond(runtimev1alpha1.ConditionLocalRecovery), true},
+		{"Ready", assignment, func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
+		{"another condition", assignment, cond(runtimev1alpha1.ConditionLost), false},
+		{"a recovery the cell does itself", assignment, cond(runtimev1alpha1.ConditionRecoveryRequested), false},
+		{"a drain the cell does itself", assignment, cond(runtimev1alpha1.ConditionMigrationRequested), false},
+		{"the same of an undelegated instance", instance, cond(runtimev1alpha1.ConditionMigrationRequested), true},
+		{"the phase", assignment, func(i *runtimeapi.MachineInstance) { i.Status.Delegation.Phase = runtimeapi.DelegationPhaseRevoking }, false},
+		{"an execution of an undelegated instance", instance, func(i *runtimeapi.MachineInstance) {
+			i.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 6}
+		}, false},
+		{"LocalEpochsAvailable of an undelegated instance", instance, cond(runtimev1alpha1.ConditionLocalEpochsAvailable), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := tc.old()
+			cur := old.DeepCopy()
+			tc.mut(cur)
+			if err := validate(p, attrs(cellA, "status", cur, old)); (err == nil) != tc.admit {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+}
+
 func TestGrants(t *testing.T) {
 	p := plugin(valid)
 	na := func() *runtimeapi.NetworkAttachment {

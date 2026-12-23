@@ -276,7 +276,17 @@ func brokerVolumeGrant(old, cur *runtimeapi.VolumeAttachment) error {
 // instanceConditions are the instance conditions a cell reflects.
 var instanceConditions = append([]string{runtimev1alpha1.ConditionDelivered}, runtimev1alpha1.BrokerReflectedConditions...)
 
-// instanceStatus admits the reflected fields of an instance's status.
+// assignmentConditions are those of an assignment: of its execution the
+// reports alone, never RecoveryRequested or MigrationRequested, which ask the
+// cell to act and which central would take for a request to end the whole
+// delegation; and how far the cell can still run the Machine itself, and what a
+// recovery of its waits for.
+var assignmentConditions = []string{runtimev1alpha1.ConditionDelivered, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady,
+	runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery}
+
+// instanceStatus admits the reflected fields of an instance's status; of an
+// assignment also which execution the cell runs (its epoch and its host, never
+// the rest of the cell's record), and the cell's conditions of it.
 func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -286,8 +296,20 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	want.Status.Host, want.Status.State, want.Status.Migration = s.Host, s.State, s.Migration
 	want.Status.HostCapabilities, want.Status.HostMigrationGroup = s.HostCapabilities, s.HostMigrationGroup
 	want.Status.HostDraining, want.Status.HostRef, want.Status.HostAddresses = s.HostDraining, s.HostRef, s.HostAddresses
-	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, s.Conditions, instanceConditions...)
-	return same(want, cur, old, append(fieldallow.ConditionPaths(instanceConditions...),
+	conditions := instanceConditions
+	var paths []fieldpath.Path
+	if old.Spec.Role == runtimeapi.RoleAssignment {
+		conditions = assignmentConditions
+		if e := s.Execution; e != nil {
+			if want.Status.Execution == nil {
+				want.Status.Execution = &runtimeapi.InstanceExecution{}
+			}
+			want.Status.Execution.Epoch, want.Status.Execution.HostRef = e.Epoch, e.HostRef
+			paths = append(paths, fieldallow.Path("status", "execution", "epoch"), fieldallow.Path("status", "execution", "hostRef"))
+		}
+	}
+	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, s.Conditions, conditions...)
+	return same(want, cur, old, append(append(fieldallow.ConditionPaths(conditions...), paths...),
 		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "migration"),
 		fieldallow.Path("status", "hostCapabilities"), fieldallow.Path("status", "hostMigrationGroup"),
 		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostRef"), fieldallow.Path("status", "hostAddresses"))...)
