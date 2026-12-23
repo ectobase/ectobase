@@ -172,15 +172,28 @@ func (DeviceKind) EnumDescriptor() ([]byte, []int) {
 // Then the rules of every call apply (ERI spec §3). Unpublish and
 // Withdraw of an attachment that is the ended delegation's own succeed.
 //
+// A cell's Unpublish or Withdraw under its active delegation always leaves the
+// attachment released for good, also one the backend never saw: a Publish or
+// Commit it overtook is then refused as of any released attachment (CONFLICT).
+// The attachment_id is composed, so a cell may name one a second time with
+// another binding: a grant created again, or a cell restored from a backup.
+// It never moves the attachment. AuthorizeHost of the recorded
+// binding_revision for another host or instance is BINDING_REVISION_CONFLICT,
+// and Commit of a committed attachment with another binding is CONFLICT; what
+// is on record stands.
+//
 // Central's call, while a delegation is active:
 //   - Publish, AuthorizeHost, Commit, Promote: DELEGATED_TO_ANOTHER, at
 //     whatever epoch;
-//   - Fence with up_to_epoch below the delegation's:
-//     DELEGATED_RANGE_NOT_COVERED, which names the end
+//   - Fence with up_to_epoch below base_epoch: as if there were no
+//     delegation, host_addresses included, and the delegation stays as it is.
+//     It is of what came before the range;
+//   - Fence with up_to_epoch at base_epoch or above, but below the
+//     delegation's: DELEGATED_RANGE_NOT_COVERED, which names the end
 //     (eristatus.DelegatedUpToEpoch), and nothing is fenced;
-//   - Fence at or above it ends the delegation: in one durable write the
-//     watermark rises to the Fence's up_to_epoch, every holder up to it is
-//     fenced, and the delegation is ended;
+//   - Fence at or above the delegation's up_to_epoch ends the delegation:
+//     in one durable write the watermark rises to the Fence's up_to_epoch,
+//     every holder up to it is fenced, and the delegation is ended;
 //   - Unpublish or Withdraw with ends_delegation releases the subject
 //     (EndedDelegation).
 //
@@ -292,7 +305,8 @@ func (x *Delegation) GetBaseAttachmentId() string {
 // a Delegate of that volume as well, so the caller takes NotFound as done.
 //
 // While another assignment's delegation is active, a Fence is judged by its
-// up_to_epoch alone (Delegation). A release is OK and changes nothing if that
+// up_to_epoch alone (Delegation); one below that one's base_epoch leaves the
+// record as it is. A release is OK and changes nothing if that
 // one's base_epoch is above up_to_epoch, as this one is over already;
 // otherwise it is DELEGATED_TO_ANOTHER, and the caller must Fence.
 type EndedDelegation struct {

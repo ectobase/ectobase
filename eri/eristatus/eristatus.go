@@ -94,9 +94,10 @@ const (
 	// DELEGATED_TO_ANOTHER: an active delegation is on record and the call is
 	// not made under it: another cell's or assignment's, or central's own. It
 	// does not say whose.
-	// DELEGATED_RANGE_NOT_COVERED: central's Fence ends below the active
-	// delegation; nothing was fenced. DelegatedUpToEpoch is the end a Fence
-	// must reach.
+	// DELEGATED_RANGE_NOT_COVERED: central's Fence ends within the active
+	// delegation, at its base_epoch or above but short of its end; nothing was
+	// fenced. DelegatedUpToEpoch is the end a Fence must reach. One that ends
+	// below base_epoch is answered as without a delegation.
 	// DELEGATED_RANGE_EXCEEDED: a cell's call above the epochs its delegation
 	// has for it (DelegatedUpToEpoch): the range is used up, and only a new
 	// delegation has more.
@@ -195,8 +196,8 @@ func DelegatedToAnother(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonDelegatedToAnother, format, args...)
 }
 
-// DelegatedRangeNotCovered refuses central's Fence that ends below the
-// active delegation, whose last epoch is upTo.
+// DelegatedRangeNotCovered refuses central's Fence that ends within the
+// active delegation, short of its last epoch, upTo.
 func DelegatedRangeNotCovered(upTo int64, format string, args ...any) error {
 	return newWith(codes.FailedPrecondition, ReasonDelegatedRangeNotCovered, upToEpoch(upTo), format, args...)
 }
