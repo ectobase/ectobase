@@ -35,7 +35,8 @@
 // NetworkPlugin (NewContext again gets no attachment id or epoch).
 // SourceBinding and TargetBinding give an attachment's binding on each of two
 // hosts for Commit; a provider whose NetworkPlugin answers none leaves them
-// out.
+// out. MaxEpoch is the highest epoch the backend orders, and Restart restarts
+// it for the row that checks what a delegation leaves on record.
 //
 // [VolumePluginFixture]: Dial and NewConnection (required) reach the server and
 // build a connection to a volume the host can stage. The suite chooses the
@@ -50,7 +51,7 @@
 // the volumes the suite creates. Source, OtherSource, OversizedSource,
 // UnpullableSource and InvalidSource enable the import rows (each row is
 // skipped without the source it needs); Eventually and PollInterval bound an
-// import.
+// import. Restart is as for NetworkRuntime.
 //
 // [KeyManagementFixture]: Dial and NewKeyID (required) reach the server and
 // name a key-encryption key the provider can wrap with.
@@ -75,6 +76,15 @@
 // of one call, and a delayed copy of an earlier call, sent after the call
 // that released or superseded what it sets up, never recreates it.
 //
+// The delegation rows run on both backend services, when the endpoint reports
+// eri.ectobase.dev/delegation, and need nothing from the fixture. They check
+// what the backend answers from its record of the delegation: Delegate, a
+// cell's calls and central's. Without the capability one row checks that
+// Delegate is Unimplemented, and the others are skipped. Two things a backend
+// cannot check are not rows, but the provider process's: that a call comes from
+// the cell it names, and that a cell fences and authorizes only addresses of
+// its own hosts.
+//
 // Subtests use unique subject ids, so one long-lived server can serve them
 // all. Failures name the expected reason.
 //
@@ -87,7 +97,9 @@
 // runs after the row, with its own deadline (the longer of 10s and the
 // fixture's CallTimeout), and a cleanup call that fails (other than with
 // NotFound) fails the row, so a leak against a real backend surfaces. A row
-// that is interrupted (e.g. the test binary times out) can still leak.
+// that is interrupted (e.g. the test binary times out) can still leak. A
+// NetworkRuntime keeps a small record of every subject that was delegated, by
+// contract; the suite cannot remove those.
 //
 // # Running the suites
 //
@@ -270,6 +282,10 @@ func expectReason(t *testing.T, err error, want, what string) {
 		t.Fatalf("%s: expected ERI reason %s, got %q (err: %v)", what, want, got, err)
 	}
 }
+
+// isUnimplemented reports whether err is what a server without the method
+// answers.
+func isUnimplemented(err error) bool { return status.Code(err) == codes.Unimplemented }
 
 // expectOK fails the test if err is not nil.
 func expectOK(t *testing.T, err error, what string) {

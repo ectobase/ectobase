@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/conformance"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -24,7 +25,18 @@ func TestNetworkRuntimeConformance(t *testing.T) {
 		NewContext:    fakeNetworkContext,
 		SourceBinding: func(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte { return []byte("source/" + s.GetMachineId()) },
 		TargetBinding: func(_ *testing.T, s *corev1alpha1.NetworkSubject) []byte { return []byte("target/" + s.GetMachineId()) },
+		MaxEpoch:      fake.MaxNetworkEpoch,
+		Restart:       func(*testing.T) { f.Restart() },
 	})
+	expectClean(t, f)
+}
+
+// TestNetworkRuntimeConformanceWithoutDelegation: a provider without the
+// capability refuses Delegate and passes the rest.
+func TestNetworkRuntimeConformanceWithoutDelegation(t *testing.T) {
+	f := fake.NewNetworkRuntime()
+	f.SetCapability(capability.Delegation, "")
+	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext})
 	expectClean(t, f)
 }
 

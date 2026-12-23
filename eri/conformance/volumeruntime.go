@@ -80,6 +80,10 @@ type VolumeRuntimeFixture struct {
 	// credential for attachmentID. The rows that check that a credential is
 	// revoked do so only with it.
 	CredentialWorks func(t *testing.T, attachmentID string, credential []byte) bool
+	// Restart restarts the backend's process on the same storage and returns
+	// once it serves again; the suite dials again after it. The row that
+	// checks that a delegation outlives the process is skipped without it.
+	Restart func(t *testing.T)
 	// Eventually bounds how long an import may take to reach READY or
 	// FAILED. Default: DefaultEventually.
 	Eventually time.Duration
@@ -97,7 +101,9 @@ var IncidentScopes = []string{"Volume", "Host", "Provider"}
 // and Fence fences. With a Source, it also checks that CreateVolume imports
 // asynchronously and idempotently, and that Publish waits for READY. The
 // AuthorizeHost rows check that a credential is issued for one host binding
-// at a time, and never by Publish.
+// at a time, and never by Publish. The delegation rows run against a backend
+// that reports the delegation capability; one that does not must refuse
+// Delegate.
 func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	required(t, "VolumeRuntimeFixture", "Dial", f.Dial == nil)
 	tm := newTiming(f.CallTimeout, f.Eventually, f.PollInterval, 0)
@@ -593,6 +599,11 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 			return err
 		},
 	})
+
+	volumeDelegation{
+		f: f, tm: tm, client: client,
+		createReq: func(id string) *volumeruntimev1alpha1.CreateVolumeRequest { return createReq(id, size) },
+	}.rows(t)
 }
 
 func publishReq(id, volumeID string, epoch int64, mode corev1alpha1.GrantMode) *volumeruntimev1alpha1.PublishRequest {

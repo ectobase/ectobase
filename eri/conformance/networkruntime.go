@@ -31,13 +31,38 @@ type NetworkRuntimeFixture struct {
 	// epochs with SourceBinding's and even epochs with TargetBinding's, as a
 	// machine moving between two hosts would. Default: the empty binding.
 	SourceBinding, TargetBinding func(t *testing.T, subject *corev1alpha1.NetworkSubject) []byte
+	// MaxEpoch is the highest epoch the backend can order, if that is below
+	// 2^63-1: a Delegate above it is InvalidArgument. Not checked at 0.
+	MaxEpoch int64
+	// Restart restarts the backend's process on the same storage and returns
+	// once it serves again; the suite dials again after it. The row that
+	// checks that a delegation outlives the process is skipped without it.
+	Restart func(t *testing.T)
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
 
+// network is a subject with what its attachments commit: their context, and
+// their binding on each host, by the parity of the epoch.
+type network struct {
+	subject  *corev1alpha1.NetworkSubject
+	context  []byte
+	bindings [2][]byte
+}
+
+// commitReq commits attachment id at epoch in mode, with the binding of the
+// host the epoch's parity picks.
+func (n network) commitReq(id string, epoch int64, mode corev1alpha1.GrantMode) *networkruntimev1alpha1.CommitRequest {
+	return &networkruntimev1alpha1.CommitRequest{
+		AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode, Context: n.context,
+		Binding: n.bindings[epoch%2],
+	}
+}
+
 // NetworkRuntime checks a NetworkRuntime endpoint against ERI spec §3, as
 // revised by §7. It is backend tier: Commit acquires, Withdraw cleans up, and
-// Fence fences.
+// Fence fences. The delegation rows run against a backend that reports the
+// delegation capability; one that does not must refuse Delegate.
 func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	required(t, "NetworkRuntimeFixture", "Dial", f.Dial == nil)
 	required(t, "NetworkRuntimeFixture", "NewContext", f.NewContext == nil)
@@ -48,13 +73,6 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	client := func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient {
 		return networkruntimev1alpha1.NewNetworkRuntimeClient(connect(t, f.Dial, tm.call))
 	}
-	// network is a subject with what its attachments commit: their context,
-	// and their binding on each host, by the parity of the epoch.
-	type network struct {
-		subject  *corev1alpha1.NetworkSubject
-		context  []byte
-		bindings [2][]byte
-	}
 	newNetwork := func(t *testing.T) network {
 		n := network{subject: newNetworkSubject()}
 		n.context = f.NewContext(t, n.subject)
@@ -64,14 +82,6 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 			}
 		}
 		return n
-	}
-	// commitReq commits attachment id at epoch in mode, with the binding of
-	// the host the epoch's parity picks.
-	commitReq := func(n network, id string, epoch int64, mode corev1alpha1.GrantMode) *networkruntimev1alpha1.CommitRequest {
-		return &networkruntimev1alpha1.CommitRequest{
-			AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode, Context: n.context,
-			Binding: n.bindings[epoch%2],
-		}
 	}
 	commit := func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error {
 		t.Helper()
@@ -85,7 +95,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	}
 
 	t.Run("Commit with the same binding is idempotent", func(t *testing.T) {
-		req := commitReq(newNetwork(t), unique("att"), 1, active)
+		req := newNetwork(t).commitReq(unique("att"), 1, active)
 		expectOK(t, commit(t, req), "Commit")
 		expectOK(t, commit(t, req), "repeated Commit")
 	})
@@ -101,7 +111,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		// know the address behind a binding. The addresses are documentation
 		// ones (RFC 5737, RFC 3849), so fencing them cuts off no real host.
 		n := newNetwork(t)
-		expectOK(t, commit(t, commitReq(n, unique("att"), 1, active)), "Commit")
+		expectOK(t, commit(t, n.commitReq(unique("att"), 1, active)), "Commit")
 		c := client(t)
 		cleanup(t, tm, func(ctx context.Context) error {
 			_, err := c.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject})
@@ -111,7 +121,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 			Subject: n.subject, UpToEpoch: 1, Reason: "HostLost", HostAddresses: []string{"192.0.2.10", "2001:db8::10"},
 		})
 		expectOK(t, err, "Fence with host_addresses")
-		expectReason(t, commit(t, commitReq(n, unique("att"), 1, active)), eristatus.ReasonFenced, "Commit at the fenced epoch")
+		expectReason(t, commit(t, n.commitReq(unique("att"), 1, active)), eristatus.ReasonFenced, "Commit at the fenced epoch")
 	})
 
 	grantRows(t, grants[network]{
@@ -120,7 +130,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		releaseVerb: "Withdraw",
 		newSubject:  newNetwork,
 		acquire: func(t *testing.T, n network, id string, epoch int64, mode corev1alpha1.GrantMode) error {
-			return commit(t, commitReq(n, id, epoch, mode))
+			return commit(t, n.commitReq(id, epoch, mode))
 		},
 		release: func(t *testing.T, n network, id string, epoch int64) error {
 			_, err := client(t).Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: id, Subject: n.subject, Epoch: epoch})
@@ -144,4 +154,6 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 			return err
 		},
 	})
+
+	networkDelegation{f: f, tm: tm, client: client, newNetwork: newNetwork}.rows(t)
 }

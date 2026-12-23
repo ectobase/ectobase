@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/conformance"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
@@ -69,6 +70,7 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime) {
 		CredentialWorks: func(_ *testing.T, id string, credential []byte) bool {
 			return f.CheckCredential(id, credential) == nil
 		},
+		Restart:      func(*testing.T) { f.Restart() },
 		Eventually:   5 * time.Second,
 		PollInterval: 20 * time.Millisecond,
 	})
@@ -323,6 +325,15 @@ func TestVolumeRuntimeAdvertisesOCIDisk(t *testing.T) {
 func TestVolumeRuntimeConformanceWithoutSources(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	f.SetCapability("eri.ectobase.dev/volume-sources", "")
+	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
+	expectClean(t, f)
+}
+
+// TestVolumeRuntimeConformanceWithoutDelegation: a provider without the
+// capability refuses Delegate and passes the rest.
+func TestVolumeRuntimeConformanceWithoutDelegation(t *testing.T) {
+	f := fake.NewVolumeRuntime()
+	f.SetCapability(capability.Delegation, "")
 	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register))})
 	expectClean(t, f)
 }
