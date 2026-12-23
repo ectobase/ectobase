@@ -47,23 +47,12 @@ type delegated struct {
 	eth0                                          *runtimev1alpha1.NetworkAttachment
 }
 
-// deliverDelegated has the broker deliver web's assignment, not yet Active,
-// and its grants, not yet Ready, and the controller manager hold the copy.
-func deliverDelegated(ctx context.Context, c *testenv.Cell) *delegated {
-	GinkgoHelper()
-	d := deliverToScheduler(ctx, c)
-	d.scheduler = clientFor(c.Fenced(context.Background(), c.SchedulerConfig(), policy.GroupCellScheduler))
-	return d
-}
-
-// deliverToScheduler is deliverDelegated on a cell whose scheduler runs: the
-// spec has no client of its identity, which would take its tenure.
-func deliverToScheduler(ctx context.Context, c *testenv.Cell) *delegated {
+// deliverCopies has the broker deliver web's assignment, not yet Active, as
+// change leaves it, and its grants, not yet Ready. It takes nobody's tenure.
+func deliverCopies(ctx context.Context, c *testenv.Cell, change ...func(*runtimev1alpha1.MachineInstance)) *delegated {
 	GinkgoHelper()
 	d := &delegated{c: c, ns: "ecto-" + uuidShort(), machineUID: "m-" + uuidShort(), central: "c-" + uuidShort(),
-		admin: cellAdmin(c), broker: clientFor(c.BrokerConfig()),
-		manager: clientFor(c.Fenced(context.Background(), c.ControllerManagerConfig(), policy.GroupCellControllerManager)),
-		pool:    clientFor(c.ProviderConfig(ssd)), evpn: clientFor(c.ProviderConfig(evpn))}
+		admin: cellAdmin(c), broker: clientFor(c.BrokerConfig()), pool: clientFor(c.ProviderConfig(ssd)), evpn: clientFor(c.ProviderConfig(evpn))}
 	cellRef := &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"}
 	d.asg = &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: "web.e5", Labels: d.labels(5, runtimev1alpha1.LabelCentralUID, d.central)},
 		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID(d.machineUID)}, Epoch: 5,
@@ -72,6 +61,9 @@ func deliverToScheduler(ctx context.Context, c *testenv.Cell) *delegated {
 				corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")}},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e5.eth0"}},
 			Volumes:    []runtimev1alpha1.InstanceVolume{{Name: "disk", AttachmentName: "web.e5.disk"}}}}
+	for _, c := range change {
+		c(d.asg)
+	}
 	Expect(d.broker.Create(ctx, d.asg)).To(Succeed())
 	d.disk = &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: "web.e5.disk", OwnerReferences: controllerRef(d.asg),
 		Labels: d.labels(5, runtimev1alpha1.LabelCentralUID, "c-disk", storagev1alpha1.LabelVolumeUID, "v1", storagev1alpha1.LabelVolumePool, "ssd")},
@@ -86,6 +78,23 @@ func deliverToScheduler(ctx context.Context, c *testenv.Cell) *delegated {
 			CellRef: cellRef, Epoch: 5, Mode: runtimev1alpha1.GrantModeActive, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: evpn, UID: "plugin-uid"},
 			Delegation: &runtimev1alpha1.EpochDelegation{UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs}}}
 	Expect(d.broker.Create(ctx, d.eth0)).To(Succeed())
+	return d
+}
+
+// deliverDelegated is deliverCopies, and the controller manager holds the copy.
+func deliverDelegated(ctx context.Context, c *testenv.Cell) *delegated {
+	GinkgoHelper()
+	d := deliverToScheduler(ctx, c)
+	d.scheduler = clientFor(c.Fenced(context.Background(), c.SchedulerConfig(), policy.GroupCellScheduler))
+	return d
+}
+
+// deliverToScheduler is deliverDelegated on a cell whose scheduler runs: the
+// spec has no client of its identity, which would take its tenure.
+func deliverToScheduler(ctx context.Context, c *testenv.Cell) *delegated {
+	GinkgoHelper()
+	d := deliverCopies(ctx, c)
+	d.manager = clientFor(c.Fenced(context.Background(), c.ControllerManagerConfig(), policy.GroupCellControllerManager))
 	controllerutil.AddFinalizer(d.asg, runtimev1alpha1.FinalizerDelegation)
 	Expect(d.manager.Update(ctx, d.asg)).To(Succeed())
 	return d

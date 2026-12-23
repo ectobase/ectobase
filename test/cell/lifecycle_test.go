@@ -1,0 +1,664 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// The cell lifecycle controller on a real cell-apiserver, with everything
+// around it played (lifecycle_standins_test.go). Central is away throughout:
+// nobody but the broker's stand-in writes a copy, and only where a spec says
+// so. Every round checks storage exclusion (lab.check).
+var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)", Ordered, ContinueOnFailure, func() {
+	var cc *testenv.Cell
+	BeforeAll(func() {
+		cc = testenv.StartCell(testenv.WithFaults())
+		cc.GrantAuthority(context.Background())
+	})
+
+	policyOf := func(p runtimev1alpha1.RecoveryPolicy) func(*runtimev1alpha1.MachineInstance) {
+		return func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: p}
+		}
+	}
+
+	It("starts the first execution once the delegation is Active and every grant Ready", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 1)
+		m := l.deliver(ctx)
+		notYet := func(why string) {
+			GinkgoHelper()
+			l.settle(ctx)
+			Expect(m.assignment(ctx).Status.Execution).To(BeNil(), why)
+			Expect(m.executions(ctx)).To(BeEmpty(), why)
+		}
+		phase := func(p runtimev1alpha1.GrantPhase) {
+			GinkgoHelper()
+			Expect(writeStatus(ctx, m.delegated, m.broker, m.disk, func(g *runtimev1alpha1.VolumeAttachment) { g.Status.Phase = p })).To(Succeed())
+		}
+		phase(runtimev1alpha1.GrantPhasePending)
+		notYet("the disk's grant is not Ready")
+
+		phase(runtimev1alpha1.GrantPhaseReady)
+		h := l.starts(ctx, m, 6)
+		l.settle(ctx)
+		asg := m.assignment(ctx)
+		Expect(asg.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
+		want := record(1)
+		want.HostRef = &runtimev1alpha1.HostReference{Name: h.name, UID: h.uid}
+		Expect(asg.Status.Execution).To(Equal(want))
+		Expect(meta.IsStatusConditionTrue(asg.Status.Conditions, runtimev1alpha1.ConditionLocalEpochsAvailable)).To(BeTrue())
+		Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.8"))
+		Expect(m.answers).To(BeEmpty(), "no backend refused anything")
+	})
+
+	It("starts nothing for a delegation that is not Active", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 1)
+		m := l.deliver(ctx)
+		m.revoke(ctx)
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution).To(BeNil())
+		Expect(m.assignment(ctx).Finalizers).To(BeEmpty())
+	})
+
+	It("moves the Machine off a lost host, and stands by when that returns with the old VM", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		l.lose(ctx, old)
+		now := l.starts(ctx, m, 7)
+		Expect(now).NotTo(Equal(old))
+		l.settle(ctx)
+
+		By("the Fence: the lost host's addresses, which stand while its grants do")
+		fences := m.fences(ctx)
+		Expect(fences).To(HaveLen(1))
+		Expect(fences[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+		Expect(fences[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
+		Expect(fences[0].Finalizers).To(ContainElement(lifecycle.FinalizerRelease))
+		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{old.ip}))
+		Expect(m.lifted).To(BeEmpty())
+
+		By("the old VM: it runs on, without its disk")
+		Expect(l.runs(m, 6)).To(Equal(old))
+		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+		Expect(m.volumes.Usable("c-disk.9")).To(BeTrue())
+
+		By("the host is back: its VM stops, its grants go, and the Fence is let go")
+		old.away = false
+		l.settle(ctx)
+		Expect(l.runs(m, 6)).To(BeNil())
+		Expect(l.runs(m, 7)).To(Equal(now))
+		Expect(m.executions(ctx)).To(HaveLen(1))
+		Expect(m.volumeGrants(ctx)).To(HaveLen(1))
+		Expect(m.networkGrants(ctx)).To(HaveLen(1))
+		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(BeEmpty())
+		Expect(m.lifted).To(Equal([]string{"web.e6"}))
+		Expect(m.answers).To(BeEmpty(), "every step was in order: no backend had to refuse one")
+
+		By("another loss: exactly that host's addresses")
+		l.setLost(ctx, old, metav1.ConditionFalse)
+		l.lose(ctx, now)
+		l.starts(ctx, m, 8)
+		l.settle(ctx)
+		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{now.ip}))
+	})
+
+	It("lets a lost host go once an operator deletes it", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 2)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		old.away = true
+		Expect(l.admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: old.name}})).To(Succeed())
+		l.starts(ctx, m, 7)
+		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(BeEmpty(), "nobody can say any more what they were")
+	})
+
+	DescribeTable("leaves an epoch whose host lives, without cutting the host off",
+		func(ctx SpecContext, reason runtimev1alpha1.FenceReason, lose func(context.Context, *lab, *labMachine)) {
+			l := newLab(ctx, cc, 2)
+			m := l.deliver(ctx)
+			l.starts(ctx, m, 6)
+			lose(ctx, l, m)
+			l.starts(ctx, m, 7)
+			Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(reason))
+			Expect(m.fences(ctx)[0].Spec.HostAddresses).To(BeEmpty())
+			l.settle(ctx)
+			Expect(m.executions(ctx)).To(HaveLen(1))
+			Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.9"))
+		},
+		Entry("its VM terminated for good", runtimev1alpha1.FenceReasonTerminated, func(ctx context.Context, l *lab, m *labMachine) {
+			l.asks(ctx, m, runtimev1alpha1.ReasonTerminated)
+		}),
+		Entry("its computelet found another binding", runtimev1alpha1.FenceReasonBindingChanged, func(ctx context.Context, l *lab, m *labMachine) {
+			l.asks(ctx, m, runtimev1alpha1.ReasonBindingChanged)
+		}),
+		Entry("somebody deleted the execution, which is made again and never gets the grants", runtimev1alpha1.FenceReasonBindingChanged,
+			func(ctx context.Context, _ *lab, m *labMachine) {
+				Expect(m.admin.Delete(ctx, m.current(ctx))).To(Succeed())
+			}),
+		Entry("the volume is bound at that revision to another", runtimev1alpha1.FenceReasonBindingChanged, func(ctx context.Context, _ *lab, m *labMachine) {
+			Expect(writeStatus(ctx, m.delegated, m.pool, m.volumeGrants(ctx)[0], func(g *runtimev1alpha1.VolumeAttachment) {
+				g.Status.Authorization = nil
+				meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionAuthorized, Status: metav1.ConditionFalse,
+					Reason: runtimev1alpha1.ReasonBindingRevisionConflict})
+			})).To(Succeed())
+		}),
+		Entry("the network has another holder", runtimev1alpha1.FenceReasonBindingChanged, func(ctx context.Context, _ *lab, m *labMachine) {
+			Expect(writeStatus(ctx, m.delegated, m.evpn, m.networkGrants(ctx)[0], func(g *runtimev1alpha1.NetworkAttachment) {
+				meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+					Reason: runtimev1alpha1.ReasonConflict})
+			})).To(Succeed())
+		}),
+	)
+
+	DescribeTable("follows the class's recovery policy",
+		func(ctx SpecContext, policy runtimev1alpha1.RecoveryPolicy, fenced bool) {
+			l := newLab(ctx, cc, 3)
+			m := l.deliver(ctx, policyOf(policy))
+			l.lose(ctx, l.starts(ctx, m, 6))
+			l.settle(ctx)
+			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonAwaitingOperator))
+			if fenced {
+				Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
+			} else {
+				Expect(m.fences(ctx)).To(BeEmpty())
+			}
+		},
+		Entry("Wait: cut off and held", runtimev1alpha1.RecoveryPolicyWait, true),
+		Entry("Manual: only reported", runtimev1alpha1.RecoveryPolicyManual, false),
+	)
+
+	It("moves every Machine when several hosts are lost at once", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 5)
+		for range 5 {
+			l.deliver(ctx)
+		}
+		for _, m := range l.machines {
+			l.starts(ctx, m, 6)
+		}
+		lost := l.hosts[:2]
+		for _, h := range lost {
+			l.lose(ctx, h)
+		}
+		moved := 0
+		l.settle(ctx)
+		for _, m := range l.machines {
+			at := l.runs(m, 7)
+			if at == nil {
+				Expect(lost).NotTo(ContainElement(l.runs(m, 6)))
+				continue
+			}
+			moved++
+			Expect(lost).NotTo(ContainElement(at))
+		}
+		Expect(moved).To(Equal(2), "one per lost host")
+	})
+
+	It("starts no recovery while more than half of the hosts are Lost, and goes on by itself", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		var other *labHost
+		for _, h := range l.hosts {
+			if h != old {
+				other = h
+			}
+		}
+		l.lose(ctx, old)
+		l.lose(ctx, other)
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.FenceReason).To(BeEmpty())
+		Expect(m.fences(ctx)).To(BeEmpty())
+		Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
+
+		By("a host coming back")
+		other.away = false
+		l.setLost(ctx, other, metav1.ConditionFalse)
+		l.starts(ctx, m, 7)
+		l.settle(ctx)
+		Expect(m.why(ctx)).To(BeEmpty())
+	})
+
+	It("waits in a full cell, and starts the execution when there is room", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		l.lose(ctx, l.starts(ctx, m, 6))
+		l.full = true
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(7)))
+		Expect(m.current(ctx).Spec.HostRef).To(BeNil())
+		l.full = false
+		l.starts(ctx, m, 7)
+	})
+
+	It("waits for every enforcer, and says for which", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		m.away[ssd] = true
+		l.lose(ctx, old)
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
+		c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForFence))
+		Expect(c.Message).To(And(ContainSubstring(ssd), Not(ContainSubstring(evpn))))
+
+		By("the host coming back meanwhile: the epoch stays over")
+		old.away = false
+		l.setLost(ctx, old, metav1.ConditionFalse)
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.FenceReason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+		m.away[ssd] = false
+		l.starts(ctx, m, 7)
+		l.settle(ctx)
+		Expect(m.why(ctx)).To(BeEmpty())
+	})
+
+	It("does not bring a Machine back without a disk it had", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		phase := func(p runtimev1alpha1.GrantPhase) {
+			GinkgoHelper()
+			Expect(writeStatus(ctx, m.delegated, m.broker, m.disk, func(g *runtimev1alpha1.VolumeAttachment) { g.Status.Phase = p })).To(Succeed())
+		}
+		phase(runtimev1alpha1.GrantPhasePending)
+		l.lose(ctx, old)
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
+		Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonWaitingForGrants))
+		phase(runtimev1alpha1.GrantPhaseReady)
+		l.starts(ctx, m, 7)
+	})
+
+	// scenario is a whole life: a start, a lost host, a VM that terminates, a
+	// host that returns, and the end.
+	scenario := func(ctx context.Context, l *lab, m *labMachine) {
+		GinkgoHelper()
+		old := l.starts(ctx, m, 6)
+		l.lose(ctx, old)
+		l.starts(ctx, m, 7)
+		old.away = false
+		l.asks(ctx, m, runtimev1alpha1.ReasonTerminated)
+		l.starts(ctx, m, 8)
+		l.settle(ctx)
+		Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.10"))
+		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(BeEmpty())
+		m.revoke(ctx)
+		Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+		l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+		l.settle(ctx)
+		Expect(m.executions(ctx)).To(BeEmpty())
+		Expect(m.volumeGrants(ctx)).To(BeEmpty())
+		Expect(m.networkGrants(ctx)).To(BeEmpty())
+		Expect(m.fences(ctx)).To(BeEmpty())
+		Expect(m.volumes.AttachmentIDs()).To(BeEmpty())
+		Expect(m.standing).To(BeEmpty())
+		Expect(m.answers).To(BeEmpty(), "no backend had to refuse a step")
+	}
+
+	It("goes on after a change of the leader at any write", func(ctx SpecContext) {
+		run := func(dies func(write int) bool) int {
+			l := newLab(ctx, cc, 3)
+			l.dies = dies
+			scenario(ctx, l, l.deliver(ctx))
+			return l.writes
+		}
+		Expect(run(nil)).To(BeNumerically(">", 30), "the writes of the scenario")
+		everyWrite(run)
+	})
+
+	// A create that a leader sent, and that the cell admitted, may commit after
+	// its successor went on, even after everything it belongs to is gone.
+	DescribeTable("clears away what a deposed leader created too late",
+		func(ctx SpecContext, held string, before, meanwhile func(context.Context, *lab, *labMachine), epoch int64) {
+			l := newLab(ctx, cc, 3)
+			m := l.deliver(ctx)
+			before(ctx, l, m)
+			if l.leader == nil {
+				l.elect(ctx)
+			}
+			pause := cc.ArmPause(held)
+			old := l.leader
+			var done chan error
+			for range 30 {
+				done = make(chan error, 1)
+				go func() {
+					_, err := old.Reconcile(ctx, m.request())
+					done <- err
+				}()
+				Eventually(func() bool { return pause.Paused() || len(done) > 0 }).Should(BeTrue())
+				if pause.Paused() {
+					break
+				}
+				Expect(<-done).To(Succeed())
+				l.others(ctx, m)
+			}
+			Expect(pause.Paused()).To(BeTrue(), "the leader never created %s", held)
+
+			l.leader = nil // a successor, which knows nothing of it
+			meanwhile(ctx, l, m)
+			l.settle(ctx)
+			pause.Release()
+			Eventually(done).Should(Receive())
+			l.settle(ctx)
+
+			grants := 0
+			if epoch > 0 {
+				grants = 1
+				Expect(m.executions(ctx)).To(HaveLen(1))
+				Expect(m.executions(ctx)[0].Spec.Epoch).To(Equal(epoch))
+				Expect(m.volumes.AttachmentIDs()).To(ConsistOf(fmt.Sprintf("c-disk.%d", epoch+2)))
+				Expect(m.volumes.Usable(fmt.Sprintf("c-disk.%d", epoch+2))).To(BeTrue())
+			} else {
+				Expect(m.assignment(ctx)).To(BeNil())
+				Expect(m.executions(ctx)).To(BeEmpty())
+				Expect(m.fences(ctx)).To(BeEmpty())
+				Expect(m.volumes.AttachmentIDs()).To(BeEmpty())
+			}
+			Expect(m.volumeGrants(ctx)).To(HaveLen(grants))
+			Expect(m.networkGrants(ctx)).To(HaveLen(grants))
+		},
+		Entry("a grant, once the next epoch runs", "volumeattachments/web.e6.disk", nothing, terminates, int64(7)),
+		Entry("an execution, once the next epoch runs", "machineinstances/web.e6", nothing, terminates, int64(7)),
+		Entry("a grant, once the assignment is gone", "volumeattachments/web.e6.disk", nothing, ends, int64(0)),
+		Entry("an execution, once the assignment is gone", "machineinstances/web.e6", nothing, ends, int64(0)),
+		Entry("a Fence, once the epoch after the next runs", "fences/web.e6", asksForRecovery, func(ctx context.Context, l *lab, m *labMachine) {
+			l.starts(ctx, m, 7)
+			terminatesAt(ctx, l, m, 7)
+		}, int64(8)),
+		Entry("a Fence, once the assignment is gone", "fences/web.e6", asksForRecovery, ends, int64(0)),
+	)
+
+	// The same with the controller manager as it runs, and the real scheduler
+	// and computelets. Only the provider libraries are still played.
+	It("runs in the cell controller manager, in a cell whose authority has run out", func(ctx SpecContext) {
+		own := testenv.StartCell()
+		testenv.SetCellAuthority(ctx, clientFor(own.BrokerConfig()),
+			&runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(-time.Minute).Truncate(time.Second)}})
+		config := testenv.DefaultCellConfiguration()
+		config.HostGracePeriod.Duration = 5 * time.Second
+		testenv.SetCellConfiguration(ctx, cellAdmin(own), config)
+		for _, run := range []func(*testenv.Cell, *runtime.Scheme, testenv.CellProcessOptions) *testenv.Process{testenv.RunCellScheduler, testenv.RunCellControllerManager} {
+			p := run(own, testenv.CellScheme(), testenv.CellProcessOptions{})
+			DeferCleanup(p.Stop)
+		}
+		l := newLab(ctx, own, 0)
+		m := l.deliver(ctx)
+		hosts := []*executionHost{newExecutionHost(own, "p-one", "10.252.0.1"), newExecutionHost(own, "p-two", "10.252.0.2")}
+		for _, h := range hosts {
+			h.volumes.Authority, h.volumes.CheckCredential = m.volumes.Hosts, m.volumes.CheckCredential
+			h.start(ctx, l.admin)
+			DeferCleanup(func() { h.Stop() })
+		}
+		comesTo := func(what string, done func() bool) {
+			GinkgoHelper()
+			Eventually(func() bool {
+				l.check(ctx, m)
+				m.volumePass(ctx)
+				m.networkPass(ctx)
+				l.check(ctx, m)
+				return done()
+			}).WithTimeout(time.Minute).Should(BeTrue(), "%s%s", what, l.dump(ctx))
+		}
+		runsAt := func(epoch int64) (at, other *executionHost) {
+			GinkgoHelper()
+			var x *runtimev1alpha1.MachineInstance
+			comesTo(fmt.Sprintf("it runs at epoch %d", epoch), func() bool {
+				x = m.current(ctx)
+				return x != nil && x.Spec.Epoch == epoch && meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionReady)
+			})
+			at, other = hosts[0], hosts[1]
+			if x.Spec.HostRef.Name != at.name {
+				at, other = other, at
+			}
+			Expect(at.machines(ctx)).To(ContainElement(string(x.UID)))
+			return at, other
+		}
+
+		old, other := runsAt(6)
+		By("its host dying")
+		old.Kill()
+		now, _ := runsAt(7)
+		Expect(now).To(Equal(other))
+		Expect(old.machines(ctx)).To(HaveLen(1), "nobody could stop the VM")
+		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+		Expect(m.volumes.Usable("c-disk.9")).To(BeTrue())
+		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal(old.opts.StorageAddresses))
+
+		By("an operator taking the host back, with the VM on it")
+		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: old.name}}
+		Expect(l.admin.Patch(ctx, lease, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`)))).To(Succeed())
+		old.run()
+		comesTo("the old execution is gone", func() bool { return len(m.executions(ctx)) == 1 && len(m.standing) == 0 })
+		Expect(old.machines(ctx)).To(BeEmpty())
+		Expect(now.machines(ctx)).To(HaveLen(1))
+
+		By("the assignment ending")
+		m.revoke(ctx)
+		Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+		comesTo("the copy is gone", func() bool { return m.assignment(ctx) == nil })
+		Expect(now.machines(ctx)).To(BeEmpty())
+		Expect(m.volumes.AttachmentIDs()).To(BeEmpty())
+	})
+
+	// The execution is created again at an epoch that ran, and the backend
+	// knows the first one's binding.
+	It("leaves an epoch that a cell restored from a backup runs a second time", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 2)
+		m := l.deliver(ctx)
+		snapshot := cc.SnapshotEtcd(ctx)
+		l.starts(ctx, m, 6)
+		cc.RestoreEtcd(ctx, snapshot)
+		l.leader = nil
+		Expect(m.assignment(ctx).Status.Execution).To(BeNil())
+		l.starts(ctx, m, 7)
+		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonBindingChanged))
+		Expect(m.answers).To(HaveKey(eristatus.ReasonBindingRevisionConflict))
+		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+		Expect(m.volumes.Usable("c-disk.9")).To(BeTrue())
+	})
+
+	// The pool says that it cut an epoch off, and did not. Its backend then
+	// refuses the next epoch, which is what keeps the volume at one writer.
+	It("leaves an epoch at which the backend still has the holder before it", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		m.forgetful = true
+		l.lose(ctx, old)
+		l.until(ctx, "the backend refuses the next epoch", func() bool { return m.answers[eristatus.ReasonInUse] > 0 })
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(7)))
+		m.forgetful = false
+		l.starts(ctx, m, 8)
+		f := m.fences(ctx)[slices.IndexFunc(m.fences(ctx), func(f *runtimev1alpha1.Fence) bool { return f.Spec.Epoch == 7 })]
+		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonBindingChanged))
+		Expect(l.runs(m, 7)).To(BeNil())
+		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+		Expect(m.volumes.Usable("c-disk.10")).To(BeTrue())
+	})
+
+	It("fences what a cell restored from a backup forgot, and takes the next epoch", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx)
+		l.full = true
+		l.until(ctx, "the first execution, which waits for a host", func() bool { return len(m.volumeGrants(ctx)) == 1 })
+		snapshot := cc.SnapshotEtcd(ctx)
+		l.full = false
+		old := l.starts(ctx, m, 6)
+		l.lose(ctx, old)
+		l.starts(ctx, m, 7)
+		l.settle(ctx)
+
+		By("the restore: the cell is back before the first bind, and its epochs 6 and 7 are used")
+		cc.RestoreEtcd(ctx, snapshot)
+		clear(m.standing) // every process of the cell starts anew
+		for _, h := range l.hosts {
+			h.away = h == old
+		}
+		l.leader = nil
+		l.lose(ctx, old)
+		l.until(ctx, "an execution at an epoch the backends never had", func() bool { return l.runs(m, 8) != nil })
+		l.settle(ctx)
+		Expect(m.volumes.AttachmentIDs()).To(ContainElement("c-disk.10"))
+		Expect(m.volumes.Usable("c-disk.10")).To(BeTrue())
+		Expect(m.volumes.Usable("c-disk.9")).To(BeFalse())
+		Expect(m.answers).NotTo(BeEmpty())
+	})
+
+	Describe("the end of the assignment", func() {
+		gone := func(ctx context.Context, l *lab, m *labMachine) {
+			GinkgoHelper()
+			l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+			l.settle(ctx)
+			Expect(m.executions(ctx)).To(BeEmpty())
+			Expect(m.volumeGrants(ctx)).To(BeEmpty())
+			Expect(m.networkGrants(ctx)).To(BeEmpty())
+			Expect(m.fences(ctx)).To(BeEmpty())
+			Expect(m.volumes.AttachmentIDs()).To(BeEmpty())
+		}
+
+		It("stops the VM and releases everything, and never raises the epoch", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 2)
+			m := l.deliver(ctx)
+			l.starts(ctx, m, 6)
+			m.revoke(ctx)
+			l.settle(ctx)
+			Expect(l.runs(m, 6)).To(BeNil())
+			asg := m.assignment(ctx)
+			Expect(asg.Status.Execution.Epoch).To(Equal(int64(6)))
+			Expect(asg.Status.Execution.Subjects).To(BeNil())
+			Expect(asg.Finalizers).To(BeEmpty())
+			Expect(m.broker.Delete(ctx, asg)).To(Succeed())
+			gone(ctx, l, m)
+		})
+
+		It("cuts a lost host off, also while more than half of them are Lost", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 3)
+			m := l.deliver(ctx, policyOf(runtimev1alpha1.RecoveryPolicyManual))
+			old := l.starts(ctx, m, 6)
+			for _, h := range l.hosts {
+				l.lose(ctx, h)
+			}
+			m.revoke(ctx)
+			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+			l.settle(ctx)
+			asg := m.assignment(ctx)
+			Expect(asg.Status.Execution.Epoch).To(Equal(int64(6)))
+			Expect(asg.Status.Execution.Subjects).To(BeNil(), "the backends hold nothing any more")
+			Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+			old.away = false
+			gone(ctx, l, m)
+		})
+
+		It("waits for no enforcer that is away, of an epoch it cuts off, once its grants are released", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 3)
+			m := l.deliver(ctx)
+			l.starts(ctx, m, 6)
+			l.asks(ctx, m, runtimev1alpha1.ReasonTerminated)
+			m.away[ssd], m.away[evpn] = true, true
+			l.settle(ctx)
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonWaitingForFence))
+			m.revoke(ctx)
+			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+			l.settle(ctx)
+			Expect(l.runs(m, 6)).To(BeNil(), "the VM stops, whoever is away")
+			Expect(m.why(ctx)).To(BeEmpty())
+			m.away[ssd], m.away[evpn] = false, false
+			gone(ctx, l, m)
+		})
+
+		// The assignment ends right after the write that has the name given, so
+		// that what follows it was never made.
+		DescribeTable("releases a recorded subject whose grant was never made",
+			func(ctx SpecContext, after string) {
+				l := newLab(ctx, cc, 2)
+				m := l.deliver(ctx)
+				written := false
+				l.late = func(verb string, obj client.Object) {
+					written = written || strings.HasPrefix(verb+" "+obj.GetName(), after)
+				}
+				l.dies = func(int) bool { return written }
+				l.until(ctx, "the write "+after, func() bool { return written })
+				l.late, l.dies = nil, nil
+				Expect(m.volumeGrants(ctx)).To(BeEmpty())
+				m.revoke(ctx)
+				Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+				gone(ctx, l, m)
+				Expect(m.volumes.Unpublished("c-disk.8")).To(BeTrue(), "its backend heard of the release")
+			},
+			Entry("after the record", "update status web.e5"),
+			Entry("after the execution", "create web.e6"),
+		)
+	})
+})
+
+// What a spec has happen to a Machine.
+
+func nothing(context.Context, *lab, *labMachine) {}
+
+// asksForRecovery: it runs at its first epoch, and its VM terminates.
+func asksForRecovery(ctx context.Context, l *lab, m *labMachine) {
+	GinkgoHelper()
+	l.starts(ctx, m, 6)
+	l.asks(ctx, m, runtimev1alpha1.ReasonTerminated)
+}
+
+// terminatesAt: its VM terminates at epoch, and it runs at the next.
+func terminatesAt(ctx context.Context, l *lab, m *labMachine, epoch int64) {
+	GinkgoHelper()
+	l.starts(ctx, m, epoch)
+	l.asks(ctx, m, runtimev1alpha1.ReasonTerminated)
+	l.starts(ctx, m, epoch+1)
+}
+
+func terminates(ctx context.Context, l *lab, m *labMachine) {
+	GinkgoHelper()
+	terminatesAt(ctx, l, m, 6)
+}
+
+// ends: central ends the assignment, and the copy goes.
+func ends(ctx context.Context, l *lab, m *labMachine) {
+	GinkgoHelper()
+	m.revoke(ctx)
+	Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+	l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+}
+
+// everyWrite does run with the leader dying at every sixth write, from each of
+// the first six on, so that it dies once after each write there is; and then
+// with it dying after every one.
+func everyWrite(run func(dies func(write int) bool) int) {
+	GinkgoHelper()
+	const apart = 6
+	for first := range apart {
+		By(fmt.Sprintf("the leader changes after the writes %d, %d and so on", first+1, first+1+apart))
+		run(func(write int) bool { return write%apart == (first+1)%apart })
+	}
+	By("the leader changes after every write")
+	run(func(int) bool { return true })
+}

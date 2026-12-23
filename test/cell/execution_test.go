@@ -57,13 +57,18 @@ func newExecutionHost(c *testenv.Cell, name, address string) *executionHost {
 	return h
 }
 
-// start runs the computelet, and returns once the host takes instances.
-func (h *executionHost) start(ctx context.Context, c client.Client) {
-	GinkgoHelper()
+// run runs the computelet.
+func (h *executionHost) run() {
 	o := h.opts
 	o.MachineRuntime = fake.Serve(GinkgoT(), h.rt.Register)
 	o.Plugins = []computelet.PluginEndpoint{{Endpoint: evpn, Conn: fake.Serve(GinkgoT(), h.net.Register)}, {Endpoint: "volumes", Conn: fake.Serve(GinkgoT(), h.volumes.Register)}}
 	h.Computelet = testenv.RunComputelet(o, nil)
+}
+
+// start runs the computelet, and returns once the host takes instances.
+func (h *executionHost) start(ctx context.Context, c client.Client) {
+	GinkgoHelper()
+	h.run()
 	Eventually(func(g Gomega) {
 		rec := &runtimev1alpha1.HostAllocation{}
 		g.Expect(c.Get(ctx, client.ObjectKey{Name: h.name}, rec)).To(Succeed())

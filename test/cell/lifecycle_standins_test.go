@@ -1,0 +1,844 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package cell_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/celllifecycle"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/networkprovider"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// The parts of a cell around the cell lifecycle controller, played for its
+// specs: the provider libraries on the fake backends, the host scheduler and
+// the computelets, each with its own identity on the real cell-apiserver. They
+// do no more than the controller depends on, one pass after the other and never
+// by time, so that every spec runs the same way each time. The real ones take
+// their place in the tests of the whole cell; all of it is in this file.
+
+// lab is a cell with hosts and delegated Machines, and the controller that
+// leads now.
+type lab struct {
+	c        *testenv.Cell
+	admin    client.Client
+	hosts    []*labHost
+	machines []*labMachine
+
+	leader *celllifecycle.Reconciler
+	dead   *bool // the leader is
+	// writes counts those of every leader; dies says whether the leader dies
+	// right after the write of that number.
+	writes int
+	dies   func(write int) bool
+	// late is called before a write is sent, with what it writes.
+	late func(verb string, obj client.Object)
+	// full: the scheduler finds no room.
+	full bool
+}
+
+// labHost is a host. One that is away does nothing, and its VMs run on.
+type labHost struct {
+	name string
+	uid  types.UID
+	ip   string
+	away bool
+	c    client.Client
+	vms  map[types.UID]*labVM // by the UID of their execution
+}
+
+type labVM struct {
+	m     *labMachine
+	epoch int64
+}
+
+// labMachine is a delegated Machine and its two backends.
+type labMachine struct {
+	*delegated
+	volumes  *fake.VolumeRuntime
+	networks *fake.NetworkRuntime
+	// away are the enforcers (ssd, evpn) that do nothing.
+	away map[string]bool
+	// forgetful: the pool reports a Fence Enforced that its backend never got,
+	// and releases nothing.
+	forgetful bool
+	// fencedUpTo is the highest epoch the volume backend was told to fence.
+	fencedUpTo int64
+	// answers are the refusals of the backends, by reason, but for epochs that
+	// have a Fence.
+	answers map[string]int
+	// standing are the network's Fences that were enforced and not lifted.
+	standing map[types.UID]*runtimev1alpha1.Fence
+	lifted   []string
+}
+
+const labContext = "what central's provider prepared for eth0"
+
+func newLab(ctx context.Context, c *testenv.Cell, hosts int) *lab {
+	GinkgoHelper()
+	l := &lab{c: c, admin: cellAdmin(c)}
+	for range hosts {
+		l.addHost(ctx)
+	}
+	DeferCleanup(func(ctx context.Context) {
+		for _, h := range l.hosts {
+			Expect(client.IgnoreNotFound(l.admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}}))).To(Succeed())
+		}
+	})
+	return l
+}
+
+// fast is cfg without a rate limit.
+func fast(cfg *rest.Config) client.Client {
+	GinkgoHelper()
+	cfg = rest.CopyConfig(cfg)
+	cfg.QPS = -1
+	return clientFor(cfg)
+}
+
+func (l *lab) addHost(ctx context.Context) *labHost {
+	GinkgoHelper()
+	h := &labHost{name: "h-" + uuidShort(), ip: fmt.Sprintf("10.9.0.%d", len(l.hosts)+1), vms: map[types.UID]*labVM{}}
+	h.c = fast(l.c.HostConfig(h.name, net.ParseIP(h.ip)))
+	l.hosts = append(l.hosts, h)
+	l.register(ctx, h)
+	return h
+}
+
+// register makes h's Host object, a new incarnation.
+func (l *lab) register(ctx context.Context, h *labHost) {
+	GinkgoHelper()
+	obj := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name},
+		Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}}}
+	Expect(h.c.Create(ctx, obj)).To(Succeed())
+	obj.Status.Addresses = []string{h.ip}
+	Expect(h.c.Status().Update(ctx, obj)).To(Succeed())
+	h.uid = obj.UID
+}
+
+// lose has h vanish and be declared Lost, as the hostwatch does. Its VMs run
+// on, as nobody can stop them.
+func (l *lab) lose(ctx context.Context, h *labHost) {
+	GinkgoHelper()
+	h.away = true
+	l.setLost(ctx, h, metav1.ConditionTrue)
+}
+
+func (l *lab) setLost(ctx context.Context, h *labHost, lost metav1.ConditionStatus) {
+	GinkgoHelper()
+	obj := &runtimev1alpha1.Host{}
+	Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
+	meta.SetStatusCondition(&obj.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: lost, Reason: runtimev1alpha1.ReasonLeaseExpired})
+	if lost == metav1.ConditionTrue {
+		obj.Status.LostAt, obj.Status.QuarantineUntil = &metav1.Time{Time: time.Now()}, &metav1.Time{Time: time.Now().Add(3 * time.Hour)}
+	}
+	Expect(l.admin.Status().Update(ctx, obj)).To(Succeed())
+}
+
+// deliver has the broker deliver a Machine that central delegated, accepted by
+// its backends.
+func (l *lab) deliver(ctx context.Context, change ...func(*runtimev1alpha1.MachineInstance)) *labMachine {
+	GinkgoHelper()
+	m := &labMachine{delegated: deliverCopies(ctx, l.c, change...), volumes: fake.NewVolumeRuntime(), networks: fake.NewNetworkRuntime(),
+		away: map[string]bool{}, answers: map[string]int{}, standing: map[types.UID]*runtimev1alpha1.Fence{}}
+	m.broker, m.pool, m.evpn = fast(l.c.BrokerConfig()), fast(l.c.ProviderConfig(ssd)), fast(l.c.ProviderConfig(evpn))
+	m.volumes.SetCapability("eri.ectobase.dev/delegation", "true")
+	m.networks.SetCapability("eri.ectobase.dev/delegation", "true")
+	m.addVolume(ctx, "v1", "c-disk", 7)
+	_, err := m.networks.Delegate(ctx, &networkruntimev1alpha1.DelegateRequest{Subject: m.nic("eth0"), Delegation: &corev1alpha1.Delegation{
+		AssignmentUid: m.central, CellUid: "cell-uid", BaseEpoch: 5, UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs, BaseAttachmentId: "c-eth0", Context: []byte(labContext)}})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(writeStatus(ctx, m.delegated, m.broker, m.eth0, func(g *runtimev1alpha1.NetworkAttachment) { g.Status.Context = []byte(labContext) })).To(Succeed())
+	m.accepted(ctx)
+	l.machines = append(l.machines, m)
+	return m
+}
+
+// addVolume is central's: a volume, delegated after base with the grant uid.
+func (m *labMachine) addVolume(ctx context.Context, volume, uid string, base int64) {
+	GinkgoHelper()
+	_, err := m.volumes.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: volume, SizeBytes: 1 << 30})
+	Expect(err).NotTo(HaveOccurred())
+	_, err = m.volumes.Delegate(ctx, &volumeruntimev1alpha1.DelegateRequest{VolumeId: volume, Delegation: &corev1alpha1.Delegation{
+		AssignmentUid: m.central, CellUid: "cell-uid", BaseEpoch: base, UpToEpoch: base + runtimev1alpha1.DelegatedEpochs, BaseAttachmentId: uid}})
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// revoke has central end the delegation.
+func (m *labMachine) revoke(ctx context.Context) {
+	GinkgoHelper()
+	Expect(writeStatus(ctx, m.delegated, m.broker, m.asg, func(i *runtimev1alpha1.MachineInstance) {
+		i.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+	})).To(Succeed())
+}
+
+func (m *labMachine) nic(name string) *corev1alpha1.NetworkSubject {
+	return &corev1alpha1.NetworkSubject{MachineId: m.machineUID, Interface: name}
+}
+
+var errDead = errors.New("the leader is gone")
+
+// elect has a new controller manager lead: it takes the tenure, and knows
+// nothing of the one before.
+func (l *lab) elect(ctx context.Context) {
+	GinkgoHelper()
+	cfg := l.c.Fenced(context.Background(), l.c.ControllerManagerConfig(), policy.GroupCellControllerManager)
+	cfg.QPS = -1
+	base, err := client.NewWithWatch(cfg, client.Options{Scheme: testenv.CellScheme()})
+	Expect(err).NotTo(HaveOccurred())
+	dead := new(bool)
+	write := func(verb string, obj client.Object, do func() error) error {
+		if *dead {
+			return errDead
+		}
+		if l.late != nil {
+			l.late(verb, obj)
+		}
+		err := do()
+		if err == nil {
+			if l.writes++; l.dies != nil && l.dies(l.writes) {
+				*dead = true
+			}
+		}
+		return err
+	}
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, o ...client.CreateOption) error {
+			return write("create", obj, func() error { return c.Create(ctx, obj, o...) })
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, o ...client.UpdateOption) error {
+			return write("update", obj, func() error { return c.Update(ctx, obj, o...) })
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, o ...client.PatchOption) error {
+			return write("patch", obj, func() error { return c.Patch(ctx, obj, p, o...) })
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, o ...client.DeleteOption) error {
+			return write("delete", obj, func() error { return c.Delete(ctx, obj, o...) })
+		},
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, o ...client.SubResourceUpdateOption) error {
+			return write("update "+sub, obj, func() error { return c.SubResource(sub).Update(ctx, obj, o...) })
+		},
+	})
+	l.dead = dead
+	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
+}
+
+// round has everyone do one pass, and checks after each that no volume has two
+// holders.
+func (l *lab) round(ctx context.Context) {
+	GinkgoHelper()
+	for _, m := range l.machines {
+		if l.leader == nil || *l.dead {
+			l.elect(ctx)
+		}
+		_, err := l.leader.Reconcile(ctx, m.request())
+		if !*l.dead {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		l.others(ctx, m)
+	}
+}
+
+func (m *labMachine) request() ctrl.Request {
+	return ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m.asg)}
+}
+
+// others has everyone but the controller do a pass for m.
+func (l *lab) others(ctx context.Context, m *labMachine) {
+	GinkgoHelper()
+	l.check(ctx, m)
+	m.volumePass(ctx)
+	m.networkPass(ctx)
+	l.check(ctx, m)
+	l.schedule(ctx, m)
+	for _, h := range l.hosts {
+		l.computelet(ctx, h, m)
+		l.check(ctx, m)
+	}
+}
+
+// until runs rounds until done.
+func (l *lab) until(ctx context.Context, what string, done func() bool) {
+	GinkgoHelper()
+	for range 60 {
+		if done() {
+			return
+		}
+		l.round(ctx)
+	}
+	Fail("never came to: " + what + l.dump(ctx))
+}
+
+// settle runs rounds until one changes nothing.
+func (l *lab) settle(ctx context.Context) {
+	GinkgoHelper()
+	was := ""
+	for range 60 {
+		l.round(ctx)
+		now := l.dump(ctx)
+		if now == was {
+			return
+		}
+		was = now
+	}
+	Fail("never came to rest:" + was)
+}
+
+// check: at most one attachment of the volume is published and not fenced,
+// whatever the hosts do. This is storage exclusion. That the execution before
+// has stopped is not claimed: a host that is away may run it on.
+func (l *lab) check(_ context.Context, m *labMachine) {
+	GinkgoHelper()
+	var holders []string
+	for _, id := range m.volumes.AttachmentIDs() {
+		if e := m.volumeEpoch(id); e > m.fencedUpTo && strings.HasPrefix(id, "c-disk") {
+			holders = append(holders, id)
+		}
+	}
+	Expect(len(holders)).To(BeNumerically("<=", 1), "holders of the volume that are not fenced: %v", holders)
+}
+
+// volumeEpoch is the volume's epoch of the attachment id, <grant>.<epoch>.
+func (*labMachine) volumeEpoch(id string) int64 {
+	e, err := strconv.ParseInt(id[strings.LastIndex(id, ".")+1:], 10, 64)
+	Expect(err).NotTo(HaveOccurred())
+	return e
+}
+
+func (m *labMachine) list(ctx context.Context, l client.ObjectList) {
+	GinkgoHelper()
+	Expect(m.admin.List(ctx, l, client.InNamespace(m.ns))).To(Succeed())
+}
+
+func (m *labMachine) executions(ctx context.Context) []*runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	l := &runtimev1alpha1.MachineInstanceList{}
+	m.list(ctx, l)
+	var out []*runtimev1alpha1.MachineInstance
+	for i := range l.Items {
+		if l.Items[i].Spec.Role == runtimev1alpha1.RoleExecution {
+			out = append(out, &l.Items[i])
+		}
+	}
+	return out
+}
+
+func (m *labMachine) fences(ctx context.Context) []*runtimev1alpha1.Fence {
+	GinkgoHelper()
+	l := &runtimev1alpha1.FenceList{}
+	m.list(ctx, l)
+	var out []*runtimev1alpha1.Fence
+	for i := range l.Items {
+		out = append(out, &l.Items[i])
+	}
+	return out
+}
+
+func (m *labMachine) volumeGrants(ctx context.Context) []*runtimev1alpha1.VolumeAttachment {
+	GinkgoHelper()
+	l := &runtimev1alpha1.VolumeAttachmentList{}
+	m.list(ctx, l)
+	var out []*runtimev1alpha1.VolumeAttachment
+	for i := range l.Items {
+		if l.Items[i].Spec.AssignmentRef != nil {
+			out = append(out, &l.Items[i])
+		}
+	}
+	return out
+}
+
+func (m *labMachine) networkGrants(ctx context.Context) []*runtimev1alpha1.NetworkAttachment {
+	GinkgoHelper()
+	l := &runtimev1alpha1.NetworkAttachmentList{}
+	m.list(ctx, l)
+	var out []*runtimev1alpha1.NetworkAttachment
+	for i := range l.Items {
+		if l.Items[i].Spec.AssignmentRef != nil {
+			out = append(out, &l.Items[i])
+		}
+	}
+	return out
+}
+
+// assignment is the copy as it is now, nil once it is gone.
+func (m *labMachine) assignment(ctx context.Context) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	asg := &runtimev1alpha1.MachineInstance{}
+	err := m.admin.Get(ctx, client.ObjectKeyFromObject(m.asg), asg)
+	Expect(client.IgnoreNotFound(err)).To(Succeed())
+	if err != nil {
+		return nil
+	}
+	return asg
+}
+
+// answer gives the condition that the backend's refusal err of g makes, and
+// counts it. That a Fence's epoch is refused is as it should be: the libraries
+// ask again for a grant as long as it is there.
+func (m *labMachine) answer(ctx context.Context, g client.Object, typ string, err error) metav1.Condition {
+	GinkgoHelper()
+	reason := eristatus.Reason(err)
+	if reason != eristatus.ReasonFenced || !slices.ContainsFunc(m.fences(ctx), func(f *runtimev1alpha1.Fence) bool {
+		return f.Labels[runtimev1alpha1.LabelEpoch] == g.GetLabels()[runtimev1alpha1.LabelEpoch]
+	}) {
+		m.answers[reason]++
+	}
+	as, known := map[string]string{
+		eristatus.ReasonInUse: runtimev1alpha1.ReasonConflict, eristatus.ReasonConflict: runtimev1alpha1.ReasonConflict,
+		eristatus.ReasonFenced: runtimev1alpha1.ReasonSuperseded, eristatus.ReasonStaleEpoch: runtimev1alpha1.ReasonSuperseded,
+		eristatus.ReasonBindingRevisionConflict: runtimev1alpha1.ReasonBindingRevisionConflict,
+		eristatus.ReasonStaleBindingRevision:    runtimev1alpha1.ReasonStaleBindingRevision,
+		eristatus.ReasonDelegationEnded:         "DelegationEnded",
+	}[reason]
+	Expect(known).To(BeTrue(), "%s: %v", reason, err)
+	return metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: as, Message: err.Error()}
+}
+
+// over: the cell has nothing left at the backend to release (contracts, 2.5).
+func over(err error) bool {
+	return err == nil || eristatus.Reason(err) == eristatus.ReasonDelegationEnded || eristatus.Reason(err) == eristatus.ReasonDelegatedToAnother
+}
+
+func delegationRef(uid types.UID) *corev1alpha1.DelegationRef {
+	return &corev1alpha1.DelegationRef{AssignmentUid: string(uid), CellUid: "cell-uid"}
+}
+
+// held: a computelet still has g's machine, and nothing cut it off.
+func (m *labMachine) held(ctx context.Context, g client.Object) bool {
+	GinkgoHelper()
+	return controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerComputelet) &&
+		!slices.ContainsFunc(m.fences(ctx), func(f *runtimev1alpha1.Fence) bool {
+			return lifecycle.Complete(f) && f.Labels[runtimev1alpha1.LabelEpoch] == g.GetLabels()[runtimev1alpha1.LabelEpoch]
+		})
+}
+
+// volumePass is the volume library's: it publishes, authorizes, releases and
+// fences.
+func (m *labMachine) volumePass(ctx context.Context) {
+	GinkgoHelper()
+	if m.away[ssd] {
+		return
+	}
+	for _, g := range m.volumeGrants(ctx) {
+		id, volume, ref := g.BackendAttachmentID(), g.Labels[storagev1alpha1.LabelVolumeUID], delegationRef(g.Spec.AssignmentRef.UID)
+		if !g.DeletionTimestamp.IsZero() {
+			if !controllerutil.ContainsFinalizer(g, storagev1alpha1.FinalizerVolumeProvider) || m.held(ctx, g) || m.forgetful {
+				continue
+			}
+			_, err := m.volumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Delegation: ref})
+			Expect(over(err)).To(BeTrue(), "%v", err)
+			Expect(applyutil.DropFinalizer(ctx, m.pool, m.admin, g, storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
+			continue
+		}
+		was := g.DeepCopy()
+		if _, err := m.volumes.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: ref}); err != nil {
+			meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err))
+			g.Status.Phase = runtimev1alpha1.GrantPhasePending
+		} else {
+			meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady})
+			g.Status.Phase, g.Status.Context = runtimev1alpha1.GrantPhaseReady, fakes.VolumeContext(volume)
+			if b := g.Status.HostBinding; b != nil {
+				answer, err := m.volumes.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch,
+					Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)},
+					CellUid: "cell-uid", InstanceUid: string(b.InstanceUID), MachineEpoch: b.MachineEpoch, BindingRevision: b.Revision, Delegation: ref})
+				if err != nil {
+					g.Status.Authorization = nil
+					meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionAuthorized, err))
+				} else {
+					g.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: b.Revision, HostRef: b.HostRef, Credential: answer.GetCredential()}
+					meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionAuthorized, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonAuthorized})
+				}
+			}
+		}
+		m.say(ctx, m.pool, was, g)
+	}
+	for _, f := range m.fences(ctx) {
+		if !slices.Contains(f.Spec.Enforcers, ssd) || runtimev1alpha1.EnforcerStatus(f, ssd) != nil {
+			continue
+		}
+		for _, v := range f.Spec.Volumes {
+			if m.forgetful {
+				continue
+			}
+			_, err := m.volumes.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: string(v.VolumeUID), UpToEpoch: v.UpToEpoch,
+				Reason: string(f.Spec.Reason), HostAddresses: f.Spec.HostAddresses, Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
+			Expect(over(err)).To(BeTrue(), "%v", err)
+			if v.VolumeUID == "v1" {
+				m.fencedUpTo = max(m.fencedUpTo, v.UpToEpoch)
+			}
+		}
+		m.enforced(ctx, m.pool, f, ssd)
+	}
+}
+
+// networkPass is the network library's: it commits, withdraws, fences, and
+// lifts a Fence that was let go or deleted.
+func (m *labMachine) networkPass(ctx context.Context) {
+	GinkgoHelper()
+	if m.away[evpn] {
+		return
+	}
+	for _, g := range m.networkGrants(ctx) {
+		id, ref := g.BackendAttachmentID(), delegationRef(g.Spec.AssignmentRef.UID)
+		if !g.DeletionTimestamp.IsZero() {
+			if !controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerNetworkProvider) || m.held(ctx, g) {
+				continue
+			}
+			_, err := m.networks.Withdraw(ctx, &networkruntimev1alpha1.WithdrawRequest{AttachmentId: id, Subject: m.nic(g.Spec.Interface), Epoch: g.Spec.Epoch, Delegation: ref})
+			Expect(over(err)).To(BeTrue(), "%v", err)
+			Expect(applyutil.DropFinalizer(ctx, m.evpn, m.admin, g, runtimev1alpha1.FinalizerNetworkProvider)).To(Succeed())
+			continue
+		}
+		was := g.DeepCopy()
+		g.Status.Phase, g.Status.Context = runtimev1alpha1.GrantPhaseReady, []byte(labContext)
+		said := metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady}
+		if b := g.Status.HostBinding; b != nil {
+			if _, err := m.networks.Commit(ctx, &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: m.nic(g.Spec.Interface), Epoch: g.Spec.Epoch,
+				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: []byte(labContext), Binding: []byte("tap"),
+				Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, Delegation: ref}); err != nil {
+				g.Status.Phase, said = runtimev1alpha1.GrantPhasePending, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err)
+			}
+		}
+		meta.SetStatusCondition(&g.Status.Conditions, said)
+		m.say(ctx, m.evpn, was, g)
+	}
+
+	fences := m.fences(ctx)
+	cutOff := func(f *runtimev1alpha1.Fence) {
+		for _, n := range f.Spec.Network.Plugins[0].Interfaces {
+			_, err := m.networks.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: m.nic(n), UpToEpoch: f.Spec.Network.UpToEpoch,
+				Reason: string(f.Spec.Reason), HostAddresses: f.Spec.HostAddresses, Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
+			Expect(over(err)).To(BeTrue(), "%v", err)
+		}
+	}
+	for _, f := range fences {
+		if f.Spec.Network == nil || runtimev1alpha1.EnforcerStatus(f, evpn) != nil {
+			continue
+		}
+		Expect(f.Finalizers).To(ContainElement(lifecycle.FinalizerRelease), "a Fence is held from its create on")
+		cutOff(f)
+		m.standing[f.UID] = f
+		m.enforced(ctx, m.evpn, f, evpn)
+	}
+	for uid, f := range maps.Clone(m.standing) {
+		i := slices.IndexFunc(fences, func(o *runtimev1alpha1.Fence) bool { return o.UID == uid })
+		if i >= 0 && !networkprovider.LetGo(fences[i]) {
+			continue
+		}
+		m.mayLift(ctx, f)
+		delete(m.standing, uid)
+		m.lifted = append(m.lifted, f.Name)
+		for _, n := range f.Spec.Network.Plugins[0].Interfaces {
+			_, err := m.networks.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: m.nic(n), Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
+			Expect(over(err)).To(BeTrue(), "%v", err)
+		}
+		for _, o := range m.standing {
+			cutOff(o) // Unfence ends every address fence of the subject
+		}
+	}
+}
+
+// mayLift: a Fence is let go only once the grants of its epoch are gone, and
+// the next execution exists or the assignment ends.
+func (m *labMachine) mayLift(ctx context.Context, f *runtimev1alpha1.Fence) {
+	GinkgoHelper()
+	epoch := f.Labels[runtimev1alpha1.LabelEpoch]
+	for _, g := range m.volumeGrants(ctx) {
+		Expect(g.Labels[runtimev1alpha1.LabelEpoch]).NotTo(Equal(epoch), "the fence %s is let go before the grant %s", f.Name, g.Name)
+	}
+	for _, g := range m.networkGrants(ctx) {
+		Expect(g.Labels[runtimev1alpha1.LabelEpoch]).NotTo(Equal(epoch), "the fence %s is let go before the grant %s", f.Name, g.Name)
+	}
+	asg := m.assignment(ctx)
+	if asg == nil || !asg.DeletionTimestamp.IsZero() || asg.Status.Delegation.Phase != runtimev1alpha1.DelegationPhaseActive {
+		return
+	}
+	Expect(slices.ContainsFunc(m.executions(ctx), func(x *runtimev1alpha1.MachineInstance) bool { return x.Spec.Epoch > f.Spec.Epoch })).
+		To(BeTrue(), "the fence %s is let go before the next execution exists", f.Name)
+}
+
+// say writes g's status as c, if it is not what it was.
+func (m *labMachine) say(ctx context.Context, c client.Client, was, g client.Object) {
+	GinkgoHelper()
+	if !apiequality.Semantic.DeepEqual(was, g) {
+		err := c.Status().Update(ctx, g)
+		Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err) // the next pass says it again
+	}
+}
+
+// enforced reports enforcer's part of f. After a conflict the next pass does.
+func (m *labMachine) enforced(ctx context.Context, c client.Client, f *runtimev1alpha1.Fence, enforcer string) {
+	GinkgoHelper()
+	err := m.report(ctx, c, f, enforcer, runtimev1alpha1.FenceEnforcerEnforced)
+	Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
+}
+
+// schedule is the host scheduler's: it binds an execution whose grants are
+// Ready to a host that is there, and labels its grants once they show the
+// binding.
+func (l *lab) schedule(ctx context.Context, m *labMachine) {
+	GinkgoHelper()
+	asg := m.assignment(ctx)
+	if asg == nil || !asg.DeletionTimestamp.IsZero() || asg.Status.Delegation.Phase != runtimev1alpha1.DelegationPhaseActive || asg.Status.Execution == nil {
+		return
+	}
+	for _, x := range m.executions(ctx) {
+		if !x.DeletionTimestamp.IsZero() || x.Spec.Epoch != asg.Status.Execution.Epoch || asg.Status.Execution.FenceReason != "" {
+			continue
+		}
+		grants := m.grantsOf(ctx, x)
+		if x.Spec.HostRef == nil {
+			if l.full || !l.usable(ctx, x, grants) {
+				continue
+			}
+			for _, h := range l.room(ctx) {
+				err := testenv.Bind(ctx, l.admin, x, h.name)
+				if err == nil {
+					break
+				}
+				// The host still has an earlier execution of the Machine.
+				Expect(err).To(MatchError(ContainSubstring("two copies of a Machine never share a host")))
+			}
+			continue
+		}
+		for _, g := range grants {
+			if g.binding != nil && g.binding.HostRef == *x.Spec.HostRef && g.GetLabels()[runtimev1alpha1.LabelHost] == "" && g.GetDeletionTimestamp().IsZero() {
+				g.GetLabels()[runtimev1alpha1.LabelHost] = x.Spec.HostRef.Name
+				g.SetAnnotations(testenv.HostUIDAnnotation(x))
+				Expect(l.admin.Update(ctx, g.Object)).To(Succeed())
+			}
+		}
+	}
+}
+
+// room are the hosts that take work, the one with the fewest instances first.
+func (l *lab) room(ctx context.Context) []*labHost {
+	GinkgoHelper()
+	load := map[types.UID]int{}
+	for _, m := range l.machines {
+		for _, x := range m.executions(ctx) {
+			if x.Spec.HostRef != nil {
+				load[x.Spec.HostRef.UID]++
+			}
+		}
+	}
+	var out []*labHost
+	for _, h := range l.hosts {
+		obj := &runtimev1alpha1.Host{}
+		if !h.away && l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj) == nil && !meta.IsStatusConditionTrue(obj.Status.Conditions, runtimev1alpha1.ConditionLost) {
+			out = append(out, h)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b *labHost) int { return load[a.uid] - load[b.uid] })
+	return out
+}
+
+type labGrant struct {
+	client.Object
+	ready         bool
+	binding       *runtimev1alpha1.HostBinding
+	authorization *runtimev1alpha1.VolumeAuthorization // a volume's
+}
+
+// grantsOf are the grants of x, by its UID.
+func (m *labMachine) grantsOf(ctx context.Context, x *runtimev1alpha1.MachineInstance) map[string]*labGrant {
+	GinkgoHelper()
+	out := map[string]*labGrant{}
+	for _, g := range m.volumeGrants(ctx) {
+		if g.Spec.InstanceUID == x.UID {
+			out[g.Name] = &labGrant{g, g.Status.Phase == runtimev1alpha1.GrantPhaseReady, g.Status.HostBinding, g.Status.Authorization}
+		}
+	}
+	for _, g := range m.networkGrants(ctx) {
+		if g.Spec.InstanceUID == x.UID {
+			out[g.Name] = &labGrant{g, g.Status.Phase == runtimev1alpha1.GrantPhaseReady, g.Status.HostBinding, nil}
+		}
+	}
+	return out
+}
+
+// usable: every grant x names is there, Ready and not being deleted.
+func (l *lab) usable(_ context.Context, x *runtimev1alpha1.MachineInstance, grants map[string]*labGrant) bool {
+	var names []string
+	for _, v := range x.Spec.Volumes {
+		names = append(names, v.AttachmentName)
+	}
+	for _, i := range x.Spec.Interfaces {
+		names = append(names, i.AttachmentName)
+	}
+	return !slices.ContainsFunc(names, func(name string) bool {
+		return grants[name] == nil || !grants[name].ready || !grants[name].GetDeletionTimestamp().IsZero()
+	})
+}
+
+// computelet is h's: it starts the VM of an execution bound to it once the
+// volumes are authorized for that binding, and stops it and lets go once the
+// execution is being deleted or gone.
+func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
+	GinkgoHelper()
+	if h.away {
+		return
+	}
+	there := map[types.UID]bool{}
+	for _, x := range m.executions(ctx) {
+		if x.Spec.HostRef == nil || x.Spec.HostRef.UID != h.uid {
+			continue
+		}
+		there[x.UID] = true
+		grants := m.grantsOf(ctx, x)
+		if !x.DeletionTimestamp.IsZero() {
+			delete(h.vms, x.UID)
+			for _, g := range grants {
+				l.letGo(ctx, h, g.Object)
+			}
+			l.letGo(ctx, h, x)
+			continue
+		}
+		if h.vms[x.UID] != nil || !l.usable(ctx, x, grants) {
+			continue
+		}
+		if slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool {
+			_, volume := g.Object.(*runtimev1alpha1.VolumeAttachment)
+			return g.GetLabels()[runtimev1alpha1.LabelHost] != h.name || volume && (g.authorization == nil || g.authorization.HostRef.UID != h.uid)
+		}) {
+			continue
+		}
+		for _, g := range grants {
+			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), g.Object)).To(Succeed())
+		}
+		Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
+		h.vms[x.UID] = &labVM{m: m, epoch: x.Spec.Epoch}
+	}
+	for uid, vm := range maps.Clone(h.vms) {
+		if vm.m == m && !there[uid] {
+			delete(h.vms, uid)
+		}
+	}
+}
+
+// letGo has h's computelet drop its finalizer from obj.
+func (l *lab) letGo(ctx context.Context, h *labHost, obj client.Object) {
+	GinkgoHelper()
+	Expect(applyutil.DropFinalizer(ctx, h.c, l.admin, obj, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+}
+
+// asks has the computelet of x's host ask for its recovery.
+func (l *lab) asks(ctx context.Context, m *labMachine, reason string) {
+	GinkgoHelper()
+	x := m.current(ctx)
+	h := l.hosts[slices.IndexFunc(l.hosts, func(h *labHost) bool { return h.uid == x.Spec.HostRef.UID })]
+	Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) {
+		meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: reason})
+	})).To(Succeed())
+}
+
+// current is the execution of the recorded epoch, nil if there is none.
+func (m *labMachine) current(ctx context.Context) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	asg := m.assignment(ctx)
+	if asg == nil || asg.Status.Execution == nil {
+		return nil
+	}
+	for _, x := range m.executions(ctx) {
+		if x.Spec.Epoch == asg.Status.Execution.Epoch {
+			return x
+		}
+	}
+	return nil
+}
+
+// runs is the host on which m's execution at epoch runs, nil if none does.
+func (l *lab) runs(m *labMachine, epoch int64) *labHost {
+	for _, h := range l.hosts {
+		for _, vm := range h.vms {
+			if vm.m == m && vm.epoch == epoch {
+				return h
+			}
+		}
+	}
+	return nil
+}
+
+// starts runs rounds until m runs at epoch, and gives the host.
+func (l *lab) starts(ctx context.Context, m *labMachine, epoch int64) *labHost {
+	GinkgoHelper()
+	l.until(ctx, fmt.Sprintf("%s runs at epoch %d", m.ns, epoch), func() bool { return l.runs(m, epoch) != nil })
+	return l.runs(m, epoch)
+}
+
+// why is what the assignment says of a recovery that waits, "" if nothing.
+func (m *labMachine) why(ctx context.Context) string {
+	GinkgoHelper()
+	if c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c != nil {
+		return c.Reason
+	}
+	return ""
+}
+
+// dump is every object of the Machines, for a comparison and for a failure.
+func (l *lab) dump(ctx context.Context) string {
+	GinkgoHelper()
+	var b strings.Builder
+	line := func(o client.Object, more ...any) {
+		said, err := json.Marshal(more)
+		Expect(err).NotTo(HaveOccurred())
+		fmt.Fprintf(&b, "\n  %T %s rv=%s deleting=%v %v %s", o, o.GetName(), o.GetResourceVersion(), !o.GetDeletionTimestamp().IsZero(), o.GetFinalizers(), said)
+	}
+	for _, m := range l.machines {
+		fmt.Fprintf(&b, "\n%s", m.ns)
+		if asg := m.assignment(ctx); asg != nil {
+			line(asg, asg.Status.Delegation, asg.Status.Execution, asg.Status.Conditions)
+		}
+		for _, x := range m.executions(ctx) {
+			line(x, x.Spec.HostRef, x.Status.Conditions)
+		}
+		for _, g := range m.volumeGrants(ctx) {
+			line(g, g.Spec.Epoch, g.Status.Conditions)
+		}
+		for _, g := range m.networkGrants(ctx) {
+			line(g, g.Spec.Epoch, g.Status.Conditions)
+		}
+		for _, f := range m.fences(ctx) {
+			line(f, f.Spec.Reason, f.Spec.HostAddresses, f.Status)
+		}
+	}
+	return b.String()
+}
