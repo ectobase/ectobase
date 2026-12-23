@@ -109,7 +109,8 @@ func Recovered(epoch int64) metav1.Condition {
 }
 
 // RecoveryStatus returns the Machine status the lifecycle controller owns,
-// whole: epoch and the Recovery condition c, stamped with m's generation, its
+// whole: epoch with the end of its range (see epochRange), and the Recovery
+// condition c, stamped with m's generation, its
 // lastTransitionTime kept while its status holds. The apply carries m's UID
 // and resourceVersion, so an epoch computed from a stale read never lands.
 // It returns nil when m already shows exactly that.
@@ -123,18 +124,22 @@ func RecoveryStatus(m *computev1alpha1.Machine, epoch int64, c metav1.Condition,
 			return nil
 		}
 	}
+	status := computeac.MachineStatus().
+		WithEpoch(epoch).
+		WithConditions(metav1ac.Condition().
+			WithType(c.Type).
+			WithStatus(c.Status).
+			WithReason(c.Reason).
+			WithMessage(c.Message).
+			WithObservedGeneration(c.ObservedGeneration).
+			WithLastTransitionTime(c.LastTransitionTime))
+	if upTo := epochRange(m, epoch); upTo != 0 {
+		status.WithDelegatedUpToEpoch(upTo)
+	}
 	return computeac.Machine(m.Name, m.Namespace).
 		WithUID(m.UID).
 		WithResourceVersion(m.ResourceVersion).
-		WithStatus(computeac.MachineStatus().
-			WithEpoch(epoch).
-			WithConditions(metav1ac.Condition().
-				WithType(c.Type).
-				WithStatus(c.Status).
-				WithReason(c.Reason).
-				WithMessage(c.Message).
-				WithObservedGeneration(c.ObservedGeneration).
-				WithLastTransitionTime(c.LastTransitionTime)))
+		WithStatus(status)
 }
 
 // AwaitingSourceAnswer is the Recovery condition of an epoch whose recovery

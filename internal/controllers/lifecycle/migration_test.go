@@ -338,6 +338,18 @@ func TestNextEpoch(t *testing.T) {
 	if got := NextEpoch(m); got != 8 {
 		t.Errorf("after recovery moved past them: %d", got)
 	}
+	m.Status.DelegatedUpToEpoch = 1007
+	if got := NextEpoch(m); got != 1008 {
+		t.Errorf("after the range of a delegated epoch: %d", got)
+	}
+	m.Status.Epoch = 1008 // not delegated; the last range stays on the Machine
+	if got := NextEpoch(m); got != 1009 {
+		t.Errorf("after an undelegated epoch above a range: %d", got)
+	}
+	m.Status.Migration.LastAttemptEpoch = 1500
+	if got := NextEpoch(m); got != 1501 {
+		t.Errorf("after an attempt above both: %d", got)
+	}
 }
 
 func TestStartAndEnd(t *testing.T) {

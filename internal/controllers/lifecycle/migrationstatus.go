@@ -168,12 +168,16 @@ func sameCondition(a, b *metav1.Condition) bool {
 }
 
 // EpochStatus returns the Machine status FieldManager owns with epoch: the
-// commit point of a migration (spec §3.7.2, §3a.4). It carries the Recovery
+// commit point of a migration (spec §3.7.2, §3a.4), and with it, in the same
+// write, the end of its range (see epochRange). It carries the Recovery
 // condition exactly as m shows it, since FieldManager owns it too and a
 // migration changes nothing recovery reported. The apply carries m's UID and
 // resourceVersion.
 func EpochStatus(m *computev1alpha1.Machine, epoch int64) *computeac.MachineApplyConfiguration {
 	status := computeac.MachineStatus().WithEpoch(epoch)
+	if upTo := epochRange(m, epoch); upTo != 0 {
+		status.WithDelegatedUpToEpoch(upTo)
+	}
 	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c != nil {
 		status.WithConditions(conditionApply(*c))
 	}

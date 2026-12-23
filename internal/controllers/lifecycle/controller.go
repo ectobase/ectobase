@@ -55,7 +55,8 @@ const (
 // a Fence deleted before the grants it covers still stands in for that
 // release. Both are the lifecycle controller's, named by its group as the
 // broker's, computelet's and volumeprovider's finalizers are named by theirs.
-const FinalizerRelease = "compute.ectobase.dev/fence-release"
+// A delegated Machine has it before its first epoch (instance.FinalizerRelease).
+const FinalizerRelease = instance.FinalizerRelease
 
 // errForeignFence ends a pass that found the Fence name taken by a Fence that
 // is not the one of this Machine's epoch: one of an earlier incarnation of

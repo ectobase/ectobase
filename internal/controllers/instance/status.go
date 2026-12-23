@@ -5,6 +5,7 @@ package instance
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -46,8 +47,10 @@ func ProjectStatusWith(m *computev1alpha1.Machine, inst *runtimev1alpha1.Machine
 
 // projectStatus is ProjectStatusWith, but a nil volumesReady is VolumesReady
 // as m shows it (left out while m shows none): a pass that granted nothing
-// (see ClassNotFound) decided nothing about the volumes.
-func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady, network, authorized *metav1.Condition, now metav1.Time) *computeac.MachineApplyConfiguration {
+// (see ClassNotFound) decided nothing about the volumes. delegation are the
+// conditions of a delegated Machine, DelegationReady and LocalEpochsAvailable:
+// one not given, or nil, is left out, which removes it.
+func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, volumesReady, network, authorized *metav1.Condition, now metav1.Time, delegation ...*metav1.Condition) *computeac.MachineApplyConfiguration {
 	state, host := computev1alpha1.MachineStatePending, ""
 	if inst != nil {
 		if inst.Status.State != "" {
@@ -77,7 +80,17 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	if authorized != nil {
 		authorizedSame = stampCondition(authorized, m, now)
 	}
-	if same && networkSame && unplacedSame && authorizedSame && m.Status.State == state && m.Status.Host == host {
+	delegationSame := true
+	for _, t := range []string{computev1alpha1.ConditionDelegationReady, computev1alpha1.ConditionLocalEpochsAvailable} {
+		given := slices.ContainsFunc(delegation, func(c *metav1.Condition) bool { return c != nil && c.Type == t })
+		delegationSame = delegationSame && (given || meta.FindStatusCondition(m.Status.Conditions, t) == nil)
+	}
+	for _, c := range delegation {
+		if c != nil {
+			delegationSame = stampCondition(c, m, now) && delegationSame
+		}
+	}
+	if same && networkSame && unplacedSame && authorizedSame && delegationSame && m.Status.State == state && m.Status.Host == host {
 		return nil
 	}
 
@@ -95,6 +108,11 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	}
 	if authorized != nil {
 		status.WithConditions(conditionApply(*authorized))
+	}
+	for _, c := range delegation {
+		if c != nil {
+			status.WithConditions(conditionApply(*c))
+		}
 	}
 	return computeac.Machine(m.Name, m.Namespace).
 		WithResourceVersion(m.ResourceVersion).
@@ -178,6 +196,9 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 //     (Ready=False/NoProvider)
 //   - False/ProviderUnavailable while a grant's networkprovider is not ready
 //     to serve it (Ready=False/ProviderUnavailable)
+//   - False/DelegationEnded while the backend ended an interface's
+//     delegation for good: one taken away from a delegated Machine and added
+//     again under its name, which gets no epochs until the next assignment
 //   - False/BindingConflict while a grant's provider reports that the
 //     backend refused its binding
 //
@@ -186,7 +207,7 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 // for an interface (RecoveryRequested=BindingChanged); this shows a conflict whatever caused
 // it.
 func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
-	var conflicts []string
+	var conflicts, ended []string
 	var out outages
 	for i := range nets {
 		of := "interface " + nets[i].Spec.Interface
@@ -194,9 +215,16 @@ func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
 		if c := failed(nets[i].Status.Conditions, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonBindingConflict); c != nil {
 			conflicts = append(conflicts, of+": "+c.Message)
 		}
+		if c := failed(nets[i].Status.Conditions, runtimev1alpha1.ConditionDelegated, runtimev1alpha1.ReasonDelegationEnded); c != nil && nets[i].DeletionTimestamp.IsZero() {
+			ended = append(ended, of+": "+c.Message)
+		}
 	}
 	if c := out.condition(computev1alpha1.ConditionNetworkReady); c != nil {
 		return c
+	}
+	if len(ended) > 0 {
+		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
+			Reason: runtimev1alpha1.ReasonDelegationEnded, Message: strings.Join(ended, "; ")}
 	}
 	if len(conflicts) > 0 {
 		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,

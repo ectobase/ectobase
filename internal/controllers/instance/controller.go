@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -28,6 +29,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 // FieldManager is the server-side-apply field manager of the instance controller.
@@ -62,6 +64,11 @@ type Reconciler struct {
 	// epoch counter must see the apiserver's current state. SetupWithManager
 	// defaults it to the manager's.
 	APIReader client.Reader
+	// LeaseNamespace holds the provider Leases, by which a provider runs.
+	// Default runtimev1alpha1.DefaultProviderLeaseNamespace.
+	LeaseNamespace string
+
+	leases liveness.Observer
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -93,13 +100,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// The instance controller writes the epoch only to initialise it, and
 	// only once no instance of an earlier incarnation holds the name.
 	if m.Status.Epoch == 0 {
-		if err := r.initEpoch(ctx, m); err != nil {
+		delegated, err := r.startsDelegated(ctx, m)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if delegated {
+			if res, started, err := r.startDelegated(ctx, m); err != nil || !started {
+				return res, err
+			}
+		} else if err := r.initEpoch(ctx, m, epoch, 0); err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 				// A stale read of the Machine, or a Machine gone: look again.
 				return ctrl.Result{RequeueAfter: epochRetry}, nil
 			}
 			return ctrl.Result{}, fmt.Errorf("initialising the machine's epoch: %w", err)
 		}
+	}
+
+	if Delegated(m) {
+		return r.delegated(ctx, m)
 	}
 
 	// Once the lifecycle controller fenced this epoch, nothing new is granted
@@ -707,6 +726,23 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc: func(event.DeleteEvent) bool { return false },
 	})
 
+	// A Machine that cannot be delegated, or a subject added to one, waits for
+	// its provider: any pool or plugin whose capabilities or readiness changed,
+	// or whose provider runs (again).
+	refusedToo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+		machines := &computev1alpha1.MachineList{}
+		if err := r.List(ctx, machines); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for i := range machines.Items {
+			if awaitsProvider(&machines.Items[i]) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&machines.Items[i])})
+			}
+		}
+		return reqs
+	})
+
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("instance").
 		For(&computev1alpha1.Machine{}).
@@ -718,22 +754,30 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&networkingv1alpha1.NetworkAttachmentClass{}, networkClassToMachines).
 		Watches(&networkingv1alpha1.NetworkPlugin{}, networkPluginToMachines, registeredOrCapable).
 		Watches(&storagev1alpha1.VolumePool{}, volumePoolToMachines, registered).
+		Watches(&coordinationv1.Lease{}, refusedToo, builder.WithPredicates(leaseResumed(r.leaseNamespace()))).
+		Watches(&networkingv1alpha1.NetworkPlugin{}, refusedToo, builder.WithPredicates(providerChanged())).
+		Watches(&storagev1alpha1.VolumePool{}, refusedToo, builder.WithPredicates(providerChanged())).
 		Complete(r)
 }
 
-// initEpoch sets m's status.epoch to 1 under EpochFieldManager, guarded by
-// m's UID and the resourceVersion it was read at, and records on m what it
-// wrote: the pass goes on at epoch 1, and its own status apply is guarded by
-// the resourceVersion this one answered with.
-func (r *Reconciler) initEpoch(ctx context.Context, m *computev1alpha1.Machine) error {
+// initEpoch sets m's first status.epoch, and with a delegated one the end of
+// its range (upTo, else 0) in the same write, under EpochFieldManager,
+// guarded by m's UID and the resourceVersion it was read at. It records on m
+// what it wrote: the pass goes on at that epoch, and its own status apply is
+// guarded by the resourceVersion this one answered with.
+func (r *Reconciler) initEpoch(ctx context.Context, m *computev1alpha1.Machine, epoch, upTo int64) error {
+	status := computeac.MachineStatus().WithEpoch(epoch)
+	if upTo != 0 {
+		status.WithDelegatedUpToEpoch(upTo)
+	}
 	obj := computeac.Machine(m.Name, m.Namespace).
 		WithUID(m.UID).
 		WithResourceVersion(m.ResourceVersion).
-		WithStatus(computeac.MachineStatus().WithEpoch(1))
+		WithStatus(status)
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(EpochFieldManager), client.ForceOwnership); err != nil {
 		return err
 	}
-	m.Status.Epoch = 1
+	m.Status.Epoch, m.Status.DelegatedUpToEpoch = epoch, upTo
 	if obj.ResourceVersion != nil {
 		m.ResourceVersion = *obj.ResourceVersion
 	}

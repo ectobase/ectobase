@@ -11,6 +11,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -167,6 +168,29 @@ func TestEpochStatus(t *testing.T) {
 	got = EpochStatus(m, 3)
 	if len(got.Status.Conditions) != 1 || *got.Status.Conditions[0].Reason != computev1alpha1.ReasonRecovered || *got.Status.Conditions[0].ObservedGeneration != 1 {
 		t.Errorf("the Recovery condition is carried as the Machine shows it: %+v", got.Status.Conditions)
+	}
+}
+
+// TestEpochRange pins that every write of the epoch carries the end of its
+// range: a new one with a delegated Machine's next epoch, else what it shows.
+func TestEpochRange(t *testing.T) {
+	now := metav1.Now()
+	for name, tc := range map[string]struct{ epoch, upTo, next, want int64 }{
+		"the epoch after a delegated one is delegated": {1, 1001, 1002, 2002},
+		"the same epoch keeps its range":               {1, 1001, 1, 1001},
+		"never delegated":                              {1, 0, 2, 0},
+		"not delegated, above an earlier range":        {1002, 1001, 1003, 1001},
+	} {
+		m := migratingMachine(nil)
+		m.Status.Epoch, m.Status.DelegatedUpToEpoch = tc.epoch, tc.upTo
+		for writer, got := range map[string]*int64{
+			"EpochStatus":    EpochStatus(m, tc.next).Status.DelegatedUpToEpoch,
+			"RecoveryStatus": RecoveryStatus(m, tc.next, Advancing(tc.epoch), now).Status.DelegatedUpToEpoch,
+		} {
+			if ptr.Deref(got, 0) != tc.want {
+				t.Errorf("%s: %s wrote %d, want %d", name, writer, ptr.Deref(got, 0), tc.want)
+			}
+		}
 	}
 }
 

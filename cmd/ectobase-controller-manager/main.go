@@ -78,7 +78,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := (&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&instance.Reconciler{Client: mgr.GetClient(), LeaseNamespace: c.providerLeaseNamespace}).SetupWithManager(mgr); err != nil {
 		log.Error(err, "setting up instance controller")
 		os.Exit(1)
 	}

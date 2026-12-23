@@ -118,7 +118,7 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 			continue
 		}
 
-		g, issue, err := r.allocate(ctx, m, volumeKey)
+		g, issue, err := r.allocate(ctx, m, volumeKey, 0)
 		if err != nil {
 			return out, err
 		}
@@ -165,7 +165,11 @@ func (r *Reconciler) storageProviders(ctx context.Context, grants map[string]Vol
 // counter only has to be monotonic. The single worker of the instance
 // controller serializes the check and the create within one process. The
 // backend's epoch rules are the net behind it.
-func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, key client.ObjectKey) (VolumeGrant, *VolumeIssue, error) {
+//
+// delegate is how many epochs after the attachment's own go to a cell
+// (DelegatedEpochs, or 0): the same write takes them, so none is handed out
+// again.
+func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, key client.ObjectKey, delegate int64) (VolumeGrant, *VolumeIssue, error) {
 	vol := &storagev1alpha1.Volume{}
 	if err := r.APIReader.Get(ctx, key, vol); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -187,9 +191,16 @@ func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, k
 	}
 
 	next := vol.Status.AttachmentEpoch + 1
+	upTo := next
+	if delegate > 0 {
+		var err error
+		if upTo, err = runtimev1alpha1.DelegatedRangeEnd(next, runtimev1alpha1.MaxDelegatedVolumeEpoch); err != nil {
+			return VolumeGrant{}, &VolumeIssue{Reason: computev1alpha1.ReasonEpochsExhausted, Message: err.Error()}, nil
+		}
+	}
 	counter := storageac.Volume(vol.Name, vol.Namespace).
 		WithResourceVersion(vol.ResourceVersion).
-		WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(next))
+		WithStatus(storageac.VolumeStatus().WithAttachmentEpoch(upTo))
 	if err := r.Status().Apply(ctx, counter, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return VolumeGrant{}, nil, fmt.Errorf("volume %s: %w", key.Name, errEpochRace)

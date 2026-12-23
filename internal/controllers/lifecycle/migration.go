@@ -19,6 +19,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 )
 
 // Request is what asks a Machine to migrate away from its current epoch.
@@ -275,14 +276,21 @@ func FallsBack(st *computev1alpha1.MachineMigrationStatus, epoch int64) bool {
 }
 
 // NextEpoch is the epoch m moves to next, by a migration or by recovery:
-// above its epoch and above every epoch an attempt ever took, so a burned
-// target epoch, which its hosts tombstoned, is never handed out again.
-func NextEpoch(m *computev1alpha1.Machine) int64 {
-	next := m.Status.Epoch
-	if st := m.Status.Migration; st != nil && st.LastAttemptEpoch > next {
-		next = st.LastAttemptEpoch
+// above its epoch, above every epoch an attempt ever took, so a burned target
+// epoch, which its hosts tombstoned, is never handed out again, and above the
+// last range delegated to a cell.
+func NextEpoch(m *computev1alpha1.Machine) int64 { return instance.NextEpoch(m) }
+
+// epochRange is the status.delegatedUpToEpoch that goes with m's status.epoch
+// being epoch, 0 to leave it out. The epoch after a delegated one is
+// delegated too: a Machine never falls back to central recovery on its own.
+// Until then, and for good on one that is not delegated, the field stays as
+// it is. Validation has the last word on the limit, which eligibility checked.
+func epochRange(m *computev1alpha1.Machine, epoch int64) int64 {
+	if epoch != m.Status.Epoch && instance.Delegated(m) {
+		return epoch + runtimev1alpha1.DelegatedEpochs
 	}
-	return next + 1
+	return m.Status.DelegatedUpToEpoch
 }
 
 // Start returns the status.migration of an attempt that starts at now from

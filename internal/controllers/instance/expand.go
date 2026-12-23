@@ -46,7 +46,7 @@ func Labels(m *computev1alpha1.Machine, epoch int64) map[string]string {
 // InstanceOptions are what an instance carries beyond its Machine and its
 // class.
 type InstanceOptions struct {
-	// Role is Active (the default) or MigrationTarget.
+	// Role is Active (the default), MigrationTarget, or Assignment.
 	Role runtimev1alpha1.Role
 	// PowerOff overrides the Machine's power while an offline migration stops
 	// the instance.

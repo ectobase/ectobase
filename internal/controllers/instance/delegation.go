@@ -1,0 +1,562 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package instance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+)
+
+// ineligibleRetry is how soon a Machine that cannot be delegated is looked at
+// again without an event: a provider's Lease and its reports send none.
+const ineligibleRetry = 15 * time.Second
+
+// FinalizerRelease holds a Machine being deleted until what it holds at the
+// backends is released (see the lifecycle controller). A delegated Machine
+// has it before its first epoch, so its assignment never outlives it: only
+// the Machine's Fence and its next epoch end a delegation that its cell does
+// not answer for.
+const FinalizerRelease = "compute.ectobase.dev/fence-release"
+
+// startsDelegated reports whether m, which has no epoch yet, is of a class
+// that asks for delegation. The class is read past the cache: one that a
+// lagging cache shows without it, or not at all, would start the Machine
+// undelegated for good.
+func (r *Reconciler) startsDelegated(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
+	class := &computev1alpha1.MachineClass{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: m.Spec.MachineClassRef.Name}, class); err != nil {
+		return false, fmt.Errorf("getting machine class %q: %w", m.Spec.MachineClassRef.Name, err)
+	}
+	return class.Spec.Recovery != nil && class.Spec.Recovery.Delegated, nil
+}
+
+// startDelegated takes the first epoch of the delegated Machine m, and its
+// range, in one write, once m is held and can be delegated. Until then it
+// takes no epoch and says why. It never starts m undelegated.
+func (r *Reconciler) startDelegated(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, bool, error) {
+	epoch := NextEpoch(m)
+	refused, err := r.Ineligible(ctx, m, epoch)
+	if err != nil {
+		return ctrl.Result{}, false, err
+	}
+	if refused != nil {
+		res, err := r.applyStatus(ctx, projectStatus(m, nil, nil, nil, nil, metav1.Now(), refused))
+		return sooner(res, ineligibleRetry), false, err
+	}
+	if !controllerutil.ContainsFinalizer(m, FinalizerRelease) {
+		obj := computeac.Machine(m.Name, m.Namespace).WithUID(m.UID).WithResourceVersion(m.ResourceVersion).WithFinalizers(FinalizerRelease)
+		if err := r.Apply(ctx, obj, client.FieldOwner(EpochFieldManager), client.ForceOwnership); err != nil {
+			return ctrl.Result{RequeueAfter: epochRetry}, false, ignoreStale(err)
+		}
+		controllerutil.AddFinalizer(m, FinalizerRelease)
+		if obj.ResourceVersion != nil {
+			m.ResourceVersion = *obj.ResourceVersion
+		}
+	}
+	upTo, err := runtimev1alpha1.DelegatedRangeEnd(epoch, runtimev1alpha1.MaxDelegatedMachineEpoch)
+	if err != nil {
+		return ctrl.Result{}, false, err // Ineligible said it fits
+	}
+	if err := r.initEpoch(ctx, m, epoch, upTo); err != nil {
+		return ctrl.Result{RequeueAfter: epochRetry}, false, ignoreStale(err)
+	}
+	return ctrl.Result{}, true, nil
+}
+
+// ignoreStale drops the errors of a write whose object changed, or went,
+// since it was read: the pass is repeated.
+func ignoreStale(err error) error {
+	if apierrors.IsConflict(err) || applyutil.IsGone(err) {
+		return nil
+	}
+	return err
+}
+
+// sooner is res, looked at again within d.
+func sooner(res ctrl.Result, d time.Duration) ctrl.Result {
+	if res.RequeueAfter <= 0 || res.RequeueAfter > d {
+		res.RequeueAfter = d
+	}
+	return res
+}
+
+// delegated realizes the delegated epoch of m, in the order of the contracts
+// note §2.2: the assignment, then per subject its range, the record, and the
+// base grant made from the record; then, once every backend accepted, the
+// phase Active. Each step goes by what the apiserver shows, so a pass that
+// ended anywhere is resumed by the next. From Revoking on the record is
+// frozen and the lifecycle controller's, and nothing is granted.
+func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
+	epoch := m.Status.Epoch
+	key := client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch)}
+	a := &runtimev1alpha1.MachineInstance{}
+	found, err := lookupIn(ctx, r.APIReader, a, key)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("reading assignment %s: %w", key.Name, err)
+	}
+	if found && !ownedBy(a, m.UID) {
+		ctrl.LoggerFrom(ctx).Info("assignment belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", key.Name)
+		return ctrl.Result{RequeueAfter: foreignRetry}, nil
+	}
+	if !found {
+		// A lagging cache may show an epoch that is over, whose assignment
+		// has gone.
+		live := &computev1alpha1.Machine{}
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), live); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		if live.UID != m.UID || live.Status.Epoch != epoch || !live.DeletionTimestamp.IsZero() {
+			return ctrl.Result{RequeueAfter: epochRetry}, nil
+		}
+		if a, err = r.assign(ctx, m, nil, m.Spec.Volumes, m.Spec.Interfaces); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if !a.DeletionTimestamp.IsZero() || DelegationEnding(a) {
+		return r.delegationEnding(ctx, m, a)
+	}
+
+	p, err := r.grantSubjects(ctx, m, a)
+	switch {
+	case errors.Is(err, errEpochRace), apierrors.IsConflict(err), err != nil && applyutil.IsGone(err):
+		// Something changed since it was read: the next pass goes by that.
+		return ctrl.Result{RequeueAfter: epochRetry}, nil
+	case err != nil:
+		return ctrl.Result{}, err
+	case p.assignment == nil:
+		return ctrl.Result{RequeueAfter: epochRetry}, nil
+	}
+	a = p.assignment
+
+	why := Undelegated(a, p.grants)
+	if why == "" && DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhasePreparing && len(RecordOf(a)) > 0 {
+		if err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Phase = runtimev1alpha1.DelegationPhaseActive }); err != nil {
+			return ctrl.Result{RequeueAfter: epochRetry}, ignoreStale(err)
+		}
+	}
+	if err := r.pruneEpochs(ctx, m, epoch); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	ready := &metav1.Condition{Type: computev1alpha1.ConditionDelegationReady, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonDelegated,
+		Message: fmt.Sprintf("epochs %d to %d are delegated to the Machine's cell", a.Spec.Epoch+1, a.Spec.Delegation.UpToEpoch)}
+	if DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhaseActive {
+		if ready = p.refused.condition(); ready == nil {
+			ready = &metav1.Condition{Type: computev1alpha1.ConditionDelegationReady, Status: metav1.ConditionFalse,
+				Reason: computev1alpha1.ReasonDelegationPreparing, Message: why}
+		}
+	}
+	volumesReady, networkReady := p.conditions()
+	res, err := r.applyStatus(ctx, projectStatus(m, a, &volumesReady, networkReady, nil, metav1.Now(), ready, localEpochs(a)))
+	if len(p.refused) > 0 || p.noClass != nil {
+		res = sooner(res, ineligibleRetry)
+	}
+	if p.waits {
+		res = sooner(res, foreignRetry)
+	}
+	return res, err
+}
+
+// delegationEnding is the pass at an epoch whose delegation is being ended:
+// it grants nothing and only shows how far that got. Once it is Revoked, what
+// keeps the Machine from its next epoch, if anything, goes first.
+func (r *Reconciler) delegationEnding(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
+	if err := r.pruneEpochs(ctx, m, m.Status.Epoch); err != nil {
+		return ctrl.Result{}, err
+	}
+	var ready *metav1.Condition
+	if DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhaseRevoked {
+		var err error
+		if ready, err = r.Ineligible(ctx, m, NextEpoch(m)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	refused := ready != nil
+	if !refused {
+		ready = &metav1.Condition{Type: computev1alpha1.ConditionDelegationReady, Status: metav1.ConditionFalse,
+			Reason: computev1alpha1.ReasonDelegationRevoking, Message: revokingMessage(a)}
+	}
+	network := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionNetworkReady).DeepCopy()
+	res, err := r.applyStatus(ctx, projectStatus(m, a, nil, network, nil, metav1.Now(), ready, localEpochs(a)))
+	if refused {
+		res = sooner(res, ineligibleRetry)
+	}
+	return res, err
+}
+
+func revokingMessage(a *runtimev1alpha1.MachineInstance) string {
+	d := a.Status.Delegation
+	switch {
+	case d == nil || !DelegationEnding(a):
+		return fmt.Sprintf("the delegation of epoch %d is about to be ended: its assignment is being deleted", a.Spec.Epoch)
+	case d.Phase == runtimev1alpha1.DelegationPhaseRevoked:
+		return fmt.Sprintf("the delegation of epoch %d has ended", a.Spec.Epoch)
+	case d.RevokeReason != "":
+		return fmt.Sprintf("ending the delegation of epoch %d by a Fence of its whole range (%s)", a.Spec.Epoch, d.RevokeReason)
+	}
+	return fmt.Sprintf("ending the delegation of epoch %d by releasing its grants", a.Spec.Epoch)
+}
+
+// localEpochs is the assignment's LocalEpochsAvailable for its Machine, nil
+// while the cell reported none.
+func localEpochs(a *runtimev1alpha1.MachineInstance) *metav1.Condition {
+	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalEpochsAvailable)
+	if c == nil {
+		return nil
+	}
+	return &metav1.Condition{Type: computev1alpha1.ConditionLocalEpochsAvailable, Status: c.Status, Reason: c.Reason, Message: c.Message}
+}
+
+func (r *Reconciler) records() Records {
+	return Records{Client: r.Client, Reader: r.APIReader, Owner: client.FieldOwner(FieldManager)}
+}
+
+// assign applies m's assignment at its epoch with the volumes and interfaces
+// given, held by FinalizerDelegation from its create. a is the assignment as
+// read, nil to create it. It returns the assignment as the apiserver has it.
+func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance,
+	volumes []computev1alpha1.MachineVolume, interfaces []computev1alpha1.MachineInterface) (*runtimev1alpha1.MachineInstance, error) {
+	epoch, existing := m.Status.Epoch, a
+	if existing == nil {
+		existing = &runtimev1alpha1.MachineInstance{}
+	}
+	opts, err := r.activeOptions(ctx, m, epoch, existing, a != nil)
+	if err != nil {
+		return nil, err
+	}
+	// The cell picks the host, and nothing of a live migration applies.
+	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell}
+	class, err := r.resolveClass(ctx, m, epoch, existing, a != nil)
+	if err != nil {
+		return nil, err
+	}
+	listed := m.DeepCopy()
+	listed.Spec.Volumes, listed.Spec.Interfaces = volumes, interfaces
+	inst := ExpandInstanceWith(listed, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerDelegation)
+	inst.Spec.WithDelegation(runtimeac.EpochDelegation().WithUpToEpoch(m.Status.DelegatedUpToEpoch))
+	if a != nil {
+		// Never create it again: its delegation may have ended meanwhile.
+		inst.WithUID(a.UID)
+	}
+	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return nil, fmt.Errorf("applying assignment %s: %w", *inst.Name, err)
+	}
+	got, err := r.records().Assignment(ctx, client.ObjectKey{Namespace: m.Namespace, Name: *inst.Name}, *inst.UID)
+	if err == nil && got == nil {
+		err = apierrors.NewNotFound(runtimev1alpha1.Resource("machineinstances"), *inst.Name)
+	}
+	return got, err
+}
+
+// subjectsPass is what a pass made of m's volumes and interfaces.
+type subjectsPass struct {
+	// assignment and grants are as the apiserver shows them after the pass;
+	// assignment is nil if it went, or its delegation is being ended.
+	assignment *runtimev1alpha1.MachineInstance
+	grants     []client.Object
+	// issues are why volumes have no grant, in the Machine's order.
+	issues []VolumeIssue
+	// refused is why subjects were not recorded, networks the interfaces'
+	// share of it.
+	refused, networks refusals
+	noClass           *ClassNotFoundError
+	// waits is set while a name is held that sends no event.
+	waits bool
+}
+
+// conditions are the Machine's VolumesReady and NetworkReady.
+func (p *subjectsPass) conditions() (volumes metav1.Condition, network *metav1.Condition) {
+	var vols []runtimev1alpha1.VolumeAttachment
+	var nets []runtimev1alpha1.NetworkAttachment
+	for _, g := range p.grants {
+		switch g := g.(type) {
+		case *runtimev1alpha1.VolumeAttachment:
+			vols = append(vols, *g)
+		case *runtimev1alpha1.NetworkAttachment:
+			nets = append(nets, *g)
+		}
+	}
+	volumes = VolumesReady(p.issues)
+	if c := VolumesUnserved(vols); c != nil && len(p.issues) == 0 {
+		volumes = *c
+	}
+	if p.noClass != nil {
+		return volumes, ClassNotFound(p.noClass)
+	}
+	if reason, message := p.networks.first(); reason != "" {
+		return volumes, &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse, Reason: reason, Message: message}
+	}
+	return volumes, NetworkReady(nets)
+}
+
+// grantSubjects brings the record of the assignment a, its spec and its base
+// grants in line with m's volumes and interfaces. A subject is in the record
+// before its grant is created, and the grant is created from the record. What
+// m no longer names is released (see Records.Settle).
+//
+// While the delegation is Preparing the assignment's spec names everything m
+// does: the first execution waits for all of it. Once it is Active, a volume
+// or interface is added to the spec only with its entry. One that cannot be
+// delegated is not added, and does not hold back the next execution.
+func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (*subjectsPass, error) {
+	p := &subjectsPass{refused: refusals{}, networks: refusals{}}
+	volumes := map[string]*storagev1alpha1.Volume{} // by machine volume, those that exist
+	names := map[types.UID]string{}                 // the grant each Volume wants
+	for _, mv := range m.Spec.Volumes {
+		if mv.VolumeRef == nil {
+			continue
+		}
+		vol := &storagev1alpha1.Volume{}
+		found, err := lookupIn(ctx, r.APIReader, vol, client.ObjectKey{Namespace: m.Namespace, Name: mv.VolumeRef.Name})
+		if err != nil {
+			return nil, fmt.Errorf("reading volume %s: %w", mv.VolumeRef.Name, err)
+		}
+		if found {
+			volumes[mv.Name], names[vol.UID] = vol, GrantName(m, a.Spec.Epoch, mv.Name)
+		}
+	}
+	networks, err := r.networks(ctx, m, a.Spec.Epoch)
+	if p.noClass = classNotFound(ctx, err); p.noClass == nil && err != nil {
+		return nil, err
+	}
+
+	retire := func(s Subject, g client.Object) bool {
+		if s.VolumeUID != "" {
+			name, wanted := names[s.VolumeUID]
+			return !wanted || (g != nil && g.GetName() != name)
+		}
+		res, resolved := networks[s.Interface]
+		if resolved {
+			return res.PluginRef.Name != s.Plugin
+		}
+		return !slices.ContainsFunc(m.Spec.Interfaces, func(i computev1alpha1.MachineInterface) bool { return i.Name == s.Interface })
+	}
+	if a, p.grants, err = r.records().Settle(ctx, a, false, retire); err != nil || a == nil {
+		return p, err
+	}
+	taken := map[string]bool{}
+	for _, g := range p.grants {
+		taken[g.GetName()] = true
+	}
+
+	// New subjects: the range of each, then the record of all, in one write.
+	record := RecordOf(a)
+	entryOf := func(of func(Subject) bool) *Subject {
+		if i := slices.IndexFunc(record, of); i >= 0 {
+			return &record[i]
+		}
+		return nil
+	}
+	added := false
+	for _, mv := range m.Spec.Volumes {
+		if mv.VolumeRef == nil {
+			continue
+		}
+		issue := func(reason, format string, args ...any) {
+			p.issues = append(p.issues, VolumeIssue{Volume: mv.Name, Reason: reason, Message: fmt.Sprintf(format, args...)})
+		}
+		vol := volumes[mv.Name]
+		if vol == nil {
+			issue(computev1alpha1.ReasonVolumeNotFound, "%s", volumeNotFound(mv.VolumeRef.Name).Message)
+			continue
+		}
+		name := names[vol.UID]
+		if entryOf(func(s Subject) bool { return s.VolumeUID == vol.UID }) != nil {
+			if slices.ContainsFunc(p.grants, func(g client.Object) bool { return !g.GetDeletionTimestamp().IsZero() && volumeOf(g) == vol.UID }) {
+				issue(computev1alpha1.ReasonVolumeReleasing, "an earlier attachment of Volume %s is being released", vol.Name)
+			}
+			continue
+		}
+		if held, err := r.nameTaken(ctx, m, name, taken, &runtimev1alpha1.VolumeAttachment{}); err != nil {
+			return nil, err
+		} else if held {
+			p.waits = true
+			issue(computev1alpha1.ReasonVolumeReleasing, "attachment %s is being released", name)
+			continue
+		}
+		refused, err := r.volumeRefusals(ctx, mv.Name, vol)
+		if err != nil {
+			return nil, err
+		}
+		if reason, message := refused.first(); reason != "" {
+			p.refused.merge(refused)
+			issue(reason, "%s", message)
+			continue
+		}
+		g, unavailable, err := r.allocate(ctx, m, client.ObjectKeyFromObject(vol), runtimev1alpha1.DelegatedEpochs)
+		if err != nil {
+			return nil, err
+		}
+		if unavailable != nil {
+			issue(unavailable.Reason, "%s", unavailable.Message)
+			continue
+		}
+		if g.VolumeUID != vol.UID || g.Pool == "" {
+			return nil, errEpochRace // created anew since it was read
+		}
+		record, added = append(record, Subject{VolumeUID: g.VolumeUID, Pool: g.Pool, UpToEpoch: g.Epoch + runtimev1alpha1.DelegatedEpochs}), true
+	}
+	for _, iface := range m.Spec.Interfaces {
+		res, ok := networks[iface.Name]
+		if !ok || entryOf(func(s Subject) bool { return s.Interface == iface.Name }) != nil {
+			continue
+		}
+		if held, err := r.nameTaken(ctx, m, GrantName(m, a.Spec.Epoch, iface.Name), taken, &runtimev1alpha1.NetworkAttachment{}); err != nil {
+			return nil, err
+		} else if held {
+			p.waits = true
+			continue
+		}
+		refused, err := r.pluginRefusals(ctx, iface.Name, res.PluginRef)
+		if err != nil {
+			return nil, err
+		}
+		if len(refused) > 0 {
+			p.refused.merge(refused)
+			p.networks.merge(refused)
+			continue
+		}
+		record, added = append(record, Subject{Interface: iface.Name, Plugin: res.PluginRef.Name}), true
+	}
+	if added {
+		if err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Subjects = Record(record) }); err != nil {
+			return nil, err
+		}
+	}
+
+	// The spec: all of m while Preparing, then what the record has.
+	listedVolumes, listedInterfaces := m.Spec.Volumes, m.Spec.Interfaces
+	if DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhaseActive {
+		listedVolumes = slices.DeleteFunc(slices.Clone(listedVolumes), func(mv computev1alpha1.MachineVolume) bool {
+			return mv.VolumeRef != nil && (volumes[mv.Name] == nil || entryOf(func(s Subject) bool { return s.VolumeUID == volumes[mv.Name].UID }) == nil)
+		})
+		listedInterfaces = slices.DeleteFunc(slices.Clone(listedInterfaces), func(i computev1alpha1.MachineInterface) bool {
+			return entryOf(func(s Subject) bool { return s.Interface == i.Name }) == nil
+		})
+	}
+	if a, err = r.assign(ctx, m, a, listedVolumes, listedInterfaces); err != nil {
+		return nil, err
+	}
+
+	if err := r.applyBaseGrants(ctx, m, a, volumes, networks, p.grants); err != nil {
+		return nil, err
+	}
+	// Read again for the decision about Active: the grants first.
+	if p.grants, err = r.records().BaseGrants(ctx, a); err != nil {
+		return nil, err
+	}
+	p.assignment, err = r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
+	if p.assignment != nil && DelegationEnding(p.assignment) {
+		p.assignment = nil
+	}
+	return p, err
+}
+
+// volumeOf is the UID of the Volume grant is of, "" for a network grant.
+func volumeOf(grant client.Object) types.UID {
+	return types.UID(grant.GetLabels()[storagev1alpha1.LabelVolumeUID])
+}
+
+// nameTaken reports whether a grant holds name: one of the assignment
+// (taken), or one of an earlier incarnation of m.
+func (r *Reconciler) nameTaken(ctx context.Context, m *computev1alpha1.Machine, name string, taken map[string]bool, grant client.Object) (bool, error) {
+	if taken[name] {
+		return true, nil
+	}
+	found, err := lookupIn(ctx, r.APIReader, grant, client.ObjectKey{Namespace: m.Namespace, Name: name})
+	if err != nil {
+		return false, fmt.Errorf("reading grant %s: %w", name, err)
+	}
+	return found, nil
+}
+
+// applyBaseGrants applies the base grant of every entry of a's record that m
+// still names, at the epoch the record gives it. Each carries its provider's
+// finalizer and FinalizerDelegation from its create, so none goes without its
+// release at the backend, whether it was delegated or not. grants are a's: one
+// being deleted is left alone, one that stands is guarded by its UID, so its
+// apply never creates it again.
+func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance,
+	volumes map[string]*storagev1alpha1.Volume, networks map[string]NetworkResolution, grants []client.Object) error {
+	record := RecordOf(a)
+	existing := map[string]client.Object{}
+	for _, g := range grants {
+		existing[g.GetName()] = g
+	}
+	// free reports whether the grant of s may be applied under name.
+	free := func(s Subject, name string) bool {
+		g := existing[name]
+		return g == nil || (s.Of(a, g) && g.GetDeletionTimestamp().IsZero())
+	}
+	vols := map[string]VolumeGrant{}
+	for _, mv := range m.Spec.Volumes {
+		vol, name := volumes[mv.Name], GrantName(m, a.Spec.Epoch, mv.Name)
+		if vol == nil {
+			continue
+		}
+		i := slices.IndexFunc(record, func(s Subject) bool { return s.VolumeUID == vol.UID })
+		if i < 0 || !free(record[i], name) {
+			continue
+		}
+		// The volume's grant under another name goes first.
+		if slices.ContainsFunc(grants, func(g client.Object) bool { return g.GetName() != name && record[i].Of(a, g) }) {
+			continue
+		}
+		g := VolumeGrant{Epoch: record[i].GrantEpoch(a), VolumeUID: vol.UID, Pool: record[i].Pool}
+		if va, ok := existing[name].(*runtimev1alpha1.VolumeAttachment); ok {
+			g.UID = va.UID
+			if ref := va.Spec.StorageProviderRef; ref != nil {
+				g.PoolUID = ref.UID
+			}
+		}
+		vols[mv.Name] = g
+	}
+	if err := r.storageProviders(ctx, vols); err != nil {
+		return err
+	}
+	nets := map[string]NetworkResolution{}
+	for name, res := range networks {
+		i := slices.IndexFunc(record, func(s Subject) bool { return s.Interface == name })
+		if i >= 0 && record[i].Plugin == res.PluginRef.Name && free(record[i], GrantName(m, a.Spec.Epoch, name)) {
+			nets[name] = res
+		}
+	}
+	netGrants, volGrants := ExpandGrantsWith(m, a.Spec.Epoch, a.UID, vols, nets, runtimev1alpha1.GrantModeActive)
+	for _, na := range netGrants {
+		na.WithFinalizers(runtimev1alpha1.FinalizerNetworkProvider, runtimev1alpha1.FinalizerDelegation)
+		na.Spec.WithDelegation(runtimeac.EpochDelegation().WithUpToEpoch(a.Spec.Delegation.UpToEpoch))
+		if g := existing[*na.Name]; g != nil {
+			na.WithUID(g.GetUID())
+		}
+		if err := r.Apply(ctx, na, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			return fmt.Errorf("applying network attachment %s: %w", *na.Name, err)
+		}
+	}
+	for _, va := range volGrants {
+		va.WithFinalizers(storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerDelegation)
+		va.Spec.WithDelegation(runtimeac.EpochDelegation().WithUpToEpoch(*va.Spec.Epoch + runtimev1alpha1.DelegatedEpochs))
+		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+			return fmt.Errorf("applying volume attachment %s: %w", *va.Name, err)
+		}
+	}
+	return nil
+}
