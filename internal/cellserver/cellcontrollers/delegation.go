@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,8 +45,12 @@ func cellsOwn(obj runtime.Object) bool {
 	return false
 }
 
+// assignmentConditions are what the controller manager says on an
+// assignment's copy: of the range, and why a recovery waits.
+var assignmentConditions = []string{runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery}
+
 // managerAssignment: on an assignment's copy, the finalizer that holds the
-// record, and in its status the record and what it says of the range.
+// record, and in its status the record and the conditions of its own.
 func managerAssignment(a admission.Attributes, old, cur *runtimeapi.MachineInstance) error {
 	if a.GetSubresource() == "status" {
 		if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
@@ -53,13 +58,13 @@ func managerAssignment(a admission.Attributes, old, cur *runtimeapi.MachineInsta
 		}
 		want := old.DeepCopy()
 		want.Status.Execution = cur.Status.Execution
-		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, runtimev1alpha1.ConditionLocalEpochsAvailable)
-		if err := same(want, cur, managerName+" writes only status.execution and the condition "+
-			runtimev1alpha1.ConditionLocalEpochsAvailable+" of an assignment"); err != nil {
+		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, assignmentConditions...)
+		if err := same(want, cur, managerName+" writes only status.execution and the conditions "+
+			strings.Join(assignmentConditions, " and ")+" of an assignment"); err != nil {
 			return err
 		}
 		return ownership(managerName, old, cur,
-			append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionLocalEpochsAvailable), fieldallow.Path("status", "execution")))
+			append(fieldallow.ConditionPaths(assignmentConditions...), fieldallow.Path("status", "execution")))
 	}
 	return onlyFinalizer(old, cur, runtimeapi.FinalizerDelegation, withFinalizers(old.DeepCopy(), cur))
 }

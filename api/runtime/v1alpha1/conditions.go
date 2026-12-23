@@ -311,6 +311,27 @@ const (
 	ReasonLocalEpochsUsedUp = "LocalEpochsUsedUp"
 )
 
+// ConditionLocalRecovery says, on an assignment, why its cell has not moved
+// the Machine yet although something asks for it. It is absent while there is
+// nothing to say, and goes once the next execution exists or the assignment
+// ends. The cell's controller manager writes it and the broker reflects it to
+// central's assignment. It is for people: nothing decides by it.
+const (
+	ConditionLocalRecovery = "LocalRecovery"
+	// ReasonHostsLost (False): more than half of the cell's hosts are Lost, so
+	// the cell starts no new recovery: that looks more like a fault of the
+	// cell's network than like the loss of so many hosts.
+	ReasonHostsLost = "HostsLost"
+	// ReasonAwaitingOperator (False): the class's recovery policy (Wait,
+	// Manual) leaves the next step to an operator.
+	ReasonAwaitingOperator = "AwaitingOperator"
+	// ReasonWaitingForFence (False): enforcers of the epoch's Fence have not
+	// reported Enforced. The message names them.
+	ReasonWaitingForFence = "WaitingForFence"
+	// ReasonWaitingForGrants (above, False): a volume or an interface the
+	// Machine had has no Ready grant of the assignment. The message names it.
+)
+
 // ConditionIdentityConflict reports, on a CellIdentity, that the broker
 // found central's record of the cell, or the central endpoint, disagreeing
 // with this identity and stopped synchronizing (cell-controllers spec §3.5).

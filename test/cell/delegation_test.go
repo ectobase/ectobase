@@ -409,6 +409,18 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 			err = writeStatus(ctx, d, c, d.asg, func(i *runtimev1alpha1.MachineInstance) { i.Status.Execution.Subjects = nil })
 			Expect(apierrors.IsForbidden(err) || apierrors.IsNotFound(err)).To(BeTrue(), "%s empties the record: %v", who, err)
 		}
+		By("why a recovery waits: the controller manager's, and no condition but its own")
+		say := func(c client.Client, condition string) error {
+			return writeStatus(ctx, d, c, d.asg, func(i *runtimev1alpha1.MachineInstance) {
+				meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: condition, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonHostsLost})
+			})
+		}
+		for who, c := range everyone {
+			err := say(c, runtimev1alpha1.ConditionLocalRecovery)
+			Expect(apierrors.IsForbidden(err) || apierrors.IsNotFound(err)).To(BeTrue(), "%s says why: %v", who, err)
+		}
+		refused(say(d.manager, runtimev1alpha1.ConditionReady), "of an assignment")
+		Expect(say(d.manager, runtimev1alpha1.ConditionLocalRecovery)).To(Succeed())
 		By("the phase: the broker's, and nothing beside it")
 		for who, c := range map[string]client.Client{"scheduler": d.scheduler, "manager": d.manager, "ssd": d.pool} {
 			notAllowed(writeStatus(ctx, d, c, d.asg, func(i *runtimev1alpha1.MachineInstance) {
