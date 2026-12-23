@@ -127,9 +127,20 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 	}
 	if central == nil && replica == nil {
 		// Nothing is left to deliver: a refusal of it is over (B7.4b
-		// review, minor 6).
+		// review, minor 6). The copies of an assignment's grants may outlast it.
 		r.Refusals.Delivered(req.NamespacedName)
+		return 0, r.pruneBaseGrants(ctx, req.NamespacedName)
+	}
+	if replica != nil && replica.Spec.Role == runtimev1alpha1.RoleExecution {
+		// The cell's own, whatever central has under its name: that one is
+		// delivered once the execution is gone.
+		if central != nil {
+			log.FromContext(ctx).Info("not delivering an instance: the cell runs an execution under its name", "assignment", assignmentOf(replica))
+		}
 		return 0, nil
+	}
+	if isAssignment(replica) || replica == nil && isAssignment(central) {
+		return r.deliverAssignment(ctx, req.NamespacedName, central, replica)
 	}
 
 	var grants Grants
@@ -480,7 +491,7 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 				log.FromContext(ctx).Info("keeping a grant copy: its central original is live", "grant", copied.GetName())
 				return nil
 			}
-			if err := deleteExact(ctx, r.Pool, copied); err != nil {
+			if err := r.deleteGrantCopy(ctx, copied); err != nil {
 				return err
 			}
 		}
@@ -521,6 +532,14 @@ func (r *Reconciler) settleVolumeCopies(ctx context.Context, namespace, instance
 		if va.Spec.InstanceName != instance || va.DeletionTimestamp.IsZero() ||
 			!controllerutil.ContainsFinalizer(va, runtimev1alpha1.FinalizerBroker) || heldBeyondBroker(va) {
 			continue
+		}
+		if isBaseGrant(va) {
+			// Whoever deleted it: the cell may still hold something of it.
+			if free, err := r.cellLetGo(ctx, va); err != nil {
+				return err
+			} else if !free {
+				continue
+			}
 		}
 		if err := r.releaseOriginalOf(ctx, va); err != nil {
 			return err
@@ -573,13 +592,17 @@ func (r *Reconciler) releaseOriginalOf(ctx context.Context, copied *runtimev1alp
 // exists. Its deletion, once its finalizers are gone, re-enqueues the
 // instance, and the next sync delivers the new incarnation. The current
 // incarnation's copy being deleted is not applied onto either, and reports
-// true as well.
+// true as well. So does the grant of an execution that has the name: it is the
+// cell's own, and left alone.
 func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied client.Object, owner types.UID) (bool, error) {
 	if err := r.Pool.Get(ctx, client.ObjectKeyFromObject(original), copied); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("reading the copy of %s: %w", original.GetName(), err)
+	}
+	if assignmentOf(copied) != nil {
+		return true, nil
 	}
 	if copied.GetLabels()[runtimev1alpha1.LabelCentralUID] == string(original.GetUID()) {
 		if c := metav1.GetControllerOfNoCopy(copied); c == nil || c.UID == owner {
@@ -589,7 +612,7 @@ func (r *Reconciler) replaceStaleGrant(ctx context.Context, original, copied cli
 		}
 	}
 	if copied.GetDeletionTimestamp().IsZero() {
-		if err := deleteExact(ctx, r.Pool, copied); err != nil {
+		if err := r.deleteGrantCopy(ctx, copied); err != nil {
 			return false, err
 		}
 	}
@@ -624,7 +647,8 @@ func (r *Reconciler) applyCopyStatus(ctx context.Context, status runtime.ApplyCo
 
 // pruneGrants hands prune the copies of grants that belong to the instance
 // but are not in the keep sets, with an empty object of the copy's kind to
-// read its central original into.
+// read its central original into. The grants of an execution are not copies,
+// and never handed to it.
 func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string, keepNets, keepVols sets.Set[string],
 	prune func(ctx context.Context, copied, original client.Object) error) error {
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
@@ -633,7 +657,7 @@ func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string
 	}
 	for i := range nets.Items {
 		na := &nets.Items[i]
-		if na.Spec.InstanceName == instance && !keepNets.Has(na.Name) {
+		if na.Spec.InstanceName == instance && !keepNets.Has(na.Name) && assignmentOf(na) == nil {
 			if err := prune(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil {
 				return err
 			}
@@ -645,7 +669,7 @@ func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string
 	}
 	for i := range vols.Items {
 		va := &vols.Items[i]
-		if va.Spec.InstanceName == instance && !keepVols.Has(va.Name) {
+		if va.Spec.InstanceName == instance && !keepVols.Has(va.Name) && assignmentOf(va) == nil {
 			if err := prune(ctx, va, &runtimev1alpha1.VolumeAttachment{}); err != nil {
 				return err
 			}
@@ -669,7 +693,7 @@ func (r *Reconciler) pruneUnwanted(ctx context.Context, copied, original client.
 			"grant", copied.GetName(), "cell", r.CellName)
 		return nil
 	}
-	return deleteExact(ctx, r.Pool, copied)
+	return r.deleteGrantCopy(ctx, copied)
 }
 
 // grantReleased is originalGone for a grant copy, which also goes while its
@@ -712,7 +736,7 @@ func (r *Reconciler) originalGone(ctx context.Context, copied, original client.O
 // M6).
 func (r *Reconciler) deleteReplica(ctx context.Context, replica *runtimev1alpha1.MachineInstance) error {
 	deleteCopy := func(ctx context.Context, copied, _ client.Object) error {
-		return deleteExact(ctx, r.Pool, copied)
+		return r.deleteGrantCopy(ctx, copied)
 	}
 	if err := r.pruneGrants(ctx, replica.Namespace, replica.Name, sets.New[string](), sets.New[string](), deleteCopy); err != nil {
 		return err
@@ -748,11 +772,23 @@ func (r *Reconciler) setStatus(ctx context.Context, inst, copied *runtimev1alpha
 }
 
 func (r *Reconciler) applyStatus(ctx context.Context, inst, copied *runtimev1alpha1.MachineInstance) error {
-	facts, err := r.hostFacts(ctx, inst, copied)
+	runs := copied
+	if isAssignment(inst) && copied != nil {
+		var err error
+		if runs, err = r.execution(ctx, copied); err != nil {
+			return err
+		}
+	}
+	facts, err := r.hostFacts(ctx, inst, runs)
 	if err != nil {
 		return err
 	}
-	obj := CentralStatusWith(inst, copied, facts, metav1.Now())
+	var obj *runtimeac.MachineInstanceApplyConfiguration
+	if isAssignment(inst) {
+		obj = AssignmentStatus(inst, copied, runs, facts, metav1.Now())
+	} else {
+		obj = CentralStatusWith(inst, copied, facts, metav1.Now())
+	}
 	if obj == nil {
 		return nil
 	}
@@ -838,13 +874,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.C
 		r.PoolReader = mgr.GetAPIReader()
 	}
 	byName := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, inst *runtimev1alpha1.MachineInstance) []reconcile.Request {
-		return instanceRequest(inst.Namespace, inst.Name)
+		return requests(inst, inst.Name)
 	})
 	byNetworkInstance := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, na *runtimev1alpha1.NetworkAttachment) []reconcile.Request {
-		return instanceRequest(na.Namespace, na.Spec.InstanceName)
+		return requests(na, na.Spec.InstanceName)
 	})
 	byVolumeInstance := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, va *runtimev1alpha1.VolumeAttachment) []reconcile.Request {
-		return instanceRequest(va.Namespace, va.Spec.InstanceName)
+		return requests(va, va.Spec.InstanceName)
 	})
 
 	b := ctrl.NewControllerManagedBy(mgr).Named("broker")
@@ -864,7 +900,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.C
 		}
 		var reqs []reconcile.Request
 		for i := range copies.Items {
-			reqs = append(reqs, instanceRequest(copies.Items[i].Namespace, copies.Items[i].Name)...)
+			reqs = append(reqs, requests(&copies.Items[i], copies.Items[i].Name)...)
 		}
 		return reqs
 	})
@@ -872,11 +908,19 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.C
 	return b.Complete(r)
 }
 
-func instanceRequest(namespace, name string) []reconcile.Request {
-	if name == "" {
-		return nil
+// requests are the instances to look at for obj, which is of the instance
+// name: that one and, for an execution or a grant of one, its assignment,
+// whose report and whose grants depend on it. The name itself stays, as
+// central may have an instance of it that waits.
+func requests(obj client.Object, name string) []reconcile.Request {
+	var reqs []reconcile.Request
+	if name != "" {
+		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}})
 	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}}}
+	if ref := assignmentOf(obj); ref != nil {
+		reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: ref.Name}})
+	}
+	return reqs
 }
 
 // heldBeyondBroker reports whether a finalizer other than the broker's

@@ -340,6 +340,14 @@ without room keeps the rest running where they are. Until the epoch is cut
 off, ending the drain powers the VM on again. A host drained for good shows
 `Drained=True`.
 
+When a volume or an interface is taken from such a Machine, or the Machine
+from the cell, the broker keeps the copy of its grant until the assignment
+no longer names it, the record has no entry of it and no execution's grant
+refers to it. Central's grant, and with it the claim at the backend, is held
+as long (`runtime.ectobase.dev/broker`). In central the assignment shows the
+current execution: its epoch and host, its state, and the conditions
+`LocalEpochsAvailable` and `LocalRecovery`.
+
 All Leases are in the cell's `ectobase-election`, which is the only
 namespace the cell admits them in: each binary refuses another
 `--leader-election-namespace`, and the two new ones refuse
