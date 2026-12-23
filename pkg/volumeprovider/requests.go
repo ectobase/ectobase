@@ -115,11 +115,12 @@ func GrantMode(mode runtimev1alpha1.GrantMode) (corev1alpha1.GrantMode, error) {
 	}
 }
 
-// grantIDs returns va's ERI ids and epoch: the attachment_id is va's UID, the
-// volume_id the Volume UID its storage.ectobase.dev/volume-uid label carries,
-// and the epoch the volume epoch in its spec.
+// grantIDs returns va's ERI ids and epoch: the attachment_id is its
+// BackendAttachmentID, the volume_id the Volume UID its
+// storage.ectobase.dev/volume-uid label carries, and the epoch the volume
+// epoch in its spec.
 func grantIDs(va *runtimev1alpha1.VolumeAttachment) (attachment, volume string, epoch int64, err error) {
-	attachment, volume, epoch = string(va.UID), va.Labels[storagev1alpha1.LabelVolumeUID], va.Spec.Epoch
+	attachment, volume, epoch = va.BackendAttachmentID(), va.Labels[storagev1alpha1.LabelVolumeUID], va.Spec.Epoch
 	switch {
 	case attachment == "":
 		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no UID", computelet.ErrInvalid, va.Name)
@@ -129,6 +130,22 @@ func grantIDs(va *runtimev1alpha1.VolumeAttachment) (attachment, volume string, 
 		return "", "", 0, fmt.Errorf("%w: volume attachment %s has no epoch", computelet.ErrInvalid, va.Name)
 	}
 	return attachment, volume, epoch, nil
+}
+
+// DelegateRequest gives the cell a base grant, va, is placed in the epochs
+// above va's, up to the end of its range.
+func DelegateRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha1.DelegateRequest, error) {
+	attachment, volume, epoch, err := grantIDs(va)
+	if err != nil {
+		return nil, err
+	}
+	if va.Spec.Delegation == nil || va.Spec.CellRef == nil {
+		return nil, fmt.Errorf("%w: volume attachment %s delegates nothing to a cell", computelet.ErrInvalid, va.Name)
+	}
+	return &volumeruntimev1alpha1.DelegateRequest{VolumeId: volume, Delegation: &corev1alpha1.Delegation{
+		AssignmentUid: string(va.Spec.InstanceUID), CellUid: string(va.Spec.CellRef.UID),
+		BaseEpoch: epoch, UpToEpoch: va.Spec.Delegation.UpToEpoch, BaseAttachmentId: attachment,
+	}}, nil
 }
 
 // PublishRequest publishes va's Volume to va at va's epoch, read-write.
@@ -151,13 +168,20 @@ func PublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha
 // Unstage, before the broker let the grant go. A grant whose hold central
 // dropped in the cell's place (a Fence, a lost target) carries it only if
 // the cell had confirmed already.
+//
+// The release of a base grant ends its delegation, also one the backend never
+// heard of.
 func UnpublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha1.UnpublishRequest, error) {
 	attachment, volume, epoch, err := grantIDs(va)
 	if err != nil {
 		return nil, err
 	}
-	return &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch,
-		HolderReleased: va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true"}, nil
+	req := &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch,
+		HolderReleased: va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true"}
+	if d := va.Spec.Delegation; d != nil {
+		req.EndsDelegation = &corev1alpha1.EndedDelegation{AssignmentUid: string(va.Spec.InstanceUID), UpToEpoch: d.UpToEpoch}
+	}
+	return req, nil
 }
 
 // AuthorizeHostRequest asks for va's publication to be permitted on the host
@@ -226,19 +250,27 @@ func NeedsExpansion(vol *storagev1alpha1.Volume) bool {
 // addresses, which only the Fence of a lost host has, whatever its reason:
 // each call carries them, so the backend cuts off every client of the lost
 // host however it meets them first. A Fence carries only epochs taken from the fenced
-// instance's own grants.
+// instance's own grants. A Fence of a whole assignment (delegatedUpToEpoch) also
+// ends its delegation of each volume.
 func FenceRequests(f *runtimev1alpha1.Fence, pool string) []*volumeruntimev1alpha1.FenceRequest {
 	var reqs []*volumeruntimev1alpha1.FenceRequest
 	for _, v := range f.Spec.Volumes {
 		if v.Pool != pool {
 			continue
 		}
-		reqs = append(reqs, &volumeruntimev1alpha1.FenceRequest{
+		req := &volumeruntimev1alpha1.FenceRequest{
 			VolumeId:      string(v.VolumeUID),
 			UpToEpoch:     v.UpToEpoch,
 			Reason:        string(f.Spec.Reason),
 			HostAddresses: f.Spec.HostAddresses,
-		})
+		}
+		if f.Spec.DelegatedUpToEpoch != 0 {
+			req.EndsDelegation = &corev1alpha1.EndedDelegation{UpToEpoch: v.UpToEpoch}
+			if ref := f.Spec.AssignmentRef; ref != nil {
+				req.EndsDelegation.AssignmentUid = string(ref.UID)
+			}
+		}
+		reqs = append(reqs, req)
 	}
 	return reqs
 }

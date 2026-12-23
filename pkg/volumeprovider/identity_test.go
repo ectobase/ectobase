@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/fake"
 )
 
@@ -74,6 +75,7 @@ func TestWriterHandoff(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := fake.NewVolumeRuntime()
+			delete(f.Capabilities, capability.Delegation)
 			if tc.set {
 				f.Capabilities[CapabilityVolumeWriterHandoff] = tc.value
 			}

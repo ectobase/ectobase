@@ -23,6 +23,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/providerreport"
 )
 
@@ -32,7 +33,13 @@ const FieldManager = "ectobase-volumeprovider"
 // VolumeProvider is the agent of one VolumePool. Create it with New and run it
 // with Start.
 type VolumeProvider struct {
+	// mgr serves central; nil with cells.
 	mgr manager.Manager
+	// connections are central and the cells, each kept up on its own.
+	connections []cellconn.Connection
+	// cells is what the cells' side knows of the backend. It is checked by
+	// this process itself: central's check needs central.
+	cells *cellEndpoint
 }
 
 // endpoints is what the pool reporter last learned about the backend's
@@ -78,6 +85,37 @@ func New(opts Options) (*VolumeProvider, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
 	}
+	if len(opts.Cells) == 0 {
+		mgr, err := newCentral(opts)
+		if err != nil {
+			return nil, err
+		}
+		return &VolumeProvider{mgr: mgr}, nil
+	}
+	p := &VolumeProvider{
+		connections: []cellconn.Connection{{Name: "central", New: func() (manager.Manager, error) { return newCentral(opts) }}},
+		cells:       &cellEndpoint{conn: opts.VolumeRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout},
+	}
+	for _, cell := range opts.Cells {
+		p.connections = append(p.connections, cellconn.Connection{Name: "cell/" + cell.Name,
+			New: func() (manager.Manager, error) { return newCell(opts, cell, &p.cells.endpoints) }})
+	}
+	return p, nil
+}
+
+// Start runs the volumeprovider until ctx is done. Without cells it also ends,
+// with an error, when it loses its leader election or cannot read central. With
+// cells it goes on: see cellconn.Run.
+func (p *VolumeProvider) Start(ctx context.Context) error {
+	if p.mgr != nil {
+		return p.mgr.Start(ctx)
+	}
+	go p.cells.run(ctx)
+	return cellconn.Run(ctx, p.connections)
+}
+
+// newCentral returns a manager that serves central.
+func newCentral(opts Options) (manager.Manager, error) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
 		clientgoscheme.AddToScheme, storagev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme,
@@ -166,10 +204,5 @@ func New(opts Options) (*VolumeProvider, error) {
 	}).SetupWithManager(mgr, "volumeprovider-reports"); err != nil {
 		return nil, fmt.Errorf("setting up the host reports: %w", err)
 	}
-	return &VolumeProvider{mgr: mgr}, nil
-}
-
-// Start runs the volumeprovider until ctx is done.
-func (p *VolumeProvider) Start(ctx context.Context) error {
-	return p.mgr.Start(ctx)
+	return mgr, nil
 }

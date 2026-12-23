@@ -126,6 +126,10 @@ func TestHeld(t *testing.T) {
 	}{
 		{"no condition", nil, false},
 		{"Superseded, whatever the generation", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonSuperseded, 1), true},
+		{"its delegation over", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonDelegationEnded, 3), true},
+		{"above its delegation's range", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonDelegatedRangeExceeded, 3), true},
+		{"no delegation yet", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonNotDelegated, 3), false},
+		{"another delegation", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonDelegatedToAnother, 3), false},
 		{"Invalid at the current generation", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 3), true},
 		{"Invalid at an earlier generation", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonInvalid, 2), false},
 		{"Pending", ready(metav1.ConditionFalse, runtimev1alpha1.ReasonPending, 3), false},

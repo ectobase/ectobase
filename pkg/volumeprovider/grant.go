@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -23,13 +24,19 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // grantReconciler constrains, publishes and unpublishes the VolumeAttachments
-// of the Volumes placed on its pool.
+// of the Volumes placed on its pool, and delegates those of assignments.
 type grantReconciler struct {
 	client.Client
+	// inCell: the reconciler serves a cell, and volumes is a cellconn.Conn. It
+	// is a property of the connection, never of an object. A cell's side serves
+	// the grants of the cell's own executions and nothing else, central's side
+	// every other (see ours).
+	inCell bool
 	// reader reads past the cache: dropping the finalizer re-reads a grant
 	// the patch found changed (see setFinalizer).
 	reader client.Reader
@@ -57,6 +64,11 @@ type grantReconciler struct {
 //   - on delete, once no other finalizer holds it (see foreignFinalizers):
 //     Unpublish with the same ids and epoch, then drop the finalizer
 //
+// An assignment's grant is delegated instead of published (see delegate). In
+// a cell a grant has its finalizer, its Volume and its placement from its
+// create: it is published and authorized as above, and never constrained or
+// promoted.
+//
 // A pass that finds the cache stale stops there (see errStale).
 func (r *grantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	return endStale(r.reconcile(ctx, req))
@@ -67,8 +79,11 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, req.NamespacedName, va); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if va.Labels[storagev1alpha1.LabelVolumePool] != r.pool {
+	if va.Labels[storagev1alpha1.LabelVolumePool] != r.pool || !r.ours(va) {
 		return ctrl.Result{}, nil
+	}
+	if r.inCell {
+		ctx = cellconn.WithAssignment(ctx, va.Spec.AssignmentRef.UID)
 	}
 	ready := r.eps.Ready()
 	if err := r.showEndpoint(ctx, va, ready); err != nil {
@@ -88,7 +103,17 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			// finalizer enqueues the grant again.
 			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
-		return ctrl.Result{}, r.release(ctx, va)
+		return r.release(ctx, va)
+	}
+	if r.inCell {
+		// A provider cannot add its finalizer here, so what it published
+		// without one would never be released.
+		if HeldGrant(va) || !controllerutil.ContainsFinalizer(va, storagev1alpha1.FinalizerVolumeProvider) {
+			return ctrl.Result{}, nil
+		}
+		facts := factsOf(va)
+		facts.authorization = keptAuthorization(va)
+		return r.grant(ctx, va, facts)
 	}
 
 	vol := &storagev1alpha1.Volume{}
@@ -105,6 +130,9 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if HeldGrant(va) {
 		return ctrl.Result{}, nil
 	}
+	if va.Spec.Delegation != nil {
+		return r.delegate(ctx, va)
+	}
 	facts, classErr := r.liveMigration(ctx, va, vol)
 	result, err := r.grant(ctx, va, facts)
 	if err == nil && classErr != nil {
@@ -112,6 +140,12 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, classErr
 	}
 	return result, err
+}
+
+// ours reports whether va is this side's: in a cell the grants of its
+// executions, in central all but those. Any other gets no call and no status.
+func (r *grantReconciler) ours(va *runtimev1alpha1.VolumeAttachment) bool {
+	return r.inCell == (va.Spec.AssignmentRef != nil)
 }
 
 // showEndpoint says on va, a grant that is not Ready yet, why it does not
@@ -144,7 +178,15 @@ func (r *grantReconciler) showEndpoint(ctx context.Context, va *runtimev1alpha1.
 	default:
 		return nil
 	}
-	return r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, show, factsOf(va))
+	facts := factsOf(va)
+	if va.Spec.Delegation != nil {
+		facts.delegated = nil
+		if !ready {
+			facts.delegated = cellconn.Delegated(meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionDelegated), va.Generation,
+				metav1.ConditionFalse, runtimev1alpha1.ReasonProviderNotReady, show.Message)
+		}
+	}
+	return r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, show, facts)
 }
 
 // grant constrains or publishes va, a grant not held of an Available
@@ -177,7 +219,7 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 	}
 	// A target publication whose mode turned Active is promoted once its
 	// ACTIVE Publish conflicts (see PromoteOnConflict).
-	if PromoteOnConflict(va, err) {
+	if !r.inCell && PromoteOnConflict(va, err) {
 		published, err = r.promote(ctx, va, pub, err, &facts)
 	}
 	if err != nil {
@@ -303,6 +345,11 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	if phase == "" {
 		phase = runtimev1alpha1.GrantPhaseConstrained
 	}
+	if r.inCell {
+		if refused, ok := cellconn.RefusalOf(err); ok {
+			return r.refusedInCell(ctx, va, refused, err, facts)
+		}
+	}
 	if VolumeLost(err) {
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), facts)
 	}
@@ -324,7 +371,7 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 		return ctrl.Result{}, err
 	}
 	var result ctrl.Result
-	if outcome == computelet.Conflict {
+	if outcome == computelet.Conflict || r.inCell {
 		result.RequeueAfter = r.resync
 	}
 	if outcome == computelet.Superseded && va.Status.HostBinding != nil {
@@ -338,19 +385,33 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 // superseded grant is released too; ERI NotFound counts as done. A grant
 // whose ids are missing had nothing published under them: it is logged and
 // let go.
-func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
+//
+// A delegated Machine's grant goes only on an answer of the backend, whatever
+// is wrong with it: central takes its finalizer's absence for the end of the
+// delegation, and the cell for the release of the holder. In a cell the end of
+// the delegation is such an answer (see cellconn.Over).
+func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (ctrl.Result, error) {
+	delegated := va.Spec.Delegation != nil || r.inCell
 	unpub, err := UnpublishRequest(va)
-	switch {
-	case errors.Is(err, computelet.ErrInvalid):
-		ctrl.LoggerFrom(ctx).Info("releasing no publication: the attachment has no ids", "reason", err.Error())
-	case err != nil:
-		return err
-	default:
-		if _, err := eriCall(ctx, r.callTimeout, r.volumes.Unpublish, unpub); ignoreERINotFound(err) != nil {
-			return fmt.Errorf("unpublishing: %w", err)
+	if err == nil && va.Spec.Delegation != nil && !r.eps.load().delegates() {
+		err = cellconn.ErrUnsupported
+	}
+	if err == nil {
+		_, err = eriCall(ctx, r.callTimeout, r.volumes.Unpublish, unpub)
+		if err = ignoreERINotFound(err); r.inCell && cellconn.Over(err) {
+			err = nil
 		}
 	}
-	return setFinalizer(ctx, r.Client, r.reader, va, false)
+	switch {
+	case err == nil:
+	case delegated:
+		return r.showRefusal(ctx, va, fmt.Errorf("unpublishing: %w", err))
+	case errors.Is(err, computelet.ErrInvalid):
+		ctrl.LoggerFrom(ctx).Info("releasing no publication: the attachment has no ids", "reason", err.Error())
+	default:
+		return ctrl.Result{}, fmt.Errorf("unpublishing: %w", err)
+	}
+	return ctrl.Result{}, setFinalizer(ctx, r.Client, r.reader, va, false)
 }
 
 // setStatus applies the status the volumeprovider owns on va (see
@@ -374,10 +435,14 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 	meta.SetStatusCondition(&va.Status.Conditions, written)
 	va.Status.LiveMigration, va.Status.LiveMigrationRefusal, va.Status.PromotedEpoch = facts.liveMigration, facts.refusal, facts.promotedEpoch
 	va.Status.Authorization = facts.authorization.granted
-	if c := facts.authorization.condition; c != nil {
-		meta.SetStatusCondition(&va.Status.Conditions, *c)
-	} else {
-		meta.RemoveStatusCondition(&va.Status.Conditions, runtimev1alpha1.ConditionAuthorized)
+	for typ, c := range map[string]*metav1.Condition{
+		runtimev1alpha1.ConditionAuthorized: facts.authorization.condition, runtimev1alpha1.ConditionDelegated: facts.delegated,
+	} {
+		if c != nil {
+			meta.SetStatusCondition(&va.Status.Conditions, *c)
+		} else {
+			meta.RemoveStatusCondition(&va.Status.Conditions, typ)
+		}
 	}
 	return nil
 }
@@ -385,8 +450,15 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 // SetupWithManager registers the reconciler. A Volume maps to its grants,
 // those labelled with its UID, so they move on once it is Available. A
 // VolumeClass maps to the grants of its Volumes, so their liveMigration
-// follows it without waiting for the resync.
+// follows it without waiting for the resync. A cell has none of these kinds.
 func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.inCell {
+		return ctrl.NewControllerManagedBy(mgr).
+			Named("volumeprovider-grant").
+			For(&runtimev1alpha1.VolumeAttachment{}).
+			WithOptions(controller.Options{RateLimiter: cellconn.Backoff(r.resync)}).
+			Complete(r)
+	}
 	volumeToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		grants := &runtimev1alpha1.VolumeAttachmentList{}
 		if err := r.List(ctx, grants, client.InNamespace(obj.GetNamespace()),
@@ -452,7 +524,10 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // broker's finalizer stays until the grant's pool copy is gone, and the
 // computelet keeps that copy until its machine no longer uses the disk, so the
 // Volume is unpublished, and handed to its next holder, only after the host
-// let it go.
+// let it go. FinalizerDelegation holds nothing back: it goes after the
+// volumeprovider's, once the grant is released (M5 contracts, 2.5).
 func foreignFinalizers(va *runtimev1alpha1.VolumeAttachment) bool {
-	return slices.ContainsFunc(va.Finalizers, func(f string) bool { return f != storagev1alpha1.FinalizerVolumeProvider })
+	return slices.ContainsFunc(va.Finalizers, func(f string) bool {
+		return f != storagev1alpha1.FinalizerVolumeProvider && f != runtimev1alpha1.FinalizerDelegation
+	})
 }

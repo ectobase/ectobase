@@ -17,6 +17,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -121,7 +122,7 @@ func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.Vol
 	if va.Status.HostBinding == nil || refusedForGood(va) {
 		return kept, nil
 	}
-	addresses, err := r.hostAddresses(ctx, va.Status.HostBinding.HostRef)
+	addresses, err := r.hostAddresses(ctx, va)
 	switch {
 	case apierrors.IsNotFound(err) && kept.granted != nil:
 		// The permission stands: a report that went is no answer to it.
@@ -137,6 +138,9 @@ func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.Vol
 	}
 	resp, err := eriCall(ctx, r.callTimeout, r.volumes.AuthorizeHost, req)
 	if err != nil {
+		if refused, ok := cellconn.RefusalOf(err); ok && r.inCell {
+			return refusal(va, refused.Reason, err.Error()), nil
+		}
 		if reason := RefusalReason(err); reason != "" {
 			return refusal(va, reason, err.Error()), nil
 		}
@@ -150,15 +154,18 @@ func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.Vol
 	}, nil
 }
 
-// hostAddresses are the storage-network addresses of the host incarnation
-// host, from the pool's report for it, or NotFound without one.
-func (r *grantReconciler) hostAddresses(ctx context.Context, host runtimev1alpha1.HostReference) ([]string, error) {
+// hostAddresses are the storage-network addresses of the host incarnation va
+// is bound to, from the pool's report for it, or NotFound without one. A cell
+// has no VolumePool: there the grant names the pool's UID.
+func (r *grantReconciler) hostAddresses(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) ([]string, error) {
 	pool := &storagev1alpha1.VolumePool{}
-	if err := r.Get(ctx, client.ObjectKey{Name: r.pool}, pool); err != nil {
+	if ref := va.Spec.StorageProviderRef; r.inCell && ref != nil {
+		pool.UID = ref.UID
+	} else if err := r.Get(ctx, client.ObjectKey{Name: r.pool}, pool); err != nil {
 		return nil, err
 	}
 	report := &runtimev1alpha1.HostProviderStatus{}
-	name := runtimev1alpha1.HostProviderStatusName(host.UID, runtimev1alpha1.ProviderVolumePool, pool.UID)
+	name := runtimev1alpha1.HostProviderStatusName(va.Status.HostBinding.HostRef.UID, runtimev1alpha1.ProviderVolumePool, pool.UID)
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, report); err != nil {
 		return nil, err
 	}

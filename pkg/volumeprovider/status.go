@@ -42,23 +42,26 @@ func grantedAsTarget() metav1.Condition {
 
 // grantFacts are what a VolumeAttachment's status says beyond its
 // publication: whether a live migration can hold it from two hosts (see
-// LiveMigration), why not, the epoch it was promoted at, and its host's
-// authorization.
+// LiveMigration), why not, the epoch it was promoted at, its host's
+// authorization, and a base grant's Delegated condition, nil before the first
+// answer.
 type grantFacts struct {
 	liveMigration bool
 	refusal       runtimev1alpha1.LiveMigrationRefusal
 	promotedEpoch int64
 	authorization authorization
+	delegated     *metav1.Condition
 }
 
 // factsOf returns the facts va shows.
 func factsOf(va *runtimev1alpha1.VolumeAttachment) grantFacts {
 	return grantFacts{liveMigration: va.Status.LiveMigration, refusal: va.Status.LiveMigrationRefusal, promotedEpoch: va.Status.PromotedEpoch,
-		authorization: authorizationOf(va)}
+		authorization: authorizationOf(va), delegated: meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionDelegated)}
 }
 
 func (f grantFacts) equal(o grantFacts) bool {
-	return f.liveMigration == o.liveMigration && f.refusal == o.refusal && f.promotedEpoch == o.promotedEpoch && f.authorization.equal(o.authorization)
+	return f.liveMigration == o.liveMigration && f.refusal == o.refusal && f.promotedEpoch == o.promotedEpoch && f.authorization.equal(o.authorization) &&
+		equality.Semantic.DeepEqual(f.delegated, o.delegated)
 }
 
 // PromoteOnConflict reports whether publishErr, from an ACTIVE Publish of
@@ -222,8 +225,10 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 			WithHostRef(runtimeac.HostReference().WithName(a.HostRef.Name).WithUID(a.HostRef.UID)).
 			WithCredential(a.Credential...))
 	}
-	if c := facts.authorization.condition; c != nil {
-		status.WithConditions(conditionApply(*c))
+	for _, c := range []*metav1.Condition{facts.authorization.condition, facts.delegated} {
+		if c != nil {
+			status.WithConditions(conditionApply(*c))
+		}
 	}
 	apply := runtimeac.VolumeAttachment(va.Name, va.Namespace).
 		WithUID(va.UID).
@@ -267,19 +272,22 @@ func ExpansionRefused(class string) string {
 }
 
 // HeldGrant reports whether an earlier outcome stops the volumeprovider from
-// publishing va: it was superseded (recovery is the next slice's), or found
-// invalid at its current generation. A held grant is still unpublished on
-// delete.
+// publishing or delegating va: its epoch is over (superseded, its delegation
+// ended, or above the delegation's range), or central found it invalid at its
+// current generation. A held grant is still unpublished on delete.
+//
+// What a delegated Machine's grant got InvalidArgument for is asked again: its
+// spec never changes, and the cause may be the provider's configuration.
 func HeldGrant(va *runtimev1alpha1.VolumeAttachment) bool {
 	c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
 	if c == nil || c.Status != metav1.ConditionFalse {
 		return false
 	}
 	switch c.Reason {
-	case runtimev1alpha1.ReasonSuperseded:
+	case runtimev1alpha1.ReasonSuperseded, runtimev1alpha1.ReasonDelegationEnded, runtimev1alpha1.ReasonDelegatedRangeExceeded:
 		return true
 	case runtimev1alpha1.ReasonInvalid:
-		return c.ObservedGeneration == va.Generation
+		return c.ObservedGeneration == va.Generation && va.Spec.Delegation == nil && va.Spec.AssignmentRef == nil
 	default:
 		return false
 	}

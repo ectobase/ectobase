@@ -65,13 +65,13 @@ var _ = Describe("pool reporter", func() {
 		vp := pool(b)
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(vp.Status.Capabilities).To(Equal([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk}))
+			g.Expect(vp.Status.Capabilities).To(Equal([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk, storagev1alpha1.VolumePoolCapabilityDelegation}))
 		}).Should(Succeed())
 
 		b.volumes.SetCapability(volumeprovider.CapabilityVolumeSources, "")
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(vp.Status.Capabilities).To(BeEmpty())
+			g.Expect(vp.Status.Capabilities).To(Equal([]string{storagev1alpha1.VolumePoolCapabilityDelegation}))
 		}).Should(Succeed())
 	})
 
@@ -81,14 +81,14 @@ var _ = Describe("pool reporter", func() {
 		vp := pool(b)
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(vp.Status.Capabilities).To(ConsistOf(storagev1alpha1.VolumePoolCapabilityOCIDisk, storagev1alpha1.VolumePoolCapabilityWriterHandoff))
+			g.Expect(vp.Status.Capabilities).To(ConsistOf(storagev1alpha1.VolumePoolCapabilityOCIDisk, storagev1alpha1.VolumePoolCapabilityWriterHandoff, storagev1alpha1.VolumePoolCapabilityDelegation))
 		}).Should(Succeed())
 
 		By("the key going away")
 		b.volumes.SetCapability(volumeprovider.CapabilityVolumeWriterHandoff, "")
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(g, vp).Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(vp.Status.Capabilities).To(Equal([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk}))
+			g.Expect(vp.Status.Capabilities).To(Equal([]string{storagev1alpha1.VolumePoolCapabilityOCIDisk, storagev1alpha1.VolumePoolCapabilityDelegation}))
 		}).Should(Succeed())
 
 		By("advertised again, then a check that fails")

@@ -11,11 +11,13 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -25,8 +27,12 @@ import (
 // applies its own entry of the Fence's status under its own field manager.
 // After Fence(up_to=N), any backend call at a volume epoch ≤ N is FENCED;
 // the next holder's epochs are above it.
+//
+// In a cell it enforces the Fences of the cell's own executions
+// (cellconn.OursToFence), through a cellconn.Conn.
 type fenceReconciler struct {
 	client.Client
+	inCell      bool
 	pool        string
 	resync      time.Duration
 	callTimeout time.Duration
@@ -39,14 +45,15 @@ type fenceReconciler struct {
 // timeout; NotFound counts as done (a volume the backend does not have has
 // no holder to cut off). A transient error retries with backoff and reports
 // nothing; any other refusal reports Failed with the error, and retries
-// after the resync interval.
+// after the resync interval. In a cell, an answer that the delegation is over
+// is done too (cellconn.Over).
 func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	f := &runtimev1alpha1.Fence{}
 	if err := r.Get(ctx, req.NamespacedName, f); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	name := runtimev1alpha1.VolumePoolEnforcer(r.pool)
-	if !slices.Contains(f.Spec.Enforcers, name) {
+	if !slices.Contains(f.Spec.Enforcers, name) || !cellconn.OursToFence(f, r.inCell) {
 		return ctrl.Result{}, nil
 	}
 	if e := runtimev1alpha1.EnforcerStatus(f, name); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
@@ -55,17 +62,34 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !r.eps.Ready() {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
+	failed := func(msg string) (ctrl.Result, error) {
+		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, name, runtimev1alpha1.FenceEnforcerFailed, msg)
+	}
+	if r.inCell {
+		if msg := cellconn.WholeInCell(f); msg != "" {
+			return failed(msg)
+		}
+		ctx = cellconn.WithAssignment(ctx, f.Spec.AssignmentRef.UID)
+	}
 	reqs := FenceRequests(f, r.pool)
 	for _, fr := range reqs {
-		_, err := eriCall(ctx, r.callTimeout, r.volumes.Fence, fr)
-		if err = ignoreERINotFound(err); err == nil {
+		var err error
+		if fr.GetEndsDelegation() != nil && !r.eps.load().delegates() {
+			err = cellconn.ErrUnsupported
+		} else {
+			_, err = eriCall(ctx, r.callTimeout, r.volumes.Fence, fr)
+		}
+		if err = ignoreERINotFound(err); err == nil || r.inCell && cellconn.Over(err) {
 			continue
+		}
+		what := fmt.Sprintf("fencing volume %s up to epoch %d", fr.GetVolumeId(), fr.GetUpToEpoch())
+		if msg := cellconn.FenceRefusal(f, what, err); msg != "" {
+			return failed(msg)
 		}
 		if computelet.Classify(err) == computelet.Transient {
 			return ctrl.Result{}, fmt.Errorf("fencing volume %s: %w", fr.GetVolumeId(), err)
 		}
-		msg := fmt.Sprintf("fencing volume %s up to epoch %d: %v", fr.GetVolumeId(), fr.GetUpToEpoch(), err)
-		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, name, runtimev1alpha1.FenceEnforcerFailed, msg)
+		return failed(fmt.Sprintf("%s: %v", what, err))
 	}
 	return ctrl.Result{}, r.report(ctx, f, name, runtimev1alpha1.FenceEnforcerEnforced,
 		fmt.Sprintf("fenced %d volume(s) of pool %s", len(reqs), r.pool))
@@ -74,7 +98,10 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // report applies the volumeprovider's own entry of f's status, guarded by f's
 // UID, under its own field manager: an apply removes what its manager owned
 // and left out, and every volumeprovider shares FieldManager. It writes
-// nothing when f already shows the entry; a Fence gone is done.
+// nothing when f already shows the entry; a Fence gone is done. Enforced
+// stays: for a delegated Machine another entry is conditional on f as it was
+// read, because a later answer may be about a later delegation (M5 contracts,
+// section 6).
 func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, name string, phase runtimev1alpha1.FenceEnforcerPhase, message string) error {
 	if e := runtimev1alpha1.EnforcerStatus(f, name); e != nil && e.Phase == phase && e.Message == message {
 		return nil
@@ -85,6 +112,9 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 			WithName(name).
 			WithPhase(phase).
 			WithMessage(message)))
+	if f.Spec.AssignmentRef != nil && phase != runtimev1alpha1.FenceEnforcerEnforced {
+		obj.WithResourceVersion(f.ResourceVersion)
+	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(name)), client.ForceOwnership); err != nil {
 		if applyutil.IsGone(err) {
 			return nil
@@ -94,12 +124,14 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 	return nil
 }
 
-// SetupWithManager registers the reconciler. Fences are few and live in
-// central only; the cache holds them all, and Fences that do not name the
-// pool are left alone.
+// SetupWithManager registers the reconciler. Fences are few; the cache holds
+// them all, and Fences that do not name the pool are left alone.
 func (r *fenceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named("volumeprovider-fence").
-		For(&runtimev1alpha1.Fence{}).
-		Complete(r)
+		For(&runtimev1alpha1.Fence{})
+	if r.inCell {
+		b = b.WithOptions(controller.Options{RateLimiter: cellconn.Backoff(r.resync)})
+	}
+	return b.Complete(r)
 }

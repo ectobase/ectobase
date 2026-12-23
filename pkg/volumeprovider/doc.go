@@ -2,18 +2,36 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package volumeprovider drives one VolumePool's storage backend through the
-// ERI VolumeRuntime, against central:
+// ERI VolumeRuntime. Against central:
 //   - it reports the pool's classes, capacity and reachability
 //   - it provisions, expands and deletes the Volumes placed on the pool
 //   - it constrains, publishes and unpublishes their VolumeAttachments
 //   - it enforces the Fences that name its pool, fencing their volumes at
 //     the backend (recovery spec §6)
+//   - it delegates the epochs of a base grant to the assignment's cell
+//     (Delegate), and ends the delegation with the grant's release or a Fence of
+//     the whole range, if the backend declares eri.ectobase.dev/delegation
+//
+// With Options.Cells it also serves each of those cells straight from its API:
+// it publishes, authorizes and unpublishes the grants of the cell's own
+// executions, enforces their Fences, and reports on the cell's hosts. Every
+// connection, central's too, has a manager, caches and a leader election of its
+// own, and none waits for another, at the start neither. So the process must not
+// run inside a leader election that needs central. In a cell the library only
+// acts on objects with spec.assignmentRef, and internal/cellconn, which all its
+// calls pass, makes each a call of that cell, or refuses it.
 //
 // Storage providers embed it; cmd/ectobase-volumeprovider wires it to an ERI
 // socket for tests and e2e.
 //
 // Ids: the ERI volume_id is the central Volume UID, and the attachment_id is
-// the central VolumeAttachment UID.
+// the central VolumeAttachment UID, for an execution's grant followed by
+// ".<epoch>" (BackendAttachmentID).
+//
+// In a cell the provider is system:provider:volumepool/<pool>, in the group
+// ectobase:cell-providers, by its client certificate. Its Leases there,
+// volume-pool.<pool> and that of its leader election, are in the namespace
+// ectobase-election. The cell's API has the rights built in.
 //
 // A Volume with a source is imported (docs/oci-disk-artifact.md): its pull
 // Secret is read past the cache from the Volume's namespace, so in central
