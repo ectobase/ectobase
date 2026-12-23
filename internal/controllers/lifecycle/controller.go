@@ -801,9 +801,19 @@ func (r *Reconciler) releaseOrphans(ctx context.Context, machine types.Namespace
 //     shows no covered grant left: an ordinary recovery leaves the Fence for
 //     audit, unheld
 //
+// The Fence of a delegation is held from its create, and stays, whoever
+// deletes it, while its assignment is not Revoked yet (see endsDelegation).
+//
 // It reports whether f, or a grant it covers, still holds back m's deletion.
 func (r *Reconciler) releaseFence(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence, deleting bool) (bool, error) {
 	going := deleting || !f.DeletionTimestamp.IsZero()
+	if ends, err := r.endsDelegation(ctx, f); err != nil {
+		return true, err
+	} else if ends && going {
+		// The assignment goes by it until it is Revoked. From then on what it
+		// covers is released, and it is let go, as below.
+		return true, nil
+	}
 	if !Complete(f) {
 		if going {
 			return r.letFenceGo(ctx, f)

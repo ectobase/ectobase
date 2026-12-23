@@ -41,6 +41,9 @@ const PluginName = "GrantAssignment"
 // Instance is what the plugin reads of an instance, uncached.
 type Instance struct {
 	UID types.UID
+	// MachineUID and Epoch are its Machine's UID and its epoch.
+	MachineUID types.UID
+	Epoch      int64
 	// Cell is the instance's committed cell, nil while unplaced.
 	Cell *runtimeapi.CellObjectReference
 	// Delegation is set on an assignment: its range, and its record.
@@ -52,6 +55,9 @@ type Delegation struct {
 	// Epoch and UpToEpoch are the assignment's, and every interface's.
 	Epoch, UpToEpoch int64
 	Subjects         *runtimeapi.DelegatedSubjects
+	// Releasing is set while it is Revoking without a reason: what is on
+	// record is being released, not fenced.
+	Releasing bool
 }
 
 // Lookup reads instance namespace/name; found is false if there is none.
@@ -131,7 +137,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	}
 	inst, found, err := p.instance(ctx, a.GetNamespace(), name)
 	if err == nil && found && inst.UID == uid && create {
-		if err := recorded(a.GetObject(), inst.Delegation); err != nil {
+		if err := Recorded(a.GetObject(), inst.Delegation); err != nil {
 			return admission.NewForbidden(a, fmt.Errorf("instance %s: %w", name, err))
 		}
 	}
@@ -167,9 +173,9 @@ func describeCell(ref *runtimeapi.CellObjectReference) string {
 	return fmt.Sprintf("%s (%s)", ref.Name, ref.UID)
 }
 
-// recorded checks the grant obj, being created, against the delegation d of
+// Recorded checks the grant obj, being created, against the delegation d of
 // its instance, nil if that is no assignment.
-func recorded(obj any, d *Delegation) error {
+func Recorded(obj any, d *Delegation) error {
 	var delegation *runtimeapi.EpochDelegation
 	switch g := obj.(type) {
 	case *runtimeapi.NetworkAttachment:

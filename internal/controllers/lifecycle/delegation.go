@@ -425,7 +425,10 @@ func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineIn
 		owner = metav1.OwnerReference{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: a.Name, UID: a.UID}
 	}
 	f := &runtimev1alpha1.Fence{
-		ObjectMeta: metav1.ObjectMeta{Namespace: a.Namespace, Name: a.Name, Labels: labels, OwnerReferences: []metav1.OwnerReference{owner}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: a.Namespace, Name: a.Name, Labels: labels, OwnerReferences: []metav1.OwnerReference{owner},
+			// It must outlast its own deletion, a namespace's say: gone before
+			// it is Complete, its enforcers would take it back.
+			Finalizers: []string{FinalizerRelease}},
 		Spec: runtimev1alpha1.FenceSpec{
 			MachineRef:         runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID},
 			Epoch:              a.Spec.Epoch,
@@ -441,6 +444,18 @@ func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineIn
 		f.Spec.Enforcers = sets.List(enforcers)
 	}
 	return f
+}
+
+// endsDelegation reports whether f is the Fence of a delegation that still
+// needs it: its assignment exists and is not Revoked, as the apiserver shows
+// it.
+func (r *Reconciler) endsDelegation(ctx context.Context, f *runtimev1alpha1.Fence) (bool, error) {
+	ref := f.Spec.AssignmentRef
+	if ref == nil {
+		return false, nil
+	}
+	a, err := r.records().Assignment(ctx, client.ObjectKey{Namespace: f.Namespace, Name: ref.Name}, ref.UID)
+	return a != nil && instance.DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhaseRevoked, err
 }
 
 // Uncovered says what the Fence f lacks to end the delegation of a, "" if

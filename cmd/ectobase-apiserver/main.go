@@ -42,6 +42,7 @@ import (
 	"github.com/ectobase/ectobase/internal/admission/cellprincipal"
 	"github.com/ectobase/ectobase/internal/admission/centralinstance"
 	"github.com/ectobase/ectobase/internal/admission/grantassignment"
+	"github.com/ectobase/ectobase/internal/admission/namespaceending"
 	"github.com/ectobase/ectobase/internal/admission/networkclass"
 	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
 	"github.com/ectobase/ectobase/internal/cellserver"
@@ -116,6 +117,9 @@ func main() {
 			// A provider's facts are written only by its registered
 			// identity (design §4.26; user decisions 2026-12-20).
 			WithAdmissionPlugin(providerprincipal.PluginName, providerprincipal.Register).
+			// A namespace being deleted takes the creates that end what runs
+			// from it. It stands in for upstream's plugin, disabled below.
+			WithAdmissionPlugin(namespaceending.PluginName, namespaceending.Register).
 			WithExtraAdmissionInitializers(centralInitializers)
 		// Cell principals are isolated from each other, on fenced state
 		// (cell-controllers spec §3.4, §12).
@@ -148,7 +152,7 @@ func main() {
 		// ready. Disable them explicitly.
 		WithFlags(func(fs *pflag.FlagSet) {
 			if m != modeCell { // a cell has no Kubernetes admission options
-				_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy")
+				_ = fs.Set("disable-admission-plugins", "MutatingAdmissionPolicy,ValidatingAdmissionPolicy,"+namespaceending.Replaces)
 			}
 			fs.String("mode", "", `What this apiserver serves (required; parsed ahead of the other flags): "central" (compute, storage, networking and runtime, aggregated) or "cell"(a cell's runtime group and Leases, standalone).`)
 		}).
@@ -270,13 +274,15 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 		case err != nil:
 			return grantassignment.Instance{}, false, err
 		}
-		i := grantassignment.Instance{UID: inst.UID}
+		i := grantassignment.Instance{UID: inst.UID, MachineUID: inst.Spec.MachineRef.UID, Epoch: inst.Spec.Epoch}
 		if ref := inst.Spec.CellRef; ref != nil {
 			i.Cell = &runtimeapi.CellObjectReference{Name: ref.Name, UID: ref.UID}
 		}
 		if r := inst.Spec.Delegation; r != nil {
 			i.Delegation = &grantassignment.Delegation{Epoch: inst.Spec.Epoch, UpToEpoch: r.UpToEpoch}
-			if d := inst.Status.Delegation; d != nil && d.Subjects != nil {
+			d := inst.Status.Delegation
+			i.Delegation.Releasing = d != nil && d.Phase == runtimev1alpha1.DelegationPhaseRevoking && d.RevokeReason == ""
+			if d != nil && d.Subjects != nil {
 				i.Delegation.Subjects = &runtimeapi.DelegatedSubjects{}
 				if err := runtimev1alpha1.Convert_v1alpha1_DelegatedSubjects_To_runtime_DelegatedSubjects(d.Subjects, i.Delegation.Subjects, nil); err != nil {
 					return grantassignment.Instance{}, false, err
@@ -288,6 +294,7 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 	return externalversions.NewSharedInformerFactory(cs, 0), []admission.PluginInitializer{
 		networkclass.Initializer{Exists: exists},
 		grantassignment.Initializer{Instance: instance},
+		namespaceending.Initializer{Instance: instance},
 		cellprincipal.Initializer{Classify: central.Classify},
 		providerprincipal.Initializer{Lookup: providerLookup{cs}},
 	}, nil
