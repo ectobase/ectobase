@@ -161,7 +161,10 @@ func (DeviceKind) EnumDescriptor() ([]byte, []int) {
 //   - an active one of another cell or assignment: DELEGATED_TO_ANOTHER,
 //     without saying whose;
 //   - an ended one: DELEGATION_ENDED;
-//   - an epoch at or below base_epoch: STALE_EPOCH; above up_to_epoch:
+//   - an epoch at or below base_epoch: OK for Unpublish, Withdraw and Fence,
+//     which then change nothing and check no attachment_id: every older holder
+//     was released or fenced before this delegation was accepted. STALE_EPOCH
+//     for any other call. Above up_to_epoch:
 //     DELEGATED_RANGE_EXCEEDED. A cell's Fence stays below up_to_epoch: the
 //     last epoch has no successor, and only central ends the delegation;
 //   - an attachment_id other than <base_attachment_id>.<epoch>:
