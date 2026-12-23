@@ -47,11 +47,12 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 //     grant on, so a plugin fences only its own; an interface whose plugin
 //     changed between epochs belongs to both
 //   - hostAddresses: hostAddresses, the storage-network addresses its
-//     central instance reflects of the host the epoch ran on, but only for
-//     HostLost and CellLost: that host is lost as a whole. A Manual,
-//     Migration or Terminated Fence never carries them, whatever it is
-//     given: it runs while the host is alive, and fencing the host's
-//     addresses would cut off healthy workloads on it.
+//     central instance reflects of the host the epoch ran on, given when
+//     that host is lost as a whole: always for HostLost and CellLost, for
+//     Manual when createFence saw the loss. A Migration, Terminated or
+//     BindingChanged Fence never carries them, whatever it is given: it runs
+//     while the host is alive, and fencing the host's addresses would cut
+//     off healthy workloads on it.
 //
 // It is named after the epoch's instance, labelled with the Machine's UID,
 // name and the epoch, and owned (not controlled) by the Machine.
@@ -130,7 +131,7 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 		burned = st.LastAttemptEpoch
 	}
 	var addresses []string
-	if HostIsLost(reason) && len(hostAddresses) > 0 {
+	if (HostIsLost(reason) || reason == runtimev1alpha1.FenceReasonManual) && len(hostAddresses) > 0 {
 		addresses = slices.Clone(hostAddresses)
 	}
 	labels := map[string]string{
@@ -257,9 +258,11 @@ func Complete(f *runtimev1alpha1.Fence) bool {
 	return meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete)
 }
 
-// HostIsLost reports whether a Fence for reason fences a host that is lost as
-// a whole (HostLost, CellLost), and so its addresses: a Manual, Migration or
-// Terminated Fence fences an epoch whose host may be, or is, alive.
+// HostIsLost reports whether reason alone says that the Fence's host is lost
+// as a whole (HostLost, CellLost), and so fenced at its addresses. A
+// Migration, Terminated or BindingChanged Fence fences an epoch whose host is
+// alive. A Manual one may fence either: it carries addresses if the host was
+// lost when it was made (see createFence).
 func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonCellLost
 }

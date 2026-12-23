@@ -233,9 +233,10 @@ func TestFenceForFencesAVolumeInEveryPoolThatHoldsAPublication(t *testing.T) {
 }
 
 // TestFenceForFencesHostAddressesOnlyForALostHost: a Fence carries the
-// host's addresses only when the host is lost (HostLost, CellLost). A Manual
-// or Migration Fence never does, whatever it is given: its host is alive,
-// and fencing the host's addresses would cut off healthy workloads on it.
+// host's addresses only when the host may be lost (HostLost, CellLost, and
+// Manual, for which createFence decides). The Fence of a host that is alive
+// by its reason never does, whatever it is given: fencing the host's
+// addresses would cut off healthy workloads on it.
 func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 	addrs := []string{"10.0.0.1", "fd00:10::1"}
 	for _, tt := range []struct {
@@ -244,9 +245,10 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 	}{
 		{runtimev1alpha1.FenceReasonHostLost, addrs},
 		{runtimev1alpha1.FenceReasonCellLost, addrs},
-		{runtimev1alpha1.FenceReasonManual, nil},
+		{runtimev1alpha1.FenceReasonManual, addrs},
 		{runtimev1alpha1.FenceReasonMigration, nil},
 		{runtimev1alpha1.FenceReasonTerminated, nil},
+		{runtimev1alpha1.FenceReasonBindingChanged, nil},
 	} {
 		t.Run(string(tt.reason), func(t *testing.T) {
 			got := FenceFor(testMachine(), 2, tt.reason, addrs, []runtimev1alpha1.NetworkAttachment{network("eth0", "evpn", "evpn")}, nil)
@@ -369,8 +371,8 @@ func TestSharedHostAddresses(t *testing.T) {
 	}
 }
 
-// TestHostIsLost: only HostLost and CellLost fence a host that is lost as a
-// whole; Manual, Migration and Terminated fence an epoch on a live host.
+// TestHostIsLost: only HostLost and CellLost say by themselves that the host
+// is lost as a whole; a Manual Fence's host may be either.
 func TestHostIsLost(t *testing.T) {
 	for reason, want := range map[runtimev1alpha1.FenceReason]bool{
 		runtimev1alpha1.FenceReasonHostLost:   true,

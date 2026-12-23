@@ -360,8 +360,9 @@ type FenceRequest struct {
 	// of a host that is lost as a whole. The backend cuts off every client at
 	// these addresses, not only the fenced holders, until released on
 	// evidence; a backend that cannot keep the exclusion fails the Fence.
-	// Empty for fences of a live host (every reason but HostLost and
-	// CellLost), and for a NetworkRuntime that does not declare
+	// Empty for fences of a live host. reason does not tell the two apart: a
+	// Manual fence carries them when the operator recovers an epoch whose host
+	// is lost, so the backend acts on the addresses, never on reason. Empty also for a NetworkRuntime that does not declare
 	// eri.ectobase.dev/address-fencing: it fences the subject only.
 	HostAddresses []string `protobuf:"bytes,4,rep,name=host_addresses,json=hostAddresses,proto3" json:"host_addresses,omitempty"`
 	unknownFields protoimpl.UnknownFields

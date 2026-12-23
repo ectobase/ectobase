@@ -167,7 +167,7 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 		By("the backend fencing again: the same Fence completes and the Machine moves")
 		lift()
 		m = waitRunning(m, 2)
-		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", enforcer())
+		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, "evpn", enforcer())
 
 		lostHost.returnToService()
 		back = true

@@ -61,5 +61,7 @@
 // declare it or the Fence names no address, is Failed while one of its
 // interfaces requires host fencing (NetworkAttachment.spec.hostFencing), and
 // Enforced, with a message that says so, when none does. A CellLost Fence is
-// Enforced either way: the operator confirmed the cell's exclusion.
+// Enforced either way: the operator confirmed the cell's exclusion. So is
+// a Manual one, the operator's order; it names the addresses if its host was
+// known to be lost.
 package networkprovider

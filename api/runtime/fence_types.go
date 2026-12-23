@@ -52,8 +52,8 @@ type FenceSpec struct {
 	// Enforcers must each report Enforced before the Fence is Complete.
 	Enforcers []string
 	// HostAddresses are the storage-network addresses of the lost host the
-	// epoch ran on: set for HostLost and CellLost only, never for the other
-	// reasons, whose host is alive.
+	// epoch ran on: set for HostLost and CellLost, and for Manual when the
+	// operator recovers an epoch whose host is lost; never for a live host.
 	HostAddresses []string
 }
 

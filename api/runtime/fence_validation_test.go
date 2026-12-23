@@ -239,11 +239,10 @@ func TestValidateFence(t *testing.T) {
 			},
 		},
 		{
-			name: "host addresses on a Manual Fence",
+			name: "a lost host's addresses on a Manual Fence",
 			mutate: func(f *Fence) {
 				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonManual, []string{"10.0.0.1"}
 			},
-			wantErr: "spec.hostAddresses: Forbidden",
 		},
 		{
 			name: "host addresses on a Migration Fence",

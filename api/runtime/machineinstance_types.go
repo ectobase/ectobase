@@ -79,8 +79,8 @@ type MachineInstanceStatus struct {
 	HostDraining bool
 	// HostAddresses is, on a central instance, the broker's reflection of
 	// the bound host's storage-network addresses (Host status.addresses),
-	// kept once the Host is gone. A HostLost or CellLost Fence of the
-	// instance's epoch fences them.
+	// kept once the Host is gone. The Fence of the instance's epoch
+	// fences them when that host is lost.
 	HostAddresses []string
 	Conditions    []metav1.Condition
 }

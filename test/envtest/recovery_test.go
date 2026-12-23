@@ -382,8 +382,9 @@ var _ = Describe("recovery", func() {
 		}).Should(Succeed())
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(BeEmpty(), "a Manual Fence cuts off no address of the host")
+		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the operator's recovery cuts off the lost host at the storage")
+		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(Equal(lostHost.storageAddresses), "and at the network")
 
 		lostHost.returnToService()
 		back = true

@@ -36,8 +36,9 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// HostAddresses is, on a central instance, the broker's reflection of
 	// the bound host's storage-network addresses (Host status.addresses).
 	// A Host that is gone keeps its last reflection, as a lost host must
-	// stay fenceable. The lifecycle controller copies it into a HostLost or
-	// CellLost Fence of the instance's epoch (spec.hostAddresses).
+	// stay fenceable. The lifecycle controller copies it into the
+	// Fence of the instance's epoch when that host is lost
+	// (spec.hostAddresses).
 	HostAddresses []string                         `json:"hostAddresses,omitempty"`
 	Conditions    []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }

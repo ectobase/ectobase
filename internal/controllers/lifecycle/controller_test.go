@@ -522,14 +522,15 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
-			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a Manual Fence never fences its host's addresses, though a host loss was reported")
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "a lost host is fenced at its addresses, whoever asks for the recovery")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
-		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty(), "the network provider got no address to cut off")
+		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(Equal([]string{hostAddress}), "the network provider got the lost host's address")
 	})
 
 	It("recovers on the operator's annotation, and only from the epoch it names", func() {
 		m := newMachine("small")
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
 		annotate(m, "7")
 		Consistently(func(g Gomega) {
 			noFence(g, "web.e1")
@@ -538,9 +539,12 @@ var _ = Describe("lifecycle controller", func() {
 
 		annotate(m, "1")
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
+		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty())
 		Consistently(func(g Gomega) {
 			noFence(g, "web.e2")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "the annotation names an epoch the Machine left")
@@ -575,6 +579,7 @@ var _ = Describe("lifecycle controller", func() {
 				f := fenceOf(g, "web.e1")
 				g.Expect(f.UID).NotTo(Equal(first.UID))
 				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a shared address is withheld from a Manual Fence too")
 				g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			}).Should(Succeed())
 			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())

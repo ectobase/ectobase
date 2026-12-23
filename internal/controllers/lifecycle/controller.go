@@ -520,8 +520,11 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // says), then the grants of the epoch and of the burned epochs above it the
 // Machine as read shows (see CoversEpoch: a migration target a recovery cuts
 // short is fenced with the epoch), terminating ones included (they may still
-// be published), and, for a lost host (HostIsLost), the host addresses the
-// epoch's central instance reflects. It returns nil, and creates nothing, when
+// be published), and, for a lost host, the host addresses the epoch's central
+// instance reflects. The host is lost for reason HostLost or CellLost, and for
+// Manual when the instance shows its host's loss (HostLossRequested) or is on a
+// Lost cell whose exclusion is confirmed: the operator's order cuts off a lost
+// host as an automatic recovery does. It returns nil, and creates nothing, when
 // the Machine moved on or is gone, or when reason is CellLost and the cell is
 // not Lost, its exclusion confirmed, as the apiserver shows it. A Fence
 // created meanwhile under the name is returned.
@@ -569,8 +572,8 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		return nil, nil
 	}
 	var addresses, shared []string
-	if HostIsLost(reason) {
-		if addresses, shared, err = r.hostAddresses(ctx, live, epoch); err != nil {
+	if HostIsLost(reason) || reason == runtimev1alpha1.FenceReasonManual {
+		if addresses, shared, err = r.hostAddresses(ctx, live, epoch, HostIsLost(reason) || confirmed); err != nil {
 			return nil, err
 		}
 	}
@@ -595,14 +598,15 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 	return fence, nil
 }
 
-// hostAddresses returns the storage-network addresses at which the lost host
-// of m's epoch is fenced, and those it is not fenced at (shared), as the
+// hostAddresses returns the storage-network addresses at which the host of m's
+// epoch is fenced, if it is lost (lost, or its instance shows it:
+// HostLossRequested), and those it is not fenced at (shared), as the
 // apiserver shows them. They are the epoch's central instance's (the broker's
 // reflection, status.hostAddresses, kept once its Host is gone), none when
 // there is no such instance, less those a different host that is not lost
 // reports too (see SharedHostAddresses), read from every central instance and
 // ComputeCell. An instance is trusted as currentInstance trusts it.
-func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (fenced, shared []string, err error) {
+func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machine, epoch int64, lost bool) (fenced, shared []string, err error) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}, inst); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -611,7 +615,7 @@ func (r *Reconciler) hostAddresses(ctx context.Context, m *computev1alpha1.Machi
 		return nil, nil, fmt.Errorf("reading the instance of epoch %d: %w", epoch, err)
 	}
 	if inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID || inst.Spec.Epoch != epoch ||
-		len(inst.Status.HostAddresses) == 0 {
+		len(inst.Status.HostAddresses) == 0 || !lost && !HostLossRequested(inst) {
 		return nil, nil, nil
 	}
 	instances := &runtimev1alpha1.MachineInstanceList{}

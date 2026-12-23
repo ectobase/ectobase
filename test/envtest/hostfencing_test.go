@@ -173,7 +173,9 @@ var _ = Describe("host fencing", func() {
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns.Name, "byhand.e1", runtimev1alpha1.FenceReasonManual, nil, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(ns.Name, "byhand.e1", runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the way out fences the storage as HostLost does")
+		Expect(networkEntry(Default, "byhand.e1").Message).To(ContainSubstring("the lost host was not cut off"), "its plugin still cannot")
 
 		back()
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).WithTimeout(30 * time.Second).Should(Succeed())

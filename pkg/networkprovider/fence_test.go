@@ -249,14 +249,38 @@ var _ = Describe("fences", func() {
 		Entry("no address in the Fence", true, nil, "names no address of the host"),
 	)
 
-	It("says nothing of a host for a Fence of no lost host", func() {
+	DescribeTable("enforces a Manual Fence, the operator's order, though its grants require host fencing, and says whether the host was cut off",
+		func(declared bool, addresses []string, says ...string) {
+			b := newBackend()
+			if !declared {
+				delete(b.network.Capabilities, capability.AddressFencing)
+			}
+			ns := newNamespace()
+			b.start()
+			grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
+			f := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, addresses, b.plugin)
+			enforced(f, b.plugin)
+			for _, s := range says {
+				Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(ContainSubstring(s))
+			}
+			if declared && len(addresses) > 0 {
+				Expect(b.network.FencedHostAddresses(&corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: "eth0"})).To(Equal(addresses))
+			} else {
+				withoutAddress(b)
+			}
+		},
+		Entry("a lost host, cut off", true, []string{"10.0.0.1"}, "the lost host was cut off"),
+		Entry("a lost host, a backend that does not declare address-fencing", false, []string{"10.0.0.1"}, "the lost host was not cut off", "does not declare address-fencing"),
+		Entry("no address in the Fence", true, nil, "the host was not cut off", "names no address of it"),
+	)
+
+	It("says nothing of the host for the Fence of a live one", func() {
 		b := newBackend()
-		delete(b.network.Capabilities, capability.AddressFencing)
 		ns := newNamespace()
 		b.start()
-		manual := newFence(ns, 2, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
-		enforced(manual, b.plugin)
-		Expect(runtimev1alpha1.EnforcerStatus(manual, b.plugin).Message).NotTo(ContainSubstring("not cut off"))
+		f := newFence(ns, 2, runtimev1alpha1.FenceReasonMigration, nil, b.plugin)
+		enforced(f, b.plugin)
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).NotTo(ContainSubstring("cut off"))
 	})
 
 	It("leaves alone a Fence that does not name it", func() {

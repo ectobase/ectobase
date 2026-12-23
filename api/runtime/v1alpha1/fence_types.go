@@ -74,14 +74,16 @@ type FenceSpec struct {
 	Enforcers []string `json:"enforcers,omitempty"`
 	// HostAddresses are the storage-network addresses (plain IPs, never CIDRs)
 	// of the host the epoch ran on, copied from its central instance's
-	// status.hostAddresses. They are set only when reason is HostLost or
-	// CellLost: the host is lost as a whole, and every enforcer passes them
+	// status.hostAddresses. They are set when that host is lost as a whole:
+	// reason is HostLost or CellLost, or it is Manual and the instance showed
+	// its host's loss, or was on a Lost cell whose exclusion is confirmed, when
+	// the Fence was made. Every enforcer passes them
 	// on (the ERI FenceRequest's host_addresses), so a backend that can cuts
 	// off every client at them, not only the fenced holders. A NetworkRuntime
 	// gets them only if it declares eri.ectobase.dev/address-fencing. They
-	// are never set for another reason: those fence an epoch while
-	// its host is alive, and fencing its addresses would cut off healthy
-	// workloads on it.
+	// are never set for a live host (any other Manual Fence, and every
+	// Migration, Terminated and BindingChanged one): fencing its addresses
+	// would cut off healthy workloads on it.
 	// +optional
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`

@@ -68,11 +68,15 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
 			[]FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged}))
 	}
-	// A lost host is fenced at its addresses; a live one never is: a Manual,
-	// Migration or Terminated Fence runs while the host is alive, and fencing
-	// its addresses would cut off healthy workloads on it.
-	if len(f.Spec.HostAddresses) > 0 && f.Spec.Reason != FenceReasonHostLost && f.Spec.Reason != FenceReasonCellLost {
-		errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "only a HostLost or CellLost Fence fences its host's addresses"))
+	// A lost host is fenced at its addresses; a live one never is: a Migration,
+	// Terminated or BindingChanged Fence runs while the host is alive, and
+	// fencing its addresses would cut off healthy workloads on it. An operator
+	// may ask for either (Manual): the lifecycle controller knows which.
+	if len(f.Spec.HostAddresses) > 0 {
+		switch f.Spec.Reason {
+		case FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged:
+			errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "a "+string(f.Spec.Reason)+" Fence never fences its host's addresses: the host is alive"))
+		}
 	}
 	errs = append(errs, validateHostAddresses(f.Spec.HostAddresses, spec.Child("hostAddresses"))...)
 	enforcers := sets.New[string]()

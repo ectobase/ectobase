@@ -273,3 +273,19 @@ func TestFenceRequestsOfALiveHostCarryNoAddresses(t *testing.T) {
 		t.Fatalf("requests = %v, want one without host addresses", got)
 	}
 }
+
+// TestFenceRequestsPassTheAddressesOnWhateverTheReason: a Manual Fence of a
+// lost host cuts it off as a HostLost one does.
+func TestFenceRequestsPassTheAddressesOnWhateverTheReason(t *testing.T) {
+	for _, reason := range []runtimev1alpha1.FenceReason{runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual} {
+		f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
+			Reason:        reason,
+			Volumes:       []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", UpToEpoch: 3, Pool: "vpool-a"}},
+			HostAddresses: []string{"10.0.0.1"},
+		}}
+		got := FenceRequests(f, "vpool-a")
+		if len(got) != 1 || !slices.Equal(got[0].GetHostAddresses(), []string{"10.0.0.1"}) || got[0].GetReason() != string(reason) {
+			t.Errorf("%s: requests = %v, want one with the host's address", reason, got)
+		}
+	}
+}

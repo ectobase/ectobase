@@ -3478,7 +3478,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set only when reason is HostLost or CellLost: the host is lost as a whole, and every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for another reason: those fence an epoch while its host is alive, and fencing its addresses would cut off healthy workloads on it.",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set when that host is lost as a whole: reason is HostLost or CellLost, or it is Manual and the instance showed its host's loss, or was on a Lost cell whose exclusion is confirmed, when the Fence was made. Every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for a live host (any other Manual Fence, and every Migration, Terminated and BindingChanged one): fencing its addresses would cut off healthy workloads on it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -5311,7 +5311,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses is, on a central instance, the broker's reflection of the bound host's storage-network addresses (Host status.addresses). A Host that is gone keeps its last reflection, as a lost host must stay fenceable. The lifecycle controller copies it into a HostLost or CellLost Fence of the instance's epoch (spec.hostAddresses).",
+							Description: "HostAddresses is, on a central instance, the broker's reflection of the bound host's storage-network addresses (Host status.addresses). A Host that is gone keeps its last reflection, as a lost host must stay fenceable. The lifecycle controller copies it into the Fence of the instance's epoch when that host is lost (spec.hostAddresses).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

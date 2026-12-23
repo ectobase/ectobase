@@ -58,6 +58,7 @@ var _ = Describe("a Lost cell", func() {
 		stop := testenv.StartCellHeartbeat(ctx, k8sClient, cc.Name, "identity-"+ns.Name, 2)
 		m := newMachine("small")
 		place("web.e1", cc)
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
 
 		By("stopping the cell's renewals")
 		stop()
@@ -82,7 +83,9 @@ var _ = Describe("a Lost cell", func() {
 		By("confirming the exclusion of the current loss")
 		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}), "the host of an excluded cell is fenced at its addresses")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 	})
