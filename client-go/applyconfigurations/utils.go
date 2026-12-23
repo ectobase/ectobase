@@ -135,6 +135,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.CELSelectorApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("CentralEndpoint"):
 		return &applyconfigurationsruntimev1alpha1.CentralEndpointApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("DelegatedSubjects"):
+		return &applyconfigurationsruntimev1alpha1.DelegatedSubjectsApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EpochDelegation"):

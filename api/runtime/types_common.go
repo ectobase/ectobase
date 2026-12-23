@@ -146,6 +146,23 @@ const (
 	DelegationPhaseRevoked DelegationPhase = "Revoked"
 )
 
+// DelegatedSubjects is the record of what an assignment's delegation
+// (status.delegation), or its execution (status.execution), has grants for,
+// in the form its Fence takes them: spec.volumes and spec.network.plugins. A
+// subject is recorded before its grant is created, and goes only once that
+// grant is released at its backend, so there is no grant of a subject that is
+// not here. From the write that begins the fencing on, none is added. The
+// Fence, Revoked and the next epoch go by this record, never by the grants
+// that happen to exist.
+type DelegatedSubjects struct {
+	// Volumes are the volumes, each once. UpToEpoch is, of a delegation, the
+	// end of the volume's range, its grant's epoch plus DelegatedEpochs; of an
+	// execution, the epoch of its grant.
+	Volumes []FenceVolume
+	// Plugins are the interfaces, each once, by their network plugin.
+	Plugins []FenceNetworkPlugin
+}
+
 // InstanceDelegationStatus is the state of an assignment's delegation over
 // all its backends.
 type InstanceDelegationStatus struct {
@@ -157,6 +174,9 @@ type InstanceDelegationStatus struct {
 	// release of its grants ends it; a Fence may still be needed, which then
 	// sets it.
 	RevokeReason FenceReason
+	// Subjects is the record of the delegated subjects. Revoking freezes it.
+	// Revoked without a RevokeReason needs it empty: all of it was released.
+	Subjects *DelegatedSubjects
 }
 
 // InstanceExecution is the cell's record of the execution that runs an
@@ -164,11 +184,22 @@ type InstanceDelegationStatus struct {
 type InstanceExecution struct {
 	// Epoch is the epoch of the current execution, in the assignment's
 	// range. It only rises, and never goes: the cell moves the Machine by
-	// raising it, once the Fence of the epoch before is Complete.
+	// raising it by 1, once the epoch before is frozen (FenceReason) and the
+	// Fence of it is Complete.
 	Epoch int64
-	// HostRef is the host the execution was last seen bound to. It is a
-	// report: every decision reads the execution's own spec.hostRef.
+	// HostRef is the host the execution was last seen bound to: a report, as
+	// decisions read the execution's own spec.hostRef. The write that sets
+	// FenceReason takes it from there a last time, for the Fence, and freezes
+	// it.
 	HostRef *HostReference
+	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
+	// that is then made of this record: HostLost (of HostRef), Migration,
+	// Terminated or BindingChanged. No subject is added any more and nothing
+	// is bound. It goes only with the next Epoch. FenceReason and Subjects are
+	// on the cell's copy only.
+	FenceReason FenceReason
+	// Subjects is the record of the execution's subjects, at Epoch.
+	Subjects *DelegatedSubjects
 }
 
 // LocalObjectReference references an object by name in the same namespace.
@@ -410,6 +441,9 @@ func validateCellLabel(labels map[string]string, ref *CellObjectReference) field
 // An object a cell created itself (an execution, its grants, its Fences) has
 // none.
 const LabelCentralUID = "runtime.ectobase.dev/central-uid"
+
+// FinalizerDelegation is described at v1alpha1.FinalizerDelegation.
+const FinalizerDelegation = "runtime.ectobase.dev/delegation"
 
 // LabelMachineUID carries the UID of the Machine a runtime object realizes.
 const LabelMachineUID = "runtime.ectobase.dev/machine-uid"

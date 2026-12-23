@@ -23,6 +23,9 @@ type InstanceDelegationStatusApplyConfiguration struct {
 	// release of its grants ends it; a Fence may still be needed, which then
 	// sets it.
 	RevokeReason *runtimev1alpha1.FenceReason `json:"revokeReason,omitempty"`
+	// Subjects is the record of the delegated subjects. Revoking freezes it.
+	// Revoked without a RevokeReason needs it empty: all of it was released.
+	Subjects *DelegatedSubjectsApplyConfiguration `json:"subjects,omitempty"`
 }
 
 // InstanceDelegationStatusApplyConfiguration constructs a declarative configuration of the InstanceDelegationStatus type for use with
@@ -44,5 +47,13 @@ func (b *InstanceDelegationStatusApplyConfiguration) WithPhase(value runtimev1al
 // If called multiple times, the RevokeReason field is set to the value of the last call.
 func (b *InstanceDelegationStatusApplyConfiguration) WithRevokeReason(value runtimev1alpha1.FenceReason) *InstanceDelegationStatusApplyConfiguration {
 	b.RevokeReason = &value
+	return b
+}
+
+// WithSubjects sets the Subjects field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Subjects field is set to the value of the last call.
+func (b *InstanceDelegationStatusApplyConfiguration) WithSubjects(value *DelegatedSubjectsApplyConfiguration) *InstanceDelegationStatusApplyConfiguration {
+	b.Subjects = value
 	return b
 }

@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -64,7 +68,7 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 			return f.errs
 		}
 		f.errs = append(f.errs, validateDelegation(inst.Spec.Delegation, inst.Spec.Epoch, MaxDelegatedMachineEpoch)...)
-		f.errs = append(f.errs, validateDelegationStatus(inst.Status.Delegation, status.Child("delegation"))...)
+		f.errs = append(f.errs, validateDelegationStatus(inst, status.Child("delegation"))...)
 		return append(f.errs, validateExecutionRecord(inst, status.Child("execution"))...)
 
 	case RoleExecution:
@@ -113,15 +117,7 @@ func validateInstanceRoleUpdate(cur, old *MachineInstance) field.ErrorList {
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.AssignmentRef, old.Spec.AssignmentRef, spec.Child("assignmentRef"))...)
 	errs = append(errs, validateDelegationStatusUpdate(cur, old, status.Child("delegation"))...)
 
-	p := status.Child("execution")
-	switch was, now := old.Status.Execution, cur.Status.Execution; {
-	case was == nil:
-	case now == nil:
-		errs = append(errs, field.Forbidden(p, "is never removed: its epochs would be used again"))
-	case now.Epoch < was.Epoch:
-		errs = append(errs, field.Invalid(p.Child("epoch"), now.Epoch, fmt.Sprintf("may not decrease below %d", was.Epoch)))
-	}
-	return errs
+	return append(errs, validateExecutionRecordUpdate(cur, old, status.Child("execution"))...)
 }
 
 // validateDelegation checks a range after epoch: DelegatedEpochs long, and
@@ -160,7 +156,8 @@ var delegationPhases = []DelegationPhase{DelegationPhasePreparing, DelegationPha
 // revokeReasons are the reasons of central's Fence of a whole range.
 var revokeReasons = []FenceReason{FenceReasonCellLost, FenceReasonManual, FenceReasonMigration}
 
-func validateDelegationStatus(s *InstanceDelegationStatus, p *field.Path) field.ErrorList {
+func validateDelegationStatus(inst *MachineInstance, p *field.Path) field.ErrorList {
+	s := inst.Status.Delegation
 	if s == nil {
 		return nil
 	}
@@ -174,6 +171,15 @@ func validateDelegationStatus(s *InstanceDelegationStatus, p *field.Path) field.
 		errs = append(errs, field.Forbidden(p.Child("revokeReason"), "only once the delegation is being revoked"))
 	case !slices.Contains(revokeReasons, s.RevokeReason):
 		errs = append(errs, field.NotSupported(p.Child("revokeReason"), s.RevokeReason, revokeReasons))
+	}
+	errs = append(errs, validateSubjects(s.Subjects, DelegatedEpochs, p.Child("subjects"))...)
+	if !s.Subjects.empty() {
+		switch {
+		case s.Phase == DelegationPhaseRevoked && s.RevokeReason == "":
+			errs = append(errs, field.Forbidden(p.Child("subjects"), "a delegation is Revoked without a Fence (revokeReason) only once every subject was released"))
+		case s.Phase != DelegationPhaseRevoked && !isCopy(inst) && !slices.Contains(inst.Finalizers, FinalizerDelegation):
+			errs = append(errs, errRecordUnheld())
+		}
 	}
 	return errs
 }
@@ -197,17 +203,26 @@ func validateDelegationStatusUpdate(cur, old *MachineInstance, p *field.Path) fi
 	switch {
 	case to < from:
 		errs = append(errs, field.Forbidden(p.Child("phase"), fmt.Sprintf("is %s and never goes back to %s", was.Phase, now.Phase)))
-	case now.Phase == DelegationPhaseRevoked && from < slices.Index(delegationPhases, DelegationPhaseRevoking) && cur.Labels[LabelCentralUID] == "":
+	case now.Phase == DelegationPhaseRevoked && from < slices.Index(delegationPhases, DelegationPhaseRevoking) && !isCopy(cur):
 		errs = append(errs, field.Forbidden(p.Child("phase"), fmt.Sprintf("is %s: it is Revoking before it is Revoked", was.Phase)))
 	}
 	if was.RevokeReason != "" && now.RevokeReason != was.RevokeReason {
 		errs = append(errs, field.Forbidden(p.Child("revokeReason"), "is set once and never changes"))
 	}
+	added, changed := subjectChanges(now.Subjects, was.Subjects)
+	switch sp := p.Child("subjects"); {
+	case len(added)+len(changed) > 0 && from >= slices.Index(delegationPhases, DelegationPhaseRevoking):
+		errs = append(errs, field.Forbidden(sp, fmt.Sprintf("is frozen since the delegation is %s: %s", was.Phase, strings.Join(append(added, changed...), ", "))))
+	case len(changed) > 0 && !isCopy(cur):
+		// A cell copy may see the release and the new range at once.
+		errs = append(errs, field.Forbidden(sp, "a recorded subject stays as it is until it is released: "+strings.Join(changed, ", ")))
+	}
 	return errs
 }
 
 // validateExecutionRecord checks an assignment's status.execution: an epoch
-// of its range, never the assignment's own.
+// of its range, never the assignment's own; on the cell's copy, where it is
+// the record its Fence is made of, also that record.
 func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorList {
 	e := inst.Status.Execution
 	if e == nil {
@@ -221,7 +236,191 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if e.HostRef != nil {
 		errs = append(errs, validateHostRef(*e.HostRef, p.Child("hostRef"))...)
 	}
+	if !isCopy(inst) {
+		f := forbidden{errs: errs, why: "only on the cell's copy: central has the epoch and the host as a report"}
+		f.when(e.FenceReason != "", p.Child("fenceReason"))
+		f.when(e.Subjects != nil, p.Child("subjects"))
+		return f.errs
+	}
+	switch why := p.Child("fenceReason"); {
+	case e.FenceReason == "":
+	case !slices.Contains(cellFenceReasons, e.FenceReason):
+		errs = append(errs, field.NotSupported(why, e.FenceReason, cellFenceReasons))
+	case e.Epoch == inst.Spec.Delegation.UpToEpoch:
+		errs = append(errs, field.Forbidden(why, "the last epoch of the range has no successor: only central ends it"))
+	case e.FenceReason == FenceReasonHostLost && e.HostRef == nil:
+		errs = append(errs, field.Required(p.Child("hostRef"), "the lost host"))
+	}
+	// The offset is the same for every subject, and every base epoch is at
+	// least 1.
+	errs = append(errs, validateSubjects(e.Subjects, e.Epoch-inst.Spec.Epoch, p.Child("subjects"))...)
+	if !e.Subjects.empty() && !slices.Contains(inst.Finalizers, FinalizerDelegation) {
+		errs = append(errs, errRecordUnheld())
+	}
 	return errs
+}
+
+// validateExecutionRecordUpdate: the cell moves its Machine by this record
+// alone. On its copy
+//   - the first execution, a later one and an added subject need an Active
+//     delegation, and an assignment that is not being deleted;
+//   - the epoch rises by exactly 1, from a frozen epoch, and starts unfrozen;
+//   - a frozen epoch gets no subject, and keeps its reason and its host.
+//
+// That the Fence of the epoch before is Complete, and is of its record, is
+// the cell's admission's to check.
+//
+// Central's is a report of it, which may miss steps but not go back.
+func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) field.ErrorList {
+	was, now := old.Status.Execution, cur.Status.Execution
+	switch {
+	case now == nil && was == nil:
+		return nil
+	case now == nil:
+		return field.ErrorList{field.Forbidden(p, "is never removed: its epochs would be used again")}
+	case was != nil && now.Epoch < was.Epoch:
+		return field.ErrorList{field.Invalid(p.Child("epoch"), now.Epoch, fmt.Sprintf("may not decrease below %d", was.Epoch))}
+	case !isCopy(cur):
+		return nil
+	case was == nil:
+		was = &InstanceExecution{Epoch: cur.Spec.Epoch}
+	}
+	inactive := ""
+	switch d := cur.Status.Delegation; {
+	case !cur.DeletionTimestamp.IsZero():
+		inactive = "the assignment is being deleted"
+	case d == nil || d.Phase != DelegationPhaseActive:
+		inactive = "the delegation is not Active"
+	}
+	var errs field.ErrorList
+	added, changed := subjectChanges(now.Subjects, was.Subjects)
+	epoch, why, subjects := p.Child("epoch"), p.Child("fenceReason"), p.Child("subjects")
+	if now.Epoch > was.Epoch {
+		if now.Epoch != was.Epoch+1 {
+			errs = append(errs, field.Invalid(epoch, now.Epoch, fmt.Sprintf("must be %d: a cell takes one epoch after the other", was.Epoch+1)))
+		}
+		if old.Status.Execution != nil && was.FenceReason == "" {
+			errs = append(errs, field.Forbidden(epoch, fmt.Sprintf("epoch %d is not frozen (fenceReason), so no Fence of it can be complete", was.Epoch)))
+		}
+		if inactive != "" {
+			errs = append(errs, field.Forbidden(epoch, inactive))
+		}
+		if now.FenceReason != "" {
+			errs = append(errs, field.Forbidden(why, "a new epoch starts unfrozen"))
+		}
+		return errs
+	}
+	if was.FenceReason != "" {
+		if now.FenceReason != was.FenceReason {
+			errs = append(errs, field.Forbidden(why, "is set once, and goes only with the next epoch"))
+		}
+		if !apiequality.Semantic.DeepEqual(now.HostRef, was.HostRef) {
+			errs = append(errs, field.Forbidden(p.Child("hostRef"), "is frozen with fenceReason"))
+		}
+	}
+	switch what := strings.Join(append(added, changed...), ", "); {
+	case what == "":
+	case was.FenceReason != "":
+		errs = append(errs, field.Forbidden(subjects, "is frozen with fenceReason: "+what))
+	case len(changed) > 0:
+		errs = append(errs, field.Forbidden(subjects, "a recorded subject stays as it is until it is released: "+what))
+	case inactive != "":
+		errs = append(errs, field.Forbidden(subjects, inactive+": "+what))
+	}
+	return errs
+}
+
+// isCopy reports whether inst is a cell's copy of a central instance.
+func isCopy(inst *MachineInstance) bool { return inst.Labels[LabelCentralUID] != "" }
+
+func errRecordUnheld() *field.Error {
+	return field.Required(field.NewPath("metadata", "finalizers"), FinalizerDelegation+": it holds the record of what is to be fenced or released")
+}
+
+func (s *DelegatedSubjects) empty() bool { return s == nil || len(s.Volumes)+len(s.Plugins) == 0 }
+
+// validateSubjects checks a record: each volume and each interface once, each
+// volume at the epoch of its assignment grant plus offset.
+func validateSubjects(s *DelegatedSubjects, offset int64, p *field.Path) field.ErrorList {
+	if s == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	volumes, plugins, interfaces := sets.New[types.UID](), sets.New[string](), sets.New[string]()
+	for i, v := range s.Volumes {
+		vp := p.Child("volumes").Index(i)
+		switch {
+		case v.VolumeUID == "":
+			errs = append(errs, field.Required(vp.Child("volumeUID"), ""))
+		case volumes.Has(v.VolumeUID):
+			errs = append(errs, field.Duplicate(vp.Child("volumeUID"), v.VolumeUID))
+		}
+		volumes.Insert(v.VolumeUID)
+		for _, msg := range validation.IsDNS1123Label(v.Pool) {
+			errs = append(errs, field.Invalid(vp.Child("pool"), v.Pool, msg))
+		}
+		if v.UpToEpoch <= offset {
+			errs = append(errs, field.Invalid(vp.Child("upToEpoch"), v.UpToEpoch, fmt.Sprintf("must be the epoch of the volume's assignment grant+%d", offset)))
+		}
+	}
+	for i, n := range s.Plugins {
+		np := p.Child("plugins").Index(i)
+		for _, msg := range validation.IsQualifiedName(n.Plugin) {
+			errs = append(errs, field.Invalid(np.Child("plugin"), n.Plugin, msg))
+		}
+		if plugins.Has(n.Plugin) {
+			errs = append(errs, field.Duplicate(np.Child("plugin"), n.Plugin))
+		}
+		plugins.Insert(n.Plugin)
+		if len(n.Interfaces) == 0 {
+			errs = append(errs, field.Required(np.Child("interfaces"), "a plugin without one is not recorded"))
+		}
+		for j, name := range n.Interfaces {
+			ip := np.Child("interfaces").Index(j)
+			switch {
+			case name == "":
+				errs = append(errs, field.Required(ip, ""))
+			case interfaces.Has(name):
+				errs = append(errs, field.Duplicate(ip, name))
+			}
+			interfaces.Insert(name)
+		}
+	}
+	return errs
+}
+
+// subjectChanges names the subjects of now that was does not have, and those
+// it has otherwise. A subject was has and now has not was released.
+func subjectChanges(now, was *DelegatedSubjects) (added, changed []string) {
+	before := recorded(was)
+	for name, entry := range recorded(now) {
+		switch prev, ok := before[name]; {
+		case !ok:
+			added = append(added, name)
+		case prev != entry:
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(added)
+	slices.Sort(changed)
+	return added, changed
+}
+
+// recorded maps each subject of s to what is recorded of it.
+func recorded(s *DelegatedSubjects) map[string]string {
+	out := map[string]string{}
+	if s == nil {
+		return out
+	}
+	for _, v := range s.Volumes {
+		out["volume "+string(v.VolumeUID)] = fmt.Sprintf("%s up to %d", v.Pool, v.UpToEpoch)
+	}
+	for _, n := range s.Plugins {
+		for _, name := range n.Interfaces {
+			out["interface "+name] = n.Plugin
+		}
+	}
+	return out
 }
 
 // grantDelegation is what validateGrantDelegation needs of either grant kind.

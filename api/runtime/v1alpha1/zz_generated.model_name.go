@@ -109,6 +109,11 @@ func (in CentralEndpoint) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DelegatedSubjects) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.DelegatedSubjects"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in EmptyDiskSource) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.EmptyDiskSource"
 }

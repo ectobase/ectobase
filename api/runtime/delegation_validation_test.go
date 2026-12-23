@@ -5,11 +5,13 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -187,6 +189,7 @@ func TestInstanceRoleUpdate(t *testing.T) {
 		{"next execution", validAssignment, same, func(i *MachineInstance) { i.Status.Execution = &InstanceExecution{Epoch: 11} }, ""},
 		{"an earlier execution", validAssignment, same, func(i *MachineInstance) { i.Status.Execution.Epoch = 9 }, "status.execution.epoch: Invalid"},
 		{"the execution dropped", validAssignment, same, func(i *MachineInstance) { i.Status.Execution = nil }, "status.execution: Forbidden"},
+		{"a report misses steps", validAssignment, same, func(i *MachineInstance) { i.Status.Execution = &InstanceExecution{Epoch: 13} }, ""},
 		{"another Machine", validAssignment, same, func(i *MachineInstance) { i.Spec.MachineRef.UID = "m2" }, "spec.machineRef: Invalid"},
 		{"another epoch", validAssignment, func(i *MachineInstance) { i.Status.Execution = nil }, func(i *MachineInstance) {
 			i.Name, i.Spec.Epoch, i.Spec.Delegation.UpToEpoch, i.Status.Execution = "web.e8", 8, 1008, nil
@@ -218,6 +221,188 @@ func TestInstanceRoleUpdate(t *testing.T) {
 			}
 		}
 	}
+}
+
+// subjects is a record of volume v1 at v1Epoch, and of eth0.
+func subjects(v1Epoch int64) *DelegatedSubjects {
+	return &DelegatedSubjects{Volumes: []FenceVolume{{VolumeUID: "v1", UpToEpoch: v1Epoch, Pool: "ceph"}}, Plugins: []FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}}
+}
+
+func withVolume(s *DelegatedSubjects, uid types.UID, epoch int64) *DelegatedSubjects {
+	s.Volumes = append(s.Volumes, FenceVolume{VolumeUID: uid, UpToEpoch: epoch, Pool: "ceph"})
+	return s
+}
+
+// validRecorded is validAssignment with its record: v1's own grant is at 3.
+func validRecorded() *MachineInstance {
+	i := validAssignment()
+	i.Finalizers = []string{FinalizerDelegation}
+	i.Status.Delegation.Subjects = subjects(1003)
+	return i
+}
+
+// validCopy is the cell's copy of it, which runs 7+3.
+func validCopy() *MachineInstance {
+	i := validRecorded()
+	i.Labels = map[string]string{LabelCentralUID: "a-uid"}
+	i.Status.Execution.Subjects = subjects(6)
+	return i
+}
+
+func TestSubjectRecord(t *testing.T) {
+	const central, cell = "status.delegation.subjects", "status.execution.subjects"
+	for _, tt := range []struct {
+		name  string
+		valid func() *MachineInstance
+		do    func(*MachineInstance)
+		want  []string
+	}{
+		{"central's", validRecorded, func(*MachineInstance) {}, nil},
+		{"the cell's", validCopy, func(*MachineInstance) {}, nil},
+		{"central's, unheld", validRecorded, func(i *MachineInstance) { i.Finalizers = nil }, []string{"metadata.finalizers: Required"}},
+		{"central's, let go once Revoked by a Fence", validRecorded, func(i *MachineInstance) {
+			i.Finalizers, i.Status.Delegation.Phase, i.Status.Delegation.RevokeReason = nil, DelegationPhaseRevoked, FenceReasonManual
+		}, nil},
+		{"Revoked with neither Fence nor release", validRecorded, func(i *MachineInstance) { i.Status.Delegation.Phase = DelegationPhaseRevoked }, []string{central + ": Forbidden"}},
+		{"Revoked, all released", validRecorded, func(i *MachineInstance) {
+			i.Status.Delegation = &InstanceDelegationStatus{Phase: DelegationPhaseRevoked, Subjects: &DelegatedSubjects{}}
+		}, nil},
+		{"the cell's, unheld", validCopy, func(i *MachineInstance) { i.Finalizers = nil }, []string{"metadata.finalizers: Required"}},
+		{"a copy before its first execution, unheld", validCopy, func(i *MachineInstance) { i.Finalizers, i.Status.Execution = nil, nil }, nil},
+		{"a volume without its range", validRecorded, func(i *MachineInstance) { i.Status.Delegation.Subjects = subjects(3) }, []string{central + ".volumes[0].upToEpoch: Invalid"}},
+		{"a volume without its offset", validCopy, func(i *MachineInstance) { i.Status.Execution.Subjects = subjects(3) }, []string{cell + ".volumes[0].upToEpoch: Invalid"}},
+		{"a volume twice", validRecorded, func(i *MachineInstance) { withVolume(i.Status.Delegation.Subjects, "v1", 1009) }, []string{central + ".volumes[1].volumeUID: Duplicate"}},
+		{"a volume without UID or pool", validRecorded, func(i *MachineInstance) {
+			i.Status.Delegation.Subjects.Volumes[0] = FenceVolume{UpToEpoch: 1003}
+		}, []string{central + ".volumes[0].volumeUID: Required", central + ".volumes[0].pool: Invalid"}},
+		{"an interface of two plugins", validRecorded, func(i *MachineInstance) {
+			i.Status.Delegation.Subjects.Plugins = append(i.Status.Delegation.Subjects.Plugins, FenceNetworkPlugin{Plugin: "bridge", Interfaces: []string{"eth0"}})
+		}, []string{central + ".plugins[1].interfaces[0]: Duplicate"}},
+		{"a plugin twice, without an interface", validRecorded, func(i *MachineInstance) {
+			i.Status.Delegation.Subjects.Plugins = append(i.Status.Delegation.Subjects.Plugins, FenceNetworkPlugin{Plugin: "evpn"})
+		}, []string{central + ".plugins[1].plugin: Duplicate", central + ".plugins[1].interfaces: Required"}},
+		{"the cell's record reported to central", validRecorded, func(i *MachineInstance) {
+			i.Status.Execution.Subjects, i.Status.Execution.FenceReason = subjects(6), FenceReasonHostLost
+		}, []string{cell + ": Forbidden", "status.execution.fenceReason: Forbidden"}},
+		{"frozen for a lost host", validCopy, func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonHostLost }, nil},
+		{"frozen for an unknown lost host", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.FenceReason, i.Status.Execution.HostRef = FenceReasonHostLost, nil
+		}, []string{"status.execution.hostRef: Required"}},
+		{"frozen for a lost cell", validCopy, func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonCellLost }, []string{"status.execution.fenceReason: Unsupported"}},
+		{"frozen at the range's end", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.Epoch, i.Status.Execution.FenceReason, i.Status.Execution.Subjects = 1007, FenceReasonHostLost, subjects(1003)
+		}, []string{"status.execution.fenceReason: Forbidden"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			i := tt.valid()
+			tt.do(i)
+			wantErrs(t, i.Validate(context.Background()), tt.want...)
+		})
+	}
+}
+
+func TestSubjectRecordUpdate(t *testing.T) {
+	const central, cell = "status.delegation.subjects", "status.execution.subjects"
+	same := func(*MachineInstance) {}
+	phase := func(p DelegationPhase, why FenceReason) func(*MachineInstance) {
+		return func(i *MachineInstance) { i.Status.Delegation.Phase, i.Status.Delegation.RevokeReason = p, why }
+	}
+	both := func(fs ...func(*MachineInstance)) func(*MachineInstance) {
+		return func(i *MachineInstance) {
+			for _, f := range fs {
+				f(i)
+			}
+		}
+	}
+	added := func(i *MachineInstance) { withVolume(i.Status.Delegation.Subjects, "v2", 1050) }
+	nic := func(i *MachineInstance) {
+		i.Status.Delegation.Subjects.Plugins[0].Interfaces = []string{"eth0", "eth1"}
+	}
+	released := func(i *MachineInstance) { i.Status.Delegation.Subjects.Volumes = nil }
+	newRange := func(i *MachineInstance) { i.Status.Delegation.Subjects = subjects(2004) }
+	revoking := phase(DelegationPhaseRevoking, FenceReasonCellLost)
+
+	cellAdded := func(i *MachineInstance) { withVolume(i.Status.Execution.Subjects, "v2", 53) }
+	cellReleased := func(i *MachineInstance) { i.Status.Execution.Subjects.Volumes = nil }
+	frozen := func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonHostLost }
+	none := func(i *MachineInstance) { i.Status.Execution = nil }
+	at := func(epoch int64) func(*MachineInstance) {
+		return func(i *MachineInstance) {
+			i.Status.Execution = &InstanceExecution{Epoch: epoch, Subjects: subjects(epoch - 4)}
+		}
+	}
+	deleting := func(i *MachineInstance) { now := metav1.Now(); i.DeletionTimestamp = &now }
+
+	for _, tt := range []struct {
+		name     string
+		valid    func() *MachineInstance
+		old, new func(*MachineInstance)
+		want     []string
+	}{
+		{"central adds a volume", validRecorded, same, added, nil},
+		{"central adds an interface", validRecorded, same, nic, nil},
+		{"central adds in the freezing write", validRecorded, same, both(revoking, added), nil},
+		{"central adds under a freeze", validRecorded, revoking, both(revoking, added), []string{central + ": Forbidden"}},
+		{"central adds an interface under a deletion's freeze", validRecorded, phase(DelegationPhaseRevoking, ""), both(phase(DelegationPhaseRevoking, ""), nic), []string{central + ": Forbidden"}},
+		{"central adds once Revoked", validRecorded, phase(DelegationPhaseRevoked, FenceReasonManual), both(phase(DelegationPhaseRevoked, FenceReasonManual), added), []string{central + ": Forbidden"}},
+		{"central releases one", validRecorded, same, released, nil},
+		{"central releases one under a freeze", validRecorded, revoking, both(revoking, released), nil},
+		{"central changes a range", validRecorded, same, newRange, []string{central + ": Forbidden"}},
+		{"a copy sees a release and a new range at once", validCopy, same, newRange, nil},
+		{"a copy sees an addition and the freeze at once", validCopy, same, both(added, revoking), nil},
+
+		{"the first execution", validCopy, none, at(8), nil},
+		{"the first execution skips an epoch", validCopy, none, at(9), []string{"status.execution.epoch: Invalid"}},
+		{"the first execution, not Active", validCopy, both(none, phase(DelegationPhasePreparing, "")), both(at(8), phase(DelegationPhasePreparing, "")), []string{"status.execution.epoch: Forbidden"}},
+		{"the first execution of a deleted assignment", validCopy, both(none, deleting), both(at(8), deleting), []string{"status.execution.epoch: Forbidden"}},
+		{"the first execution frozen", validCopy, none, func(i *MachineInstance) { i.Status.Execution.Epoch = 8; frozen(i) }, []string{"status.execution.fenceReason: Forbidden"}},
+		{"the cell adds a volume", validCopy, same, cellAdded, nil},
+		{"the cell adds in the freezing write", validCopy, same, both(cellAdded, frozen), nil},
+		{"the cell adds under a freeze", validCopy, frozen, both(cellAdded, frozen), []string{cell + ": Forbidden"}},
+		{"the cell adds while central revokes", validCopy, revoking, both(revoking, cellAdded), []string{cell + ": Forbidden"}},
+		{"the cell changes a volume's epoch", validCopy, same, func(i *MachineInstance) { i.Status.Execution.Subjects = subjects(7) }, []string{cell + ": Forbidden"}},
+		{"the cell releases one under a freeze", validCopy, frozen, both(frozen, cellReleased), nil},
+		{"the freeze taken back", validCopy, frozen, same, []string{"status.execution.fenceReason: Forbidden"}},
+		{"another reason", validCopy, frozen, func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonTerminated }, []string{"status.execution.fenceReason: Forbidden"}},
+		{"another host under a freeze", validCopy, frozen, func(i *MachineInstance) { frozen(i); i.Status.Execution.HostRef.UID = "h2" }, []string{"status.execution.hostRef: Forbidden"}},
+		{"frozen while central revokes", validCopy, revoking, both(revoking, frozen), nil},
+		{"the next execution", validCopy, frozen, at(11), nil},
+		{"the next execution, with a volume more", validCopy, frozen, both(at(11), func(i *MachineInstance) { withVolume(i.Status.Execution.Subjects, "v2", 54) }), nil},
+		{"the next execution of an epoch not frozen", validCopy, same, at(11), []string{"status.execution.epoch: Forbidden"}},
+		{"the next execution skips an epoch", validCopy, frozen, at(12), []string{"status.execution.epoch: Invalid"}},
+		{"the next execution while central revokes", validCopy, both(frozen, revoking), both(at(11), revoking), []string{"status.execution.epoch: Forbidden"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			old, cur := tt.valid(), tt.valid()
+			tt.old(old)
+			tt.new(cur)
+			wantErrs(t, cur.ValidateUpdate(context.Background(), old), tt.want...)
+		})
+	}
+}
+
+// A Fence is its record, as it stands.
+func TestFenceOfARecord(t *testing.T) {
+	fence := func(epoch int64, s *DelegatedSubjects, reason FenceReason) *Fence {
+		f := validFence()
+		f.Name, f.Spec.Epoch, f.Spec.Reason, f.Spec.Volumes = fmt.Sprintf("web.e%d", epoch), epoch, reason, s.Volumes
+		f.Spec.Network.UpToEpoch, f.Spec.Network.Plugins, f.Spec.Network.Interfaces = epoch, s.Plugins, s.Plugins[0].Interfaces
+		f.Spec.Enforcers = []string{s.Plugins[0].Plugin, volumePoolEnforcerPrefix + s.Volumes[0].Pool}
+		f.Spec.AssignmentRef = &AssignmentReference{Name: "web.e7", UID: "a-uid"}
+		return f
+	}
+	copied := validCopy()
+	wantErrs(t, fence(10, copied.Status.Execution.Subjects, FenceReasonHostLost).Validate(context.Background()))
+	central := func() *Fence {
+		f := fence(7, copied.Status.Delegation.Subjects, FenceReasonManual)
+		f.Spec.DelegatedUpToEpoch, f.Spec.Network.UpToEpoch = 1007, 1007
+		return f
+	}
+	wantErrs(t, central().Validate(context.Background()))
+	// An operator's, up to the ends a backend named (contract note, 10).
+	f := central()
+	f.Spec.BurnedUpToEpoch, f.Spec.Network.UpToEpoch, f.Spec.Volumes[0].UpToEpoch = 1409, 1409, 1405
+	wantErrs(t, f.Validate(context.Background()))
 }
 
 func TestGrantDelegation(t *testing.T) {

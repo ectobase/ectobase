@@ -147,6 +147,27 @@ const (
 	DelegationPhaseRevoked DelegationPhase = "Revoked"
 )
 
+// DelegatedSubjects is the record of what an assignment's delegation
+// (status.delegation), or its execution (status.execution), has grants for,
+// in the form its Fence takes them: spec.volumes and spec.network.plugins. A
+// subject is recorded before its grant is created, and goes only once that
+// grant is released at its backend, so there is no grant of a subject that is
+// not here. From the write that begins the fencing on, none is added. The
+// Fence, Revoked and the next epoch go by this record, never by the grants
+// that happen to exist.
+type DelegatedSubjects struct {
+	// Volumes are the volumes, each once. UpToEpoch is, of a delegation, the
+	// end of the volume's range, its grant's epoch plus DelegatedEpochs; of an
+	// execution, the epoch of its grant.
+	// +optional
+	// +listType=atomic
+	Volumes []FenceVolume `json:"volumes,omitempty"`
+	// Plugins are the interfaces, each once, by their network plugin.
+	// +optional
+	// +listType=atomic
+	Plugins []FenceNetworkPlugin `json:"plugins,omitempty"`
+}
+
 // InstanceDelegationStatus is the state of an assignment's delegation over
 // all its backends.
 type InstanceDelegationStatus struct {
@@ -159,6 +180,10 @@ type InstanceDelegationStatus struct {
 	// sets it.
 	// +optional
 	RevokeReason FenceReason `json:"revokeReason,omitempty"`
+	// Subjects is the record of the delegated subjects. Revoking freezes it.
+	// Revoked without a RevokeReason needs it empty: all of it was released.
+	// +optional
+	Subjects *DelegatedSubjects `json:"subjects,omitempty"`
 }
 
 // InstanceExecution is the cell's record of the execution that runs an
@@ -166,12 +191,25 @@ type InstanceDelegationStatus struct {
 type InstanceExecution struct {
 	// Epoch is the epoch of the current execution, in the assignment's
 	// range. It only rises, and never goes: the cell moves the Machine by
-	// raising it, once the Fence of the epoch before is Complete.
+	// raising it by 1, once the epoch before is frozen (FenceReason) and the
+	// Fence of it is Complete.
 	Epoch int64 `json:"epoch"`
-	// HostRef is the host the execution was last seen bound to. It is a
-	// report: every decision reads the execution's own spec.hostRef.
+	// HostRef is the host the execution was last seen bound to: a report, as
+	// decisions read the execution's own spec.hostRef. The write that sets
+	// FenceReason takes it from there a last time, for the Fence, and freezes
+	// it.
 	// +optional
 	HostRef *HostReference `json:"hostRef,omitempty"`
+	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
+	// that is then made of this record: HostLost (of HostRef), Migration,
+	// Terminated or BindingChanged. No subject is added any more and nothing
+	// is bound. It goes only with the next Epoch. FenceReason and Subjects are
+	// on the cell's copy only.
+	// +optional
+	FenceReason FenceReason `json:"fenceReason,omitempty"`
+	// Subjects is the record of the execution's subjects, at Epoch.
+	// +optional
+	Subjects *DelegatedSubjects `json:"subjects,omitempty"`
 }
 
 // LocalObjectReference references an object by name in the same namespace.

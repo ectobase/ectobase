@@ -64,13 +64,21 @@ const FinalizerComputelet = "runtime.ectobase.dev/computelet"
 // its backend and released what it prepared.
 const FinalizerNetworkProvider = "runtime.ectobase.dev/networkprovider"
 
-// FinalizerDelegation holds a central assignment until its delegation is
-// Revoked: every one of its grants was released, or a Complete Fence of its
-// whole range covers it. The assignment is the only record of the phase, so
-// it outlives its grants. The instance controller sets it when it creates the
-// assignment; the lifecycle controller removes it in or after the write of
-// Revoked.
-const FinalizerDelegation = "runtime.ectobase.dev/delegation"
+// FinalizerDelegation keeps the record of a delegated Machine's subjects
+// (DelegatedSubjects) true, on two kinds of object:
+//   - an assignment, central's and the cell's copy: the record is on it and
+//     nowhere else. The instance controller creates central's with it, and the
+//     lifecycle controller removes it once the delegation is Revoked. The
+//     cell's lifecycle controller sets it on the copy before the first
+//     execution, and removes it once the execution's record is empty and no
+//     execution is left. Validation refuses a record without it.
+//   - a grant of an assignment or an execution, from its create, next to its
+//     provider's own finalizer. A grant being deleted that has lost the
+//     provider's was released at the backend: whoever deleted it then takes
+//     the subject out of the record, and after that removes this one. So a
+//     recorded subject without a grant is one whose grant was never created,
+//     not one that was released.
+const FinalizerDelegation = runtimeapi.FinalizerDelegation
 
 // DefaultHostLeaseNamespace is the cell namespace in which computelets
 // renew their hosts' Leases, one per Host and named after it, unless

@@ -5,6 +5,10 @@
 
 package v1alpha1
 
+import (
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
 // InstanceExecutionApplyConfiguration represents a declarative configuration of the InstanceExecution type for use
 // with apply.
 //
@@ -13,11 +17,22 @@ package v1alpha1
 type InstanceExecutionApplyConfiguration struct {
 	// Epoch is the epoch of the current execution, in the assignment's
 	// range. It only rises, and never goes: the cell moves the Machine by
-	// raising it, once the Fence of the epoch before is Complete.
+	// raising it by 1, once the epoch before is frozen (FenceReason) and the
+	// Fence of it is Complete.
 	Epoch *int64 `json:"epoch,omitempty"`
-	// HostRef is the host the execution was last seen bound to. It is a
-	// report: every decision reads the execution's own spec.hostRef.
+	// HostRef is the host the execution was last seen bound to: a report, as
+	// decisions read the execution's own spec.hostRef. The write that sets
+	// FenceReason takes it from there a last time, for the Fence, and freezes
+	// it.
 	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
+	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
+	// that is then made of this record: HostLost (of HostRef), Migration,
+	// Terminated or BindingChanged. No subject is added any more and nothing
+	// is bound. It goes only with the next Epoch. FenceReason and Subjects are
+	// on the cell's copy only.
+	FenceReason *runtimev1alpha1.FenceReason `json:"fenceReason,omitempty"`
+	// Subjects is the record of the execution's subjects, at Epoch.
+	Subjects *DelegatedSubjectsApplyConfiguration `json:"subjects,omitempty"`
 }
 
 // InstanceExecutionApplyConfiguration constructs a declarative configuration of the InstanceExecution type for use with
@@ -39,5 +54,21 @@ func (b *InstanceExecutionApplyConfiguration) WithEpoch(value int64) *InstanceEx
 // If called multiple times, the HostRef field is set to the value of the last call.
 func (b *InstanceExecutionApplyConfiguration) WithHostRef(value *HostReferenceApplyConfiguration) *InstanceExecutionApplyConfiguration {
 	b.HostRef = value
+	return b
+}
+
+// WithFenceReason sets the FenceReason field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the FenceReason field is set to the value of the last call.
+func (b *InstanceExecutionApplyConfiguration) WithFenceReason(value runtimev1alpha1.FenceReason) *InstanceExecutionApplyConfiguration {
+	b.FenceReason = &value
+	return b
+}
+
+// WithSubjects sets the Subjects field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Subjects field is set to the value of the last call.
+func (b *InstanceExecutionApplyConfiguration) WithSubjects(value *DelegatedSubjectsApplyConfiguration) *InstanceExecutionApplyConfiguration {
+	b.Subjects = value
 	return b
 }

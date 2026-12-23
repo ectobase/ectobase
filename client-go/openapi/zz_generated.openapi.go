@@ -85,6 +85,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.CellObjectReference{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_CellObjectReference(ref),
 		runtimev1alpha1.CellRestore{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CellRestore(ref),
 		runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref),
+		runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_DelegatedSubjects(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.EpochDelegation{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
@@ -3191,6 +3192,57 @@ func schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref common.ReferenceCa
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_DelegatedSubjects(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DelegatedSubjects is the record of what an assignment's delegation (status.delegation), or its execution (status.execution), has grants for, in the form its Fence takes them: spec.volumes and spec.network.plugins. A subject is recorded before its grant is created, and goes only once that grant is released at its backend, so there is no grant of a subject that is not here. From the write that begins the fencing on, none is added. The Fence, Revoked and the next epoch go by this record, never by the grants that happen to exist.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"volumes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Volumes are the volumes, each once. UpToEpoch is, of a delegation, the end of the volume's range, its grant's epoch plus DelegatedEpochs; of an execution, the epoch of its grant.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.FenceVolume{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"plugins": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Plugins are the interfaces, each once, by their network plugin.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.FenceNetworkPlugin{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.FenceNetworkPlugin{}.OpenAPIModelName(), runtimev1alpha1.FenceVolume{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -4871,10 +4923,18 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceDelegationStatus(ref common.Re
 							Format:      "",
 						},
 					},
+					"subjects": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Subjects is the record of the delegated subjects. Revoking freezes it. Revoked without a RevokeReason needs it empty: all of it was released.",
+							Ref:         ref(runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"phase"},
 			},
 		},
+		Dependencies: []string{
+			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName()},
 	}
 }
 
@@ -4887,7 +4947,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 				Properties: map[string]spec.Schema{
 					"epoch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Epoch is the epoch of the current execution, in the assignment's range. It only rises, and never goes: the cell moves the Machine by raising it, once the Fence of the epoch before is Complete.",
+							Description: "Epoch is the epoch of the current execution, in the assignment's range. It only rises, and never goes: the cell moves the Machine by raising it by 1, once the epoch before is frozen (FenceReason) and the Fence of it is Complete.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int64",
@@ -4895,8 +4955,21 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 					},
 					"hostRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostRef is the host the execution was last seen bound to. It is a report: every decision reads the execution's own spec.hostRef.",
+							Description: "HostRef is the host the execution was last seen bound to: a report, as decisions read the execution's own spec.hostRef. The write that sets FenceReason takes it from there a last time, for the Fence, and freezes it.",
 							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
+					"fenceReason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "FenceReason, once set, freezes the epoch, and is the reason of the Fence that is then made of this record: HostLost (of HostRef), Migration, Terminated or BindingChanged. No subject is added any more and nothing is bound. It goes only with the next Epoch. FenceReason and Subjects are on the cell's copy only.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"subjects": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Subjects is the record of the execution's subjects, at Epoch.",
+							Ref:         ref(runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName()),
 						},
 					},
 				},
@@ -4904,7 +4977,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName()},
 	}
 }
 
@@ -5523,13 +5596,13 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 					},
 					"delegation": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Delegation is, on an assignment, the state of its delegation; absent means Preparing. Central writes it: the instance controller Active, the lifecycle controller Revoking and Revoked.",
+							Description: "Delegation is, on an assignment, the state of its delegation; absent means Preparing. Central writes it: the instance controller the record of its subjects and Active, the lifecycle controller Revoking and Revoked.",
 							Ref:         ref(runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName()),
 						},
 					},
 					"execution": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Execution is, on an assignment, the execution that runs its Machine. On the cell's copy it is the authoritative record, written by the cell's controller manager alone; on the central assignment it is the broker's report of it, from which nothing is decided.",
+							Description: "Execution is, on an assignment, the execution that runs its Machine. On the cell's copy it is the authoritative record, written by the cell's controller manager alone; on the central assignment it is the broker's report of its epoch and host, from which nothing is decided.",
 							Ref:         ref(runtimev1alpha1.InstanceExecution{}.OpenAPIModelName()),
 						},
 					},

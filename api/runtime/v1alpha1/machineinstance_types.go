@@ -119,14 +119,14 @@ type MachineInstanceStatus struct {
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`
 	// Delegation is, on an assignment, the state of its delegation; absent
-	// means Preparing. Central writes it: the instance controller Active, the
-	// lifecycle controller Revoking and Revoked.
+	// means Preparing. Central writes it: the instance controller the record of its
+	// subjects and Active, the lifecycle controller Revoking and Revoked.
 	// +optional
 	Delegation *InstanceDelegationStatus `json:"delegation,omitempty"`
 	// Execution is, on an assignment, the execution that runs its Machine.
 	// On the cell's copy it is the authoritative record, written by the cell's
 	// controller manager alone; on the central assignment it is the broker's
-	// report of it, from which nothing is decided.
+	// report of its epoch and host, from which nothing is decided.
 	// +optional
 	Execution *InstanceExecution `json:"execution,omitempty"`
 	// +optional
