@@ -424,7 +424,7 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 		if !proto.Equal(stored.resources, req.GetSpec().GetResources()) || !bytes.Equal(stored.ignition, req.GetSpec().GetIgnition()) {
 			return nil, eristatus.Conflict("machine %s already exists with different resources or ignition", ref.GetId())
 		}
-		return &machinev1alpha1.CreateMachineResponse{Machine: f.snapshot(stored, now)}, nil
+		return answer(f, "CreateMachine", &machinev1alpha1.CreateMachineResponse{Machine: f.snapshot(stored, now)}, nil)
 	}
 
 	e := &machineEntry{
@@ -445,7 +445,7 @@ func (f *MachineRuntime) CreateMachine(_ context.Context, req *machinev1alpha1.C
 		e.volumes[v.GetName()] = proto.CloneOf(v)
 	}
 	f.machines[ref.GetId()] = e
-	return &machinev1alpha1.CreateMachineResponse{Machine: f.snapshot(e, now)}, nil
+	return answer(f, "CreateMachine", &machinev1alpha1.CreateMachineResponse{Machine: f.snapshot(e, now)}, nil)
 }
 
 // use checks that the holder named by ref may act, and returns its entry.
@@ -485,7 +485,7 @@ func (f *MachineRuntime) DeleteMachine(_ context.Context, req *machinev1alpha1.D
 	} else if ref.GetMachineId() != "" {
 		f.tracker.Tombstone(ref.GetMachineId(), ref.GetId())
 	}
-	return &machinev1alpha1.DeleteMachineResponse{}, nil
+	return answer(f, "DeleteMachine", &machinev1alpha1.DeleteMachineResponse{}, nil)
 }
 
 func (f *MachineRuntime) GetMachine(_ context.Context, req *machinev1alpha1.GetMachineRequest) (*machinev1alpha1.GetMachineResponse, error) {
@@ -549,7 +549,7 @@ func (f *MachineRuntime) UpdatePower(_ context.Context, req *machinev1alpha1.Upd
 		e.powerGen, e.powerAt = g, req.GetPower()
 	}
 	f.setPower(e, req.GetPower(), now)
-	return &machinev1alpha1.UpdatePowerResponse{Machine: f.snapshot(e, now)}, nil
+	return answer(f, "UpdatePower", &machinev1alpha1.UpdatePowerResponse{Machine: f.snapshot(e, now)}, nil)
 }
 
 func (f *MachineRuntime) AttachInterface(_ context.Context, req *machinev1alpha1.AttachInterfaceRequest) (*machinev1alpha1.AttachInterfaceResponse, error) {
@@ -573,7 +573,7 @@ func (f *MachineRuntime) AttachInterface(_ context.Context, req *machinev1alpha1
 		return nil, eristatus.Conflict("machine %s already has a different interface %s", req.GetRef().GetId(), name)
 	}
 	e.interfaces[name] = proto.CloneOf(req.GetInterface())
-	return &machinev1alpha1.AttachInterfaceResponse{}, nil
+	return answer(f, "AttachInterface", &machinev1alpha1.AttachInterfaceResponse{}, nil)
 }
 
 // attachable refuses an attach of a device of kind whose attachment id a
@@ -622,7 +622,7 @@ func (f *MachineRuntime) DetachInterface(_ context.Context, req *machinev1alpha1
 		return nil, status.Errorf(codes.Unavailable, "interface %s is being removed; the guest has not ejected it yet; retry", req.GetName())
 	}
 	delete(e.interfaces, req.GetName())
-	return &machinev1alpha1.DetachInterfaceResponse{}, nil
+	return answer(f, "DetachInterface", &machinev1alpha1.DetachInterfaceResponse{}, nil)
 }
 
 func (f *MachineRuntime) AttachVolume(_ context.Context, req *machinev1alpha1.AttachVolumeRequest) (*machinev1alpha1.AttachVolumeResponse, error) {
@@ -646,7 +646,7 @@ func (f *MachineRuntime) AttachVolume(_ context.Context, req *machinev1alpha1.At
 		return nil, eristatus.Conflict("machine %s already has a different volume %s", req.GetRef().GetId(), name)
 	}
 	e.volumes[name] = proto.CloneOf(req.GetVolume())
-	return &machinev1alpha1.AttachVolumeResponse{}, nil
+	return answer(f, "AttachVolume", &machinev1alpha1.AttachVolumeResponse{}, nil)
 }
 
 func (f *MachineRuntime) DetachVolume(_ context.Context, req *machinev1alpha1.DetachVolumeRequest) (*machinev1alpha1.DetachVolumeResponse, error) {
@@ -667,7 +667,7 @@ func (f *MachineRuntime) DetachVolume(_ context.Context, req *machinev1alpha1.De
 		return nil, status.Errorf(codes.Unavailable, "volume %s is being removed; the guest has not ejected it yet; retry", req.GetName())
 	}
 	delete(e.volumes, req.GetName())
-	return &machinev1alpha1.DetachVolumeResponse{}, nil
+	return answer(f, "DetachVolume", &machinev1alpha1.DetachVolumeResponse{}, nil)
 }
 
 // ejectKey names a device of kind "interface" or "volume" in ejecting.
@@ -738,7 +738,7 @@ func (f *MachineRuntime) PrepareMigration(_ context.Context, req *machinev1alpha
 			return nil, err
 		}
 	}
-	return &machinev1alpha1.PrepareMigrationResponse{Endpoint: migrationEndpoint(req.GetRef().GetId())}, nil
+	return answer(f, "PrepareMigration", &machinev1alpha1.PrepareMigrationResponse{Endpoint: migrationEndpoint(req.GetRef().GetId())}, nil)
 }
 
 // validAttempt checks a migration attempt id: 1 to 64 letters, digits and
@@ -898,11 +898,22 @@ func answer[T any](f *MachineRuntime, method string, resp *T, err error) (*T, er
 	return resp, err
 }
 
-// DropAnswers makes the next n calls of method ("Migrate",
-// "CancelMigration" or "Promote") lose their answers: each takes effect, and its caller
-// sees UNAVAILABLE, as one whose response was lost. It is safe while the
-// fake serves.
+// DroppableAnswers are the methods DropAnswers takes: every unary call that
+// changes a machine.
+var DroppableAnswers = []string{
+	"CreateMachine", "DeleteMachine", "UpdatePower",
+	"AttachInterface", "DetachInterface", "AttachVolume", "DetachVolume",
+	"PrepareMigration", "Migrate", "CancelMigration", "Promote",
+}
+
+// DropAnswers makes the next n calls of method (one of DroppableAnswers, or
+// it panics) lose their answers: each takes effect, and its caller sees
+// UNAVAILABLE, as one whose response was lost. It is safe while the fake
+// serves.
 func (f *MachineRuntime) DropAnswers(method string, n int) {
+	if !slices.Contains(DroppableAnswers, method) {
+		panic("DropAnswers takes " + strings.Join(DroppableAnswers, ", ") + ", not " + method)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.drop[method] += n
