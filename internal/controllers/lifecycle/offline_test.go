@@ -54,7 +54,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound),
 			"the fenced source is pruned at the advance, before the new epoch runs: its host may be the only one with room")
 
-		reflectOnto("web.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStateRunning})
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		st = expectMigration(m, computev1alpha1.ReasonSucceeded, "offline (live refused: class offline does not allow Live): the Machine runs at epoch 2")
 		Expect(st.OfflineReason).To(BeEmpty(), "the ended attempt's condition names the reason")
 		Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
@@ -115,7 +115,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		annotateMigrate(m, "", nil)
 		network.ReleaseFence(key("web.e1"))
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
-		reflectOnto("web.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStateRunning})
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
 	})
 })
@@ -137,7 +137,7 @@ var _ = Describe("lifecycle controller: a stopped Machine", func() {
 		Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was made")
 		Expect(target.Spec.Power).To(Equal(runtimev1alpha1.PowerOff), "the new epoch keeps the Machine's power")
 
-		reflectOnto("off.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStateStopped})
+		reflectOnto("off.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateStopped})
 		st := expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
 		Expect(st.LiveAttempts).To(BeZero())
 	})

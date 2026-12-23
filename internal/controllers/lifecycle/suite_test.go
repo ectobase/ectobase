@@ -64,12 +64,10 @@ var (
 	network   *testnetwork.Network
 	// ns is the current spec's namespace.
 	ns *corev1.Namespace
-	// hostAddress is host-1's storage-network address in the current spec,
-	// as the broker reflects it. Each spec has its own: SharedHostAddresses
-	// compares a lost host's addresses with every instance's cluster-wide,
-	// and envtest never deletes the instances earlier specs left on host-1.
+	// hostAddress is host(1)'s storage-network address in the current spec,
+	// address(1), as the broker reflects it.
 	hostAddress string
-	// specs counts the specs begun, to give each its own hostAddress.
+	// specs counts the specs begun, to give each its own hosts and addresses.
 	specs int
 )
 
@@ -145,8 +143,16 @@ var _ = BeforeEach(func() {
 	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
 	Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 	specs++
-	hostAddress = fmt.Sprintf("10.1.%d.%d", specs/250, specs%250+1)
+	hostAddress = address(1)
 })
+
+// host names the current spec's host n, and address is an address of its own.
+// No other spec has either: SharedHostAddresses compares a lost host with the
+// hosts of every instance there is, and envtest never deletes the instances
+// of earlier specs, nor what they say of their hosts.
+func host(n int) string { return fmt.Sprintf("host-%d-%d", specs, n) }
+
+func address(n int) string { return fmt.Sprintf("10.%d.%d.%d", n, specs/250, specs%250+1) }
 
 func key(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 
@@ -192,10 +198,10 @@ func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfigura
 
 // requestRecovery puts RecoveryRequested=True/HostLost on the central
 // instance name, as the broker reflects the hostwatch's request: bound to
-// the lost host-1, with its address hostAddress, as a reflected address
+// the lost host(1), with its address hostAddress, as a reflected address
 // always comes with the host that reports it.
 func requestRecovery(name string) {
-	requestRecoveryOn(name, "host-1", hostAddress)
+	requestRecoveryOn(name, host(1), hostAddress)
 }
 
 // requestRecoveryOn is requestRecovery of the central instance name on host,
@@ -221,9 +227,9 @@ func requestRecoveryFor(name, host, reason string, addrs ...string) {
 		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
 }
 
-// runs reports the central instance name Running on host-2.
+// runs reports the central instance name Running on host(2).
 func runs(name string) {
-	asBroker(name, runtimeac.MachineInstanceStatus().WithHost("host-2").WithState(runtimev1alpha1.InstanceStateRunning))
+	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(2)).WithState(runtimev1alpha1.InstanceStateRunning))
 }
 
 // holdAsBroker puts the broker's finalizer on the central grant obj, as the

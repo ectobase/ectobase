@@ -74,18 +74,18 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("never fences a lost host's address that a host which is not lost reports too, and says so in an event", func() {
-		const docker0, lostOnly = "172.17.0.1", "10.0.7.7"
+		docker0, lostOnly := "172.17.0.1", address(7)
 		network.HoldFence(key("web.e1"))
 		DeferCleanup(network.ReleaseFence, key("web.e1"))
 
 		By("a live host-2 and a lost host-3 sharing addresses with the lost host-1")
 		newMachineNamed("db", "small")
-		asBroker("db.e1", runtimeac.MachineInstanceStatus().WithHost("host-2").WithHostAddresses("10.0.2.1", docker0))
+		asBroker("db.e1", runtimeac.MachineInstanceStatus().WithHost(host(2)).WithHostAddresses(address(2), docker0))
 		newMachineNamed("cache", "small")
-		requestRecoveryOn("cache.e1", "host-3", "10.0.3.1", docker0, lostOnly)
+		requestRecoveryOn("cache.e1", host(3), address(3), docker0, lostOnly)
 
 		newMachine("small")
-		requestRecoveryOn("web.e1", "host-1", hostAddress, docker0, lostOnly)
+		requestRecoveryOn("web.e1", host(1), hostAddress, docker0, lostOnly)
 
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
@@ -149,7 +149,7 @@ var _ = Describe("lifecycle controller", func() {
 			Expect(k8sClient.Apply(ctx, placement, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 		}
 		place("web.e1")
-		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress))
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress))
 
 		By("declaring the cell Lost a second after epoch 1 was created, and later than that, and confirming its exclusion")
 		lostAt := metav1.NewTime(e1.CreationTimestamp.Add(time.Second))
@@ -349,7 +349,7 @@ var _ = Describe("lifecycle controller", func() {
 
 	It("fences a Machine whose host answered another binding with reason BindingChanged, without its live host's addresses, and advances it", func() {
 		m := newMachine("small")
-		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonBindingChanged, hostAddress)
+		requestRecoveryFor("web.e1", host(1), runtimev1alpha1.ReasonBindingChanged, hostAddress)
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonBindingChanged))
@@ -362,7 +362,7 @@ var _ = Describe("lifecycle controller", func() {
 
 	It("fences a Machine whose machine terminated with reason Terminated, without its live host's addresses, and advances it", func() {
 		m := newMachine("small")
-		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonTerminated, hostAddress)
+		requestRecoveryFor("web.e1", host(1), runtimev1alpha1.ReasonTerminated, hostAddress)
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonTerminated))
@@ -375,7 +375,7 @@ var _ = Describe("lifecycle controller", func() {
 
 	It("fences a Machine whose machine terminated, then waits for the operator, when the policy is Wait", func() {
 		m := newMachine("careful")
-		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonTerminated, hostAddress)
+		requestRecoveryFor("web.e1", host(1), runtimev1alpha1.ReasonTerminated, hostAddress)
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonTerminated))
@@ -389,7 +389,7 @@ var _ = Describe("lifecycle controller", func() {
 
 	It("only reports a Machine whose machine terminated when the policy is Manual", func() {
 		m := newMachineNamed("web", "manual")
-		requestRecoveryFor("web.e1", "host-1", runtimev1alpha1.ReasonTerminated, hostAddress)
+		requestRecoveryFor("web.e1", host(1), runtimev1alpha1.ReasonTerminated, hostAddress)
 		Eventually(func(g Gomega) {
 			c := recoveryOf(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
@@ -530,7 +530,7 @@ var _ = Describe("lifecycle controller", func() {
 
 	It("recovers on the operator's annotation, and only from the epoch it names", func() {
 		m := newMachine("small")
-		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
 		annotate(m, "7")
 		Consistently(func(g Gomega) {
 			noFence(g, "web.e1")
@@ -555,7 +555,7 @@ var _ = Describe("lifecycle controller", func() {
 		func(before func() []string, cause string) {
 			addresses := before()
 			m := newMachine("small") // of class evpn, which requires host fencing
-			requestRecoveryOn("web.e1", "host-1", addresses...)
+			requestRecoveryOn("web.e1", host(1), addresses...)
 			held := func(g Gomega) {
 				e := runtimev1alpha1.EnforcerStatus(fenceOf(g, "web.e1"), "evpn")
 				g.Expect(e).NotTo(BeNil())
@@ -589,7 +589,7 @@ var _ = Describe("lifecycle controller", func() {
 		Entry("its host reported no address", func() []string { return nil }, "names no address"),
 		Entry("a host that is not lost reports its only address too", func() []string {
 			newMachineNamed("neighbour", "small")
-			asBroker("neighbour.e1", runtimeac.MachineInstanceStatus().WithHost("host-2").WithHostAddresses(hostAddress))
+			asBroker("neighbour.e1", runtimeac.MachineInstanceStatus().WithHost(host(2)).WithHostAddresses(hostAddress))
 			return []string{hostAddress}
 		}, "names no address"),
 	)

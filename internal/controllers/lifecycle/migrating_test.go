@@ -76,10 +76,10 @@ func reflectOnto(name string, r reflection) {
 	asBroker(name, status)
 }
 
-// source is name as a live migration's source: running on host-1, a
+// source is name as a live migration's source: running on host(1), a
 // live-migration host of the group g1 at the address hostAddress.
 func source(name string, mutate ...func(*reflection)) {
-	r := reflection{host: "host-1", state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1", addresses: []string{hostAddress}}
+	r := reflection{host: host(1), state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1", addresses: []string{hostAddress}}
 	for _, f := range mutate {
 		f(&r)
 	}
@@ -101,7 +101,7 @@ func source(name string, mutate ...func(*reflection)) {
 
 // prepared reports the target name prepared with endpoint, in state.
 func prepared(name, endpoint string, state runtimev1alpha1.InstanceState) {
-	reflectOnto(name, reflection{host: "host-2", state: state, migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: endpoint}})
+	reflectOnto(name, reflection{host: host(2), state: state, migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: endpoint}})
 }
 
 // migrating reports the source's migration to endpoint in phase, of the
@@ -193,7 +193,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		Expect(st.Trigger).To(Equal(computev1alpha1.MigrationTriggerManual))
 		Expect(st.TargetEpoch).To(Equal(int64(2)))
 		Expect(st.LastAttemptEpoch).To(Equal(int64(2)))
-		Expect(st.SourceHost).To(Equal("host-1"))
+		Expect(st.SourceHost).To(Equal(host(1)))
 		Expect(targetOf(m, 2).Spec.MigrationGroup).To(Equal("g1"))
 
 		By("reporting the target prepared, as its computelet does through the broker")
@@ -246,7 +246,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		expectMigration(m, computev1alpha1.ReasonMigrating, "")
 
 		By("the target's report losing its endpoint after the hand-off")
-		reflectOnto("web.e2", reflection{host: "host-2", state: runtimev1alpha1.InstanceStatePending})
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStatePending})
 		Consistently(func(g Gomega) {
 			c, _ := migrationOf(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonMigrating), "a missing endpoint after Preparing is no prepare timeout")
@@ -327,10 +327,10 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
 		targetOf(m, 2)
-		reflectOnto("web.e2", reflection{host: "host-2", conditions: []*metav1ac.ConditionApplyConfiguration{
+		reflectOnto("web.e2", reflection{host: host(2), conditions: []*metav1ac.ConditionApplyConfiguration{
 			condition("web.e2", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
 		}})
-		expectMigration(m, computev1alpha1.ReasonRolledBack, "the target's host host-2 is lost")
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "the target's host "+host(2)+" is lost")
 		annotateMigrate(m, "", nil)
 	})
 
@@ -463,7 +463,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 			g.Expect(c1.Reason).To(Equal(computev1alpha1.ReasonPreparing))
 			g.Expect(s1.Trigger).To(Equal(computev1alpha1.MigrationTriggerDrain))
 			g.Expect(c2.Reason).To(Equal(computev1alpha1.ReasonQueued))
-			g.Expect(c2.Message).To(ContainSubstring("host host-1 drains: 1 of its Machines migrate away from it, at most 1 at once"))
+			g.Expect(c2.Message).To(ContainSubstring("host " + host(1) + " drains: 1 of its Machines migrate away from it, at most 1 at once"))
 		}).Should(Succeed())
 
 		By("ending the first: its host stops asking for it")
@@ -488,7 +488,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}
 		for _, m := range []*computev1alpha1.Machine{a, b} {
 			st := expectMigration(m, computev1alpha1.ReasonPreparing, "preparing epoch 2")
-			Expect(st.SourceHost).To(Equal("host-1"))
+			Expect(st.SourceHost).To(Equal(host(1)))
 			Expect(st.Trigger).To(Equal(computev1alpha1.MigrationTriggerDrain))
 		}
 		source("a.e1")

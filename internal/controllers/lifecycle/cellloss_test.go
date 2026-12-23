@@ -58,7 +58,7 @@ var _ = Describe("a Lost cell", func() {
 		stop := testenv.StartCellHeartbeat(ctx, k8sClient, cc.Name, "identity-"+ns.Name, 2)
 		m := newMachine("small")
 		place("web.e1", cc)
-		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
 
 		By("stopping the cell's renewals")
 		stop()
@@ -123,9 +123,9 @@ var _ = Describe("a Lost cell", func() {
 		cc := testenv.CreateCell(ctx, k8sClient, "hostlost-"+ns.Name, nil)
 		place("hostlost.e1", cc)
 		testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-hl-"+ns.Name, time.Now().Add(time.Second))
-		asBroker("hostlost.e1", runtimeac.MachineInstanceStatus().WithHost("host-1").WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
+		asBroker("hostlost.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonHostLost).
-			WithMessage("host host-1 is lost").WithLastTransitionTime(metav1.Now())))
+			WithMessage("host "+host(1)+" is lost").WithLastTransitionTime(metav1.Now())))
 		Eventually(awaitingExclusion(m, "loss-hl-"+ns.Name)).Should(Succeed())
 		Consistently(func(g Gomega) { noFence(g, "hostlost.e1") }).WithTimeout(2*time.Second).Should(Succeed(), "host recovery is automatic only in a cell that is not Lost")
 		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, "loss-hl-"+ns.Name)

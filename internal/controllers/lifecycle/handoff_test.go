@@ -115,11 +115,11 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 	It("rolls an attempt whose target's host is lost forward when the source reports Succeeded, then recovers the new epoch", func() {
 		m := newMachine("small")
 		handedOff(m, nil)
-		reflectOnto("web.e2", reflection{host: "host-2", addresses: []string{hostAddress}, migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web.e2"},
+		reflectOnto("web.e2", reflection{host: host(2), addresses: []string{address(2)}, migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web.e2"},
 			conditions: []*metav1ac.ConditionApplyConfiguration{
 				condition("web.e2", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
 			}})
-		expectMigration(m, computev1alpha1.ReasonRollingBack, "the target's host host-2 is lost")
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "the target's host "+host(2)+" is lost")
 		_, st := migrationOf(Default, m)
 		Expect(st.TargetLost).To(BeTrue())
 		targetKept(Default)
@@ -133,7 +133,9 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
 		}).Should(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "web.e2").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			f := fenceOf(g, "web.e2")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{address(2)}), "the target's lost host is fenced at its address")
 			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
 		}).Should(Succeed())
 	})
@@ -191,7 +193,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 	refuses := func(name, endpoint, reason string) {
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-		r := reflection{host: "host-2", state: runtimev1alpha1.InstanceStatePending, conditions: []*metav1ac.ConditionApplyConfiguration{
+		r := reflection{host: host(2), state: runtimev1alpha1.InstanceStatePending, conditions: []*metav1ac.ConditionApplyConfiguration{
 			metav1ac.Condition().WithType(runtimev1alpha1.ConditionMigrationTargetReady).WithStatus(metav1.ConditionFalse).WithReason(reason).
 				WithMessage(reason).WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()),
 		}}
@@ -274,7 +276,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 			{TargetEndpoint: "fake://web.e2", AttemptID: attempt, Phase: runtimev1alpha1.InstanceMigrationFailed, TransferStarted: true, Durable: true},
 			{TargetEndpoint: "fake://web.e2", AttemptID: attempt, Phase: runtimev1alpha1.InstanceMigrationCancelRequested},
 		} {
-			reflectOnto("web.e1", reflection{host: "host-1", state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1", migration: report})
+			reflectOnto("web.e1", reflection{host: host(1), state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1", migration: report})
 			Consistently(func(g Gomega) {
 				targetKept(g)
 				c, st := migrationOf(g, m)
@@ -283,7 +285,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 			}).WithTimeout(2*time.Second).Should(Succeed(), "after the report %+v", report)
 		}
 
-		reflectOnto("web.e1", reflection{host: "host-1", state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1",
+		reflectOnto("web.e1", reflection{host: host(1), state: runtimev1alpha1.InstanceStateRunning, live: true, group: "g1",
 			migration: &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://web.e2", AttemptID: attempt,
 				Phase: runtimev1alpha1.InstanceMigrationCancelled, Message: "cancelled by CancelMigration before it started", Durable: true}})
 		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
@@ -477,16 +479,16 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		grant := &runtimev1alpha1.NetworkAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Succeed())
 		holdAsBroker(grant)
-		reflectOnto("web.e2", reflection{host: "host-2", migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web.e2"},
+		reflectOnto("web.e2", reflection{host: host(2), migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web.e2"},
 			conditions: []*metav1ac.ConditionApplyConfiguration{
 				condition("web.e2", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
 			}})
-		expectMigration(m, computev1alpha1.ReasonRollingBack, "the target's host host-2 is lost")
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "the target's host "+host(2)+" is lost")
 		targetKept(Default)
 
 		By("the source reporting its migration Cancelled: the target never ran the Machine")
 		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationCancelled))
-		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "the target's host host-2 is lost")
+		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "the target's host "+host(2)+" is lost")
 		Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
 		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Satisfy(apierrors.IsNotFound),
 			"the broker's hold on the lost target's grant is dropped in its place")
