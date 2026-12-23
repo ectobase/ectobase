@@ -70,6 +70,8 @@ type lab struct {
 	dies   func(write int) bool
 	// late is called before a write is sent, with what it writes.
 	late func(verb string, obj client.Object)
+	// stopTimeout is what the leader gives a VM to stop, 0 for the default.
+	stopTimeout time.Duration
 	// full: the scheduler finds no room.
 	full bool
 }
@@ -80,13 +82,18 @@ type labHost struct {
 	uid  types.UID
 	ip   string
 	away bool
-	c    client.Client
-	vms  map[types.UID]*labVM // by the UID of their execution
+	// stubborn: a guest on it does not stop when it is told to.
+	stubborn bool
+	c        client.Client
+	vms      map[types.UID]*labVM // by the UID of their execution
 }
 
 type labVM struct {
 	m     *labMachine
 	epoch int64
+	off   bool     // it was powered off
+	has   []string // the grants it uses
+	named []string // the grants its execution named last
 }
 
 // labMachine is a delegated Machine and its two backends.
@@ -257,7 +264,7 @@ func (l *lab) elect(ctx context.Context) {
 		},
 	})
 	l.dead = dead
-	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
+	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond, StopTimeout: l.stopTimeout}
 }
 
 // round has everyone do one pass, and checks after each that no volume has two
@@ -280,13 +287,32 @@ func (m *labMachine) request() ctrl.Request {
 	return ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m.asg)}
 }
 
+// given: a running VM is given a volume or an interface only once its grant is
+// Ready, so that it never waits for one.
+func (l *lab) given(ctx context.Context, m *labMachine) {
+	GinkgoHelper()
+	for _, x := range m.executions(ctx) {
+		vm := l.vm(m, x.Spec.Epoch)
+		if vm == nil || !x.DeletionTimestamp.IsZero() {
+			continue
+		}
+		grants, now := m.grantsOf(ctx, x), attachmentsOf(x)
+		for _, name := range now {
+			Expect(vm.named == nil || slices.Contains(vm.named, name) || grants[name] != nil && grants[name].ready).To(BeTrue(), "a running VM is given %s before that is Ready", name)
+		}
+		vm.named = now
+	}
+}
+
 // others has everyone but the controller do a pass for m.
 func (l *lab) others(ctx context.Context, m *labMachine) {
 	GinkgoHelper()
+	l.given(ctx, m)
 	l.check(ctx, m)
 	m.volumePass(ctx)
 	m.networkPass(ctx)
 	l.check(ctx, m)
+	l.askToMove(ctx, m)
 	l.schedule(ctx, m)
 	for _, h := range l.hosts {
 		l.computelet(ctx, h, m)
@@ -629,6 +655,7 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 			if l.full || !l.usable(ctx, x, grants) {
 				continue
 			}
+			l.freed(ctx, m)
 			for _, h := range l.room(ctx) {
 				err := testenv.Bind(ctx, l.admin, x, h.name)
 				if err == nil {
@@ -649,6 +676,25 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 	}
 }
 
+// freed drops from the hosts' allocations the entries of m's executions that
+// are gone.
+func (l *lab) freed(ctx context.Context, m *labMachine) {
+	GinkgoHelper()
+	for _, h := range l.hosts {
+		rec := &runtimev1alpha1.HostAllocation{}
+		if l.admin.Get(ctx, client.ObjectKey{Name: h.name}, rec) != nil {
+			continue
+		}
+		kept := slices.DeleteFunc(slices.Clone(rec.Spec.Entries), func(e runtimev1alpha1.AllocationEntry) bool {
+			return e.Instance.Namespace == m.ns && !slices.ContainsFunc(m.executions(ctx), func(x *runtimev1alpha1.MachineInstance) bool { return x.UID == e.InstanceUID })
+		})
+		if len(kept) != len(rec.Spec.Entries) {
+			rec.Spec.Entries = kept
+			Expect(l.admin.Update(ctx, rec)).To(Succeed())
+		}
+	}
+}
+
 // room are the hosts that take work, the one with the fewest instances first.
 func (l *lab) room(ctx context.Context) []*labHost {
 	GinkgoHelper()
@@ -663,7 +709,7 @@ func (l *lab) room(ctx context.Context) []*labHost {
 	var out []*labHost
 	for _, h := range l.hosts {
 		obj := &runtimev1alpha1.Host{}
-		if !h.away && l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj) == nil && !meta.IsStatusConditionTrue(obj.Status.Conditions, runtimev1alpha1.ConditionLost) {
+		if !h.away && l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj) == nil && !obj.Spec.Drain && !meta.IsStatusConditionTrue(obj.Status.Conditions, runtimev1alpha1.ConditionLost) {
 			out = append(out, h)
 		}
 	}
@@ -697,21 +743,15 @@ func (m *labMachine) grantsOf(ctx context.Context, x *runtimev1alpha1.MachineIns
 
 // usable: every grant x names is there, Ready and not being deleted.
 func (l *lab) usable(_ context.Context, x *runtimev1alpha1.MachineInstance, grants map[string]*labGrant) bool {
-	var names []string
-	for _, v := range x.Spec.Volumes {
-		names = append(names, v.AttachmentName)
-	}
-	for _, i := range x.Spec.Interfaces {
-		names = append(names, i.AttachmentName)
-	}
-	return !slices.ContainsFunc(names, func(name string) bool {
+	return !slices.ContainsFunc(attachmentsOf(x), func(name string) bool {
 		return grants[name] == nil || !grants[name].ready || !grants[name].GetDeletionTimestamp().IsZero()
 	})
 }
 
 // computelet is h's: it starts the VM of an execution bound to it once the
-// volumes are authorized for that binding, and stops it and lets go once the
-// execution is being deleted or gone.
+// volumes are authorized for that binding, plugs and unplugs what the
+// execution gets and loses, powers it off and on, and stops it and lets go
+// once the execution is being deleted or gone.
 func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 	GinkgoHelper()
 	if h.away {
@@ -732,26 +772,66 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 			l.letGo(ctx, h, x)
 			continue
 		}
-		if h.vms[x.UID] != nil || !l.usable(ctx, x, grants) {
+		vm := h.vms[x.UID]
+		if vm == nil && l.usable(ctx, x, grants) && !slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool { return !g.of(h) }) {
+			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
+			vm = &labVM{m: m, epoch: x.Spec.Epoch}
+			h.vms[x.UID] = vm
+		}
+		if vm == nil {
 			continue
 		}
-		if slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool {
-			_, volume := g.Object.(*runtimev1alpha1.VolumeAttachment)
-			return g.GetLabels()[runtimev1alpha1.LabelHost] != h.name || volume && (g.authorization == nil || g.authorization.HostRef.UID != h.uid)
-		}) {
-			continue
+		vm.off = x.Spec.Power == runtimev1alpha1.PowerOff && !h.stubborn
+		vm.has = nil
+		for name, g := range grants {
+			switch {
+			case !namedBy(x, name):
+				l.letGo(ctx, h, g.Object)
+				continue
+			case controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerComputelet):
+			case g.ready && g.of(h) && g.GetDeletionTimestamp().IsZero():
+				Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), g.Object)).To(Succeed())
+			default:
+				continue
+			}
+			vm.has = append(vm.has, name)
 		}
-		for _, g := range grants {
-			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), g.Object)).To(Succeed())
+		slices.Sort(vm.has)
+		state := runtimev1alpha1.InstanceStateRunning
+		if vm.off {
+			state = runtimev1alpha1.InstanceStateStopped
 		}
-		Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
-		h.vms[x.UID] = &labVM{m: m, epoch: x.Spec.Epoch}
+		if x.Status.State != state {
+			Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) { x.Status.State = state })).To(Succeed())
+		}
 	}
 	for uid, vm := range maps.Clone(h.vms) {
 		if vm.m == m && !there[uid] {
 			delete(h.vms, uid)
 		}
 	}
+}
+
+// of: g is labelled for h, and a volume authorized for it.
+func (g *labGrant) of(h *labHost) bool {
+	_, volume := g.Object.(*runtimev1alpha1.VolumeAttachment)
+	return g.GetLabels()[runtimev1alpha1.LabelHost] == h.name && (!volume || g.authorization != nil && g.authorization.HostRef.UID == h.uid)
+}
+
+// attachmentsOf are the names of the grants x has a volume or an interface of.
+func attachmentsOf(x *runtimev1alpha1.MachineInstance) []string {
+	var out []string
+	for _, v := range x.Spec.Volumes {
+		out = append(out, v.AttachmentName)
+	}
+	for _, i := range x.Spec.Interfaces {
+		out = append(out, i.AttachmentName)
+	}
+	return out
+}
+
+func namedBy(x *runtimev1alpha1.MachineInstance, name string) bool {
+	return slices.Contains(attachmentsOf(x), name)
 }
 
 // letGo has h's computelet drop its finalizer from obj.
@@ -789,7 +869,7 @@ func (m *labMachine) current(ctx context.Context) *runtimev1alpha1.MachineInstan
 func (l *lab) runs(m *labMachine, epoch int64) *labHost {
 	for _, h := range l.hosts {
 		for _, vm := range h.vms {
-			if vm.m == m && vm.epoch == epoch {
+			if vm.m == m && vm.epoch == epoch && !vm.off {
 				return h
 			}
 		}
@@ -841,4 +921,101 @@ func (l *lab) dump(ctx context.Context) string {
 		}
 	}
 	return b.String()
+}
+
+// drains has an operator start or end the drain of h.
+func (l *lab) drains(ctx context.Context, h *labHost, drain bool) {
+	GinkgoHelper()
+	obj := &runtimev1alpha1.Host{}
+	Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
+	obj.Spec.Drain = drain
+	Expect(l.admin.Update(ctx, obj)).To(Succeed())
+}
+
+// askToMove is the hostwatch's part of a drain: each execution bound to a
+// draining host asks for its move.
+func (l *lab) askToMove(ctx context.Context, m *labMachine) {
+	GinkgoHelper()
+	for _, x := range m.executions(ctx) {
+		if x.Spec.HostRef == nil {
+			continue
+		}
+		h := &runtimev1alpha1.Host{}
+		err := l.admin.Get(ctx, client.ObjectKey{Name: x.Spec.HostRef.Name}, h)
+		Expect(client.IgnoreNotFound(err)).To(Succeed())
+		want := err == nil && h.UID == x.Spec.HostRef.UID && h.Spec.Drain && x.DeletionTimestamp.IsZero()
+		if want == meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested) {
+			continue
+		}
+		Expect(writeStatus(ctx, m.delegated, l.admin, x, func(x *runtimev1alpha1.MachineInstance) {
+			if want {
+				meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain})
+			} else {
+				meta.RemoveStatusCondition(&x.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+			}
+		})).To(Succeed())
+	}
+}
+
+// vm is m's VM at epoch, on or off, nil if there is none.
+func (l *lab) vm(m *labMachine, epoch int64) *labVM {
+	for _, h := range l.hosts {
+		for _, vm := range h.vms {
+			if vm.m == m && vm.epoch == epoch {
+				return vm
+			}
+		}
+	}
+	return nil
+}
+
+// wants has the broker deliver a change of the assignment's spec.
+func (m *labMachine) wants(ctx context.Context, change func(*runtimev1alpha1.MachineInstanceSpec)) {
+	GinkgoHelper()
+	asg := m.assignment(ctx)
+	change(&asg.Spec)
+	Expect(m.broker.Update(ctx, asg)).To(Succeed())
+}
+
+// plug has central give the Machine the volume as its disk name, delegated
+// after base by the grant uid, which is not Ready in the cell yet.
+func (m *labMachine) plug(ctx context.Context, name, volume, uid string, base int64) *runtimev1alpha1.VolumeAttachment {
+	GinkgoHelper()
+	m.addVolume(ctx, volume, uid, base)
+	g := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: m.ns, Name: "web.e5." + name, OwnerReferences: controllerRef(m.asg),
+		Labels: m.labels(5, runtimev1alpha1.LabelCentralUID, uid, storagev1alpha1.LabelVolumeUID, volume, storagev1alpha1.LabelVolumePool, "ssd")},
+		Spec: *m.disk.Spec.DeepCopy()}
+	g.Spec.VolumeRef.Name, g.Spec.Volume, g.Spec.Epoch, g.Spec.Delegation = "web-"+name, name, base, &runtimev1alpha1.EpochDelegation{UpToEpoch: base + runtimev1alpha1.DelegatedEpochs}
+	Expect(m.broker.Create(ctx, g)).To(Succeed())
+	m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) {
+		s.Volumes = append(s.Volumes, runtimev1alpha1.InstanceVolume{Name: name, AttachmentName: g.Name})
+	})
+	return g
+}
+
+// accept has the copy of the assignment's grant g show that its backend took
+// the delegation.
+func (m *labMachine) accept(ctx context.Context, g *runtimev1alpha1.VolumeAttachment) {
+	GinkgoHelper()
+	Expect(writeStatus(ctx, m.delegated, m.broker, g, ready[*runtimev1alpha1.VolumeAttachment])).To(Succeed())
+}
+
+// unplug has central take the disk name from the Machine.
+func (m *labMachine) unplug(ctx context.Context, name string) {
+	GinkgoHelper()
+	m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) {
+		s.Volumes = slices.DeleteFunc(s.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return v.Name == name })
+	})
+}
+
+// volumesOf are the volumes in the cell's record.
+func (m *labMachine) volumesOf(ctx context.Context) []types.UID {
+	GinkgoHelper()
+	var out []types.UID
+	if e := m.assignment(ctx).Status.Execution; e != nil && e.Subjects != nil {
+		for _, v := range e.Subjects.Volumes {
+			out = append(out, v.VolumeUID)
+		}
+	}
+	return out
 }

@@ -439,16 +439,39 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			return at, other
 		}
 
-		old, other := runsAt(6)
-		By("its host dying")
+		draining := func(h *executionHost, drain bool) {
+			GinkgoHelper()
+			obj := &runtimev1alpha1.Host{}
+			Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
+			was := obj.DeepCopy()
+			obj.Spec.Drain = drain
+			Expect(l.admin.Patch(ctx, obj, client.MergeFrom(was))).To(Succeed())
+		}
+
+		first, second := runsAt(6)
+		By("an operator draining its host")
+		draining(first, true)
+		old, other := runsAt(7)
+		Expect(old).To(Equal(second))
+		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
+		comesTo("the host is drained", func() bool {
+			obj := &runtimev1alpha1.Host{}
+			Expect(l.admin.Get(ctx, client.ObjectKey{Name: first.name}, obj)).To(Succeed())
+			return meta.IsStatusConditionTrue(obj.Status.Conditions, runtimev1alpha1.ConditionDrained)
+		})
+		Expect(first.machines(ctx)).To(BeEmpty())
+		draining(first, false)
+
+		By("the other host dying")
 		old.Kill()
-		now, _ := runsAt(7)
+		now, _ := runsAt(8)
 		Expect(now).To(Equal(other))
 		Expect(old.machines(ctx)).To(HaveLen(1), "nobody could stop the VM")
-		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
-		Expect(m.volumes.Usable("c-disk.9")).To(BeTrue())
-		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
-		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal(old.opts.StorageAddresses))
+		Expect(m.volumes.Usable("c-disk.9")).To(BeFalse())
+		Expect(m.volumes.Usable("c-disk.10")).To(BeTrue())
+		lost := m.fences(ctx)[slices.IndexFunc(m.fences(ctx), func(f *runtimev1alpha1.Fence) bool { return f.Spec.Epoch == 7 })]
+		Expect(lost.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+		Expect(lost.Spec.HostAddresses).To(Equal(old.opts.StorageAddresses))
 
 		By("an operator taking the host back, with the VM on it")
 		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: old.name}}
