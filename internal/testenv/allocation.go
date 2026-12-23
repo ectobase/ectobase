@@ -87,6 +87,11 @@ func ReadyHost(ctx context.Context, c client.Client, host string, plugins ...str
 	if err := ReportReady(ctx, c, host, append([]string{"evpn"}, plugins...)...); err != nil {
 		return err
 	}
+	return clearHost(ctx, c, host)
+}
+
+// clearHost is ReadyHost for the record alone.
+func clearHost(ctx context.Context, c client.Client, host string) error {
 	return retry(ctx, func(ctx context.Context) error {
 		h := &runtimev1alpha1.Host{}
 		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
@@ -375,6 +380,11 @@ func Reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 	if err := ReadyHost(ctx, c, host, plugins...); err != nil {
 		return err
 	}
+	return reserve(ctx, c, inst, host, entry)
+}
+
+// reserve adds inst's entry to host's record, at inst's current revision.
+func reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string, entry runtimev1alpha1.AllocationEntry) error {
 	return retry(ctx, func(ctx context.Context) error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
 			return err
@@ -545,6 +555,11 @@ func BindReserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.Ma
 	if err := Reserve(ctx, c, inst, host); err != nil {
 		return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, host, err)
 	}
+	return bindEntry(ctx, c, inst, host)
+}
+
+// bindEntry binds inst, reserved at the revision it has, and confirms it.
+func bindEntry(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
 	uid, err := HostUID(ctx, c, host)
 	if err != nil {
 		return err

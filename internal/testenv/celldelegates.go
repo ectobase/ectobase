@@ -1,0 +1,247 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package testenv
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"sync"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/onsi/gomega"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	ginkgo "github.com/ectobase/ectobase/internal/harness"
+)
+
+// CellDelegates plays, for the delegated Machines of one cell, what Delegates
+// plays in central, and a host: the providers in the cell, which accept and
+// release the executions' grants and enforce the cell's Fences, and the
+// computelet that runs the executions. The cell's own controllers are not
+// part of it (StartCellControllers). The scheduler places no execution
+// without the providers' reports, which nobody writes here, so CellDelegates
+// binds them too. No backend is behind it and no VM runs: a state it reports
+// is made up.
+type CellDelegates struct {
+	c    client.Client
+	cell *Cell
+
+	mu   sync.Mutex
+	host string
+	hold func(client.Object) bool
+}
+
+// StartCellDelegates runs a CellDelegates on cell until the suite, or the
+// spec that started it, ends. The executions stay unbound until RunOn.
+func StartCellDelegates(ctx context.Context, cell *Cell) *CellDelegates {
+	c, err := client.New(cell.AdminConfig(), client.Options{Scheme: CellScheme()})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	d := &CellDelegates{c: c, cell: cell}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for runCtx.Err() == nil {
+			if err := d.pass(runCtx); err != nil && runCtx.Err() == nil {
+				_, _ = fmt.Fprintf(ginkgo.GinkgoWriter, "cell delegates: %v\n", err)
+			}
+			select {
+			case <-runCtx.Done():
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
+	ginkgo.DeferCleanup(func() { cancel(); <-done })
+	return d
+}
+
+// RunOn registers Host name, with address, room for resources and the network
+// plugins plugins, keeps its Lease renewed, and binds every execution to it,
+// which then reports Running, or Stopped once it is powered off.
+func (d *CellDelegates) RunOn(ctx context.Context, name, address string, resources corev1.ResourceList, plugins ...string) {
+	host, err := client.New(d.cell.HostConfig(name, net.ParseIP(address)), client.Options{Scheme: CellScheme()})
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	owner := client.FieldOwner("computelet")
+	gomega.Expect(host.Apply(ctx, runtimeac.Host(name).WithSpec(runtimeac.HostSpec().WithResources(resources)), owner, client.ForceOwnership)).To(gomega.Succeed())
+	gomega.Expect(retry(ctx, func(ctx context.Context) error {
+		h := &runtimev1alpha1.Host{}
+		if err := host.Get(ctx, client.ObjectKey{Name: name}, h); err != nil {
+			return err
+		}
+		h.Status.Addresses = []string{address}
+		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test"})
+		return host.Status().Update(ctx, h, owner)
+	})).To(gomega.Succeed())
+	// Without provider reports: the cell's broker deletes those central has not.
+	gomega.Expect(advertise(ctx, d.c, name, plugins)).To(gomega.Succeed())
+	gomega.Expect(clearHost(ctx, d.c, name)).To(gomega.Succeed())
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.host = name
+}
+
+// Hold makes the providers keep what hold names: a grant that is being
+// deleted, or a Fence they have not enforced. nil holds nothing.
+func (d *CellDelegates) Hold(hold func(client.Object) bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hold = hold
+}
+
+func (d *CellDelegates) holds(obj client.Object) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.hold != nil && d.hold(obj)
+}
+
+func (d *CellDelegates) pass(ctx context.Context) error {
+	if err := d.renew(ctx); err != nil {
+		return err
+	}
+	vols, nets := &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}
+	fences, instances := &runtimev1alpha1.FenceList{}, &runtimev1alpha1.MachineInstanceList{}
+	for _, l := range []client.ObjectList{vols, nets, fences, instances} {
+		if err := d.c.List(ctx, l); err != nil {
+			return err
+		}
+	}
+	var errs []error
+	did := func(obj client.Object, err error) {
+		if err := ignoreRace(err); err != nil {
+			errs = append(errs, fmt.Errorf("%T %s: %w", obj, obj.GetName(), err))
+		}
+	}
+	ready := map[string]bool{} // the executions' grants that are Ready
+	for i := range vols.Items {
+		if g := &vols.Items[i]; g.Spec.AssignmentRef != nil {
+			did(g, d.grant(ctx, g, &g.Status.Phase, storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.VolumePoolEnforcer(g.Labels[storagev1alpha1.LabelVolumePool])))
+			ready[g.Namespace+"/"+g.Name] = g.Status.Phase == runtimev1alpha1.GrantPhaseReady
+		}
+	}
+	for i := range nets.Items {
+		if g := &nets.Items[i]; g.Spec.AssignmentRef != nil {
+			did(g, d.grant(ctx, g, &g.Status.Phase, runtimev1alpha1.FinalizerNetworkProvider, g.Spec.PluginName()))
+			ready[g.Namespace+"/"+g.Name] = g.Status.Phase == runtimev1alpha1.GrantPhaseReady
+		}
+	}
+	for i := range fences.Items {
+		if f := &fences.Items[i]; f.Spec.AssignmentRef != nil && !d.holds(f) {
+			did(f, d.enforce(ctx, f))
+		}
+	}
+	for i := range instances.Items {
+		if x := &instances.Items[i]; x.Spec.Role == runtimev1alpha1.RoleExecution && x.DeletionTimestamp.IsZero() {
+			did(x, d.place(ctx, x, ready))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (d *CellDelegates) renew(ctx context.Context) error {
+	d.mu.Lock()
+	host := d.host
+	d.mu.Unlock()
+	if host == "" {
+		return nil
+	}
+	lease := &coordinationv1.Lease{}
+	if err := d.c.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}, lease); err != nil {
+		return err
+	}
+	if lease.Spec.RenewTime != nil && time.Since(lease.Spec.RenewTime.Time) < time.Second {
+		return nil
+	}
+	lease.Spec.RenewTime = ptr.To(metav1.NowMicro())
+	return ignoreRace(d.c.Update(ctx, lease))
+}
+
+// grant is what the provider that enforces as enforcer does with the grant g:
+// it accepts it, and releases it once it is being deleted.
+func (d *CellDelegates) grant(ctx context.Context, g client.Object, phase *runtimev1alpha1.GrantPhase, finalizer, enforcer string) error {
+	if !g.GetDeletionTimestamp().IsZero() {
+		if d.holds(g) || !controllerutil.RemoveFinalizer(g, finalizer) {
+			return nil
+		}
+		return d.c.Update(ctx, g)
+	}
+	if *phase == runtimev1alpha1.GrantPhaseReady {
+		return nil
+	}
+	provider, err := d.provider(enforcer)
+	if err != nil {
+		return err
+	}
+	*phase = runtimev1alpha1.GrantPhaseReady
+	return provider.Status().Update(ctx, g)
+}
+
+// enforce has every enforcer of f report it, each as itself.
+func (d *CellDelegates) enforce(ctx context.Context, f *runtimev1alpha1.Fence) error {
+	for _, enforcer := range f.Spec.Enforcers {
+		if runtimev1alpha1.EnforcerStatus(f, enforcer) != nil {
+			continue
+		}
+		provider, err := d.provider(enforcer)
+		if err != nil {
+			return err
+		}
+		f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: enforcer, Phase: runtimev1alpha1.FenceEnforcerEnforced})
+		if err := provider.Status().Update(ctx, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// provider is a client of the provider that enforces as enforcer.
+func (d *CellDelegates) provider(enforcer string) (client.Client, error) {
+	return client.New(d.cell.ProviderConfig(enforcer), client.Options{Scheme: CellScheme()})
+}
+
+// place binds x to the host, if there is one, once its grants are ready, and
+// reports what it does there.
+func (d *CellDelegates) place(ctx context.Context, x *runtimev1alpha1.MachineInstance, ready map[string]bool) error {
+	d.mu.Lock()
+	host := d.host
+	d.mu.Unlock()
+	waits := func(grant string) bool { return grant != "" && !ready[x.Namespace+"/"+grant] }
+	if host == "" || slices.ContainsFunc(x.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool { return waits(i.AttachmentName) }) ||
+		slices.ContainsFunc(x.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return waits(v.AttachmentName) }) {
+		return nil
+	}
+	if x.Spec.HostRef == nil {
+		entry, _, err := entryOf(ctx, d.c, x)
+		if err != nil {
+			return err
+		}
+		if err := reserve(ctx, d.c, x, host, entry); err != nil {
+			return fmt.Errorf("reserving on host %s: %w", host, err)
+		}
+		if err := bindEntry(ctx, d.c, x, host); err != nil {
+			return err
+		}
+	}
+	state := runtimev1alpha1.InstanceStateRunning
+	if x.Spec.Power == runtimev1alpha1.PowerOff {
+		state = runtimev1alpha1.InstanceStateStopped
+	}
+	if x.Status.State == state && x.Status.Host == host {
+		return nil
+	}
+	x.Status.State, x.Status.Host = state, host
+	return d.c.Status().Update(ctx, x)
+}
