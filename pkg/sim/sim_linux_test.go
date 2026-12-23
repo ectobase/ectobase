@@ -467,8 +467,11 @@ func TestImports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const internal = "github.com/ectobase/ectobase/internal/"
+	// The protocol with the environment, and what the API types validate with.
+	allowed := []string{internal + "sim/wire", internal + "hostrange"}
 	for _, dep := range strings.Fields(string(out)) {
-		if strings.HasPrefix(dep, "github.com/onsi/") || strings.HasPrefix(dep, "github.com/ectobase/ectobase/internal/") && dep != "github.com/ectobase/ectobase/internal/sim/wire" {
+		if strings.HasPrefix(dep, "github.com/onsi/") || strings.HasPrefix(dep, internal) && !slices.Contains(allowed, dep) {
 			t.Errorf("it imports %s", dep)
 		}
 	}

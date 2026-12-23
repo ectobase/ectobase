@@ -120,7 +120,7 @@ var _ = Describe("inventory and journal", Ordered, func() {
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
 				Class: runtimev1alpha1.InstanceClass{Name: class, Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
 			},
 		}
 		Expect(c.Create(ctx, inst)).To(Succeed())

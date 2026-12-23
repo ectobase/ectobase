@@ -204,7 +204,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
 			}}},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: plugin, InstanceName: inst.Name, InstanceUID: inst.UID, Interface: iface, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: plugin, UID: "plugin-uid"},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(admin.Create(ctx, na)).To(Succeed())
 		na.Status = runtimev1alpha1.NetworkAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Context: []byte("ctx")}
@@ -228,7 +228,7 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 				Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: power,
 				Class: runtimev1alpha1.InstanceClass{Name: "one-" + strings.ToLower(m), Resources: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse(m)}},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
+				CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"},
 			},
 		}
 		for _, f := range ifaces {
