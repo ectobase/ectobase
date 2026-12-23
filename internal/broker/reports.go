@@ -6,21 +6,27 @@ package broker
 import (
 	"context"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/liveness"
 )
 
 // DefaultReflectionProbe is how often the report reflector reads central
@@ -35,6 +41,13 @@ const DefaultReflectionProbe = 10 * time.Second
 // is its host's computelet's, never touched. While a read of central past the
 // cache fails, every copy is marked Ready=Unknown/ReflectionLost, so the cell
 // never places on a provider state it can no longer refresh.
+//
+// A copy's status has another writer while its provider runs in the cell (M5
+// contracts, section 5): as long as the provider's own Lease in the cell is
+// held and renewed, the status is the provider's, whatever becomes of central.
+// The copy itself and its spec stay the broker's. Renewal is judged by the
+// broker's own clock from the last change it saw, as leader election does, so
+// a provider that is gone hands the report back by itself.
 type ReportReflector struct {
 	// Central reads the cell's reports (the cache, by the cell label);
 	// CentralReader past it, for the probe.
@@ -45,6 +58,61 @@ type ReportReflector struct {
 	CellName string
 	// Probe paces the reflection probe (DefaultReflectionProbe if zero).
 	Probe time.Duration
+
+	// leases times the renewals of the cell's provider Leases.
+	leases liveness.Observer
+	// lost is set while central cannot be read: what its cache still shows is
+	// no refresh.
+	lost atomic.Bool
+
+	mu   sync.Mutex
+	held map[string]bool // the provider Leases that were live at their last event
+}
+
+// providerLease is the Lease that ref's provider holds in the cell while it
+// runs there, "" for a kind that has none.
+func providerLease(ref runtimev1alpha1.ProviderReference) string {
+	switch ref.Kind {
+	case runtimev1alpha1.ProviderVolumePool:
+		return runtimev1alpha1.VolumeProviderLeaseName(ref.Name)
+	case runtimev1alpha1.ProviderNetworkPlugin:
+		return runtimev1alpha1.ProviderLeaseName(ref.Name)
+	}
+	return ""
+}
+
+// providersOwn returns how long the status of ref's reports is still the
+// provider's unless it renews its Lease in the cell again; 0 if it is the
+// broker's.
+func (r *ReportReflector) providersOwn(ctx context.Context, ref runtimev1alpha1.ProviderReference) (time.Duration, error) {
+	name := providerLease(ref)
+	if name == "" {
+		return 0, nil
+	}
+	key := client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: name}
+	lease := &coordinationv1.Lease{}
+	if err := r.Pool.Get(ctx, key, lease); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.leases.Forget(key)
+			return 0, nil
+		}
+		return 0, fmt.Errorf("reading the Lease %s of a provider in the cell: %w", name, err)
+	}
+	return r.leaseLeft(lease), nil
+}
+
+// leaseLeft is how long lease is still held, by the broker's clock, unless it
+// is renewed; 0 for one that is not.
+func (r *ReportReflector) leaseLeft(lease *coordinationv1.Lease) time.Duration {
+	if lease.Spec.HolderIdentity == nil || *lease.Spec.HolderIdentity == "" {
+		return 0 // released
+	}
+	now := time.Now()
+	expiry, ok := r.leases.Expiry(lease, now)
+	if !ok {
+		return 0
+	}
+	return max(0, expiry.Sub(now))
 }
 
 func (r *ReportReflector) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -85,7 +153,18 @@ func (r *ReportReflector) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
+	left, err := r.providersOwn(ctx, copied.Spec.ProviderRef)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if left > 0 {
+		// Looked at again when the Lease runs out: that makes no event.
+		return ctrl.Result{RequeueAfter: left}, nil
+	}
 	want := ReflectedStatus(central, copied.Generation)
+	if r.lost.Load() {
+		want = ReflectionLost(copied.Status, metav1.Now())
+	}
 	if equality.Semantic.DeepEqual(copied.Status, want) {
 		return ctrl.Result{}, nil
 	}
@@ -131,7 +210,7 @@ func (r *ReportReflector) Start(ctx context.Context) error {
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
-	lost := false
+	stale := false // a refresh after a loss is not complete
 	for {
 		select {
 		case <-ctx.Done():
@@ -142,13 +221,13 @@ func (r *ReportReflector) Start(ctx context.Context) error {
 		err := r.CentralReader.List(pctx, &runtimev1alpha1.HostProviderStatusList{}, client.MatchingLabels{runtimev1alpha1.LabelCell: r.CellName}, client.Limit(1))
 		cancel()
 		if err == nil {
-			if lost {
+			if r.lost.Swap(false) || stale {
 				// Refreshed again: every copy from its central report.
-				lost = !r.refreshAll(ctx)
+				stale = !r.refreshAll(ctx)
 			}
 			continue
 		}
-		lost = true
+		r.lost.Store(true)
 		if err := r.markLost(ctx); err != nil {
 			ctrl.LoggerFrom(ctx).Error(err, "marking the reflected provider reports lost")
 		}
@@ -172,6 +251,11 @@ func (r *ReportReflector) markLost(ctx context.Context) error {
 		if cond := meta.FindStatusCondition(c.Status.Conditions, runtimev1alpha1.ConditionProviderReady); cond != nil && cond.Reason == runtimev1alpha1.ReasonReflectionLost {
 			continue
 		}
+		if left, err := r.providersOwn(ctx, c.Spec.ProviderRef); err != nil {
+			return err
+		} else if left > 0 {
+			continue
+		}
 		c.Status = ReflectionLost(c.Status, now)
 		if err := r.Pool.Status().Update(ctx, c, client.FieldOwner(FieldManager)); client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
 			return err
@@ -180,12 +264,70 @@ func (r *ReportReflector) markLost(ctx context.Context) error {
 	return nil
 }
 
-// SetupWithManager registers the reflector on central's reports and the
-// cell's copies, and its probe.
+// leaseChanged notes an event of a provider Lease of the cell, and reports
+// whether it changed who writes the provider's reports. A mere renewal does
+// not.
+func (r *ReportReflector) leaseChanged(lease *coordinationv1.Lease, gone bool) bool {
+	live := false
+	if gone {
+		r.leases.Forget(client.ObjectKeyFromObject(lease))
+	} else {
+		live = r.leaseLeft(lease) > 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	changed := r.held[lease.Name] != live
+	if r.held == nil {
+		r.held = map[string]bool{}
+	}
+	r.held[lease.Name] = live
+	return changed
+}
+
+// ofLease are the cell's copies of the reports of the provider that lease is
+// of.
+func (r *ReportReflector) ofLease(ctx context.Context, lease *coordinationv1.Lease) []reconcile.Request {
+	copies := &runtimev1alpha1.HostProviderStatusList{}
+	if err := r.Pool.List(ctx, copies); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "listing the provider reports", "lease", lease.Name)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range copies.Items {
+		if providerLease(copies.Items[i].Spec.ProviderRef) == lease.Name {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: copies.Items[i].Name}})
+		}
+	}
+	return reqs
+}
+
+// SetupWithManager registers the reflector on central's reports, the cell's
+// copies and the Leases of the providers that run in the cell, and its probe.
 func (r *ReportReflector) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.Cluster) error {
 	byName := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, o *runtimev1alpha1.HostProviderStatus) []reconcile.Request {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: o.Name}}}
 	})
+	onLease := func(gone bool) func(context.Context, *coordinationv1.Lease, workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		return func(ctx context.Context, lease *coordinationv1.Lease, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			if lease.Namespace != runtimev1alpha1.DefaultElectionNamespace || !r.leaseChanged(lease, gone) {
+				return
+			}
+			for _, req := range r.ofLease(ctx, lease) {
+				q.Add(req)
+			}
+		}
+	}
+	byLease := handler.TypedFuncs[*coordinationv1.Lease, reconcile.Request]{
+		CreateFunc: func(ctx context.Context, e event.TypedCreateEvent[*coordinationv1.Lease], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			onLease(false)(ctx, e.Object, q)
+		},
+		UpdateFunc: func(ctx context.Context, e event.TypedUpdateEvent[*coordinationv1.Lease], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			onLease(false)(ctx, e.ObjectNew, q)
+		},
+		DeleteFunc: func(ctx context.Context, e event.TypedDeleteEvent[*coordinationv1.Lease], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			onLease(true)(ctx, e.Object, q)
+		},
+	}
 	if err := mgr.Add(r); err != nil {
 		return err
 	}
@@ -193,6 +335,7 @@ func (r *ReportReflector) SetupWithManager(mgr ctrl.Manager, centralCluster clus
 		Named("report-reflector").
 		WatchesRawSource(source.Kind(centralCluster.GetCache(), &runtimev1alpha1.HostProviderStatus{}, byName)).
 		WatchesRawSource(source.Kind(mgr.GetCache(), &runtimev1alpha1.HostProviderStatus{}, byName)).
+		WatchesRawSource(source.Kind(mgr.GetCache(), &coordinationv1.Lease{}, byLease)).
 		Complete(r)
 }
 
