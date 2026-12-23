@@ -425,3 +425,53 @@ mandatory, before anything else of the cell runs again:
 A restored record admits no reservation, NIC grow or bind until step 5.
 Skipping step 1 leaves the cell placing against records that may miss
 running machines until the next sweep and inventory.
+
+## Restoring central's database
+
+**Restoring central from an older backup is a disaster-recovery operation,
+and this version has no complete procedure for it.** A central that was
+only down and comes back with its data needs nothing: its cells go on.
+
+Two guarantees differ here:
+
+- **Storage exclusion** does not depend on central's memory. The backends
+  keep their own records, and a volume's fences and delegations stand.
+- **Workload availability does.** Central is authoritative. An instance a
+  cell runs and the restored database does not contain, because it was
+  created or moved after the backup, looks deleted: the cell's broker
+  retires its copy, and **the running VM is stopped**. Nothing in the
+  broker or in central recognizes a restore.
+
+The other records are at risk in the same way. An address allocated after
+the backup may look free while a surviving VM uses it, and epochs may lie
+below those the backends have seen, which they refuse. A volume created
+after the backup is unknown to central; its data stays at the backend.
+
+**Suspend reconciliation before the restored API can be reached**, by
+anything but you:
+
+1. Stop central's controller manager (`<release>-controller-manager`),
+   the broker of **every** cell (`<release>-broker`, in the cell's
+   cluster) and every provider's control plane that reads central. Scale
+   the Deployments to 0. A cell whose broker you cannot stop must not
+   reach the restored central.
+2. Restore central's database and start its apiservers.
+3. Establish ownership. For every cell, compare its `MachineInstance`s
+   with central's: a copy's label `runtime.ectobase.dev/central-uid` must
+   be the UID of the central instance of its name. A copy without such an
+   original is stopped as soon as that cell's broker runs. Compare the
+   volumes, the network allocations and the backends' records as well.
+4. Keep all of them stopped until each difference is resolved.
+
+While the brokers are stopped, running guests keep running, but cells
+lose their authority: nothing gated (a start, a new binding) goes ahead.
+
+Do not delete a volume at a backend because the restored central does not
+know it. Where it is unclear who owns a volume, keep it, as an orphan,
+until someone decides.
+
+There is no tool yet that adopts a surviving instance into a restored
+central. Controlled recovery, in which central adopts or retires each
+surviving record before normal reconciliation resumes, is planned for
+[M6](roadmap.md#m6-engineering-preview). Until then, prefer a central
+database that does not have to be restored: run it replicated.

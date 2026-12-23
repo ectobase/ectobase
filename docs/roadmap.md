@@ -95,6 +95,14 @@ tooling, benchmarks (placement throughput, failover, etcd), and failure
 testing across the matrix in the architecture's Section 7.8 and the
 required failure-injection tests of Section 10.
 
+Recovery of a central restored from an older backup: an explicit
+disaster-recovery operation that reconciles the surviving assignments,
+executions, volumes, network allocations and provider delegations before
+destructive reconciliation resumes. Central decides on the adoption or
+retirement of each; storage of unclear ownership is kept as orphaned until
+someone resolves it. Today such a restore stops VMs
+([Operating a cell](operations.md#restoring-centrals-database)).
+
 ## Live-migration qualification, in parallel
 
 Live migration works as an experimental opt-in: paused receive in Cloud
