@@ -356,10 +356,11 @@ var _ = Describe("broker", func() {
 		Eventually(pool.Get).WithArguments(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
-	// A characterization of today's behaviour, not a goal: the broker cannot tell
-	// an instance that was deleted from one that a central restored from an older
-	// backup does not contain. Recovery after such a restore is a controlled
-	// operation of its own (docs/operations.md, "Restoring central's database").
+	// Central is authoritative: a copy without its original is retired, also
+	// when central was restored from an older backup, which the broker cannot
+	// tell and does not try to (docs/operations.md, "Restoring central's
+	// database"). This shows that the copy goes, not that the host stopped the
+	// VM or that the network was torn down.
 	It("retires a running copy that central does not know, as after a restore from an older backup", func() {
 		m := newMachine("web", servedCell)
 		replica := &runtimev1alpha1.MachineInstance{}
