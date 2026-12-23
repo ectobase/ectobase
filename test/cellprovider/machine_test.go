@@ -106,6 +106,14 @@ func (s *site) report(h *runtimev1alpha1.Host, kind runtimev1alpha1.ProviderKind
 	return r
 }
 
+// reports has the broker deliver both of b's providers' reports on h, at its
+// address: the network backend takes no Commit on a host it was not asked about.
+func (b *backends) reports(s *site, h *runtimev1alpha1.Host) {
+	GinkgoHelper()
+	s.report(h, runtimev1alpha1.ProviderVolumePool, b.pool, poolUID, h.Status.Addresses...)
+	s.report(h, runtimev1alpha1.ProviderNetworkPlugin, b.plugin, testenv.PluginUID, h.Status.Addresses...)
+}
+
 // writeStatus changes obj's status as c, on the object as it is now.
 func writeStatus[T client.Object](s *site, c client.Client, obj T, change func(T)) {
 	GinkgoHelper()

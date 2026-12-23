@@ -579,9 +579,12 @@ func (m *labMachine) networkPass(ctx context.Context) {
 		g.Status.Phase, g.Status.Context = runtimev1alpha1.GrantPhaseReady, []byte(labContext)
 		said := metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady}
 		if b := g.Status.HostBinding; b != nil {
+			host := &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}
+			_, err := m.networks.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{CellUid: ref.GetCellUid(), Hosts: []*corev1alpha1.HostTarget{{Host: host}}})
+			Expect(err).NotTo(HaveOccurred())
 			if _, err := m.networks.Commit(ctx, &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: m.nic(g.Spec.Interface), Epoch: g.Spec.Epoch,
 				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: []byte(labContext), Binding: []byte("tap"),
-				Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, Delegation: ref}); err != nil {
+				Host: host, Delegation: ref}); err != nil {
 				g.Status.Phase, said = runtimev1alpha1.GrantPhasePending, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err)
 			}
 		}

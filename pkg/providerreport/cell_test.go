@@ -116,6 +116,32 @@ func TestCellRound(t *testing.T) {
 	}
 }
 
+// TestTwoReportsTooManyAddresses: two reports of one host, each fine alone, may
+// be refused together. The host is assessed all the same, and so are others.
+func TestTwoReportsTooManyAddresses(t *testing.T) {
+	r, assessed, written := cellReporter(t, func() bool { return true },
+		copyOf("ceph-a", "h1", "p0", "10.1.0.1"), copyOf("ceph-a", "h1", "p1", "10.1.0.2"), copyOf("ceph-a", "h2", "p1", "10.1.0.3"))
+	r.Refuse = func(addresses []string) error {
+		if len(addresses) > 1 {
+			return errors.New("too many")
+		}
+		return nil
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*assessed) != 2 || len((*assessed)[0].GetAddresses()) != 1 || len((*assessed)[1].GetAddresses()) != 1 {
+		t.Errorf("assessed %v, want each host once with one address", *assessed)
+	}
+	ready := map[metav1.ConditionStatus]int{}
+	for _, w := range *written {
+		ready[*w.Status.Conditions[0].Status]++
+	}
+	if ready[metav1.ConditionTrue] != 2 || ready[metav1.ConditionUnknown] != 1 {
+		t.Errorf("reports: %v, want two True and one Unknown", ready)
+	}
+}
+
 // TestNoReportWithoutTheLease: the reports are the broker's then, also when the
 // Lease goes while the backend answers.
 func TestNoReportWithoutTheLease(t *testing.T) {

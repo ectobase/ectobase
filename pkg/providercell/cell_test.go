@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,17 @@ func TestLoadRefuses(t *testing.T) {
 		if _, err := providercell.Load(write(t, content)); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: %v", why, err)
 		}
+	}
+}
+
+func TestCheckAddressesOfOneHost(t *testing.T) {
+	c := providercell.Cell{Name: "a", UID: "u", Config: &rest.Config{}, HostRanges: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/24")}}
+	addresses := slices.Repeat([]string{"10.1.0.7"}, providercell.MaxHostAddresses+1)
+	if err := c.CheckAddresses(addresses[1:]); err != nil {
+		t.Errorf("as many as a host may have: %v", err)
+	}
+	if err := c.CheckAddresses(addresses); err == nil || !strings.Contains(err.Error(), "--storage-address") {
+		t.Errorf("one more: %v", err)
 	}
 }
 

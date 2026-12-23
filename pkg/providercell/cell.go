@@ -57,9 +57,19 @@ func (c Cell) RESTConfig() (*rest.Config, error) {
 	return cfg, nil
 }
 
-// CheckAddresses refuses addresses if one is no IP address inside
-// c.HostRanges.
+// MaxHostAddresses is how many storage-network addresses one host of a cell may
+// have. A backend may keep each address of a lost host for years, in a record
+// all cells share, so a cell must not name as many as it likes. A computelet
+// that finds more on its host has to be given the ones the storage network
+// uses (--storage-address).
+const MaxHostAddresses = 16
+
+// CheckAddresses refuses addresses, those of one host, if one is no IP address
+// inside c.HostRanges, or if they are more than MaxHostAddresses.
 func (c Cell) CheckAddresses(addresses []string) error {
+	if n := len(addresses); n > MaxHostAddresses {
+		return fmt.Errorf("%d addresses, but a host of a cell has at most %d: the computelet's --storage-address must list those of the storage network", n, MaxHostAddresses)
+	}
 	for _, s := range addresses {
 		a, err := netip.ParseAddr(s)
 		if err != nil {

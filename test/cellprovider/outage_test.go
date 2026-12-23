@@ -4,6 +4,8 @@
 package cellprovider_test
 
 import (
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -93,7 +95,7 @@ var _ = Describe("connections that fail", func() {
 		b.delegate(i, siteA.uid)
 		b.start(nil, reach(siteA)...)
 		h := siteA.host(siteA.prefix + "7.1")
-		siteA.report(h, runtimev1alpha1.ProviderVolumePool, b.pool, poolUID, siteA.prefix+"7.1")
+		b.reports(siteA, h)
 		for _, verb := range []string{"Delegate", "Publish", "AuthorizeHost", "Unpublish", "Fence"} {
 			b.volumes.DropAnswers(verb, 1)
 		}
@@ -119,6 +121,30 @@ var _ = Describe("connections that fail", func() {
 				}).Should(Succeed())
 			}
 		}
+	})
+
+	It("are over with the first round of assessments: a restarted backend is asked about the cell's hosts before any grant succeeds", func() {
+		b, i := newBackends(), newIDs()
+		b.delegate(i, siteA.uid)
+		stop := b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		h := siteA.host(siteA.prefix + "7.2")
+		b.reports(siteA, h)
+		b.network.FailCall("Commit", i.nicKey(), status.Error(codes.Unavailable, "no backend"))
+		e := b.deliver(siteA, i).run(1)
+		e.bind(h)
+		Eventually(func() int { return len(b.calls.of(networkRuntime, "Commit")) }).Should(BeNumerically(">", 0))
+		stop()
+		b.network.Restart()
+		Expect(b.network.Hosts.Assessed(siteA.uid)).To(BeEmpty())
+
+		b.start(newProxy(centralCfg, cut), reach(siteA)...)
+		Eventually(func() []*corev1alpha1.HostTarget { return b.network.Hosts.Assessed(siteA.uid) }).Should(HaveLen(1), "while no Commit succeeds")
+		b.network.FailCall("Commit", i.nicKey(), nil)
+		e.serving()
+
+		By("the backend alone, with the provider running")
+		b.network.Restart()
+		Eventually(func() []*corev1alpha1.HostTarget { return b.network.Hosts.Assessed(siteA.uid) }).Should(HaveLen(1))
 	})
 
 	It("pass the lead on: the next replica serves the cell, and a call of the last one that lands late changes nothing", func() {

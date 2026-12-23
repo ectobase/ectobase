@@ -11,12 +11,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/types"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
@@ -30,9 +32,17 @@ var (
 	ErrUnsupported = errors.New("the provider's backend does not advertise delegation (eri.ectobase.dev/delegation)")
 	// ErrAddress: a call names an address that is not one of the cell's hosts.
 	ErrAddress = errors.New("refused a host address")
-	// ErrNotACells: a call a cell never makes, or one without an assignment.
+	// ErrNotACells: a call a cell never makes, or one without what every call
+	// of a cell has.
 	ErrNotACells = errors.New("no call of a cell")
 )
+
+// fenceReasons are those a Fence has in the API. A backend may keep the reason
+// with each obligation, so free text of a cell would grow its record.
+var fenceReasons = []runtimev1alpha1.FenceReason{
+	runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual,
+	runtimev1alpha1.FenceReasonMigration, runtimev1alpha1.FenceReasonTerminated, runtimev1alpha1.FenceReasonBindingChanged,
+}
 
 type assignmentKey struct{}
 
@@ -52,7 +62,11 @@ func WithAssignment(ctx context.Context, uid types.UID) context.Context {
 //     assignment_uid from the context (WithAssignment), cell_uid from cell,
 //     which is the process's configuration. Without either it is refused.
 //   - It ends no delegation (ends_delegation).
-//   - Every host address in it is in cell's ranges.
+//   - Every host address in it is in cell's ranges, and no host has more than
+//     providercell.MaxHostAddresses.
+//   - AuthorizeHost and Commit name the host incarnation, with its UID: the
+//     backend cannot judge a binding without it.
+//   - A Fence's reason is one the API has.
 //   - The backend advertises delegation (delegates).
 //
 // A refused call does not reach the backend.
@@ -100,6 +114,8 @@ func (c *conn) asCell(ctx context.Context, method string, args any) (proto.Messa
 		ends      *corev1alpha1.EndedDelegation
 		// to is the request's delegation.
 		to **corev1alpha1.DelegationRef
+		// wrong is what the request lacks, whoever sends it.
+		wrong string
 	)
 	switch r := msg.(type) {
 	case *volumeruntimev1alpha1.AssessHostsRequest:
@@ -111,17 +127,17 @@ func (c *conn) asCell(ctx context.Context, method string, args any) (proto.Messa
 	case *volumeruntimev1alpha1.PublishRequest:
 		to = &r.Delegation
 	case *volumeruntimev1alpha1.AuthorizeHostRequest:
-		to, addresses, r.CellUid = &r.Delegation, r.GetAddresses(), cellUID
+		to, addresses, r.CellUid, wrong = &r.Delegation, r.GetAddresses(), cellUID, wrongHost(r.GetHost())
 	case *volumeruntimev1alpha1.UnpublishRequest:
 		to, ends = &r.Delegation, r.GetEndsDelegation()
 	case *volumeruntimev1alpha1.FenceRequest:
-		to, ends, addresses = &r.Delegation, r.GetEndsDelegation(), r.GetHostAddresses()
+		to, ends, addresses, wrong = &r.Delegation, r.GetEndsDelegation(), r.GetHostAddresses(), wrongReason(r.GetReason())
 	case *networkruntimev1alpha1.CommitRequest:
-		to = &r.Delegation
+		to, wrong = &r.Delegation, wrongHost(r.GetHost())
 	case *networkruntimev1alpha1.WithdrawRequest:
 		to, ends = &r.Delegation, r.GetEndsDelegation()
 	case *networkruntimev1alpha1.FenceRequest:
-		to, ends, addresses = &r.Delegation, r.GetEndsDelegation(), r.GetHostAddresses()
+		to, ends, addresses, wrong = &r.Delegation, r.GetEndsDelegation(), r.GetHostAddresses(), wrongReason(r.GetReason())
 	case *networkruntimev1alpha1.UnfenceRequest:
 		to = &r.Delegation
 	default:
@@ -130,12 +146,29 @@ func (c *conn) asCell(ctx context.Context, method string, args any) (proto.Messa
 	if ends != nil {
 		return nil, fmt.Errorf("%w: %s ends a delegation, which central alone does", ErrNotACells, method)
 	}
+	if wrong != "" {
+		return nil, fmt.Errorf("%w: %s %s", ErrNotACells, method, wrong)
+	}
 	assignment, _ := ctx.Value(assignmentKey{}).(types.UID)
 	if assignment == "" || cellUID == "" {
 		return nil, fmt.Errorf("%w: %s without an assignment or a cell", ErrNotACells, method)
 	}
 	*to = &corev1alpha1.DelegationRef{AssignmentUid: string(assignment), CellUid: cellUID}
 	return msg, c.check(addresses)
+}
+
+func wrongHost(h *corev1alpha1.HostIncarnation) string {
+	if h.GetName() == "" || h.GetUid() == "" {
+		return "without the name and the UID of its host"
+	}
+	return ""
+}
+
+func wrongReason(reason string) string {
+	if !slices.Contains(fenceReasons, runtimev1alpha1.FenceReason(reason)) {
+		return fmt.Sprintf("for the unknown reason %.40q", reason)
+	}
+	return ""
 }
 
 func (c *conn) checkHosts(hosts []*corev1alpha1.HostTarget) error {

@@ -152,7 +152,16 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 		// Without a UID to tell them apart, a host may have a predecessor's
 		// report too: it is assessed once, with the addresses of both.
 		if j := slices.IndexFunc(targets, func(o *corev1alpha1.HostTarget) bool { return proto.Equal(o.GetHost(), target.GetHost()) }); j >= 0 {
-			targets[j].Addresses = slices.Compact(slices.Sorted(slices.Values(slices.Concat(targets[j].Addresses, target.Addresses))))
+			both := slices.Compact(slices.Sorted(slices.Values(slices.Concat(targets[j].Addresses, target.Addresses))))
+			if r.Refuse != nil {
+				// Each may be right alone and both together too many. The
+				// host is assessed with the first's.
+				if err := r.Refuse(both); err != nil {
+					refused[rep.UID] = err
+					continue
+				}
+			}
+			targets[j].Addresses = both
 			continue
 		}
 		targets = append(targets, target)
