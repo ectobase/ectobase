@@ -3,7 +3,7 @@
 
 // Package cellcontrollers is the cell's field ownership for its controller
 // identities (cell-controllers spec §5.4): which fields the broker, the
-// cell scheduler and the cell controller manager may change. Each rule is
+// cell scheduler, the cell controller manager and a provider may change. Each rule is
 // an allowlist ("the stored object with the allowed fields taken from the
 // new one equals the new one", fieldallow.SameAfter) plus the managed-fields
 // ownership rule (fieldallow.Ownership); a field no rule names is protected,
@@ -106,7 +106,7 @@ func NewOwnership(o Options) *Plugin {
 	return p
 }
 
-// Validate admits a controller identity's write iff its rules allow it.
+// Validate admits a controller's or a provider's write iff its rules allow it.
 // Hypervisors are hvadmission's; admins write anything. A user that carries
 // a controller group (or the retired one) without being a well-formed
 // controller identity is refused everything: it is no admin, whatever
@@ -117,10 +117,14 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	if claims && id == "" {
 		return admission.NewForbidden(a, errors.New("not a well-formed controller identity"))
 	}
+	provider, isProvider, claimsProvider := policy.ProviderIdentity(a.GetUserInfo())
+	if claimsProvider && !isProvider {
+		return admission.NewForbidden(a, errors.New("not a well-formed provider identity"))
+	}
 	if a.GetOperation() == admission.Connect {
-		if claims {
+		if claims || claimsProvider {
 			// A proxy or an exec would carry writes past every rule here.
-			return admission.NewForbidden(a, errors.New("a controller identity connects to nothing"))
+			return admission.NewForbidden(a, errors.New("a controller or provider identity connects to nothing"))
 		}
 		return nil
 	}
@@ -134,6 +138,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	}
 	if !p.fields {
 		return nil
+	}
+	if isProvider {
+		return refusal.Answer(a, p.provider(provider, a))
 	}
 	switch id {
 	case policy.GroupCellBroker:

@@ -4,14 +4,15 @@
 // Command cellpki issues a cell's certificates into a directory (cell-apiserver
 // spec §5): ca.crt, serving.{crt,key}, broker.{crt,key}, scheduler.{crt,key},
 // controller-manager.{crt,key} (the three controller identities, CN = O),
-// admin.{crt,key}, hypervisor-<host>.{crt,key} per --host, and
+// admin.{crt,key}, hypervisor-<host>.{crt,key} per --host,
+// provider-<enforcer>.{crt,key} per --provider (its "/" a "-"), and
 // admin.kubeconfig for --server.
 // A --host names its storage addresses after "=", which its certificate
 // carries as IP SANs: the only addresses the cell lets the host report
 // (spec §4.2). It is the kind smoke test's installer; production installers
 // issue their own, with the same rules (internal/cellpki).
 //
-//	go run ./hack/cellpki --out DIR --server https://IP:30443 --san IP --san NAME --host HOST[=IP,IP...] [--host ...]
+//	go run ./hack/cellpki --out DIR --server https://IP:30443 --san IP --san NAME --host HOST[=IP,IP...] [--host ...] [--provider volumepool/POOL|PLUGIN ...]
 package main
 
 import (
@@ -73,6 +74,11 @@ func run(args []string) error {
 		hosts = append(hosts, h)
 		return nil
 	})
+	var providers []string
+	fs.Func("provider", "A provider that serves the cell's own executions, by its name on a Fence: volumepool/POOL or a network plugin's name; repeat it.", func(s string) error {
+		providers = append(providers, s)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -115,6 +121,12 @@ func run(args []string) error {
 	for _, h := range hosts {
 		crt, key, err := ca.Hypervisor(h.name, h.storage...)
 		if err := add("hypervisor-"+h.name, crt, key, err); err != nil {
+			return err
+		}
+	}
+	for _, p := range providers {
+		crt, key, err := ca.Provider(p)
+		if err := add("provider-"+strings.ReplaceAll(p, "/", "-"), crt, key, err); err != nil {
 			return err
 		}
 	}

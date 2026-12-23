@@ -347,7 +347,7 @@ func TestNoConnect(t *testing.T) {
 	if !p.Handles(admission.Connect) {
 		t.Fatal("the plugin does not see CONNECT")
 	}
-	for _, u := range []user.Info{scheduler, controllerManager, broker} {
+	for _, u := range []user.Info{scheduler, controllerManager, broker, poolProvider, pluginProvider} {
 		inst := instance()
 		a := admission.NewAttributesRecord(nil, nil, schema.GroupVersionKind{}, inst.Namespace, inst.Name,
 			resourceOf(inst), "proxy", admission.Connect, nil, false, u)

@@ -31,10 +31,11 @@ type Options struct {
 // impersonation denial, anonymous health checks, discovery for every
 // authenticated identity, the Host authorizer for hypervisors (static
 // rules, hypervisor.go), the permission matrix for the three controller
-// identities (cell-controllers spec §5.3, controllers.go), then the cell
-// admins; anything else is denied. A certificate that is both a hypervisor
-// or controller and anything else, or carries a controller group (or the
-// retired one) without being that controller, is no cell admin or controller
+// identities (cell-controllers spec §5.3, controllers.go), the static rules of
+// the providers (provider.go), then the cell admins; anything else is denied.
+// A certificate that is both a hypervisor, controller or provider and
+// anything else, or carries a controller group (or the retired one) or the
+// providers' without being that identity, is no cell admin, controller or provider
 // (authentication rejects it; the policy denies it too).
 func Authorizer(o Options) authorizer.Authorizer {
 	return authorizer.AuthorizerFunc(func(_ context.Context, a authorizer.Attributes) (authorizer.Decision, string, error) {
@@ -79,6 +80,13 @@ func authorize(o Options, a authorizer.Attributes) (authorizer.Decision, string,
 			return authorizer.DecisionDeny, "not a well-formed controller identity", nil
 		}
 		return controllers(o, id, a)
+	case slices.Contains(groups, GroupCellProviders):
+		// As a controller: a malformed provider is never taken for an admin.
+		p, ok, _ := ProviderIdentity(u)
+		if !ok {
+			return authorizer.DecisionDeny, "not a well-formed provider identity", nil
+		}
+		return provider(p, a)
 	case slices.Contains(groups, GroupCellAdmins):
 		return authorizer.DecisionAllow, "", nil
 	}

@@ -27,10 +27,17 @@ func identity(id string) user.Info {
 	return &user.DefaultInfo{Name: id, Groups: []string{id, user.AllAuthenticated}}
 }
 
+// provider is the identity of the provider enforcer.
+func provider(enforcer string) user.Info {
+	return &user.DefaultInfo{Name: policy.ProviderPrefix + enforcer, Groups: []string{policy.GroupCellProviders, user.AllAuthenticated}}
+}
+
 var (
 	broker            = identity(policy.GroupCellBroker)
 	scheduler         = identity(policy.GroupCellScheduler)
 	controllerManager = identity(policy.GroupCellControllerManager)
+	poolProvider      = provider("volumepool/ssd")
+	pluginProvider    = provider("evpn")
 	admin             = &user.DefaultInfo{Name: "op", Groups: []string{policy.GroupCellAdmins, user.AllAuthenticated}}
 	host              = &user.DefaultInfo{Name: policy.HypervisorPrefix + "a", Groups: []string{policy.GroupHypervisors, user.AllAuthenticated}}
 )
@@ -54,6 +61,8 @@ func resourceOf(obj runtime.Object) schema.GroupVersionResource {
 		return runtimev1alpha1.SchemeGroupVersion.WithResource("hostallocations")
 	case *runtimeapi.HostProviderStatus:
 		return runtimev1alpha1.SchemeGroupVersion.WithResource("hostproviderstatuses")
+	case *runtimeapi.Fence:
+		return runtimev1alpha1.SchemeGroupVersion.WithResource("fences")
 	case *coordinationv1.Lease:
 		return coordinationv1.SchemeGroupVersion.WithResource("leases")
 	}
@@ -217,8 +226,8 @@ func TestOthersAreNotThisPluginsToJudge(t *testing.T) {
 	})
 }
 
-// TestMixedIdentitiesAreNoAdmins: a user carrying a controller group, or
-// the retired one, without being a well-formed controller identity is
+// TestMixedIdentitiesAreNoAdmins: a user carrying a controller group, the
+// retired one or the providers', without being a well-formed identity of it, is
 // refused everything, never treated as an admin (authentication and the
 // authorizer refuse it first).
 func TestMixedIdentitiesAreNoAdmins(t *testing.T) {
@@ -228,6 +237,8 @@ func TestMixedIdentitiesAreNoAdmins(t *testing.T) {
 		&user.DefaultInfo{Name: "alice", Groups: []string{policy.GroupCellBroker, policy.GroupCellAdmins, user.AllAuthenticated}},
 		&user.DefaultInfo{Name: "alice", Groups: []string{policy.GroupRetiredCellControllers, policy.GroupCellAdmins, user.AllAuthenticated}},
 		&user.DefaultInfo{Name: policy.GroupCellScheduler, Groups: []string{policy.GroupCellScheduler, policy.GroupCellAdmins}},
+		&user.DefaultInfo{Name: "alice", Groups: []string{policy.GroupCellProviders, policy.GroupCellAdmins, user.AllAuthenticated}},
+		&user.DefaultInfo{Name: policy.ProviderPrefix + "evpn", Groups: []string{policy.GroupCellProviders, policy.GroupCellAdmins}},
 	} {
 		check(t, p, []row{
 			{u.GetName() + " " + u.GetGroups()[0] + " binds", update(u, "", bound("a"), instance()), false},

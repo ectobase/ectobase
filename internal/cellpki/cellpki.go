@@ -4,7 +4,7 @@
 // Package cellpki issues a cell's certificates (cell-apiserver spec §5): its
 // CA, the cell-apiserver's serving certificate, and the client certificates
 // of its controllers (broker, cell scheduler, cell controller manager), its
-// admins and each of its hosts.
+// admins, each of its hosts and each provider that serves it.
 package cellpki
 
 import (
@@ -63,8 +63,8 @@ func NewCA(name string, lifetime time.Duration) (*CA, error) {
 }
 
 // Client issues a client certificate for user cn in groups orgs. It checks
-// nothing of the identity: Hypervisor, Broker, Scheduler, ControllerManager
-// and Admin issue the cell's identities.
+// nothing of the identity: Hypervisor, Broker, Scheduler, ControllerManager,
+// Provider and Admin issue the cell's identities.
 func (ca *CA) Client(cn string, orgs ...string) (certPEM, keyPEM []byte, err error) {
 	return ca.issue(pkix.Name{CommonName: cn, Organization: orgs}, x509.ExtKeyUsageClientAuth, nil, nil)
 }
@@ -102,6 +102,18 @@ func (ca *CA) Scheduler() (certPEM, keyPEM []byte, err error) {
 // ectobase:cell-controller-manager, CN = O.
 func (ca *CA) ControllerManager() (certPEM, keyPEM []byte, err error) {
 	return ca.Client(policy.GroupCellControllerManager, policy.GroupCellControllerManager)
+}
+
+// Provider issues the certificate of a provider that serves the cell's own
+// executions, CN system:provider:<enforcer> in ectobase:cell-providers.
+// enforcer is the provider's name on a Fence: volumepool/<pool>, or the network
+// plugin's name.
+func (ca *CA) Provider(enforcer string) (certPEM, keyPEM []byte, err error) {
+	p, err := policy.ParseProvider(enforcer)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ca.Client(p.UserName(), policy.GroupCellProviders)
 }
 
 // Admin issues a cell admin's certificate for cn.

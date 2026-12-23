@@ -162,6 +162,8 @@ func TestIssuersValidate(t *testing.T) {
 	for _, f := range []func() ([]byte, []byte, error){
 		func() ([]byte, []byte, error) { return ca.Admin("alice") },
 		func() ([]byte, []byte, error) { return ca.Hypervisor("host-1") },
+		func() ([]byte, []byte, error) { return ca.Provider("volumepool/ssd") },
+		func() ([]byte, []byte, error) { return ca.Provider("evpn.example.com") },
 	} {
 		crt, _, err := f()
 		if err != nil {
@@ -170,6 +172,9 @@ func TestIssuersValidate(t *testing.T) {
 		if c := parse(t, crt); policy.ValidateIdentity(c.Subject.CommonName, c.Subject.Organization) != nil {
 			t.Errorf("%v does not validate", c.Subject)
 		}
+	}
+	if _, _, err := ca.Provider("volumepool/a.b"); err == nil {
+		t.Error("a certificate for a malformed enforcer name was issued")
 	}
 	crt, _, err := ca.Client("ectobase:broker", "ectobase:cell-controllers")
 	if err != nil {

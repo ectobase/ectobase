@@ -404,6 +404,13 @@ func (c *Cell) ControllerManagerConfig() *rest.Config {
 	return c.Config(policy.GroupCellControllerManager, policy.GroupCellControllerManager)
 }
 
+// ProviderConfig is the identity of the provider enforcer (volumepool/<pool>
+// or a network plugin's name): system:provider:<enforcer> in
+// ectobase:cell-providers.
+func (c *Cell) ProviderConfig(enforcer string) *rest.Config {
+	return c.Config(policy.ProviderPrefix+enforcer, policy.GroupCellProviders)
+}
+
 // HostConfig is host's computelet identity: system:hypervisor:<host> in
 // ectobase:hypervisors, its certificate naming the storage addresses the
 // host may report (cell-apiserver spec §4.2).

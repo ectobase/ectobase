@@ -28,8 +28,9 @@ import (
 )
 
 // Store is a runtime store with the resource boundary for hypervisor
-// requests. It embeds the concrete store, so the installer still finds every
-// interface it supports; everyone but a hypervisor passes straight through.
+// requests, and for a provider's reads and writes by name (provider.go). It
+// embeds the concrete store, so the installer still finds every interface it
+// supports; everyone else passes straight through.
 type Store struct {
 	*genericregistry.Store
 	shortNames []string
@@ -93,6 +94,9 @@ func (s *Store) requireSelector(host string, o *metainternalversion.ListOptions)
 func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (runtime.Object, error) {
 	host, ok := HostFrom(ctx)
 	if !ok {
+		if p, ok := providerFrom(ctx); ok {
+			return s.providerGet(ctx, p, name, opts)
+		}
 		return s.Store.Get(ctx, name, opts)
 	}
 	// Proven current for the request (§4.20, T4): the barrier, then the
@@ -432,6 +436,9 @@ func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObj
 	updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, opts *metav1.UpdateOptions) (runtime.Object, bool, error) {
 	host, ok := HostFrom(ctx)
 	if !ok {
+		if p, ok := providerFrom(ctx); ok {
+			return s.providerUpdate(ctx, p, name, objInfo, updateValidation, forceAllowCreate, opts)
+		}
 		return s.Store.Update(ctx, name, objInfo, createValidation, updateValidation, forceAllowCreate, opts)
 	}
 	// A write keeps the authoritative quorum read of the Host (§4.20, T4).

@@ -171,6 +171,7 @@ CA never authenticates, even for a host of the same name. Each Secret holds
 | `cell.schedulerSecret` (`ectobase-cell-scheduler`) | the cell scheduler | `ectobase:cell-scheduler` | exactly `ectobase:cell-scheduler` |
 | `cell.controllerManagerSecret` (`ectobase-cell-controller-manager`) | the cell controller manager | `ectobase:cell-controller-manager` | exactly `ectobase:cell-controller-manager` |
 | `ectobase-hypervisor-<host>`, per `cell.hosts` entry | the host's computelet; one IP SAN per storage address | `system:hypervisor:<host>` | exactly `ectobase:hypervisors` |
+| (kept by the operator) | a provider that serves the cell's own executions: `<enforcer>` is its name on a Fence, `volumepool/<pool>` or the network plugin's | `system:provider:<enforcer>` | exactly `ectobase:cell-providers` |
 | (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
 
 A host's certificate names its storage addresses as IP SANs, and the cell
@@ -179,7 +180,8 @@ host is fenced at them, so a host must not report another's). The chart
 runs each computelet with exactly its entry's `storageAddresses` as
 `--storage-address`; issue its certificate for the same. `hack/cellpki`
 issues a cell's certificates for the kind smoke test (`go run
-./hack/cellpki --out DIR --server URL --san IP --host NAME=IP,...`);
+./hack/cellpki --out DIR --server URL --san IP --host NAME=IP,...`, and
+`--provider ENFORCER` for a provider);
 production installers issue their own with the same rules
 (`internal/cellpki`).
 

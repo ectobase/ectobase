@@ -150,8 +150,13 @@ func Hypervisor(u user.Info) (string, bool) {
 //     with GroupHypervisors or GroupCellAdmins, or a controller group whose
 //     CN is not that group (cell-controllers spec §5.2);
 //   - a controller identity's CN (or the retired group's name) without its
-//     controller group.
+//     controller group;
+//   - a system:provider: CN without GroupCellProviders or the group without
+//     such a CN, a malformed enforcer name, or that group with any other.
 func ValidateIdentity(name string, groups []string) error {
+	if err := validateProvider(name, groups); err != nil {
+		return err
+	}
 	if slices.Contains(groups, GroupRetiredCellControllers) {
 		return fmt.Errorf("%s is retired: a cell controller is one of %s", GroupRetiredCellControllers, strings.Join(controllerGroups, ", "))
 	}
