@@ -9,7 +9,7 @@ import (
 )
 
 // Hooks inject faults for the process-level tests: only
-// cmd/ectobase-apiserver/faults.go sets them, under the cellfaults build
+// internal/apiservercmd/faults.go sets them, under the cellfaults build
 // tag. The zero value injects none.
 type Hooks struct {
 	// SyncDelay delays the start of the revocation watch, and with it

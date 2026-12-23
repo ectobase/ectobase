@@ -4,7 +4,7 @@
 // Package cellfaults injects the faults of the cell's contended specs (cell
 // allocation and fencing design §7, Mechanisms): the cell-apiserver's
 // admission pause hook and the cell scheduler's crash hook. Only the
-// cellfaults build of the binaries (cmd/ectobase-apiserver/faults.go,
+// cellfaults build of the binaries (internal/apiservercmd/faults.go,
 // cmd/ectobase-cell-scheduler/faults.go) and internal/testenv link it: a
 // production build has neither hook.
 package cellfaults

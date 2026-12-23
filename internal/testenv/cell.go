@@ -94,7 +94,7 @@ func WithArgs(args ...string) CellOption {
 }
 
 // WithFaults starts the cellfaults build with env (KEY=VALUE) set; see
-// cmd/ectobase-apiserver/faults.go.
+// internal/apiservercmd/faults.go.
 func WithFaults(env ...string) CellOption {
 	return func(c *cellConfig) { c.faults, c.env = true, append(c.env, env...) }
 }

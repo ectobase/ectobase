@@ -55,7 +55,7 @@ var kinds = map[string]Kind{
 }
 
 // Hooks inject faults for the cell's process-level tests: only
-// cmd/ectobase-apiserver/faults.go sets them, under the cellfaults build
+// internal/apiservercmd/faults.go sets them, under the cellfaults build
 // tag. The zero value injects none.
 type Hooks struct {
 	// Hooks are the fence's: the revocation watch's delays, stalls and
