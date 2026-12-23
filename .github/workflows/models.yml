@@ -59,9 +59,9 @@ jobs:
         run: |
           # The modelled protocols: allocation admission, the scheduler, the
           # gate, the inventory and journal, host liveness and Lost, central's
-          # lifecycle (migration, recovery, fences), the computelet, the
+          # lifecycle (migration, recovery, fences, delegations), the computelet, the
           # providers' handoff and fence, the ERI, and the models themselves.
-          modelled='^(models/|internal/(admission|binding|cellserver|fence|hosteligibility|hostscheduler|hostwatch|liveness)/|internal/controllers/(cell|lifecycle|scheduler)/|pkg/(computelet|volumeprovider|networkprovider)/|eri/(proto|conformance|eristatus)/|flake\.(nix|lock)$|Makefile$|\.github/workflows/models\.yml$)'
+          modelled='^(models/|internal/(admission|binding|broker|cellserver|fence|hosteligibility|hostscheduler|hostwatch|liveness)/|internal/controllers/(cell|instance|lifecycle|scheduler)/|pkg/(computelet|volumeprovider|networkprovider)/|eri/(proto|conformance|eristatus|subject)/|flake\.(nix|lock)$|Makefile$|\.github/workflows/models\.yml$)'
           quick=false mutations=false full=false
           case $EVENT in
             pull_request)
