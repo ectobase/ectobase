@@ -45,6 +45,14 @@ const (
 // MachineRuntime runs VMs on a host. It receives concrete devices and never
 // interprets another provider's context. Node tier: it never fences.
 //
+// Requests outlive processes. MACHINE_STATE_STOPPED, MACHINE_STATE_TERMINATED
+// and an OK of DeleteMachine say that no task of the VMM is left on the host.
+// They do not say that every request to the machine's volumes ended: the kernel
+// may still have one that a killed VMM sent. That is the VolumePlugin's to say
+// (Unstage). Before a MachineRuntime starts a guest on a device that was in use
+// before on this host, it waits until the device has no request outstanding: an
+// old write must not land on top of a new one.
+//
 // Credentials. Core's computelet gives a MachineRuntime no volume
 // credential: a VolumePlugin gets it, and the machine gets the staged
 // device. A caller that passes a connection instead gives its credential
@@ -88,7 +96,9 @@ type MachineRuntimeClient interface {
 	// asynchronously (a hot-unplug completes when the guest ejects it):
 	// until it has, DetachVolume may answer UNAVAILABLE, and the volume must
 	// stay in GetMachine. The caller retries, and must not unstage the
-	// volume (VolumePlugin) before an OK (ERI spec §7).
+	// volume (VolumePlugin) before an OK (ERI spec §7). An OK says that the
+	// machine does not use the device any more, not that every request to it
+	// ended.
 	DetachVolume(ctx context.Context, in *DetachVolumeRequest, opts ...grpc.CallOption) (*DetachVolumeResponse, error)
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive the
 	// attempt attempt_id and returns its endpoint. A provider advertising
@@ -334,6 +344,14 @@ type MachineRuntime_ExecClient = grpc.BidiStreamingClient[ExecRequest, ExecRespo
 // MachineRuntime runs VMs on a host. It receives concrete devices and never
 // interprets another provider's context. Node tier: it never fences.
 //
+// Requests outlive processes. MACHINE_STATE_STOPPED, MACHINE_STATE_TERMINATED
+// and an OK of DeleteMachine say that no task of the VMM is left on the host.
+// They do not say that every request to the machine's volumes ended: the kernel
+// may still have one that a killed VMM sent. That is the VolumePlugin's to say
+// (Unstage). Before a MachineRuntime starts a guest on a device that was in use
+// before on this host, it waits until the device has no request outstanding: an
+// old write must not land on top of a new one.
+//
 // Credentials. Core's computelet gives a MachineRuntime no volume
 // credential: a VolumePlugin gets it, and the machine gets the staged
 // device. A caller that passes a connection instead gives its credential
@@ -377,7 +395,9 @@ type MachineRuntimeServer interface {
 	// asynchronously (a hot-unplug completes when the guest ejects it):
 	// until it has, DetachVolume may answer UNAVAILABLE, and the volume must
 	// stay in GetMachine. The caller retries, and must not unstage the
-	// volume (VolumePlugin) before an OK (ERI spec §7).
+	// volume (VolumePlugin) before an OK (ERI spec §7). An OK says that the
+	// machine does not use the device any more, not that every request to it
+	// ended.
 	DetachVolume(context.Context, *DetachVolumeRequest) (*DetachVolumeResponse, error)
 	// PrepareMigration readies a MIGRATION_TARGET machine to receive the
 	// attempt attempt_id and returns its endpoint. A provider advertising

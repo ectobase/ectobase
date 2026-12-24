@@ -66,7 +66,9 @@ type VolumePluginClient interface {
 	// and for good, as a later one that succeeds says nothing of the writes lost.
 	//
 	// The statement is settled (ReleaseStatement) if the plugin saw every request
-	// of the device answered before the device went. If the backend cut the
+	// of the device answered before the device went, also one whose process is
+	// gone: the kernel may still have a write of a VMM that was killed, and a
+	// device that nobody has open is not idle for that. If the backend cut the
 	// client off, requests may stay unanswered: UNSURE, not settled.
 	//
 	// What it records survives a reboot. An attachment that was staged and not
@@ -157,7 +159,9 @@ type VolumePluginServer interface {
 	// and for good, as a later one that succeeds says nothing of the writes lost.
 	//
 	// The statement is settled (ReleaseStatement) if the plugin saw every request
-	// of the device answered before the device went. If the backend cut the
+	// of the device answered before the device went, also one whose process is
+	// gone: the kernel may still have a write of a VMM that was killed, and a
+	// device that nobody has open is not idle for that. If the backend cut the
 	// client off, requests may stay unanswered: UNSURE, not settled.
 	//
 	// What it records survives a reboot. An attachment that was staged and not

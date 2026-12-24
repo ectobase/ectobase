@@ -143,7 +143,8 @@ const (
 	// RELEASE_OUTCOME_UNSPECIFIED makes a statement invalid.
 	ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED ReleaseOutcome = 0
 	// RELEASE_OUTCOME_FLUSHED: every write the guest was told is done is at the
-	// backend, and the device is gone.
+	// backend, every request to the device was answered (settled), and the device
+	// is gone.
 	ReleaseOutcome_RELEASE_OUTCOME_FLUSHED ReleaseOutcome = 1
 	// RELEASE_OUTCOME_NEVER_STAGED: this host never had the attachment. A plugin
 	// whose record shows a staging of it, also one from before a reboot, never
@@ -1537,7 +1538,9 @@ type ReleaseStatement struct {
 	// to everybody but the backend and its plugin. Empty with NEVER_STAGED.
 	Clients []string `protobuf:"bytes,8,rep,name=clients,proto3" json:"clients,omitempty"`
 	// settled: the backend answered every request the clients had sent, with
-	// success or an error, so that nothing of them can arrive any more. FLUSHED
+	// success or an error, so that nothing of them can arrive any more. That
+	// includes requests whose process is gone: one can outlive the VMM that sent
+	// it, so that the machine is deleted says nothing here. FLUSHED
 	// and NEVER_STAGED need it. With UNSURE it says that the clients need no
 	// exclusion any longer, and is still no release. The plugin sets it by what
 	// it saw before the device went, never because time passed.

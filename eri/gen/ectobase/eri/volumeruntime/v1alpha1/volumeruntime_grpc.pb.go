@@ -192,8 +192,9 @@ type VolumeRuntimeClient interface {
 	//     the statement, or calls Fence.
 	// A statement is valid if a certificate of the cell's CA signed it for the
 	// host, attachment, epoch and revision on record, and it names every client
-	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A backend whose own revocation is final, so that no
-	// write of the holder can follow it, needs no statement and answers OK.
+	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A
+	// backend whose own revocation is final, so that no write of the holder can
+	// follow it, needs no statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
 	// attachment of the cell is neither released nor fenced.
@@ -507,8 +508,9 @@ type VolumeRuntimeServer interface {
 	//     the statement, or calls Fence.
 	// A statement is valid if a certificate of the cell's CA signed it for the
 	// host, attachment, epoch and revision on record, and it names every client
-	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A backend whose own revocation is final, so that no
-	// write of the holder can follow it, needs no statement and answers OK.
+	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A
+	// backend whose own revocation is final, so that no write of the holder can
+	// follow it, needs no statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
 	// attachment of the cell is neither released nor fenced.

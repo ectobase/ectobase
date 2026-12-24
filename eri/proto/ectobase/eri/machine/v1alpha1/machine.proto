@@ -10,6 +10,14 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 // MachineRuntime runs VMs on a host. It receives concrete devices and never
 // interprets another provider's context. Node tier: it never fences.
 //
+// Requests outlive processes. MACHINE_STATE_STOPPED, MACHINE_STATE_TERMINATED
+// and an OK of DeleteMachine say that no task of the VMM is left on the host.
+// They do not say that every request to the machine's volumes ended: the kernel
+// may still have one that a killed VMM sent. That is the VolumePlugin's to say
+// (Unstage). Before a MachineRuntime starts a guest on a device that was in use
+// before on this host, it waits until the device has no request outstanding: an
+// old write must not land on top of a new one.
+//
 // Credentials. Core's computelet gives a MachineRuntime no volume
 // credential: a VolumePlugin gets it, and the machine gets the staged
 // device. A caller that passes a connection instead gives its credential
@@ -53,7 +61,9 @@ service MachineRuntime {
   // asynchronously (a hot-unplug completes when the guest ejects it):
   // until it has, DetachVolume may answer UNAVAILABLE, and the volume must
   // stay in GetMachine. The caller retries, and must not unstage the
-  // volume (VolumePlugin) before an OK (ERI spec §7).
+  // volume (VolumePlugin) before an OK (ERI spec §7). An OK says that the
+  // machine does not use the device any more, not that every request to it
+  // ended.
   rpc DetachVolume(DetachVolumeRequest) returns (DetachVolumeResponse);
   // PrepareMigration readies a MIGRATION_TARGET machine to receive the
   // attempt attempt_id and returns its endpoint. A provider advertising
@@ -203,8 +213,12 @@ enum MachineState {
   MACHINE_STATE_UNSPECIFIED = 0;
   MACHINE_STATE_PENDING = 1;
   MACHINE_STATE_RUNNING = 2;
+  // MACHINE_STATE_STOPPED: the machine is off, and no task of its VMM is left on
+  // the host. Requests to its volumes may be (MachineRuntime).
   MACHINE_STATE_STOPPED = 3;
   MACHINE_STATE_AWAITING_MIGRATION = 4;
+  // MACHINE_STATE_TERMINATED: the machine ended without being powered off. No
+  // task of its VMM is left; requests to its volumes may be (MachineRuntime).
   MACHINE_STATE_TERMINATED = 5;
   // MACHINE_STATE_PAUSED: guest state exists and does not execute. STOPPED has
   // no guest state, and a power-on boots it. It is one of two:
@@ -345,6 +359,8 @@ message CreateMachineResponse {
 message DeleteMachineRequest {
   MachineRef ref = 1;
 }
+// DeleteMachineResponse: the machine and every task of its VMM are gone.
+// Requests to its volumes may be left (MachineRuntime).
 message DeleteMachineResponse {}
 
 message GetMachineRequest {

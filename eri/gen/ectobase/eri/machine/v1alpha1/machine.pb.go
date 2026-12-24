@@ -77,12 +77,16 @@ func (Power) EnumDescriptor() ([]byte, []int) {
 type MachineState int32
 
 const (
-	MachineState_MACHINE_STATE_UNSPECIFIED        MachineState = 0
-	MachineState_MACHINE_STATE_PENDING            MachineState = 1
-	MachineState_MACHINE_STATE_RUNNING            MachineState = 2
+	MachineState_MACHINE_STATE_UNSPECIFIED MachineState = 0
+	MachineState_MACHINE_STATE_PENDING     MachineState = 1
+	MachineState_MACHINE_STATE_RUNNING     MachineState = 2
+	// MACHINE_STATE_STOPPED: the machine is off, and no task of its VMM is left on
+	// the host. Requests to its volumes may be (MachineRuntime).
 	MachineState_MACHINE_STATE_STOPPED            MachineState = 3
 	MachineState_MACHINE_STATE_AWAITING_MIGRATION MachineState = 4
-	MachineState_MACHINE_STATE_TERMINATED         MachineState = 5
+	// MACHINE_STATE_TERMINATED: the machine ended without being powered off. No
+	// task of its VMM is left; requests to its volumes may be (MachineRuntime).
+	MachineState_MACHINE_STATE_TERMINATED MachineState = 5
 	// MACHINE_STATE_PAUSED: guest state exists and does not execute. STOPPED has
 	// no guest state, and a power-on boots it. It is one of two:
 	//   - a received migration target (mode MIGRATION_TARGET, see
@@ -1144,6 +1148,8 @@ func (x *DeleteMachineRequest) GetRef() *MachineRef {
 	return nil
 }
 
+// DeleteMachineResponse: the machine and every task of its VMM are gone.
+// Requests to its volumes may be left (MachineRuntime).
 type DeleteMachineResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
