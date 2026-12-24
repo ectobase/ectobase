@@ -511,6 +511,28 @@ func clientRows(t *testing.T, s releaseSuite) {
 		excluded(t, vol, second)
 	})
 
+	t.Run("a statement ends nothing of another host's client", func(t *testing.T) {
+		volA, volB := s.newVolume(t), s.newVolume(t)
+		a, clientA := connected(t, volA, 1, active)
+		b := held{binding: rebound(authorizeReq(unique("att"), volB, 1, active, s.f.HostAddresses))}
+		_, err := s.publish(t, publishReq(b.binding.GetAttachmentId(), volB, 1, active))
+		expectOK(t, err, "Publish")
+		resp, err := s.client(t).AuthorizeHost(t.Context(), b.binding)
+		expectOK(t, err, "AuthorizeHost on host B")
+		b.credential = resp.GetCredential()
+		if b.binding.GetHost().GetName() == a.binding.GetHost().GetName() {
+			t.Fatal("both attachments are on one host: the row shows nothing")
+		}
+		clientB := f.Connect(t, b.binding, b.credential)
+		s.fence(t, volA, 1)
+		s.fence(t, volB, 1)
+		expectOK(t, s.unpublishWith(t, a, s.hosts.says(t, a.binding, flushed, clientA, clientB)), "Unpublish with host A's statement that names host B's client")
+		excluded(t, volA)
+		excluded(t, volB, clientB)
+		expectOK(t, s.unpublishWith(t, b, s.hosts.says(t, b.binding, flushed, clientB)), "Unpublish with host B's own statement")
+		excluded(t, volB)
+	})
+
 	t.Run("a late FLUSHED ends the exclusion of those it names, and vouches for the writes only if it names all", func(t *testing.T) {
 		vol := s.newVolume(t)
 		h, first := connected(t, vol, 1, active)

@@ -146,7 +146,9 @@ service VolumeRuntime {
   // fenced, by Fence. In this order:
   //   - fenced already, or released already: OK. A valid statement that is
   //     settled, UNSURE too, ends what the backend keeps against exactly the
-  //     clients it names; one that is not settled ends nothing;
+  //     clients it names, and only what it keeps for this attachment: the names
+  //     are the host's to choose, and what another attachment or a host-wide
+  //     fence keeps stays. One that is not settled ends nothing;
   //   - never authorized on a host: OK;
   //   - a valid statement of the host it was last authorized on, with outcome
   //     FLUSHED or NEVER_STAGED: OK;

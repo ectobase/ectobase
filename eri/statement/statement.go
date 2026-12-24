@@ -196,6 +196,11 @@ func Judge(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now tim
 // if one says so, unspecified if there is none. gone are the clients that need
 // no exclusion any longer, sorted: those that settled statements name, also one
 // that leaves out others.
+//
+// The host chose the names in gone freely. The backend ends only what it keeps
+// against these clients for want's attachment. What it keeps for another
+// attachment stays, and so does a fence of the whole host, also if it is against
+// a client of the same name.
 func Late(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) (outcome corev1alpha1.ReleaseOutcome, gone []string) {
 	some := want
 	some.Clients = nil
