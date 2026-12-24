@@ -5,6 +5,7 @@ package volumeprovider
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -284,6 +285,65 @@ func (h *handover) released(t *testing.T) {
 	if _, err := h.backend.Unpublish(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestTheSourcesGrantStaysUntilTheTargetIsPromoted: the source let go and its
+// grant is being deleted. It stays while the target is still to be promoted,
+// which looks the source up by it, and goes afterwards; and it waits for no
+// target that is given up.
+func TestTheSourcesGrantStaysUntilTheTargetIsPromoted(t *testing.T) {
+	deleted := func(t *testing.T) (*handover, func() bool) {
+		h := newHandover(t)
+		h.say(t, flushed)
+		source := h.source(t)
+		if err := h.grants.Delete(t.Context(), source); err != nil {
+			t.Fatal(err)
+		}
+		return h, func() bool {
+			t.Helper()
+			result, err := h.grants.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(source)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The harness records the patch that drops the finalizer.
+			gone := slices.ContainsFunc(h.applies(), func(obj runtime.ApplyConfiguration) bool {
+				va, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration)
+				return ok && *va.Name == source.Name && va.Status == nil
+			})
+			if !gone && result.RequeueAfter != endpointsRetry {
+				t.Fatalf("the source's grant stays, and is looked at again after %v", result.RequeueAfter)
+			}
+			return gone
+		}
+	}
+	t.Run("promoted", func(t *testing.T) {
+		h, gone := deleted(t)
+		if gone() {
+			t.Fatal("the source's grant went before the target was promoted")
+		}
+		h.pass(t)
+		h.wantPromoted(t, runtimev1alpha1.HandoverReleased, true)
+		h.store(t)
+		if !gone() {
+			t.Fatal("the source's grant stays although the target is promoted")
+		}
+	})
+	t.Run("given up", func(t *testing.T) {
+		h, gone := deleted(t)
+		if err := h.grants.Delete(t.Context(), h.target(t)); err != nil {
+			t.Fatal(err)
+		}
+		if !gone() {
+			t.Fatal("the source's grant waits for a target that is being deleted")
+		}
+	})
+	t.Run("failed", func(t *testing.T) {
+		h, gone := deleted(t)
+		h.flip(t, h.key, notReady(runtimev1alpha1.ReasonSuperseded, "fenced"))
+		if !gone() {
+			t.Fatal("the source's grant waits for a target that is superseded")
+		}
+	})
 }
 
 // process is a volumeprovider that dies after left more calls, to the backend

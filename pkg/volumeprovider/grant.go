@@ -432,6 +432,10 @@ func (r *grantReconciler) setFacts(ctx context.Context, va *runtimev1alpha1.Volu
 // wait. Nothing is fenced here, whatever time passes: that is an operator's, or
 // the loss of the host's (M5 contracts 13.8).
 //
+// The grant of a live migration's source stays until the target's says how the
+// source ended: that is looked up by this grant (see endedAs), and without it
+// the guest would lose its memory.
+//
 // A delegated Machine's grant goes only on an answer of the backend, whatever
 // is wrong with it: central takes its finalizer's absence for the end of the
 // delegation, and the cell for the release of the holder. In a cell the end of
@@ -459,7 +463,31 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 	default:
 		return ctrl.Result{}, fmt.Errorf("unpublishing: %w", err)
 	}
+	if awaited, err := r.awaitedByTarget(ctx, va); err != nil || awaited {
+		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, err
+	}
 	return ctrl.Result{}, setFinalizer(ctx, r.Client, r.reader, va, false)
+}
+
+// awaitedByTarget reports whether a live migration's target, a later grant of
+// va's Machine and volume that is bound to a host, is still to be promoted. One
+// that failed for another reason than its source, or is being deleted, awaits
+// nothing.
+func (r *grantReconciler) awaitedByTarget(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
+	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
+	if r.inCell || machine == "" || va.Spec.Mode != runtimev1alpha1.GrantModeActive || va.Status.HostBinding == nil {
+		return false, nil
+	}
+	grants := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, grants, client.InNamespace(va.Namespace), client.MatchingLabels{
+		storagev1alpha1.LabelVolumeUID: va.Labels[storagev1alpha1.LabelVolumeUID], runtimev1alpha1.LabelMachineUID: machine}); err != nil {
+		return false, fmt.Errorf("listing the machine's grants of the volume: %w", err)
+	}
+	return slices.ContainsFunc(grants.Items, func(g runtimev1alpha1.VolumeAttachment) bool {
+		ready := meta.FindStatusCondition(g.Status.Conditions, runtimev1alpha1.ConditionReady)
+		return g.Spec.Epoch > va.Spec.Epoch && g.DeletionTimestamp.IsZero() && g.Status.HostBinding != nil &&
+			g.Status.PromotedEpoch < g.Spec.Epoch && ready != nil && ready.Reason == runtimev1alpha1.ReasonMigrationTarget
+	}), nil
 }
 
 // setStatus applies the status the volumeprovider owns on va (see
