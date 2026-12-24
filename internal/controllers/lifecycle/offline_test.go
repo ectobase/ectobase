@@ -93,7 +93,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		annotateMigrate(m, "1", nil)
 		expectMigration(m, computev1alpha1.ReasonStopping, "")
 		holdGrant("web.e1.eth0")
-		source("web.e1", stopped)
+		stops("web.e1")
 		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) {
@@ -119,7 +119,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		holdGrant("web.e1.eth0")
 		annotateMigrate(m, "1", nil)
 		expectMigration(m, computev1alpha1.ReasonStopping, "")
-		source("web.e1", stopped)
+		stops("web.e1")
 		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
 
 		annotateMigrate(m, "", nil)
