@@ -7,10 +7,12 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -194,6 +196,77 @@ var _ = Describe("lifecycle controller: a grant whose host does not let go", fun
 		gone("web.e1", &runtimev1alpha1.MachineInstance{})
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e2"))).To(BeTrue())
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
+		}).Should(Succeed())
+	})
+})
+
+// A host of an earlier epoch, lost, whose instance is still there.
+var _ = Describe("lifecycle controller: the hosts a Fence cuts off", func() {
+	// keeps holds the grant name as a provider that did not let go of it yet does,
+	// which no Fence stands in for: nothing here drops this finalizer.
+	keeps := func(name string) {
+		GinkgoHelper()
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key(name), na)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, runtimeac.NetworkAttachment(name, na.Namespace).WithUID(na.UID).WithFinalizers("test.ectobase.dev/hold"),
+			client.FieldOwner("test-hold"), client.ForceOwnership)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, na, client.RawPatch(types.JSONPatchType,
+				[]byte(`[{"op":"remove","path":"/metadata/finalizers"}]`))))).To(Succeed())
+		})
+	}
+	// stillLost expects the instance name still there, its host shown lost.
+	stillLost := func(name string) {
+		GinkgoHelper()
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+		Expect(lifecycle.HostLossRequested(inst)).To(BeTrue())
+	}
+
+	It("leaves out the one that an earlier Fence cut off: it may have rejoined, and run others", func() {
+		m := newMachine("small")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		keeps("web.e1.eth0")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
+			g.Expect(fenceOf(g, "web.e1").Spec.HostAddresses).To(Equal([]string{hostAddress}))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
+		}).Should(Succeed())
+		runs("web.e2")
+		stillLost("web.e1")
+
+		annotate(m, "2")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e2")
+			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "host-1 was cut off by the first Fence")
+			g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
+		}).Should(Succeed())
+	})
+
+	It("names a live migration's source lost before it let go, which nothing cut off yet", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://t", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+		holdGrant("web.e1.eth0")
+		source("web.e1", migrating("fake://t", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		runs("web.e2")
+		expectMigration(m, computev1alpha1.ReasonSucceeded, "")
+		requestRecovery("web.e1")
+		stillLost("web.e1")
+
+		annotate(m, "2")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e2")
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}))
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
 		}).Should(Succeed())
 	})

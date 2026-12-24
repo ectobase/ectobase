@@ -109,7 +109,7 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 	if RecoveryAsked(m) {
 		return EndingManual, nil
 	}
-	left, err := r.epochsLeft(ctx, m)
+	left, err := epochsLeft(ctx, r.Client, m)
 	if err != nil {
 		return "", err
 	}
@@ -130,14 +130,15 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 }
 
 // epochsLeft are the epochs of m that have a grant left which no Complete Fence
-// covers. A Fence or a grant the cache does not show yet enqueues m again.
-func (r *Reconciler) epochsLeft(ctx context.Context, m *computev1alpha1.Machine) (sets.Set[int64], error) {
-	grants, err := listGrants(ctx, r.Client, m)
+// covers, as reader shows them. A Fence or a grant the cache does not show yet
+// enqueues m again.
+func epochsLeft(ctx context.Context, reader client.Reader, m *computev1alpha1.Machine) (sets.Set[int64], error) {
+	grants, err := listGrants(ctx, reader, m)
 	if err != nil {
 		return nil, err
 	}
 	fences := &runtimev1alpha1.FenceList{}
-	if err := r.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+	if err := reader.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
 		return nil, fmt.Errorf("listing fences: %w", err)
 	}
 	left := sets.New[int64]()

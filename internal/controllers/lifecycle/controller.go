@@ -619,8 +619,10 @@ func (r *Reconciler) leftOut(m *computev1alpha1.Machine, fence *runtimev1alpha1.
 // when the reason says so, when the operator confirmed the exclusion of its Lost
 // cell (confirmed), or when the epoch's instance shows it (HostLossRequested), as
 // under a Manual order; one of another epoch it covers, a source or target on
-// its way out, when that epoch's instance shows it. Any other is alive, and the
-// Fence says nothing of it.
+// its way out, when that epoch's instance shows it and a grant of it is left
+// that no Complete Fence covers: a host that an earlier recovery cut off may have
+// rejoined since, with other Machines on it, while its instance is still held.
+// Any other is alive, and the Fence says nothing of it.
 //
 // Its addresses are those the lost hosts' central instances state (the broker's
 // reflection, status.hostAddresses, kept once the Host is gone), none without
@@ -637,6 +639,10 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 	if err := r.APIReader.List(ctx, instances); err != nil {
 		return cut, fmt.Errorf("listing the instances whose hosts may share the addresses of epoch %d's: %w", epoch, err)
 	}
+	left, err := epochsLeft(ctx, r.APIReader, m)
+	if err != nil {
+		return cut, err
+	}
 	var lost []*runtimev1alpha1.MachineInstance
 	for i := range instances.Items {
 		inst := &instances.Items[i]
@@ -644,7 +650,7 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 			continue
 		}
 		own := inst.Spec.Epoch == epoch
-		if !own && (inst.Spec.Role == runtimev1alpha1.RoleAssignment || !CoversEpoch(m, inst.Spec.Epoch)) {
+		if !own && (inst.Spec.Role == runtimev1alpha1.RoleAssignment || !CoversEpoch(m, inst.Spec.Epoch) || !left.Has(inst.Spec.Epoch)) {
 			continue
 		}
 		switch {
