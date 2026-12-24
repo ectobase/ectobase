@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -221,10 +223,24 @@ var _ = Describe("golden path", Ordered, func() {
 		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "only web's attachment is published")
 	})
 
-	It("runs the second Machine once the first is deleted, at the Volume's next epoch", func() {
+	It("runs the second Machine once the first is deleted, at the Volume's next epoch, and says until then what it waits for", func() {
+		storage.Backend.FailCall("AuthorizeHost", string(vol.UID), status.Error(codes.Unavailable, "the storage is away"))
 		release(web)
+		unready := func(g Gomega) *metav1.Condition {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			return meta.FindStatusCondition(db.Status.Conditions, computev1alpha1.ConditionInstanceReady)
+		}
+		Eventually(func(g Gomega) {
+			c := unready(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForGrants), c.Message)
+			g.Expect(c.Message).To(And(HavePrefix("epoch 1: "), ContainSubstring("volume root")))
+		}).Should(Succeed())
+		storage.Backend.FailCall("AuthorizeHost", string(vol.UID), nil)
 
 		expectState(db, computev1alpha1.MachineStateRunning)
+		Eventually(func(g Gomega) { g.Expect(unready(g)).To(BeNil()) }).Should(Succeed())
 		expectPublished(db, "db.e1.root", 2)
 		expectRoute(db, 1)
 		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "web's attachment is unpublished, db's published")

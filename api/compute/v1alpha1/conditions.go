@@ -57,6 +57,12 @@ const (
 	// (HostScheduled=False), unchanged: ProviderIneligible names the
 	// provider whose readiness blocks it.
 	ConditionHostScheduled = "HostScheduled"
+	// ConditionInstanceReady reports, while it is not True, why the machine of
+	// the Machine's current epoch has not reached what it should do; it is
+	// absent otherwise, and while the epoch's instance says nothing of it. Its
+	// status, reason and message are those of the instance (Ready), which its
+	// host or cell writes; the message begins with the epoch that runs.
+	ConditionInstanceReady = "InstanceReady"
 	// ConditionVolumesAuthorized reports, while it is False, that the
 	// provider of a volume of the Machine's current epoch refuses the host
 	// it is bound to; it is absent otherwise. Its reason is that of the

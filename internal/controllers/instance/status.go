@@ -23,6 +23,8 @@ import (
 //   - its host
 //   - HostScheduled, copied from the instance while it is False there, and
 //     absent otherwise
+//   - InstanceReady, the instance's Ready while it is not True there, and
+//     absent otherwise
 //   - volumesReady, stamped with m's generation, keeping its
 //     lastTransitionTime unless its status flips (then it is now)
 //
@@ -58,7 +60,7 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 		}
 		host = inst.Status.Host
 	}
-	unplaced := hostUnscheduled(inst)
+	unplaced, unready := hostUnscheduled(inst), instanceUnready(inst)
 
 	same := true
 	if volumesReady != nil {
@@ -76,6 +78,10 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	if unplaced != nil {
 		unplacedSame = stampCondition(unplaced, m, now)
 	}
+	unreadySame := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionInstanceReady) == nil
+	if unready != nil {
+		unreadySame = stampCondition(unready, m, now)
+	}
 	authorizedSame := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionVolumesAuthorized) == nil
 	if authorized != nil {
 		authorizedSame = stampCondition(authorized, m, now)
@@ -90,7 +96,7 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 			delegationSame = stampCondition(c, m, now) && delegationSame
 		}
 	}
-	if same && networkSame && unplacedSame && authorizedSame && delegationSame && m.Status.State == state && m.Status.Host == host {
+	if same && networkSame && unplacedSame && unreadySame && authorizedSame && delegationSame && m.Status.State == state && m.Status.Host == host {
 		return nil
 	}
 
@@ -105,6 +111,9 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 	}
 	if unplaced != nil {
 		status.WithConditions(conditionApply(*unplaced))
+	}
+	if unready != nil {
+		status.WithConditions(conditionApply(*unready))
 	}
 	if authorized != nil {
 		status.WithConditions(conditionApply(*authorized))
@@ -127,7 +136,8 @@ func projectStatus(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 // else m shows is an earlier epoch's, left from before the advance. That is
 // replaced, with VolumesReady, NetworkReady, HostScheduled and
 // VolumesAuthorized applied exactly as m shows them, as the apply leaves out
-// nothing the instance controller owns.
+// nothing else the instance controller owns: InstanceReady was the earlier
+// epoch's, and goes with it.
 func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) *computeac.MachineApplyConfiguration {
 	if inst != nil && inst.Status.State != "" {
 		return nil
@@ -160,6 +170,25 @@ func hostUnscheduled(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
 		return nil
 	}
 	return &metav1.Condition{Type: computev1alpha1.ConditionHostScheduled, Status: c.Status, Reason: c.Reason, Message: c.Message}
+}
+
+// instanceUnready is inst's Ready condition for its Machine while it is not True,
+// its message led by the epoch it is of: that of inst, or of the execution its cell
+// runs. Nil otherwise.
+func instanceUnready(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
+	if inst == nil {
+		return nil
+	}
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+	if c == nil || c.Status == metav1.ConditionTrue {
+		return nil
+	}
+	epoch := inst.Spec.Epoch
+	if x := inst.Status.Execution; x != nil {
+		epoch = x.Epoch
+	}
+	return &metav1.Condition{Type: computev1alpha1.ConditionInstanceReady, Status: c.Status, Reason: c.Reason,
+		Message: fmt.Sprintf("epoch %d: %s", epoch, c.Message)}
 }
 
 // stampCondition completes c as a condition of m at its generation: it keeps
