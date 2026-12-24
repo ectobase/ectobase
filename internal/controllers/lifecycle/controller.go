@@ -700,6 +700,9 @@ func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.Machin
 // covers, a source or target on its way out, one counts only while a grant of it is
 // left that no Complete Fence covers: a host that an earlier recovery cut off may have
 // rejoined since, with other Machines on it, while its instance is still held.
+// Nor is an earlier generation of a host named again that is lost now: that epoch was
+// fenced for good, and what a provider may still miss is only its own withdrawal of
+// the epoch's grants, which it does without the host.
 // Any other is alive, and the Fence says nothing of it.
 //
 // A host whose loss its cell reports is named under the generation that the instance

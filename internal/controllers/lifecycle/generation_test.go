@@ -264,6 +264,87 @@ var _ = Describe("a lost host's generation", func() {
 		Entry("as the plugin fences by addresses alone", func() *testnetwork.Network { return network }, "names no address"),
 	)
 
+	It("is waited for although the network confirms what it was asked before the loss", func() {
+		m := newMachineNamed("web", "small", func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = byName.Plugin })
+		_, err := byName.Backend.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
+			AttachmentId: "restored-before", Subject: &corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: "eth0"}, Epoch: 1,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-a"),
+			Host: &corev1alpha1.HostIncarnation{Name: host(1), Uid: "uid-" + host(1), Generation: "one-that-core-never-learned"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		placeAtHome("web.e1")
+		byName.HoldFence(key("web.e1"))
+		DeferCleanup(byName.ReleaseFence, key("web.e1"))
+		annotate(m, "1")
+		Eventually(func() bool { return byName.Holds(key("web.e1")) }).Should(BeTrue(), "the call for the Fence as it is before the loss is on its way")
+
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Generation).To(Equal(int64(2)))
+			g.Expect(f.Spec.LostHosts).To(HaveExactElements(lost(1)))
+		}).Should(Succeed())
+		byName.ReleaseFence(key("web.e1"))
+
+		exclusionOpen(m, byName.Plugin, "missed it")
+		var named []int
+		for _, r := range byName.Fenced() {
+			if r.GetSubject().GetMachineId() == string(m.UID) {
+				named = append(named, len(r.GetLostHosts()))
+			}
+		}
+		Expect(named[:2]).To(Equal([]int{0, 1}), "the older call was answered, and the network was asked again")
+	})
+
+	// An earlier epoch was fenced under x while the host was alive, and the host is lost
+	// under y now. The network says that it missed the host for as long as it has the
+	// earlier attachment, and the Fence names y alone: a Complete Fence cut that epoch
+	// off, and the epoch's grant went with it.
+	It("waits for no operator over an earlier generation of the same host, only until the network let go of its attachment", func() {
+		m := newMachineNamed("web", "small", func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = byName.Plugin })
+		now := lost(1)
+		now.Generation = "y"
+		subject := &corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: "eth0"}
+		commit := func(id string, epoch int64, generation string) {
+			GinkgoHelper()
+			_, err := byName.Backend.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
+				AttachmentId: ns.Name + id, Subject: subject, Epoch: epoch, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-a"),
+				Host: &corev1alpha1.HostIncarnation{Name: now.Name, Uid: string(now.UID), Generation: generation},
+			})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		By("epoch 1, fenced while its host is alive under x")
+		commit("-1", 1, "x")
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
+			g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(BeEmpty())
+		}).Should(Succeed())
+
+		By("epoch 2 on the same host, back under y, and its loss")
+		commit("-2", 2, "y")
+		asBroker("web.e2", runtimeac.MachineInstanceStatus().WithHost(now.Name).WithHostAddresses(hostAddress).
+			WithHostRef(runtimeac.HostReference().WithName(now.Name).WithUID(now.UID).WithGeneration(now.Generation)).
+			WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
+				WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("lost").WithLastTransitionTime(metav1.Now())))
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e2")
+			g.Expect(f.Spec.LostHosts).To(HaveExactElements(now))
+			g.Expect(runtimev1alpha1.EnforcerStatus(f, byName.Plugin)).To(HaveValue(And(
+				HaveField("Phase", runtimev1alpha1.FenceEnforcerFailed), HaveField("Message", ContainSubstring("missed it")))))
+		}).Should(Succeed())
+
+		By("the withdrawal of epoch 1's attachment")
+		_, err := byName.Backend.Withdraw(ctx, &networkruntimev1alpha1.WithdrawRequest{AttachmentId: ns.Name + "-1", Subject: subject, Epoch: 1})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
+			g.Expect(fenceOf(g, "web.e2").Annotations).NotTo(HaveKey(runtimev1alpha1.AnnotationHostExclusionConfirmed))
+		}).Should(Succeed())
+	})
+
 	It("is waited for also if central never learned which host it was", func() {
 		network.Backend.FailCall("Fence", "", status.Error(codes.Unavailable, "down"))
 		DeferCleanup(func() { network.Backend.FailCall("Fence", "", nil) })
