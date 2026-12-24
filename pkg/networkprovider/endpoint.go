@@ -116,8 +116,8 @@ func PluginStatus(p *networkingv1alpha1.NetworkPlugin, caps map[string]string, c
 	} else {
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionTrue, networkingv1alpha1.ReasonReady, "the NetworkRuntime endpoint passed its probe and contract check"
 		s.Capabilities = nil
-		if caps[capability.AddressFencing] == "true" {
-			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilityAddressFencing)
+		if caps[capability.SubjectFencing] == "true" {
+			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)
 		}
 		if caps[capability.GenerationFencing] == "true" {
 			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilityGenerationFencing)

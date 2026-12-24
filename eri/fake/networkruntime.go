@@ -47,10 +47,6 @@ type NetworkRuntime struct {
 	commits   map[string]*networkruntimev1alpha1.CommitRequest
 	released  map[string]released
 	preferred map[string]string
-	// fenced are the host addresses of every Fence, by subject.
-	fenced fencedAddresses
-	// missed are the reasons MissHost recorded, by subject.
-	missed map[string]string
 	// addressOf reads a host's address from a binding (ReadBindings).
 	addressOf func(binding []byte) string
 	// generations is FenceByGeneration; nil without. cut are the attachments that a
@@ -73,14 +69,13 @@ func NewNetworkRuntime() *NetworkRuntime {
 		commits:   map[string]*networkruntimev1alpha1.CommitRequest{},
 		released:  map[string]released{},
 		preferred: map[string]string{},
-		missed:    map[string]string{},
 		cut:       map[string]bool{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
-			// It records the addresses it is given (FencedHostAddresses). A
-			// test of a provider without address fencing removes it.
-			Capabilities: map[string]string{capability.AddressFencing: "true", capability.Delegation: "true"},
+			// Its Fence cuts off a subject's old holders wherever they are, and
+			// needs no host to be named. A test of a provider that cannot removes it.
+			Capabilities: map[string]string{capability.SubjectFencing: "true", capability.Delegation: "true"},
 		},
 	}
 }
@@ -360,13 +355,8 @@ func (f *NetworkRuntime) fence(req *networkruntimev1alpha1.FenceRequest) (*netwo
 	resp := &networkruntimev1alpha1.FenceResponse{}
 	if f.generations != nil {
 		resp.HostNotCutOff, err = f.endLost(subj, rec, req)
-		return resp, err
 	}
-	f.fenced.record(subj, req.GetUpToEpoch(), req.GetHostAddresses())
-	if len(req.GetHostAddresses()) > 0 {
-		resp.HostNotCutOff = f.missed[subj]
-	}
-	return resp, nil
+	return resp, err
 }
 
 // endLost cuts off the attachments of subj up to the Fence's epoch, and ends the
@@ -410,73 +400,6 @@ func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkr
 	return missed, nil
 }
 
-// FenceBySubject makes the fake a provider whose Fence cuts off a subject's old
-// holders wherever they are (eri.ectobase.dev/subject-fencing): it needs no host
-// to be named, and declares no address fencing. Call it before the fake serves.
-func (f *NetworkRuntime) FenceBySubject() {
-	f.SetCapability(capability.SubjectFencing, "true")
-	f.SetCapability(capability.AddressFencing, "")
-}
-
-// MissHost makes every Fence of subj that carries host addresses answer that
-// they did not cut its host off, for reason (FenceResponse host_not_cut_off),
-// as a backend does that knows the host at another address; it fences subj
-// all the same. An empty reason lets the addresses cut it off again.
-func (f *NetworkRuntime) MissHost(subj *corev1alpha1.NetworkSubject, reason string) error {
-	key, err := networkSubject(subj)
-	if err != nil {
-		return err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.missed[key] = reason
-	return nil
-}
-
-// FencedHostAddresses returns, sorted, every host address a Fence of subj
-// carried (FenceRequest host_addresses): the fake records them, as it has no
-// clients at addresses to cut off.
-func (f *NetworkRuntime) FencedHostAddresses(subj *corev1alpha1.NetworkSubject) []string {
-	key, err := networkSubject(subj)
-	if err != nil {
-		return nil
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.fenced.of(key)
-}
-
-// StandingHostAddresses are those of FencedHostAddresses no Unfence ended.
-func (f *NetworkRuntime) StandingHostAddresses(subj *corev1alpha1.NetworkSubject) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.fenced.stand(callID(subj))
-}
-
-// Unfence ends address fences only: the watermark never lowers.
-func (f *NetworkRuntime) Unfence(_ context.Context, req *networkruntimev1alpha1.UnfenceRequest) (*networkruntimev1alpha1.UnfenceResponse, error) {
-	return serve(&f.backendFaults, "Unfence", callID(req.GetSubject()), func() (*networkruntimev1alpha1.UnfenceResponse, error) { return f.unfence(req) })
-}
-
-func (f *NetworkRuntime) unfence(req *networkruntimev1alpha1.UnfenceRequest) (*networkruntimev1alpha1.UnfenceResponse, error) {
-	subj, err := networkSubject(req.GetSubject())
-	if err != nil {
-		return nil, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	rec, err := f.records.load(subj)
-	if err != nil {
-		return nil, err
-	}
-	above, err := rec.Unfence(req)
-	if err != nil {
-		return nil, err
-	}
-	f.fenced.unfence(subj, above)
-	return &networkruntimev1alpha1.UnfenceResponse{}, nil
-}
-
 // Restart models a new process on the same storage: what a backend stores
 // survives it (attachments, and the epochs and delegation of each subject); the
 // hosts it was asked about, and answers DropAnswers was to lose, do not. It is
@@ -500,19 +423,7 @@ func (f *NetworkRuntime) Delegation(subj *corev1alpha1.NetworkSubject) *subject.
 func (f *NetworkRuntime) AssessHosts(_ context.Context, req *networkruntimev1alpha1.AssessHostsRequest) (*networkruntimev1alpha1.AssessHostsResponse, error) {
 	hosts := f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())
 	f.generations.assess(hosts)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.fenced.shown {
-		f.fenced.cutOff(req.GetHosts(), hosts)
-	}
 	return &networkruntimev1alpha1.AssessHostsResponse{Hosts: hosts}, nil
-}
-
-// ShowAddressFences is VolumeRuntime.ShowAddressFences.
-func (f *NetworkRuntime) ShowAddressFences() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fenced.shown = true
 }
 
 // ReadBindings gives the fake what it cannot know of an opaque binding: the

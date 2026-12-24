@@ -57,7 +57,7 @@ func RefusalOf(err error) (Refusal, bool) {
 }
 
 // Over reports whether err says that the caller's delegation is over. For a
-// cell's Unpublish, Withdraw, Fence or Unfence that is as good as done: central
+// cell's Unpublish, Withdraw or Fence that is as good as done: central
 // has fenced or released every holder and answers for a lost host's exclusion,
 // or another delegation was accepted since, which takes that. NOT_DELEGATED says
 // neither.

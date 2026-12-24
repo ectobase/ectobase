@@ -102,7 +102,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(fences[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
 		Expect(fences[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
 		Expect(fences[0].Finalizers).To(ContainElement(lifecycle.FinalizerRelease))
-		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{old.ip}))
 		Expect(m.lifted).To(BeEmpty())
 
 		By("the old VM: it runs on, without its disk")
@@ -118,7 +117,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(m.executions(ctx)).To(HaveLen(1))
 		Expect(m.volumeGrants(ctx)).To(HaveLen(1))
 		Expect(m.networkGrants(ctx)).To(HaveLen(1))
-		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(BeEmpty())
 		Expect(m.lifted).To(Equal([]string{"web.e6"}))
 		Expect(m.answers).To(BeEmpty(), "every step was in order: no backend had to refuse one")
 
@@ -127,7 +125,10 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		l.lose(ctx, now)
 		l.starts(ctx, m, 8)
 		l.settle(ctx)
-		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{now.ip}))
+		fences = m.fences(ctx)
+		again := slices.IndexFunc(fences, func(f *runtimev1alpha1.Fence) bool { return f.Spec.Epoch == 7 })
+		Expect(again).To(BeNumerically(">=", 0))
+		Expect(fences[again].Spec.HostAddresses).To(Equal([]string{now.ip}))
 	})
 
 	It("cuts off no address that a healthy host has too", func(ctx SpecContext) {
@@ -146,7 +147,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		l.starts(ctx, m, 7)
 		l.settle(ctx)
 		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
-		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{old.ip}))
 	})
 
 	It("holds a lost host none of whose addresses are known, until an administrator says that it is off", func(ctx SpecContext) {
@@ -482,7 +482,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		l.starts(ctx, m, 8)
 		l.settle(ctx)
 		Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.10"))
-		Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(BeEmpty())
+		Expect(m.standing).To(BeEmpty())
 		m.revoke(ctx)
 		Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
 		l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
@@ -982,7 +982,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 				Expect(g.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
 			}
 			Expect(m.fences(ctx)).To(HaveLen(1))
-			Expect(m.networks.StandingHostAddresses(m.nic("eth0"))).To(Equal([]string{old.ip}))
+			Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
 			Expect(asg.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 			old.away = false
 			gone(ctx, l, m)

@@ -11,7 +11,6 @@ import (
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
-	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 )
 
@@ -40,7 +39,7 @@ type NetworkRuntimeFixture struct {
 	// in place of SourceBinding and TargetBinding, on hosts assessed with those
 	// addresses, and check that a cell's Commit with another host's binding is
 	// refused. Required of a backend that advertises delegation and
-	// address-fencing or subject-fencing, unless its bindings are empty.
+	// subject-fencing, unless its bindings are empty.
 	BindingAt func(t *testing.T, subject *corev1alpha1.NetworkSubject, address string) []byte
 	// Restart restarts the backend's process on the same storage and returns
 	// once it serves again; the suite dials again after it. Required of a
@@ -115,30 +114,6 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		expectOK(t, commit(t, req), "repeated Commit")
 	})
 
-	t.Run("Fence with host_addresses that are not the host's succeeds and still fences the subject", func(t *testing.T) {
-		info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Dial, tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
-		expectOK(t, err, "GetInfo")
-		if info.GetCapabilities()[capability.AddressFencing] != "true" {
-			t.Skipf("the NetworkRuntime does not advertise %s", capability.AddressFencing)
-		}
-		// Addresses that miss the host are no error: the backend may say so
-		// in host_not_cut_off, which the suite cannot require, as it does not
-		// know the address behind a binding. The addresses are documentation
-		// ones (RFC 5737, RFC 3849), so fencing them cuts off no real host.
-		n := newNetwork(t)
-		expectOK(t, commit(t, n.commitReq(unique("att"), 1, active)), "Commit")
-		c := client(t)
-		cleanup(t, tm, func(ctx context.Context) error {
-			_, err := c.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject})
-			return err
-		})
-		_, err = c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{
-			Subject: n.subject, UpToEpoch: 1, Reason: "HostLost", HostAddresses: []string{"192.0.2.10", "2001:db8::10"},
-		})
-		expectOK(t, err, "Fence with host_addresses")
-		expectReason(t, commit(t, n.commitReq(unique("att"), 1, active)), eristatus.ReasonFenced, "Commit at the fenced epoch")
-	})
-
 	grantRows(t, grants[network]{
 		tier:        backendTier,
 		acquireVerb: "Commit",
@@ -156,16 +131,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 			return err
 		},
 		fence: func(t *testing.T, n network, upTo int64) error {
-			c := client(t)
-			cleanup(t, tm, func(ctx context.Context) error {
-				_, err := c.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject})
-				return err
-			})
-			_, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: upTo, Reason: "conformance"})
-			return err
-		},
-		unfence: func(t *testing.T, n network) error {
-			_, err := client(t).Unfence(t.Context(), &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject})
+			_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: upTo, Reason: "conformance"})
 			return err
 		},
 	})

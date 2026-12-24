@@ -1323,10 +1323,10 @@ At the storage that always holds. At the network it depends on the
 provider, and `NetworkAttachmentClass.spec.hostFencing` says whether the
 class needs it:
 
-| `hostFencing` | The provider declares `eri.ectobase.dev/address-fencing` | It does not |
+| `hostFencing` | The provider declares `eri.ectobase.dev/subject-fencing` or `eri.ectobase.dev/generation-fencing` | It declares neither |
 |---|---|---|
-| `Required` (also when empty) | the lost host is cut off, then the Machine recovers | no interface of the class is created: `NetworkReady=False/HostFencingUnavailable` on the Machine |
-| `NotRequired` | the same | the Machine recovers without: the Fence says that the lost host was not cut off at the network |
+| `Required` (also when empty) | the Machine's interfaces are cut off on the lost host, then it recovers | no interface of the class is created: `NetworkReady=False/HostFencingUnavailable` on the Machine |
+| `NotRequired` | the same | the Machine recovers without: the Fence says that its interfaces were not cut off there |
 
 What a provider declares is on its NetworkPlugin (`status.capabilities`).
 Set `NotRequired` for a provider that cannot do it, such as the bridge
@@ -1336,30 +1336,35 @@ give the MachineClass the recovery policy `Wait` or `Manual` as well.
 
 A change of the class affects new grants only: an interface keeps the
 policy it was created with, also across a recovery. If a provider stops
-declaring the capability afterwards, the recovery of a Machine that
+declaring it afterwards, the recovery of a Machine that
 requires it waits ([A recovery that waits for the
 network](operations.md#a-recovery-that-waits-for-the-network)).
 
-How far the cut goes is the provider's to say. evpn withdraws the lost
-host's routes, but does not stop it from sending ([The cell
-PoC](poc.md#known-limitations)). The provider knows the host by the
-addresses in its `--storage-address`, which for evpn must include the
-host's VTEP address. The Fence names none if the host reported none, or
-only addresses that a host which is not lost reports too: nothing is cut
-off then. Nor is the host if the provider answers that the Fence's addresses
-missed it. In both cases the recovery waits with `Required` until an operator
-[confirms that the host is
-off](operations.md#confirming-that-a-lost-host-is-off), and goes on with
-`NotRequired`.
+How far the cut goes is the provider's to say:
+
+- With `subject-fencing` the interface loses its way into the network on every
+  host that had it. The provider needs to know nothing of the lost host. The
+  guest may still reach others on its own host. The lost host's other Machines
+  keep their network until they recover too.
+- With `generation-fencing` the provider ends the lost host's
+  [generation](operations.md#a-recovery-that-waits-for-the-network), the name
+  that the host got at its last start. If the provider knows the host under
+  another one, it cuts off nothing and says so. The recovery then waits with
+  `Required` until an operator [confirms that the host is
+  off](operations.md#confirming-that-a-lost-host-is-off), and goes on with
+  `NotRequired`.
+
+evpn withdraws the routes, but does not stop a host from sending ([The cell
+PoC](poc.md#known-limitations)).
 
 The loss of a whole cell (`CellLost`) waits for no cut: the operator's
 [confirmation of its exclusion](#execution-authority-and-a-cells-loss)
 stands for it, and the Fence says so. Nor does the `Manual` Fence of a host
 that is not known to be lost. For a lost host it waits as any other.
 
-A host that a provider cut off is not Ready for that provider until its
-fence ends: it takes no new Machine that needs the provider, even once it is
-back. When the fence ends is the provider's to say.
+A provider may refuse a host that it cut off as a whole: such a host is not Ready
+for that provider and takes no new Machine that needs it. When that ends is the
+provider's to say.
 
 ### A provider that serves cells directly
 

@@ -43,7 +43,7 @@ func yes() bool { return true }
 // calls are the methods a cell may call, by service.
 var calls = map[string][]string{
 	volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName:   {"AssessHosts", "AuthorizeHost", "Fence", "Publish", "Unpublish"},
-	networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName: {"AssessHosts", "Commit", "Fence", "Unfence", "Withdraw"},
+	networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName: {"AssessHosts", "Commit", "Fence", "Withdraw"},
 }
 
 // each calls do for every method of both runtimes, with a request that names a
@@ -198,8 +198,8 @@ func TestEveryAddressOfACell(t *testing.T) {
 			}
 		}
 	})
-	if n != 5 {
-		t.Errorf("%d fields hold addresses, want 5", n)
+	if n != 4 {
+		t.Errorf("%d fields hold addresses, want 4", n)
 	}
 }
 
@@ -228,8 +228,6 @@ func TestAddressesOfOneHost(t *testing.T) {
 				r.Addresses = addresses(count)
 			case *volumeruntimev1alpha1.FenceRequest:
 				r.HostAddresses = addresses(count)
-			case *networkruntimev1alpha1.FenceRequest:
-				r.HostAddresses = addresses(count)
 			default:
 				return
 			}
@@ -241,8 +239,8 @@ func TestAddressesOfOneHost(t *testing.T) {
 			}
 		}
 	})
-	if n != 2*5 {
-		t.Errorf("%d calls with addresses, want 10", n)
+	if n != 2*4 {
+		t.Errorf("%d calls with addresses, want 8", n)
 	}
 }
 

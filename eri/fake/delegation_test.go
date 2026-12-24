@@ -148,70 +148,39 @@ func TestObserve(t *testing.T) {
 func TestDelegatedAddressFences(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	c := newVolume(t, f)
-	nf := fake.NewNetworkRuntime()
-	nc := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, nf.Register))
-	type backend struct {
-		name     string
-		delegate func() error
-		fence    func(upTo int64, addr string, ref *corev1alpha1.DelegationRef) error
-		unfence  func(ref *corev1alpha1.DelegationRef) error
-		standing func() []string
+	fence := func(upTo int64, addr string, ref *corev1alpha1.DelegationRef) error {
+		_, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: upTo, HostAddresses: []string{addr}, Delegation: ref})
+		return err
 	}
-	for _, b := range []backend{
-		{
-			"volume",
-			func() error { _, err := c.Delegate(t.Context(), delegateVol); return err },
-			func(upTo int64, addr string, ref *corev1alpha1.DelegationRef) error {
-				_, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: upTo, HostAddresses: []string{addr}, Delegation: ref})
-				return err
-			},
-			func(ref *corev1alpha1.DelegationRef) error {
-				_, err := c.Unfence(t.Context(), &volumeruntimev1alpha1.UnfenceRequest{VolumeId: "vol", Delegation: ref})
-				return err
-			},
-			func() []string { return f.StandingHostAddresses("vol") },
-		},
-		{
-			"network",
-			func() error { _, err := nc.Delegate(t.Context(), delegateNIC); return err },
-			func(upTo int64, addr string, ref *corev1alpha1.DelegationRef) error {
-				_, err := nc.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: nic, UpToEpoch: upTo, HostAddresses: []string{addr}, Delegation: ref})
-				return err
-			},
-			func(ref *corev1alpha1.DelegationRef) error {
-				_, err := nc.Unfence(t.Context(), &networkruntimev1alpha1.UnfenceRequest{Subject: nic, Delegation: ref})
-				return err
-			},
-			func() []string { return nf.StandingHostAddresses(nic) },
-		},
-	} {
-		t.Run(b.name, func(t *testing.T) {
-			ok := func(err error) {
-				t.Helper()
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			expect := func(what string, want ...string) {
-				t.Helper()
-				if got := b.standing(); !slices.Equal(got, want) {
-					t.Fatalf("%s: addresses %v are fenced, want %v", what, got, want)
-				}
-			}
-			ok(b.fence(5, "central", nil))
-			ok(b.delegate())
-			ok(b.fence(10, "below", cellRef))
-			expectErr(t, b.fence(20, "above", cellRef), codes.FailedPrecondition, eristatus.ReasonDelegatedRangeExceeded, "a cell's Fence of its whole range")
-			expectErr(t, b.fence(15, "short", nil), codes.FailedPrecondition, eristatus.ReasonDelegatedRangeNotCovered, "central's Fence short of the end")
-			expect("after Fences that changed nothing", "central")
-			ok(b.fence(11, "cell", cellRef))
-			expect("after the cell's Fence", "cell", "central")
-			ok(b.unfence(cellRef))
-			expect("after the cell's Unfence", "central")
-			ok(b.unfence(nil))
-			expect("after central's Unfence")
-		})
+	unfence := func(ref *corev1alpha1.DelegationRef) error {
+		_, err := c.Unfence(t.Context(), &volumeruntimev1alpha1.UnfenceRequest{VolumeId: "vol", Delegation: ref})
+		return err
 	}
+	ok := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(what string, want ...string) {
+		t.Helper()
+		if got := f.StandingHostAddresses("vol"); !slices.Equal(got, want) {
+			t.Fatalf("%s: addresses %v are fenced, want %v", what, got, want)
+		}
+	}
+	ok(fence(5, "central", nil))
+	_, err := c.Delegate(t.Context(), delegateVol)
+	ok(err)
+	ok(fence(10, "below", cellRef))
+	expectErr(t, fence(20, "above", cellRef), codes.FailedPrecondition, eristatus.ReasonDelegatedRangeExceeded, "a cell's Fence of its whole range")
+	expectErr(t, fence(15, "short", nil), codes.FailedPrecondition, eristatus.ReasonDelegatedRangeNotCovered, "central's Fence short of the end")
+	expect("after Fences that changed nothing", "central")
+	ok(fence(11, "cell", cellRef))
+	expect("after the cell's Fence", "cell", "central")
+	ok(unfence(cellRef))
+	expect("after the cell's Unfence", "central")
+	ok(unfence(nil))
+	expect("after central's Unfence")
 }
 
 // TestAssessedHostsPerCell: hosts are kept per cell, a cell's call names no

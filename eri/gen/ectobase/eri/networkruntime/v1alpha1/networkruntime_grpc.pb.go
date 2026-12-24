@@ -27,7 +27,6 @@ const (
 	NetworkRuntime_Withdraw_FullMethodName    = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Withdraw"
 	NetworkRuntime_Promote_FullMethodName     = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Promote"
 	NetworkRuntime_Fence_FullMethodName       = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Fence"
-	NetworkRuntime_Unfence_FullMethodName     = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/Unfence"
 	NetworkRuntime_AssessHosts_FullMethodName = "/ectobase.eri.networkruntime.v1alpha1.NetworkRuntime/AssessHosts"
 )
 
@@ -85,10 +84,6 @@ type NetworkRuntimeClient interface {
 	// call that relies on it there. A provider may cut off more at once, but no caller
 	// may count on it.
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
-	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
-	// subject. It never lowers its fence watermark: an epoch once fenced stays
-	// fenced.
-	Unfence(ctx context.Context, in *UnfenceRequest, opts ...grpc.CallOption) (*UnfenceResponse, error)
 	// AssessHosts reports the provider's readiness and fence integrity for
 	// each host incarnation (core.HostReadiness; added for provider
 	// readiness, additive). Unimplemented leaves every report unassessed,
@@ -148,16 +143,6 @@ func (c *networkRuntimeClient) Fence(ctx context.Context, in *FenceRequest, opts
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(FenceResponse)
 	err := c.cc.Invoke(ctx, NetworkRuntime_Fence_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *networkRuntimeClient) Unfence(ctx context.Context, in *UnfenceRequest, opts ...grpc.CallOption) (*UnfenceResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(UnfenceResponse)
-	err := c.cc.Invoke(ctx, NetworkRuntime_Unfence_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -228,10 +213,6 @@ type NetworkRuntimeServer interface {
 	// call that relies on it there. A provider may cut off more at once, but no caller
 	// may count on it.
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
-	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
-	// subject. It never lowers its fence watermark: an epoch once fenced stays
-	// fenced.
-	Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error)
 	// AssessHosts reports the provider's readiness and fence integrity for
 	// each host incarnation (core.HostReadiness; added for provider
 	// readiness, additive). Unimplemented leaves every report unassessed,
@@ -261,9 +242,6 @@ func (UnimplementedNetworkRuntimeServer) Promote(context.Context, *PromoteReques
 }
 func (UnimplementedNetworkRuntimeServer) Fence(context.Context, *FenceRequest) (*FenceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Fence not implemented")
-}
-func (UnimplementedNetworkRuntimeServer) Unfence(context.Context, *UnfenceRequest) (*UnfenceResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Unfence not implemented")
 }
 func (UnimplementedNetworkRuntimeServer) AssessHosts(context.Context, *AssessHostsRequest) (*AssessHostsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AssessHosts not implemented")
@@ -379,24 +357,6 @@ func _NetworkRuntime_Fence_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
-func _NetworkRuntime_Unfence_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(UnfenceRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(NetworkRuntimeServer).Unfence(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: NetworkRuntime_Unfence_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(NetworkRuntimeServer).Unfence(ctx, req.(*UnfenceRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _NetworkRuntime_AssessHosts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(AssessHostsRequest)
 	if err := dec(in); err != nil {
@@ -441,10 +401,6 @@ var NetworkRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Fence",
 			Handler:    _NetworkRuntime_Fence_Handler,
-		},
-		{
-			MethodName: "Unfence",
-			Handler:    _NetworkRuntime_Unfence_Handler,
 		},
 		{
 			MethodName: "AssessHosts",

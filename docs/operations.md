@@ -487,37 +487,38 @@ in its memory.
 ## A recovery that waits for the network
 
 A lost host's Machine whose interface requires host fencing recovers only
-after the network provider cut the host off. Otherwise the Machine shows
-`Recovery=False/FenceFailed` with `the lost host was not cut off at the
-network`, and the cause:
+after the network provider cut its interfaces off from the network there.
+Otherwise the Machine shows `Recovery=False/FenceFailed` with `its interfaces
+were not cut off from the network on the lost host`, and the cause:
 
-- **`does not declare address-fencing or generation-fencing`**: the recovery
-  goes on once the provider declares `eri.ectobase.dev/address-fencing` or
+- **`declares neither subject-fencing nor generation-fencing`**: the recovery
+  goes on once the provider declares `eri.ectobase.dev/subject-fencing` or
   `eri.ectobase.dev/generation-fencing` again.
-- **`names no address of the host`**: the host reported no storage address,
-  or a host that is not lost reports the same one. The Fence keeps the
-  addresses it was created with, so only [your
-  confirmation](#confirming-that-a-lost-host-is-off) helps. Correct the
-  hosts' `--storage-address` as well.
-- **`missed it`**: the provider knows the host by none of the Fence's
-  addresses, or its record has the host under another generation; the
-  message lists what the Fence names and gives the provider's reason. For
-  evpn, check that the host's VTEP address is among the addresses. The same
-  confirmation helps, and the same correction.
+- **`names no host whose generation is over`**: the provider cuts the
+  interfaces off by the host's generation, the name that a host takes at each
+  start, and the Fence names no host with one. Only [your
+  confirmation](#confirming-that-a-lost-host-is-off) helps.
+- **`missed it`**: the provider's record has the host under another generation;
+  the message lists what the Fence names and gives the provider's reason. The
+  same confirmation helps.
 
 A change of the class does not help: the interface keeps the policy it was
 created with.
 
-`Enforced` does not prove that the network cut the host off: the class may
-not require it, or you confirmed the exclusion. The message of the network
-provider's entry in the Fence's status says whether it did:
+A Fence is about one Machine. With `subject-fencing` the host's other Machines
+keep the network until they are fenced themselves, so a host that is lost but
+still runs may go on serving them.
+
+`Enforced` does not prove that the interfaces were cut off on the lost host: the
+class may not require it, or you confirmed the exclusion. The message of the
+network provider's entry in the Fence's status says whether they were:
 
 ```sh
 kubectl -n <namespace> get fence <machine>.e<epoch> -o yaml
 ```
 
-The host that was cut off takes no new Machine that needs the provider until
-the provider's fence of it ends, even once it is back:
+A provider may fence the host as a whole. Such a host takes no new Machine that
+needs the provider until that fence ends, even once it is back:
 `HostScheduled=False/ProviderIneligible` names the provider, with
 `OutstandingHostFence` as its reason. The provider's operations guide says
 when a fence ends.

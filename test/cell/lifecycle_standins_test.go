@@ -43,7 +43,6 @@ import (
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/pkg/networkprovider"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -117,7 +116,7 @@ type labMachine struct {
 	// answers are the refusals of the backends, by reason, but for epochs that
 	// have a Fence.
 	answers map[string]int
-	// standing are the network's Fences that were enforced and not lifted.
+	// standing are the network's Fences that were enforced and not let go.
 	standing map[types.UID]*runtimev1alpha1.Fence
 	lifted   []string
 }
@@ -614,8 +613,8 @@ func (m *labMachine) addressOf(ctx context.Context, host runtimev1alpha1.HostRef
 	return obj.Status.Addresses[:1]
 }
 
-// networkPass is the network library's: it commits, withdraws, fences, and
-// lifts a Fence that was let go or deleted.
+// networkPass is the network library's: it commits, withdraws and fences. It also
+// checks each Fence as it is let go or deleted.
 func (m *labMachine) networkPass(ctx context.Context) {
 	GinkgoHelper()
 	if m.away[evpn] {
@@ -650,37 +649,27 @@ func (m *labMachine) networkPass(ctx context.Context) {
 	}
 
 	fences := m.fences(ctx)
-	cutOff := func(f *runtimev1alpha1.Fence) {
-		for _, n := range f.Spec.Network.Plugins[0].Interfaces {
-			_, err := m.networks.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: m.nic(n), UpToEpoch: f.Spec.Network.UpToEpoch,
-				Reason: string(f.Spec.Reason), HostAddresses: f.Spec.HostAddresses, Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
-			Expect(over(err)).To(BeTrue(), "%v", err)
-		}
-	}
 	for _, f := range fences {
 		if f.Spec.Network == nil || runtimev1alpha1.EnforcerStatus(f, evpn) != nil {
 			continue
 		}
 		Expect(f.Finalizers).To(ContainElement(lifecycle.FinalizerRelease), "a Fence is held from its create on")
-		cutOff(f)
+		for _, n := range f.Spec.Network.Plugins[0].Interfaces {
+			_, err := m.networks.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: m.nic(n), UpToEpoch: f.Spec.Network.UpToEpoch,
+				Reason: string(f.Spec.Reason), Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
+			Expect(over(err)).To(BeTrue(), "%v", err)
+		}
 		m.standing[f.UID] = f
 		m.enforced(ctx, m.evpn, f, evpn)
 	}
 	for uid, f := range maps.Clone(m.standing) {
 		i := slices.IndexFunc(fences, func(o *runtimev1alpha1.Fence) bool { return o.UID == uid })
-		if i >= 0 && !networkprovider.LetGo(fences[i]) {
+		if i >= 0 && fences[i].DeletionTimestamp.IsZero() && (controllerutil.ContainsFinalizer(fences[i], lifecycle.FinalizerRelease) || !lifecycle.Complete(fences[i])) {
 			continue
 		}
 		m.mayLift(ctx, f)
 		delete(m.standing, uid)
 		m.lifted = append(m.lifted, f.Name)
-		for _, n := range f.Spec.Network.Plugins[0].Interfaces {
-			_, err := m.networks.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: m.nic(n), Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
-			Expect(over(err)).To(BeTrue(), "%v", err)
-		}
-		for _, o := range m.standing {
-			cutOff(o) // Unfence ends every address fence of the subject
-		}
 	}
 }
 

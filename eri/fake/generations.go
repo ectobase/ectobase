@@ -189,11 +189,12 @@ func (f *VolumeRuntime) FenceByGeneration(g *Generations) {
 	f.SetCapability(capability.GenerationFencing, "true")
 }
 
-// FenceByGeneration is VolumeRuntime.FenceByGeneration.
+// FenceByGeneration is VolumeRuntime.FenceByGeneration. The fake no longer declares
+// subject-fencing then.
 func (f *NetworkRuntime) FenceByGeneration(g *Generations) {
 	f.generations = g
 	f.SetCapability(capability.GenerationFencing, "true")
-	f.SetCapability(capability.AddressFencing, "")
+	f.SetCapability(capability.SubjectFencing, "")
 }
 
 // withoutGeneration is host as a provider without the capability reads it.

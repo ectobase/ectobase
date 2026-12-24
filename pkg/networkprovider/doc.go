@@ -11,8 +11,8 @@
 //     the broker), every resync, and promotes a migration target that turned
 //     Active
 //   - it withdraws a grant, and has the provider release it, as it goes
-//   - it enforces the Fences that name its plugin, per interface subject, and
-//     unfences them once the lifecycle controller let them go
+//   - it enforces the Fences that name its plugin, per interface subject; what
+//     it fenced stays fenced for good
 //   - it prepares a base grant and delegates its epochs to the assignment's cell
 //     with the stored context (Delegate), and ends the delegation with the
 //     grant's release or a Fence of the whole range, if the backend declares
@@ -22,7 +22,7 @@
 //
 // With Options.Cells it also serves each of those cells straight from its API:
 // it commits and withdraws the grants of the cell's own executions, with the
-// base grant's context, enforces and lifts their Fences, and reports on the
+// base grant's context, enforces their Fences, and reports on the
 // cell's hosts. No Hook is called for them. The rest is as in
 // pkg/volumeprovider: connections that do not wait for each other, no outer
 // leader election that needs central, and every call through internal/cellconn.
@@ -55,8 +55,7 @@
 // apply, which RBAC does restrict by name), in the provider Lease namespace,
 // which must be central's --provider-lease-namespace; get its NetworkPlugin
 // and update its status subresource; get, list and watch
-// HostProviderStatuses and patch their status subresource; get Machines
-// (read past the cache, to decide whether a deleted Fence may be lifted). It
+// HostProviderStatuses and patch their status subresource. It
 // never writes a Fence's spec or metadata. Central's chart has the rights but
 // the Leases' as ClusterRole ectobase-network-provider.
 // In a cell the provider is system:provider:<plugin>, in the group
@@ -71,14 +70,20 @@
 // to. Restricting who may patch the pool copies' status (the computelets of
 // the pool, and the broker) is what guards it.
 //
-// A lost host's storage-network addresses go to the backend, with a Fence
-// or to be assessed, only if it declares eri.ectobase.dev/address-fencing.
-// A HostLost Fence that did not cut the host off, as the backend does not
-// declare it, the Fence names no address, or the backend answers that they
-// missed the host (FenceResponse.host_not_cut_off), is Failed while one of its
-// interfaces requires host fencing (NetworkAttachment.spec.hostFencing), and
-// Enforced, with a message that says so, when none does. A CellLost Fence is
-// Enforced either way: the operator confirmed the cell's exclusion. So is
-// a Manual one, the operator's order; it names the addresses if its host was
-// known to be lost.
+// A Fence cuts the Machine's interfaces off from the network on a lost host in one of
+// two ways, and the backend declares which: by the subject, whose holders lose their
+// way into the network wherever they are (eri.ectobase.dev/subject-fencing), or by the
+// end of the host's generation, which the Fence names
+// (eri.ectobase.dev/generation-fencing). Only the second reaches the host's other
+// Machines; with the first they keep the network until a Fence of their own. No Fence
+// carries a host's addresses. Only a backend with subject-fencing gets them to
+// assess a host, as it does not know the host by its generation.
+//
+// A HostLost Fence that did not cut the interfaces off there, as the backend declares neither,
+// or knows the host under another generation than the Fence names
+// (FenceResponse.host_not_cut_off), is Failed while one of its interfaces requires
+// host fencing (NetworkAttachment.spec.hostFencing), and Enforced, with a message
+// that says so, when none does. A CellLost Fence is Enforced either way: the
+// operator confirmed the cell's exclusion. So is a Manual one, the operator's order,
+// unless it names a host known to be lost.
 package networkprovider

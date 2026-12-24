@@ -32,7 +32,6 @@ var (
 	_ subject.GrantRequest     = (*networkruntimev1alpha1.PromoteRequest)(nil)
 	_ subject.ReleaseRequest   = (*networkruntimev1alpha1.WithdrawRequest)(nil)
 	_ subject.FenceRequest     = (*networkruntimev1alpha1.FenceRequest)(nil)
-	_ subject.UnfenceRequest   = (*networkruntimev1alpha1.UnfenceRequest)(nil)
 )
 
 const activeMode = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE

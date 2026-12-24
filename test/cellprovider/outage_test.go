@@ -131,7 +131,7 @@ var _ = Describe("connections that fail", func() {
 		for _, verb := range []string{"Delegate", "Publish", "AuthorizeHost", "Unpublish", "Fence"} {
 			b.volumes.DropAnswers(verb, 1)
 		}
-		for _, verb := range []string{"Delegate", "Commit", "Withdraw", "Fence", "Unfence"} {
+		for _, verb := range []string{"Delegate", "Commit", "Withdraw", "Fence"} {
 			b.network.DropAnswers(verb, 1)
 		}
 		c := newCentral(b)
@@ -144,7 +144,7 @@ var _ = Describe("connections that fail", func() {
 		siteA.letGo(f)
 		e.released()
 		for service, verbs := range map[string][]string{volumeRuntime: {"Delegate", "Publish", "AuthorizeHost", "Unpublish", "Fence"},
-			networkRuntime: {"Delegate", "Commit", "Withdraw", "Fence", "Unfence"}} {
+			networkRuntime: {"Delegate", "Commit", "Withdraw", "Fence"}} {
 			for _, verb := range verbs {
 				Eventually(func(g Gomega) {
 					sent := b.calls.of(service, verb)

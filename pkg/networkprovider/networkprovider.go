@@ -142,14 +142,14 @@ func newCentral(opts Options) (manager.Manager, error) {
 }
 
 // assess asks backend about hosts, with their addresses only if it fences by
-// them.
+// subject: such a backend holds a Commit's binding against them.
 func assess(opts Options, backend networkruntimev1alpha1.NetworkRuntimeClient) func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
 	return func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
 		by, err := hostFencingOf(ctx, opts.NetworkRuntime, opts.CallTimeout)
 		if err != nil {
 			return nil, err
 		}
-		if !by.addresses {
+		if !by.subjects {
 			for _, h := range hosts {
 				h.Addresses = nil
 			}

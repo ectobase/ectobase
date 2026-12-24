@@ -16,7 +16,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,7 +23,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
-	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -184,12 +182,6 @@ func (n *Network) ResumeAssessments() {
 		close(n.stalled)
 		n.stalled = nil
 	}
-}
-
-// FencedHostAddresses returns, sorted, the host addresses the backend was
-// given with the Fences of Machine machineUID's interface iface.
-func (n *Network) FencedHostAddresses(machineUID types.UID, iface string) []string {
-	return n.Backend.FencedHostAddresses(&corev1alpha1.NetworkSubject{MachineId: string(machineUID), Interface: iface})
 }
 
 // Fenced returns the Fence calls the backend accepted, in order.

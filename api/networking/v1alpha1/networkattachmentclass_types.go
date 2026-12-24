@@ -32,28 +32,26 @@ type CELSelector struct {
 }
 
 // HostFencing says whether the interfaces of a class need a network
-// provider that can cut off a lost host.
+// provider that can cut them off from the network on a lost host.
 type HostFencing string
 
 const (
-	// HostFencingRequired: only a plugin that declares address-fencing
-	// or generation-fencing
-	// (NetworkPlugin.status.capabilities) serves the class. A lost host is
-	// cut off at the network before its Machines run elsewhere; where it cannot
-	// be, automatic recovery waits for the operator.
+	// HostFencingRequired: only a plugin that declares subject-fencing or
+	// generation-fencing (NetworkPlugin.status.capabilities) serves the class. A Machine's
+	// interfaces are cut off from the network on the lost host before it runs
+	// elsewhere; where they cannot be, automatic recovery waits for the operator.
 	HostFencingRequired HostFencing = "Required"
 	// HostFencingNotRequired: any plugin serves the class. Machines are
-	// recovered though their lost host was not cut off (its plugin does not
-	// declare address-fencing, or its addresses are not known, or not the ones
-	// the provider knows it by): one that still runs may use
-	// the same addresses as the Machine recovered elsewhere.
+	// recovered though their interfaces were not cut off on the lost host (its plugin
+	// does not declare that it can, or knows the host under another generation): a host
+	// that still runs may use the same addresses as the Machine recovered elsewhere.
 	HostFencingNotRequired HostFencing = "NotRequired"
 )
 
 // NetworkAttachmentClassSpec says which network plugin realizes the
 // interfaces of the class, on which hosts, with which device kinds, and
-// whether they may migrate live and need a provider that can cut off a lost
-// host. A change of selectors, liveMigration, hostFencing or deviceKinds
+// whether they may migrate live and need a provider that can cut them off on
+// a lost host. A change of selectors, liveMigration, hostFencing or deviceKinds
 // affects only grants created after it: a grant pins them.
 type NetworkAttachmentClassSpec struct {
 	// Plugin is the plugin name hosts advertise (a DNS-1123 subdomain of
@@ -69,7 +67,7 @@ type NetworkAttachmentClassSpec struct {
 	LiveMigration bool `json:"liveMigration,omitempty"`
 	// HostFencing is Required or NotRequired; empty means Required: no grant
 	// of the class is created while its plugin does not declare
-	// address-fencing or generation-fencing.
+	// subject-fencing or generation-fencing.
 	// +optional
 	HostFencing HostFencing `json:"hostFencing,omitempty"`
 	// DeviceKinds restrict the device kinds; empty allows any kind the

@@ -74,10 +74,10 @@ var _ = Describe("a cell's own grants and Fences", func() {
 			Expect(ends(s.req)).To(BeNil(), "%s: %v", s.verb, s.req)
 		}
 		for _, verb := range []string{volumeRuntime + "/Publish", volumeRuntime + "/AuthorizeHost", volumeRuntime + "/Fence", volumeRuntime + "/Unpublish",
-			networkRuntime + "/Commit", networkRuntime + "/Fence", networkRuntime + "/Unfence", networkRuntime + "/Withdraw"} {
+			networkRuntime + "/Commit", networkRuntime + "/Fence", networkRuntime + "/Withdraw"} {
 			Expect(seen).To(HaveKey(verb))
 		}
-		Expect(seen).To(HaveLen(8), "no Delegate and no Promote")
+		Expect(seen).To(HaveLen(7), "no Delegate and no Promote")
 	})
 
 	It("never include a copy of central's: a base grant, or an undelegated Machine's grant", func() {
@@ -198,16 +198,15 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		}).Should(Succeed())
 		Expect(b.calls.of(volumeRuntime, "AuthorizeHost")).To(BeEmpty())
 
-		By("fenced: Failed, and nothing sent")
+		By("fenced: the volume's Failed, and nothing sent; the network's names no address")
 		siteB.lose(h)
 		f := e.fence()
-		for _, message := range siteB.entries(f, runtimev1alpha1.FenceEnforcerFailed) {
-			Expect(message).To(ContainSubstring(foreign))
-		}
-		Expect(b.calls.of("", "Fence")).To(BeEmpty())
+		Expect(entry(siteB.admin, f, runtimev1alpha1.VolumePoolEnforcer(b.pool), runtimev1alpha1.FenceEnforcerFailed)).To(ContainSubstring(foreign))
+		entry(siteB.admin, f, b.plugin, runtimev1alpha1.FenceEnforcerEnforced)
+		Expect(b.calls.of(volumeRuntime, "Fence")).To(BeEmpty())
 	})
 
-	It("fence a lost host's addresses, and end those fences with an Unfence that lowers no watermark", func() {
+	It("fence a lost host's disk at its addresses and its interface wherever it is, and end neither once the Fence is let go", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
 		b.start(newProxy(centralCfg, cut), reach(siteA)...)
@@ -222,12 +221,11 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		f := e.fence()
 		siteA.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
 		Expect(b.volumes.StandingHostAddresses(i.volume)).To(Equal([]string{address}))
-		Expect(b.network.StandingHostAddresses(i.subject())).To(Equal([]string{address}))
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(ContainSubstring("; its interfaces were cut off from the network"))
 
-		By("held: the address fence stands")
-		Consistently(func() []string { return b.network.StandingHostAddresses(i.subject()) }).WithTimeout(settle).Should(Equal([]string{address}))
+		By("the Fence let go: the fences stand")
 		siteA.letGo(f)
-		Eventually(func() []string { return b.network.StandingHostAddresses(i.subject()) }).Should(BeEmpty())
+		Consistently(func() []string { return b.volumes.StandingHostAddresses(i.volume) }).WithTimeout(settle).Should(Equal([]string{address}))
 		_, err := b.rawNetwork.Commit(ctx, &networkruntimev1alpha1.CommitRequest{AttachmentId: e.nicID(), Subject: i.subject(), Epoch: machGen + 1,
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep"), Context: []byte(i.context), Host: &corev1alpha1.HostIncarnation{Name: h.Name, Uid: string(h.UID)},
 			Delegation: &corev1alpha1.DelegationRef{AssignmentUid: i.assignment, CellUid: siteA.uid}})
@@ -246,9 +244,9 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		e.serving()
 		siteA.lose(h)
 		f := e.fence()
-		for name, message := range siteA.entries(f, runtimev1alpha1.FenceEnforcerFailed) {
-			Expect(message).To(ContainSubstring("annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed), name)
-		}
+		Expect(entry(siteA.admin, f, runtimev1alpha1.VolumePoolEnforcer(b.pool), runtimev1alpha1.FenceEnforcerFailed)).
+			To(ContainSubstring("annotate this Fence " + runtimev1alpha1.AnnotationHostExclusionConfirmed))
+		entry(siteA.admin, f, b.plugin, runtimev1alpha1.FenceEnforcerEnforced)
 
 		By("fenced all the same")
 		cell := &corev1alpha1.DelegationRef{AssignmentUid: i.assignment, CellUid: siteA.uid}

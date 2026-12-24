@@ -50,31 +50,24 @@ message GetInfoResponse {
   //     disk artifact (core's docs/oci-disk-artifact.md), named by
   //     VolumeSource.oci. A source of a kind not listed is refused with
   //     reason UNSUPPORTED; a VolumeRuntime without the key imports none.
-  //   eri.ectobase.dev/address-fencing: on a NetworkRuntime, "true" when its
-  //     Fence cuts off every client at a lost host's storage-network
-  //     addresses (FenceRequest.host_addresses), and says so when they were
-  //     not the host's (FenceResponse.host_not_cut_off), and AssessHosts
-  //     judges a host by them (core.HostTarget.addresses). Any other value,
-  //     or no key, is false: the addresses mean nothing to the provider.
   //   eri.ectobase.dev/generation-fencing: on a VolumeRuntime or
   //     NetworkRuntime, "true" when it ends the generation of a lost host
   //     (core.HostIncarnation): it records the generation of every binding,
   //     refuses one the provider has ended, gives nobody a volume or a network
   //     interface before the promise there is kept, and implements
   //     FenceRequest.lost_hosts and cell_lost, HostReadiness.generation_ended,
-  //     and on a VolumeRuntime unsure_reason and UnpublishResponse.excluded. It
-  //     then ignores host_addresses, so it does not declare address-fencing. All
-  //     endpoints of one backend declare the same. Any other value, or no key, is
-  //     false: the provider ignores all of these fields and a generation.
+  //     and on a VolumeRuntime unsure_reason and UnpublishResponse.excluded. A
+  //     VolumeRuntime then ignores FenceRequest.host_addresses. All endpoints of
+  //     one backend declare the same. Any other value, or no key, is false: the
+  //     provider ignores all of these fields and a generation.
   //   eri.ectobase.dev/subject-fencing: on a NetworkRuntime, "true" when its
   //     Fence needs no host to be named: after OK no attachment of the subject
   //     up to up_to_epoch has a way into the network any more, for good, on
   //     whatever host it is. Two things are excepted: a host that does not follow
   //     the backend keeps its last state until it is back
   //     (FenceResponse), and guests on the old holder's own host
-  //     may reach it there until it is detached. host_addresses, lost_hosts and
-  //     cell_lost mean nothing to it, unless it also declares the capability they
-  //     belong to. It gets the hosts' addresses (core.HostTarget.addresses), to
+  //     may reach it there until it is detached. lost_hosts and cell_lost mean
+  //     nothing to it, unless it also declares generation-fencing. It gets the hosts' addresses (core.HostTarget.addresses), to
   //     hold a Commit's binding against. Any other value, or no key, is false.
   //   eri.ectobase.dev/delegation: on a VolumeRuntime or NetworkRuntime,
   //     "true" when it implements Delegate and every rule of

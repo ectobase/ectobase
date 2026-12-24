@@ -78,10 +78,6 @@ const (
 	// and SafeRetryAttachVolume on a MachineRuntime, SafeRetryAttach on a
 	// NetworkPlugin, SafeRetryStage on a VolumePlugin.
 	SafeRetry = "eri.ectobase.dev/safe-retry"
-	// AddressFencing is "true" when a NetworkRuntime fences a lost host by
-	// its storage-network addresses, and assesses hosts by them. Any other
-	// value, or none, is false.
-	AddressFencing = "eri.ectobase.dev/address-fencing"
 	// SubjectFencing is "true" when OK to a NetworkRuntime's Fence says that no
 	// attachment of the subject up to the epoch has a way into the network any
 	// more, on whatever host it is, without a host being named. Any other value,

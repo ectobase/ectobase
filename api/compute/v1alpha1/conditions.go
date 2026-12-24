@@ -47,7 +47,7 @@ const (
 	ReasonProviderUnavailable = "ProviderUnavailable"
 	// ReasonHostFencingUnavailable: an interface has no grant to copy, its
 	// NetworkAttachmentClass requires host fencing (hostFencing), and the
-	// class's NetworkPlugin does not declare address-fencing. No grant of the
+	// class's NetworkPlugin cannot cut off a lost host (CutsOffHosts). No grant of the
 	// epoch is created or changed until it does, or the class changes.
 	ReasonHostFencingUnavailable = "HostFencingUnavailable"
 

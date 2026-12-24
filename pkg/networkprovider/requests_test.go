@@ -121,46 +121,34 @@ func TestWithdrawAndPromoteRequests(t *testing.T) {
 	}
 }
 
-func TestFenceAndUnfenceRequests(t *testing.T) {
+func TestFenceRequests(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
 		Epoch:  2,
 		Reason: runtimev1alpha1.FenceReasonHostLost,
 		Network: &runtimev1alpha1.FenceNetwork{
 			MachineUID: "m-web", UpToEpoch: 3, Interfaces: []string{"eth0", "eth1"},
 		},
-		HostAddresses: []string{"10.0.0.1"},
-		LostHosts:     []runtimev1alpha1.HostReference{{Name: "a", UID: "a-uid", Generation: "x"}},
-		CellLost:      true,
+		LostHosts: []runtimev1alpha1.HostReference{{Name: "a", UID: "a-uid", Generation: "x"}},
+		CellLost:  true,
 	}}
-	fences := FenceRequests(f, "evpn", true)
+	fences := FenceRequests(f, "evpn")
 	if len(fences) != 2 {
 		t.Fatalf("FenceRequests = %v, want one per interface", fences)
 	}
 	for i, iface := range []string{"eth0", "eth1"} {
 		want := &networkruntimev1alpha1.FenceRequest{
-			Subject:       &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface},
-			UpToEpoch:     3,
-			Reason:        "HostLost",
-			HostAddresses: []string{"10.0.0.1"},
-			LostHosts:     []*corev1alpha1.HostIncarnation{{Name: "a", Uid: "a-uid", Generation: "x"}},
-			CellLost:      true,
+			Subject:   &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface},
+			UpToEpoch: 3,
+			Reason:    "HostLost",
+			LostHosts: []*corev1alpha1.HostIncarnation{{Name: "a", Uid: "a-uid", Generation: "x"}},
+			CellLost:  true,
 		}
 		if !proto.Equal(fences[i], want) {
 			t.Errorf("FenceRequests[%d] = %v, want %v", i, fences[i], want)
 		}
 	}
-	for _, r := range FenceRequests(f, "evpn", false) {
-		if len(r.GetHostAddresses()) != 0 || len(r.GetLostHosts()) != 1 {
-			t.Errorf("a backend that fences by no address gets %v, want the lost host alone", r)
-		}
-	}
-	unfences := UnfenceRequests(f, "evpn")
-	if len(unfences) != 2 || unfences[1].GetSubject().GetInterface() != "eth1" || unfences[0].GetSubject().GetMachineId() != "m-web" {
-		t.Errorf("UnfenceRequests = %v", unfences)
-	}
-
 	f.Spec.Network = nil
-	if len(FenceRequests(f, "evpn", true)) != 0 || len(UnfenceRequests(f, "evpn")) != 0 {
+	if len(FenceRequests(f, "evpn")) != 0 {
 		t.Error("a Fence without a network part fences no interface")
 	}
 }
@@ -177,13 +165,8 @@ func TestFenceRequestsOfAPlugin(t *testing.T) {
 	}}
 	interfaces := func(plugin string) []string {
 		var got []string
-		for _, r := range FenceRequests(f, plugin, false) {
+		for _, r := range FenceRequests(f, plugin) {
 			got = append(got, r.GetSubject().GetInterface())
-		}
-		for i, r := range UnfenceRequests(f, plugin) {
-			if r.GetSubject().GetInterface() != got[i] {
-				t.Errorf("plugin %s unfences %v, fences %v", plugin, r.GetSubject(), got)
-			}
 		}
 		return got
 	}

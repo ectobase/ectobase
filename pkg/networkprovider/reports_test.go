@@ -20,11 +20,11 @@ import (
 var _ = Describe("host reports", func() {
 	const assessCall = networkruntimev1alpha1.NetworkRuntime_AssessHosts_FullMethodName
 
-	DescribeTable("a host's addresses are given to be assessed only to a backend that declares address-fencing",
+	DescribeTable("a host's addresses are given to be assessed only to a backend that declares subject-fencing",
 		func(declared bool, want []string) {
 			b := newBackend()
 			if !declared {
-				delete(b.network.Capabilities, capability.AddressFencing)
+				delete(b.network.Capabilities, capability.SubjectFencing)
 			}
 			b.start()
 			plugin := &networkingv1alpha1.NetworkPlugin{}

@@ -30,12 +30,12 @@ import (
 var _ = Describe("NetworkPlugin status", func() {
 	It("reports the endpoint's capabilities, and keeps them through an outage, which changes only Ready", func() {
 		b := newBackend()
-		b.network.SetCapability(capability.AddressFencing, "true")
+		b.network.SetCapability(capability.SubjectFencing, "true")
 		b.start()
 		plugin := &networkingv1alpha1.NetworkPlugin{}
 		ready := func(g Gomega) metav1.ConditionStatus {
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
-			g.Expect(plugin.Status.Capabilities).To(Equal([]string{networkingv1alpha1.NetworkPluginCapabilityAddressFencing, networkingv1alpha1.NetworkPluginCapabilityDelegation}))
+			g.Expect(plugin.Status.Capabilities).To(Equal([]string{networkingv1alpha1.NetworkPluginCapabilitySubjectFencing, networkingv1alpha1.NetworkPluginCapabilityDelegation}))
 			c := meta.FindStatusCondition(plugin.Status.Conditions, networkingv1alpha1.ConditionNetworkPluginReady)
 			g.Expect(c).NotTo(BeNil())
 			return c.Status
@@ -47,7 +47,7 @@ var _ = Describe("NetworkPlugin status", func() {
 		Eventually(ready).Should(Equal(metav1.ConditionTrue))
 
 		By("an endpoint that no longer has the capability says so itself")
-		b.network.SetCapability(capability.AddressFencing, "")
+		b.network.SetCapability(capability.SubjectFencing, "")
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: b.plugin}, plugin)).To(Succeed())
 			g.Expect(plugin.Status.Capabilities).To(Equal([]string{networkingv1alpha1.NetworkPluginCapabilityDelegation}))

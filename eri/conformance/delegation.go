@@ -68,7 +68,7 @@ type fenceCall struct {
 }
 
 // delegable are a service's verbs on one subject. authorize is nil on a
-// service without AuthorizeHost.
+// service without AuthorizeHost, and unfence on one without Unfence.
 type delegable struct {
 	delegate                             func(context.Context, *corev1alpha1.Delegation) error
 	acquire, authorize, promote, release func(context.Context, grantCall) error
@@ -121,8 +121,10 @@ func (s delegationSuite) subject(t *testing.T) *delegated {
 			if err := d.fence(ctx, fenceCall{upTo: high}); err != nil {
 				return err
 			}
-			if err := d.unfence(ctx, nil); err != nil {
-				return err
+			if d.unfence != nil {
+				if err := d.unfence(ctx, nil); err != nil {
+					return err
+				}
 			}
 		}
 		for _, g := range d.given {
@@ -245,13 +247,16 @@ func (d *delegated) taking(c grantCall) []verb {
 }
 
 // every are the verbs of c's caller: taking, the release of c, a Fence up to
-// its epoch, and Unfence.
+// its epoch, and Unfence if the backend has it.
 func (d *delegated) every(c grantCall) []verb {
 	ctx := d.t.Context()
-	return append(d.taking(c),
+	verbs := append(d.taking(c),
 		verb{d.suite.releaseVerb, func() error { return d.release(ctx, c) }},
-		verb{"Fence", func() error { return d.fence(ctx, fenceCall{upTo: c.epoch, cell: c.cell}) }},
-		verb{"Unfence", func() error { return d.unfence(ctx, c.cell) }})
+		verb{"Fence", func() error { return d.fence(ctx, fenceCall{upTo: c.epoch, cell: c.cell}) }})
+	if d.unfence != nil {
+		verbs = append(verbs, verb{"Unfence", func() error { return d.unfence(ctx, c.cell) }})
+	}
+	return verbs
 }
 
 // expectRefused fails the test unless err is the refusal reason, with its code.
@@ -595,7 +600,9 @@ func cellRows(t *testing.T, s delegationSuite) {
 					expectOK(t, sub.release(t.Context(), c), rel+" "+when)
 				}
 			}
-			expectRefused(t, sub.unfence(t.Context(), ref(d)), eristatus.ReasonDelegationEnded, "Unfence "+when)
+			if sub.unfence != nil {
+				expectRefused(t, sub.unfence(t.Context(), ref(d)), eristatus.ReasonDelegationEnded, "Unfence "+when)
+			}
 			foreign := at(newDelegation(delegatedBase, delegatedEnd), 11)
 			for what, c := range map[string]grantCall{
 				"another attachment":             {id: foreign.id, epoch: 11, cell: ref(d)},
@@ -743,8 +750,10 @@ func cellRows(t *testing.T, s delegationSuite) {
 		expectRefused(t, sub.tryAcquire(at(d, 11)), eristatus.ReasonStaleEpoch, acq+" below the epoch of a released holder")
 		sub.mustFence(fenceCall{upTo: 13, cell: ref(d)})
 		expectRefused(t, sub.tryAcquire(at(d, 13)), eristatus.ReasonFenced, acq+" at the watermark")
-		expectOK(t, sub.unfence(t.Context(), ref(d)), "a cell's Unfence")
-		expectRefused(t, sub.tryAcquire(at(d, 13)), eristatus.ReasonFenced, acq+" at the watermark after a cell's Unfence")
+		if sub.unfence != nil {
+			expectOK(t, sub.unfence(t.Context(), ref(d)), "a cell's Unfence")
+			expectRefused(t, sub.tryAcquire(at(d, 13)), eristatus.ReasonFenced, acq+" at the watermark after a cell's Unfence")
+		}
 		sub.serves(at(d, 14), "above the watermark")
 	})
 
@@ -840,6 +849,9 @@ func centralRows(t *testing.T, s delegationSuite) {
 
 	t.Run("central's Unfence lowers no watermark of a delegated subject", func(t *testing.T) {
 		sub, _, d, _ := held(t)
+		if sub.unfence == nil {
+			t.Skip("the backend has no Unfence")
+		}
 		sub.mustFence(fenceCall{upTo: 11, cell: ref(d)})
 		expectOK(t, sub.unfence(t.Context(), nil), "central's Unfence")
 		expectRefused(t, sub.tryAcquire(at(d, 11)), eristatus.ReasonFenced, acq+" at the epoch the cell fenced")

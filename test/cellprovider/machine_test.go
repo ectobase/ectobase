@@ -352,8 +352,11 @@ func (e *execution) fence() *runtimev1alpha1.Fence {
 	if !hosteligibility.Lost(h) {
 		e.s.lose(h)
 	}
+	// The hostwatch ends its generation, as a Fence names no other host as lost.
+	writeStatus(e.s, e.s.manager, h, func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = testenv.GenerationOf(h.UID) })
+	ref := runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: testenv.GenerationOf(h.UID)}
 	writeStatus(e.s, e.s.manager, e.asg, func(a *runtimev1alpha1.MachineInstance) {
-		a.Status.Execution.FenceReason, a.Status.Execution.HostRef = runtimev1alpha1.FenceReasonHostLost, &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: testenv.GenerationOf(h.UID)}
+		a.Status.Execution.FenceReason, a.Status.Execution.HostRef = runtimev1alpha1.FenceReasonHostLost, &ref
 	})
 	r := e.record(e.k)
 	f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: e.inst.Name, Labels: e.labels(machGen + e.k), OwnerReferences: ownedBy(e.asg),
@@ -363,7 +366,7 @@ func (e *execution) fence() *runtimev1alpha1.Fence {
 			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(e.ids.machine), UpToEpoch: machGen + e.k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
 			Volumes:       r.Subjects.Volumes, Enforcers: []string{e.b.plugin, e.b.volumeEnforcer()},
 
-			HostExclusionRequired: true}}
+			LostHosts: []runtimev1alpha1.HostReference{ref}, HostExclusionRequired: true}}
 	Expect(e.s.manager.Create(ctx, f)).To(Succeed())
 	return f
 }
@@ -378,16 +381,24 @@ func (s *site) entries(f *runtimev1alpha1.Fence, phase runtimev1alpha1.FenceEnfo
 func entries(c client.Client, f *runtimev1alpha1.Fence, phase runtimev1alpha1.FenceEnforcerPhase) map[string]string {
 	GinkgoHelper()
 	messages := map[string]string{}
+	for _, name := range f.Spec.Enforcers {
+		messages[name] = entry(c, f, name, phase)
+	}
+	return messages
+}
+
+// entry waits until the enforcer name reported phase on f, and returns its message.
+func entry(c client.Client, f *runtimev1alpha1.Fence, name string, phase runtimev1alpha1.FenceEnforcerPhase) string {
+	GinkgoHelper()
+	var message string
 	Eventually(func(g Gomega) {
 		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
-		for _, name := range f.Spec.Enforcers {
-			e := runtimev1alpha1.EnforcerStatus(f, name)
-			g.Expect(e).NotTo(BeNil(), name)
-			g.Expect(e.Phase).To(Equal(phase), "%s: %s", name, e.Message)
-			messages[name] = e.Message
-		}
+		e := runtimev1alpha1.EnforcerStatus(f, name)
+		g.Expect(e).NotTo(BeNil(), name)
+		g.Expect(e.Phase).To(Equal(phase), "%s: %s", name, e.Message)
+		message = e.Message
 	}).Should(Succeed())
-	return messages
+	return message
 }
 
 // letGo has the cell complete f and let it go.

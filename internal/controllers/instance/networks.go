@@ -205,7 +205,7 @@ func (r *Reconciler) registered(ctx context.Context, obj client.Object, name str
 // MissingClass is an interface that has no grant to copy and whose
 // NetworkAttachmentClass does not exist, or, with Plugin set, names that
 // plugin, which no NetworkPlugin registers, or which is registered and does
-// not declare the address-fencing the class requires (Unfenced).
+// not declare a way to cut off a lost host, which the class requires (Unfenced).
 type MissingClass struct {
 	Interface string
 	Class     string
@@ -218,7 +218,7 @@ type MissingClass struct {
 // deleted before its first grant (or before it was re-added under another
 // class). A class whose plugin is not registered resolves none either: a
 // grant pins the registration's UID. Nor does a class that requires host
-// fencing while its plugin does not declare address-fencing. The Machine
+// fencing while its plugin declares no way to cut off a lost host. The Machine
 // shows it (see ClassNotFound) and waits for the class or the plugin.
 type ClassNotFoundError struct {
 	Missing []MissingClass

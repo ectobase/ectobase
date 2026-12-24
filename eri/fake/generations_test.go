@@ -257,11 +257,10 @@ func TestNetworkIssuesIdentities(t *testing.T) {
 }
 
 // TestGenerationsAreNotDeclaredByDefault: a fake is a provider without the
-// capability until it is told otherwise, and then it takes no addresses.
+// capability until it is told otherwise, and then it fences by that alone.
 func TestGenerationsAreNotDeclaredByDefault(t *testing.T) {
 	for _, declares := range []bool{false, true} {
 		f := fake.NewNetworkRuntime()
-		f.ShowAddressFences()
 		if declares {
 			f.FenceByGeneration(fake.NewGenerations())
 		}
@@ -273,8 +272,8 @@ func TestGenerationsAreNotDeclaredByDefault(t *testing.T) {
 		if got := caps[capability.GenerationFencing] == "true"; got != declares {
 			t.Fatalf("declares %s: %v, want %v", capability.GenerationFencing, got, declares)
 		}
-		if got := caps[capability.AddressFencing] == "true"; got == declares {
-			t.Fatalf("declares %s beside generations: %v", capability.AddressFencing, got)
+		if got := caps[capability.SubjectFencing] == "true"; got == declares {
+			t.Fatalf("declares %s beside generations: %v", capability.SubjectFencing, got)
 		}
 	}
 }

@@ -279,7 +279,7 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // for assignment_uid, which the backend compares with its record.
 //
 // A cell's call (Publish, AuthorizeHost, Commit, Unpublish, Withdraw, Fence,
-// Unfence) is answered by the subject's record, before any other rule:
+// a VolumeRuntime's Unfence) is answered by the subject's record, before any other rule:
 //   - no delegation on record: NOT_DELEGATED;
 //   - an active one of another cell or assignment: DELEGATED_TO_ANOTHER,
 //     without saying whose;
@@ -331,7 +331,7 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 //   - Unpublish or Withdraw with ends_delegation releases the subject
 //     (EndedDelegation).
 //
-// Unfence never lowers a watermark, of any subject, delegated or not, whoever
+// A VolumeRuntime's Unfence never lowers a watermark, delegated or not, whoever
 // calls: a delegation may have been ended before this backend recorded it. It
 // ends address fences only, and a cell's ends only those a Fence above
 // base_epoch set, never one of central's.
@@ -1409,9 +1409,9 @@ func (x *HostIncarnation) GetGeneration() string {
 }
 
 // HostTarget is a host incarnation a provider is asked to assess, with the
-// storage-network addresses a host-wide fence is judged against. A
-// NetworkRuntime gets addresses only if it declares
-// eri.ectobase.dev/address-fencing or eri.ectobase.dev/subject-fencing.
+// storage-network addresses it reports: a VolumeRuntime judges a host-wide fence
+// against them, a NetworkRuntime a Commit's binding. A NetworkRuntime gets them
+// only if it declares eri.ectobase.dev/subject-fencing.
 type HostTarget struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Host          *HostIncarnation       `protobuf:"bytes,1,opt,name=host,proto3" json:"host,omitempty"`

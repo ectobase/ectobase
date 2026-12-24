@@ -177,9 +177,9 @@ func mayRequire(f *runtimev1alpha1.Fence) bool {
 	return f.Spec.Reason != runtimev1alpha1.FenceReasonCellLost
 }
 
-// grow has the open Fence f say what was lost after it was made: a provider cuts off a
-// lost host as a whole only if the Fence names it, and waits for the host's exclusion
-// only if the Fence requires it. cut is what the Fence would say of its hosts if it were
+// grow has the open Fence f say what was lost after it was made: a provider ends the
+// generation of a lost host only if the Fence names it, and waits for the host's
+// exclusion only if the Fence requires it. cut is what the Fence would say of its hosts if it were
 // made now. A Fence takes further lost hosts, the requirement and the loss of the whole
 // cell, and nothing else (its validation). It reports whether f changed.
 func (r *Reconciler) grow(ctx context.Context, f *runtimev1alpha1.Fence, cut HostCut) (bool, error) {

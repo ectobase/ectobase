@@ -2120,7 +2120,7 @@ func schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref comm
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkAttachmentClassSpec says which network plugin realizes the interfaces of the class, on which hosts, with which device kinds, and whether they may migrate live and need a provider that can cut off a lost host. A change of selectors, liveMigration, hostFencing or deviceKinds affects only grants created after it: a grant pins them.",
+				Description: "NetworkAttachmentClassSpec says which network plugin realizes the interfaces of the class, on which hosts, with which device kinds, and whether they may migrate live and need a provider that can cut them off on a lost host. A change of selectors, liveMigration, hostFencing or deviceKinds affects only grants created after it: a grant pins them.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"plugin": {
@@ -2158,7 +2158,7 @@ func schema_ectobase_api_networking_v1alpha1_NetworkAttachmentClassSpec(ref comm
 					},
 					"hostFencing": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostFencing is Required or NotRequired; empty means Required: no grant of the class is created while its plugin does not declare address-fencing or generation-fencing.",
+							Description: "HostFencing is Required or NotRequired; empty means Required: no grant of the class is created while its plugin does not declare subject-fencing or generation-fencing.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -2345,7 +2345,7 @@ func schema_ectobase_api_networking_v1alpha1_NetworkPluginStatus(ref common.Refe
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Capabilities are what the plugin's NetworkRuntime supports, as it advertises it: address-fencing (NetworkPluginCapabilityAddressFencing) or generation-fencing, and delegation. They do not change with its readiness: one that cannot be reached keeps the last it advertised.",
+							Description: "Capabilities are what the plugin's NetworkRuntime supports, as it advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing) or generation-fencing, and delegation. They do not change with its readiness: one that cannot be reached keeps the last it advertised.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3813,7 +3813,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set when that host is lost as a whole: reason is HostLost or CellLost, or it is Manual and the instance showed its host's loss, or was on a Lost cell whose exclusion is confirmed, when the Fence was made. Every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for a live host (any other Manual Fence): fencing its addresses would cut off healthy workloads on it. Nor are they added for a host that is lost after the Fence was made: a provider with nothing but address-fencing then waits for an operator (HostExclusionRequired).",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set when that host is lost as a whole: reason is HostLost or CellLost, or it is Manual and the instance showed its host's loss, or was on a Lost cell whose exclusion is confirmed, when the Fence was made. A volume's enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A network's does not: no network fences by address. They are never set for a live host (any other Manual Fence): fencing its addresses would cut off healthy workloads on it. Nor are they added for a host that is lost after the Fence was made: a VolumeRuntime that fences by address alone then waits for an operator (HostExclusionRequired).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

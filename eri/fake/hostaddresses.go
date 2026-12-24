@@ -16,8 +16,8 @@ type addressFence struct {
 	upTo int64
 }
 
-// fencedAddresses are the host addresses the Fence calls of a backend fake
-// carried (FenceRequest host_addresses), by subject: all of them, and those no
+// fencedAddresses are the host addresses the Fence calls of a VolumeRuntime
+// carried (FenceRequest host_addresses), by volume: all of them, and those no
 // Unfence ended. A fake records them only: it has no clients at addresses to
 // cut off.
 type fencedAddresses struct {

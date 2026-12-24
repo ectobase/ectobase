@@ -46,7 +46,8 @@ type grants[S any] struct {
 	// handover, if the backend wants it, ends the active holder id at epoch
 	// before a Promote takes over from it.
 	handover func(t *testing.T, s S, id string, epoch int64) error
-	// fence and unfence run the backend tier's fence verbs.
+	// fence and unfence run the backend tier's fence verbs. unfence is nil for a
+	// backend without Unfence.
 	fence   func(t *testing.T, s S, upTo int64) error
 	unfence func(t *testing.T, s S) error
 }

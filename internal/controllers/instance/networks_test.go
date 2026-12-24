@@ -93,7 +93,7 @@ func TestNetworksReads(t *testing.T) {
 	}
 	fences := func(name string) client.Object {
 		p := plugin(name).(*networkingv1alpha1.NetworkPlugin)
-		p.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilityAddressFencing}
+		p.Status.Capabilities = []string{networkingv1alpha1.NetworkPluginCapabilitySubjectFencing}
 		return p
 	}
 	get := func(name string) string { return "get " + name }

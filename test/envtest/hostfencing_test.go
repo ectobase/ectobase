@@ -22,20 +22,20 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// A NetworkAttachmentClass's hostFencing, on a network plugin that does not
-// declare address-fencing: central's plugin evpn stops declaring it.
+// A NetworkAttachmentClass's hostFencing, on a network plugin that declares no way
+// to cut off a lost host: central's plugin evpn stops declaring subject-fencing.
 var _ = Describe("host fencing", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
-	addressFencing := func(declared bool) {
+	subjectFencing := func(declared bool) {
 		GinkgoHelper()
 		value, want := "", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityDelegation)
 		if declared {
-			value, want = "true", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityAddressFencing, networkingv1alpha1.NetworkPluginCapabilityDelegation)
+			value, want = "true", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityDelegation, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)
 		}
-		network.Backend.SetCapability(capability.AddressFencing, value)
+		network.Backend.SetCapability(capability.SubjectFencing, value)
 		Eventually(func(g Gomega) {
 			p := &networkingv1alpha1.NetworkPlugin{}
 			g.Expect(central.Get(ctx, client.ObjectKey{Name: network.Plugin}, p)).To(Succeed())
@@ -78,11 +78,11 @@ var _ = Describe("host fencing", func() {
 		held := func(g Gomega) {
 			e := networkEntry(g, m.Name+".e1")
 			g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
-			g.Expect(e.Message).To(And(ContainSubstring("the lost host was not cut off"), ContainSubstring("interface(s) eth0 require")))
+			g.Expect(e.Message).To(And(ContainSubstring("its interfaces were not cut off from the network on the lost host"), ContainSubstring("interface(s) eth0 require")))
 			c := condition(g, m, computev1alpha1.ConditionRecovery)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-			g.Expect(c.Message).To(ContainSubstring("does not declare address-fencing"))
+			g.Expect(c.Message).To(ContainSubstring("declares neither subject-fencing nor generation-fencing"))
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
@@ -96,11 +96,11 @@ var _ = Describe("host fencing", func() {
 	BeforeEach(func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "host-fencing-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(addressFencing, true)
+		DeferCleanup(subjectFencing, true)
 	})
 
-	It("recovers a Machine of a class that does not require it at the next epoch, and says that the lost host was not cut off", func() {
-		addressFencing(false)
+	It("recovers a Machine of a class that does not require it at the next epoch, and says that its interfaces were not cut off there", func() {
+		subjectFencing(false)
 		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "unfenced"},
 			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: network.Plugin, HostFencing: networkingv1alpha1.HostFencingNotRequired}}
 		Expect(central.Create(ctx, class)).To(Succeed())
@@ -119,8 +119,7 @@ var _ = Describe("host fencing", func() {
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
 		expectFenced(ns.Name, "unfenced.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(networkEntry(Default, "unfenced.e1").Message).To(And(
-			ContainSubstring("the lost host was not cut off"), ContainSubstring("does not declare address-fencing")))
-		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty())
+			ContainSubstring("its interfaces were not cut off from the network on the lost host"), ContainSubstring("declares neither subject-fencing nor generation-fencing")))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the storage is fenced as ever")
 		next := &runtimev1alpha1.NetworkAttachment{}
 		Expect(central.Get(ctx, key("unfenced.e2.eth0"), next)).To(Succeed())
@@ -138,16 +137,15 @@ var _ = Describe("host fencing", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "required", "small", vol, goldenOnly), 1)
 		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
-		addressFencing(false)
+		subjectFencing(false)
 		lostHost, back := waits(m)
 
-		By("the plugin declaring address-fencing again")
-		addressFencing(true)
+		By("the plugin declaring subject-fencing again")
+		subjectFencing(true)
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
 		expectFenced(ns.Name, "required.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		Expect(networkEntry(Default, "required.e1").Message).NotTo(ContainSubstring("not cut off"))
-		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(Equal(lostHost.storageAddresses))
+		Expect(networkEntry(Default, "required.e1").Message).To(ContainSubstring("; its interfaces were cut off from the network"))
 
 		back()
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).WithTimeout(30 * time.Second).Should(Succeed())
@@ -159,7 +157,7 @@ var _ = Describe("host fencing", func() {
 	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, deleting the Fence, and the confirmation", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "byhand", "small", vol, goldenOnly), 1)
-		addressFencing(false)
+		subjectFencing(false)
 		lostHost, back := waits(m)
 
 		Eventually(func(g Gomega) {
@@ -183,7 +181,7 @@ var _ = Describe("host fencing", func() {
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
 		expectFenced(ns.Name, "byhand.e1", runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the way out fences the storage as HostLost does")
-		Expect(networkEntry(Default, "byhand.e1").Message).To(ContainSubstring("the lost host was not cut off"), "its plugin still cannot")
+		Expect(networkEntry(Default, "byhand.e1").Message).To(ContainSubstring("its interfaces were not cut off from the network on the lost host"), "its plugin still cannot")
 
 		back()
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).WithTimeout(30 * time.Second).Should(Succeed())
@@ -192,7 +190,7 @@ var _ = Describe("host fencing", func() {
 	})
 
 	It("gives a Machine of a class that requires it no network until its plugin declares it, and runs it then", func() {
-		addressFencing(false)
+		subjectFencing(false)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := recoveryMachine(ns.Name, "late", "small", vol, goldenOnly)
 		Eventually(func(g Gomega) {
@@ -202,7 +200,7 @@ var _ = Describe("host fencing", func() {
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonHostFencingUnavailable))
 		}).Should(Succeed())
 
-		addressFencing(true)
+		subjectFencing(true)
 		m = waitRunning(m, 1)
 		Expect(condition(Default, m, computev1alpha1.ConditionNetworkReady)).To(BeNil())
 		releaseMachine(m, 1, golden, hosts)

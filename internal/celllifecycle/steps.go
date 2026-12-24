@@ -578,8 +578,7 @@ func (r *Reconciler) clear(ctx context.Context, s *state) (bool, error) {
 }
 
 // over: nothing needs f any more. The grants it covers are gone, and the next
-// execution exists or the assignment has nothing left. A provider then lifts
-// what it cut off by address; the epochs stay cut off.
+// execution exists or the assignment has nothing left. The epochs stay cut off.
 func (s *state) over(f *runtimev1alpha1.Fence) bool {
 	for _, g := range s.grants {
 		if g.ref.UID == f.Spec.AssignmentRef.UID && g.GetLabels()[runtimev1alpha1.LabelEpoch] == f.Labels[runtimev1alpha1.LabelEpoch] {

@@ -15,7 +15,7 @@ import (
 // NetworkPluginStatus is written by the plugin's provider.
 type NetworkPluginStatusApplyConfiguration struct {
 	// Capabilities are what the plugin's NetworkRuntime supports, as it
-	// advertises it: address-fencing (NetworkPluginCapabilityAddressFencing) or
+	// advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing) or
 	// generation-fencing, and delegation.
 	// They do not change with its readiness: one that cannot be reached keeps
 	// the last it advertised.

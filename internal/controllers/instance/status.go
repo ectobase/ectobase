@@ -326,7 +326,7 @@ func failed(conds []metav1.Condition, typ, reason string) *metav1.Condition {
 
 // ClassNotFound returns the Machine's NetworkReady condition while err names
 // interfaces that have no grant to copy and no NetworkAttachmentClass, or
-// one whose plugin is not registered or does not declare the address-fencing
+// one whose plugin is not registered or does not declare the host fencing
 // the class requires, naming each interface with its class and plugin. Its
 // reason is ClassNotFound if a class is missing, else NoProvider if a plugin
 // is, else HostFencingUnavailable. It goes before what the grants report (see
@@ -337,7 +337,7 @@ func ClassNotFound(err *ClassNotFoundError) *metav1.Condition {
 	for _, mc := range err.Missing {
 		switch {
 		case mc.Unfenced:
-			msgs = append(msgs, fmt.Sprintf("interface %s: NetworkAttachmentClass %q requires a plugin that can cut off a lost host, and NetworkPlugin %q does not declare address-fencing or generation-fencing (status.capabilities): "+
+			msgs = append(msgs, fmt.Sprintf("interface %s: NetworkAttachmentClass %q requires a plugin that can cut off a lost host, and NetworkPlugin %q declares neither subject-fencing nor generation-fencing (status.capabilities): "+
 				"have its provider declare it, use another class, or set the class's hostFencing to NotRequired to accept that a lost host is not cut off", mc.Interface, mc.Class, mc.Plugin))
 		case mc.Plugin != "":
 			plugin = true

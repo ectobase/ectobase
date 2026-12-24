@@ -91,7 +91,7 @@ var _ = Describe("network classes", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), class)).To(Succeed())
 		class.Spec.LiveMigration, class.Spec.Selectors, class.Spec.DeviceKinds = true, nil, nil
 		class.Spec.HostFencing = networkingv1alpha1.HostFencingRequired
-		testenv.SetAddressFencing(ctx, pluginProvider, "pin.test", true)
+		testenv.SetHostFencing(ctx, pluginProvider, "pin.test", true)
 		Expect(k8sClient.Update(ctx, class)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 		m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: class.Name}})
@@ -259,11 +259,11 @@ var _ = Describe("network classes", func() {
 		return class, pluginProvider
 	}
 
-	It("grants nothing of a class that requires host fencing until its plugin declares address-fencing, and then at once", func() {
+	It("grants nothing of a class that requires host fencing until its plugin declares that it can cut off a lost host, and then at once", func() {
 		_, pluginProvider := unfenced("unfenced.test")
 
 		By("the provider declaring it: the plugin's watch, not the retry after a minute, expands the Machine")
-		testenv.SetAddressFencing(ctx, pluginProvider, "unfenced.test", true)
+		testenv.SetHostFencing(ctx, pluginProvider, "unfenced.test", true)
 		na := &runtimev1alpha1.NetworkAttachment{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), na).Should(Succeed())
 		Expect(na.Spec.HostFencing).To(BeEmpty(), "the grant pins what the class says")
@@ -271,7 +271,7 @@ var _ = Describe("network classes", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
 	})
 
-	It("grants of a plugin without address-fencing once the class does not require host fencing", func() {
+	It("grants of a plugin that cannot cut off a lost host once the class does not require host fencing", func() {
 		class, _ := unfenced("optout.test")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), class)).To(Succeed())
 		class.Spec.HostFencing = networkingv1alpha1.HostFencingNotRequired

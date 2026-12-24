@@ -204,6 +204,7 @@ var _ = Describe("a lost host's generation", func() {
 	It("is named by a Fence that stands already, once it is lost and over, and what an enforcer did before does not count", func() {
 		network.HoldFence(key("web.e1"))
 		m := newMachine("small")
+		networkCutsOffNoHost()
 		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
 		annotate(m, "1")
 		Eventually(func(g Gomega) {
@@ -219,7 +220,7 @@ var _ = Describe("a lost host's generation", func() {
 			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(1)))
 		}).Should(Succeed())
 		network.ReleaseFence(key("web.e1"))
-		exclusionOpen(m, network.Plugin, "names no address")
+		exclusionOpen(m, network.Plugin, noWayToCutOff)
 		calls := 0
 		for _, r := range network.Fenced() {
 			if r.GetSubject().GetMachineId() == string(m.UID) {
@@ -238,6 +239,9 @@ var _ = Describe("a lost host's generation", func() {
 			backend.FailCall("Fence", "", status.Error(codes.Unavailable, "down"))
 			DeferCleanup(func() { backend.FailCall("Fence", "", nil) })
 			m := newMachineNamed("web", "small", func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = class })
+			if class == network.Plugin {
+				networkCutsOffNoHost()
+			}
 			_, err := backend.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
 				AttachmentId: "restored", Subject: &corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: "eth0"}, Epoch: 1,
 				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-a"),
@@ -261,7 +265,7 @@ var _ = Describe("a lost host's generation", func() {
 			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 		},
 		Entry("as the backend has another generation on record", func() *testnetwork.Network { return byName }, "missed it"),
-		Entry("as the plugin fences by addresses alone", func() *testnetwork.Network { return network }, "names no address"),
+		Entry("as the plugin declares no way to cut off a lost host", func() *testnetwork.Network { return network }, noWayToCutOff),
 	)
 
 	It("is waited for although the network confirms what it was asked before the loss", func() {
@@ -365,6 +369,7 @@ var _ = Describe("a lost host's generation", func() {
 	It("needs no second word of the operator on a Fence that waits for the host, once the whole cell is vouched for", func() {
 		m := newMachine("small") // whose class requires host fencing
 		placeAtHome("web.e1")
+		networkCutsOffNoHost()
 		requestRecoveryOn("web.e1", host(1))
 		Eventually(func(g Gomega) {
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFenceFailed))

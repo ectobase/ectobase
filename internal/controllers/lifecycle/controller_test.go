@@ -59,7 +59,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAdvancing))
 		}).Should(Succeed())
-		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(Equal([]string{hostAddress}), "the network provider got the lost host's address")
+		Expect(runtimev1alpha1.EnforcerStatus(fenceOf(Default, "web.e1"), "evpn").Message).To(ContainSubstring("; its interfaces were cut off from the network"))
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).
 			Should(Satisfy(apierrors.IsNotFound), "the fenced epoch is pruned")
@@ -477,7 +477,7 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
-		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(Equal([]string{hostAddress}), "the network provider got the lost host's address")
+		Expect(runtimev1alpha1.EnforcerStatus(fenceOf(Default, "web.e1"), "evpn").Message).To(ContainSubstring("; its interfaces were cut off from the network"))
 	})
 
 	It("recovers on the operator's annotation, and only from the epoch it names", func() {
@@ -497,7 +497,6 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
-		Expect(network.FencedHostAddresses(m.UID, "eth0")).To(BeEmpty())
 		Consistently(func(g Gomega) {
 			noFence(g, "web.e2")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "the annotation names an epoch the Machine left")
@@ -505,9 +504,10 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	DescribeTable("holds the recovery of a lost host the network cannot cut off, and lets the operator recover it by hand",
-		func(before func() []string, cause string) {
+		func(before func() []string) {
 			addresses := before()
 			m := newMachine("small") // of class evpn, which requires host fencing
+			networkCutsOffNoHost()
 			requestRecoveryOn("web.e1", host(1), addresses...)
 			held := func(g Gomega) {
 				e := runtimev1alpha1.EnforcerStatus(fenceOf(g, "web.e1"), "evpn")
@@ -516,7 +516,7 @@ var _ = Describe("lifecycle controller", func() {
 				c := recoveryOf(g, m)
 				g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-				g.Expect(c.Message).To(And(ContainSubstring("the lost host was not cut off"), ContainSubstring(cause)))
+				g.Expect(c.Message).To(And(ContainSubstring("its interfaces were not cut off from the network on the lost host"), ContainSubstring(noWayToCutOff)))
 				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 			}
 			Eventually(held).Should(Succeed())
@@ -541,11 +541,11 @@ var _ = Describe("lifecycle controller", func() {
 			runs("web.e2")
 			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
 		},
-		Entry("its host reported no address", func() []string { return nil }, "names no address"),
+		Entry("its host reported no address", func() []string { return nil }),
 		Entry("a host that is not lost reports its only address too", func() []string {
 			newMachineNamed("neighbour", "small")
 			asBroker("neighbour.e1", runtimeac.MachineInstanceStatus().WithHost(host(2)).WithHostAddresses(hostAddress))
 			return []string{hostAddress}
-		}, "names no address"),
+		}),
 	)
 })

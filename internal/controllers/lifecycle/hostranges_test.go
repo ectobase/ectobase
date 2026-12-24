@@ -49,6 +49,7 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 				Eventually(func(g Gomega) { fenceOf(g, "victim.e1") }).Should(Succeed())
 			}
 			m := on("web", "small", b)
+			networkCutsOffNoHost()
 			requestRecoveryOn("web.e1", host(2), address(1))
 			held := func(g Gomega) {
 				f := fenceOf(g, "web.e1")

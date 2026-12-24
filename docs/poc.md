@@ -132,7 +132,7 @@ down for 4.1 s.
   ([Provider readiness and placement](deployment.md#provider-readiness-and-placement)),
   a volume provider must implement `AuthorizeHost` and return no
   credential from `Publish`, and a network provider must declare
-  `eri.ectobase.dev/address-fencing` or
+  `eri.ectobase.dev/subject-fencing` or
   `eri.ectobase.dev/generation-fencing`, or its class must say
   `hostFencing: NotRequired`. Each provider's repository says which core
   it needs.
@@ -160,11 +160,11 @@ down for 4.1 s.
   providers' grants. A volume provider does not check that a grant is of
   its pool's present registration either: do not recreate a VolumePool that
   has volumes.
-- **A lost host is not always cut off at the network.** With
+- **A Machine is not always cut off from the network on its lost host.** With
   `hostFencing: NotRequired`, a lost host that still runs may use the same
   MAC and IP address as the recovered Machine
   ([Host fencing at the network](deployment.md#host-fencing-at-the-network)).
-- **evpn cuts a lost host off at the other hosts, not at itself.** After a
+- **evpn cuts a Machine's old interface off at the other hosts, not at the lost one itself.** After a
   Fence, every host that follows the fabric drops the frames of the fenced
   holder. A host that is itself cut off from its route reflectors keeps the
   state it had until it is back, and a stale route can stay at the

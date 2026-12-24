@@ -752,7 +752,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc: func(event.DeleteEvent) bool { return false },
 	})
 	// A NetworkPlugin's capabilities matter too: a class may wait for
-	// address-fencing.
+	// one.
 	registeredOrCapable := builder.WithPredicates(predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			old, ok := e.ObjectOld.(*networkingv1alpha1.NetworkPlugin)

@@ -361,12 +361,8 @@ func (n network) verbs(c networkruntimev1alpha1.NetworkRuntimeClient) delegable 
 			return err
 		},
 		fence: func(ctx context.Context, f fenceCall) error {
-			_, err := c.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: f.upTo, Reason: fenceReason(f), HostAddresses: f.addresses,
+			_, err := c.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: f.upTo, Reason: fenceReason(f),
 				Delegation: f.cell, EndsDelegation: f.ends})
-			return err
-		},
-		unfence: func(ctx context.Context, cell *corev1alpha1.DelegationRef) error {
-			_, err := c.Unfence(ctx, &networkruntimev1alpha1.UnfenceRequest{Subject: n.subject, Delegation: cell})
 			return err
 		},
 	}
@@ -383,10 +379,9 @@ func (n network) delegatedCommit(g grantCall) *networkruntimev1alpha1.CommitRequ
 
 func (s networkDelegation) rows(t *testing.T) {
 	var subject network
-	fencing := advertises(t, s.f.Dial, s.tm, capability.AddressFencing)
-	addressed := fencing || advertises(t, s.f.Dial, s.tm, capability.SubjectFencing)
+	addressed := advertises(t, s.f.Dial, s.tm, capability.SubjectFencing)
 	suite := delegationSuite{
-		dial: s.f.Dial, tm: s.tm, acquireVerb: "Commit", releaseVerb: "Withdraw", maxEpoch: s.f.MaxEpoch, restart: s.f.Restart, noAddressFences: !fencing,
+		dial: s.f.Dial, tm: s.tm, acquireVerb: "Commit", releaseVerb: "Withdraw", maxEpoch: s.f.MaxEpoch, restart: s.f.Restart, noAddressFences: true,
 		newSubject: func(t *testing.T) func(*testing.T) delegable {
 			t.Helper()
 			n := s.newNetwork(t)
@@ -532,8 +527,8 @@ func (s networkDelegation) rows(t *testing.T) {
 			held := at(d, 11)
 			sub.serves(held, "of the cell")
 			sub.restart()
-			// A host that is lost by now is fenced all the same.
-			sub.mustFence(fenceCall{upTo: 11, cell: ref(d), addresses: n.hosts[1].GetAddresses()})
+			// A subject is fenced all the same.
+			sub.mustFence(fenceCall{upTo: 11, cell: ref(d)})
 			sub.mustRelease(held)
 			expectCode(t, commit(t, req), codes.Unavailable, "a cell's Commit after a restart")
 			_, err := sub.assess(t.Context(), d.GetCellUid(), n.hosts[:]...)

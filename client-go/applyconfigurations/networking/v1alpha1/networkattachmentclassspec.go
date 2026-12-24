@@ -14,8 +14,8 @@ import (
 //
 // NetworkAttachmentClassSpec says which network plugin realizes the
 // interfaces of the class, on which hosts, with which device kinds, and
-// whether they may migrate live and need a provider that can cut off a lost
-// host. A change of selectors, liveMigration, hostFencing or deviceKinds
+// whether they may migrate live and need a provider that can cut them off on
+// a lost host. A change of selectors, liveMigration, hostFencing or deviceKinds
 // affects only grants created after it: a grant pins them.
 type NetworkAttachmentClassSpecApplyConfiguration struct {
 	// Plugin is the plugin name hosts advertise (a DNS-1123 subdomain of
@@ -28,7 +28,7 @@ type NetworkAttachmentClassSpecApplyConfiguration struct {
 	LiveMigration *bool `json:"liveMigration,omitempty"`
 	// HostFencing is Required or NotRequired; empty means Required: no grant
 	// of the class is created while its plugin does not declare
-	// address-fencing or generation-fencing.
+	// subject-fencing or generation-fencing.
 	HostFencing *networkingv1alpha1.HostFencing `json:"hostFencing,omitempty"`
 	// DeviceKinds restrict the device kinds; empty allows any kind the
 	// plugin and the host's MachineRuntime share.

@@ -55,8 +55,7 @@ func WithAssignment(ctx context.Context, uid types.UID) context.Context {
 // call made for a cell may say: the libraries' cell side holds no other
 // connection to the backend.
 //   - The call is one of those a cell makes: Publish, AuthorizeHost, Commit,
-//     Unpublish, Withdraw, Fence, a network's Unfence, AssessHosts and
-//     Identity's. Any other, a new one too, is refused: never Delegate.
+//     Unpublish, Withdraw, Fence, AssessHosts and Identity's. Any other, a new one too, is refused: never Delegate.
 //   - Every one of them that changes something carries the delegation:
 //     assignment_uid from the context (WithAssignment), cell_uid from cell,
 //     which is the process's configuration. Without either it is refused.
@@ -136,9 +135,7 @@ func (c *conn) asCell(ctx context.Context, method string, args any) (proto.Messa
 	case *networkruntimev1alpha1.WithdrawRequest:
 		to, ends = &r.Delegation, r.GetEndsDelegation()
 	case *networkruntimev1alpha1.FenceRequest:
-		to, ends, addresses, wrong = &r.Delegation, r.GetEndsDelegation(), r.GetHostAddresses(), wrongReason(r.GetReason())
-	case *networkruntimev1alpha1.UnfenceRequest:
-		to = &r.Delegation
+		to, ends, wrong = &r.Delegation, r.GetEndsDelegation(), wrongReason(r.GetReason())
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrNotACells, method)
 	}

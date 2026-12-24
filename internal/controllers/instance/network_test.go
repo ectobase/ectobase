@@ -133,7 +133,7 @@ func TestHostFencingUnavailable(t *testing.T) {
 		if c.Status != metav1.ConditionFalse || c.Reason != tc.want {
 			t.Errorf("ClassNotFound(%v) = %+v, want reason %s", tc.missing, c, tc.want)
 		}
-		for _, want := range []string{"interface eth0", `NetworkAttachmentClass "bridged"`, `NetworkPlugin "bridge.test" does not declare address-fencing`, "hostFencing to NotRequired"} {
+		for _, want := range []string{"interface eth0", `NetworkAttachmentClass "bridged"`, `NetworkPlugin "bridge.test" declares neither subject-fencing nor generation-fencing`, "hostFencing to NotRequired"} {
 			if !strings.Contains(c.Message, want) {
 				t.Errorf("message %q does not name %q", c.Message, want)
 			}

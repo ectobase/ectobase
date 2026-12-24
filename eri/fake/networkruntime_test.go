@@ -4,7 +4,6 @@
 package fake_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +20,6 @@ import (
 
 func TestNetworkRuntimeConformance(t *testing.T) {
 	f := fake.NewNetworkRuntime()
-	f.ShowAddressFences()
 	f.ReadBindings(func(binding []byte) string {
 		if address, ok := strings.CutPrefix(string(binding), "at/"); ok {
 			return address
@@ -47,7 +45,8 @@ func TestNetworkRuntimeConformance(t *testing.T) {
 func TestNetworkRuntimeConformanceWithoutDelegation(t *testing.T) {
 	f := fake.NewNetworkRuntime()
 	f.SetCapability(capability.Delegation, "")
-	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext})
+	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
+		Restart: func(*testing.T) { f.Restart() }})
 	expectClean(t, f)
 }
 
@@ -55,36 +54,17 @@ func TestNetworkRuntimeConformanceWithoutDelegation(t *testing.T) {
 // NetworkPlugin answers no binding passes the suite as it is.
 func TestNetworkRuntimeConformanceWithoutBindings(t *testing.T) {
 	f := fake.NewNetworkRuntime()
-	f.ShowAddressFences()
 	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
 		Restart: func(*testing.T) { f.Restart() }})
 	expectClean(t, f)
 }
 
-// TestNetworkRuntimeConformanceWithoutAddressFencing: the rows on addresses do
-// not run, and the others need none.
-func TestNetworkRuntimeConformanceWithoutAddressFencing(t *testing.T) {
+// TestNetworkRuntimeConformanceWithoutHostFencing: a provider that promises nothing
+// about a lost host, and is given no addresses, passes the rest.
+func TestNetworkRuntimeConformanceWithoutHostFencing(t *testing.T) {
 	f := fake.NewNetworkRuntime()
-	f.SetCapability(capability.AddressFencing, "")
+	f.SetCapability(capability.SubjectFencing, "")
 	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
-		Restart: func(*testing.T) { f.Restart() }})
-	expectClean(t, f)
-}
-
-// TestNetworkRuntimeConformanceWithSubjectFencing: a provider whose Fence needs
-// no host to be named, and which holds a cell's binding against its hosts'
-// addresses all the same.
-func TestNetworkRuntimeConformanceWithSubjectFencing(t *testing.T) {
-	f := fake.NewNetworkRuntime()
-	f.FenceBySubject()
-	f.ReadBindings(func(binding []byte) string {
-		address, _ := strings.CutPrefix(string(binding), "at/")
-		return address
-	})
-	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
-		BindingAt: func(_ *testing.T, _ *corev1alpha1.NetworkSubject, address string) []byte {
-			return []byte("at/" + address)
-		},
 		Restart: func(*testing.T) { f.Restart() }})
 	expectClean(t, f)
 }
@@ -167,62 +147,4 @@ func TestNetworkRuntimeFakeBinding(t *testing.T) {
 	if err := commit("a", []byte("elsewhere")); eristatus.Reason(err) != eristatus.ReasonConflict {
 		t.Fatalf("Commit with another binding: %v, want CONFLICT", err)
 	}
-}
-
-// TestNetworkRuntimeRecordsFencedHostAddresses: the fake records the host
-// addresses of every Fence of a subject.
-func TestNetworkRuntimeRecordsFencedHostAddresses(t *testing.T) {
-	f := fake.NewNetworkRuntime()
-	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
-	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
-	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 1, Reason: "Manual"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.FencedHostAddresses(subj); len(got) != 0 {
-		t.Fatalf("FencedHostAddresses after a Fence without addresses = %v, want none", got)
-	}
-	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{
-		Subject: subj, UpToEpoch: 2, Reason: "CellLost", HostAddresses: []string{"fd00::2", "10.0.0.1"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := f.FencedHostAddresses(subj), []string{"10.0.0.1", "fd00::2"}; !slices.Equal(got, want) {
-		t.Fatalf("FencedHostAddresses = %v, want %v", got, want)
-	}
-	if got := f.FencedHostAddresses(&corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth1"}); len(got) != 0 {
-		t.Fatalf("FencedHostAddresses of a subject never fenced = %v, want none", got)
-	}
-}
-
-// TestNetworkRuntimeMissHost: a Fence whose addresses miss the host says so,
-// and fences the subject all the same.
-func TestNetworkRuntimeMissHost(t *testing.T) {
-	f := fake.NewNetworkRuntime()
-	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
-	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
-	fence := func(want string, addresses ...string) {
-		t.Helper()
-		resp, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 1, Reason: "HostLost", HostAddresses: addresses})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := resp.GetHostNotCutOff(); got != want {
-			t.Fatalf("host_not_cut_off = %q, want %q", got, want)
-		}
-	}
-	if err := f.MissHost(subj, "it was at 10.0.0.9"); err != nil {
-		t.Fatal(err)
-	}
-	fence("it was at 10.0.0.9", "10.0.0.1")
-	fence("")
-	_, err := c.Commit(t.Context(), &networkruntimev1alpha1.CommitRequest{
-		AttachmentId: "a", Subject: subj, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
-	})
-	if eristatus.Reason(err) != eristatus.ReasonFenced {
-		t.Fatalf("Commit at the fenced epoch: %v, want FENCED", err)
-	}
-	if err := f.MissHost(subj, ""); err != nil {
-		t.Fatal(err)
-	}
-	fence("", "10.0.0.1")
 }

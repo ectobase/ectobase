@@ -85,7 +85,7 @@ func apiServiceDir() string {
 // fake NetworkPlugins report and their networkprovider serves.
 //
 // hostFencing is the class's: Required for a plugin whose provider the suite
-// runs and which declares address-fencing (testnetwork), NotRequired for one
+// runs and which declares subject-fencing (testnetwork), NotRequired for one
 // nobody serves, which declares nothing.
 func CreateNetworkClass(ctx context.Context, c client.Client, name, plugin string, hostFencing networkingv1alpha1.HostFencing) {
 	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &networkingv1alpha1.NetworkPlugin{

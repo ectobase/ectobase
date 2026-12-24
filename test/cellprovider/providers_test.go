@@ -18,7 +18,6 @@ import (
 	"k8s.io/client-go/rest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
@@ -53,7 +52,6 @@ func newBackends() *backends {
 	b := &backends{pool: "pool-" + id, plugin: "net-" + id, class: "class-" + id,
 		volumes: fake.NewVolumeRuntime(), network: fake.NewNetworkRuntime(), calls: &recorder{}, hooks: &hooks{}}
 	b.volumeConn, b.networkConn = fake.Serve(GinkgoT(), b.volumes.Register), fake.Serve(GinkgoT(), b.network.Register)
-	b.network.SetCapability(capability.AddressFencing, "true") // every Fence of a cell is of a lost host
 	b.rawVolumes = volumeruntimev1alpha1.NewVolumeRuntimeClient(b.volumeConn)
 	b.rawNetwork = networkruntimev1alpha1.NewNetworkRuntimeClient(b.networkConn)
 	return b

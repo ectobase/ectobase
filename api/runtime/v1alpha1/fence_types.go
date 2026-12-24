@@ -81,14 +81,14 @@ type FenceSpec struct {
 	// status.hostAddresses. They are set when that host is lost as a whole:
 	// reason is HostLost or CellLost, or it is Manual and the instance showed
 	// its host's loss, or was on a Lost cell whose exclusion is confirmed, when
-	// the Fence was made. Every enforcer passes them
+	// the Fence was made. A volume's enforcer passes them
 	// on (the ERI FenceRequest's host_addresses), so a backend that can cuts
-	// off every client at them, not only the fenced holders. A NetworkRuntime
-	// gets them only if it declares eri.ectobase.dev/address-fencing. They
+	// off every client at them, not only the fenced holders. A network's does not:
+	// no network fences by address. They
 	// are never set for a live host (any other Manual Fence): fencing its
 	// addresses would cut off healthy workloads on it. Nor are they added for a
-	// host that is lost after the Fence was made: a provider with nothing but
-	// address-fencing then waits for an operator (HostExclusionRequired).
+	// host that is lost after the Fence was made: a VolumeRuntime that fences by
+	// address alone then waits for an operator (HostExclusionRequired).
 	// +optional
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`

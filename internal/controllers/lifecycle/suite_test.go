@@ -32,6 +32,7 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
@@ -250,6 +251,25 @@ func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine
 		g.Expect(na.Status.Phase).NotTo(BeEmpty(), "the network provider constrained the grant, its liveMigration included")
 	}).Should(Succeed())
 	return m
+}
+
+// noWayToCutOff is what the network says of a Fence after networkCutsOffNoHost.
+const noWayToCutOff = "declares neither subject-fencing nor generation-fencing"
+
+// networkCutsOffNoHost has the plugin evpn declare no more that it can cut off a lost
+// host, until the end of the spec. A grant that exists keeps what its class asked for.
+func networkCutsOffNoHost() {
+	GinkgoHelper()
+	declares := func(value string, cuts bool) {
+		network.Backend.SetCapability(capability.SubjectFencing, value)
+		Eventually(func(g Gomega) {
+			p := &networkingv1alpha1.NetworkPlugin{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: network.Plugin}, p)).To(Succeed())
+			g.Expect(networkingv1alpha1.CutsOffHosts(p.Status.Capabilities)).To(Equal(cuts))
+		}).WithTimeout(time.Minute).Should(Succeed())
+	}
+	declares("", false)
+	DeferCleanup(declares, "true", true)
 }
 
 // asBroker applies status to the central instance name, as the broker
