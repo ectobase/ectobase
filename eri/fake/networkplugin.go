@@ -5,7 +5,6 @@ package fake
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -50,11 +49,7 @@ type NetworkPlugin struct {
 	// identity of its own (Generations.Identity). Attach puts it in the binding.
 	IssueIdentity func(generation string) (string, error)
 
-	mu sync.Mutex
-	// boot is the host's boot, another one after Reboot, and boots the host
-	// generations it attached under, each with its boot.
-	boot        string
-	boots       hostBoots
+	mu          sync.Mutex
 	tracker     *subject.Tracker
 	attachments map[string]*networkAttachment
 	released    map[string]released
@@ -77,8 +72,6 @@ func NewNetworkPlugin() *NetworkPlugin {
 		tracker:     subject.NewTracker(subject.NodeTier),
 		attachments: map[string]*networkAttachment{},
 		released:    map[string]released{},
-		boot:        rand.Text(),
-		boots:       hostBoots{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName},
@@ -114,13 +107,10 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 	}
 	f.await("Attach", req.GetAttachmentId())
 	f.mu.Lock()
-	err := f.boots.admit(req.GetHost(), f.boot)
-	if f.lost {
-		err = errNoRecords
-	}
+	lost := f.lost
 	f.mu.Unlock()
-	if err != nil {
-		return nil, err
+	if lost {
+		return nil, errNoRecords
 	}
 	if f.Authority != nil {
 		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), "", req.GetHost()); err != nil {
@@ -141,9 +131,6 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
-		return nil, err
-	}
 	binding := f.Binding(req.GetAttachmentId())
 	if f.IssueIdentity != nil {
 		identity, err := f.IssueIdentity(req.GetHost().GetGeneration())
@@ -242,7 +229,6 @@ func (f *NetworkPlugin) Detach(_ context.Context, req *networkpluginv1alpha1.Det
 func (f *NetworkPlugin) Reboot() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.boot = rand.Text()
 	clear(f.attachments)
 	if f.lost {
 		f.lost, f.released, f.tracker = false, map[string]released{}, subject.NewTracker(subject.NodeTier)

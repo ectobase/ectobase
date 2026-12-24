@@ -43,9 +43,9 @@ type NetworkPluginClient interface {
 	// Attach plumbs a device of one of the accepted kinds. If it can plumb
 	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
 	//
-	// The plugin records each host.generation with the boot it first attached
-	// under it in. Under a generation of another boot it answers
-	// STALE_HOST_INCARNATION.
+	// Core sends no Attach under a generation of an earlier boot of the host, and
+	// the plugin need not check it. host.generation is there for a provider that
+	// uses it, as one that gives every generation an identity of its own.
 	Attach(ctx context.Context, in *AttachRequest, opts ...grpc.CallOption) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
@@ -111,9 +111,9 @@ type NetworkPluginServer interface {
 	// Attach plumbs a device of one of the accepted kinds. If it can plumb
 	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
 	//
-	// The plugin records each host.generation with the boot it first attached
-	// under it in. Under a generation of another boot it answers
-	// STALE_HOST_INCARNATION.
+	// Core sends no Attach under a generation of an earlier boot of the host, and
+	// the plugin need not check it. host.generation is there for a provider that
+	// uses it, as one that gives every generation an identity of its own.
 	Attach(context.Context, *AttachRequest) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)

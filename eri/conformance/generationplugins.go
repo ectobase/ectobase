@@ -4,7 +4,6 @@
 package conformance
 
 import (
-	"bytes"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -261,32 +260,6 @@ func attachGenerationRows(t *testing.T, f NetworkPluginFixture, client func(*tes
 			f.Restart(t)
 		}
 	}
-
-	t.Run("G16: nothing is attached under a generation of an earlier boot", func(t *testing.T) {
-		if f.Reboot == nil {
-			t.Skip("NetworkPluginFixture.Reboot is not set")
-		}
-		x := restarted(host)
-		attached := on(t, x)
-		first, err := attach(t, attached)
-		expectOK(t, err, "Attach")
-		restart(t)
-		again, err := attach(t, attached)
-		expectOK(t, err, "the same Attach in the same boot")
-		if !bytes.Equal(first.GetBinding(), again.GetBinding()) {
-			t.Fatalf("the binding changed within a generation: %x, then %x", first.GetBinding(), again.GetBinding())
-		}
-		f.Reboot(t)
-		for _, req := range []*networkpluginv1alpha1.AttachRequest{on(t, x), attached} {
-			_, err := attach(t, req)
-			expectRefused(t, err, eristatus.ReasonStaleHostIncarnation, "Attach under a generation of the boot before")
-		}
-		for range 2 {
-			expectOK(t, detach(t, attached), "Detach under a generation of the boot before")
-		}
-		_, err = attach(t, on(t, restarted(x)))
-		expectOK(t, err, "Attach in the next generation")
-	})
 
 	for name, again := range map[string]func(*testing.T){"a restart": restart, "a reboot": f.Reboot} {
 		t.Run("G17: an Attach kept over "+name+" is not carried out once Detach is OK", func(t *testing.T) {

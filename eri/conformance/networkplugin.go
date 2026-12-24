@@ -206,6 +206,15 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 			f.Restart(t)
 			expectOK(t, detach(t, attached), "Detach again, after a restart")
 		}
+		if f.Reboot != nil {
+			left := attachReq(newNetwork(t), unique("att"), 1, active)
+			_, err := attach(t, left)
+			expectOK(t, err, "Attach")
+			f.Reboot(t)
+			for range 2 {
+				expectOK(t, detach(t, left), "Detach of an attachment of the boot before")
+			}
+		}
 	})
 
 	// A plugin without records may refuse, or go on; but its OK to a Detach has to be true.

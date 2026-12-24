@@ -73,6 +73,46 @@ func TestAnInstanceOfAnotherGenerationIsTerminated(t *testing.T) {
 	}
 }
 
+// TestAHostThatRestartedAttachesNothingUnderItsEarlierName: from the first moment of the
+// new boot on, while the Host still shows the name of the earlier one, and once the host has
+// taken another. The plugins of a network rely on it: they remember no names.
+func TestAHostThatRestartedAttachesNothingUnderItsEarlierName(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
+	nothing := func(when string) {
+		t.Helper()
+		if res, err := h.reconcile(t); err != nil {
+			t.Fatalf("%s: %+v, %v", when, res, err)
+		}
+		h.expectCalls(t, map[string]int{attachMethod: 0, stageMethod: 0, createMachine: 0})
+	}
+	// A new process: it knows no name before its first beat.
+	h.r.eps.setGeneration("", false)
+	if err := h.r.journal.TakeGeneration("x"); err != nil {
+		t.Fatal(err)
+	}
+	nothing("before the first beat")
+
+	var taken string
+	beat := &heartbeat{eps: h.r.eps, journal: h.r.journal, opts: Options{HostName: testHost, BootID: "boot-2"},
+		client: crfake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+				taken = *obj.(*runtimeac.HostApplyConfiguration).Status.HostGeneration.Name
+				h.hostView = func(host *runtimev1alpha1.Host) { host.Status.HostGeneration.Name = taken }
+				nothing("while the new name is on its way")
+				return nil
+			},
+		}).Build()}
+	host := runtimeac.Host(testHost).WithUID(types.UID(testHostUID)).WithResourceVersion("1").
+		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName("x").WithBootID("boot-1")))
+	if err := beat.ensureGeneration(t.Context(), host); err != nil || taken == "" || taken == "x" {
+		t.Fatalf("ensureGeneration: %v, took %q", err, taken)
+	}
+	nothing("under the new name")
+	if got := h.stateApplied(); got != runtimev1alpha1.InstanceStateTerminated {
+		t.Fatalf("state %s", got)
+	}
+}
+
 // TestAGenerationTakenWithoutAnAnswerIsNotOver: the host takes another generation
 // while it runs, as after a restore of the cell, and the answer is lost. An
 // instance bound under the new name by then is a healthy one.

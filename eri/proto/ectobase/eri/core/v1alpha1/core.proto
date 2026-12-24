@@ -281,8 +281,8 @@ message EmptyDisk {
 //     host, or none;
 //   - STALE_HOST_INCARNATION: it names this host's name with another UID
 //     (the host was replaced between the binding and the request), or with
-//     another generation; or the generation is one that the plugin first used
-//     in another boot of the host;
+//     another generation; or the generation is one that the VolumePlugin first
+//     used in another boot of the host;
 //   - PROVIDER_NOT_READY: the provider is not Ready for this incarnation;
 //   - INTEGRITY_INCIDENT: an open integrity incident of the provider covers
 //     the attachment's volume, this host with the provider, or the provider.
