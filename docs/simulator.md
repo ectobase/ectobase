@@ -82,7 +82,7 @@ A fault in a part that is not simulated returns `sim.ErrExternal`.
 
 A host or a cell that was declared lost does not return by itself. An operator returns it; [operations.md](operations.md) says how. `host start` and `cell join` do not do that.
 
-When central or a cell's connection comes back, it can take up to two minutes until all controllers go on, above all after a second interruption within two minutes. Kubernetes clients wait longer after each failed attempt, up to a minute, and may have to do that twice. Allow for it in a test.
+When central or a cell's connection comes back, it can take up to two minutes until all controllers go on, above all after a second interruption within two minutes. Kubernetes clients wait longer after each failed attempt, up to a minute, and may have to do that twice. The brokers do not: they are back within about 10 seconds. Allow for it in a test.
 
 ## The scenarios
 
