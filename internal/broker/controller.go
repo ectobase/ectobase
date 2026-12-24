@@ -5,6 +5,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 )
 
@@ -290,7 +292,8 @@ func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1a
 	}
 	for _, va := range grants.Volume {
 		keepVols.Insert(va.Name)
-		if deliver, err := r.deliverable(ctx, va, &runtimev1alpha1.VolumeAttachment{}, replicaUID); err != nil || !deliver {
+		copiedVA := &runtimev1alpha1.VolumeAttachment{}
+		if deliver, err := r.deliverable(ctx, va, copiedVA, replicaUID); err != nil || !deliver {
 			if err != nil {
 				return err
 			}
@@ -303,7 +306,15 @@ func (r *Reconciler) deliverGrants(ctx context.Context, inst, copied *runtimev1a
 		if err := r.applyVolumeGrant(ctx, obj, status); err != nil {
 			return fmt.Errorf("delivering volume attachment %s: %w", va.Name, err)
 		}
-		bound, err := r.committedBinding(ctx, va.Status.HostBinding, inst, host)
+		// What an earlier host said goes before the next binding, whose
+		// authorization needs it. A grant that changed enqueues the instance.
+		if err := r.carryStatements(ctx, va, copiedVA); ignoreGone(err) != nil {
+			unreflected = append(unreflected, err)
+			continue
+		} else if err != nil {
+			continue
+		}
+		bound, err := r.volumeBinding(ctx, va, inst, host)
 		if err != nil {
 			return err
 		}
@@ -348,6 +359,42 @@ func (r *Reconciler) committedBinding(ctx context.Context, shown *runtimev1alpha
 		return nil, nil
 	}
 	return NextHostBinding(shown, inst, live.Spec.HostRef), nil
+}
+
+// volumeBinding is committedBinding for the volume grant va, but nil until host,
+// the one the cache shows, holds va's copy: it is labelled for it, with the
+// computelet's finalizer, and its instance is still bound there, held and not
+// leaving, both read past the cache and in this order. Then the host sees the
+// copy when it releases the instance, and lets go of it.
+//
+// Only a recorded binding is authorized: from there on, the backend may wait for
+// the host's word that it let go, and a host that holds nothing would never say
+// it (M5 contracts, 13.13.4). The host scheduler's label enqueues the instance.
+func (r *Reconciler) volumeBinding(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance, host *runtimev1alpha1.HostReference) (*runtimev1alpha1.HostBinding, error) {
+	if NextHostBinding(va.Status.HostBinding, inst, host) == nil {
+		return nil, nil
+	}
+	copied, bound := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.MachineInstance{}
+	if err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(va), copied); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading the copy of %s live: %w", va.Name, err)
+	}
+	if copied.Labels[runtimev1alpha1.LabelCentralUID] != string(va.UID) || !binding.HeldFor(copied, *host) {
+		return nil, nil
+	}
+	if err := r.PoolReader.Get(ctx, client.ObjectKeyFromObject(inst), bound); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil // its deletion re-enqueues the instance
+		}
+		return nil, fmt.Errorf("reading the copy of %s live: %w", inst.Name, err)
+	}
+	if c := metav1.GetControllerOfNoCopy(copied); bound.Labels[runtimev1alpha1.LabelCentralUID] != string(inst.UID) || c == nil || c.UID != bound.UID ||
+		!binding.Holds(bound) || binding.Of(bound, true).State() != binding.Bound || *bound.Spec.HostRef != *host {
+		return nil, nil
+	}
+	return NextHostBinding(va.Status.HostBinding, inst, host), nil
 }
 
 // deliverable reports whether the copy of the central grant original may be
@@ -428,7 +475,7 @@ func centralGrantHold(grant client.Object) (runtime.ApplyConfiguration, error) {
 // pool cluster no longer has it, the broker's finalizer is dropped from the
 // grant (see releaseCentralGrant). A volume grant's copy is held by the
 // broker's own finalizer: once its host let it go, settleVolumeCopies lets
-// the grant go first, with what the holder recorded, then the copy. It runs
+// the grant go first, with what the host said, then the copy. It runs
 // on every reconcile, whatever became of the instance: its grants may
 // outlive it.
 func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instance string) error {
@@ -509,15 +556,15 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 // settleVolumeCopies ends the broker's hold on the volume grant copies of
 // the instance named instance that are being deleted and that nothing else
 // holds any more (the computelet's finalizer is gone: its host released
-// the copy, or hostwatch's forced release did, for a lost host). Each
-// copy's central original, when the copy's central UID names it and it is
-// being deleted with the broker's finalizer, is let go first, in one write
-// that also records AnnotationHolderReleased when the copy carries it: only
-// the holder's own release puts it there (computelet.releaseVolume), so a
-// forced release never does. Then the copy's own finalizer goes. A crash
-// in between repeats the step that did not happen: the first is skipped
-// once the original no longer carries the finalizer, and no record is
-// made on it afterwards.
+// the copy, or hostwatch's forced release did, for a lost host). What its hosts
+// said is first written on the copy's central original (carryStatements), if the
+// copy's central UID names it and the broker holds it: only a host's own release
+// puts that there (computelet.releaseVolume), so a forced release never does.
+// The original may be live: its next copy is for another host, whose
+// authorization needs the statement. One being deleted is then let go. Then the
+// copy's own finalizer goes. A crash in between repeats the step that did not
+// happen: the first are skipped once the original no longer carries the
+// finalizer, and nothing is carried to it afterwards.
 //
 // The cache suffices: a copy being deleted gains no finalizer, so one the
 // cache shows held by the broker alone is released for good, and its
@@ -551,11 +598,10 @@ func (r *Reconciler) settleVolumeCopies(ctx context.Context, namespace, instance
 	return nil
 }
 
-// releaseOriginalOf drops the broker's finalizer from the central original
-// of copied, a released volume grant copy, if a live read shows it the
-// copy's original (its central UID), being deleted and held by the broker;
-// with AnnotationHolderReleased when copied carries it (see
-// settleVolumeCopies).
+// releaseOriginalOf writes the statements of copied, a released volume grant
+// copy, on its central original, if a live read shows it the copy's original (its
+// central UID) and held by the broker, and then drops the broker's finalizer from
+// it if it is being deleted (see settleVolumeCopies).
 func (r *Reconciler) releaseOriginalOf(ctx context.Context, copied *runtimev1alpha1.VolumeAttachment) error {
 	original := &runtimev1alpha1.VolumeAttachment{}
 	if err := r.CentralReader.Get(ctx, client.ObjectKeyFromObject(copied), original); err != nil {
@@ -564,18 +610,55 @@ func (r *Reconciler) releaseOriginalOf(ctx context.Context, copied *runtimev1alp
 		}
 		return fmt.Errorf("reading the central original of %s: %w", copied.Name, err)
 	}
-	if string(original.UID) != copied.Labels[runtimev1alpha1.LabelCentralUID] || original.DeletionTimestamp.IsZero() ||
+	if string(original.UID) != copied.Labels[runtimev1alpha1.LabelCentralUID] ||
 		!controllerutil.ContainsFinalizer(original, runtimev1alpha1.FinalizerBroker) {
 		return nil
 	}
-	var opts []applyutil.DropOption
-	if copied.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true" {
-		opts = append(opts, applyutil.WithAnnotation(runtimev1alpha1.AnnotationHolderReleased, "true"))
+	if err := r.carryStatements(ctx, original, copied); err != nil {
+		return err
 	}
-	if err := applyutil.DropFinalizer(ctx, r.Central, r.CentralReader, original, runtimev1alpha1.FinalizerBroker, opts...); err != nil {
+	if original.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	if err := applyutil.DropFinalizer(ctx, r.Central, r.CentralReader, original, runtimev1alpha1.FinalizerBroker); err != nil {
 		return fmt.Errorf("releasing central grant %s: %w", original.Name, err)
 	}
-	log.FromContext(ctx).Info("released a central volume grant", "grant", original.Name, "holderReleased", len(opts) > 0)
+	log.FromContext(ctx).Info("released a central volume grant", "grant", original.Name, "statements", runtimev1alpha1.ReleaseStatements(original.Annotations))
+	return nil
+}
+
+// carryStatements puts what the hosts of copied said when they let go of it
+// (AnnotationReleaseStatement) on original, its central original, unread, and
+// removes from there what is about a binding before the one its provider
+// authorized. original must be as it was read: a change since is a conflict. It
+// is as it is stored afterwards.
+func (r *Reconciler) carryStatements(ctx context.Context, original, copied *runtimev1alpha1.VolumeAttachment) error {
+	var authorized int64
+	if a := original.Status.Authorization; a != nil {
+		authorized = a.BindingRevision
+	}
+	change := map[string]any{}
+	for _, rev := range runtimev1alpha1.ReleaseStatements(copied.Annotations) {
+		if key := runtimev1alpha1.ReleaseStatementKey(rev); rev >= authorized && original.Annotations[key] == "" {
+			change[key] = copied.Annotations[key]
+		}
+	}
+	for _, rev := range runtimev1alpha1.ReleaseStatements(original.Annotations) {
+		if rev < authorized {
+			change[runtimev1alpha1.ReleaseStatementKey(rev)] = nil
+		}
+	}
+	if len(change) == 0 {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"uid": original.UID, "resourceVersion": original.ResourceVersion, "annotations": change}})
+	if err != nil {
+		return err
+	}
+	if err := r.Central.Patch(ctx, original, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)); err != nil {
+		return fmt.Errorf("carrying the release statements of %s to central: %w", copied.Name, err)
+	}
 	return nil
 }
 

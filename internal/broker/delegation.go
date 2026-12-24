@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -279,7 +280,48 @@ func (r *Reconciler) deleteGrantCopy(ctx context.Context, copied client.Object) 
 			return err // the cell's own writes bring the next pass
 		}
 	}
+	if va, ok := copied.(*runtimev1alpha1.VolumeAttachment); ok && va.DeletionTimestamp.IsZero() {
+		if err := r.deliverLastBinding(ctx, va); err != nil {
+			return err
+		}
+	}
 	return deleteExact(ctx, r.Pool, copied)
+}
+
+// deliverLastBinding brings copied, a volume grant copy about to be deleted, to
+// what central shows of its original: its host may have been authorized since the
+// last delivery, and lets go of the binding that the copy shows. A host that
+// finds none on a copy being deleted takes it that there was none (computelet.letGo).
+//
+// So none may be recorded later. An original being deleted takes none: the
+// binding is written on condition that the grant did not change. Another, whose
+// instance was replaced, could take one from a broker that no longer leads. Its
+// grant would then wait for a word that never comes, and an operator: nothing is
+// written twice for it.
+func (r *Reconciler) deliverLastBinding(ctx context.Context, copied *runtimev1alpha1.VolumeAttachment) error {
+	if isBaseGrant(copied) {
+		return nil // no host ever has it
+	}
+	original := &runtimev1alpha1.VolumeAttachment{}
+	if err := r.CentralReader.Get(ctx, client.ObjectKeyFromObject(copied), original); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("reading the central original of %s: %w", copied.Name, err)
+	}
+	if string(original.UID) != copied.Labels[runtimev1alpha1.LabelCentralUID] ||
+		apiequality.Semantic.DeepEqual(original.Status.HostBinding, copied.Status.HostBinding) {
+		return nil
+	}
+	host := &runtimev1alpha1.HostReference{Name: copied.Labels[runtimev1alpha1.LabelHost], UID: types.UID(copied.Annotations[runtimev1alpha1.AnnotationHostUID])}
+	_, status, err := VolumeAttachmentReplica(original, "", host)
+	if err != nil {
+		return err
+	}
+	if err := r.applyCopyStatus(ctx, status.WithUID(copied.UID)); ignoreGone(err) != nil {
+		return fmt.Errorf("delivering the last binding of %s: %w", copied.Name, err)
+	}
+	return nil
 }
 
 // cellLetGo reports whether the cell holds nothing any more of the base

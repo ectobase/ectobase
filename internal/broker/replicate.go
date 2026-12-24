@@ -120,11 +120,11 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 // VolumeAttachment, owned by the pool-local instance, and the status to copy
 // onto it: with its authorization only while that is for host, the host the
 // instance copy is bound to (nil: unbound), and for the binding central
-// records. An earlier host's is removed with the next delivery, and until
-// then the cell labels the copy for no other host (validateAuthorization in
-// api/runtime).
+// records, which the copy shows too. An earlier host's is removed with the next
+// delivery, and until then the cell labels the copy for no other host
+// (validateAuthorization in api/runtime).
 // The copy carries the broker's finalizer: once it is being deleted, it stays
-// until the broker carried what its holder recorded on it to central (see
+// until the broker carried what its host said on it to central (see
 // Reconciler.settleVolumeCopies).
 func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID types.UID, host *runtimev1alpha1.HostReference) (obj, status *runtimeac.VolumeAttachmentApplyConfiguration, err error) {
 	spec := &runtimeac.VolumeAttachmentSpecApplyConfiguration{}
@@ -141,6 +141,9 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 		WithContext(va.Status.Context...)
 	if c := readyCondition(va.Status.Conditions); c != nil {
 		st.WithConditions(c)
+	}
+	if b := va.Status.HostBinding; b != nil {
+		st.WithHostBinding(hostBinding(b))
 	}
 	if a, b := va.Status.Authorization, va.Status.HostBinding; a != nil && b != nil && host != nil &&
 		a.BindingRevision == b.Revision && a.HostRef == b.HostRef && a.HostRef == *host {

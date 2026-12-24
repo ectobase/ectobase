@@ -189,7 +189,8 @@ func TestVolumeAttachmentReplica(t *testing.T) {
 
 // TestVolumeAttachmentReplicaAuthorization: a copy carries the grant's
 // authorization only while the cell runs the instance on exactly the host
-// incarnation, at the binding revision, it was issued for.
+// incarnation, at the binding revision, it was issued for. The binding it always
+// shows, whatever host it runs on: that one has to let go of it.
 func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
 	h1, h1Again, h2 := runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, runtimev1alpha1.HostReference{Name: "h1", UID: "u1b"}, runtimev1alpha1.HostReference{Name: "h2", UID: "u2"}
 	for _, tt := range []struct {
@@ -199,12 +200,12 @@ func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
 		on       *runtimev1alpha1.HostReference
 		want     string
 	}{
-		{"on its host", 2, h1, &h1, `{"phase": "Ready", "authorization": {"bindingRevision": 2, "hostRef": {"name": "h1", "uid": "u1"}, "credential": "aw=="}}`},
-		{"unbound", 2, h1, nil, `{"phase": "Ready"}`},
-		{"on another host, central behind", 2, h1, &h2, `{"phase": "Ready"}`},
-		{"on the host recreated", 2, h1, &h1Again, `{"phase": "Ready"}`},
-		{"an earlier binding's", 3, h2, &h2, `{"phase": "Ready"}`},
-		{"an earlier binding's, of the same host", 3, h1, &h1, `{"phase": "Ready"}`},
+		{"on its host", 2, h1, &h1, `{"phase": "Ready", "hostBinding": %s, "authorization": {"bindingRevision": 2, "hostRef": {"name": "h1", "uid": "u1"}, "credential": "aw=="}}`},
+		{"unbound", 2, h1, nil, `{"phase": "Ready", "hostBinding": %s}`},
+		{"on another host, central behind", 2, h1, &h2, `{"phase": "Ready", "hostBinding": %s}`},
+		{"on the host recreated", 2, h1, &h1Again, `{"phase": "Ready", "hostBinding": %s}`},
+		{"an earlier binding's", 3, h2, &h2, `{"phase": "Ready", "hostBinding": %s}`},
+		{"an earlier binding's, of the same host", 3, h1, &h1, `{"phase": "Ready", "hostBinding": %s}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			va := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady).Volume["web.e1.root"]
@@ -214,7 +215,8 @@ func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertJSON(t, status.Status, tt.want)
+			binding := fmt.Sprintf(`{"revision": %d, "hostRef": {"name": %q, "uid": %q}, "instanceUID": "central-inst-uid", "machineEpoch": 1}`, tt.revision, tt.bound.Name, tt.bound.UID)
+			assertJSON(t, status.Status, fmt.Sprintf(tt.want, binding))
 		})
 	}
 }

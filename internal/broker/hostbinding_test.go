@@ -18,6 +18,9 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cellproviders"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -57,6 +60,9 @@ var _ = Describe("host authorization of a delivered grant", func() {
 	var (
 		ns  *corev1.Namespace
 		key func(string) client.ObjectKey
+		// labelled labels the volume grant's copy for the host of the last bind,
+		// and held holds the instance copy for it.
+		labelled, held func()
 	)
 
 	BeforeEach(func() {
@@ -76,23 +82,34 @@ var _ = Describe("host authorization of a delivered grant", func() {
 		})).To(Succeed())
 	})
 
-	// bind binds the delivered instance copy to a new Host named host, and
-	// returns the copy and the host's incarnation.
+	// bind binds the delivered instance copy to a new Host named host, and returns
+	// the copy and the host's incarnation. The host scheduler holds the instance
+	// for the host in the same write, and labels its volume grant's copy after it:
+	// here held and labelled do.
 	bind := func(host string) (*runtimev1alpha1.MachineInstance, runtimev1alpha1.HostReference) {
 		GinkgoHelper()
 		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: host},
 			Spec: runtimev1alpha1.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}
 		Expect(pool.Create(ctx, h)).To(Succeed())
 		DeferCleanup(func(ctx context.Context) error { return client.IgnoreNotFound(pool.Delete(ctx, h)) })
-		replica := &runtimev1alpha1.MachineInstance{}
+		replica, disk := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}
 		// The scheduler binds an instance once it has every grant's copy.
 		Eventually(func(g Gomega) {
 			g.Expect(pool.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
-			g.Expect(pool.Get(ctx, key("web.e1.root"), &runtimev1alpha1.VolumeAttachment{})).To(Succeed())
+			g.Expect(pool.Get(ctx, key("web.e1.root"), disk)).To(Succeed())
+			g.Expect(disk.DeletionTimestamp).To(BeNil())
 			g.Expect(pool.Get(ctx, key("web.e1"), replica)).To(Succeed())
 			g.Expect(replica.DeletionTimestamp).To(BeNil())
 		}).Should(Succeed())
 		Expect(testenv.Bind(ctx, pool, replica, host)).To(Succeed())
+		labelled = func() {
+			GinkgoHelper()
+			Expect(testenv.LabelVolume(ctx, pool, disk, *replica.Spec.HostRef)).To(Succeed())
+		}
+		held = func() {
+			GinkgoHelper()
+			Expect(cellEnv.Hold(ctx, pool, scheme, replica)).To(Succeed())
+		}
 		return replica, *replica.Spec.HostRef
 	}
 	// bindings returns central's hostBinding of both grants.
@@ -148,8 +165,19 @@ var _ = Describe("host authorization of a delivered grant", func() {
 			withheld(g)
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 
-		By("the host listed: the refused reflection is tried again on its own")
+		By("the host listed: the refused reflection is tried again on its own, of the volume only once the host holds its copy")
 		listHost(ctx, host)
+		Eventually(func(g Gomega) {
+			network, volume := bindings(g)
+			g.Expect(network).NotTo(BeNil())
+			g.Expect(volume).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		labelled()
+		Consistently(func(g Gomega) {
+			_, volume := bindings(g)
+			g.Expect(volume).To(BeNil(), "the host let go of the instance: it would never say that it let go of the volume")
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+		held()
 		reflected(1, host)
 		credential := delivered(1, host)
 		Expect(storage.Backend.CheckCredential(attachmentID(), credential)).To(Succeed())
@@ -173,13 +201,31 @@ var _ = Describe("host authorization of a delivered grant", func() {
 
 	It("records a re-bound copy as the next revision, authorized once the earlier host's access is revoked", func() {
 		replica, first := bind("hb-first")
+		held()
+		labelled()
+		firstHost, err := client.New(cellEnv.HostConfig(first.Name), client.Options{Scheme: scheme})
+		Expect(err).NotTo(HaveOccurred())
 		listHost(ctx, first)
 		reflected(1, first)
 		old := delivered(1, first)
 
-		By("the copy lost and delivered again: unbound, the last binding stays on record")
+		By("the copy lost and delivered again, once the first host let go: unbound, the last binding stays on record, and what the host said")
 		storage.Backend.HoldRevocation(attachmentID(), true)
 		Expect(pool.Delete(ctx, replica)).To(Succeed())
+		disk := &runtimev1alpha1.VolumeAttachment{}
+		Expect(pool.Get(ctx, key("web.e1.root"), disk)).To(Succeed())
+		text, err := statement.Encode(&corev1alpha1.SignedStatement{Statement: []byte("let go")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(applyutil.DropFinalizer(ctx, firstHost, firstHost, disk, runtimev1alpha1.FinalizerComputelet,
+			applyutil.WithAnnotation(runtimev1alpha1.ReleaseStatementKey(1), text))).To(Succeed())
+		Expect(pool.Get(ctx, client.ObjectKeyFromObject(replica), replica)).To(Succeed())
+		Expect(applyutil.DropFinalizer(ctx, firstHost, firstHost, replica, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+		statements := func(g Gomega) []int64 {
+			va := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(central.Get(ctx, key("web.e1.root"), va)).To(Succeed())
+			return runtimev1alpha1.ReleaseStatements(va.Annotations)
+		}
+		Eventually(statements).Should(Equal([]int64{1}))
 		Eventually(func(g Gomega) {
 			fresh, va := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(pool.Get(ctx, key("web.e1"), fresh)).To(Succeed())
@@ -192,6 +238,8 @@ var _ = Describe("host authorization of a delivered grant", func() {
 
 		By("bound to another host: refused while the first one's credential works")
 		_, second := bind("hb-second")
+		held()
+		labelled()
 		listHost(ctx, second)
 		reflected(2, second)
 		Eventually(func(g Gomega) {
@@ -209,5 +257,8 @@ var _ = Describe("host authorization of a delivered grant", func() {
 		credential := delivered(2, second)
 		Expect(storage.Backend.CheckCredential(attachmentID(), credential)).To(Succeed())
 		Expect(storage.Backend.CheckCredential(attachmentID(), old)).NotTo(Succeed(), "the first host's credential still works")
+
+		By("what the first host said going: nobody asks for it any more")
+		Eventually(statements).Should(BeEmpty())
 	})
 })
