@@ -104,6 +104,15 @@ type GetInfoResponse struct {
 	//     not the host's (FenceResponse.host_not_cut_off), and AssessHosts
 	//     judges a host by them (core.HostTarget.addresses). Any other value,
 	//     or no key, is false: the addresses mean nothing to the provider.
+	//   eri.ectobase.dev/generation-fencing: on a VolumeRuntime or
+	//     NetworkRuntime, "true" when it ends the generation of a lost host as a
+	//     whole (core.HostIncarnation): it records the generation of every
+	//     binding, refuses one the provider has ended, and implements
+	//     FenceRequest.lost_hosts and cell_lost, HostReadiness.generation_ended,
+	//     and on a VolumeRuntime unsure_reason and UnpublishResponse.excluded. It
+	//     then ignores host_addresses, so it does not declare address-fencing. All
+	//     endpoints of one backend declare the same. Any other value, or no key, is
+	//     false: the provider ignores all of these fields and a generation.
 	//   eri.ectobase.dev/delegation: on a VolumeRuntime or NetworkRuntime,
 	//     "true" when it implements Delegate and every rule of
 	//     core.Delegation. A VolumeRuntime that declares it also promises that

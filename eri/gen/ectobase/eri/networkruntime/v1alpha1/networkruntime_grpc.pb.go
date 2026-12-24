@@ -61,9 +61,20 @@ type NetworkRuntimeClient interface {
 	// attachment again with the same bytes only. A cell's call is IN_USE while
 	// a holder at a lower epoch is neither released nor fenced
 	// (core.Delegation).
+	//
+	// A provider that declares eri.ectobase.dev/generation-fencing takes no Commit
+	// without host.generation (InvalidArgument), and answers GENERATION_ENDED, and
+	// changes nothing, for one it has ended (core.HostIncarnation). It records the
+	// generation with the attachment. An attachment stays with the generation it
+	// was committed under: the same one under another is CONFLICT.
 	Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error)
 	Withdraw(ctx context.Context, in *WithdrawRequest, opts ...grpc.CallOption) (*WithdrawResponse, error)
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
+	// Fence cuts off every attachment of a subject up to an epoch, for good. A
+	// provider that declares eri.ectobase.dev/generation-fencing also ends the
+	// generation, as it has it on record, of every lost host (lost_hosts,
+	// cell_lost) that such an attachment was active on, if it was neither withdrawn
+	// nor cut off already (core.HostIncarnation).
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// subject. It never lowers its fence watermark: an epoch once fenced stays
@@ -184,9 +195,20 @@ type NetworkRuntimeServer interface {
 	// attachment again with the same bytes only. A cell's call is IN_USE while
 	// a holder at a lower epoch is neither released nor fenced
 	// (core.Delegation).
+	//
+	// A provider that declares eri.ectobase.dev/generation-fencing takes no Commit
+	// without host.generation (InvalidArgument), and answers GENERATION_ENDED, and
+	// changes nothing, for one it has ended (core.HostIncarnation). It records the
+	// generation with the attachment. An attachment stays with the generation it
+	// was committed under: the same one under another is CONFLICT.
 	Commit(context.Context, *CommitRequest) (*CommitResponse, error)
 	Withdraw(context.Context, *WithdrawRequest) (*WithdrawResponse, error)
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
+	// Fence cuts off every attachment of a subject up to an epoch, for good. A
+	// provider that declares eri.ectobase.dev/generation-fencing also ends the
+	// generation, as it has it on record, of every lost host (lost_hosts,
+	// cell_lost) that such an attachment was active on, if it was neither withdrawn
+	// nor cut off already (core.HostIncarnation).
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// subject. It never lowers its fence watermark: an epoch once fenced stays

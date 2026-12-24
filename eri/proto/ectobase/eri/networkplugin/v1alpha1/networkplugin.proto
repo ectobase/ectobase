@@ -11,9 +11,16 @@ import "ectobase/eri/core/v1alpha1/core.proto";
 service NetworkPlugin {
   // Attach plumbs a device of one of the accepted kinds. If it can plumb
   // none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
+  //
+  // The plugin records each host.generation with the boot it first attached
+  // under it in. Under a generation of another boot it answers
+  // STALE_HOST_INCARNATION.
   rpc Attach(AttachRequest) returns (AttachResponse);
   // Promote switches a MIGRATION_TARGET attachment to active.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
+  // Detach lets go of an attachment. It is never refused for the host or its
+  // generation. It is OK only once no Attach of the attachment is kept anywhere
+  // to be taken up later, over a restart either.
   rpc Detach(DetachRequest) returns (DetachResponse);
 }
 
@@ -47,7 +54,9 @@ message AttachResponse {
   // its size (at most 4096 bytes) and hands it to NetworkRuntime.Commit as
   // it is. Empty is valid: the provider needs nothing. It belongs to the
   // attachment: every Attach of an attachment_id on a host answers the same
-  // bytes, across restarts of the host and its agents. Equivalent bindings
+  // bytes within one generation of the host (core.HostIncarnation), across
+  // restarts of its agents. Under another generation they may differ, as a
+  // provider may give each its own identity. Equivalent bindings
   // are therefore serialized identically (a protobuf message only with
   // deterministic marshalling and no map), as core compares the bytes and
   // takes a difference for a changed binding.

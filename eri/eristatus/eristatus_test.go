@@ -30,6 +30,7 @@ func TestErrors(t *testing.T) {
 		{PromotionRequired("machine %s is a received target", "m"), codes.FailedPrecondition, ReasonPromotionRequired},
 		{ReleaseRequired("holder %s", "a"), codes.FailedPrecondition, ReasonReleaseRequired},
 		{ReleaseUnsure("holder %s", "a"), codes.FailedPrecondition, ReasonReleaseUnsure},
+		{GenerationEnded("generation %s", "x"), codes.FailedPrecondition, ReasonGenerationEnded},
 		{DelegationEnded("assignment %s ended", "a"), codes.FailedPrecondition, ReasonDelegationEnded},
 		{NotDelegated("volume %s", "v"), codes.FailedPrecondition, ReasonNotDelegated},
 		{DelegatedToAnother("volume %s", "v"), codes.FailedPrecondition, ReasonDelegatedToAnother},

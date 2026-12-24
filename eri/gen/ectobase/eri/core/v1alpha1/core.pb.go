@@ -200,6 +200,65 @@ func (ReleaseOutcome) EnumDescriptor() ([]byte, []int) {
 	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{2}
 }
 
+// UnsureReason is the only reason why a statement says UNSURE. There is never a
+// need for two: a host that was cut off and restarted since says
+// GENERATION_OVER.
+type UnsureReason int32
+
+const (
+	// UNSURE_REASON_UNSPECIFIED: none of the others. A flush failed, or the plugin
+	// cannot tell.
+	UnsureReason_UNSURE_REASON_UNSPECIFIED UnsureReason = 0
+	// UNSURE_REASON_GENERATION_OVER: the host restarted since the attachment was
+	// staged. The plugin stages nothing under host.generation any more, and the
+	// kernel has no client of it left.
+	UnsureReason_UNSURE_REASON_GENERATION_OVER UnsureReason = 1
+	// UNSURE_REASON_CUT_OFF: in the same boot, the backend had already cut the
+	// client off.
+	UnsureReason_UNSURE_REASON_CUT_OFF UnsureReason = 2
+)
+
+// Enum value maps for UnsureReason.
+var (
+	UnsureReason_name = map[int32]string{
+		0: "UNSURE_REASON_UNSPECIFIED",
+		1: "UNSURE_REASON_GENERATION_OVER",
+		2: "UNSURE_REASON_CUT_OFF",
+	}
+	UnsureReason_value = map[string]int32{
+		"UNSURE_REASON_UNSPECIFIED":     0,
+		"UNSURE_REASON_GENERATION_OVER": 1,
+		"UNSURE_REASON_CUT_OFF":         2,
+	}
+)
+
+func (x UnsureReason) Enum() *UnsureReason {
+	p := new(UnsureReason)
+	*p = x
+	return p
+}
+
+func (x UnsureReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (UnsureReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_ectobase_eri_core_v1alpha1_core_proto_enumTypes[3].Descriptor()
+}
+
+func (UnsureReason) Type() protoreflect.EnumType {
+	return &file_ectobase_eri_core_v1alpha1_core_proto_enumTypes[3]
+}
+
+func (x UnsureReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use UnsureReason.Descriptor instead.
+func (UnsureReason) EnumDescriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{3}
+}
+
 // Delegation hands a range of a subject's epochs to one cell: the cell's
 // calls hold the subject at the epochs base_epoch+1 to up_to_epoch, and
 // central's hold it at none, until central ends the delegation. The subject is
@@ -1242,7 +1301,9 @@ func (x *EmptyDisk) GetSizeBytes() int64 {
 //   - HOST_NOT_AUTHORIZED: the attachment's committed binding names another
 //     host, or none;
 //   - STALE_HOST_INCARNATION: it names this host's name with another UID
-//     (the host was replaced between the binding and the request);
+//     (the host was replaced between the binding and the request), or with
+//     another generation; or the generation is one that the plugin first used
+//     in another boot of the host;
 //   - PROVIDER_NOT_READY: the provider is not Ready for this incarnation;
 //   - INTEGRITY_INCIDENT: an open integrity incident of the provider covers
 //     the attachment's volume, this host with the provider, or the provider.
@@ -1252,9 +1313,39 @@ func (x *EmptyDisk) GetSizeBytes() int64 {
 // reasons. A request without a host, or a host without a name or UID, is
 // InvalidArgument at a receiver that enforces host scope.
 type HostIncarnation struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Uid           string                 `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Uid   string                 `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
+	// generation names one stretch of the host's work: a random name, used once,
+	// that the host took before it did anything under it. It is a label value of 1
+	// to 63 characters, and opaque. A request carries the generation of the
+	// binding it is about, never simply the host's present one. After an unclean
+	// restart a host takes another generation, and nothing starts under the old
+	// one again: it is over.
+	//
+	// A runtime that declares eri.ectobase.dev/generation-fencing ends a
+	// generation: it blocks everything that got access under it, for good. A block
+	// takes effect in a whole backend, so the record of ended generations is the
+	// backend's: every endpoint that shares the backend shares it, reads it before
+	// it grants and writes it before it blocks. In this contract "the provider has
+	// ended a generation" means that it is on that record, whichever endpoint
+	// wrote it. Two backends share nothing.
+	//
+	// The steps, in this order: the generation is on the record, durably, and is
+	// refused from then on; then the block; then the backend is asked whether the
+	// block is in effect; only then is the call OK that wanted it. A call that
+	// finds one of the steps missing does it. Nothing in the ERI takes it back, and
+	// the record stays also if an operator removes the block. From then on every
+	// binding of the generation counts as cut off, at every endpoint of the
+	// backend, also one whose grant is gone.
+	//
+	// Such a runtime refuses a new use of an ended generation (AuthorizeHost,
+	// Commit, the volume's Promote) with FailedPrecondition and reason
+	// GENERATION_ENDED, and changes nothing then. It refuses only names on that
+	// record, never one it does not know: the refusal is proof that the generation
+	// is over. No plugin uses this reason. Any other generation it notes with the
+	// binding, durably, before it gives a credential or commits.
+	Generation    string `protobuf:"bytes,3,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1299,6 +1390,13 @@ func (x *HostIncarnation) GetName() string {
 func (x *HostIncarnation) GetUid() string {
 	if x != nil {
 		return x.Uid
+	}
+	return ""
+}
+
+func (x *HostIncarnation) GetGeneration() string {
+	if x != nil {
+		return x.Generation
 	}
 	return ""
 }
@@ -1435,8 +1533,12 @@ type HostReadiness struct {
 	// the host.
 	FenceIntegrityHealthy bool                `protobuf:"varint,6,opt,name=fence_integrity_healthy,json=fenceIntegrityHealthy,proto3" json:"fence_integrity_healthy,omitempty"`
 	Incidents             []*ProviderIncident `protobuf:"bytes,7,rep,name=incidents,proto3" json:"incidents,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// generation_ended: the provider has ended the generation it was asked about
+	// (HostTarget.host). False for a name it does not know, and from a provider
+	// without eri.ectobase.dev/generation-fencing.
+	GenerationEnded bool `protobuf:"varint,8,opt,name=generation_ended,json=generationEnded,proto3" json:"generation_ended,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *HostReadiness) Reset() {
@@ -1518,6 +1620,13 @@ func (x *HostReadiness) GetIncidents() []*ProviderIncident {
 	return nil
 }
 
+func (x *HostReadiness) GetGenerationEnded() bool {
+	if x != nil {
+		return x.GenerationEnded
+	}
+	return false
+}
+
 // ReleaseStatement is a VolumePlugin's word that its host let go of an
 // attachment and never stages it again. It has no time in it: nobody decides
 // by one.
@@ -1561,7 +1670,14 @@ type ReleaseStatement struct {
 	// one of the host's addresses. The credential belongs to one attachment,
 	// binding and host, so another host behind the same address is not among them
 	// unless its key was stolen.
-	NoClientLeft  bool `protobuf:"varint,10,opt,name=no_client_left,json=noClientLeft,proto3" json:"no_client_left,omitempty"`
+	NoClientLeft bool `protobuf:"varint,10,opt,name=no_client_left,json=noClientLeft,proto3" json:"no_client_left,omitempty"`
+	// unsure_reason goes with UNSURE only: a statement with it and another outcome
+	// is invalid. The plugin gives one only if no flush of the attachment had
+	// failed before, so that nothing but the last seconds before the cut can be
+	// missing. A flush that failed because the client was cut off does not count.
+	// The outcome stays UNSURE with every reason. VolumeRuntime.Unpublish says what
+	// the backend makes of it.
+	UnsureReason  UnsureReason `protobuf:"varint,11,opt,name=unsure_reason,json=unsureReason,proto3,enum=ectobase.eri.core.v1alpha1.UnsureReason" json:"unsure_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1664,6 +1780,13 @@ func (x *ReleaseStatement) GetNoClientLeft() bool {
 		return x.NoClientLeft
 	}
 	return false
+}
+
+func (x *ReleaseStatement) GetUnsureReason() UnsureReason {
+	if x != nil {
+		return x.UnsureReason
+	}
+	return UnsureReason_UNSURE_REASON_UNSPECIFIED
 }
 
 // SignedStatement is a ReleaseStatement with the signature of the host's
@@ -1809,17 +1932,20 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\x04kind\"*\n" +
 	"\tEmptyDisk\x12\x1d\n" +
 	"\n" +
-	"size_bytes\x18\x01 \x01(\x03R\tsizeBytes\"7\n" +
+	"size_bytes\x18\x01 \x01(\x03R\tsizeBytes\"W\n" +
 	"\x0fHostIncarnation\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
-	"\x03uid\x18\x02 \x01(\tR\x03uid\"k\n" +
+	"\x03uid\x18\x02 \x01(\tR\x03uid\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\tR\n" +
+	"generation\"k\n" +
 	"\n" +
 	"HostTarget\x12?\n" +
 	"\x04host\x18\x01 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12\x1c\n" +
 	"\taddresses\x18\x02 \x03(\tR\taddresses\"8\n" +
 	"\x10ProviderIncident\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
-	"\x05scope\x18\x02 \x01(\tR\x05scope\"\xd8\x02\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\"\x83\x03\n" +
 	"\rHostReadiness\x12?\n" +
 	"\x04host\x18\x01 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12\x14\n" +
 	"\x05ready\x18\x02 \x01(\bR\x05ready\x12!\n" +
@@ -1827,7 +1953,8 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12/\n" +
 	"\x13exclusion_guarantee\x18\x05 \x01(\bR\x12exclusionGuarantee\x126\n" +
 	"\x17fence_integrity_healthy\x18\x06 \x01(\bR\x15fenceIntegrityHealthy\x12J\n" +
-	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\"\x8f\x03\n" +
+	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\x12)\n" +
+	"\x10generation_ended\x18\b \x01(\bR\x0fgenerationEnded\"\xde\x03\n" +
 	"\x10ReleaseStatement\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12#\n" +
 	"\rattachment_id\x18\x02 \x01(\tR\fattachmentId\x12\x14\n" +
@@ -1839,7 +1966,8 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\aclients\x18\b \x03(\tR\aclients\x12\x18\n" +
 	"\asettled\x18\t \x01(\bR\asettled\x12$\n" +
 	"\x0eno_client_left\x18\n" +
-	" \x01(\bR\fnoClientLeft\"z\n" +
+	" \x01(\bR\fnoClientLeft\x12M\n" +
+	"\runsure_reason\x18\v \x01(\x0e2(.ectobase.eri.core.v1alpha1.UnsureReasonR\funsureReason\"z\n" +
 	"\x0fSignedStatement\x12\x1c\n" +
 	"\tstatement\x18\x01 \x01(\fR\tstatement\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12+\n" +
@@ -1860,7 +1988,11 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\x1bRELEASE_OUTCOME_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17RELEASE_OUTCOME_FLUSHED\x10\x01\x12 \n" +
 	"\x1cRELEASE_OUTCOME_NEVER_STAGED\x10\x02\x12\x1a\n" +
-	"\x16RELEASE_OUTCOME_UNSURE\x10\x03B\x84\x02\n" +
+	"\x16RELEASE_OUTCOME_UNSURE\x10\x03*k\n" +
+	"\fUnsureReason\x12\x1d\n" +
+	"\x19UNSURE_REASON_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dUNSURE_REASON_GENERATION_OVER\x10\x01\x12\x19\n" +
+	"\x15UNSURE_REASON_CUT_OFF\x10\x02B\x84\x02\n" +
 	"\x1ecom.ectobase.eri.core.v1alpha1B\tCoreProtoP\x01ZLgithub.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1;corev1alpha1\xa2\x02\x03EEC\xaa\x02\x1aEctobase.Eri.Core.V1alpha1\xca\x02\x1aEctobase\\Eri\\Core\\V1alpha1\xe2\x02&Ectobase\\Eri\\Core\\V1alpha1\\GPBMetadata\xea\x02\x1dEctobase::Eri::Core::V1alpha1b\x06proto3"
 
 var (
@@ -1875,53 +2007,55 @@ func file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP() []byte {
 	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescData
 }
 
-var file_ectobase_eri_core_v1alpha1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_ectobase_eri_core_v1alpha1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
 var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_ectobase_eri_core_v1alpha1_core_proto_goTypes = []any{
 	(GrantMode)(0),           // 0: ectobase.eri.core.v1alpha1.GrantMode
 	(DeviceKind)(0),          // 1: ectobase.eri.core.v1alpha1.DeviceKind
 	(ReleaseOutcome)(0),      // 2: ectobase.eri.core.v1alpha1.ReleaseOutcome
-	(*Delegation)(nil),       // 3: ectobase.eri.core.v1alpha1.Delegation
-	(*EndedDelegation)(nil),  // 4: ectobase.eri.core.v1alpha1.EndedDelegation
-	(*DelegationRef)(nil),    // 5: ectobase.eri.core.v1alpha1.DelegationRef
-	(*NetworkSubject)(nil),   // 6: ectobase.eri.core.v1alpha1.NetworkSubject
-	(*NetworkDevice)(nil),    // 7: ectobase.eri.core.v1alpha1.NetworkDevice
-	(*TapDevice)(nil),        // 8: ectobase.eri.core.v1alpha1.TapDevice
-	(*VhostUserDevice)(nil),  // 9: ectobase.eri.core.v1alpha1.VhostUserDevice
-	(*PCIDevice)(nil),        // 10: ectobase.eri.core.v1alpha1.PCIDevice
-	(*VDPADevice)(nil),       // 11: ectobase.eri.core.v1alpha1.VDPADevice
-	(*MacvtapDevice)(nil),    // 12: ectobase.eri.core.v1alpha1.MacvtapDevice
-	(*VolumeConnection)(nil), // 13: ectobase.eri.core.v1alpha1.VolumeConnection
-	(*AtRestKey)(nil),        // 14: ectobase.eri.core.v1alpha1.AtRestKey
-	(*VolumeDevice)(nil),     // 15: ectobase.eri.core.v1alpha1.VolumeDevice
-	(*EmptyDisk)(nil),        // 16: ectobase.eri.core.v1alpha1.EmptyDisk
-	(*HostIncarnation)(nil),  // 17: ectobase.eri.core.v1alpha1.HostIncarnation
-	(*HostTarget)(nil),       // 18: ectobase.eri.core.v1alpha1.HostTarget
-	(*ProviderIncident)(nil), // 19: ectobase.eri.core.v1alpha1.ProviderIncident
-	(*HostReadiness)(nil),    // 20: ectobase.eri.core.v1alpha1.HostReadiness
-	(*ReleaseStatement)(nil), // 21: ectobase.eri.core.v1alpha1.ReleaseStatement
-	(*SignedStatement)(nil),  // 22: ectobase.eri.core.v1alpha1.SignedStatement
-	nil,                      // 23: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	(UnsureReason)(0),        // 3: ectobase.eri.core.v1alpha1.UnsureReason
+	(*Delegation)(nil),       // 4: ectobase.eri.core.v1alpha1.Delegation
+	(*EndedDelegation)(nil),  // 5: ectobase.eri.core.v1alpha1.EndedDelegation
+	(*DelegationRef)(nil),    // 6: ectobase.eri.core.v1alpha1.DelegationRef
+	(*NetworkSubject)(nil),   // 7: ectobase.eri.core.v1alpha1.NetworkSubject
+	(*NetworkDevice)(nil),    // 8: ectobase.eri.core.v1alpha1.NetworkDevice
+	(*TapDevice)(nil),        // 9: ectobase.eri.core.v1alpha1.TapDevice
+	(*VhostUserDevice)(nil),  // 10: ectobase.eri.core.v1alpha1.VhostUserDevice
+	(*PCIDevice)(nil),        // 11: ectobase.eri.core.v1alpha1.PCIDevice
+	(*VDPADevice)(nil),       // 12: ectobase.eri.core.v1alpha1.VDPADevice
+	(*MacvtapDevice)(nil),    // 13: ectobase.eri.core.v1alpha1.MacvtapDevice
+	(*VolumeConnection)(nil), // 14: ectobase.eri.core.v1alpha1.VolumeConnection
+	(*AtRestKey)(nil),        // 15: ectobase.eri.core.v1alpha1.AtRestKey
+	(*VolumeDevice)(nil),     // 16: ectobase.eri.core.v1alpha1.VolumeDevice
+	(*EmptyDisk)(nil),        // 17: ectobase.eri.core.v1alpha1.EmptyDisk
+	(*HostIncarnation)(nil),  // 18: ectobase.eri.core.v1alpha1.HostIncarnation
+	(*HostTarget)(nil),       // 19: ectobase.eri.core.v1alpha1.HostTarget
+	(*ProviderIncident)(nil), // 20: ectobase.eri.core.v1alpha1.ProviderIncident
+	(*HostReadiness)(nil),    // 21: ectobase.eri.core.v1alpha1.HostReadiness
+	(*ReleaseStatement)(nil), // 22: ectobase.eri.core.v1alpha1.ReleaseStatement
+	(*SignedStatement)(nil),  // 23: ectobase.eri.core.v1alpha1.SignedStatement
+	nil,                      // 24: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
 }
 var file_ectobase_eri_core_v1alpha1_core_proto_depIdxs = []int32{
-	8,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
-	9,  // 1: ectobase.eri.core.v1alpha1.NetworkDevice.vhost_user:type_name -> ectobase.eri.core.v1alpha1.VhostUserDevice
-	10, // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
-	11, // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
-	12, // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
-	23, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
-	13, // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
-	16, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
-	17, // 8: ectobase.eri.core.v1alpha1.HostTarget.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	17, // 9: ectobase.eri.core.v1alpha1.HostReadiness.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	19, // 10: ectobase.eri.core.v1alpha1.HostReadiness.incidents:type_name -> ectobase.eri.core.v1alpha1.ProviderIncident
-	17, // 11: ectobase.eri.core.v1alpha1.ReleaseStatement.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	9,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
+	10, // 1: ectobase.eri.core.v1alpha1.NetworkDevice.vhost_user:type_name -> ectobase.eri.core.v1alpha1.VhostUserDevice
+	11, // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
+	12, // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
+	13, // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
+	24, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	14, // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
+	17, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
+	18, // 8: ectobase.eri.core.v1alpha1.HostTarget.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	18, // 9: ectobase.eri.core.v1alpha1.HostReadiness.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	20, // 10: ectobase.eri.core.v1alpha1.HostReadiness.incidents:type_name -> ectobase.eri.core.v1alpha1.ProviderIncident
+	18, // 11: ectobase.eri.core.v1alpha1.ReleaseStatement.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
 	2,  // 12: ectobase.eri.core.v1alpha1.ReleaseStatement.outcome:type_name -> ectobase.eri.core.v1alpha1.ReleaseOutcome
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	3,  // 13: ectobase.eri.core.v1alpha1.ReleaseStatement.unsure_reason:type_name -> ectobase.eri.core.v1alpha1.UnsureReason
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_core_v1alpha1_core_proto_init() }
@@ -1947,7 +2081,7 @@ func file_ectobase_eri_core_v1alpha1_core_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc), len(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc)),
-			NumEnums:      3,
+			NumEnums:      4,
 			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   0,

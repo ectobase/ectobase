@@ -35,9 +35,16 @@ const (
 type NetworkPluginClient interface {
 	// Attach plumbs a device of one of the accepted kinds. If it can plumb
 	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
+	//
+	// The plugin records each host.generation with the boot it first attached
+	// under it in. Under a generation of another boot it answers
+	// STALE_HOST_INCARNATION.
 	Attach(ctx context.Context, in *AttachRequest, opts ...grpc.CallOption) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
+	// Detach lets go of an attachment. It is never refused for the host or its
+	// generation. It is OK only once no Attach of the attachment is kept anywhere
+	// to be taken up later, over a restart either.
 	Detach(ctx context.Context, in *DetachRequest, opts ...grpc.CallOption) (*DetachResponse, error)
 }
 
@@ -87,9 +94,16 @@ func (c *networkPluginClient) Detach(ctx context.Context, in *DetachRequest, opt
 type NetworkPluginServer interface {
 	// Attach plumbs a device of one of the accepted kinds. If it can plumb
 	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
+	//
+	// The plugin records each host.generation with the boot it first attached
+	// under it in. Under a generation of another boot it answers
+	// STALE_HOST_INCARNATION.
 	Attach(context.Context, *AttachRequest) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
+	// Detach lets go of an attachment. It is never refused for the host or its
+	// generation. It is OK only once no Attach of the attachment is kept anywhere
+	// to be taken up later, over a restart either.
 	Detach(context.Context, *DetachRequest) (*DetachResponse, error)
 	mustEmbedUnimplementedNetworkPluginServer()
 }

@@ -280,7 +280,9 @@ message EmptyDisk {
 //   - HOST_NOT_AUTHORIZED: the attachment's committed binding names another
 //     host, or none;
 //   - STALE_HOST_INCARNATION: it names this host's name with another UID
-//     (the host was replaced between the binding and the request);
+//     (the host was replaced between the binding and the request), or with
+//     another generation; or the generation is one that the plugin first used
+//     in another boot of the host;
 //   - PROVIDER_NOT_READY: the provider is not Ready for this incarnation;
 //   - INTEGRITY_INCIDENT: an open integrity incident of the provider covers
 //     the attachment's volume, this host with the provider, or the provider.
@@ -291,6 +293,36 @@ message EmptyDisk {
 message HostIncarnation {
   string name = 1;
   string uid = 2;
+  // generation names one stretch of the host's work: a random name, used once,
+  // that the host took before it did anything under it. It is a label value of 1
+  // to 63 characters, and opaque. A request carries the generation of the
+  // binding it is about, never simply the host's present one. After an unclean
+  // restart a host takes another generation, and nothing starts under the old
+  // one again: it is over.
+  //
+  // A runtime that declares eri.ectobase.dev/generation-fencing ends a
+  // generation: it blocks everything that got access under it, for good. A block
+  // takes effect in a whole backend, so the record of ended generations is the
+  // backend's: every endpoint that shares the backend shares it, reads it before
+  // it grants and writes it before it blocks. In this contract "the provider has
+  // ended a generation" means that it is on that record, whichever endpoint
+  // wrote it. Two backends share nothing.
+  //
+  // The steps, in this order: the generation is on the record, durably, and is
+  // refused from then on; then the block; then the backend is asked whether the
+  // block is in effect; only then is the call OK that wanted it. A call that
+  // finds one of the steps missing does it. Nothing in the ERI takes it back, and
+  // the record stays also if an operator removes the block. From then on every
+  // binding of the generation counts as cut off, at every endpoint of the
+  // backend, also one whose grant is gone.
+  //
+  // Such a runtime refuses a new use of an ended generation (AuthorizeHost,
+  // Commit, the volume's Promote) with FailedPrecondition and reason
+  // GENERATION_ENDED, and changes nothing then. It refuses only names on that
+  // record, never one it does not know: the refusal is proof that the generation
+  // is over. No plugin uses this reason. Any other generation it notes with the
+  // binding, durably, before it gives a credential or commits.
+  string generation = 3;
 }
 
 // HostTarget is a host incarnation a provider is asked to assess, with the
@@ -330,6 +362,10 @@ message HostReadiness {
   // the host.
   bool fence_integrity_healthy = 6;
   repeated ProviderIncident incidents = 7;
+  // generation_ended: the provider has ended the generation it was asked about
+  // (HostTarget.host). False for a name it does not know, and from a provider
+  // without eri.ectobase.dev/generation-fencing.
+  bool generation_ended = 8;
 }
 
 // ReleaseOutcome is what a release statement says of the holder's writes.
@@ -349,6 +385,22 @@ enum ReleaseOutcome {
   // done may be lost, and one sent before may still reach the backend unless
   // the statement is settled.
   RELEASE_OUTCOME_UNSURE = 3;
+}
+
+// UnsureReason is the only reason why a statement says UNSURE. There is never a
+// need for two: a host that was cut off and restarted since says
+// GENERATION_OVER.
+enum UnsureReason {
+  // UNSURE_REASON_UNSPECIFIED: none of the others. A flush failed, or the plugin
+  // cannot tell.
+  UNSURE_REASON_UNSPECIFIED = 0;
+  // UNSURE_REASON_GENERATION_OVER: the host restarted since the attachment was
+  // staged. The plugin stages nothing under host.generation any more, and the
+  // kernel has no client of it left.
+  UNSURE_REASON_GENERATION_OVER = 1;
+  // UNSURE_REASON_CUT_OFF: in the same boot, the backend had already cut the
+  // client off.
+  UNSURE_REASON_CUT_OFF = 2;
 }
 
 // ReleaseStatement is a VolumePlugin's word that its host let go of an
@@ -394,6 +446,13 @@ message ReleaseStatement {
   // binding and host, so another host behind the same address is not among them
   // unless its key was stolen.
   bool no_client_left = 10;
+  // unsure_reason goes with UNSURE only: a statement with it and another outcome
+  // is invalid. The plugin gives one only if no flush of the attachment had
+  // failed before, so that nothing but the last seconds before the cut can be
+  // missing. A flush that failed because the client was cut off does not count.
+  // The outcome stays UNSURE with every reason. VolumeRuntime.Unpublish says what
+  // the backend makes of it.
+  UnsureReason unsure_reason = 11;
 }
 
 // SignedStatement is a ReleaseStatement with the signature of the host's

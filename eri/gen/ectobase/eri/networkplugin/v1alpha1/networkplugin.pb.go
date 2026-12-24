@@ -133,7 +133,9 @@ type AttachResponse struct {
 	// its size (at most 4096 bytes) and hands it to NetworkRuntime.Commit as
 	// it is. Empty is valid: the provider needs nothing. It belongs to the
 	// attachment: every Attach of an attachment_id on a host answers the same
-	// bytes, across restarts of the host and its agents. Equivalent bindings
+	// bytes within one generation of the host (core.HostIncarnation), across
+	// restarts of its agents. Under another generation they may differ, as a
+	// provider may give each its own identity. Equivalent bindings
 	// are therefore serialized identically (a protobuf message only with
 	// deterministic marshalling and no map), as core compares the bytes and
 	// takes a difference for a changed binding.

@@ -33,9 +33,20 @@ service NetworkRuntime {
   // attachment again with the same bytes only. A cell's call is IN_USE while
   // a holder at a lower epoch is neither released nor fenced
   // (core.Delegation).
+  //
+  // A provider that declares eri.ectobase.dev/generation-fencing takes no Commit
+  // without host.generation (InvalidArgument), and answers GENERATION_ENDED, and
+  // changes nothing, for one it has ended (core.HostIncarnation). It records the
+  // generation with the attachment. An attachment stays with the generation it
+  // was committed under: the same one under another is CONFLICT.
   rpc Commit(CommitRequest) returns (CommitResponse);
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
   rpc Promote(PromoteRequest) returns (PromoteResponse);
+  // Fence cuts off every attachment of a subject up to an epoch, for good. A
+  // provider that declares eri.ectobase.dev/generation-fencing also ends the
+  // generation, as it has it on record, of every lost host (lost_hosts,
+  // cell_lost) that such an attachment was active on, if it was neither withdrawn
+  // nor cut off already (core.HostIncarnation).
   rpc Fence(FenceRequest) returns (FenceResponse);
   // Unfence ends the address fences (FenceRequest.host_addresses) set for the
   // subject. It never lowers its fence watermark: an epoch once fenced stays
@@ -122,6 +133,19 @@ message FenceRequest {
   // ends_delegation is set on central's Fence of a whole delegated range, and
   // only there. With delegation set too: InvalidArgument.
   ectobase.eri.core.v1alpha1.EndedDelegation ends_delegation = 6;
+  // lost_hosts are hosts that are lost as a whole, each with a generation that is
+  // over: the caller names one only once it knows that. Each has a name, a UID
+  // and a generation (InvalidArgument). The provider compares the UID with the
+  // host on record. A generation that only the caller names is ended too. In a
+  // cell's call, a host of another cell is ignored.
+  // Empty for fences of a live host. Only for a provider that declares
+  // eri.ectobase.dev/generation-fencing, which ignores host_addresses. Any other
+  // ignores this field and cell_lost.
+  repeated ectobase.eri.core.v1alpha1.HostIncarnation lost_hosts = 7;
+  // cell_lost: the cell is lost, and with it every host of the fenced range,
+  // named or not. Central alone sets it: with delegation set too,
+  // InvalidArgument.
+  bool cell_lost = 8;
 }
 message FenceResponse {
   // host_not_cut_off says, for an operator to read, why the request's
