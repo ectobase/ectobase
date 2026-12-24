@@ -5,6 +5,7 @@ package conformance
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -71,8 +72,12 @@ type generationSubject struct {
 	take func(t *testing.T, h boundTo) error
 	// promote promotes the target at an epoch on its host; nil if the service
 	// refuses no generation there.
-	promote  func(t *testing.T, h boundTo) error
-	fence    func(t *testing.T, f lostFence) error
+	promote func(t *testing.T, h boundTo) error
+	// fence is Fence. If f names lost hosts and the answer is no proof that the host
+	// is cut off, it is HOST_ADDRESSES_REQUIRED, for a network too.
+	fence func(t *testing.T, f lostFence) error
+	// release ends the attachment at an epoch by its host's word.
+	release  func(t *testing.T, h boundTo)
 	delegate func(t *testing.T, d *corev1alpha1.Delegation) error
 }
 
@@ -160,6 +165,20 @@ func (s generationSuite) lose(t *testing.T, host *corev1alpha1.HostIncarnation) 
 	sub := s.on(t, host)
 	expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{host}, required: true}), "Fence of a lost host")
 	return sub
+}
+
+// unproven checks the answer to a Fence that names lost hosts, but not the one of
+// the binding: a refusal that names host as it is on record, or OK if the backend
+// cut off the attachment's own clients.
+func (s generationSuite) unproven(t *testing.T, err error, host *corev1alpha1.HostIncarnation) {
+	t.Helper()
+	if err == nil && s.writer {
+		return
+	}
+	expectRefused(t, err, eristatus.ReasonHostAddressesRequired, "Fence that does not name the generation on record")
+	if !strings.Contains(err.Error(), host.GetName()) || !strings.Contains(err.Error(), host.GetGeneration()) {
+		t.Fatalf("the refusal does not name host %s and its generation %s: %v", host.GetName(), host.GetGeneration(), err)
+	}
 }
 
 func generationRows(t *testing.T, f GenerationFixture, dial Dialer, tm timing, restart func(t *testing.T), on func(t *testing.T, dial Dialer) generationEndpoint) {
@@ -268,22 +287,51 @@ func (s generationSuite) endingRows(t *testing.T) {
 
 // scopeRows check which generations a Fence ends.
 func (s generationSuite) scopeRows(t *testing.T) {
-	t.Run("G4: a Fence ends the generation on record, whatever name the caller gives", func(t *testing.T) {
+	t.Run("G4: a Fence that names an older generation than the record ends nothing, and is no proof", func(t *testing.T) {
 		x := testIncarnation()
 		older := restarted(x)
+		sub, beside := s.on(t, x), s.on(t, x)
+		for range 2 {
+			s.unproven(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{older}, required: true}), x)
+			s.ended(t, x, false, "of the one on record")
+			s.ended(t, older, false, "of the one the caller named")
+			expectOK(t, beside.take(t, boundTo{epoch: 1, host: x}), "another holder on the host")
+			s.restart(t)
+		}
+		s.lose(t, x)
+		expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{older, x}, required: true}), "Fence that names both")
+		expectOK(t, sub.take(t, boundTo{epoch: 2, host: testIncarnation()}), "the next holder")
+	})
+
+	t.Run("G4: the Fence with the right name after one with an older name ends it", func(t *testing.T) {
+		x := testIncarnation()
 		sub := s.on(t, x)
-		expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{older}, required: true}), "Fence that names an older generation")
-		s.ended(t, x, true, "of the one on record")
-		s.ended(t, older, true, "of the one the caller named")
-		s.ended(t, restarted(x), false, "of another one of the host")
+		err := sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{restarted(x)}, required: true})
+		s.unproven(t, err, x)
+		expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{x}, required: true}), "Fence that names the one on record")
+		// Not if the first one cut off the attachment's own clients.
+		s.ended(t, x, err != nil, "after the right name")
+	})
+
+	t.Run("G24: a late Fence about a host that is back leaves its new generation alone", func(t *testing.T) {
+		x := testIncarnation()
+		sub := s.on(t, x)
+		sub.release(t, boundTo{epoch: 1, host: x})
+		y := restarted(x)
+		expectOK(t, sub.take(t, boundTo{epoch: 2, host: y}), "the next epoch on the same host")
+		beside := s.on(t, y)
+		s.unproven(t, sub.fence(t, lostFence{upTo: 2, lost: []*corev1alpha1.HostIncarnation{x}, required: true}), y)
+		s.ended(t, y, false, "of the host that is back")
+		expectOK(t, beside.take(t, boundTo{epoch: 1, host: y}), "another holder on the host that is back")
+		s.on(t, y)
 	})
 
 	t.Run("G5: a Fence does not end the generation of a host it does not call lost", func(t *testing.T) {
 		x, another := testIncarnation(), testIncarnation()
 		sub, beside := s.on(t, x), s.on(t, x)
-		expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{another}}), "Fence that calls another host lost")
+		s.unproven(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{another}, required: true}), x)
 		s.ended(t, x, false, "of the binding's host")
-		s.ended(t, another, true, "of the host called lost")
+		s.ended(t, another, false, "of the host called lost, which has nothing on record")
 		expectOK(t, beside.take(t, boundTo{epoch: 1, host: x}), "another holder on the binding's host")
 	})
 
@@ -491,9 +539,17 @@ func networkGenerations(f NetworkRuntimeFixture, tm timing, newNetwork func(t *t
 						return err
 					},
 					fence: func(t *testing.T, l lostFence) error {
-						_, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: l.upTo, Reason: "HostLost",
+						resp, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: l.upTo, Reason: "HostLost",
 							LostHosts: l.lost, CellLost: l.cellLost, Delegation: l.cell})
+						if missed := resp.GetHostNotCutOff(); err == nil && missed != "" {
+							return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostAddressesRequired, "%s", missed)
+						}
 						return err
+					},
+					release: func(t *testing.T, b boundTo) {
+						t.Helper()
+						_, err := client(t).Withdraw(t.Context(), &networkruntimev1alpha1.WithdrawRequest{AttachmentId: attachmentOf(prefix, b), Subject: n.subject, Epoch: b.epoch})
+						expectOK(t, err, "Withdraw")
 					},
 					delegate: func(t *testing.T, d *corev1alpha1.Delegation) error {
 						_, err := client(t).Delegate(t.Context(), &networkruntimev1alpha1.DelegateRequest{Subject: n.subject, Delegation: d})
@@ -606,6 +662,15 @@ func (g *volumeGenerations) on(_ *testing.T, dial Dialer) generationEndpoint {
 					return err
 				},
 				fence: v.fence,
+				release: func(t *testing.T, b boundTo) {
+					t.Helper()
+					var said []*corev1alpha1.SignedStatement
+					if g.f.Release != nil {
+						said = v.lets(t, b)
+					}
+					_, err := v.unpublish(t, b, said)
+					expectOK(t, err, "Unpublish")
+				},
 				delegate: func(t *testing.T, d *corev1alpha1.Delegation) error {
 					_, err := g.client(t, dial).Delegate(t.Context(), &volumeruntimev1alpha1.DelegateRequest{VolumeId: v.id, Delegation: d})
 					return err

@@ -44,9 +44,9 @@ service NetworkRuntime {
   rpc Promote(PromoteRequest) returns (PromoteResponse);
   // Fence cuts off every attachment of a subject up to an epoch, for good. A
   // provider that declares eri.ectobase.dev/generation-fencing also ends the
-  // generation, as it has it on record, of every lost host (lost_hosts,
-  // cell_lost) that such an attachment was active on, if it was neither withdrawn
-  // nor cut off already (core.HostIncarnation).
+  // generation that such an attachment was active under, if lost_hosts names exactly
+  // the host and the generation on record, or cell_lost is set, and if it was
+  // neither withdrawn nor cut off already (core.HostIncarnation).
   rpc Fence(FenceRequest) returns (FenceResponse);
   // Unfence ends the address fences (FenceRequest.host_addresses) set for the
   // subject. It never lowers its fence watermark: an epoch once fenced stays
@@ -135,9 +135,9 @@ message FenceRequest {
   ectobase.eri.core.v1alpha1.EndedDelegation ends_delegation = 6;
   // lost_hosts are hosts that are lost as a whole, each with a generation that is
   // over: the caller names one only once it knows that. Each has a name, a UID
-  // and a generation (InvalidArgument). The provider compares the UID with the
-  // host on record. A generation that only the caller names is ended too. In a
-  // cell's call, a host of another cell is ignored.
+  // and a generation (InvalidArgument). It counts for an attachment on
+  // record with the same UID and the same generation. A name that is not on record
+  // is not ended. In a cell's call, a host of another cell is ignored.
   // Empty for fences of a live host. Only for a provider that declares
   // eri.ectobase.dev/generation-fencing, which ignores host_addresses. Any other
   // ignores this field and cell_lost.
@@ -149,14 +149,16 @@ message FenceRequest {
 }
 message FenceResponse {
   // host_not_cut_off says, for an operator to read, why the request's
-  // host_addresses did not cut off the host the subject was held on: none of
-  // them is the address it was committed at, say. Empty when they did, and
+  // host_addresses or lost_hosts did not cut off the host the subject was held on:
+  // none of them is the address it was committed at, say, or the host is on record
+  // under another generation, which it then names. Empty when they did, and
   // for a request without them. The subject is fenced either way, and the
   // answer is OK: whether the recovery goes on without the cut is core's
   // decision, not the provider's. A NetworkRuntime that declares
-  // eri.ectobase.dev/address-fencing never answers OK with it empty when it
-  // knows that the addresses missed the host, and answers a repeated Fence
-  // the same. One that does not declare it leaves it empty. It is no error: a
+  // eri.ectobase.dev/address-fencing or eri.ectobase.dev/generation-fencing never
+  // answers OK with it empty when it knows that the request missed the host, and
+  // answers a repeated Fence the same. One that declares neither leaves it empty.
+  // It is no error: a
   // fence that did not take effect, or not yet, fails the call.
   string host_not_cut_off = 1;
 }

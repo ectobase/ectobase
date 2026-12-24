@@ -577,7 +577,7 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 		vol, epoch, ok := f.live(id)
 		return ok && vol == req.GetVolumeId() && epoch <= req.GetUpToEpoch()
 	}
-	missing, ends := "", f.lostNames(req)
+	missing, ends := "", map[string]bool{}
 	for id, auth := range f.authorizations {
 		if !covered(id) {
 			continue
@@ -609,25 +609,6 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 		return nil, addressesRequired(req, "nothing given cuts off the host of attachment "+missing)
 	}
 	return &volumeruntimev1alpha1.FenceResponse{}, f.excludeFenced(req.GetVolumeId())
-}
-
-// lostNames are the generations that a Fence names as lost, but for those of a
-// cell that is not the caller's.
-func (f *VolumeRuntime) lostNames(req *volumeruntimev1alpha1.FenceRequest) map[string]bool {
-	names := map[string]bool{}
-	if f.generations == nil {
-		return names
-	}
-	for _, h := range req.GetLostHosts() {
-		names[h.GetGeneration()] = true
-		for _, auth := range f.authorizations {
-			known := auth.binding.GetHost()
-			if ref := req.GetDelegation(); ref != nil && auth.binding.GetCellUid() != ref.GetCellUid() && (known.GetUid() == h.GetUid() || known.GetGeneration() == h.GetGeneration()) {
-				delete(names, h.GetGeneration())
-			}
-		}
-	}
-	return names
 }
 
 // excludeFenced finishes the Fences of a volume whose watermark is on record: of

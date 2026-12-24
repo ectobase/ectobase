@@ -50,10 +50,10 @@ func ValidateLost(req LostFence) error {
 	return nil
 }
 
-// Lost reports whether req calls the host of a binding lost: cell and host are
-// what the backend has on record of it. The generation does not matter: the
-// record's is the one to end, whatever name req gives. cell is empty if the
-// backend does not know it.
+// Lost reports whether req calls the host of a binding lost in its generation: cell
+// and host are what the backend has on record of it. The host under another
+// generation is not lost: it may be back, and req not know of it. cell is empty if
+// the backend does not know it.
 func Lost(req LostFence, cell string, host *corev1alpha1.HostIncarnation) bool {
 	if req.GetCellLost() {
 		return true
@@ -62,7 +62,7 @@ func Lost(req LostFence, cell string, host *corev1alpha1.HostIncarnation) bool {
 		return false
 	}
 	for _, h := range req.GetLostHosts() {
-		if h.GetUid() == host.GetUid() {
+		if h.GetUid() == host.GetUid() && h.GetGeneration() == host.GetGeneration() {
 			return true
 		}
 	}

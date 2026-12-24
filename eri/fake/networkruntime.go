@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -358,7 +359,8 @@ func (f *NetworkRuntime) fence(req *networkruntimev1alpha1.FenceRequest) (*netwo
 	f.dropFenced(subj)
 	resp := &networkruntimev1alpha1.FenceResponse{}
 	if f.generations != nil {
-		return resp, f.endLost(subj, rec, req)
+		resp.HostNotCutOff, err = f.endLost(subj, rec, req)
+		return resp, err
 	}
 	f.fenced.record(subj, req.GetUpToEpoch(), req.GetHostAddresses())
 	if len(req.GetHostAddresses()) > 0 {
@@ -368,40 +370,36 @@ func (f *NetworkRuntime) fence(req *networkruntimev1alpha1.FenceRequest) (*netwo
 }
 
 // endLost ends the generations of the lost hosts that attachments of subj up to
-// the Fence's epoch were active on, and those that only the caller names, but for
-// a cell's that is not the caller's. The caller holds f.mu.
-func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkruntimev1alpha1.FenceRequest) error {
-	ends, covered := map[string]bool{}, []string{}
-	for _, h := range req.GetLostHosts() {
-		ends[h.GetGeneration()] = true
-	}
+// the Fence's epoch were active on. missed says which host the request calls lost
+// under another generation than the one on record, or not at all. The caller holds
+// f.mu.
+func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkruntimev1alpha1.FenceRequest) (missed string, err error) {
+	ends, cut := map[string]bool{}, []string{}
 	for id, c := range f.commits {
-		cell, host := c.GetDelegation().GetCellUid(), c.GetHost()
-		if ref := req.GetDelegation(); ref != nil && cell != "" && cell != ref.GetCellUid() {
-			for _, h := range req.GetLostHosts() {
-				if h.GetUid() == host.GetUid() || h.GetGeneration() == host.GetGeneration() {
-					delete(ends, h.GetGeneration())
-				}
-			}
+		if s, epoch, _ := f.live(id); s != subj || epoch > req.GetUpToEpoch() || f.cut[id] {
 			continue
 		}
-		if s, epoch, _ := f.live(id); s != subj || epoch > req.GetUpToEpoch() {
-			continue
-		}
-		covered = append(covered, id)
-		if !f.cut[id] && rec.State().Holders[id].Mode != subject.MigrationTarget && subject.Lost(req, cell, host) {
+		host := c.GetHost()
+		active := rec.State().Holders[id].Mode != subject.MigrationTarget
+		switch {
+		case f.generations.cutOff(host.GetGeneration()):
+		case active && subject.Lost(req, c.GetDelegation().GetCellUid(), host):
 			ends[host.GetGeneration()] = true
+		case active && len(req.GetLostHosts()) > 0:
+			missed = fmt.Sprintf("attachment %s is on host %s in generation %s, which the request does not call lost", id, host.GetName(), host.GetGeneration())
+			continue
 		}
+		cut = append(cut, id)
 	}
 	for _, generation := range slices.Sorted(maps.Keys(ends)) {
 		if err := f.generations.end(generation); err != nil {
-			return err
+			return "", err
 		}
 	}
-	for _, id := range covered {
+	for _, id := range cut {
 		f.cut[id] = true
 	}
-	return nil
+	return missed, nil
 }
 
 // MissHost makes every Fence of subj that carries host addresses answer that

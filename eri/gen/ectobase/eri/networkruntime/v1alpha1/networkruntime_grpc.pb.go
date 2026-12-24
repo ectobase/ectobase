@@ -72,9 +72,9 @@ type NetworkRuntimeClient interface {
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Fence cuts off every attachment of a subject up to an epoch, for good. A
 	// provider that declares eri.ectobase.dev/generation-fencing also ends the
-	// generation, as it has it on record, of every lost host (lost_hosts,
-	// cell_lost) that such an attachment was active on, if it was neither withdrawn
-	// nor cut off already (core.HostIncarnation).
+	// generation that such an attachment was active under, if lost_hosts names exactly
+	// the host and the generation on record, or cell_lost is set, and if it was
+	// neither withdrawn nor cut off already (core.HostIncarnation).
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// subject. It never lowers its fence watermark: an epoch once fenced stays
@@ -206,9 +206,9 @@ type NetworkRuntimeServer interface {
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Fence cuts off every attachment of a subject up to an epoch, for good. A
 	// provider that declares eri.ectobase.dev/generation-fencing also ends the
-	// generation, as it has it on record, of every lost host (lost_hosts,
-	// cell_lost) that such an attachment was active on, if it was neither withdrawn
-	// nor cut off already (core.HostIncarnation).
+	// generation that such an attachment was active under, if lost_hosts names exactly
+	// the host and the generation on record, or cell_lost is set, and if it was
+	// neither withdrawn nor cut off already (core.HostIncarnation).
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// subject. It never lowers its fence watermark: an epoch once fenced stays

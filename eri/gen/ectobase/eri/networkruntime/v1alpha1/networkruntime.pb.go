@@ -504,9 +504,9 @@ type FenceRequest struct {
 	EndsDelegation *v1alpha1.EndedDelegation `protobuf:"bytes,6,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
 	// lost_hosts are hosts that are lost as a whole, each with a generation that is
 	// over: the caller names one only once it knows that. Each has a name, a UID
-	// and a generation (InvalidArgument). The provider compares the UID with the
-	// host on record. A generation that only the caller names is ended too. In a
-	// cell's call, a host of another cell is ignored.
+	// and a generation (InvalidArgument). It counts for an attachment on
+	// record with the same UID and the same generation. A name that is not on record
+	// is not ended. In a cell's call, a host of another cell is ignored.
 	// Empty for fences of a live host. Only for a provider that declares
 	// eri.ectobase.dev/generation-fencing, which ignores host_addresses. Any other
 	// ignores this field and cell_lost.
@@ -608,14 +608,16 @@ func (x *FenceRequest) GetCellLost() bool {
 type FenceResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// host_not_cut_off says, for an operator to read, why the request's
-	// host_addresses did not cut off the host the subject was held on: none of
-	// them is the address it was committed at, say. Empty when they did, and
+	// host_addresses or lost_hosts did not cut off the host the subject was held on:
+	// none of them is the address it was committed at, say, or the host is on record
+	// under another generation, which it then names. Empty when they did, and
 	// for a request without them. The subject is fenced either way, and the
 	// answer is OK: whether the recovery goes on without the cut is core's
 	// decision, not the provider's. A NetworkRuntime that declares
-	// eri.ectobase.dev/address-fencing never answers OK with it empty when it
-	// knows that the addresses missed the host, and answers a repeated Fence
-	// the same. One that does not declare it leaves it empty. It is no error: a
+	// eri.ectobase.dev/address-fencing or eri.ectobase.dev/generation-fencing never
+	// answers OK with it empty when it knows that the request missed the host, and
+	// answers a repeated Fence the same. One that declares neither leaves it empty.
+	// It is no error: a
 	// fence that did not take effect, or not yet, fails the call.
 	HostNotCutOff string `protobuf:"bytes,1,opt,name=host_not_cut_off,json=hostNotCutOff,proto3" json:"host_not_cut_off,omitempty"`
 	unknownFields protoimpl.UnknownFields

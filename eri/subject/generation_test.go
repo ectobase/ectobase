@@ -38,19 +38,20 @@ func TestValidateGeneration(t *testing.T) {
 
 func TestLost(t *testing.T) {
 	cell := &corev1alpha1.DelegationRef{AssignmentUid: "a", CellUid: "c1"}
-	named := []*corev1alpha1.HostIncarnation{incarnation("u1", "older")}
+	named := []*corev1alpha1.HostIncarnation{incarnation("u1", "older"), incarnation("u1", "x")}
 	bound := incarnation("u1", "x")
 	for name, c := range map[string]struct {
 		req  subject.LostFence
 		cell string
 		want bool
 	}{
-		"a live host's":            {&volumeruntimev1alpha1.FenceRequest{}, "c1", false},
-		"the host, under any name": {&volumeruntimev1alpha1.FenceRequest{LostHosts: named}, "c1", true},
-		"another host":             {&volumeruntimev1alpha1.FenceRequest{LostHosts: []*corev1alpha1.HostIncarnation{incarnation("u2", "x")}}, "c1", false},
-		"the lost cell":            {&networkruntimev1alpha1.FenceRequest{CellLost: true}, "c1", true},
-		"a cell's own":             {&networkruntimev1alpha1.FenceRequest{LostHosts: named, Delegation: cell}, "c1", true},
-		"a cell's, of another":     {&networkruntimev1alpha1.FenceRequest{LostHosts: named, Delegation: cell}, "c2", false},
+		"a live host's":        {&volumeruntimev1alpha1.FenceRequest{}, "c1", false},
+		"the host":             {&volumeruntimev1alpha1.FenceRequest{LostHosts: named}, "c1", true},
+		"the host, before":     {&volumeruntimev1alpha1.FenceRequest{LostHosts: named[:1]}, "c1", false},
+		"another host":         {&volumeruntimev1alpha1.FenceRequest{LostHosts: []*corev1alpha1.HostIncarnation{incarnation("u2", "x")}}, "c1", false},
+		"the lost cell":        {&networkruntimev1alpha1.FenceRequest{CellLost: true}, "c1", true},
+		"a cell's own":         {&networkruntimev1alpha1.FenceRequest{LostHosts: named, Delegation: cell}, "c1", true},
+		"a cell's, of another": {&networkruntimev1alpha1.FenceRequest{LostHosts: named, Delegation: cell}, "c2", false},
 	} {
 		if got := subject.Lost(c.req, c.cell, bound); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)

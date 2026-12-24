@@ -1306,9 +1306,9 @@ type FenceRequest struct {
 	HostExclusionRequired bool `protobuf:"varint,7,opt,name=host_exclusion_required,json=hostExclusionRequired,proto3" json:"host_exclusion_required,omitempty"`
 	// lost_hosts are hosts that are lost as a whole, each with a generation that is
 	// over: the caller names one only once it knows that. Each has a name, a UID
-	// and a generation (InvalidArgument). The backend compares the UID with the
-	// binding on record. A generation that only the caller names is ended too. In a
-	// cell's call, a host of another cell is ignored.
+	// and a generation (InvalidArgument). It counts for a binding on record
+	// with the same UID and the same generation. A name that is not on record is not
+	// ended. In a cell's call, a host of another cell is ignored.
 	// Empty for fences of a live host. Only for a backend that declares
 	// eri.ectobase.dev/generation-fencing, which ignores host_addresses. Any other
 	// ignores this field and cell_lost.

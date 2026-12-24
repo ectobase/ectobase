@@ -288,11 +288,12 @@ type VolumeRuntimeClient interface {
 	// A backend that declares eri.ectobase.dev/generation-fencing cuts off, for
 	// every attachment up to the epoch that could write and is neither released nor
 	// cut off already:
-	//   - one whose host is lost (lost_hosts, cell_lost): the generation the backend
-	//     has on record for it, whatever name the caller gave. It ends that
-	//     generation (core.HostIncarnation);
+	//   - one that lost_hosts names with exactly the host and the generation the
+	//     backend has on record for it, and with cell_lost every one: its generation,
+	//     which the backend ends (core.HostIncarnation);
 	//   - any other: the attachment's own clients only. The host is alive, and its
-	//     other attachments go on.
+	//     other attachments go on. So is one that the caller names under another
+	//     generation than the record: it may have come back since.
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// volume. It never lowers its fence watermark: an epoch once fenced stays
@@ -676,11 +677,12 @@ type VolumeRuntimeServer interface {
 	// A backend that declares eri.ectobase.dev/generation-fencing cuts off, for
 	// every attachment up to the epoch that could write and is neither released nor
 	// cut off already:
-	//   - one whose host is lost (lost_hosts, cell_lost): the generation the backend
-	//     has on record for it, whatever name the caller gave. It ends that
-	//     generation (core.HostIncarnation);
+	//   - one that lost_hosts names with exactly the host and the generation the
+	//     backend has on record for it, and with cell_lost every one: its generation,
+	//     which the backend ends (core.HostIncarnation);
 	//   - any other: the attachment's own clients only. The host is alive, and its
-	//     other attachments go on.
+	//     other attachments go on. So is one that the caller names under another
+	//     generation than the record: it may have come back since.
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// volume. It never lowers its fence watermark: an epoch once fenced stays
