@@ -17,6 +17,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
+| `PlannedMove.tla` | a planned move that reserves first: the attempt, the reservation, the release and the lost target; live, offline and a guest that stands still; several Machines after one place; the same course by a cell inside a delegated range | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
 | `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; the race between its return and the end of its generation; an entry for each attachment, made by the call that relies on it; the loss of the whole cell, a restored cell and a lost record of ended names; only an operator removes an entry | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 | `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
@@ -192,6 +193,15 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `SubjectRecordFrozenEntry` | quick | without rule 10 (D10) | fails: `RecordEmpties` | 29,210 (to the violation) | 2 s |
 | `CellAnswersEarly` | quick | without rule 14 | fails: `DoneIsExcluded` | 11,367 (to the violation) | 1 s |
 | `CellAnswersNotDelegated` | quick | without rule 14, `NOT_DELEGATED` taken as done | fails: `DoneIsExcluded` | 2,984 (to the violation) | 1 s |
+| `PlannedMove` | quick | one Machine leaves a drained host, live and offline, two attempts, two places, two faults (host lost, the place taken, cancelled, failed transfer, deleted) | pass | 2,414 | < 1 s |
+| `PlannedMoveTwo` | quick | two hosts drained at once, one place left: one Machine moves, the other runs on | pass | 451 | < 1 s |
+| `PlannedMoveEnough` | quick | two hosts drained at once, a place for each: both move | pass | 503 | < 1 s |
+| `PlannedMoveNowhere` | quick | no other host: the Machine runs on | pass | 17 | < 1 s |
+| `PlannedMovePaused` | quick | a guest that stands still, on the only host: offline brings it back there | pass | 15 | < 1 s |
+| `PlannedMoveCell` | quick | two hosts drained, one place, two faults, by a cell that may leave no epoch out | pass | 21,495 | 1 s |
+| `PlannedMoveLarge` | quick | the same by central, live and offline, two attempts each | pass | 61,091 | 3 s |
+| `PlannedMoveReachReplaced` | quick | reachability: the target host is lost between release and start, and the next epoch follows | fails: `NeverReplaced` | 175 (to the violation) | < 1 s |
+| `PlannedMoveReachContended` | quick | reachability: one Machine is released while the other, after the same place, gives up | fails: `NeverContended` | 92 (to the violation) | < 1 s |
 | `DelegationReachLocal` | quick | reachability: a local move with central down (the invariant that denies it must fail; so for all five) | fails: `NeverMovedWithoutCentral` | 2,795 (to the violation) | 1 s |
 | `DelegationReachRevoke` | quick | reachability: central crashes with one of two backends revoked | fails: `NeverCrashedHalfRevoked` | 235 (to the violation) | 1 s |
 | `DelegationReachReplace` | quick | reachability: a replacement runs in the other cell | fails: `NeverReplacementRuns` | 6,808 (to the violation) | 2 s |
@@ -330,6 +340,14 @@ name the property; the table names the one the configuration checks.
 | rule 8 removed (a configuration, not a mutation) | rule 8 | `DelegationCellForgets` | `OneHolder` fails (D8) |
 | `inUseIgnored`: the cell does not fence an epoch whose grant is `IN_USE` | rule 8 | `DelegationCellForgetsLive` | liveness (`RestoredCellRecovers`) fails |
 | rule 9, rule 10 removed (configurations, not mutations) | rules 9, 10 | `SubjectRecordNoSweep`, `SubjectRecordFrozenEntry` | liveness (`OrphanGoes`, `RecordEmpties`) fails (D9, D10) |
+| `grantsEarly`: a reservation is made with its grants | plan, section 10 | `PlannedMove`, `PlannedMoveCell` | `OneWriter` fails |
+| `stopBeforePlaced`: the old run is stopped before the next one is placed | section 10 | `PlannedMove` | `OldRunsUntilPlaced` fails |
+| `leftBehind`: a rollback ends before its reservation is gone | section 10 | `PlannedMove`, `PlannedMoveCell` | `NothingLeftBehind` fails |
+| `deleteForgetsNext`: the deletion of a Machine takes only its current instance | section 10 | `PlannedMove` | liveness (`Settles`) fails |
+| `advanceOntoLost`: the advance does not look at the host of the reservation | section 10 | `PlannedMove` | `NoGrantOntoLost` fails |
+| `waitsForReservation`: the release waits until every instance of the Machine is gone, as it does today | section 10 | `PlannedMove` | liveness (`Settles`) fails |
+| `placelessHoldsSlot`: an attempt whose next run has no place any more waits for one | section 10 | `PlannedMove` | liveness (`Settles`) fails |
+| `pausedNeedsPlace`: a guest that stands still is held to the same rule as one that runs | section 10 | `PlannedMovePaused` | liveness (`AllRun`) fails |
 | `dropByName`: "the entry's grant" is matched by name | rule 11 | `SubjectRecordCentral`, `SubjectRecordCell` | `HolderRecorded` fails |
 | `brokerOverwrites`: the broker writes the phase with the whole status it once read | rule 12 | `SubjectRecordCell` | `HolderRecorded` fails |
 | `oldRangeIsStale`: a cell's release or Fence below the base of its own active delegation is `STALE_EPOCH` | rule 13 | `CellAnswers` | `AnswerEndsIt` fails (D11) |
@@ -1288,6 +1306,21 @@ corrected wording.
     on record. Core has it in its grants. For a name that a restored cell forgot nobody has
     it (`HostRejoinForgets`).
 
+**PlannedMove.tla**
+
+- How a grant is handed over, let go or fenced is one step here;
+  `Migration`, `WriterHandoff`, `AttachmentRelease` and `HostRejoin` have the
+  detail. So is a live transfer: an outcome that central does not know yet
+  is `Migration`'s.
+- A place is one unit of a host's room. Cell and host are chosen in one step;
+  network slots, plugins, storage and a live target's migration group only
+  make the set of fitting hosts smaller and are not modelled.
+- A lost host stays lost, and its guest is gone once its epoch is cut off.
+- A cell that uses an epoch again (`InRange`) replaces the reservation in one
+  step. In code the new object can only be made once the old one is gone.
+- The time after which an attempt gives up is "at any time while no host has
+  room".
+
 **HostLost.tla**
 
 - Time is abstracted: the hostwatch may propose Lost on any copy of the
@@ -1487,6 +1520,18 @@ Not built yet: the right column is the plan.
 | `Look` | over that connection, `messenger dump client` to every OSD of the map: no connection of the user, in any of its lists. No answer, or a refusal, ends the pass |
 | `Release` | the release of the obligation, and the end of the entry with the last one (`finishRelease`) |
 | `Drop` | the process dies, or the audit gives the pass up |
+
+### PlannedMove.tla
+
+| Model action | Design (plan, section 10) |
+|---|---|
+| `Start`, `Place` | central makes the next instance, with `spec.reservation`; the schedulers give it a cell and a host |
+| `Proceed` | the move from `Preparing` to `Stopping` (offline) or `Migrating` (live: the reservation goes, a target's grants come) |
+| `GiveUp`, `DropNext`, `RolledBack` | the rollback: the next instance goes, then the attempt ends |
+| `Stop`, `Release`, `LetGo` | the guest stops; `status.release`; the old host lets go, or its epoch is fenced |
+| `Advance`, `Grant`, `Run` | `status.epoch` becomes the next instance's, which loses its reservation and gets its grants |
+| `Transfer` | the live migration |
+| `Recover` | the recovery of a lost host, unchanged |
 
 ### HostLost.tla
 
