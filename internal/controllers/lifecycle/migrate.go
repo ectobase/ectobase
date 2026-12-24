@@ -560,12 +560,19 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 // for the endpoint it was handed, or was never handed one. The volumeprovider
 // then unpublishes the target's MIGRATION_TARGET holder, which the backend
 // tombstones. It needs no word of the lost host, as the target never got the right
-// to write (VolumeRuntime.Unpublish). This is safe without a Fence of the target epoch, which would
-// cut the Active source too (a Fence covers every epoch up to its own): the
-// target never received the Machine and was never promoted, the source is
-// Active, and the tombstone keeps the target's holder from ever coming back.
-// The copies on the Lost host keep their computelet's finalizer until the Host
-// is deleted; the rollback does not wait for them.
+// to write (VolumeRuntime.Unpublish). This is safe without a Fence of the target
+// epoch, which would cut the Active source too (a Fence covers every epoch up to
+// its own): the target never received the Machine and was never promoted, the
+// source is Active, and the tombstone keeps the target's holder from ever coming
+// back.
+//
+// The grant itself has to say so, as the apiserver has it now: it is a
+// MigrationTarget's, and its provider never promoted it. Any other stays held, and
+// the attempt waits: what was active on a lost host goes only under a Fence.
+//
+// The copies on the Lost host keep their computelet's finalizer until the Host is
+// deleted, that of a network grant until its original here is gone too; the
+// rollback does not wait for them.
 func (r *Reconciler) releaseLostTarget(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
 	ofEpoch := client.MatchingLabels{
 		runtimev1alpha1.LabelMachineUID: string(m.UID),
@@ -573,23 +580,27 @@ func (r *Reconciler) releaseLostTarget(ctx context.Context, m *computev1alpha1.M
 	}
 	var grants []client.Object
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+	add := func(g client.Object, mode runtimev1alpha1.GrantMode, promoted int64) {
+		if mode == runtimev1alpha1.GrantModeMigrationTarget && promoted == 0 {
+			grants = append(grants, g)
+			return
+		}
+		ctrl.LoggerFrom(ctx).Info("the grant of a lost migration target stays held: it was active", "grant", g.GetName(), "mode", mode, "promotedEpoch", promoted)
+	}
+	if err := r.APIReader.List(ctx, nets, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return fmt.Errorf("listing the network attachments of epoch %d: %w", epoch, err)
 	}
 	for i := range nets.Items {
-		grants = append(grants, &nets.Items[i])
+		add(&nets.Items[i], nets.Items[i].Spec.Mode, nets.Items[i].Status.PromotedEpoch)
 	}
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
+	if err := r.APIReader.List(ctx, vols, client.InNamespace(m.Namespace), ofEpoch); err != nil {
 		return fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
 	}
 	for i := range vols.Items {
-		grants = append(grants, &vols.Items[i])
+		add(&vols.Items[i], vols.Items[i].Spec.Mode, vols.Items[i].Status.PromotedEpoch)
 	}
 	for _, g := range grants {
-		if g.GetLabels()[runtimev1alpha1.LabelMachineUID] != string(m.UID) {
-			continue
-		}
 		if err := r.dropBrokerHold(ctx, g); err != nil {
 			return err
 		}

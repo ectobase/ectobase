@@ -486,6 +486,8 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		expectMigration(m, computev1alpha1.ReasonRollingBack, "the target's host "+host(2)+" is lost")
 		targetKept(Default)
 
+		// A deleted Host's instance says the same. There the hold on the grant's copy goes
+		// only after this grant (broker.releaseLostCopies).
 		By("the source reporting its migration Cancelled: the target never ran the Machine")
 		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationCancelled))
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "the target's host "+host(2)+" is lost")
@@ -495,6 +497,37 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		Expect(epochOf(Default, m)).To(Equal(int64(1)))
 		noFence(Default, "web.e2")
 		noFence(Default, "web.e1")
+	})
+
+	It("keeps the grant of a lost target that its provider promoted, and the attempt waits", func() {
+		m := newMachine("small")
+		handedOff(m, nil)
+		grant := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Succeed())
+		holdAsBroker(grant)
+		Expect(k8sClient.Status().Apply(ctx, runtimeac.NetworkAttachment(grant.Name, grant.Namespace).WithUID(grant.UID).
+			WithStatus(runtimeac.NetworkAttachmentStatus().WithPromotedEpoch(2)), client.FieldOwner("test-promoted"), client.ForceOwnership)).To(Succeed())
+		reflectOnto("web.e2", reflection{host: host(2), migration: &runtimev1alpha1.InstanceMigrationStatus{Endpoint: "fake://web.e2"},
+			conditions: []*metav1ac.ConditionApplyConfiguration{
+				condition("web.e2", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
+			}})
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "the target's host "+host(2)+" is lost")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationCancelled))
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Succeed())
+			g.Expect(grant.DeletionTimestamp).NotTo(BeNil())
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web.e2.eth0"), grant)).To(Succeed())
+			g.Expect(controllerutil.ContainsFinalizer(grant, runtimev1alpha1.FinalizerBroker)).To(BeTrue())
+			c, _ := migrationOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRollingBack))
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		controllerutil.RemoveFinalizer(grant, runtimev1alpha1.FinalizerBroker)
+		Expect(k8sClient.Update(ctx, grant)).To(Succeed())
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "the target's host "+host(2)+" is lost")
 	})
 
 	It("keeps the broker's hold on a target's grants while its cell lives", func() {
