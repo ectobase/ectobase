@@ -129,6 +129,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.InstanceMigration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref),
 		runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref),
 		runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref),
+		runtimev1alpha1.InstanceReservation{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InstanceReservation(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
 		runtimev1alpha1.InventoryJournal{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InventoryJournal(ref),
 		runtimev1alpha1.InventoryResolution{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InventoryResolution(ref),
@@ -149,6 +150,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_NetworkPluginSelector(ref),
 		runtimev1alpha1.ProviderIncident{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_ProviderIncident(ref),
 		runtimev1alpha1.ProviderReference{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ProviderReference(ref),
+		runtimev1alpha1.ReservedInterface{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ReservedInterface(ref),
+		runtimev1alpha1.ReservedVolume{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_ReservedVolume(ref),
 		runtimev1alpha1.RevokedHostCredential{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_RevokedHostCredential(ref),
 		runtimev1alpha1.RevokedHostCredentialList{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialList(ref),
 		runtimev1alpha1.RevokedHostCredentialSpec{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref),
@@ -1547,11 +1550,17 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format: "",
 						},
 					},
-					"sourceHost": {
+					"sourceCell": {
 						SchemaProps: spec.SchemaProps{
-							Description: "SourceHost is the host the source epoch ran on when the attempt started.",
+							Description: "SourceCell and SourceHost are where the source epoch ran when the attempt started.",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"sourceHost": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
 						},
 					},
 					"startTime": {
@@ -5499,6 +5508,63 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref common.ReferenceC
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_InstanceReservation(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "InstanceReservation is what an instance without grants asks of its cell and host, taken from the grants of the run before.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"interfaces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Interfaces are those of spec.interfaces, by name.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.ReservedInterface{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"volumes": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Volumes are those of spec.volumes that have an attachment, by name.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.ReservedVolume{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.ReservedInterface{}.OpenAPIModelName(), runtimev1alpha1.ReservedVolume{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -5843,6 +5909,12 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 							Ref:         ref(runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName()),
 						},
 					},
+					"reservation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reservation is set on an instance that only holds a place yet: the next run of a Machine that moves. It has no grants, and nobody acts on it: no provider, and no computelet. It says what its grants will ask of a cell and a host, so that it is placed by that. It is set when the instance is made, and removed once: the instance then gets its grants, on the host it has.",
+							Ref:         ref(runtimev1alpha1.InstanceReservation{}.OpenAPIModelName()),
+						},
+					},
 					"interfaces": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -5901,7 +5973,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.AssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.EpochDelegation{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.AssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.CellObjectReference{}.OpenAPIModelName(), runtimev1alpha1.EpochDelegation{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceClass{}.OpenAPIModelName(), runtimev1alpha1.InstanceInterface{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceReservation{}.OpenAPIModelName(), runtimev1alpha1.InstanceVolume{}.OpenAPIModelName(), runtimev1alpha1.LocalObjectReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -6672,6 +6744,138 @@ func schema_ectobase_api_runtime_v1alpha1_ProviderReference(ref common.Reference
 				Required: []string{"kind", "name", "uid"},
 			},
 		},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ReservedInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ReservedInterface is what the NetworkAttachment of an interface will ask for: see NetworkAttachmentSpec, and allowedTopology in its status.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"pluginRef": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName()),
+						},
+					},
+					"selectors": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"deviceKinds": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"allowedTopology": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.LabelSelector{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.NetworkPluginReference{}.OpenAPIModelName(), runtimev1alpha1.NetworkPluginSelector{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ReservedVolume(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ReservedVolume is what the VolumeAttachment of a volume will ask for: see VolumeAttachmentSpec, and allowedTopology in its status.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"storageProviderRef": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName()),
+						},
+					},
+					"driver": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Driver is the volume driver that a volume plugin of the host has to serve.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"allowedTopology": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.LabelSelector{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+		Dependencies: []string{
+			runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 

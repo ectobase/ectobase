@@ -94,14 +94,14 @@ type Reconciler struct {
 	// runtimev1alpha1.DefaultProviderLeaseNamespace.
 	LeaseNamespace string
 
-	// NoFitTimeout is how long a live attempt waits for room once a scheduler
-	// said that nothing takes its target.
-	// PrepareTimeout is how long a live target may take to report its
-	// endpoint, and MigrationTimeout how long a live attempt may take
-	// (migration spec §3.8). RetryDelay is how long a rolled-back attempt waits
-	// before the next while its trigger persists. DrainConcurrency is how many
-	// Machines migrate away from one draining host at once. Zero means the
-	// Default* values.
+	// NoFitTimeout is how long an attempt waits for room once a scheduler said
+	// that nothing takes its target.
+	// PrepareTimeout is how long a target may take to get its place, and a live
+	// one to report its endpoint too, and MigrationTimeout how long a live
+	// attempt may take (migration spec §3.8). RetryDelay is how long a
+	// rolled-back attempt waits before the next while its trigger persists.
+	// DrainConcurrency is how many Machines of one cell leave a draining host at
+	// once. Zero means the Default* values.
 	NoFitTimeout, PrepareTimeout, MigrationTimeout, RetryDelay time.Duration
 	DrainConcurrency                                           int
 
@@ -1335,7 +1335,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // controllerOptions are the Machine reconciler's controller options: one worker, so
 // two passes never decide about one Machine, or two Machines' Fences, at
-// once (recovery spec §5).
+// once (recovery spec §5), and none starts a drain's move while another counts them
+// (drainBusy).
 func controllerOptions() controller.Options {
 	return controller.Options{MaxConcurrentReconciles: 1}
 }

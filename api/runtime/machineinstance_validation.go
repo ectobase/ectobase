@@ -12,6 +12,7 @@ import (
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -31,6 +32,9 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		return errs
 	}
 	errs = append(errs, validateCellRefSetOnce(o.Spec.CellRef, prev.Spec.CellRef, field.NewPath("spec", "cellRef"))...)
+	if !apiequality.Semantic.DeepEqual(o.Spec.Reservation, prev.Spec.Reservation) && o.Spec.Reservation != nil {
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "reservation"), "is set when the instance is made, and only removed after that"))
+	}
 	if was, now := prev.Spec.Migration, o.Spec.Migration; was != nil && now != nil && was.TargetEndpoint != "" &&
 		now.TargetEndpoint == was.TargetEndpoint && was.AttemptID != "" && now.AttemptID != was.AttemptID {
 		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "attemptID"), now.AttemptID,
@@ -149,6 +153,35 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	default:
 		errs = append(errs, field.NotSupported(status.Child("state"), inst.Status.State,
 			[]InstanceState{InstanceStatePending, InstanceStateRunning, InstanceStateStopped, InstanceStateTerminated, InstanceStatePaused}))
+	}
+	if r := inst.Spec.Reservation; r != nil {
+		path := spec.Child("reservation")
+		if inst.Spec.Role != RoleActive && inst.Spec.Role != RoleMigrationTarget {
+			errs = append(errs, field.Forbidden(path, "only an instance of role Active or MigrationTarget holds a place before its grants"))
+		}
+		interfaces, volumes := sets.New[string](), sets.New[string]()
+		for _, f := range inst.Spec.Interfaces {
+			interfaces.Insert(f.Name)
+		}
+		for _, v := range inst.Spec.Volumes {
+			if v.AttachmentName != "" {
+				volumes.Insert(v.Name)
+			}
+		}
+		reserved := sets.New[string]()
+		for _, f := range r.Interfaces {
+			reserved.Insert(f.Name)
+		}
+		if !reserved.Equal(interfaces) {
+			errs = append(errs, field.Invalid(path.Child("interfaces"), sets.List(reserved), "must name exactly the interfaces of spec.interfaces"))
+		}
+		reserved = sets.New[string]()
+		for _, v := range r.Volumes {
+			reserved.Insert(v.Name)
+		}
+		if !reserved.Equal(volumes) {
+			errs = append(errs, field.Invalid(path.Child("volumes"), sets.List(reserved), "must name exactly the volumes of spec.volumes that have an attachment"))
+		}
 	}
 	if ref := inst.Spec.TargetHostRef; ref != nil {
 		errs = append(errs, validateHostName(ref.Name, spec.Child("targetHostRef", "name"))...)

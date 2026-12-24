@@ -152,7 +152,9 @@ type MachineMigrationStatus struct {
 	// TargetCell and TargetHost are the attempt's optional hints.
 	TargetCell string
 	TargetHost string
-	// SourceHost is the host the source epoch ran on when the attempt started.
+	// SourceCell and SourceHost are where the source epoch ran when the attempt
+	// started.
+	SourceCell string
 	SourceHost string
 	StartTime  *metav1.Time
 	Message    string

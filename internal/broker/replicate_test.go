@@ -89,6 +89,12 @@ func TestDeliverable(t *testing.T) {
 		}
 		return g
 	}
+	// reserved is instance(cell) before it gets its grants.
+	reserved := func(cell string) *runtimev1alpha1.MachineInstance {
+		inst := instance(cell)
+		inst.Spec.Reservation = &runtimev1alpha1.InstanceReservation{}
+		return inst
+	}
 	tests := []struct {
 		name   string
 		inst   *runtimev1alpha1.MachineInstance
@@ -96,6 +102,9 @@ func TestDeliverable(t *testing.T) {
 		want   bool
 	}{
 		{name: "placed on the served cell, all grants Ready on it", inst: instance("cell-a"), grants: readyOn("cell-a"), want: true},
+		{name: "placed, and only holds a place yet", inst: reserved("cell-a"), want: true},
+		{name: "it does so on another cell", inst: reserved("cell-b")},
+		{name: "it has no place yet", inst: reserved("")},
 		{name: "not placed", inst: instance(""), grants: readyOn("cell-a")},
 		{name: "placed on another cell", inst: instance("cell-b"), grants: readyOn("cell-a")},
 		{name: "a grant only Constrained", inst: instance("cell-a"), grants: grants(ready, runtimev1alpha1.GrantPhaseConstrained)},

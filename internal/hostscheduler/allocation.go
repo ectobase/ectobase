@@ -885,7 +885,7 @@ func (r *AllocationReconciler) settled(ctx context.Context, rec *runtimev1alpha1
 
 // unshrunk is the interfaces of Bound entry e that keep their NIC slot
 // (design §4.16, NIC shrink): a slot goes once inst no longer lists its
-// interface on that grant, or its grant copy is gone or not inst's, and
+// interface on that grant, or the grant copy is not inst's, and
 // the copy, if there, carries neither a host label nor the computelet's
 // finalizer (the cell's shrinkable rule, which admits the write again).
 // The detach is not gated; the slot is held until then.
@@ -902,7 +902,9 @@ func (r *AllocationReconciler) unshrunk(ctx context.Context, inst *runtimev1alph
 		listed := slices.ContainsFunc(inst.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool {
 			return i.Name == f.Name && i.AttachmentName == f.Attachment
 		})
-		inUse := listed && g != nil && controlledBy(g, inst.UID)
+		// A listed interface without a copy waits for it: the instance had its place
+		// before its grants (spec.reservation).
+		inUse := listed && (g == nil || controlledBy(g, inst.UID))
 		held := g != nil && (g.Labels[runtimev1alpha1.LabelHost] != "" || slices.Contains(g.Finalizers, runtimev1alpha1.FinalizerComputelet))
 		if inUse || held {
 			kept = append(kept, f)

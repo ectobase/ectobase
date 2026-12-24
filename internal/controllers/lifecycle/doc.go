@@ -12,7 +12,8 @@
 //     recoveries of one Machine)
 //   - a deleted Machine's last epoch ends the same way before the Machine goes
 //   - the same Machine reconciler migrates a Machine asked to (migration
-//     spec): live, with a target instance, a hand-off of its endpoint and an
+//     spec). Its next instance gets a place first, and without one its source is
+//     not touched. Then live, by a hand-off of the target's endpoint and an
 //     epoch advance as the commit point, rolled back while that is not
 //     reached; or offline, by stopping the source and releasing its epoch
 package lifecycle

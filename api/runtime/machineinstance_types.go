@@ -42,7 +42,12 @@ type MachineInstanceSpec struct {
 	// TargetHostRef is the host a migration's hint asks the instance to be
 	// bound to.
 	TargetHostRef *LocalObjectReference
-	Interfaces    []InstanceInterface
+	// Reservation is set on an instance that only holds a place yet: the next run
+	// of a Machine that moves. It has no grants, and nobody acts on it: no
+	// provider, and no computelet. It is set when the instance is made, and
+	// removed once: the instance then gets its grants, on the host it has.
+	Reservation *InstanceReservation
+	Interfaces  []InstanceInterface
 	// Volumes are the machine's disks, in the Machine's order. The first
 	// entry is the boot volume.
 	Volumes []InstanceVolume
@@ -52,6 +57,33 @@ type MachineInstanceSpec struct {
 	// AssignmentRef is the assignment an execution belongs to: required on
 	// role Execution, forbidden on any other. Immutable.
 	AssignmentRef *AssignmentReference
+}
+
+// InstanceReservation is what an instance without grants asks of its cell and
+// host, taken from the grants of the run before.
+type InstanceReservation struct {
+	// Interfaces are those of spec.interfaces, by name.
+	Interfaces []ReservedInterface
+	// Volumes are those of spec.volumes that have an attachment, by name.
+	Volumes []ReservedVolume
+}
+
+// ReservedInterface is what the NetworkAttachment of an interface will ask for.
+type ReservedInterface struct {
+	Name            string
+	PluginRef       *NetworkPluginReference
+	Selectors       []NetworkPluginSelector
+	DeviceKinds     []DeviceKind
+	AllowedTopology []metav1.LabelSelector
+}
+
+// ReservedVolume is what the VolumeAttachment of a volume will ask for.
+type ReservedVolume struct {
+	Name               string
+	StorageProviderRef *StorageProviderReference
+	// Driver is the volume driver that a volume plugin of the host has to serve.
+	Driver          string
+	AllowedTopology []metav1.LabelSelector
 }
 
 // InstanceInterface links an interface to its NetworkAttachment.

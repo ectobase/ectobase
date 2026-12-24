@@ -21,6 +21,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 )
 
 // ReasonStartedAnew is the reason of the Warning event for a Machine that starts
@@ -160,7 +161,8 @@ func epochsLeft(ctx context.Context, reader client.Reader, m *computev1alpha1.Ma
 
 // waitsFor says who has not let go yet of what m had, "" once nobody is left:
 // the apiserver shows no grant of m's, of any epoch, and every instance gone or
-// being deleted. insts are m's instances as the cache shows them.
+// being deleted. But the target of the move that released the epoch, which only
+// holds a place, stays (see instance.TargetOfRelease). insts are m's instances as the cache shows them.
 func (r *Reconciler) waitsFor(ctx context.Context, m *computev1alpha1.Machine, insts []runtimev1alpha1.MachineInstance) (string, error) {
 	waits, err := r.grantsLeft(ctx, r.Client, m, insts)
 	if err != nil || waits != "" {
@@ -174,16 +176,18 @@ func (r *Reconciler) waitsFor(ctx context.Context, m *computev1alpha1.Machine, i
 }
 
 // instanceLeft says which instance of m the apiserver shows that is not being
-// deleted, "" for none, and which there are. Once there is none, no grant of m is
-// created any more (the GrantAssignment admission), so a list of them read after
-// this is complete.
+// deleted, "" for none, and which there are. The target that an offline move keeps
+// (instance.TargetOfRelease) does not count: it only holds a place. Once there is
+// none, no grant of m is created any more (the GrantAssignment admission), so a
+// list of them read after this is complete.
 func (r *Reconciler) instanceLeft(ctx context.Context, m *computev1alpha1.Machine) (string, []runtimev1alpha1.MachineInstance, error) {
 	live := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.APIReader.List(ctx, live, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
 		return "", nil, fmt.Errorf("listing the instances of %s: %w", m.Name, err)
 	}
+	stays := instance.TargetOfRelease(m)
 	for i := range live.Items {
-		if live.Items[i].DeletionTimestamp.IsZero() {
+		if live.Items[i].DeletionTimestamp.IsZero() && live.Items[i].Spec.Epoch != stays {
 			return fmt.Sprintf("waiting for the deletion of the instance %s", live.Items[i].Name), nil, nil
 		}
 	}
@@ -256,7 +260,9 @@ func (r *Reconciler) showEnd(ctx context.Context, m *computev1alpha1.Machine, c 
 // advanceReleased goes on with m, whose epoch is released and whose Fence is
 // fence (nil if there is none), to its next epoch: an offline migration's
 // target, or the next after a recovery, which backs off like any other. The
-// write that takes the epoch removes the release.
+// write that takes the epoch removes the release. A target that lost its place
+// meanwhile, or never had one (see driveOffline), is given up for a new epoch,
+// which is placed as any other: the source is gone, so there is no way back.
 func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Machine, fence *runtimev1alpha1.Fence) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if computev1alpha1.MigrationActive(st) && m.Status.Release.Reason != computev1alpha1.ReleaseReasonMigration {
@@ -272,6 +278,25 @@ func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Mac
 		return res, err
 	}
 	if computev1alpha1.MigrationActive(st) {
+		target, err := r.currentInstance(ctx, m, st.TargetEpoch)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		why, err := r.targetLost(ctx, target)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if why == "" && !placed(target) {
+			why = "the target has no place"
+		}
+		if why != "" {
+			c := MigrationRolledBack(fmt.Sprintf("%s: the Machine goes on at epoch %d, which is placed anew", why, NextEpoch(m)))
+			res, err := r.endMigration(ctx, m, c)
+			if err != nil || !res.IsZero() {
+				return res, err
+			}
+			return r.advanceTo(ctx, m, NextEpoch(m))
+		}
 		if st.Phase != computev1alpha1.MigrationPhaseSwitchingOver {
 			next := *st
 			next.Phase, next.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
@@ -281,6 +306,10 @@ func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Mac
 			}
 		}
 		return r.advanceTo(ctx, m, st.TargetEpoch)
+	}
+	if m.Status.Release.Reason == computev1alpha1.ReleaseReasonMigration {
+		// Its attempt ended above: a planned move, which waits for no backoff.
+		return r.advanceTo(ctx, m, NextEpoch(m))
 	}
 	return r.recoverPast(ctx, m, ended, NextEpoch(m), RecoveryAsked(m))
 }

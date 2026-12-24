@@ -150,6 +150,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 		return ctrl.Result{}, r.release(ctx, inst)
 	}
+	if inst.Spec.Reservation != nil {
+		return ctrl.Result{}, nil // it only holds a place yet: nothing is done for it
+	}
 	switch inst.Spec.Role {
 	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleExecution, runtimev1alpha1.RoleMigrationTarget:
 	default:

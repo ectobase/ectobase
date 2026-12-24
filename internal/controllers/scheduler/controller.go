@@ -84,6 +84,7 @@ type grant struct {
 	nic      netclass.NIC // a network grant's ask of a host's plugins
 	cellRef  *runtimev1alpha1.CellObjectReference
 	topology []metav1.LabelSelector
+	reserved bool // no object yet: the instance only holds a place
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -233,6 +234,19 @@ func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.Ma
 // missing or not yet Constrained by its provider.
 func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) ([]grant, bool, error) {
 	var grants []grant
+	if r := inst.Spec.Reservation; r != nil {
+		// It only holds a place yet. What its grants will ask is known; there is
+		// none to assign.
+		for _, f := range r.Interfaces {
+			nic := netclass.FromGrant(&runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				Interface: f.Name, PluginRef: f.PluginRef, Selectors: f.Selectors, DeviceKinds: f.DeviceKinds}})
+			grants = append(grants, grant{reserved: true, network: true, nic: nic, topology: f.AllowedTopology})
+		}
+		for _, v := range r.Volumes {
+			grants = append(grants, grant{reserved: true, topology: v.AllowedTopology})
+		}
+		return grants, true, nil
+	}
 	for _, iface := range inst.Spec.Interfaces {
 		na := &runtimev1alpha1.NetworkAttachment{}
 		if err := r.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na); err != nil {
@@ -277,6 +291,9 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 // retryStale).
 func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant, cell runtimev1alpha1.CellObjectReference) error {
 	for _, g := range grants {
+		if g.reserved {
+			continue
+		}
 		var obj runtime.ApplyConfiguration
 		if g.network {
 			obj = runtimeac.NetworkAttachment(g.name, namespace).

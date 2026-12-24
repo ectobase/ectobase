@@ -180,6 +180,30 @@ func expectMigration(m *computev1alpha1.Machine, reason, message string) *comput
 	return st
 }
 
+// place gives the instance name a place on host(2), as its cell does once it is
+// asked for one.
+func place(name string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+		g.Expect(inst.Spec.Reservation).NotTo(BeNil())
+	}).Should(Succeed())
+	reflectOnto(name, reflection{host: host(2), state: runtimev1alpha1.InstanceStatePending})
+}
+
+// noRoom has cell say that no host of it takes m's target at epoch.
+func noRoom(m *computev1alpha1.Machine, epoch int64, cell string) {
+	GinkgoHelper()
+	name, inst := m.Name+".e"+strconv.FormatInt(epoch, 10), &runtimev1alpha1.MachineInstance{}
+	Eventually(k8sClient.Get).WithArguments(ctx, key(name), inst).Should(Succeed())
+	placed := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
+		WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cell).WithUID(types.UID("uid-" + cell))))
+	Expect(k8sClient.Apply(ctx, placed, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+	reflectOnto(name, reflection{conditions: []*metav1ac.ConditionApplyConfiguration{
+		condition(name, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit).WithStatus(metav1.ConditionFalse).WithMessage("no host has room")}})
+}
+
 // targetOf waits until m's live target at epoch exists, and returns it.
 func targetOf(m *computev1alpha1.Machine, epoch int64) *runtimev1alpha1.MachineInstance {
 	target := &runtimev1alpha1.MachineInstance{}
@@ -324,7 +348,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 
 		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "no compatible target became Ready within 6s")
 		Expect(st.TargetTimedOut).To(BeTrue())
-		st = expectMigration(m, computev1alpha1.ReasonStopping, "move it offline to epoch 3 (an earlier live attempt from this epoch failed)")
+		st = expectMigration(m, computev1alpha1.ReasonPreparing, "preparing epoch 3 on a target host (offline, an earlier live attempt from this epoch failed)")
 		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
 		Expect(st.OfflineReason).To(Equal("an earlier live attempt from this epoch failed"))
 		annotateMigrate(m, "", nil)
@@ -418,6 +442,13 @@ var _ = Describe("lifecycle controller: live migration", func() {
 			g.Expect(st).NotTo(BeNil())
 			g.Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
 		}).Should(Succeed())
+
+		By("there being no place: the guest stands still anyway, and its own room may be the one it gets")
+		noRoom(m, 2, "cell-a")
+		expectMigration(m, computev1alpha1.ReasonStopping, "epoch 1")
+		stops("still.e1")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).Should(Succeed())
+		gone("still.e2", &runtimev1alpha1.MachineInstance{})
 	})
 
 	It("reports Blocked: a class that never migrates, Live asked of a grant that cannot go live, Live asked of a stopped Machine; and clears it once nothing asks", func() {
@@ -466,7 +497,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	It("migrates the Machines of a draining host one at a time, queueing the others", func() {
+	It("migrates the Machines of a cell's draining hosts one at a time, queueing the others", func() {
 		a, b := newMachineNamed("a", "small"), newMachineNamed("b", "small")
 		draining := func(name string) func(*reflection) {
 			return func(r *reflection) {
@@ -474,7 +505,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 			}
 		}
 		source("a.e1", draining("a.e1"))
-		source("b.e1", draining("b.e1"))
+		source("b.e1", draining("b.e1"), func(r *reflection) { r.host, r.addresses = host(3), []string{address(3)} })
 
 		var first, second *computev1alpha1.Machine
 		Eventually(func(g Gomega) {
@@ -491,7 +522,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 			g.Expect(c1.Reason).To(Equal(computev1alpha1.ReasonPreparing))
 			g.Expect(s1.Trigger).To(Equal(computev1alpha1.MigrationTriggerDrain))
 			g.Expect(c2.Reason).To(Equal(computev1alpha1.ReasonQueued))
-			g.Expect(c2.Message).To(ContainSubstring("host " + host(1) + " drains: 1 of its Machines migrate away from it, at most 1 at once"))
+			g.Expect(c2.Message).To(ContainSubstring("1 Machines of cell " + home.Name + " leave a draining host already, at most 1 at once"))
 		}).Should(Succeed())
 
 		By("ending the first: its host stops asking for it")
@@ -523,17 +554,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}
 
 		By("its cell's scheduler saying that no host has room")
-		noRoom := func(name, cell string) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-			place := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
-				WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cell).WithUID(types.UID("uid-" + cell))))
-			Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
-			reflectOnto(name, reflection{conditions: []*metav1ac.ConditionApplyConfiguration{
-				condition(name, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit).WithStatus(metav1.ConditionFalse).WithMessage("no host has room")}})
-		}
-		targetOf(first, 2)
-		noRoom(first.Name+".e2", "cell-a")
+		noRoom(first, 2, "cell-a")
 		st := expectMigration(first, computev1alpha1.ReasonRolledBack, "no place for the target: no host has room")
 		Expect(st.EndTime.Sub(st.Unplaced.Since.Time)).To(BeNumerically("<", prepareTimeout))
 		Expect(st.Unplaced.AvoidCells).To(Equal([]string{"cell-a"}))
@@ -549,7 +570,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 
 		By("the first trying another cell")
 		Expect(targetOf(first, 3).Spec.AvoidCells).To(Equal([]string{"cell-a"}))
-		noRoom(first.Name+".e3", "cell-b")
+		noRoom(first, 3, "cell-b")
 		Eventually(func(g Gomega) {
 			_, st := migrationOf(g, first)
 			g.Expect(st.LastAttemptEpoch).To(Equal(int64(3)))
@@ -565,7 +586,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}).Should(Succeed())
 	})
 
-	It("tells draining hosts of one name in two cells apart", func() {
+	It("lets the Machines of two cells leave draining hosts at the same time, though the hosts have one name", func() {
 		a, b := newMachineNamed("a", "small"), newMachineNamed("b", "small")
 		for name, cell := range map[string]string{"a.e1": "cell-a", "b.e1": "cell-b"} {
 			inst := &runtimev1alpha1.MachineInstance{}

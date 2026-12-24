@@ -134,21 +134,27 @@ func (h *history) grantsOf(at client.ObjectKey) map[string]span {
 
 // expectReleased checks that the epoch from of m ended by its host's release:
 // it never had a Fence, its instance and its grants are gone, and every one of
-// the grants was gone before the instance of the epoch next first existed, so
-// that no host was ever to run next beside from.
+// the grants was gone before the epoch next first had a grant, so that no host
+// was ever to run next beside from. (A move makes the next instance earlier, to
+// hold a place.)
 func expectReleased(m *computev1alpha1.Machine, from, next int64) {
 	GinkgoHelper()
 	at := func(epoch int64) client.ObjectKey {
 		return client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, epoch)}
 	}
 	Eventually(func(g Gomega) {
-		began := past.of(g, &runtimev1alpha1.MachineInstance{}, at(next)).created
-		g.Expect(began).NotTo(BeZero(), "the instance of epoch %d was never there", next)
+		var began int64
+		for _, s := range past.grantsOf(at(next)) {
+			if began == 0 || s.created < began {
+				began = s.created
+			}
+		}
+		g.Expect(began).NotTo(BeZero(), "epoch %d never had a grant", next)
 		grants := past.grantsOf(at(from))
 		g.Expect(grants).To(HaveLen(len(m.Spec.Interfaces)+volumeGrants(m)), "the grants of epoch %d", from)
 		for name, s := range grants {
 			g.Expect(s.deleted).NotTo(BeZero(), "%s is still there", name)
-			g.Expect(s.deleted).To(BeNumerically("<", began), "%s went only after the instance of epoch %d was there", name, next)
+			g.Expect(s.deleted).To(BeNumerically("<", began), "%s went only after epoch %d had a grant", name, next)
 		}
 		g.Expect(past.of(g, &runtimev1alpha1.MachineInstance{}, at(from)).deleted).NotTo(BeZero(), "the instance of epoch %d is still there", from)
 	}).Should(Succeed())

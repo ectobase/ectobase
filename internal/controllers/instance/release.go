@@ -151,7 +151,8 @@ func (r *Reconciler) stop(ctx context.Context, m *computev1alpha1.Machine) error
 
 // release deletes every instance and grant of m, whose epoch has ended for
 // good: the epoch's, those of the epochs below that are still on their way out,
-// and a migration target's above it. Each is guarded by its UID, and all were
+// and a migration target's above it, unless it is where the Machine goes next (see
+// TargetOfRelease). Each is guarded by its UID, and all were
 // listed before the apiserver showed the epoch released still, so the next
 // epoch's are never among them. In whatever order a cell sees them go, a guest
 // loses its machine, not one volume after the other: its host takes no disk
@@ -165,7 +166,11 @@ func (r *Reconciler) release(ctx context.Context, m *computev1alpha1.Machine) er
 	if err != nil || live == nil || live.Status.Epoch != m.Status.Epoch || !EpochReleased(live) {
 		return err
 	}
+	stays := TargetOfRelease(live)
 	for _, obj := range objs {
+		if e, ok := epochLabel(obj); ok && e == stays {
+			continue
+		}
 		if err := r.deleteOnce(ctx, obj); err != nil {
 			return err
 		}

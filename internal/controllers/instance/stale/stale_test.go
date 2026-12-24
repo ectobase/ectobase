@@ -500,7 +500,7 @@ var _ = Describe("instance controller under a stale cache", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 		before := m.DeepCopy()
 
-		By("starting a live attempt to epoch 2 from a source of group g1, and expanding its target")
+		By("starting a live attempt to epoch 2 from a source of group g1, and expanding its target, which gets a place and then its grants")
 		src := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
 		report := runtimeac.MachineInstance(src.Name, ns.Name).WithUID(src.UID).WithStatus(runtimeac.MachineInstanceStatus().
@@ -516,6 +516,11 @@ var _ = Describe("instance controller under a stale cache", func() {
 		target := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e2"), target)).To(Succeed())
 		Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleMigrationTarget))
+		Expect(target.Spec.Reservation).NotTo(BeNil(), "it only holds a place")
+		placed := runtimeac.MachineInstance(target.Name, ns.Name).WithUID(target.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithHost("host-2").WithHostRef(runtimeac.HostReference().WithName("host-2").WithUID("uid-2").WithGeneration("x")))
+		Expect(k8sClient.Status().Apply(ctx, placed, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+		settle("web")
 
 		By("a pass that reads the Machine as it was before the attempt")
 		reader := newStaleClient(k8sClient)

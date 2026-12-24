@@ -46,6 +46,8 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 			g.Expect(src.Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://web.e2", AttemptID: st.AttemptID}),
 				"the source is handed the endpoint with the attempt id")
 		}).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed(),
+			"the target gets its grants once it has a host")
 	}
 	// targetKept checks that the target and its grants exist, none of them
 	// being deleted.

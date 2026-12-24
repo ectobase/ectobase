@@ -215,6 +215,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.InstanceMigrationStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceRecovery"):
 		return &applyconfigurationsruntimev1alpha1.InstanceRecoveryApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceReservation"):
+		return &applyconfigurationsruntimev1alpha1.InstanceReservationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InstanceVolume"):
 		return &applyconfigurationsruntimev1alpha1.InstanceVolumeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("InventoryJournal"):
@@ -251,6 +253,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.ProviderIncidentApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ProviderReference"):
 		return &applyconfigurationsruntimev1alpha1.ProviderReferenceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ReservedInterface"):
+		return &applyconfigurationsruntimev1alpha1.ReservedInterfaceApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ReservedVolume"):
+		return &applyconfigurationsruntimev1alpha1.ReservedVolumeApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredential"):
 		return &applyconfigurationsruntimev1alpha1.RevokedHostCredentialApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredentialSpec"):

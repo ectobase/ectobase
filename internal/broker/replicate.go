@@ -6,7 +6,6 @@
 package broker
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -17,6 +16,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 )
 
 // FieldManager is the server-side-apply field manager of the broker, in both clusters.
@@ -32,11 +32,14 @@ type Grants struct {
 // first time: it is placed on cell and every grant it names is Ready on
 // that same cell (by name and UID, the instance's cellRef) and not being
 // deleted. A grant's Ready is only meaningful for the cell its provider
-// made it Ready on.
+// made it Ready on. One that only holds a place yet has no grants to wait for.
 func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, cell string) bool {
 	placed := inst.Spec.CellRef
 	if placed == nil || placed.Name != cell {
 		return false
+	}
+	if inst.Spec.Reservation != nil {
+		return true // it has no grants yet
 	}
 	readyOnCell := func(grant metav1.Object, phase runtimev1alpha1.GrantPhase, ref *runtimev1alpha1.CellObjectReference) bool {
 		return grant.GetDeletionTimestamp().IsZero() && phase == runtimev1alpha1.GrantPhaseReady && ref != nil && *ref == *placed
@@ -72,7 +75,7 @@ func Deliverable(inst *runtimev1alpha1.MachineInstance, grants Grants, cell stri
 // central's, a migration's hint the instance controller sets: copied.
 func InstanceReplica(inst *runtimev1alpha1.MachineInstance) (*runtimeac.MachineInstanceApplyConfiguration, error) {
 	spec := &runtimeac.MachineInstanceSpecApplyConfiguration{}
-	if err := convert(inst.Spec, spec); err != nil {
+	if err := applyutil.Convert(inst.Spec, spec); err != nil {
 		return nil, fmt.Errorf("copying instance spec: %w", err)
 	}
 	spec.HostRef = nil
@@ -94,7 +97,7 @@ func InstanceReplica(inst *runtimev1alpha1.MachineInstance) (*runtimeac.MachineI
 // onto it. backendRef and parameters are provider inputs that stay in central.
 func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID types.UID) (obj, status *runtimeac.NetworkAttachmentApplyConfiguration, err error) {
 	spec := &runtimeac.NetworkAttachmentSpecApplyConfiguration{}
-	if err := convert(na.Spec, spec); err != nil {
+	if err := applyutil.Convert(na.Spec, spec); err != nil {
 		return nil, nil, fmt.Errorf("copying network attachment spec: %w", err)
 	}
 	spec.BackendRef = nil
@@ -128,7 +131,7 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 // Reconciler.settleVolumeCopies).
 func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID types.UID, host *runtimev1alpha1.HostReference) (obj, status *runtimeac.VolumeAttachmentApplyConfiguration, err error) {
 	spec := &runtimeac.VolumeAttachmentSpecApplyConfiguration{}
-	if err := convert(va.Spec, spec); err != nil {
+	if err := applyutil.Convert(va.Spec, spec); err != nil {
 		return nil, nil, fmt.Errorf("copying volume attachment spec: %w", err)
 	}
 	obj = runtimeac.VolumeAttachment(va.Name, va.Namespace).
@@ -231,16 +234,6 @@ func Decide(central, replica *runtimev1alpha1.MachineInstance, deliverable bool)
 // central UID keeps the copy, whatever its cell label says.
 func Superseded(copied metav1.Object, live types.UID) bool {
 	return live == "" || copied.GetLabels()[runtimev1alpha1.LabelCentralUID] != string(live)
-}
-
-// convert copies in into out through JSON; applyconfigurations mirror the
-// typed API's JSON, so this copies every field the typed object sets.
-func convert(in, out any) error {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(raw, out)
 }
 
 // replicaLabels are a central object's labels on its copy, plus the central

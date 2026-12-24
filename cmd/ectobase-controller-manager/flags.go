@@ -64,9 +64,9 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.cellLeaseDurationMax, "cell-lease-duration-max", cell.DefaultLeaseDurationMax, "The longest heartbeat Lease duration of a cell that is trusted: a longer one counts as this long.")
 	fs.DurationVar(&c.advanceBackoff, "advance-backoff", lifecycle.DefaultAdvanceBackoff, "Shortest time between two automatic advances of one Machine whose new epochs keep getting lost.")
 	fs.DurationVar(&c.maxAdvanceBackoff, "max-advance-backoff", lifecycle.DefaultMaxAdvanceBackoff, "Longest time between two automatic advances of one Machine.")
-	fs.DurationVar(&c.migrationPrepareTimeout, "migration-prepare-timeout", lifecycle.DefaultMigrationPrepareTimeout, "How long a live migration's target may take to be bound, granted and prepared before the migration rolls back.")
+	fs.DurationVar(&c.migrationPrepareTimeout, "migration-prepare-timeout", lifecycle.DefaultMigrationPrepareTimeout, "How long a planned move waits for its target before it rolls back: for a host, and a live one also for the grants and the endpoint there.")
 	fs.DurationVar(&c.migrationTimeout, "migration-timeout", lifecycle.DefaultMigrationTimeout, "How long a live migration may take before it rolls back.")
-	fs.IntVar(&c.drainConcurrency, "drain-concurrency", lifecycle.DefaultDrainConcurrency, "How many Machines migrate away from one draining host at once.")
+	fs.IntVar(&c.drainConcurrency, "drain-concurrency", lifecycle.DefaultDrainConcurrency, "How many Machines of one cell leave a draining host at once; the draining hosts of a cell share it.")
 	fs.DurationVar(&c.maxClockSkew, "max-clock-skew", cellauthority.DefaultMaxClockSkew, "The clock skew assumed between any two clocks of a cell and central; checked, with --cell-lease-duration-max and --cell-grace, against the timing of cells' execution authority at startup.")
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {

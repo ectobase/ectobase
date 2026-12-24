@@ -314,6 +314,11 @@ func (in InstanceRecovery) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in InstanceReservation) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.InstanceReservation"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceVolume) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceVolume"
 }
@@ -411,6 +416,16 @@ func (in ProviderIncident) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ProviderReference) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.ProviderReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReservedInterface) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ReservedInterface"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ReservedVolume) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ReservedVolume"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

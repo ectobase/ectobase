@@ -193,7 +193,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the pass.
 	var targetStop *ctrl.Result
 	var targetErr error
-	if target := LiveTarget(m); target > 0 {
+	if target := MigrationTarget(m); target > 0 {
 		var source *runtimev1alpha1.MachineInstance
 		if found {
 			source = existing
@@ -298,7 +298,8 @@ func orZero(res *ctrl.Result) ctrl.Result {
 // (see resolveClass), and its grants, held in the mode opts' role asks for,
 // then prunes the grants of that epoch it no longer wants. It returns what
 // it decided for the Machine's volumes, or a result to end the pass with
-// while an earlier incarnation holds a name or a Volume changed under it.
+// while an earlier incarnation holds a name or a Volume changed under it. With a
+// reservation in opts it applies the instance alone.
 func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool, opts InstanceOptions) (machineVolumes, *ctrl.Result, error) {
 	class, err := r.resolveClass(ctx, m, epoch, existing, found)
 	if err != nil {
@@ -308,8 +309,16 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 		return machineVolumes{}, nil, err
 	}
 	inst := ExpandInstanceWith(m, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerGrants)
+	if opts.Reservation != nil {
+		if err := reserve(inst, m, epoch, opts.Reservation); err != nil {
+			return machineVolumes{}, nil, err
+		}
+	}
 	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return machineVolumes{}, nil, fmt.Errorf("applying machine instance %s: %w", *inst.Name, err)
+	}
+	if opts.Reservation != nil {
+		return machineVolumes{}, nil, nil // it only holds a place yet
 	}
 
 	// A network grant of an earlier incarnation stops the pass before any
@@ -380,13 +389,12 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 // activeOptions are the options of m's Active instance at epoch: what its
 // first expansion decided (the cell to prefer, the hint host, a former live
 // target's migration group) is kept; at its first expansion the cell is the
-// epoch below's, or an offline migration's hint, which moved the Machine to
-// it. Its power is Off while an offline migration stops it, and while a
+// epoch below's. Its power is Off while an offline migration stops it, and while a
 // stop is not over (see staysOff). A live target gets
 // what its source's host said of the guest's writes in the write that turns it
 // Active (see durableWrites).
 func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
-	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: OfflinePowerOff(m)}
+	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: StopsToMove(m)}
 	if found {
 		opts.PowerOff = opts.PowerOff || StaysOff(existing)
 		opts.PreviousCell = existing.Spec.PreviousCellRef
@@ -403,25 +411,22 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 		return opts, err
 	}
 	opts.PreviousCell = prev
-	if st := m.Status.Migration; computev1alpha1.MigrationActive(st) && st.TargetEpoch == epoch {
-		if hint, err := r.cellNamed(ctx, st.TargetCell); err != nil {
-			return opts, err
-		} else if hint != nil {
-			opts.PreviousCell = hint
-		}
-		opts.TargetHost = st.TargetHost
-	}
 	return opts, nil
 }
 
-// expandTarget expands the target epoch target of m's live migration
-// (migration spec §3.2), whose source epoch's instance is source (nil while
-// the cache shows none): a MigrationTarget instance, its grants in
-// MigrationTarget mode at new volume epochs. Its first expansion records the
-// source host's migration group, which the host scheduler matches, the cell
-// to prefer (the hint, else the source's), and the hint host. Nothing is
-// expanded until the source's group is known: its reflection enqueues the
-// Machine.
+// expandTarget expands the target epoch target of m's migration (migration spec
+// §3.2), whose source epoch's instance is source (nil while the cache shows
+// none). It holds a place first, with nothing granted to it
+// (spec.reservation): what does not fit anywhere is known before the source is
+// touched. A live migration's target, of role MigrationTarget, gets its grants,
+// in that mode and at new volume epochs, once it has its host. An offline one's
+// is Active from the start, and gets them when the Machine's epoch reaches it
+// (see activeOptions): before, the source has them.
+//
+// Its first expansion records the source host's migration group for a live one,
+// which the host scheduler matches, the cell to prefer (the hint, else the
+// source's), and the hint host. Nothing is expanded until the source's group is
+// known: its reflection enqueues the Machine.
 func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machine, target int64, source *runtimev1alpha1.MachineInstance) (*ctrl.Result, error) {
 	existing := &runtimev1alpha1.MachineInstance{}
 	found, err := r.lookup(ctx, existing, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, target)})
@@ -435,7 +440,12 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 	if found && !existing.DeletionTimestamp.IsZero() {
 		return nil, nil // see Reconcile
 	}
-	opts := InstanceOptions{Role: runtimev1alpha1.RoleMigrationTarget}
+	st := m.Status.Migration
+	live := st.Mode == computev1alpha1.MigrationModeLive
+	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive}
+	if live {
+		opts.Role = runtimev1alpha1.RoleMigrationTarget
+	}
 	switch {
 	case found:
 		opts.MigrationGroup = existing.Spec.MigrationGroup
@@ -445,12 +455,19 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		if ref := existing.Spec.TargetHostRef; ref != nil {
 			opts.TargetHost = ref.Name
 		}
-	case source == nil || source.Status.HostMigrationGroup == "":
+		if !live && existing.Spec.Reservation == nil {
+			return nil, nil // the epoch reached it, which the cache does not show yet
+		}
+		if !live || existing.Status.HostRef == nil {
+			opts.Reservation = existing.Spec.Reservation
+		}
+	case source == nil || live && source.Status.HostMigrationGroup == "":
 		return nil, nil
 	default:
-		st := m.Status.Migration
-		opts.MigrationGroup, opts.TargetHost = source.Status.HostMigrationGroup, st.TargetHost
-		opts.ReceiveAttemptID = st.AttemptID
+		if live {
+			opts.MigrationGroup, opts.ReceiveAttemptID = source.Status.HostMigrationGroup, st.AttemptID
+		}
+		opts.TargetHost = st.TargetHost
 		if st.Unplaced != nil {
 			opts.AvoidCells = st.Unplaced.AvoidCells
 		}
@@ -461,6 +478,9 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		opts.PreviousCell = hint
 		if hint == nil {
 			opts.PreviousCell = source.Spec.CellRef
+		}
+		if opts.Reservation, err = r.reservation(ctx, m); err != nil {
+			return nil, err
 		}
 	}
 	volumes, stop, err := r.expand(ctx, m, target, existing, found, opts)
@@ -876,9 +896,8 @@ func (r *Reconciler) cellNamed(ctx context.Context, name string) (*runtimev1alph
 // pruneEpochs deletes m's instances and grants of other epochs than epoch,
 // each guarded by its UID (migration spec §3.7.6, §3.8):
 //   - below epoch, what the lifecycle controller advanced the Machine past,
-//     unless a migration keeps them (see KeepsOlderEpochs): a live
-//     migration's source stays until the Machine runs at its target, an
-//     offline one's only until the advance
+//     but not while a live attempt is in progress: its source stays until the
+//     Machine runs at its target
 //   - above epoch, every epoch an attempt the read shows took (see burned)
 //     but the target KeptTarget keeps: a rolled-back target, or an epoch an
 //     attempt burned; a rollback keeps its target while the source's outcome
@@ -886,7 +905,8 @@ func (r *Reconciler) cellNamed(ctx context.Context, name string) (*runtimev1alph
 //
 // Grants stay held by their finalizers until each holder let go.
 func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
-	keepOlder, target := KeepsOlderEpochs(m), KeptTarget(m)
+	st := m.Status.Migration
+	keepOlder, target := computev1alpha1.MigrationActive(st) && st.Mode == computev1alpha1.MigrationModeLive, KeptTarget(m)
 	objs, err := r.realization(ctx, m)
 	if err != nil {
 		return err

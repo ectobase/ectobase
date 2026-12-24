@@ -33,7 +33,8 @@ func attrs(cur, old kruntime.Object, kind, resource string, u string) admission.
 
 func TestGrantAssignment(t *testing.T) {
 	instances := map[string]grantassignment.Instance{"web": {UID: "i1", Cell: cellRef("cell-a/ca1")}, "unplaced": {UID: "i2"},
-		"deleted": {UID: "i3", Cell: cellRef("cell-a/ca1"), Deleted: true}}
+		"deleted":  {UID: "i3", Cell: cellRef("cell-a/ca1"), Deleted: true},
+		"reserved": {UID: "i4", Cell: cellRef("cell-a/ca1"), Reserved: true}}
 	p := grantassignment.New()
 	p.SetInstance(func(_ context.Context, _, name string) (grantassignment.Instance, bool, error) {
 		i, ok := instances[name]
@@ -65,6 +66,7 @@ func TestGrantAssignment(t *testing.T) {
 		{"create with another UID", nil, na("web", "i0", ""), false},
 		{"create for a missing instance", nil, na("gone", "i1", ""), false},
 		{"create for an instance being deleted", nil, na("deleted", "i3", ""), false},
+		{"create for an instance that only holds a place yet", nil, na("reserved", "i4", ""), false},
 		{"assign the cell of an instance being deleted", na("deleted", "i3", ""), na("deleted", "i3", "cell-a/ca1"), true},
 		{"create assigned to the instance's cell", nil, na("web", "i1", "cell-a/ca1"), true},
 		{"create assigned to another cell", nil, na("web", "i1", "cell-b/cb1"), false},

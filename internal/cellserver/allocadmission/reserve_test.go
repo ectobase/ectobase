@@ -67,6 +67,13 @@ func TestReserve(t *testing.T) {
 		f(r)
 		return r
 	}
+	// holdsAPlace has the instance hold a place before its grants, for eth0 on plugin.
+	holdsAPlace := func(plugin string) func(*cell) {
+		return func(c *cell) {
+			c.nets = nil
+			c.instances[0].Spec.Reservation = &runtimeapi.InstanceReservation{Interfaces: []runtimeapi.ReservedInterface{{Name: "eth0", PluginRef: &runtimeapi.NetworkPluginReference{Name: plugin}}}}
+		}
+	}
 	cls := func(cpu, memory string) func(*cell) {
 		return func(c *cell) {
 			c.instances[0].Spec.Class.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
@@ -159,6 +166,8 @@ func TestReserve(t *testing.T) {
 		{"no machine-uid label", reserveCell(func(c *cell) { delete(c.instances[0].Labels, runtimeapi.LabelMachineUID) }), stored, plus(stored, reserved), "machine-uid"},
 		{"a machine-uid label other than machineRef.uid", reserveCell(func(c *cell) { c.instances[0].Labels[runtimeapi.LabelMachineUID] = "m9" }),
 			stored, plus(stored, reserved), "machine-uid"},
+		{"an instance without grants that holds a place for what it reserves", reserveCell(holdsAPlace("evpn")), stored, plus(stored, reserved), ""},
+		{"it reserves another plugin", reserveCell(holdsAPlace("sriov")), stored, plus(stored, reserved), "interfaces"},
 		{"a missing grant", reserveCell(func(c *cell) { c.nets = nil }), stored, plus(stored, reserved), "grant"},
 		{"a grant of another plugin", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].Spec.PluginRef.Name = "sriov" }), stored, plus(stored, reserved), "interfaces"},
 		{"a grant not the instance's", reserveCell(func(c *cell) { c.nets["tenant-a/web1.e1.eth0"].OwnerReferences[0].UID = "i9" }),

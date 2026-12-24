@@ -383,6 +383,47 @@ var _ = Describe("scheduler", func() {
 		Eventually(instanceCell).WithArguments("db.e2").Should(Equal(cellName("roomy")))
 	})
 
+	It("gives a place to an instance that has no grants yet by what it says it will ask, and assigns the grants made later to that cell", func() {
+		newCell("roomy", map[string]string{"zone": "1"}, 10, 0)
+		newCell("tight", map[string]string{"zone": "2"}, 1, 0)
+		evpn := &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}
+		inst := &runtimev1alpha1.MachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "next.e2"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{
+				MachineRef:   runtimev1alpha1.MachineReference{Name: "next", UID: "m-next"},
+				Epoch:        2,
+				Role:         runtimev1alpha1.RoleActive,
+				Power:        runtimev1alpha1.PowerOn,
+				Class:        runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+				CellSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
+				Interfaces:   []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "next.e2.eth0"}},
+				Volumes:      []runtimev1alpha1.InstanceVolume{{Name: "root", AttachmentName: "next.e2.root"}},
+				Reservation: &runtimev1alpha1.InstanceReservation{
+					Interfaces: []runtimev1alpha1.ReservedInterface{{Name: "eth0", PluginRef: evpn, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}}},
+					Volumes: []runtimev1alpha1.ReservedVolume{{Name: "root",
+						AllowedTopology: []metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "2"}}}}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
+		Eventually(instanceCell).WithArguments("next.e2").Should(Equal(cellName("tight")), "the only one that its volume can go to")
+		Eventually(scheduledReason).WithArguments("next.e2").Should(Equal(runtimev1alpha1.ReasonScheduled))
+
+		By("the place being taken")
+		newRecovered("late.e2", "tight")
+		Eventually(instanceCell).WithArguments("late.e2").Should(Equal(cellName("roomy")), "though it would rather go to its previous cell")
+
+		By("one whose interfaces no cell realizes")
+		other := inst.DeepCopy()
+		other.ObjectMeta = metav1.ObjectMeta{Namespace: ns.Name, Name: "other.e2"}
+		other.Spec.MachineRef = runtimev1alpha1.MachineReference{Name: "other", UID: "m-other"}
+		other.Spec.CellRef, other.Spec.Volumes, other.Spec.Reservation.Volumes = nil, nil, nil
+		other.Spec.Interfaces[0].AttachmentName = "other.e2.eth0"
+		other.Spec.Reservation.Interfaces[0].PluginRef = &runtimev1alpha1.NetworkPluginReference{Name: "routed.test", UID: "routed-uid"}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		Eventually(scheduledReason).WithArguments("other.e2").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
+	})
+
 	It("does not count a terminating instance against its cell, and places a waiting one once it starts terminating", func() {
 		newCell("a", nil, 1, 0)
 		one := newMachine("one", "eth0")

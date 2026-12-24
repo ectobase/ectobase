@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -114,6 +115,33 @@ var _ = Describe("instance controller and migration", func() {
 			WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration).WithHostMigrationGroup("g1"))
 		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
 	}
+	// place reports name on host, as its cell does once it gave the instance a place.
+	place := func(name, host string) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+		report := runtimeac.MachineInstance(inst.Name, ns.Name).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().
+			WithHost(host).WithHostRef(runtimeac.HostReference().WithName(host).WithUID(types.UID("uid-" + host)).WithGeneration("x")))
+		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+	}
+	// holdsAPlace waits until name exists, and checks that it only holds a place:
+	// nothing is granted to it.
+	holdsAPlace := func(name string) *runtimev1alpha1.MachineInstance {
+		inst := &runtimev1alpha1.MachineInstance{}
+		Eventually(k8sClient.Get).WithArguments(ctx, key(name), inst).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+			g.Expect(inst.Spec.Reservation).NotTo(BeNil())
+			g.Expect(k8sClient.Get(ctx, key(name+".eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+			g.Expect(k8sClient.Get(ctx, key(name+".data"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+		return inst
+	}
+	// release ends m's epoch 1 for a move, as the lifecycle controller does.
+	release := func(m *computev1alpha1.Machine) {
+		obj := computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(computeac.MachineStatus().WithEpoch(1).WithRelease(
+			computeac.MachineRelease().WithEpoch(1).WithReason(computev1alpha1.ReleaseReasonMigration).WithSince(metav1.Now())))
+		Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+	}
 	// fence creates the Fence of m's epoch, as the lifecycle controller derives
 	// it for an operator.
 	fence := func(m *computev1alpha1.Machine, epoch int64) {
@@ -148,7 +176,7 @@ var _ = Describe("instance controller and migration", func() {
 		})).To(Succeed())
 	})
 
-	It("expands a live target in MigrationTarget mode once the source's group is known, flips it Active at the advance, and prunes the source only once the migration ends", func() {
+	It("holds a place for a live target once the source's group is known, grants to it in MigrationTarget mode once it has one, flips it Active at the advance, and prunes the source only once the migration ends", func() {
 		m := newMachine("small")
 		source := &runtimev1alpha1.VolumeAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e1.data"), source)).To(Succeed())
@@ -157,10 +185,13 @@ var _ = Describe("instance controller and migration", func() {
 			Should(Satisfy(apierrors.IsNotFound), "nothing is expanded before the source's migration group is known")
 
 		placeSource()
+		Expect(holdsAPlace("web.e2").Spec.Role).To(Equal(runtimev1alpha1.RoleMigrationTarget))
+		place("web.e2", "host-9")
 		target := &runtimev1alpha1.MachineInstance{}
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, key("web.e2"), target)).To(Succeed())
 			g.Expect(target.Spec.Role).To(Equal(runtimev1alpha1.RoleMigrationTarget))
+			g.Expect(target.Spec.Reservation).To(BeNil(), "it has its place")
 			g.Expect(target.Spec.MigrationGroup).To(Equal("g1"))
 			g.Expect(*target.Spec.PreviousCellRef).To(Equal(cell("cell-a")), "the source's cell, without a cell hint")
 			g.Expect(target.Spec.TargetHostRef.Name).To(Equal("host-9"))
@@ -235,6 +266,8 @@ var _ = Describe("instance controller and migration", func() {
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseMigrating, target: 2, handedOff: "fake://web.e2"})
 		target := &runtimev1alpha1.MachineInstance{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), target).Should(Succeed())
+		place("web.e2", "host-2")
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Succeed())
 
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeLive, phase: computev1alpha1.MigrationPhaseRollingBack, target: 2, handedOff: "fake://web.e2"})
 		Consistently(func(g Gomega) {
@@ -260,7 +293,7 @@ var _ = Describe("instance controller and migration", func() {
 		gone(&runtimev1alpha1.VolumeAttachment{}, "web.e2.data")
 	})
 
-	It("powers an offline migration's source off, gives the power back on a rollback, and expands the new epoch past a burned one with the hints", func() {
+	It("holds a place for an offline migration's target, stops the source only then, gives the power back on a rollback, and grants to the target once the epoch reaches it", func() {
 		inherited := &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{Name: ns.Name},
 			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
@@ -275,6 +308,11 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
 			return inst.Spec.Power
 		}
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhasePreparing, target: 2})
+		first := holdsAPlace("web.e2")
+		Expect(first.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target")
+		Expect(first.Spec.Power).To(Equal(runtimev1alpha1.PowerOn), "the next run's power is the Machine's")
+		Expect(power(Default, "web.e1")).To(Equal(runtimev1alpha1.PowerOn), "the source runs until there is a place")
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseStopping, target: 2})
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 		got := &computev1alpha1.Machine{}
@@ -286,10 +324,17 @@ var _ = Describe("instance controller and migration", func() {
 
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseRollingBack, target: 2})
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOn))
+		gone(&runtimev1alpha1.MachineInstance{}, "web.e2")
 		migrate(m, attempt{target: 2})
 
 		By("a second attempt, past the burned epoch 2, whose class the MachineClass no longer has")
 		cell("cell-b") // the hint names an existing cell
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhasePreparing, target: 3, cell: "cell-b", host: "host-9"})
+		next := holdsAPlace("web.e3")
+		Expect(next.Spec.Class.Name).To(Equal(inherited.Name))
+		Expect(*next.Spec.PreviousCellRef).To(Equal(cell("cell-b")))
+		Expect(next.Spec.TargetHostRef.Name).To(Equal("host-9"))
+		place("web.e3", "host-9")
 		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseStopping, target: 3, cell: "cell-b", host: "host-9"})
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 		Expect(k8sClient.Delete(ctx, inherited)).To(Succeed())
@@ -297,35 +342,56 @@ var _ = Describe("instance controller and migration", func() {
 			g.Expect(power(g, "web.e1")).To(Equal(runtimev1alpha1.PowerOff))
 		}
 
-		By("fencing the source: it stays, and stays Off")
-		fence(m, 1)
-		Consistently(keptOff).WithTimeout(2*time.Second).Should(Succeed(), "fenced")
-		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: 3, cell: "cell-b", host: "host-9"})
-		Consistently(keptOff).WithTimeout(2*time.Second).Should(Succeed(), "switching over, not advanced: the source is kept until the advance")
+		By("releasing the source's epoch: its grants go, and the place stays")
+		Consistently(keptOff).WithTimeout(2 * time.Second).Should(Succeed())
+		release(m)
+		gone(&runtimev1alpha1.NetworkAttachment{}, "web.e1.eth0")
+		gone(&runtimev1alpha1.VolumeAttachment{}, "web.e1.data")
+		Expect(holdsAPlace("web.e3").UID).To(Equal(next.UID))
 
-		By("advancing: the source goes, Off until it is gone")
+		By("advancing: the target gets its grants")
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhaseSwitchingOver, target: 3, cell: "cell-b", host: "host-9"})
 		advanceTo(m, 3)
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(k8sClient.Get(ctx, key("web.e3"), inst)).To(Succeed())
+			g.Expect(inst.UID).To(Equal(next.UID), "the one that has the place")
+			g.Expect(inst.Spec.Reservation).To(BeNil())
 			g.Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive))
 			g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOn), "the new epoch boots fresh with the Machine's own power")
-			g.Expect(inst.Spec.Class.Name).To(Equal(inherited.Name), "inherited from the epoch below the gap")
+			g.Expect(inst.Spec.Class.Name).To(Equal(inherited.Name), "kept from when it got its place")
 			g.Expect(*inst.Spec.PreviousCellRef).To(Equal(cell("cell-b")))
 			g.Expect(inst.Spec.TargetHostRef.Name).To(Equal("host-9"))
+			na, va := &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e3.eth0"), na)).To(Succeed())
+			g.Expect(na.Spec.Mode).To(Equal(runtimev1alpha1.GrantModeActive))
+			g.Expect(k8sClient.Get(ctx, key("web.e3.data"), va)).To(Succeed())
+			g.Expect(va.Spec.Mode).To(Equal(runtimev1alpha1.GrantModeActive))
 		}).Should(Succeed())
-		Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "the burned epoch was never expanded")
+		gone(&runtimev1alpha1.MachineInstance{}, "web.e1")
+	})
+
+	It("asks for the place what the source's Ready grants say", func() {
+		m := newMachine("small")
+		placeSource()
+		na := &runtimev1alpha1.NetworkAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+		Expect(k8sClient.Status().Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithStatus(
+			runtimeac.NetworkAttachmentStatus().WithPhase(runtimev1alpha1.GrantPhaseReady).
+				WithAllowedTopology(metav1ac.LabelSelector().WithMatchLabels(map[string]string{"rack": "r1"}))),
+			client.FieldOwner("test-provider"), client.ForceOwnership)).To(Succeed())
 		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			err := k8sClient.Get(ctx, key("web.e1"), inst)
-			if err == nil {
-				g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOff), "Off until it is gone")
-			}
-			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
-				"pruned at once, though the attempt has not ended: its host becomes eligible for the new epoch once released")
+			// The controller's cache is no older than its own copy of the grant's phase.
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
 		}).Should(Succeed())
-		gone(&runtimev1alpha1.NetworkAttachment{}, "web.e1.eth0")
-		gone(&runtimev1alpha1.VolumeAttachment{}, "web.e1.data")
+		migrate(m, attempt{mode: computev1alpha1.MigrationModeOffline, phase: computev1alpha1.MigrationPhasePreparing, target: 2})
+		inst := holdsAPlace("web.e2")
+		Expect(inst.Spec.Reservation.Interfaces).To(ConsistOf(runtimev1alpha1.ReservedInterface{Name: "eth0", PluginRef: na.Spec.PluginRef,
+			Selectors: na.Spec.Selectors, DeviceKinds: na.Spec.DeviceKinds, AllowedTopology: na.Status.AllowedTopology}))
+		Expect(inst.Spec.Interfaces).To(ConsistOf(runtimev1alpha1.InstanceInterface{Name: "eth0", AttachmentName: "web.e2.eth0"}))
+		Expect(inst.Spec.Reservation.Volumes).To(BeEmpty(), "no provider answered for the volume yet: it gets its place with its grant")
+		Expect(inst.Spec.Volumes).To(BeEmpty())
 	})
 
 	It("grants nothing more at a fenced epoch while a live target exists", func() {

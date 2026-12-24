@@ -24,14 +24,27 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		return inst.Spec.Power
 	}
 	stopped := func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped }
+	// untouched checks that nothing has happened to the source so far.
+	untouched := func(g Gomega) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOn))
+		g.Expect(inst.DeletionTimestamp).To(BeNil())
+	}
 
-	It("migrates offline: stops the source, waits until its host let go, fences nothing, advances and boots the new epoch fresh, then succeeds", func() {
+	It("migrates offline: finds a place first, stops the source, waits until its host let go, fences nothing, advances and boots the new epoch fresh, then succeeds", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
-		st := expectMigration(m, computev1alpha1.ReasonStopping, "stopping epoch 1 to move it offline to epoch 2 (live refused: class offline does not allow Live)")
+		st := expectMigration(m, computev1alpha1.ReasonPreparing, "preparing epoch 2 on a target host (offline, live refused: class offline does not allow Live)")
 		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
 		Expect(st.OfflineReason).To(Equal("live refused: class offline does not allow Live"), "Auto went offline as the class refuses Live")
+		Expect(st.SourceCell).To(Equal(home.Name))
+		Consistently(untouched).WithTimeout(2*time.Second).Should(Succeed(), "there is no place yet")
+
+		By("its cell giving it one")
+		place("web.e2")
+		expectMigration(m, computev1alpha1.ReasonStopping, "stopping epoch 1 to move it offline to epoch 2 (live refused: class offline does not allow Live)")
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 
 		By("reporting the source stopped, while its host still has the interface")
@@ -42,6 +55,10 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		Consistently(func(g Gomega) {
 			noFence(g, "web.e1")
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			next := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), next)).To(Succeed())
+			g.Expect(next.DeletionTimestamp).To(BeNil(), "it keeps its place")
+			g.Expect(next.Spec.Reservation).NotTo(BeNil(), "nothing is granted to it while the source may have it")
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 
 		By("the host letting go")
@@ -70,6 +87,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
+		place("web.e2")
 		expectMigration(m, computev1alpha1.ReasonStopping, "waiting for the guest to shut down on host "+host(1))
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 		still := func(g Gomega) {
@@ -84,6 +102,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		annotateMigrate(m, "", nil)
 		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOn))
+		gone("web.e2", &runtimev1alpha1.MachineInstance{})
 		Consistently(still).WithTimeout(time.Second).Should(Succeed())
 	})
 
@@ -91,6 +110,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
+		place("web.e2")
 		expectMigration(m, computev1alpha1.ReasonStopping, "")
 		holdGrant("web.e1.eth0")
 		stops("web.e1")
@@ -118,6 +138,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		source("web.e1")
 		holdGrant("web.e1.eth0")
 		annotateMigrate(m, "1", nil)
+		place("web.e2")
 		expectMigration(m, computev1alpha1.ReasonStopping, "")
 		stops("web.e1")
 		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
@@ -129,6 +150,78 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
 	})
+
+	It("leaves the source alone when nothing takes the target, and says why", func() {
+		m := newMachine("offline")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		noRoom(m, 2, "cell-a")
+		st := expectMigration(m, computev1alpha1.ReasonRolledBack, "no place for the target: no host has room")
+		Expect(st.Unplaced.AvoidCells).To(Equal([]string{"cell-a"}))
+		Consistently(func(g Gomega) {
+			untouched(g)
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+		annotateMigrate(m, "", nil)
+	})
+
+	It("moves a guest that stands still even without a place, also when the answer comes late", func() {
+		m := newMachine("offline")
+		source("web.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStatePaused })
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: string(computev1alpha1.MigrationModeOffline)})
+		expectMigration(m, computev1alpha1.ReasonPreparing, "")
+		time.Sleep(noFitTimeout + 200*time.Millisecond)
+		noRoom(m, 2, "cell-a")
+		expectMigration(m, computev1alpha1.ReasonStopping, "")
+		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
+		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
+	})
+
+	It("rolls back when the target's host is lost before the source is released", func() {
+		m := newMachine("offline")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		place("web.e2")
+		toldToStop("web.e1")
+		requestRecoveryOn("web.e2", host(2), address(2))
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "host "+host(2)+" is lost")
+		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOn))
+		annotateMigrate(m, "", nil)
+	})
+
+	It("places the Machine anew when the target's host is lost after the source was released", func() {
+		m := newMachine("offline")
+		source("web.e1")
+		holdGrant("web.e1.eth0")
+		annotateMigrate(m, "1", nil)
+		place("web.e2")
+		stops("web.e1")
+		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
+		requestRecoveryOn("web.e2", host(2), address(2))
+		letGrantGo("web.e1.eth0")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3)), "a new epoch, without a backoff") }).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		gone("web.e2", &runtimev1alpha1.MachineInstance{})
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "host "+host(2)+" is lost: the Machine goes on at epoch 3, which is placed anew")
+		noFence(Default, "web.e1")
+		noFence(Default, "web.e2")
+	})
+
+	It("lets go of the place too when the Machine is deleted after its source was released", func() {
+		m := newMachine("offline")
+		source("web.e1")
+		holdGrant("web.e1.eth0")
+		annotateMigrate(m, "1", nil)
+		place("web.e2")
+		stops("web.e1")
+		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		letGrantGo("web.e1.eth0")
+		gone("web.e2", &runtimev1alpha1.MachineInstance{})
+		gone("web.e1", &runtimev1alpha1.MachineInstance{})
+		gone("web", &computev1alpha1.Machine{})
+	})
 })
 
 var _ = Describe("lifecycle controller: a stopped Machine", func() {
@@ -136,6 +229,7 @@ var _ = Describe("lifecycle controller: a stopped Machine", func() {
 		m := newMachineNamed("off", "small", func(m *computev1alpha1.Machine) { m.Spec.Power = computev1alpha1.PowerOff })
 		source("off.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped })
 		annotateMigrate(m, "1", nil)
+		place("off.e2")
 		Eventually(func(g Gomega) {
 			noFence(g, "off.e1")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
@@ -156,6 +250,7 @@ var _ = Describe("lifecycle controller: a stopped Machine", func() {
 		m := newMachineNamed("dead", "small")
 		source("dead.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateTerminated })
 		annotateMigrate(m, "1", nil)
+		place("dead.e2")
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 		noFence(Default, "dead.e1")
 		_, st := migrationOf(Default, m)

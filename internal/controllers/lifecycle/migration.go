@@ -303,12 +303,11 @@ func epochRange(m *computev1alpha1.Machine, epoch int64) int64 {
 }
 
 // Start returns the status.migration of an attempt that starts at now from
-// m's epoch, on sourceHost, in mode (Auto went Offline for offlineReason, if
-// set), for req: it targets NextEpoch, which becomes its last attempt; it
-// starts Preparing (Live, with a freshly minted attempt id) or Stopping
-// (Offline); the counters of earlier
-// attempts carry over while they count from the same epoch.
-func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.MigrationMode, offlineReason, sourceHost string, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
+// m's epoch, in sourceCell on sourceHost, in mode (Auto went Offline for offlineReason, if
+// set), for req: it targets NextEpoch, which becomes its last attempt, and
+// starts Preparing, as a place for the target comes first, whatever the mode. A
+// Live one has a freshly minted attempt id. The counters of earlier attempts carry over while they count from the same epoch.
+func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.MigrationMode, offlineReason, sourceCell, sourceHost string, now metav1.Time) *computev1alpha1.MachineMigrationStatus {
 	target := NextEpoch(m)
 	st := &computev1alpha1.MachineMigrationStatus{
 		TargetEpoch:      target,
@@ -319,13 +318,12 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 		Trigger:          req.Trigger,
 		TargetCell:       req.Cell,
 		TargetHost:       req.Host,
+		SourceCell:       sourceCell,
 		SourceHost:       sourceHost,
 		StartTime:        &now,
 		SourceEpoch:      m.Status.Epoch,
 	}
-	if mode == computev1alpha1.MigrationModeOffline {
-		st.Phase = computev1alpha1.MigrationPhaseStopping
-	} else {
+	if mode == computev1alpha1.MigrationModeLive {
 		// The attempt's id, never reused ([af] §4.22.1).
 		st.AttemptID = string(uuid.NewUUID())
 	}
@@ -348,7 +346,7 @@ func End(st *computev1alpha1.MachineMigrationStatus, now metav1.Time) *computev1
 	}
 }
 
-// Cause is why a live attempt rolls back.
+// Cause is why an attempt rolls back.
 type Cause struct {
 	Message string
 	// MigrateFailed counts the attempt in liveAttempts: Migrate reported
@@ -366,16 +364,20 @@ type Cause struct {
 	TargetLost bool
 }
 
-// LiveAttempt is what the lifecycle controller knows of a live attempt in
-// progress that has not switched over.
-type LiveAttempt struct {
+// Attempt is what the lifecycle controller knows of an attempt in progress that
+// has neither switched over nor released its source. An offline one hands
+// nothing over: it has no endpoint, no attempt id and no report of the source.
+type Attempt struct {
 	Phase computev1alpha1.MigrationPhase
+	Mode  computev1alpha1.MigrationMode
 	// Requested: what started the attempt still asks for it.
 	Requested bool
 	// SourceGone: the source epoch's instance is gone.
 	SourceGone bool
 	// SourceRecovery is the source epoch's recovery trigger, "" if none.
 	SourceRecovery Ending
+	// MissingCell is the cell hint that names no cell, "" without one.
+	MissingCell string
 	// TargetLost says why the target is lost (see TargetLost), "" if it is not.
 	TargetLost string
 	// TargetRefused says why the target refuses the attempt (see
@@ -409,7 +411,7 @@ type LiveAttempt struct {
 
 // SourceSucceeded reports whether the source reports its migration to a's
 // endpoint Succeeded (see migratesTo).
-func (a LiveAttempt) SourceSucceeded() bool {
+func (a Attempt) SourceSucceeded() bool {
 	return a.sourceReports(runtimev1alpha1.InstanceMigrationSucceeded)
 }
 
@@ -417,7 +419,7 @@ func (a LiveAttempt) SourceSucceeded() bool {
 // once a is past Preparing, the endpoint it was handed, which the target
 // may no longer report; before, or while the cache does not show the
 // hand-off yet, the target's.
-func (a LiveAttempt) migratesTo() string {
+func (a Attempt) migratesTo() string {
 	if a.Phase != computev1alpha1.MigrationPhasePreparing && a.HandedOff != "" {
 		return a.HandedOff
 	}
@@ -427,7 +429,7 @@ func (a LiveAttempt) migratesTo() string {
 // sourceReports reports whether the source reports phase for a: for its
 // attempt id and endpoint (see migratesTo). A report of another attempt says
 // nothing about a.
-func (a LiveAttempt) sourceReports(phase runtimev1alpha1.InstanceMigrationPhase) bool {
+func (a Attempt) sourceReports(phase runtimev1alpha1.InstanceMigrationPhase) bool {
 	to := a.migratesTo()
 	return to != "" && a.AttemptID != "" && a.Source != nil && a.Source.AttemptID == a.AttemptID &&
 		a.Source.TargetEndpoint == to && a.Source.Phase == phase
@@ -451,9 +453,9 @@ func NeverHandedOver(r *runtimev1alpha1.InstanceMigrationStatus) bool {
 }
 
 // preparing reports whether a waits for its target: Preparing, and no
-// endpoint reported. Only then does the prepare timeout apply; a target
+// endpoint reported, which only a live one gets. Only then does the prepare timeout apply; a target
 // whose report goes later leaves a to the migration timeout.
-func (a LiveAttempt) preparing() bool {
+func (a Attempt) preparing() bool {
 	return a.Phase == computev1alpha1.MigrationPhasePreparing && a.Endpoint == ""
 }
 
@@ -461,7 +463,7 @@ func (a LiveAttempt) preparing() bool {
 // one that ends the wait for a place, as long as that has not passed, then the
 // prepare timeout (or the migration timeout, should it be shorter); the
 // migration timeout otherwise.
-func (a LiveAttempt) Deadline() time.Time {
+func (a Attempt) Deadline() time.Time {
 	if a.preparing() {
 		if at := a.Started.Add(a.NoFitTimeout); a.NoFitTimeout < a.PrepareTimeout && a.Now.Before(at) {
 			return at
@@ -474,11 +476,13 @@ func (a LiveAttempt) Deadline() time.Time {
 // RollbackCause returns why a rolls back (migration spec §3.8), or false
 // while it goes on. In order: the source gone, the source epoch's recovery,
 // the target lost, the target refusing the attempt (TargetRefused: no
-// hand-off while it holds), the trigger gone (cancel), Migrate Failed or Cancelled
+// hand-off while it holds), the trigger gone (cancel), a cell hint that names no
+// cell, Migrate Failed or Cancelled
 // (only on positive evidence, see NeverHandedOver), no place for the target, the
-// prepare timeout, the migration timeout. A source that reports its
+// prepare timeout, the migration timeout. That last one is a live attempt's: a
+// guest that is stopped may take as long as it needs. A source that reports its
 // transfer Succeeded is never rolled back: the switchover follows.
-func RollbackCause(a LiveAttempt) (Cause, bool) {
+func RollbackCause(a Attempt) (Cause, bool) {
 	if a.SourceSucceeded() {
 		return Cause{}, false
 	}
@@ -488,7 +492,7 @@ func RollbackCause(a LiveAttempt) (Cause, bool) {
 }
 
 // rollbackCause is RollbackCause but for the lost target it records.
-func rollbackCause(a LiveAttempt) (Cause, bool) {
+func rollbackCause(a Attempt) (Cause, bool) {
 	switch {
 	case a.SourceGone:
 		return Cause{Message: "the source instance is gone"}, true
@@ -500,6 +504,8 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 		return Cause{Message: a.TargetRefused}, true
 	case !a.Requested:
 		return Cause{Message: "cancelled: nothing asks for the migration any more"}, true
+	case a.MissingCell != "":
+		return Cause{Message: fmt.Sprintf("the target cell %s does not exist", a.MissingCell)}, true
 	case a.sourceReports(runtimev1alpha1.InstanceMigrationFailed) && NeverHandedOver(a.Source):
 		return Cause{Message: "Migrate failed: " + a.Source.Message, MigrateFailed: true}, true
 	case a.sourceReports(runtimev1alpha1.InstanceMigrationCancelled) && NeverHandedOver(a.Source):
@@ -521,30 +527,14 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 		}
 		return Cause{Message: msg, TargetTimedOut: true}, true
 	}
-	if elapsed >= a.MigrationTimeout {
+	if a.Mode != computev1alpha1.MigrationModeOffline && elapsed >= a.MigrationTimeout {
 		return Cause{Message: fmt.Sprintf("the migration did not finish within %s", a.MigrationTimeout),
 			MigrateFailed: a.Phase == computev1alpha1.MigrationPhaseMigrating}, true
 	}
 	return Cause{}, false
 }
 
-// OfflineRollbackCause returns why an offline attempt that released nothing yet
-// rolls back (migration spec §3a), or false: the source epoch's recovery,
-// the trigger gone (cancel), or a cell hint, missingCell, naming no cell.
-// Once the epoch is released, an offline attempt runs forward.
-func OfflineRollbackCause(requested bool, sourceRecovery Ending, missingCell string) (string, bool) {
-	switch {
-	case sourceRecovery != "":
-		return fmt.Sprintf("the source epoch is being recovered (%s)", sourceRecovery), true
-	case !requested:
-		return "cancelled: nothing asks for the migration any more", true
-	case missingCell != "":
-		return fmt.Sprintf("the target cell %s does not exist", missingCell), true
-	}
-	return "", false
-}
-
-// TargetLost says why a live target, whose ComputeCell is cell (nil if
+// TargetLost says why a target, whose ComputeCell is cell (nil if
 // unplaced or unknown), is lost, or returns "": its cell asks for its
 // recovery from a lost host (HostLossRequested), or its cell is Lost.
 func TargetLost(target *runtimev1alpha1.MachineInstance, cell *computev1alpha1.ComputeCell) string {
@@ -569,30 +559,16 @@ func Endpoint(target *runtimev1alpha1.MachineInstance) string {
 	return target.Status.Migration.Endpoint
 }
 
-// DrainSource is the host a drain attempt migrates away from: a host of a
-// cell. Host names are unique only within their cell, so a host is
-// told apart by both.
-type DrainSource struct {
-	Cell, Host string
-}
-
-// DrainBusy counts the Machines among machines, self left out, whose attempt
-// in progress was started by the drain of source: its sourceHost is
-// source's host, and cellNameOf names source's cell as the cell of the attempt's
-// source. An attempt whose cell cellNameOf cannot tell (its source instance is
-// gone) counts: a drain waits rather than overruns its concurrency.
-func DrainBusy(machines []computev1alpha1.Machine, source DrainSource, self types.UID, cellNameOf func(*computev1alpha1.Machine) (string, bool)) int {
+// DrainBusy counts the Machines among machines, self left out, that leave a
+// draining host of cell in an attempt in progress. Hosts of a cell that drain at
+// once share its limit.
+func DrainBusy(machines []computev1alpha1.Machine, cell string, self types.UID) int {
 	busy := 0
 	for i := range machines {
-		m := &machines[i]
-		st := m.Status.Migration
-		if m.UID == self || !computev1alpha1.MigrationActive(st) || st.Trigger != computev1alpha1.MigrationTriggerDrain || st.SourceHost != source.Host {
-			continue
+		st := machines[i].Status.Migration
+		if machines[i].UID != self && computev1alpha1.MigrationActive(st) && st.Trigger == computev1alpha1.MigrationTriggerDrain && st.SourceCell == cell {
+			busy++
 		}
-		if cell, known := cellNameOf(m); known && cell != source.Cell {
-			continue
-		}
-		busy++
 	}
 	return busy
 }
@@ -602,19 +578,19 @@ func DrainBusy(machines []computev1alpha1.Machine, source DrainSource, self type
 const drainStartTTL = time.Minute
 
 // drainStart is a drain attempt the lifecycle controller started: from
-// source, at at.
+// a host of cell, at at.
 type drainStart struct {
-	source DrainSource
-	at     time.Time
+	cell string
+	at   time.Time
 }
 
-// pendingDrains counts the drain attempts from source among starts, self
+// pendingDrains counts the drain attempts from cell among starts, self
 // left out, that machines (the cache) do not show yet, and drops from
 // starts every entry no longer needed: the cache shows its attempt, its
 // Machine is gone, or it is older than drainStartTTL. Without the last two,
 // an entry of a Machine deleted before the cache showed its attempt would
-// hold a slot of its host's drain for good.
-func pendingDrains(starts map[types.UID]drainStart, machines []computev1alpha1.Machine, source DrainSource, self types.UID, now time.Time) int {
+// hold a slot of its cell for good.
+func pendingDrains(starts map[types.UID]drainStart, machines []computev1alpha1.Machine, cell string, self types.UID, now time.Time) int {
 	shown := map[types.UID]bool{}
 	for i := range machines {
 		shown[machines[i].UID] = computev1alpha1.MigrationActive(machines[i].Status.Migration)
@@ -626,7 +602,7 @@ func pendingDrains(starts map[types.UID]drainStart, machines []computev1alpha1.M
 			delete(starts, uid)
 			continue
 		}
-		if uid != self && s.source == source {
+		if uid != self && s.cell == cell {
 			pending++
 		}
 	}
@@ -718,7 +694,7 @@ func TargetRefusal(target *runtimev1alpha1.MachineInstance) string {
 	return fmt.Sprintf("the target refuses the attempt (%s): %s", c.Reason, c.Message)
 }
 
-// TargetUnplaced is the message of the live target's HostScheduled=False,
+// TargetUnplaced is the message of the target's HostScheduled=False,
 // or "": its cell's scheduler names the hosts that cannot receive it and
 // what they lack (design §4.24). An explicit Live reports it when it rolls
 // back, and never turns into Offline.
@@ -733,7 +709,7 @@ func TargetUnplaced(target *runtimev1alpha1.MachineInstance) string {
 	return c.Message
 }
 
-// TargetNoFit is why nothing takes the live target, or "": central's scheduler
+// TargetNoFit is why nothing takes the target, or "": central's scheduler
 // found no cell for it, or its cell's scheduler no host. What only holds a
 // placement up, such as a cell without execution authority, is none.
 func TargetNoFit(target *runtimev1alpha1.MachineInstance) string {

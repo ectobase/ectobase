@@ -989,6 +989,56 @@ var _ = Describe("host scheduler", func() {
 		}).Should(Succeed())
 	})
 
+	It("binds an instance that only holds a place without any grant copy, keeps its room and its NIC slot, and labels its copies once they come", func() {
+		full, h := newHost("a", "2", "2Gi"), newHost("b", "2", "2Gi")
+		advertise(full, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
+		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})
+		renew(full)
+		newGrant(newInstance("first", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("first").Should(Equal(full))
+		renew(h)
+
+		reserved := func(name string) *runtimev1alpha1.MachineInstance {
+			inst := &runtimev1alpha1.MachineInstance{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-" + name}},
+				Spec: runtimev1alpha1.MachineInstanceSpec{
+					MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)},
+					Epoch:      1, Role: runtimev1alpha1.RoleActive, Power: runtimev1alpha1.PowerOn,
+					Class:      runtimev1alpha1.InstanceClass{Name: "c-1", Resources: resources("1", "1Gi")},
+					CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
+					Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
+					Reservation: &runtimev1alpha1.InstanceReservation{Interfaces: []runtimev1alpha1.ReservedInterface{{Name: "eth0",
+						PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}}}},
+				},
+			}
+			Expect(pool.Create(ctx, inst)).To(Succeed())
+			return inst
+		}
+		web := reserved("web")
+		Eventually(hostOf).WithArguments("web").Should(Equal(h), "the host with a free NIC slot")
+		slot := []runtimev1alpha1.AllocationInterface{{Name: "eth0", Attachment: "web.eth0", Plugin: "evpn"}}
+		Eventually(slotsOf).WithArguments(h, "web").Should(Equal(slot))
+
+		By("another one finding the slots taken")
+		reserved("second")
+		Eventually(hostScheduledReason).WithArguments("second").Should(Equal(runtimev1alpha1.ReasonNoFit))
+
+		By("the instance getting its grants: the slot is held until their copies are there")
+		Eventually(func() error {
+			if err := pool.Get(ctx, key("web"), web); err != nil {
+				return err
+			}
+			web.Spec.Reservation = nil
+			return pool.Update(ctx, web)
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(slotsOf(g, h, "web")).To(Equal(slot))
+			g.Expect(hostOf("second")).To(BeEmpty())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+		newGrant(web, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(labelOf).WithArguments("web.eth0").Should(Equal(h))
+	})
+
 	It("reports InterfacesReserved=False/NoFit and labels nothing while the plugin is full, and reserves once it has room (§4.16)", func() {
 		h := newHost("a", "4", "4Gi")
 		advertise(h, runtimev1alpha1.NetworkPlugin{Name: "evpn", DeviceKinds: []runtimev1alpha1.DeviceKind{runtimev1alpha1.DeviceKindTAP}, Ready: true, Capacity: 1})

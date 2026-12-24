@@ -894,6 +894,59 @@ func TestValidateMachineInstanceUpdateKeepsTheAttemptID(t *testing.T) {
 	}
 }
 
+// TestValidateMachineInstanceReservation: an instance that only holds a place
+// says for exactly its interfaces and attached volumes what they will need, and
+// once it gets its grants it never goes back.
+func TestValidateMachineInstanceReservation(t *testing.T) {
+	reserved := func(mutate func(*MachineInstance)) *MachineInstance {
+		i := validMachineInstance()
+		i.Spec.Interfaces = []InstanceInterface{{Name: "eth0", AttachmentName: "web.e1.eth0"}}
+		i.Spec.Volumes = []InstanceVolume{{Name: "root", AttachmentName: "web.e1.root"}, {Name: "scratch", EmptyDisk: &EmptyDiskSource{}}}
+		i.Spec.Reservation = &InstanceReservation{Interfaces: []ReservedInterface{{Name: "eth0"}}, Volumes: []ReservedVolume{{Name: "root"}}}
+		if mutate != nil {
+			mutate(i)
+		}
+		return i
+	}
+	for _, tt := range []struct {
+		name    string
+		mutate  func(*MachineInstance)
+		wantErr string
+	}{
+		{name: "valid"},
+		{name: "a live target's", mutate: func(i *MachineInstance) {
+			i.Spec.Role, i.Spec.MigrationGroup, i.Spec.Migration = RoleMigrationTarget, "g", &InstanceMigration{ReceiveAttemptID: "a1"}
+		}},
+		{name: "an interface it does not name", mutate: func(i *MachineInstance) { i.Spec.Reservation.Interfaces = nil }, wantErr: "spec.reservation.interfaces: Invalid value"},
+		{name: "one that the instance does not have", mutate: func(i *MachineInstance) { i.Spec.Interfaces = nil }, wantErr: "spec.reservation.interfaces: Invalid value"},
+		{name: "a volume it does not name", mutate: func(i *MachineInstance) { i.Spec.Reservation.Volumes = nil }, wantErr: "spec.reservation.volumes: Invalid value"},
+		{name: "a disk without an attachment", mutate: func(i *MachineInstance) {
+			i.Spec.Reservation.Volumes = append(i.Spec.Reservation.Volumes, ReservedVolume{Name: "scratch"})
+		}, wantErr: "spec.reservation.volumes: Invalid value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := reserved(tt.mutate).Validate(context.Background())
+			checkValidation(t, errs, errs, tt.wantErr)
+		})
+	}
+
+	granted := reserved(func(i *MachineInstance) { i.Spec.Reservation = nil })
+	if errs := granted.ValidateUpdate(context.Background(), reserved(nil)); len(errs) > 0 {
+		t.Errorf("it gets its grants: %v", errs)
+	}
+	for name, i := range map[string]*MachineInstance{
+		"set again": reserved(nil),
+		"changed":   reserved(func(i *MachineInstance) { i.Spec.Reservation.Volumes[0].Driver = "other" }),
+	} {
+		old := granted
+		if name == "changed" {
+			old = reserved(nil)
+		}
+		errs := i.ValidateUpdate(context.Background(), old)
+		checkValidation(t, errs, errs, "spec.reservation: Forbidden")
+	}
+}
+
 // A target's received attempt is set when it is created and never changes
 // ([af] §4.22.2): its host binds the receive to it, and a promoted target
 // keeps it while it later hands off as a source.

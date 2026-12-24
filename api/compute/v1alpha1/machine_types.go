@@ -171,7 +171,10 @@ type MachineMigrationStatus struct {
 	TargetCell string `json:"targetCell,omitempty"`
 	// +optional
 	TargetHost string `json:"targetHost,omitempty"`
-	// SourceHost is the host the source epoch ran on when the attempt started.
+	// SourceCell and SourceHost are where the source epoch ran when the attempt
+	// started.
+	// +optional
+	SourceCell string `json:"sourceCell,omitempty"`
 	// +optional
 	SourceHost string `json:"sourceHost,omitempty"`
 	// +optional

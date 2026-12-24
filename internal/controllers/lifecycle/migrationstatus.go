@@ -25,6 +25,9 @@ func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condit
 	switch st.Phase {
 	case computev1alpha1.MigrationPhasePreparing:
 		msg = fmt.Sprintf("preparing epoch %d on a target host", st.TargetEpoch)
+		if st.OfflineReason != "" {
+			msg += " (offline, " + st.OfflineReason + ")"
+		}
 	case computev1alpha1.MigrationPhaseMigrating:
 		msg = fmt.Sprintf("migrating live to epoch %d", st.TargetEpoch)
 	case computev1alpha1.MigrationPhaseSwitchingOver:
@@ -99,12 +102,11 @@ func MigrationBlocked(why string) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonBlocked, Message: why}
 }
 
-// MigrationQueued is the Migration condition of a Machine waiting for its
-// draining host's migration concurrency: busy of host's Machines migrate
-// away from it already, at most limit at once.
-func MigrationQueued(host string, busy, limit int) metav1.Condition {
+// MigrationQueued is the Migration condition of a Machine waiting for its turn:
+// busy Machines of cell leave a draining host already, at most limit at once.
+func MigrationQueued(cell string, busy, limit int) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonQueued,
-		Message: fmt.Sprintf("host %s drains: %d of its Machines migrate away from it, at most %d at once", host, busy, limit)}
+		Message: fmt.Sprintf("%d Machines of cell %s leave a draining host already, at most %d at once", busy, cell, limit)}
 }
 
 // MigrationSucceeded is the Migration condition once the attempt st moved
@@ -219,6 +221,9 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	}
 	if st.SourceHost != "" {
 		a.WithSourceHost(st.SourceHost)
+	}
+	if st.SourceCell != "" {
+		a.WithSourceCell(st.SourceCell)
 	}
 	if st.StartTime != nil {
 		a.WithStartTime(*st.StartTime)

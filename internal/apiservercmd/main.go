@@ -282,7 +282,7 @@ func centralInitializers(c *genericapiserver.RecommendedConfig) (apiserver.Share
 			return grantassignment.Instance{}, false, err
 		}
 		i := grantassignment.Instance{UID: inst.UID, MachineUID: inst.Spec.MachineRef.UID, Epoch: inst.Spec.Epoch,
-			Deleted: !inst.DeletionTimestamp.IsZero()}
+			Deleted: !inst.DeletionTimestamp.IsZero(), Reserved: inst.Spec.Reservation != nil}
 		if ref := inst.Spec.CellRef; ref != nil {
 			i.Cell = &runtimeapi.CellObjectReference{Name: ref.Name, UID: ref.UID}
 		}

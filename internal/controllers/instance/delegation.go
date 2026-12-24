@@ -234,6 +234,14 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 	if err != nil {
 		return nil, err
 	}
+	if st := m.Status.Migration; a == nil && computev1alpha1.MigrationActive(st) && st.TargetEpoch == epoch {
+		// Its move held no place beside its last loan: the hint is still to be followed.
+		if hint, err := r.cellNamed(ctx, st.TargetCell); err != nil {
+			return nil, err
+		} else if hint != nil {
+			opts.PreviousCell = hint
+		}
+	}
 	// The cell picks the host, and nothing of a live migration applies.
 	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell}
 	class, err := r.resolveClass(ctx, m, epoch, existing, a != nil)

@@ -361,14 +361,14 @@ func TestStartAndEnd(t *testing.T) {
 	m.Status.Migration = &computev1alpha1.MachineMigrationStatus{LastAttemptEpoch: 4, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true}
 	req := Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: auto, Cell: "cell-b", Host: "host-9"}
 
-	st := Start(m, req, live, "", "host-1", now)
+	st := Start(m, req, live, "", "cell-a", "host-1", now)
 	want := computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: 5, LastAttemptEpoch: 5, Phase: computev1alpha1.MigrationPhasePreparing, Mode: live,
-		Trigger: computev1alpha1.MigrationTriggerManual, TargetCell: "cell-b", TargetHost: "host-9", SourceHost: "host-1",
+		Trigger: computev1alpha1.MigrationTriggerManual, TargetCell: "cell-b", TargetHost: "host-9", SourceCell: "cell-a", SourceHost: "host-1",
 		StartTime: &now, SourceEpoch: 2, LiveAttempts: 1, TargetTimedOut: true,
 	}
 	// A live attempt mints its id ([af] §4.22.1): a fresh one each time.
-	if st.AttemptID == "" || Start(m, req, live, "", "host-1", now).AttemptID == st.AttemptID {
+	if st.AttemptID == "" || Start(m, req, live, "", "cell-a", "host-1", now).AttemptID == st.AttemptID {
 		t.Errorf("a live attempt mints a fresh attempt id: %q", st.AttemptID)
 	}
 	if errs := compute.ValidateAttemptID(st.AttemptID, nil); len(errs) > 0 {
@@ -379,15 +379,15 @@ func TestStartAndEnd(t *testing.T) {
 		t.Errorf("Start = %+v, want %+v", *st, want)
 	}
 	const why = "live refused: class small does not allow Live"
-	off := Start(m, req, offline, why, "host-1", now)
-	if off.Phase != computev1alpha1.MigrationPhaseStopping || off.OfflineReason != why || off.AttemptID != "" {
-		t.Errorf("an offline attempt starts Stopping, recording why it went offline: %+v", off)
+	off := Start(m, req, offline, why, "cell-a", "host-1", now)
+	if off.Phase != computev1alpha1.MigrationPhasePreparing || off.OfflineReason != why || off.AttemptID != "" {
+		t.Errorf("an offline attempt starts Preparing as a live one does, recording why it went offline: %+v", off)
 	}
 	if ended := End(off, now); ended.OfflineReason != "" {
 		t.Errorf("End clears the attempt's offline reason, which its condition carries on: %+v", ended)
 	}
 	m.Status.Migration.SourceEpoch = 1
-	if got := Start(m, req, live, "", "host-1", now); got.LiveAttempts != 0 || got.TargetTimedOut || got.SourceEpoch != 2 {
+	if got := Start(m, req, live, "", "cell-a", "host-1", now); got.LiveAttempts != 0 || got.TargetTimedOut || got.SourceEpoch != 2 {
 		t.Errorf("counters of an earlier epoch carried over: %+v", got)
 	}
 
@@ -403,8 +403,8 @@ func TestStartAndEnd(t *testing.T) {
 
 func TestRollbackCause(t *testing.T) {
 	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	attempt := func(mutate func(*LiveAttempt)) LiveAttempt {
-		a := LiveAttempt{
+	attempt := func(mutate func(*Attempt)) Attempt {
+		a := Attempt{
 			Phase: computev1alpha1.MigrationPhaseMigrating, Requested: true, Endpoint: "fake://t", AttemptID: "attempt-1",
 			Started: start, Now: start.Add(time.Minute), NoFitTimeout: 30 * time.Second, PrepareTimeout: 5 * time.Minute, MigrationTimeout: 30 * time.Minute,
 		}
@@ -421,8 +421,8 @@ func TestRollbackCause(t *testing.T) {
 	notDurable := func(r *runtimev1alpha1.InstanceMigrationStatus) { r.Durable = false }
 	// unplaced has waited for a place for that long, after earlier attempts of
 	// this source epoch had since before.
-	unplaced := func(waited, before time.Duration) LiveAttempt {
-		return attempt(func(a *LiveAttempt) {
+	unplaced := func(waited, before time.Duration) Attempt {
+		return attempt(func(a *Attempt) {
 			a.Phase, a.Endpoint, a.TargetNoFit = computev1alpha1.MigrationPhasePreparing, "", "no host has room"
 			a.Now = start.Add(waited)
 			if before > 0 {
@@ -432,54 +432,54 @@ func TestRollbackCause(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name string
-		a    LiveAttempt
+		a    Attempt
 		want string
 		// failed and timedOut are the counters the cause sets.
 		failed, timedOut bool
 	}{
-		{name: "nothing wrong", a: attempt(func(*LiveAttempt) {})},
-		{name: "the source is gone", a: attempt(func(a *LiveAttempt) { a.SourceGone = true }), want: "the source instance is gone"},
-		{name: "the source's host is lost", a: attempt(func(a *LiveAttempt) { a.SourceRecovery = EndingHostLost }), want: "being recovered (HostLost)"},
-		{name: "the target's host is lost", a: attempt(func(a *LiveAttempt) { a.TargetLost = "the target's host host-2 is lost" }), want: "host-2 is lost"},
+		{name: "nothing wrong", a: attempt(func(*Attempt) {})},
+		{name: "the source is gone", a: attempt(func(a *Attempt) { a.SourceGone = true }), want: "the source instance is gone"},
+		{name: "the source's host is lost", a: attempt(func(a *Attempt) { a.SourceRecovery = EndingHostLost }), want: "being recovered (HostLost)"},
+		{name: "the target's host is lost", a: attempt(func(a *Attempt) { a.TargetLost = "the target's host host-2 is lost" }), want: "host-2 is lost"},
 		// The target refuses the attempt (MigrationTargetReady=False, B7.4b.13
 		// Step 3c): a rollback in every phase before the source's success,
 		// so no hand-off follows; once the source succeeded, none.
-		{name: "the target refuses while Preparing", a: attempt(func(a *LiveAttempt) {
+		{name: "the target refuses while Preparing", a: attempt(func(a *Attempt) {
 			a.Phase, a.TargetRefused = computev1alpha1.MigrationPhasePreparing, "the target refuses the attempt (Overcommitted): no room"
 		}), want: "refuses the attempt (Overcommitted)"},
-		{name: "the target refuses while Preparing, before its endpoint", a: attempt(func(a *LiveAttempt) {
+		{name: "the target refuses while Preparing, before its endpoint", a: attempt(func(a *Attempt) {
 			a.Phase, a.Endpoint, a.TargetRefused = computev1alpha1.MigrationPhasePreparing, "", "the target refuses the attempt (AllocationQuarantined): x"
 		}), want: "refuses the attempt (AllocationQuarantined)"},
-		{name: "the target refuses after the hand-off", a: attempt(func(a *LiveAttempt) {
+		{name: "the target refuses after the hand-off", a: attempt(func(a *Attempt) {
 			a.TargetRefused = "the target refuses the attempt (ExecutionStateLost): lost"
 			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationRunning)
 		}), want: "refuses the attempt (ExecutionStateLost)"},
-		{name: "the target refuses, but the source succeeded: roll forward", a: attempt(func(a *LiveAttempt) {
+		{name: "the target refuses, but the source succeeded: roll forward", a: attempt(func(a *Attempt) {
 			a.TargetRefused = "the target refuses the attempt (ExecutionStateLost): lost"
 			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)
 		})},
-		{name: "cancelled", a: attempt(func(a *LiveAttempt) { a.Requested = false }), want: "cancelled"},
-		{name: "Migrate failed", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed) }), want: "Migrate failed: boom", failed: true},
-		{name: "Migrate cancelled", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelled) }), want: "Migrate was cancelled"},
-		{name: "an earlier attempt's failure", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://old", runtimev1alpha1.InstanceMigrationFailed) })},
+		{name: "cancelled", a: attempt(func(a *Attempt) { a.Requested = false }), want: "cancelled"},
+		{name: "Migrate failed", a: attempt(func(a *Attempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed) }), want: "Migrate failed: boom", failed: true},
+		{name: "Migrate cancelled", a: attempt(func(a *Attempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelled) }), want: "Migrate was cancelled"},
+		{name: "an earlier attempt's failure", a: attempt(func(a *Attempt) { a.Source = report("fake://old", runtimev1alpha1.InstanceMigrationFailed) })},
 		// Only positive evidence that the attempt never handed the Machine
 		// over rolls it back ([af] §4.22.1).
-		{name: "Migrate failed after its transfer started", a: attempt(func(a *LiveAttempt) {
+		{name: "Migrate failed after its transfer started", a: attempt(func(a *Attempt) {
 			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.TransferStarted = true })
 		})},
-		{name: "Migrate failed, not durably", a: attempt(func(a *LiveAttempt) {
+		{name: "Migrate failed, not durably", a: attempt(func(a *Attempt) {
 			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed, notDurable)
 		})},
-		{name: "Migrate cancelled, not durably", a: attempt(func(a *LiveAttempt) {
+		{name: "Migrate cancelled, not durably", a: attempt(func(a *Attempt) {
 			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelled, notDurable)
 		})},
-		{name: "the source cancels its transfer", a: attempt(func(a *LiveAttempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelRequested) })},
-		{name: "another attempt's failure to this endpoint", a: attempt(func(a *LiveAttempt) {
+		{name: "the source cancels its transfer", a: attempt(func(a *Attempt) { a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationCancelRequested) })},
+		{name: "another attempt's failure to this endpoint", a: attempt(func(a *Attempt) {
 			a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed, func(r *runtimev1alpha1.InstanceMigrationStatus) { r.AttemptID = "attempt-0" })
 		})},
 		{
 			name: "no target in time",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Phase, a.Endpoint, a.Now = computev1alpha1.MigrationPhasePreparing, "", start.Add(5*time.Minute)
 			}),
 			want: "no compatible target became Ready within 5m0s", timedOut: true,
@@ -487,7 +487,7 @@ func TestRollbackCause(t *testing.T) {
 		{
 			// LG.4: the cell's scheduler said why (design §4.24).
 			name: "no target in time, no host able to receive it",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Phase, a.Endpoint, a.Now = computev1alpha1.MigrationPhasePreparing, "", start.Add(5*time.Minute)
 				a.TargetUnplaced = `no host in migration group "g1" supports live migration: h-b: its MachineRuntime does not support live migration`
 			}),
@@ -514,51 +514,51 @@ func TestRollbackCause(t *testing.T) {
 		},
 		{
 			name: "the target is prepared, whatever a scheduler said before",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Phase, a.TargetNoFit = computev1alpha1.MigrationPhasePreparing, "no host has room"
 			}),
 		},
 		{
 			name: "prepared, the hand-off pending",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Phase, a.Now = computev1alpha1.MigrationPhasePreparing, start.Add(6*time.Minute)
 			}),
 		},
 		{
 			name: "too long migrating",
-			a:    attempt(func(a *LiveAttempt) { a.Now = start.Add(30 * time.Minute) }),
+			a:    attempt(func(a *Attempt) { a.Now = start.Add(30 * time.Minute) }),
 			want: "did not finish within 30m0s", failed: true,
 		},
 		{
 			name: "the source gone outranks its epoch's recovery",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.SourceGone, a.SourceRecovery = true, EndingHostLost
 			}),
 			want: "the source instance is gone",
 		},
 		{
 			name: "the target lost outranks a cancel",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.TargetLost, a.Requested = "the target's host host-2 is lost", false
 			}),
 			want: "host-2 is lost",
 		},
 		{
 			name: "too long preparing, the endpoint reflected but not handed off yet: no failed Migrate",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Phase, a.Now = computev1alpha1.MigrationPhasePreparing, start.Add(30*time.Minute)
 			}),
 			want: "did not finish within 30m0s",
 		},
 		{
 			name: "migrating, the target's endpoint gone: no prepare timeout",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Endpoint, a.HandedOff, a.Now = "", "fake://t", start.Add(6*time.Minute)
 			}),
 		},
 		{
 			name: "migrating, the target's endpoint gone: Migrate failed to the endpoint handed off",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Endpoint, a.HandedOff, a.Now = "", "fake://t", start.Add(6*time.Minute)
 				a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationFailed)
 			}),
@@ -569,21 +569,21 @@ func TestRollbackCause(t *testing.T) {
 			// shows its endpoint is never rolled back, which would delete the
 			// only running copy.
 			name: "migrating, the target's endpoint gone: Succeeded to the endpoint handed off",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Endpoint, a.HandedOff, a.Now = "", "fake://t", start.Add(6*time.Minute)
 				a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)
 			}),
 		},
 		{
 			name: "migrating: a report to a target endpoint that was never handed off says nothing",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Endpoint, a.HandedOff = "fake://new", "fake://t"
 				a.Source = report("fake://new", runtimev1alpha1.InstanceMigrationFailed)
 			}),
 		},
 		{
 			name: "a finished transfer outranks every cause",
-			a: attempt(func(a *LiveAttempt) {
+			a: attempt(func(a *Attempt) {
 				a.Requested, a.SourceRecovery, a.Now = false, EndingHostLost, start.Add(time.Hour)
 				a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)
 			}),
@@ -602,7 +602,7 @@ func TestRollbackCause(t *testing.T) {
 
 func TestDeadline(t *testing.T) {
 	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	a := LiveAttempt{Phase: computev1alpha1.MigrationPhasePreparing, Started: start, Now: start, PrepareTimeout: time.Minute, MigrationTimeout: time.Hour}
+	a := Attempt{Phase: computev1alpha1.MigrationPhasePreparing, Started: start, Now: start, PrepareTimeout: time.Minute, MigrationTimeout: time.Hour}
 	if got := a.Deadline(); !got.Equal(start.Add(time.Minute)) {
 		t.Errorf("unprepared: %v", got)
 	}
@@ -628,23 +628,39 @@ func TestDeadline(t *testing.T) {
 	}
 }
 
+// TestOfflineRollbackCause: an offline attempt rolls back for the reasons a live
+// one does, but the migration timeout: no time ends the wait for a guest that is
+// to stop.
 func TestOfflineRollbackCause(t *testing.T) {
-	if _, ok := OfflineRollbackCause(true, "", ""); ok {
-		t.Error("nothing wrong rolls back")
+	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	attempt := func(phase computev1alpha1.MigrationPhase, waited time.Duration, mutate func(*Attempt)) Attempt {
+		a := Attempt{Phase: phase, Mode: offline, Requested: true, Started: start, Now: start.Add(waited),
+			NoFitTimeout: 30 * time.Second, PrepareTimeout: 5 * time.Minute, MigrationTimeout: 30 * time.Minute}
+		if mutate != nil {
+			mutate(&a)
+		}
+		return a
 	}
+	const preparing, stopping = computev1alpha1.MigrationPhasePreparing, computev1alpha1.MigrationPhaseStopping
+	noFit := func(a *Attempt) { a.TargetNoFit = "no host has room" }
 	for _, tt := range []struct {
-		requested bool
-		recovery  Ending
-		missing   string
-		want      string
+		name string
+		a    Attempt
+		want string // "": it goes on
 	}{
-		{requested: true, recovery: EndingCellLost, want: "being recovered (CellLost)"},
-		{requested: false, want: "cancelled"},
-		{requested: true, missing: "cell-x", want: "the target cell cell-x does not exist"},
+		{name: "preparing", a: attempt(preparing, time.Minute, nil)},
+		{name: "stopping for a day", a: attempt(stopping, 24*time.Hour, nil)},
+		{name: "no place, for a moment", a: attempt(preparing, time.Second, noFit)},
+		{name: "no place", a: attempt(preparing, 30*time.Second, noFit), want: "no place for the target: no host has room"},
+		{name: "no answer about a place", a: attempt(preparing, 5*time.Minute, nil), want: "no compatible target became Ready within 5m0s"},
+		{name: "recovered", a: attempt(stopping, 0, func(a *Attempt) { a.SourceRecovery = EndingCellLost }), want: "being recovered (CellLost)"},
+		{name: "taken back", a: attempt(stopping, 0, func(a *Attempt) { a.Requested = false }), want: "cancelled"},
+		{name: "a hint that names nothing", a: attempt(preparing, 0, func(a *Attempt) { a.MissingCell = "cell-x" }), want: "the target cell cell-x does not exist"},
+		{name: "the place lost while the guest stops", a: attempt(stopping, 0, func(a *Attempt) { a.TargetLost = "the target's host host-2 is lost" }), want: "host-2 is lost"},
 	} {
-		got, ok := OfflineRollbackCause(tt.requested, tt.recovery, tt.missing)
-		if !ok || !strings.Contains(got, tt.want) {
-			t.Errorf("%+v: %q, %v", tt, got, ok)
+		got, ok := RollbackCause(tt.a)
+		if ok != (tt.want != "") || !strings.Contains(got.Message, tt.want) {
+			t.Errorf("%s: %q, %v, want %q", tt.name, got.Message, ok, tt.want)
 		}
 	}
 }
@@ -669,51 +685,41 @@ func TestTargetLost(t *testing.T) {
 	}
 }
 
+// TestDrainBusy pins that the Machines that leave the draining hosts of a cell
+// share its limit, and that no other move counts.
 func TestDrainBusy(t *testing.T) {
-	migrating := func(uid string, trigger computev1alpha1.MigrationTrigger, host string, phase computev1alpha1.MigrationPhase) computev1alpha1.Machine {
+	migrating := func(uid string, trigger computev1alpha1.MigrationTrigger, cell string, phase computev1alpha1.MigrationPhase) computev1alpha1.Machine {
 		return computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)},
 			Status: computev1alpha1.MachineStatus{Migration: &computev1alpha1.MachineMigrationStatus{
-				Phase: phase, Trigger: trigger, SourceHost: host,
+				Phase: phase, Trigger: trigger, SourceCell: cell, SourceHost: "host-" + uid,
 			}},
 		}
 	}
 	machines := []computev1alpha1.Machine{
-		migrating("a", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhaseMigrating),
-		migrating("b", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhaseStopping),
-		migrating("c", computev1alpha1.MigrationTriggerManual, "host-1", computev1alpha1.MigrationPhasePreparing),
-		migrating("d", computev1alpha1.MigrationTriggerDrain, "host-2", computev1alpha1.MigrationPhasePreparing),
-		migrating("e", computev1alpha1.MigrationTriggerDrain, "host-1", ""),
-		migrating("f", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhasePreparing),
-		migrating("g", computev1alpha1.MigrationTriggerDrain, "host-1", computev1alpha1.MigrationPhaseSwitchingOver),
+		migrating("a", computev1alpha1.MigrationTriggerDrain, "cell-a", computev1alpha1.MigrationPhaseMigrating),
+		migrating("b", computev1alpha1.MigrationTriggerDrain, "cell-a", computev1alpha1.MigrationPhaseStopping),
+		migrating("c", computev1alpha1.MigrationTriggerManual, "cell-a", computev1alpha1.MigrationPhasePreparing),
+		migrating("d", computev1alpha1.MigrationTriggerDrain, "cell-a", ""),
+		migrating("e", computev1alpha1.MigrationTriggerDrain, "cell-b", computev1alpha1.MigrationPhasePreparing),
 	}
-	// a and b migrate away from cell-a's host-1, f from cell-b's host-1, a
-	// host of the same name in another cell; g's source is gone, so its
-	// cell is unknown.
-	cells := map[types.UID]string{"a": "cell-a", "b": "cell-a", "c": "cell-a", "d": "cell-a", "e": "cell-a", "f": "cell-b"}
-	cellOf := func(m *computev1alpha1.Machine) (string, bool) {
-		p, ok := cells[m.UID]
-		return p, ok
+	if got := DrainBusy(machines, "cell-a", "x"); got != 2 {
+		t.Errorf("cell-a: %d, want a and b", got)
 	}
-	hostA := DrainSource{Cell: "cell-a", Host: "host-1"}
-	if got := DrainBusy(machines, hostA, "x", cellOf); got != 3 {
-		t.Errorf("cell-a's host-1: %d, want a, b, and g, whose cell is unknown", got)
+	if got := DrainBusy(machines, "cell-a", "a"); got != 1 {
+		t.Errorf("cell-a as seen by a: %d, want b", got)
 	}
-	if got := DrainBusy(machines, hostA, "a", cellOf); got != 2 {
-		t.Errorf("cell-a's host-1 as seen by a: %d, want b and g", got)
-	}
-	if got := DrainBusy(machines, DrainSource{Cell: "cell-b", Host: "host-1"}, "x", cellOf); got != 2 {
-		t.Errorf("cell-b's host-1: %d, want f and g: a host name is unique only within its cell", got)
+	if got := DrainBusy(machines, "cell-b", "x"); got != 1 {
+		t.Errorf("cell-b: %d, want e", got)
 	}
 }
 
 // TestPendingDrains pins that the drain attempts this controller started
-// that the cache does not show yet count, by cell and host, and that no
+// that the cache does not show yet count, by cell, and that no
 // entry outlives its use: it goes once the cache shows the attempt, once the
 // Machine is gone, or after drainStartTTL.
 func TestPendingDrains(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	hostA := DrainSource{Cell: "cell-a", Host: "host-1"}
 	machine := func(uid string, active bool) computev1alpha1.Machine {
 		m := computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uid)}}
 		if active {
@@ -723,16 +729,16 @@ func TestPendingDrains(t *testing.T) {
 	}
 	recent := now.Add(-time.Second)
 	starts := map[types.UID]drainStart{
-		"pending":    {source: hostA, at: recent},
-		"other-cell": {source: DrainSource{Cell: "cell-b", Host: "host-1"}, at: recent},
-		"shown":      {source: hostA, at: recent},
-		"gone":       {source: hostA, at: recent},
-		"stale":      {source: hostA, at: now.Add(-drainStartTTL - time.Second)},
-		"self":       {source: hostA, at: recent},
+		"pending":    {cell: "cell-a", at: recent},
+		"other-cell": {cell: "cell-b", at: recent},
+		"shown":      {cell: "cell-a", at: recent},
+		"gone":       {cell: "cell-a", at: recent},
+		"stale":      {cell: "cell-a", at: now.Add(-drainStartTTL - time.Second)},
+		"self":       {cell: "cell-a", at: recent},
 	}
 	machines := []computev1alpha1.Machine{machine("pending", false), machine("other-cell", false), machine("shown", true), machine("stale", false), machine("self", false)}
-	if got := pendingDrains(starts, machines, hostA, "self", now); got != 1 {
-		t.Errorf("pending: %d, want the one the cache does not show yet, of cell-a's host-1", got)
+	if got := pendingDrains(starts, machines, "cell-a", "self", now); got != 1 {
+		t.Errorf("pending: %d, want the one the cache does not show yet, of cell-a", got)
 	}
 	var left []string
 	for uid := range starts {
@@ -801,7 +807,7 @@ func TestHandOffOutcome(t *testing.T) {
 // target whatever cause outranks it: its grants are released without the
 // dead pool's help.
 func TestRollbackCauseRecordsALostTarget(t *testing.T) {
-	a := LiveAttempt{Phase: computev1alpha1.MigrationPhaseMigrating, Requested: false, SourceGone: true, TargetLost: "the target's host host-2 is lost"}
+	a := Attempt{Phase: computev1alpha1.MigrationPhaseMigrating, Requested: false, SourceGone: true, TargetLost: "the target's host host-2 is lost"}
 	cause, ok := RollbackCause(a)
 	if !ok || !cause.TargetLost || cause.Message != "the source instance is gone" {
 		t.Errorf("RollbackCause = %+v, %v; want the source gone, the target recorded lost", cause, ok)
@@ -936,7 +942,7 @@ func TestUnplaced(t *testing.T) {
 	}{
 		{"", nil}, {"cell-a", []string{"cell-a"}}, {"cell-b", []string{"cell-a", "cell-b"}}, {"cell-a", []string{"cell-a"}}, {"", []string{"cell-a"}},
 	} {
-		st := Start(m, Request{Mode: live}, live, "", "host-1", metav1.NewTime(now.Add(time.Duration(i)*time.Minute)))
+		st := Start(m, Request{Mode: live}, live, "", "cell-a", "host-1", metav1.NewTime(now.Add(time.Duration(i)*time.Minute)))
 		st.Unplaced = Unplaced(st, tt.cell)
 		if !st.Unplaced.Since.Equal(&now) || !slices.Equal(st.Unplaced.AvoidCells, tt.want) {
 			t.Errorf("attempt %d, no place on %q: %+v, want %v since the first attempt", i, tt.cell, st.Unplaced, tt.want)
@@ -944,7 +950,7 @@ func TestUnplaced(t *testing.T) {
 		m.Status.Migration = End(st, now)
 	}
 	m.Status.Epoch++
-	if st := Start(m, Request{Mode: live}, live, "", "host-1", now); st.Unplaced != nil {
+	if st := Start(m, Request{Mode: live}, live, "", "cell-a", "host-1", now); st.Unplaced != nil {
 		t.Errorf("carried over to another epoch: %+v", st.Unplaced)
 	}
 }

@@ -30,7 +30,7 @@ import (
 // no list places.
 var (
 	instanceSpecFields = []string{"machineRef", "epoch", "role", "power", "class", "cellSelector", "cellRef", "previousCellRef", "avoidCells",
-		"migration", "migrationGroup", "targetHostRef", "interfaces", "volumes", "delegation"} // not hostRef: the cell scheduler's; not assignmentRef: central has none
+		"migration", "migrationGroup", "targetHostRef", "reservation", "interfaces", "volumes", "delegation"} // not hostRef: the cell scheduler's; not assignmentRef: central has none
 	networkSpecFields = []string{"className", "instanceName", "instanceUID", "interface", "backendRef", "parameters", "cellRef",
 		"epoch", "mode", "pluginRef", "selectors", "deviceKinds", "liveMigration", "hostFencing", "delegation"} // not assignmentRef: an execution's
 	volumeSpecFields    = []string{"volumeRef", "instanceName", "instanceUID", "volume", "cellRef", "epoch", "mode", "storageProviderRef", "delegation"}

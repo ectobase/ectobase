@@ -315,6 +315,45 @@ causes clear on their own:
 
 A Machine that runs keeps its volumes, whatever the condition says.
 
+### A planned move
+
+A Machine that central manages moves because its host is drained
+(`spec.drain` of the Host), or because somebody asks for it. Live or offline, the
+course is the same, inside a cell and between cells:
+
+1. The next instance is made first (`<machine>.e<next epoch>`). It only holds a
+   place, on a host with room: `spec.reservation` says what its network and
+   storage will need, and nothing is granted to it yet.
+2. Once it has a host, the old one is stopped (offline), or its memory is sent
+   (live).
+3. The new one gets its network and its volumes, and runs.
+
+If there is no place, the old instance is not touched. The Machine says so in
+`Migration=False/RolledBack` ("no place for the target", with the reason of the
+last cell that was asked), and it is tried again after a while for as long as the
+drain lasts. In a drain the next Machine gets its turn meanwhile.
+
+If the host of the new instance is lost while the old one is being stopped, the
+move is taken back and the old one is powered on again. If the old one is
+released already, the Machine gets another place at a new epoch: `Migration`
+names the lost host and that epoch.
+
+`--drain-concurrency` of `ectobase-controller-manager` (default 1) is how many
+Machines of one cell leave a drained host at the same time. It counts for the
+cell, not for the host: if two hosts of a cell are drained at once, they share it.
+The others show `Migration=False/Queued`. Each of them takes room twice while it
+moves, so a higher value needs more free room in the cells.
+
+No time ends a move once its VM is told to stop. One that gets stuck there keeps its
+turn, and at the default of 1 no other Machine leaves a drained host of that cell
+meanwhile. The runtime ends a guest that does not react to the power button after its
+graceful timeout, so what is left are a host or a backend that does not answer.
+`Queued` says only how many Machines are ahead, as a tenant reads it and the others may
+be another tenant's. To find the one that holds the turn, look for a Machine of the
+cell whose `Migration` is `Stopping`. Its message names the host and what that still
+has. Then go on as in the next section, or take its request back: end the drain of its
+host, which works until its epoch is released.
+
 ### A Machine that waits for its last host to let go
 
 An epoch whose host is alive is never fenced: its VM is stopped, everything the

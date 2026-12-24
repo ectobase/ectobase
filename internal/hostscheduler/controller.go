@@ -657,7 +657,11 @@ func (r *Reconciler) confirm(ctx context.Context, inst *runtimev1alpha1.MachineI
 }
 
 // grants loads the grant copies inst names, by name. A missing copy is left out.
+// For an instance that only holds a place yet they are those it will get.
 func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (map[string]*runtimev1alpha1.NetworkAttachment, map[string]*runtimev1alpha1.VolumeAttachment, error) {
+	if inst.Spec.Reservation != nil {
+		return reservedGrants(inst)
+	}
 	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, iface := range inst.Spec.Interfaces {
 		na := &runtimev1alpha1.NetworkAttachment{}

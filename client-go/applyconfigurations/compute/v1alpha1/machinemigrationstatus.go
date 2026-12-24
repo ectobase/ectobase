@@ -33,7 +33,9 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// TargetCell and TargetHost are the attempt's optional hints.
 	TargetCell *string `json:"targetCell,omitempty"`
 	TargetHost *string `json:"targetHost,omitempty"`
-	// SourceHost is the host the source epoch ran on when the attempt started.
+	// SourceCell and SourceHost are where the source epoch ran when the attempt
+	// started.
+	SourceCell *string  `json:"sourceCell,omitempty"`
 	SourceHost *string  `json:"sourceHost,omitempty"`
 	StartTime  *v1.Time `json:"startTime,omitempty"`
 	Message    *string  `json:"message,omitempty"`
@@ -139,6 +141,14 @@ func (b *MachineMigrationStatusApplyConfiguration) WithTargetCell(value string) 
 // If called multiple times, the TargetHost field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithTargetHost(value string) *MachineMigrationStatusApplyConfiguration {
 	b.TargetHost = &value
+	return b
+}
+
+// WithSourceCell sets the SourceCell field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the SourceCell field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithSourceCell(value string) *MachineMigrationStatusApplyConfiguration {
+	b.SourceCell = &value
 	return b
 }
 

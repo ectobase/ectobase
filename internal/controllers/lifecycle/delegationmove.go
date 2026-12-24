@@ -34,7 +34,7 @@ const delegatedHostRefusal = "the Machine is delegated to its cell, which picks 
 // machine is stopped first, by the assignment's power; once it reports that,
 // stopped is true, and the caller ends the delegation, which its cell then
 // releases. Until then, for as long as it takes, the attempt can be given up, for one of
-// OfflineRollbackCause's reasons or because recovery is why the epoch ends.
+// RollbackCause's reasons.
 //
 // handled is false when the pass goes on. recovery is why the epoch must end
 // otherwise, "" for nothing.
@@ -49,12 +49,12 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 			res, err = r.finishRollback(ctx, m, a, recovery)
 			return false, res, true, err
 		}
-		missing, err := r.missingCell(ctx, st.TargetCell)
+		attempt, _, err := r.attempt(ctx, m, a, recovery)
 		if err != nil {
 			return false, ctrl.Result{}, true, err
 		}
-		if why, ok := OfflineRollbackCause(StillRequested(m, a, st.Trigger), recovery, missing); ok {
-			res, err = r.startRollback(ctx, m, a, recovery, Cause{Message: why})
+		if cause, ok := RollbackCause(attempt); ok {
+			res, err = r.startRollback(ctx, m, a, recovery, cause)
 			return false, res, true, err
 		}
 		if instance.GuestStopped(a) {
@@ -93,7 +93,8 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 	if a.Spec.CellRef == nil {
 		return false, ctrl.Result{}, true, nil // its placement enqueues m
 	}
-	started := Start(m, *req, mode, offlineReason, a.Status.Host, metav1.Now().Rfc3339Copy())
+	started := Start(m, *req, mode, offlineReason, cellName(a), a.Status.Host, metav1.Now().Rfc3339Copy())
+	started.Phase = computev1alpha1.MigrationPhaseStopping // no place is held for it beside its loan
 	res, err = r.setMigration(ctx, m, started, ptr.To(MigrationProgress(started)))
 	return false, res, true, err
 }

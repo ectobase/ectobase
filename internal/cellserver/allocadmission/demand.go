@@ -29,13 +29,26 @@ type demand struct {
 // demandOf reads inst's demand: its interfaces resolved through the
 // network grant copies it owns (quorum reads). Its Machine's UID is the
 // machine-uid label, which must equal spec.machineRef.uid (design §10 A6);
-// a grant that is missing or not inst's is refused.
+// a grant that is missing or not inst's is refused. An instance that only holds a
+// place yet has the plugins of its reservation.
 func (p *Plugin) demandOf(ctx context.Context, inst *runtimeapi.MachineInstance) (demand, error) {
 	d := demand{resources: quantities(inst.Spec.Class.Resources), machineUID: inst.Labels[runtimeapi.LabelMachineUID]}
 	if d.machineUID == "" || d.machineUID != string(inst.Spec.MachineRef.UID) {
 		return demand{}, fmt.Errorf("instance %s/%s carries no %s label equal to its spec.machineRef.uid", inst.Namespace, inst.Name, runtimeapi.LabelMachineUID)
 	}
+	reserved := map[string]string{} // by interface, while the instance has no grants yet
+	if r := inst.Spec.Reservation; r != nil {
+		for _, f := range r.Interfaces {
+			if f.PluginRef != nil {
+				reserved[f.Name] = f.PluginRef.Name
+			}
+		}
+	}
 	for _, f := range inst.Spec.Interfaces {
+		if inst.Spec.Reservation != nil {
+			d.interfaces = append(d.interfaces, runtimeapi.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: reserved[f.Name]})
+			continue
+		}
 		g, err := p.networkAttachment(ctx, inst.Namespace, f.AttachmentName)
 		if err != nil {
 			return demand{}, err

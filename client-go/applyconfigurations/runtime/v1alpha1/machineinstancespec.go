@@ -49,7 +49,13 @@ type MachineInstanceSpecApplyConfiguration struct {
 	// TargetHostRef is the host a migration's hint asks the instance to be
 	// bound to.
 	TargetHostRef *LocalObjectReferenceApplyConfiguration `json:"targetHostRef,omitempty"`
-	Interfaces    []InstanceInterfaceApplyConfiguration   `json:"interfaces,omitempty"`
+	// Reservation is set on an instance that only holds a place yet: the next run
+	// of a Machine that moves. It has no grants, and nobody acts on it: no
+	// provider, and no computelet. It says what its grants will ask of a cell and
+	// a host, so that it is placed by that. It is set when the instance is made,
+	// and removed once: the instance then gets its grants, on the host it has.
+	Reservation *InstanceReservationApplyConfiguration `json:"reservation,omitempty"`
+	Interfaces  []InstanceInterfaceApplyConfiguration  `json:"interfaces,omitempty"`
 	// Volumes are the machine's disks, in the Machine's order. The first entry
 	// is the boot volume.
 	Volumes []InstanceVolumeApplyConfiguration `json:"volumes,omitempty"`
@@ -170,6 +176,14 @@ func (b *MachineInstanceSpecApplyConfiguration) WithMigrationGroup(value string)
 // If called multiple times, the TargetHostRef field is set to the value of the last call.
 func (b *MachineInstanceSpecApplyConfiguration) WithTargetHostRef(value *LocalObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
 	b.TargetHostRef = value
+	return b
+}
+
+// WithReservation sets the Reservation field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Reservation field is set to the value of the last call.
+func (b *MachineInstanceSpecApplyConfiguration) WithReservation(value *InstanceReservationApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
+	b.Reservation = value
 	return b
 }
 

@@ -50,6 +50,8 @@ type Instance struct {
 	Epoch      int64
 	// Deleted is set while the instance is being deleted.
 	Deleted bool
+	// Reserved is set while the instance only holds a place (spec.reservation).
+	Reserved bool
 	// Cell is the instance's committed cell, nil while unplaced.
 	Cell *runtimeapi.CellObjectReference
 	// Delegation is set on an assignment: its range, and its record.
@@ -156,6 +158,8 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is %s now, not %s: the grant names another incarnation", name, inst.UID, uid))
 	case create && inst.Deleted:
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is being deleted: nothing more is granted to it", name))
+	case create && inst.Reserved:
+		return admission.NewForbidden(a, fmt.Errorf("instance %s only holds a place yet (spec.reservation): nothing is granted to it", name))
 	case assigns && (inst.Cell == nil || *inst.Cell != *cur):
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is committed to cell %s, not %s (%s): a grant is assigned only to its instance's committed cell",
 			name, describeCell(inst.Cell), cur.Name, cur.UID))

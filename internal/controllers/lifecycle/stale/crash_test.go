@@ -213,7 +213,7 @@ func (w *world) annotate(ctx context.Context, key string) {
 }
 
 // play is one step of everybody but the controllers: the broker holds what it
-// delivers, a host stops a guest that is to stop, boots the next epoch's and
+// delivers, a host stops a guest that is to stop, places and boots the next epoch's and
 // lets go of deleted grants, the hostwatch answers an order to end a generation, the
 // providers enforce a Fence.
 func (w *world) play(ctx context.Context) {
@@ -227,7 +227,11 @@ func (w *world) play(ctx context.Context) {
 			w.e.giveUp(w)
 		}
 	}
-	if inst := insts[2]; inst != nil && inst.Status.State != runtimev1alpha1.InstanceStateRunning {
+	if inst := insts[2]; inst != nil && inst.Spec.Reservation != nil {
+		if inst.Status.HostRef == nil {
+			w.report(ctx, inst, runtimev1alpha1.InstanceStatePending, "") // it has a place
+		}
+	} else if inst != nil && inst.Status.State != runtimev1alpha1.InstanceStateRunning {
 		w.report(ctx, inst, runtimev1alpha1.InstanceStateRunning, "")
 	}
 	for _, inst := range insts {
@@ -310,8 +314,15 @@ func (w *world) check(ctx context.Context) {
 		Expect(rel.Epoch).To(Equal(int64(1)))
 		Expect(rel.Reason).To(Equal(w.e.release))
 	}
-	for epoch := range w.instances(ctx) {
-		Expect(epoch).To(Equal(int64(1)), "nothing of the next epoch exists before it is reached")
+	next := w.instances(ctx)[2]
+	if next != nil {
+		Expect(w.e.release).To(Equal(computev1alpha1.ReleaseReasonMigration), "only a move makes the next instance before its epoch is reached")
+		Expect(next.Spec.Reservation).NotTo(BeNil(), "it only holds a place")
+	}
+	Expect(w.grants(ctx, "2")).To(BeEmpty(), "epoch 2 got a grant before it is reached")
+	if inst := w.instances(ctx)[1]; w.e.release == computev1alpha1.ReleaseReasonMigration && inst != nil && inst.Spec.Power == runtimev1alpha1.PowerOff {
+		Expect(next).NotTo(BeNil(), "the guest is stopped for a move, and no place is held")
+		Expect(next.Status.HostRef).NotTo(BeNil(), "the guest is stopped for a move that has no place yet")
 	}
 }
 

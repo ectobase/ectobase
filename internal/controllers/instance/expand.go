@@ -73,6 +73,9 @@ type InstanceOptions struct {
 	// Without names the volumes the instance is to do without for now (see
 	// Reconciler.leaving).
 	Without sets.Set[string]
+	// Reservation is, on a migration's target that only holds a place yet, what it
+	// asks for (see reserve).
+	Reservation *runtimev1alpha1.InstanceReservation
 }
 
 // ExpandInstance returns the MachineInstance fields the instance controller

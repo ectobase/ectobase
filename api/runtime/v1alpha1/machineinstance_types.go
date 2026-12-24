@@ -53,6 +53,13 @@ type MachineInstanceSpec struct {
 	// bound to.
 	// +optional
 	TargetHostRef *LocalObjectReference `json:"targetHostRef,omitempty"`
+	// Reservation is set on an instance that only holds a place yet: the next run
+	// of a Machine that moves. It has no grants, and nobody acts on it: no
+	// provider, and no computelet. It says what its grants will ask of a cell and
+	// a host, so that it is placed by that. It is set when the instance is made,
+	// and removed once: the instance then gets its grants, on the host it has.
+	// +optional
+	Reservation *InstanceReservation `json:"reservation,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -71,6 +78,52 @@ type MachineInstanceSpec struct {
 	// role Execution, forbidden on any other. Immutable.
 	// +optional
 	AssignmentRef *AssignmentReference `json:"assignmentRef,omitempty"`
+}
+
+// InstanceReservation is what an instance without grants asks of its cell and
+// host, taken from the grants of the run before.
+type InstanceReservation struct {
+	// Interfaces are those of spec.interfaces, by name.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Interfaces []ReservedInterface `json:"interfaces,omitempty"`
+	// Volumes are those of spec.volumes that have an attachment, by name.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Volumes []ReservedVolume `json:"volumes,omitempty"`
+}
+
+// ReservedInterface is what the NetworkAttachment of an interface will ask for:
+// see NetworkAttachmentSpec, and allowedTopology in its status.
+type ReservedInterface struct {
+	Name string `json:"name"`
+	// +optional
+	PluginRef *NetworkPluginReference `json:"pluginRef,omitempty"`
+	// +optional
+	// +listType=atomic
+	Selectors []NetworkPluginSelector `json:"selectors,omitempty"`
+	// +optional
+	// +listType=set
+	DeviceKinds []DeviceKind `json:"deviceKinds,omitempty"`
+	// +optional
+	// +listType=atomic
+	AllowedTopology []metav1.LabelSelector `json:"allowedTopology,omitempty"`
+}
+
+// ReservedVolume is what the VolumeAttachment of a volume will ask for: see
+// VolumeAttachmentSpec, and allowedTopology in its status.
+type ReservedVolume struct {
+	Name string `json:"name"`
+	// +optional
+	StorageProviderRef *StorageProviderReference `json:"storageProviderRef,omitempty"`
+	// Driver is the volume driver that a volume plugin of the host has to serve.
+	// +optional
+	Driver string `json:"driver,omitempty"`
+	// +optional
+	// +listType=atomic
+	AllowedTopology []metav1.LabelSelector `json:"allowedTopology,omitempty"`
 }
 
 // InstanceInterface links an interface to its NetworkAttachment.

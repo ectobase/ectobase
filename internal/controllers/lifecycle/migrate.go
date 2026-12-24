@@ -26,19 +26,19 @@ import (
 )
 
 const (
-	// DefaultMigrationPrepareTimeout is how long a live target may take to
-	// report its endpoint, unless configured otherwise
+	// DefaultMigrationPrepareTimeout is how long a target may take to get its
+	// place, and a live one to report its endpoint too, unless configured otherwise
 	// (--migration-prepare-timeout).
 	DefaultMigrationPrepareTimeout = 5 * time.Minute
-	// DefaultMigrationNoFitTimeout is how long a live attempt waits for room once
+	// DefaultMigrationNoFitTimeout is how long an attempt waits for room once
 	// a scheduler said that nothing takes its target: short, as it holds a slot
 	// of its host's drain, and it is tried again.
 	DefaultMigrationNoFitTimeout = 30 * time.Second
 	// DefaultMigrationTimeout is how long a live attempt may take, unless
 	// configured otherwise (--migration-timeout).
 	DefaultMigrationTimeout = 30 * time.Minute
-	// DefaultDrainConcurrency is how many Machines migrate away from one
-	// draining host at once, unless configured otherwise (--drain-concurrency).
+	// DefaultDrainConcurrency is how many Machines of one cell leave a draining
+	// host at once, unless configured otherwise (--drain-concurrency).
 	DefaultDrainConcurrency = 1
 	// DefaultMigrationRetryDelay is how long a rolled-back attempt waits
 	// before the next while its trigger persists.
@@ -103,24 +103,24 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 		return r.block(ctx, m, why)
 	}
 	host := inst.Status.Host
-	source := DrainSource{Cell: cellName(inst), Host: host}
+	sourceCell := cellName(inst)
 	if req.Trigger == computev1alpha1.MigrationTriggerDrain {
-		busy, err := r.drainBusy(ctx, source, m.UID)
+		busy, err := r.drainBusy(ctx, sourceCell, m.UID)
 		if err != nil {
 			return ctrl.Result{}, true, err
 		}
 		if limit := r.drainConcurrency(); busy >= limit {
-			res, err := r.setMigration(ctx, m, st, ptr.To(MigrationQueued(host, busy, limit)))
+			res, err := r.setMigration(ctx, m, st, ptr.To(MigrationQueued(sourceCell, busy, limit)))
 			if err != nil || !res.IsZero() {
 				return res, true, err
 			}
 			return ctrl.Result{RequeueAfter: queuedRetry}, true, nil
 		}
 	}
-	started := Start(m, *req, mode, offlineReason, host, metav1.Now().Rfc3339Copy())
+	started := Start(m, *req, mode, offlineReason, sourceCell, host, metav1.Now().Rfc3339Copy())
 	res, err := r.setMigration(ctx, m, started, ptr.To(MigrationProgress(started)))
 	if err == nil && res.IsZero() && req.Trigger == computev1alpha1.MigrationTriggerDrain {
-		r.assumeDrain(m.UID, source)
+		r.assumeDrain(m.UID, sourceCell)
 	}
 	return res, true, err
 }
@@ -161,44 +161,9 @@ func (r *Reconciler) drive(ctx context.Context, m *computev1alpha1.Machine, inst
 // deadline.
 func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
-	target, err := r.currentInstance(ctx, m, st.TargetEpoch)
+	a, target, err := r.attempt(ctx, m, source, trigger)
 	if err != nil {
 		return ctrl.Result{}, err
-	}
-	lost, err := r.targetLost(ctx, target)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	a := LiveAttempt{
-		Phase:            st.Phase,
-		Requested:        StillRequested(m, source, st.Trigger),
-		SourceGone:       source == nil,
-		SourceRecovery:   trigger,
-		TargetLost:       lost,
-		TargetRefused:    TargetRefusal(target),
-		TargetUnplaced:   TargetUnplaced(target),
-		TargetNoFit:      TargetNoFit(target),
-		Endpoint:         Endpoint(target),
-		AttemptID:        st.AttemptID,
-		Started:          st.StartTime.Time,
-		Now:              r.now(),
-		NoFitTimeout:     r.noFitTimeout(),
-		PrepareTimeout:   r.prepareTimeout(),
-		MigrationTimeout: r.migrationTimeout(),
-	}
-	if st.Unplaced != nil {
-		a.UnplacedSince = st.Unplaced.Since.Time
-	}
-	if source != nil {
-		a.Source = source.Status.Migration
-		if source.Spec.Migration != nil {
-			a.HandedOff = source.Spec.Migration.TargetEndpoint
-		}
-	}
-	if st.HandedOff != "" {
-		// What was handed off, as recorded before the source was handed it:
-		// the cache may not show the hand-off yet.
-		a.HandedOff = st.HandedOff
 	}
 	if st.Phase == computev1alpha1.MigrationPhaseMigrating && a.SourceSucceeded() {
 		return r.switchOver(ctx, m, source.Status.Migration)
@@ -232,6 +197,59 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		}
 	}
 	return again, nil
+}
+
+// attempt is what the pass knows of m's attempt in progress, whose source is
+// source (nil if none) and whose source epoch's recovery trigger is trigger, and
+// its target, nil while it is not there.
+func (r *Reconciler) attempt(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (Attempt, *runtimev1alpha1.MachineInstance, error) {
+	st := m.Status.Migration
+	target, err := r.currentInstance(ctx, m, st.TargetEpoch)
+	if err != nil {
+		return Attempt{}, nil, err
+	}
+	lost, err := r.targetLost(ctx, target)
+	if err != nil {
+		return Attempt{}, nil, err
+	}
+	missing, err := r.missingCell(ctx, st.TargetCell)
+	if err != nil {
+		return Attempt{}, nil, err
+	}
+	a := Attempt{
+		Phase:            st.Phase,
+		Mode:             st.Mode,
+		Requested:        StillRequested(m, source, st.Trigger),
+		SourceGone:       source == nil,
+		SourceRecovery:   trigger,
+		MissingCell:      missing,
+		TargetLost:       lost,
+		TargetRefused:    TargetRefusal(target),
+		TargetUnplaced:   TargetUnplaced(target),
+		TargetNoFit:      TargetNoFit(target),
+		Endpoint:         Endpoint(target),
+		AttemptID:        st.AttemptID,
+		Started:          st.StartTime.Time,
+		Now:              r.now(),
+		NoFitTimeout:     r.noFitTimeout(),
+		PrepareTimeout:   r.prepareTimeout(),
+		MigrationTimeout: r.migrationTimeout(),
+	}
+	if st.Unplaced != nil {
+		a.UnplacedSince = st.Unplaced.Since.Time
+	}
+	if source != nil {
+		a.Source = source.Status.Migration
+		if source.Spec.Migration != nil {
+			a.HandedOff = source.Spec.Migration.TargetEndpoint
+		}
+	}
+	if st.HandedOff != "" {
+		// What was handed off, as recorded before the source was handed it:
+		// the cache may not show the hand-off yet.
+		a.HandedOff = st.HandedOff
+	}
+	return a, target, nil
 }
 
 // handOffAgain hands source the endpoint m's Migrating attempt recorded,
@@ -303,25 +321,50 @@ func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine,
 }
 
 // driveOffline drives an offline attempt that has released nothing yet
-// (migration spec §3a): roll back for a cause (see OfflineRollbackCause); wait
-// for the source, which the instance controller powers off, to report that its
-// guest stopped, for as long as that takes; then release the epoch. From then on
+// (migration spec §3a). Its target gets a place first; until then the source runs
+// on, and an attempt that finds none ends without having touched it. Then the
+// source, which the instance controller powers off, has as long as it takes to
+// report that its guest stopped, and its epoch is released. From then on
 // advanceReleased drives it forward. The release and a rollback are writes
 // guarded by the same resourceVersion, so only one of them lands.
+//
+// A guest that stands still since a live migration failed has nothing to lose:
+// if there is no place for it now, however late the schedulers say so, it goes on all
+// the same, and its own room may be the one that it gets.
 func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
-	missing, err := r.missingCell(ctx, st.TargetCell)
+	a, target, err := r.attempt(ctx, m, source, trigger)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if why, ok := OfflineRollbackCause(StillRequested(m, source, st.Trigger), trigger, missing); ok {
-		return r.startRollback(ctx, m, source, trigger, Cause{Message: why})
+	needsPlace := source.Status.State != runtimev1alpha1.InstanceStatePaused
+	if cause, ok := RollbackCause(a); ok && (needsPlace || !cause.Unplaced) {
+		cause.Cell = cellName(target)
+		return r.startRollback(ctx, m, source, trigger, cause)
 	}
-	if source == nil || !instance.GuestStopped(source) {
+	if st.Phase == computev1alpha1.MigrationPhasePreparing {
+		if !placed(target) && (needsPlace || a.TargetNoFit == "") {
+			if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
+				return res, err
+			}
+			return ctrl.Result{RequeueAfter: max(a.Deadline().Sub(a.Now), time.Second)}, nil
+		}
+		next := *st
+		next.Phase = computev1alpha1.MigrationPhaseStopping
+		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
+			return res, err
+		}
+	}
+	if !instance.GuestStopped(source) {
 		// The source's report enqueues m. So does taking back the request.
-		return r.moveMessage(ctx, m, StoppingMessage(st))
+		return r.moveMessage(ctx, m, StoppingMessage(m.Status.Migration))
 	}
 	return r.release(ctx, m, computev1alpha1.ReleaseReasonMigration)
+}
+
+// placed reports whether target has a host.
+func placed(target *runtimev1alpha1.MachineInstance) bool {
+	return target != nil && target.Status.HostRef != nil
 }
 
 // fencedPastCache reports whether the apiserver shows a Fence under the name
@@ -402,8 +445,8 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 //     release runs Delete, Detach and Unpublish, whose tombstones stop a
 //     zombie target
 //
-// An offline attempt has nothing at its target epoch; leaving Stopping gave
-// its source its power back.
+// An offline attempt's target only held its place; leaving Stopping gave the source
+// its power back.
 func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if st.Mode == computev1alpha1.MigrationModeLive && st.HandedOff != "" {
@@ -836,42 +879,31 @@ func (r *Reconciler) epochLeft(ctx context.Context, m *computev1alpha1.Machine, 
 	return false, nil
 }
 
-// drainBusy counts the Machines other than self migrating away from source
-// as its host drains: those the cache shows (see DrainBusy), and those this
-// controller started that the cache does not show yet (see pendingDrains).
-func (r *Reconciler) drainBusy(ctx context.Context, source DrainSource, self types.UID) (int, error) {
+// drainBusy counts the Machines other than self that leave a draining host of
+// cell: those the cache shows (see DrainBusy), and those this
+// controller started that the cache does not show yet (see pendingDrains). Between
+// the count and assumeDrain nothing is locked: the limit holds because the controller
+// has one worker (controllerOptions).
+func (r *Reconciler) drainBusy(ctx context.Context, cell string, self types.UID) (int, error) {
 	machines := &computev1alpha1.MachineList{}
 	if err := r.List(ctx, machines); err != nil {
 		return 0, fmt.Errorf("listing machines: %w", err)
 	}
-	busy := DrainBusy(machines.Items, source, self, func(m *computev1alpha1.Machine) (string, bool) {
-		return r.sourceCell(ctx, m)
-	})
+	busy := DrainBusy(machines.Items, cell, self)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return busy + pendingDrains(r.drainStarts, machines.Items, source, self, r.now()), nil
-}
-
-// sourceCell returns the cell of the source instance of m's attempt, as the
-// cache shows it, and whether it could tell: not once the source is gone.
-func (r *Reconciler) sourceCell(ctx context.Context, m *computev1alpha1.Machine) (string, bool) {
-	inst := &runtimev1alpha1.MachineInstance{}
-	key := client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, m.Status.Migration.SourceEpoch)}
-	if err := r.Get(ctx, key, inst); err != nil || inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) {
-		return "", false
-	}
-	return cellName(inst), true
+	return busy + pendingDrains(r.drainStarts, machines.Items, cell, self, r.now()), nil
 }
 
 // assumeDrain records the drain attempt this controller started on the
-// Machine uid from source, until the cache shows it (see pendingDrains).
-func (r *Reconciler) assumeDrain(uid types.UID, source DrainSource) {
+// Machine uid from a host of cell, until the cache shows it (see pendingDrains).
+func (r *Reconciler) assumeDrain(uid types.UID, cell string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.drainStarts == nil {
 		r.drainStarts = map[types.UID]drainStart{}
 	}
-	r.drainStarts[uid] = drainStart{source: source, at: r.now()}
+	r.drainStarts[uid] = drainStart{cell: cell, at: r.now()}
 }
 
 func (r *Reconciler) forgetDrain(uid types.UID) {
