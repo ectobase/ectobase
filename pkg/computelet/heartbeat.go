@@ -293,6 +293,8 @@ type heartbeat struct {
 	// verified, since only a cell admin removes it (design §4.19).
 	leaseJournal string
 
+	// runtime is the socket of Options.MachineRuntime.
+	runtime *pluginSocket
 	// machines is the MachineRuntime the inventory lists (report);
 	// sequence numbers this session's reports, reported is the last one
 	// written.
@@ -562,17 +564,24 @@ func (h *heartbeat) pluginConns(plugins hostPlugins) (map[string]pluginConn, map
 }
 
 // check probes and contract-checks the MachineRuntime, the one endpoint that
-// gates the host (the plugins do not; see checkPlugins), and returns its
+// gates the host (the plugins do not; see checkPlugins): it is the runtime that
+// has the machines on record, if there are any. It returns its
 // capabilities: the device kinds it consumes, and its live migration
 // capability and group, which label the Host.
 func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
 	defer cancel()
-	caps, err := CheckEndpoint(ctx, h.opts.MachineRuntime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
+	info, err := CheckEndpointInfo(ctx, h.runtime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
+	if err == nil {
+		err = checkRuntimeInfo(info)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("MachineRuntime endpoint: %w", err)
 	}
-	return caps, nil
+	if has := h.journal.Runtime(); has != "" && has != info.GetProvider() {
+		return nil, fmt.Errorf("MachineRuntime endpoint: %w", otherRuntime(has, info.GetProvider()))
+	}
+	return info.GetCapabilities(), nil
 }
 
 // applyHost applies the Host, which the computelet owns and so creates by apply,

@@ -946,15 +946,25 @@ one pass of the idempotent create sequence (`Attach`, `Stage`,
 ### A host's plugins
 
 The host's machine runtime has one fixed socket
-(`--machine-runtime-endpoint`). Its network and volume plugins put theirs
-into `--plugin-dir` (`/run/ectobase/plugins`), which the computelet scans
-at every heartbeat: a socket says itself which plugin it is and what it
-serves, so a plugin is added or removed without a change to the computelet.
-The Host lists them in `status.networkPlugins` and `status.volumePlugins`.
-A plugin that fails its check stays listed with `ready: false`; a socket
-that never answered is not listed. The Host's conditions
-`NetworkPluginsReady` and `VolumePluginsReady` say what is wrong, and leave
-the Host's `Ready` alone:
+(`--machine-runtime-endpoint`, a unix socket). While that runtime has
+machines, the operation journal keeps its name (what it answers as
+`provider`), and no other runtime takes its place: another one does not
+know the machines, which does not mean that they ended. If another runtime
+serves the socket, the host is not ready and names both; the computelet
+calls the runtime for nothing and lets go of nothing. Serve the socket by
+the first runtime again, or treat the host as lost
+([Confirming that a lost host is off](operations.md#confirming-that-a-lost-host-is-off)).
+To change a host's runtime, drain the host first.
+
+Its network and volume plugins put theirs into `--plugin-dir`
+(`/run/ectobase/plugins`), which the computelet scans at every
+heartbeat: a socket says itself which plugin it is and what it serves,
+so a plugin is added or removed without a change to the computelet. The
+Host lists them in `status.networkPlugins` and `status.volumePlugins`.
+A plugin that fails its check stays listed with `ready: false`; a
+socket that never answered is not listed. The Host's conditions
+`NetworkPluginsReady` and `VolumePluginsReady` say what is wrong, and
+leave the Host's `Ready` alone:
 
 | Reason | Meaning |
 |---|---|

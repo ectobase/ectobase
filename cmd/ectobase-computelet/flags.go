@@ -53,7 +53,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.StringVar(&cpu, "cpu", "", "CPU the host offers to instances, e.g. 32 (required).")
 	fs.StringVar(&memory, "memory", "", "Memory the host offers to instances, e.g. 128Gi (required).")
 	fs.StringVar(&hostLabels, "host-labels", "", "Topology labels of the Host, as k=v,k2=v2.")
-	fs.StringVar(&c.machineRuntime, "machine-runtime-endpoint", "unix:///run/ectobase/machine-runtime.sock", "MachineRuntime ERI endpoint: unix:///abs/path or tcp://host:port.")
+	fs.StringVar(&c.machineRuntime, "machine-runtime-endpoint", "unix:///run/ectobase/machine-runtime.sock", "MachineRuntime ERI endpoint: unix:///abs/path.")
 	fs.StringVar(&c.options.PluginDir, "plugin-dir", computelet.DefaultPluginDir, "Directory of the host's network and volume plugin sockets, scanned at every heartbeat: each socket says itself which plugin it serves. An absolute path.")
 	fs.DurationVar(&c.options.ResyncInterval, "resync-interval", computelet.DefaultResyncInterval, "How often a bound instance's machine is observed.")
 	fs.DurationVar(&c.options.MigrationPollInterval, "migration-poll-interval", computelet.DefaultMigrationPollInterval, "How often a source's machine is observed while its live migration runs, instead of every resync; the switch-over waits for it. Capped at --resync-interval.")

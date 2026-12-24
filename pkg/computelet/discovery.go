@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
@@ -111,6 +112,8 @@ type pluginSocket struct {
 	conn     grpc.ClientConnInterface
 	// close closes a connection the computelet dialed; nil for a given one.
 	close func() error
+	// valid checks a GetInfo answer: checkPluginInfo unless set.
+	valid func(*identityv1alpha1.GetInfoResponse) error
 
 	mu sync.Mutex
 	// info is the last answer that passed the contract check: what the
@@ -131,19 +134,48 @@ type pluginSocket struct {
 	retired bool
 }
 
-// dialPlugin connects to the plugin at endpoint. A plugin that comes back is
-// reached within seconds, not gRPC's default two minutes.
+// DialMachineRuntime connects to the MachineRuntime at the unix socket endpoint
+// for Options.MachineRuntime, so that the computelet notices when another process
+// serves the socket.
+func DialMachineRuntime(endpoint string) (grpc.ClientConnInterface, error) {
+	s := &pluginSocket{endpoint: endpoint}
+	if err := s.connect(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// runtimeSocket is the socket of conn, Options.MachineRuntime.
+func runtimeSocket(conn grpc.ClientConnInterface) *pluginSocket {
+	s, ok := conn.(*pluginSocket)
+	if !ok {
+		s = &pluginSocket{endpoint: endpointMachineRuntime, conn: conn}
+	}
+	s.valid = checkRuntimeInfo
+	return s
+}
+
+// dialPlugin connects to the plugin at endpoint.
 func dialPlugin(endpoint string) (*pluginSocket, error) {
 	s := &pluginSocket{endpoint: endpoint}
+	if err := s.connect(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// connect gives s its connection. A provider that comes back is reached within
+// seconds, not gRPC's default two minutes.
+func (s *pluginSocket) connect() error {
 	retry := backoff.DefaultConfig
 	retry.MaxDelay = 2 * time.Second
-	conn, err := socket.Dial(endpoint, grpc.WithStatsHandler(connWatch{s}), grpc.WithContextDialer(s.dial),
+	conn, err := socket.Dial(s.endpoint, grpc.WithStatsHandler(connWatch{s}), grpc.WithContextDialer(s.dial),
 		grpc.WithConnectParams(grpc.ConnectParams{Backoff: retry, MinConnectTimeout: 5 * time.Second}))
 	if err != nil {
-		return nil, fmt.Errorf("dialing plugin socket %s: %w", endpoint, err)
+		return fmt.Errorf("dialing socket %s: %w", s.endpoint, err)
 	}
 	s.conn, s.close = conn, conn.Close
-	return s, nil
+	return nil
 }
 
 // dial connects to the unix socket at address, counted before.
@@ -203,10 +235,20 @@ func (s *pluginSocket) closeIdle() {
 // beat found, or nothing is called. The caller calls the returned function when
 // the call ended.
 func (s *pluginSocket) begin(ctx context.Context, name string) (grpc.ClientConnInterface, func(), error) {
+	return s.admit(ctx, "plugin "+name, func(got string) error {
+		if got != name {
+			return status.Errorf(codes.Unavailable, "plugin %s: socket %s is served by %s now", name, s.endpoint, got)
+		}
+		return nil
+	})
+}
+
+// admit is begin for who, if accept takes the provider that serves the socket.
+func (s *pluginSocket) admit(ctx context.Context, who string, accept func(provider string) error) (grpc.ClientConnInterface, func(), error) {
 	s.mu.Lock()
 	if s.retired {
 		s.mu.Unlock()
-		return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: its socket %s is gone", name, s.endpoint)
+		return nil, nil, status.Errorf(codes.Unavailable, "%s: its socket %s is gone", who, s.endpoint)
 	}
 	s.calls++
 	s.mu.Unlock()
@@ -218,23 +260,24 @@ func (s *pluginSocket) begin(ctx context.Context, name string) (grpc.ClientConnI
 	}
 	// The first read after a lost connection dials a new one: it is read again.
 	for range identifyAttempts {
-		conn := pinned{s, s.dialed()}
+		conn := pinned{s: s, dials: s.dialed()}
 		info, err := s.identify(ctx, "")
 		if err != nil {
 			end()
-			return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s does not say who serves it: %v", name, s.endpoint, err)
+			return nil, nil, status.Errorf(codes.Unavailable, "%s: socket %s does not say who serves it: %v", who, s.endpoint, err)
 		}
 		if !conn.same() {
 			continue
 		}
-		if got := info.GetProvider(); got != name {
+		if err := accept(info.GetProvider()); err != nil {
 			end()
-			return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s is served by %s now", name, s.endpoint, got)
+			return nil, nil, err
 		}
+		conn.provider = info.GetProvider()
 		return conn, end, nil
 	}
 	end()
-	return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s was connected anew each time it was asked who serves it", name, s.endpoint)
+	return nil, nil, status.Errorf(codes.Unavailable, "%s: socket %s was connected anew each time it was asked who serves it", who, s.endpoint)
 }
 
 // identifyAttempts bounds how often begin reads who serves a socket.
@@ -245,14 +288,15 @@ const identifyAttempts = 3
 // replaced by another at any time, and what that one answers, OK or NotFound,
 // says nothing of what the first one holds.
 type pinned struct {
-	s     *pluginSocket
-	dials int
+	s        *pluginSocket
+	dials    int
+	provider string
 }
 
 func (p pinned) same() bool { return p.s.dialed() == p.dials }
 
 func (p pinned) changed() error {
-	return status.Errorf(codes.Unavailable, "plugin socket %s was connected anew: the answer may be of another process", p.s.endpoint)
+	return status.Errorf(codes.Unavailable, "socket %s was connected anew: the answer may be of another process", p.s.endpoint)
 }
 
 // Invoke makes the call, and takes an answer only if no connection was begun
@@ -316,7 +360,11 @@ func (s *pluginSocket) readInfo(ctx context.Context, lost, dials int) (*identity
 	if err != nil {
 		return nil, fmt.Errorf("getting info: %w", err)
 	}
-	err = checkPluginInfo(info)
+	valid := s.valid
+	if valid == nil {
+		valid = checkPluginInfo
+	}
+	err = valid(info)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil {
@@ -336,6 +384,16 @@ func checkPluginInfo(info *identityv1alpha1.GetInfoResponse) error {
 	if serves(info, volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName) {
 		service = volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName
 	}
+	return checkNamed(info, service)
+}
+
+// checkRuntimeInfo is CheckInfo for the machine runtime's endpoint.
+func checkRuntimeInfo(info *identityv1alpha1.GetInfoResponse) error {
+	return checkNamed(info, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
+}
+
+// checkNamed is CheckInfo for an endpoint whose provider has to be known.
+func checkNamed(info *identityv1alpha1.GetInfoResponse, service string) error {
 	if err := CheckInfo(info, service); err != nil {
 		return err
 	}

@@ -16,7 +16,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	"github.com/ectobase/ectobase/eri/socket"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -48,7 +47,7 @@ func main() {
 		os.Exit(1)
 	}
 	c.cellAPI.Apply(opts.Config)
-	machineConn, err := socket.Dial(c.machineRuntime)
+	machineConn, err := computelet.DialMachineRuntime(c.machineRuntime)
 	if err != nil {
 		log.Error(err, "dialing the MachineRuntime endpoint", "endpoint", c.machineRuntime)
 		os.Exit(1)

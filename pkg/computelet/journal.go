@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -310,6 +312,9 @@ type journalLine struct {
 	Header *journalHeader `json:"header,omitempty"`
 	Entry  *JournalEntry  `json:"entry,omitempty"`
 	Audit  *JournalAudit  `json:"audit,omitempty"`
+	// Runtime is the machine runtime that has machines from here on, "" for
+	// none (see Journal.HoldRuntime).
+	Runtime *string `json:"runtime,omitempty"`
 }
 
 // journalMarker is `journal init`'s marker.
@@ -423,6 +428,10 @@ type Journal struct {
 	entries  map[uint64]*JournalEntry
 	audits   []JournalAudit
 	next     uint64
+	// runtime is the provider name of the machine runtime that has machines, or
+	// may have, "" for none. made counts what may have given it one.
+	runtime  string
+	made     uint64
 	appended int
 	f        *os.File
 	// size is how many bytes of the file hold complete records: where the
@@ -455,7 +464,7 @@ func OpenJournal(dir string) *Journal {
 // not shared yet.
 func (j *Journal) reload() {
 	j.entries, j.audits, j.next, j.found, j.marker, j.id, j.gen = map[uint64]*JournalEntry{}, nil, 1, false, nil, "", 0
-	j.size, j.broken = 0, nil
+	j.size, j.broken, j.runtime = 0, nil, ""
 	j.disk = j.load()
 }
 
@@ -507,6 +516,8 @@ func (j *Journal) load() error {
 			j.next = max(j.next, e.ID+1)
 		case l.Audit != nil:
 			j.audits = append(j.audits, *l.Audit)
+		case l.Runtime != nil:
+			j.runtime = *l.Runtime
 		default:
 			return journalErr(ReasonJournalUnreadable, "the journal's line %d is empty", i+1)
 		}
@@ -890,6 +901,79 @@ func (j *Journal) Forget(id string) error {
 	return nil
 }
 
+// HoldRuntime records, before the first machine is made at it and after the intent
+// to make it, that the machine runtime called provider has machines. From then on no other runtime's answer
+// counts (Runtime): that a machine is not there is evidence that it ended only if
+// the runtime that had it says so.
+func (j *Journal) HoldRuntime(provider string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.made++
+	if j.runtime == provider {
+		return nil
+	}
+	if err := j.usable(); err != nil {
+		return err
+	}
+	if j.runtime != "" {
+		return otherRuntime(j.runtime, provider)
+	}
+	return j.setRuntime(provider)
+}
+
+// ReleaseRuntime records that the machine runtime has no machines, as it listed
+// none. since is Made of before it was asked: a machine that may have been made
+// since, or one whose making has no known outcome, keeps the record. So does a
+// journal that cannot be written.
+func (j *Journal) ReleaseRuntime(since uint64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.runtime == "" || j.made != since || j.usable() != nil {
+		return
+	}
+	for _, e := range j.entries {
+		if makesMachine(e.Op) && (e.State == JournalPending || e.unresolved()) {
+			return
+		}
+	}
+	_ = j.setRuntime("")
+}
+
+// setRuntime records runtime. The caller holds j.mu.
+func (j *Journal) setRuntime(runtime string) error {
+	if err := j.append(journalLine{Runtime: &runtime}); err != nil {
+		return err
+	}
+	j.runtime = runtime
+	return nil
+}
+
+// Runtime is the provider name of the machine runtime that has machines, or may
+// have, "" for none.
+func (j *Journal) Runtime() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.runtime
+}
+
+// Made counts the calls that may have given the machine runtime a machine.
+func (j *Journal) Made() uint64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.made
+}
+
+// makesMachine: op gives the machine runtime a machine it did not have.
+func makesMachine(op JournalOp) bool {
+	return op == JournalCreateMachine || op == JournalPrepareMigration
+}
+
+// otherRuntime says that got serves the machine runtime's socket while machines
+// of has are on record, and what to do about it.
+func otherRuntime(has, got string) error {
+	return status.Errorf(codes.Unavailable, "the host has machines of the machine runtime %s, and its socket is served by %s: serve it by %s again, or take the host for lost", has, got, has)
+}
+
 // Abandon records every call of this session still Pending as Uncertain
 // (a completion CompletionPending, a release Failed): quiescence's deadline
 // passed while it was blocked (design §4.19).
@@ -1136,6 +1220,9 @@ func (j *Journal) rewrite() error {
 	lines := []journalLine{{Header: &journalHeader{JournalID: j.id, Generation: j.gen, Created: j.now()}}}
 	for i := range j.audits {
 		lines = append(lines, journalLine{Audit: &j.audits[i]})
+	}
+	if j.runtime != "" {
+		lines = append(lines, journalLine{Runtime: &j.runtime})
 	}
 	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
 		lines = append(lines, journalLine{Entry: j.entries[id]})

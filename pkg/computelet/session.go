@@ -103,6 +103,20 @@ func (s *Session) pluginConn(sock *pluginSocket, name string) grpc.ClientConnInt
 	return &sessionConn{inner: sock, s: s, plugin: name, begin: func(ctx context.Context) (grpc.ClientConnInterface, func(), error) { return sock.begin(ctx, name) }}
 }
 
+// runtimeConn is Conn for the machine runtime on sock. While machines are on
+// record (Journal.HoldRuntime) it calls the runtime that has them and no other:
+// another one is not asked, so it cannot answer that they are not there.
+func (s *Session) runtimeConn(sock *pluginSocket) grpc.ClientConnInterface {
+	return &sessionConn{inner: sock, s: s, begin: func(ctx context.Context) (grpc.ClientConnInterface, func(), error) {
+		return sock.admit(ctx, "the machine runtime", func(got string) error {
+			if has := s.journal.Runtime(); has != "" && has != got {
+				return otherRuntime(has, got)
+			}
+			return nil
+		})
+	}}
+}
+
 // sessionConn is an ERI connection of a session.
 type sessionConn struct {
 	inner  grpc.ClientConnInterface
@@ -129,7 +143,12 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	}
 	op, key, ok := c.journaled(method, args)
 	if !ok {
-		return conn.Invoke(ctx, method, args, reply, opts...)
+		made := c.s.journal.Made()
+		err := conn.Invoke(ctx, method, args, reply, opts...)
+		if listed, ok := reply.(*machinev1alpha1.ListMachinesResponse); ok && err == nil {
+			c.listed(conn, listed, made)
+		}
+		return err
 	}
 	if err := c.retryOnly(ctx, op, key); err != nil {
 		return err
@@ -155,8 +174,16 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 		// unrecorded outcome leaves the attachment open (over-counted).
 		return conn.Invoke(ctx, method, args, reply, opts...)
 	}
+	if p, ok := conn.(pinned); ok && makesMachine(op) {
+		// After the intent, which keeps an empty list that comes in now from
+		// taking the runtime off the record (ReleaseRuntime).
+		if err := c.s.journal.HoldRuntime(p.provider); err != nil {
+			_ = c.s.journal.End(id, JournalFailed, "not made: "+err.Error())
+			return fmt.Errorf("%s of %s is not made: %w", op, key.describe(), err)
+		}
+	}
 	callErr := conn.Invoke(ctx, method, args, reply, opts...)
-	state, message := c.outcome(ctx, op, key, callErr)
+	state, message := c.outcome(ctx, conn, op, key, callErr)
 	// An OK answer resolves an earlier uncertain call it repeats, or one of
 	// the attachment it releases, only at an endpoint that promises safe
 	// retry of the operation (EndSafe); it is asked only then.
@@ -169,6 +196,21 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	// Uncertain by the next session.
 	_ = c.s.journal.EndSafe(id, state, message, provider)
 	return callErr
+}
+
+// listed takes what the machine runtime at conn lists for the record of who has
+// machines. made is Made of before it was asked.
+func (c *sessionConn) listed(conn grpc.ClientConnInterface, l *machinev1alpha1.ListMachinesResponse, made uint64) {
+	p, ok := conn.(pinned)
+	switch {
+	case !ok:
+	case len(l.GetMachines()) == 0:
+		c.s.journal.ReleaseRuntime(made)
+	default:
+		// Machines that are not on record, as after a new journal. If it cannot
+		// be written now, the next list says so again.
+		_ = c.s.journal.HoldRuntime(p.provider)
+	}
 }
 
 // retryOnly refuses a call of op on key under a gate's context that admits
@@ -271,8 +313,9 @@ func (c *sessionConn) nicKey(attachment, machineUID, iface string, epoch int64) 
 
 // outcome classifies a journaled call's end per operation (design §4.19,
 // "Definitive outcomes"): a call not answered is Uncertain (a release:
-// Failed, its key left open); an answered one is decided by the operation.
-func (c *sessionConn) outcome(ctx context.Context, op JournalOp, key JournalKey, err error) (JournalState, string) {
+// Failed, its key left open); an answered one is decided by the operation, for a
+// machine with what the runtime at conn, which answered it, has.
+func (c *sessionConn) outcome(ctx context.Context, conn grpc.ClientConnInterface, op JournalOp, key JournalKey, err error) (JournalState, string) {
 	if err == nil {
 		return JournalCompleted, ""
 	}
@@ -289,7 +332,7 @@ func (c *sessionConn) outcome(ctx context.Context, op JournalOp, key JournalKey,
 		gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		got := &machinev1alpha1.GetMachineResponse{}
-		gerr := c.inner.Invoke(gctx, machinev1alpha1.MachineRuntime_GetMachine_FullMethodName, &machinev1alpha1.GetMachineRequest{Id: key.Machine}, got)
+		gerr := conn.Invoke(gctx, machinev1alpha1.MachineRuntime_GetMachine_FullMethodName, &machinev1alpha1.GetMachineRequest{Id: key.Machine}, got)
 		switch {
 		case status.Code(gerr) == codes.NotFound:
 			return JournalFailed, msg + "; the machine is absent"

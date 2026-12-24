@@ -134,8 +134,10 @@ func TestAFailedBeatKeepsTheHostsPlugins(t *testing.T) {
 				opts: Options{HostName: testHost, LeaseDuration: 400 * time.Millisecond, MachineRuntime: runtimeConn,
 					StorageAddresses: []string{"10.0.0.1"}},
 				eps:     eps,
+				runtime: runtimeSocket(runtimeConn),
 				sockets: newPluginSockets("", []PluginEndpoint{{Endpoint: "evpn", Conn: conn}}),
 				eri:     NewSession(OpenJournal("")),
+				journal: OpenJournal(""),
 			}
 
 			if err := h.beat(t.Context()); err != nil {

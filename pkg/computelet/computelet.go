@@ -74,8 +74,9 @@ func New(opts Options) (*Computelet, error) {
 	journal := OpenJournal(opts.JournalDir)
 	journal.fault = opts.JournalFault
 	session := NewSession(journal)
-	machineConn := session.Conn(opts.MachineRuntime, "")
-	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), reader: mgr.GetAPIReader(), opts: opts, eps: eps, sockets: newPluginSockets(opts.PluginDir, opts.Plugins), session: journal.Session(),
+	runtime := runtimeSocket(opts.MachineRuntime)
+	machineConn := session.runtimeConn(runtime)
+	if err := mgr.Add(&heartbeat{client: mgr.GetClient(), reader: mgr.GetAPIReader(), opts: opts, eps: eps, runtime: runtime, sockets: newPluginSockets(opts.PluginDir, opts.Plugins), session: journal.Session(),
 		journal: journal, eri: session, machines: machinev1alpha1.NewMachineRuntimeClient(machineConn)}); err != nil {
 		return nil, fmt.Errorf("adding the heartbeat: %w", err)
 	}
