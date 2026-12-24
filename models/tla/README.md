@@ -132,7 +132,7 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HandoffSignedReachMixed`, `HandoffSignedReachCold` | quick | reachability: the guest goes on after one release and one Fence; the cold start is needed | fails (as it must) | 82,316; 817 | 1 s |
 | `Release` | quick | detach and offline moves over three epochs, cancelled and withdrawn; liveness, no exclusion | pass | 834 | < 1 s |
 | `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 24,615 | 1 s |
-| `ReleaseHostLost` | quick | the same with a host that is lost before or in the middle of a move, its guest perhaps running; it comes back later | pass | 12,401 | 1 s |
+| `ReleaseHostLost` | quick | the same with a host that is lost before or in the middle of a move, its guest perhaps running; it comes back later | pass | 25,387 | 2 s |
 | `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass | 4,630 | < 1 s |
 | `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
 | `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
