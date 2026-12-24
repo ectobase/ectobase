@@ -167,7 +167,8 @@ type VolumeRuntimeClient interface {
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
 	// RELEASE_REQUIRED (ACTIVE, while an attachment at a lower epoch, also one
-	// that a later Publish superseded, is neither released nor fenced),
+	// that a later Publish superseded, is neither released nor fenced; one
+	// whose Fence is not in effect yet: Unavailable, see Fence),
 	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
 	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
 	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
@@ -214,8 +215,8 @@ type VolumeRuntimeClient interface {
 	// A statement is valid if a certificate of the cell's CA signed it for the
 	// host, attachment, epoch and revision on record, and it names every client
 	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A
-	// backend whose own revocation is final, so that no write of the holder can
-	// follow it, needs no statement and answers OK.
+	// backend whose own revocation is final, and in effect as a Fence is, needs no
+	// statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
 	// attachment of the cell is neither released nor fenced.
@@ -237,8 +238,18 @@ type VolumeRuntimeClient interface {
 	// same, also after a restart; only a late statement can change its outcome.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Fence cuts off every attachment of a volume up to an epoch, for good. It is
-	// OK only once that is in effect: no write of theirs can follow. A backend
-	// that records the epoch first and may stop before the exclusion, by a
+	// OK only once that is in effect. An exclusion is in effect, here and wherever
+	// this service says so, once whoever gets access afterwards never sees a write
+	// of the excluded land behind its back:
+	//   - from the first operation of a later holder on a piece of data on, no
+	//     write of a fenced attachment takes effect there;
+	//   - a write that landed there before that is part of the volume's state, as
+	//     one before a crash is. So a write of a fenced attachment may still land
+	//     after the OK, where no later holder has read or written yet;
+	//   - a backend that itself reads the volume as a whole after a Fence, for a
+	//     snapshot or a copy, first makes sure that no write of a fenced
+	//     attachment can land anywhere in it any more.
+	// A backend that records the epoch first and may stop before the exclusion, by a
 	// crash or an error, gives nobody write access in between, also after a
 	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
 	// or answer Unavailable. The same Fence repeated finishes it too.
@@ -504,7 +515,8 @@ type VolumeRuntimeServer interface {
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
 	// RELEASE_REQUIRED (ACTIVE, while an attachment at a lower epoch, also one
-	// that a later Publish superseded, is neither released nor fenced),
+	// that a later Publish superseded, is neither released nor fenced; one
+	// whose Fence is not in effect yet: Unavailable, see Fence),
 	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
 	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
 	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
@@ -551,8 +563,8 @@ type VolumeRuntimeServer interface {
 	// A statement is valid if a certificate of the cell's CA signed it for the
 	// host, attachment, epoch and revision on record, and it names every client
 	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A
-	// backend whose own revocation is final, so that no write of the holder can
-	// follow it, needs no statement and answers OK.
+	// backend whose own revocation is final, and in effect as a Fence is, needs no
+	// statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
 	// attachment of the cell is neither released nor fenced.
@@ -574,8 +586,18 @@ type VolumeRuntimeServer interface {
 	// same, also after a restart; only a late statement can change its outcome.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Fence cuts off every attachment of a volume up to an epoch, for good. It is
-	// OK only once that is in effect: no write of theirs can follow. A backend
-	// that records the epoch first and may stop before the exclusion, by a
+	// OK only once that is in effect. An exclusion is in effect, here and wherever
+	// this service says so, once whoever gets access afterwards never sees a write
+	// of the excluded land behind its back:
+	//   - from the first operation of a later holder on a piece of data on, no
+	//     write of a fenced attachment takes effect there;
+	//   - a write that landed there before that is part of the volume's state, as
+	//     one before a crash is. So a write of a fenced attachment may still land
+	//     after the OK, where no later holder has read or written yet;
+	//   - a backend that itself reads the volume as a whole after a Fence, for a
+	//     snapshot or a copy, first makes sure that no write of a fenced
+	//     attachment can land anywhere in it any more.
+	// A backend that records the epoch first and may stop before the exclusion, by a
 	// crash or an error, gives nobody write access in between, also after a
 	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
 	// or answer Unavailable. The same Fence repeated finishes it too.

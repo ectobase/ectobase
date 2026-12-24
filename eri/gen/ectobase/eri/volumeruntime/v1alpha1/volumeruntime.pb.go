@@ -1285,8 +1285,8 @@ type FenceRequest struct {
 	EndsDelegation *v1alpha1.EndedDelegation `protobuf:"bytes,6,opt,name=ends_delegation,json=endsDelegation,proto3" json:"ends_delegation,omitempty"`
 	// host_exclusion_required: the fenced epoch ran on a host that is lost, and
 	// nobody vouched for its exclusion. A backend that cannot establish, from
-	// host_addresses or by what it knows itself, that no client of a fenced
-	// holder can write any more, answers FailedPrecondition with reason
+	// host_addresses or by what it knows itself, that the exclusion of every
+	// client of a fenced holder is in effect (Fence), answers FailedPrecondition with reason
 	// HOST_ADDRESSES_REQUIRED. It first does everything else, durably: the
 	// watermark, the end of the delegation, the holders it knows and the
 	// addresses it was given. Repeated without the field, after an operator
