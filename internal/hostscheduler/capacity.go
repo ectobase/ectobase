@@ -272,11 +272,12 @@ func Capacity(hosts []HostInfo, instances []runtimev1alpha1.MachineInstance, cla
 		}
 	}
 	// runs: assignment inst's current execution holds a host. An execution of
-	// another epoch does not count, nor a frozen one: the Machine needs room
-	// again, and what the old execution still holds is out of the free count.
+	// another epoch does not count, nor one whose epoch ended, released or
+	// frozen: the Machine needs room again, and what the old execution still
+	// holds is out of the free count.
 	runs := func(inst *runtimev1alpha1.MachineInstance) bool {
 		e := inst.Status.Execution
-		return inst.Spec.Role == runtimev1alpha1.RoleAssignment && e != nil && e.FenceReason == "" &&
+		return inst.Spec.Role == runtimev1alpha1.RoleAssignment && e != nil && e.FenceReason == "" && e.Release == nil &&
 			bound.Has(execution{types.UID(inst.Labels[runtimev1alpha1.LabelCentralUID]), e.Epoch})
 	}
 	allocated, queued := map[string]int64{}, map[string]int64{}

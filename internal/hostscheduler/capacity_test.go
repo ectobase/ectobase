@@ -549,7 +549,9 @@ func executionOf(name string, epoch int64, hostName string) runtimev1alpha1.Mach
 // undelegated one in the same situation is, whatever executions it has.
 func TestCapacityOfADelegatedMachine(t *testing.T) {
 	classes := map[string]corev1.ResourceList{"small": res("1", "1Gi")}
-	lost, drain := runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonMigration
+	lost := runtimev1alpha1.FenceReasonHostLost
+	draining := delegatedMachine("a", 6, "")
+	draining.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.NewTime(now)}
 	undelegated := func(hosts ...string) []runtimev1alpha1.MachineInstance {
 		var out []runtimev1alpha1.MachineInstance
 		for i, h := range hosts {
@@ -565,7 +567,7 @@ func TestCapacityOfADelegatedMachine(t *testing.T) {
 		{"its execution unbound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "")}, undelegated("")},
 		{"its execution bound", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, ""), executionOf("a", 6, "h1")}, undelegated("h1")},
 		{"frozen after its host was lost", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, lost), executionOf("a", 6, "h1")}, undelegated("")},
-		{"frozen for a drain", []runtimev1alpha1.MachineInstance{delegatedMachine("a", 6, drain), executionOf("a", 6, "h1")}, undelegated("")},
+		{"released for a drain", []runtimev1alpha1.MachineInstance{draining, executionOf("a", 6, "h1")}, undelegated("")},
 		{"the next execution unbound beside the old one",
 			[]runtimev1alpha1.MachineInstance{delegatedMachine("a", 7, ""), executionOf("a", 6, "h1"), executionOf("a", 7, "")}, undelegated("")},
 		{"the next one bound, the old one terminating",
