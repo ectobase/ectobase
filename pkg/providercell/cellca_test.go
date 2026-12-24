@@ -57,7 +57,7 @@ func TestCellCAs(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := &corev1alpha1.ReleaseStatement{VolumeId: "v", AttachmentId: "a", Epoch: 1, BindingRevision: 1, BootId: "boot",
-		Host: &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "u"}, Outcome: corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED}
+		Host: &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "u"}, Outcome: corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED, Settled: true}
 	signed, err := signer.Sign(st)
 	if err != nil {
 		t.Fatal(err)
