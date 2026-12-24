@@ -1316,13 +1316,19 @@ type HostIncarnation struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	Uid   string                 `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
-	// generation names one stretch of the host's work: a random name, used once,
-	// that the host took before it did anything under it. It is a label value of 1
-	// to 63 characters, and opaque. A request carries the generation of the
-	// binding it is about, never simply the host's present one. Core always
-	// names one, so every runtime may refuse a host without (InvalidArgument). After an
-	// unclean restart a host takes another generation, and nothing starts under the old
-	// one again: it is over.
+	// generation names one stretch of the host's work: a name, used once, that the
+	// host took before it did anything under it. It is a label value of 1 to 63
+	// characters: the id of the boot in which the host took it, as the host's kernel
+	// gives it (Linux: /proc/sys/kernel/random/boot_id), a dot, and a random part
+	// without a dot, as a host may take several in one boot. A request carries the
+	// generation of the binding it is about, never simply the host's present one. Core
+	// always names one, so every runtime may refuse a host without (InvalidArgument).
+	// After a restart a host takes another generation, and nothing starts under the
+	// old one again: it is over.
+	//
+	// To a runtime the name is opaque. A plugin sees by it alone whether a binding is
+	// of the host's present boot: what stands before the last dot equals the boot id
+	// that it reads itself. A name of another form, or none, is of another boot.
 	//
 	// A runtime that declares eri.ectobase.dev/generation-fencing ends a
 	// generation: it puts it on record as ended, for good. The record is the whole

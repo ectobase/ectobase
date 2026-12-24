@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +21,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 // The generation of the host (M5 contracts, 13.17). The host works under a name
@@ -29,7 +29,9 @@ import (
 // name, so that a provider can end all of it at once, for good, without touching
 // what the host does later. The computelet writes the name on its Host before
 // the first renewal of the Lease and before any work, and takes another one after
-// every restart of the host. A restart of the computelet changes nothing.
+// every restart of the host. A restart of the computelet changes nothing. The name
+// begins with the boot id, by which a plugin tells an earlier boot's
+// (core.HostIncarnation).
 
 // generationManager is the field manager of a host's generation. It is not
 // FieldManager, whose applies leave the generation out and would remove it.
@@ -125,7 +127,7 @@ func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostAp
 		}
 	}
 	if h.pending == "" {
-		h.pending = string(uuid.NewUUID())
+		h.pending = subject.NewGeneration(h.opts.BootID)
 	}
 	if known && last != h.pending {
 		if err := h.journal.TakeGeneration(h.pending); err != nil {

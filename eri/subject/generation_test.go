@@ -36,6 +36,24 @@ func TestValidateGeneration(t *testing.T) {
 	}
 }
 
+func TestGenerationOfBoot(t *testing.T) {
+	const boot = "7a2b0f0e-8f0d-4c53-9d3b-1d9f6f0e8a11"
+	a, b := subject.NewGeneration(boot), subject.NewGeneration(boot)
+	if a == b {
+		t.Fatalf("two generations of one boot have the name %s", a)
+	}
+	if err := subject.ValidateGeneration(incarnation("u", a)); err != nil {
+		t.Fatal(err)
+	}
+	for name, of := range map[string]string{a: boot, b: boot, subject.NewGeneration("host.1"): "host.1", "x": "", "": "", "." + boot: "", boot: "", boot + ".": "", boot + "x.a": boot + "x"} {
+		for _, id := range []string{boot, "host.1", "host", "", "x", boot + "x"} {
+			if got := subject.OfBoot(name, id); got != (of != "" && of == id) {
+				t.Errorf("OfBoot(%q, %q) = %v", name, id, got)
+			}
+		}
+	}
+}
+
 func TestLost(t *testing.T) {
 	cell := &corev1alpha1.DelegationRef{AssignmentUid: "a", CellUid: "c1"}
 	named := []*corev1alpha1.HostIncarnation{incarnation("u1", "older"), incarnation("u1", "x")}
