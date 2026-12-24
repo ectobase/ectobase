@@ -927,6 +927,41 @@ func TestValidateMachineInstanceReceiveAttemptID(t *testing.T) {
 	}
 }
 
+// TestValidateMachineInstanceDurableWrites: only a live migration's Active target
+// has it, from the write that turned it Active on; and only a migration that
+// Succeeded reports it.
+func TestValidateMachineInstanceDurableWrites(t *testing.T) {
+	with := func(role Role, m *InstanceMigration) *MachineInstance {
+		i := validMachineInstance()
+		i.Spec.Role, i.Spec.Migration = role, m
+		return i
+	}
+	target := with(RoleMigrationTarget, &InstanceMigration{ReceiveAttemptID: "r1"})
+	without := with(RoleActive, &InstanceMigration{ReceiveAttemptID: "r1"})
+	said := &InstanceMigration{ReceiveAttemptID: "r1", DurableWrites: true}
+	for _, tt := range []struct {
+		name     string
+		old, new *MachineInstance
+		wantErr  string
+	}{
+		{name: "with the role", old: target, new: with(RoleActive, said)},
+		{name: "before the role", old: target, new: with(RoleMigrationTarget, said), wantErr: "spec.migration.durableWrites: Invalid value"},
+		{name: "after the role", old: without, new: with(RoleActive, said), wantErr: "spec.migration.durableWrites: Invalid value"},
+		{name: "taken back", old: with(RoleActive, said), new: without, wantErr: "spec.migration.durableWrites: Invalid value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := tt.new.ValidateUpdate(context.Background(), tt.old)
+			checkValidation(t, errs, errs, tt.wantErr)
+		})
+	}
+	for phase, wantErr := range map[InstanceMigrationPhase]string{InstanceMigrationSucceeded: "", InstanceMigrationFailed: "status.migration.durableWrites: Invalid value"} {
+		i := validMachineInstance()
+		i.Status.Migration = &InstanceMigrationStatus{Phase: phase, DurableWrites: true}
+		errs := i.Validate(context.Background())
+		checkValidation(t, errs, errs, wantErr)
+	}
+}
+
 // TestFrozenWhileBound: B-frozen (cell allocation and fencing design §4.16).
 // While an instance is bound, its allocation-relevant fields never change,
 // whoever writes: its host's entry keys on and counts them.

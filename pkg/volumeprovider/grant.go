@@ -479,7 +479,10 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 // awaitedByTarget reports whether a live migration's target, a later grant of
 // va's Machine and volume that is bound to a host, is still to be promoted. One
 // that failed for another reason than its source, or is being deleted, awaits
-// nothing.
+// nothing. A cell's own grants have no such target: a delegated Machine's grant
+// is Active from its create and never promoted (validateGrantDelegation in
+// api/runtime), so it moves only offline, and there the source is gone before
+// the next grant is made.
 func (r *grantReconciler) awaitedByTarget(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
 	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
 	if r.inCell || machine == "" || va.Spec.Mode != runtimev1alpha1.GrantModeActive || va.Status.HostBinding == nil {

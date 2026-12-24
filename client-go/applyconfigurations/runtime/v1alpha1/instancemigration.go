@@ -31,6 +31,12 @@ type InstanceMigrationApplyConfiguration struct {
 	// durable Cancelled, Succeeded if the transfer won, CancelRequested while
 	// it stops, or the Failed it ended in.
 	Withdrawn *bool `json:"withdrawn,omitempty"`
+	// DurableWrites is, on a live migration's target, what the host of its
+	// source said of the transfer (the Machine's
+	// status.migration.durableWrites): the target's volumes have every write
+	// its guest was told is done, however the source ended. It is set together
+	// with the role Active and never changes after that.
+	DurableWrites *bool `json:"durableWrites,omitempty"`
 }
 
 // InstanceMigrationApplyConfiguration constructs a declarative configuration of the InstanceMigration type for use with
@@ -68,5 +74,13 @@ func (b *InstanceMigrationApplyConfiguration) WithAttemptID(value string) *Insta
 // If called multiple times, the Withdrawn field is set to the value of the last call.
 func (b *InstanceMigrationApplyConfiguration) WithWithdrawn(value bool) *InstanceMigrationApplyConfiguration {
 	b.Withdrawn = &value
+	return b
+}
+
+// WithDurableWrites sets the DurableWrites field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DurableWrites field is set to the value of the last call.
+func (b *InstanceMigrationApplyConfiguration) WithDurableWrites(value bool) *InstanceMigrationApplyConfiguration {
+	b.DurableWrites = &value
 	return b
 }

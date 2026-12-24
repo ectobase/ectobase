@@ -40,6 +40,10 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "receiveAttemptID"), now,
 			"is set when the target is created and never changes (it was "+strconv.Quote(was)+")"))
 	}
+	// The target's host decides by it once, as soon as the instance is Active.
+	if was, now := durableWrites(prev), durableWrites(o); now != was && prev.Spec.Role == RoleActive {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "durableWrites"), now, "is set together with the role Active, and never changes after that"))
+	}
 	placedAt := field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt)
 	was, had := prev.Annotations[AnnotationPlacedAt]
 	_, has := o.Annotations[AnnotationPlacedAt]
@@ -169,6 +173,9 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		if mig.ReceiveAttemptID != "" {
 			errs = append(errs, validateAttemptID(mig.ReceiveAttemptID, spec.Child("migration", "receiveAttemptID"))...)
 		}
+		if mig.DurableWrites && (mig.ReceiveAttemptID == "" || inst.Spec.Role != RoleActive) {
+			errs = append(errs, field.Invalid(spec.Child("migration", "durableWrites"), mig.DurableWrites, "only a live migration's target has it, once it is Active"))
+		}
 	}
 	// The migration groups are a Host label's value (the source's, copied).
 	if g := inst.Spec.MigrationGroup; g != "" {
@@ -195,6 +202,9 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		phases := []InstanceMigrationPhase{InstanceMigrationRunning, InstanceMigrationCancelRequested, InstanceMigrationSucceeded, InstanceMigrationFailed, InstanceMigrationCancelled}
 		if mig.Phase != "" && !slices.Contains(phases, mig.Phase) {
 			errs = append(errs, field.NotSupported(status.Child("migration", "phase"), mig.Phase, phases))
+		}
+		if mig.DurableWrites && mig.Phase != InstanceMigrationSucceeded {
+			errs = append(errs, field.Invalid(status.Child("migration", "durableWrites"), mig.DurableWrites, "only a migration that Succeeded has it"))
 		}
 		if mig.AttemptID != "" {
 			errs = append(errs, validateAttemptID(mig.AttemptID, status.Child("migration", "attemptID"))...)
@@ -230,6 +240,11 @@ func validateAttemptID(id string, p *field.Path) field.ErrorList {
 		return field.ErrorList{field.Invalid(p, id, "must be 1 to 64 letters, digits and dashes")}
 	}
 	return nil
+}
+
+// durableWrites is spec.migration.durableWrites of the target o.
+func durableWrites(o *MachineInstance) bool {
+	return o.Spec.Migration != nil && o.Spec.Migration.DurableWrites
 }
 
 // receiveAttempt is the attempt the target o receives, "" for none.

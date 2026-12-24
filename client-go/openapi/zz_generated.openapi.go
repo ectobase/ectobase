@@ -49,6 +49,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineInterface{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineInterface(ref),
 		v1alpha1.MachineList{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineList(ref),
 		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
+		v1alpha1.MachineRelease{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_MachineRelease(ref),
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
 		v1alpha1.MachineStatus{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineStatus(ref),
 		v1alpha1.MachineVolume{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineVolume(ref),
@@ -1566,6 +1567,13 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format:      "",
 						},
 					},
+					"durableWrites": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DurableWrites is what the source's host said of its volumes with the success of the transfer (its status.migration.durableWrites), recorded with the phase SwitchingOver. The target gets it with its role: it goes on with the guest's memory only if its volumes have every write that the guest was told is done.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 					"lastAttemptEpoch": {
 						SchemaProps: spec.SchemaProps{
 							Description: "LastAttemptEpoch is the target epoch of the latest attempt. No later attempt, and no recovery, takes an epoch at or below it.",
@@ -1601,6 +1609,42 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 						},
 					},
 				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_MachineRelease(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineRelease is the end of a Machine's current epoch by its own hosts: its instance and grants are deleted, and the next epoch begins once they are gone.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"epoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Epoch is the epoch that ends: status.epoch.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"since": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"epoch", "reason", "since"},
 			},
 		},
 		Dependencies: []string{
@@ -1730,6 +1774,12 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Ref:         ref(v1alpha1.MachineMigrationStatus{}.OpenAPIModelName()),
 						},
 					},
+					"release": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Release ends the current epoch. It is the point of no return: once it is set, the epoch never runs again, and only the next epoch, or the end of the Machine, removes it. Until then a lost host still ends the epoch by a Fence.",
+							Ref:         ref(v1alpha1.MachineRelease{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1755,7 +1805,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -5071,6 +5121,13 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref common.Reference
 							Format:      "",
 						},
 					},
+					"durableWrites": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DurableWrites is, on a live migration's target, what the host of its source said of the transfer (the Machine's status.migration.durableWrites): the target's volumes have every write its guest was told is done, however the source ended. It is set together with the role Active and never changes after that.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
@@ -5127,6 +5184,13 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref common.Ref
 					"durable": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Durable: the host holds this outcome durably as the attempt's last (a tombstone, or a persisted terminal phase): a Cancelled attempt never transfers the machine, and a Failed one without transferStarted never did. Only a durable Cancelled or Failed lets the lifecycle controller roll an attempt back.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"durableWrites": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DurableWrites, on a source whose migration Succeeded: every write its guest was told is done is at the storage (the ERI's durable_writes).",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

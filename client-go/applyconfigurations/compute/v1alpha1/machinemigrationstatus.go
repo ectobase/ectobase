@@ -55,6 +55,12 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// for the dead cell, once the source's outcome is known not to be a
 	// success: a target that never received the Machine was never promoted.
 	TargetLost *bool `json:"targetLost,omitempty"`
+	// DurableWrites is what the source's host said of its volumes with the
+	// success of the transfer (its status.migration.durableWrites), recorded
+	// with the phase SwitchingOver. The target gets it with its role: it goes
+	// on with the guest's memory only if its volumes have every write that the
+	// guest was told is done.
+	DurableWrites *bool `json:"durableWrites,omitempty"`
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
 	// attempt, and no recovery, takes an epoch at or below it.
 	LastAttemptEpoch *int64 `json:"lastAttemptEpoch,omitempty"`
@@ -177,6 +183,14 @@ func (b *MachineMigrationStatusApplyConfiguration) WithHandedOff(value string) *
 // If called multiple times, the TargetLost field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithTargetLost(value bool) *MachineMigrationStatusApplyConfiguration {
 	b.TargetLost = &value
+	return b
+}
+
+// WithDurableWrites sets the DurableWrites field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DurableWrites field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithDurableWrites(value bool) *MachineMigrationStatusApplyConfiguration {
+	b.DurableWrites = &value
 	return b
 }
 

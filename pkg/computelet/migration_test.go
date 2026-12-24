@@ -144,6 +144,40 @@ func TestMigrationOf(t *testing.T) {
 	}
 }
 
+// TestWithDurableWrites: a migration that Succeeded says what its machine says of
+// the guest's writes, and goes on saying it.
+func TestWithDurableWrites(t *testing.T) {
+	report := func(phase runtimev1alpha1.InstanceMigrationPhase, attempt string, durable bool) *runtimev1alpha1.InstanceMigrationStatus {
+		return &runtimev1alpha1.InstanceMigrationStatus{Phase: phase, AttemptID: attempt, DurableWrites: durable}
+	}
+	succeeded, running := runtimev1alpha1.InstanceMigrationSucceeded, runtimev1alpha1.InstanceMigrationRunning
+	machine := &machinev1alpha1.Machine{DurableWrites: true}
+	for _, tt := range []struct {
+		name     string
+		r, shown *runtimev1alpha1.InstanceMigrationStatus
+		machine  *machinev1alpha1.Machine
+		want     bool
+	}{
+		{"succeeded", report(succeeded, "a", false), report(running, "a", false), machine, true},
+		{"succeeded, the machine does not say it", report(succeeded, "a", false), nil, &machinev1alpha1.Machine{}, false},
+		{"still running", report(running, "a", false), nil, machine, false},
+		{"said, and the machine is gone", report(succeeded, "a", false), report(succeeded, "a", true), nil, true},
+		{"not said before", report(succeeded, "a", false), report(succeeded, "a", false), machine, false},
+		{"another attempt's word", report(succeeded, "b", false), report(succeeded, "a", true), nil, false},
+	} {
+		got := withDurableWrites(tt.r, tt.shown, tt.machine)
+		if got.DurableWrites != tt.want {
+			t.Errorf("%s: durableWrites %v, want %v", tt.name, got.DurableWrites, tt.want)
+		}
+		if obj := MigrationReport(&runtimev1alpha1.MachineInstance{}, got, false, metav1.Now()); (obj.Status.Migration.DurableWrites != nil) != tt.want {
+			t.Errorf("%s: the report written is %+v", tt.name, obj.Status.Migration)
+		}
+	}
+	if withDurableWrites(nil, nil, machine) != nil {
+		t.Error("no report")
+	}
+}
+
 func TestTargetEndpoint(t *testing.T) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	if got := TargetEndpoint(inst); got != "" {

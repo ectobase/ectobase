@@ -130,6 +130,12 @@ type InstanceMigration struct {
 	// durable Cancelled, Succeeded if the transfer won, CancelRequested while
 	// it stops, or the Failed it ended in.
 	Withdrawn bool
+	// DurableWrites is, on a live migration's target, what the host of its
+	// source said of the transfer (the Machine's
+	// status.migration.durableWrites): the target's volumes have every write
+	// its guest was told is done, however the source ended. It is set together
+	// with the role Active and never changes after that.
+	DurableWrites bool
 }
 
 // InstanceMigrationStatus is a migration as an instance's computelet reports it.
@@ -151,6 +157,9 @@ type InstanceMigrationStatus struct {
 	// did. Only a durable Cancelled or Failed lets the lifecycle controller
 	// roll an attempt back.
 	Durable bool
+	// DurableWrites, on a source whose migration Succeeded: every write its
+	// guest was told is done is at the storage (the ERI's durable_writes).
+	DurableWrites bool
 }
 
 // +genclient

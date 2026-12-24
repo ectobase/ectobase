@@ -104,6 +104,9 @@ func MigrationReport(inst *runtimev1alpha1.MachineInstance, mig *runtimev1alpha1
 		if mig.Durable {
 			report.WithDurable(true)
 		}
+		if mig.DurableWrites {
+			report.WithDurableWrites(true)
+		}
 		status.WithMigration(report)
 	}
 	if c != nil {
@@ -354,6 +357,22 @@ func MigrationOf(m *machinev1alpha1.MigrationStatus) *runtimev1alpha1.InstanceMi
 		TargetEndpoint: m.GetTargetEndpoint(), AttemptID: m.GetAttemptId(), Phase: phase, Message: m.GetMessage(),
 		TransferStarted: m.GetTransferStarted(), Durable: terminal && m.GetAttemptId() != "",
 	}
+}
+
+// withDurableWrites is the report r, and, if its migration Succeeded, what the
+// source's machine says of its guest's writes (the ERI's durable_writes). The
+// word that shown, the report on the instance, has of the same attempt stands:
+// central goes by it, and the machine may be gone since.
+func withDurableWrites(r, shown *runtimev1alpha1.InstanceMigrationStatus, machine *machinev1alpha1.Machine) *runtimev1alpha1.InstanceMigrationStatus {
+	if r == nil || r.Phase != runtimev1alpha1.InstanceMigrationSucceeded {
+		return r
+	}
+	said := *r
+	said.DurableWrites = machine.GetDurableWrites()
+	if shown != nil && shown.Phase == r.Phase && shown.AttemptID == r.AttemptID {
+		said.DurableWrites = shown.DurableWrites
+	}
+	return &said
 }
 
 // running reports whether the ERI migration m has not ended: RUNNING, or

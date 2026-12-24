@@ -190,6 +190,13 @@ type InstanceMigration struct {
 	// it stops, or the Failed it ended in.
 	// +optional
 	Withdrawn bool `json:"withdrawn,omitempty"`
+	// DurableWrites is, on a live migration's target, what the host of its
+	// source said of the transfer (the Machine's
+	// status.migration.durableWrites): the target's volumes have every write
+	// its guest was told is done, however the source ended. It is set together
+	// with the role Active and never changes after that.
+	// +optional
+	DurableWrites bool `json:"durableWrites,omitempty"`
 }
 
 // InstanceMigrationStatus is a migration as an instance's computelet reports it.
@@ -218,4 +225,8 @@ type InstanceMigrationStatus struct {
 	// roll an attempt back.
 	// +optional
 	Durable bool `json:"durable,omitempty"`
+	// DurableWrites, on a source whose migration Succeeded: every write its
+	// guest was told is done is at the storage (the ERI's durable_writes).
+	// +optional
+	DurableWrites bool `json:"durableWrites,omitempty"`
 }

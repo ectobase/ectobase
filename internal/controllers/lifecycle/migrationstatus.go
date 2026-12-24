@@ -230,6 +230,9 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	if st.TargetLost {
 		a.WithTargetLost(true)
 	}
+	if st.DurableWrites {
+		a.WithDurableWrites(true)
+	}
 	if st.LastAttemptEpoch != 0 {
 		a.WithLastAttemptEpoch(st.LastAttemptEpoch)
 	}

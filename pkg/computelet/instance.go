@@ -240,6 +240,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	report, migrateErr := r.migrateSource(ctx, inst, machine)
+	report = withDurableWrites(report, inst.Status.Migration, machine)
 	if res, ok := lagging(migrateErr, r.resync); ok {
 		return res, nil
 	}

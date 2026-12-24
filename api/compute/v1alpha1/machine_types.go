@@ -196,6 +196,13 @@ type MachineMigrationStatus struct {
 	// success: a target that never received the Machine was never promoted.
 	// +optional
 	TargetLost bool `json:"targetLost,omitempty"`
+	// DurableWrites is what the source's host said of its volumes with the
+	// success of the transfer (its status.migration.durableWrites), recorded
+	// with the phase SwitchingOver. The target gets it with its role: it goes
+	// on with the guest's memory only if its volumes have every write that the
+	// guest was told is done.
+	// +optional
+	DurableWrites bool `json:"durableWrites,omitempty"`
 
 	// LastAttemptEpoch is the target epoch of the latest attempt. No later
 	// attempt, and no recovery, takes an epoch at or below it.
@@ -215,6 +222,34 @@ type MachineMigrationStatus struct {
 	// EndTime is when the latest attempt ended.
 	// +optional
 	EndTime *metav1.Time `json:"endTime,omitempty"`
+}
+
+// MachineReleaseReason is why a Machine lets go of its current epoch without a
+// fence.
+type MachineReleaseReason string
+
+const (
+	// ReleaseReasonMigration: an offline migration moves the Machine.
+	ReleaseReasonMigration MachineReleaseReason = "Migration"
+	// ReleaseReasonTerminated: its machine ended and starts again.
+	ReleaseReasonTerminated MachineReleaseReason = "Terminated"
+	// ReleaseReasonBindingChanged: its machine belongs to an earlier binding of
+	// an interface.
+	ReleaseReasonBindingChanged MachineReleaseReason = "BindingChanged"
+	// ReleaseReasonMemoryDropped: a live migration's target did not get every
+	// write its guest was told is done, and starts from its volumes.
+	ReleaseReasonMemoryDropped MachineReleaseReason = "MemoryDropped"
+	// ReleaseReasonDeleted: the Machine is deleted.
+	ReleaseReasonDeleted MachineReleaseReason = "Deleted"
+)
+
+// MachineRelease is the end of a Machine's current epoch by its own hosts: its
+// instance and grants are deleted, and the next epoch begins once they are gone.
+type MachineRelease struct {
+	// Epoch is the epoch that ends: status.epoch.
+	Epoch  int64                `json:"epoch"`
+	Reason MachineReleaseReason `json:"reason"`
+	Since  metav1.Time          `json:"since"`
 }
 
 type MachineStatus struct {
@@ -239,6 +274,12 @@ type MachineStatus struct {
 	// migration; nil until the Machine was first asked to migrate.
 	// +optional
 	Migration *MachineMigrationStatus `json:"migration,omitempty"`
+	// Release ends the current epoch. It is the point of no return: once it is
+	// set, the epoch never runs again, and only the next epoch, or the end of
+	// the Machine, removes it. Until then a lost host still ends the epoch by a
+	// Fence.
+	// +optional
+	Release *MachineRelease `json:"release,omitempty"`
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and

@@ -187,6 +187,18 @@ func TestVolumeAttachmentReplica(t *testing.T) {
 	assertJSON(t, status.Status, `{"phase": "Ready"}`)
 }
 
+// TestVolumeAttachmentReplicaHandover: the copy of a live migration's target says
+// how the source ended, which its host waits for.
+func TestVolumeAttachmentReplicaHandover(t *testing.T) {
+	va := grants(runtimev1alpha1.GrantPhaseReady, runtimev1alpha1.GrantPhaseReady).Volume["web.e1.root"]
+	va.Status.PromotedEpoch, va.Status.Handover = 1, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverFenced}
+	_, status, err := VolumeAttachmentReplica(va, "replica-inst-uid", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, status.Status, `{"phase": "Ready", "promotedEpoch": 1, "handover": {"source": "Fenced", "complete": false}}`)
+}
+
 // TestVolumeAttachmentReplicaAuthorization: a copy carries the grant's
 // authorization only while the cell runs the instance on exactly the host
 // incarnation, at the binding revision, it was issued for. The binding it always

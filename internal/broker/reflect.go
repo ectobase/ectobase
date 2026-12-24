@@ -255,6 +255,9 @@ func statusApply(central *runtimev1alpha1.MachineInstance, host string, state ru
 		if migration.Durable {
 			report.WithDurable(true)
 		}
+		if migration.DurableWrites {
+			report.WithDurableWrites(true)
+		}
 		status.WithMigration(report)
 	}
 	if execution != nil {

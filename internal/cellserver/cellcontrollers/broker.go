@@ -35,7 +35,7 @@ var (
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"committedBinding", "conditions"} // not binding: the computelet's; not hostBinding: central's only
 	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch",
-		"authorization", "hostBinding", "conditions"} // not handover: central's only
+		"handover", "authorization", "hostBinding", "conditions"}
 )
 
 // copyResources are the copies the broker delivers and deletes.
@@ -212,7 +212,6 @@ func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment)
 	}
 	if a.GetSubresource() == "status" || created {
 		want.Status = *cur.Status.DeepCopy()
-		want.Status.Handover = old.Status.Handover // central's only
 		paths = append(paths, fieldPaths("status", volumeStatusFields)...)
 	}
 	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations but host-uid and "+

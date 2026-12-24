@@ -143,13 +143,13 @@ func TestMigrationApplyCarriesEveryField(t *testing.T) {
 	st := &computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: 3, LastAttemptEpoch: 3, SourceEpoch: 2, Phase: computev1alpha1.MigrationPhaseMigrating, Mode: live,
 		Trigger: computev1alpha1.MigrationTriggerDrain, TargetCell: "cell-b", TargetHost: "host-9", SourceHost: "host-1",
-		StartTime: &start, Message: "m", LiveAttempts: 1, TargetTimedOut: true, EndTime: &start,
+		StartTime: &start, Message: "m", LiveAttempts: 1, TargetTimedOut: true, EndTime: &start, DurableWrites: true,
 	}
 	a := migrationApply(st)
 	back := computev1alpha1.MachineMigrationStatus{
 		TargetEpoch: *a.TargetEpoch, LastAttemptEpoch: *a.LastAttemptEpoch, SourceEpoch: *a.SourceEpoch, Phase: *a.Phase, Mode: *a.Mode,
 		Trigger: *a.Trigger, TargetCell: *a.TargetCell, TargetHost: *a.TargetHost, SourceHost: *a.SourceHost,
-		StartTime: a.StartTime, Message: *a.Message, LiveAttempts: *a.LiveAttempts, TargetTimedOut: *a.TargetTimedOut, EndTime: a.EndTime,
+		StartTime: a.StartTime, Message: *a.Message, LiveAttempts: *a.LiveAttempts, TargetTimedOut: *a.TargetTimedOut, EndTime: a.EndTime, DurableWrites: *a.DurableWrites,
 	}
 	if !reflect.DeepEqual(back, *st) {
 		t.Errorf("migrationApply = %+v, want %+v", back, *st)

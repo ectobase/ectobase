@@ -129,6 +129,11 @@ func (in MachineMigrationStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineRelease) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineRelease"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineSpec) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineSpec"
 }

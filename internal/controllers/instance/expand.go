@@ -62,6 +62,10 @@ type InstanceOptions struct {
 	// attempt it receives: the Machine's status.migration.attemptID when it
 	// was created.
 	ReceiveAttemptID string
+	// DurableWrites is, on a live target once it is Active, what the source's
+	// host said of its guest's writes (the Machine's
+	// status.migration.durableWrites). It never changes after that.
+	DurableWrites bool
 }
 
 // ExpandInstance returns the MachineInstance fields the instance controller
@@ -109,7 +113,11 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 		spec.WithTargetHostRef(runtimeac.LocalObjectReference().WithName(opts.TargetHost))
 	}
 	if opts.ReceiveAttemptID != "" {
-		spec.WithMigration(runtimeac.InstanceMigration().WithReceiveAttemptID(opts.ReceiveAttemptID))
+		migration := runtimeac.InstanceMigration().WithReceiveAttemptID(opts.ReceiveAttemptID)
+		if opts.DurableWrites {
+			migration.WithDurableWrites(true)
+		}
+		spec.WithMigration(migration)
 	}
 	if sel := applyutil.LabelSelector(m.Spec.CellSelector); sel != nil {
 		spec.WithCellSelector(sel)

@@ -425,6 +425,15 @@ func TestValidateMachineMigrationStatus(t *testing.T) {
 			name: "ended, its target lost", epoch: 3, st: &MachineMigrationStatus{LastAttemptEpoch: 4, TargetLost: true},
 			wantErr: "status.migration.targetLost: Invalid value",
 		},
+		{
+			name: "switching over with durable writes", epoch: 3,
+			st: with(attempt(MigrationPhaseSwitchingOver, 3), func(s *MachineMigrationStatus) { s.DurableWrites = true }),
+		},
+		{
+			name: "durable writes before the switch-over", epoch: 2,
+			st:      with(attempt(MigrationPhaseMigrating, 3), func(s *MachineMigrationStatus) { s.DurableWrites = true }),
+			wantErr: "status.migration.durableWrites: Invalid value",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -456,6 +465,37 @@ func TestValidateMachineUpdateNeverLowersTheLastAttemptEpoch(t *testing.T) {
 			old, m := validMachine(), validMachine()
 			old.Status.Epoch, m.Status.Epoch = 1, 1
 			old.Status.Migration, m.Status.Migration = tt.old, tt.new
+			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
+
+// TestValidateMachineRelease: a release is of the current epoch, and stays until
+// the next one begins.
+func TestValidateMachineRelease(t *testing.T) {
+	since := metav1.Unix(100, 0)
+	release := func(epoch int64, reason MachineReleaseReason) *MachineRelease {
+		return &MachineRelease{Epoch: epoch, Reason: reason, Since: since}
+	}
+	for _, tt := range []struct {
+		name     string
+		from, to int64
+		old, new *MachineRelease
+		wantErr  string
+	}{
+		{name: "begins", from: 2, to: 2, new: release(2, ReleaseReasonMigration)},
+		{name: "kept", from: 2, to: 2, old: release(2, ReleaseReasonMigration), new: release(2, ReleaseReasonMigration)},
+		{name: "ends with its epoch", from: 2, to: 3, old: release(2, ReleaseReasonMigration)},
+		{name: "taken back", from: 2, to: 2, old: release(2, ReleaseReasonMigration), wantErr: "status.release: Forbidden"},
+		{name: "another reason", from: 2, to: 2, old: release(2, ReleaseReasonMigration), new: release(2, ReleaseReasonDeleted), wantErr: "status.release: Forbidden"},
+		{name: "kept beyond its epoch", from: 2, to: 3, old: release(2, ReleaseReasonMigration), new: release(2, ReleaseReasonMigration), wantErr: "status.release.epoch: Invalid value"},
+		{name: "an unknown reason", from: 2, to: 2, new: release(2, "Bored"), wantErr: "status.release.reason: Unsupported value"},
+		{name: "without its time", from: 2, to: 2, new: &MachineRelease{Epoch: 2, Reason: ReleaseReasonDeleted}, wantErr: "status.release.since: Required value"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			old, m := validMachine(), validMachine()
+			old.Status.Epoch, m.Status.Epoch = tt.from, tt.to
+			old.Status.Release, m.Status.Release = tt.old, tt.new
 			expectErr(t, m.ValidateUpdate(context.Background(), old), tt.wantErr)
 		})
 	}

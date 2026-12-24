@@ -31,6 +31,9 @@ type InstanceMigrationStatusApplyConfiguration struct {
 	// did. Only a durable Cancelled or Failed lets the lifecycle controller
 	// roll an attempt back.
 	Durable *bool `json:"durable,omitempty"`
+	// DurableWrites, on a source whose migration Succeeded: every write its
+	// guest was told is done is at the storage (the ERI's durable_writes).
+	DurableWrites *bool `json:"durableWrites,omitempty"`
 }
 
 // InstanceMigrationStatusApplyConfiguration constructs a declarative configuration of the InstanceMigrationStatus type for use with
@@ -92,5 +95,13 @@ func (b *InstanceMigrationStatusApplyConfiguration) WithTransferStarted(value bo
 // If called multiple times, the Durable field is set to the value of the last call.
 func (b *InstanceMigrationStatusApplyConfiguration) WithDurable(value bool) *InstanceMigrationStatusApplyConfiguration {
 	b.Durable = &value
+	return b
+}
+
+// WithDurableWrites sets the DurableWrites field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DurableWrites field is set to the value of the last call.
+func (b *InstanceMigrationStatusApplyConfiguration) WithDurableWrites(value bool) *InstanceMigrationStatusApplyConfiguration {
+	b.DurableWrites = &value
 	return b
 }

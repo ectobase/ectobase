@@ -192,7 +192,7 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		a.HandedOff = st.HandedOff
 	}
 	if st.Phase == computev1alpha1.MigrationPhaseMigrating && a.SourceSucceeded() {
-		return r.switchOver(ctx, m)
+		return r.switchOver(ctx, m, source.Status.Migration)
 	}
 	if cause, ok := RollbackCause(a); ok {
 		return r.startRollback(ctx, m, source, trigger, cause)
@@ -280,11 +280,12 @@ func (r *Reconciler) machinePastCache(ctx context.Context, m *computev1alpha1.Ma
 }
 
 // switchOver moves m's live attempt to SwitchingOver, then commits it: the
-// source reported its transfer Succeeded, after which no rollback cause
-// counts.
-func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
+// source reported its transfer Succeeded (report), after which no rollback
+// cause counts. What it said of its guest's writes is recorded with the phase,
+// as the source's instance goes with its epoch.
+func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine, report *runtimev1alpha1.InstanceMigrationStatus) (ctrl.Result, error) {
 	next := *m.Status.Migration
-	next.Phase, next.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
+	next.Phase, next.Message, next.DurableWrites = computev1alpha1.MigrationPhaseSwitchingOver, "", report.DurableWrites
 	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
 		return res, err
 	}
@@ -554,7 +555,7 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 	}
 	switch HandOffOutcome(st.HandedOff, st.AttemptID, source) {
 	case OutcomeSucceeded:
-		return r.switchOver(ctx, m)
+		return r.switchOver(ctx, m, source.Status.Migration)
 	case OutcomeNone:
 		next.HandedOff = ""
 		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {

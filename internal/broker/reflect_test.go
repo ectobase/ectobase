@@ -275,7 +275,7 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 	copied := poolCopy(5,
 		cond(runtimev1alpha1.ConditionMigrationRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonDrain, 5, later),
 		cond(runtimev1alpha1.ConditionPromoted, metav1.ConditionTrue, runtimev1alpha1.ReasonPromoted, 5, later))
-	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationRunning}
+	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationSucceeded, DurableWrites: true}
 	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true, Addresses: []string{"10.0.0.1", "fd00::1"},
 		Ref: &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1"}}
 
@@ -283,7 +283,7 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 	if got == nil {
 		t.Fatal("CentralStatusWith = nil, want a status")
 	}
-	if *got.Status.Migration.TargetEndpoint != "fake://t" || *got.Status.Migration.Phase != runtimev1alpha1.InstanceMigrationRunning {
+	if *got.Status.Migration.TargetEndpoint != "fake://t" || *got.Status.Migration.Phase != runtimev1alpha1.InstanceMigrationSucceeded || !*got.Status.Migration.DurableWrites {
 		t.Errorf("migration = %+v", got.Status.Migration)
 	}
 	if !slices.Equal(got.Status.HostCapabilities, []string{runtimev1alpha1.HostCapabilityLiveMigration}) ||

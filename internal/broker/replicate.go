@@ -145,6 +145,14 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 	if b := va.Status.HostBinding; b != nil {
 		st.WithHostBinding(hostBinding(b))
 	}
+	// A live migration's target goes on with the guest's memory or without it by
+	// how its source ended.
+	if h := va.Status.Handover; h != nil {
+		st.WithHandover(runtimeac.VolumeHandover().WithSource(h.Source).WithComplete(h.Complete))
+	}
+	if e := va.Status.PromotedEpoch; e != 0 {
+		st.WithPromotedEpoch(e)
+	}
 	if a, b := va.Status.Authorization, va.Status.HostBinding; a != nil && b != nil && host != nil &&
 		a.BindingRevision == b.Revision && a.HostRef == b.HostRef && a.HostRef == *host {
 		st.WithAuthorization(runtimeac.VolumeAuthorization().

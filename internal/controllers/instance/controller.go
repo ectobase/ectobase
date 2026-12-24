@@ -345,7 +345,9 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 // first expansion decided (the cell to prefer, the hint host, a former live
 // target's migration group) is kept; at its first expansion the cell is the
 // epoch below's, or an offline migration's hint, which moved the Machine to
-// it. Its power is Off while an offline migration stops it.
+// it. Its power is Off while an offline migration stops it. A live target gets
+// what its source's host said of the guest's writes in the write that turns it
+// Active (see durableWrites).
 func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
 	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: OfflinePowerOff(m)}
 	if found {
@@ -355,6 +357,7 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 		}
 		opts.MigrationGroup = existing.Spec.MigrationGroup
 		opts.ReceiveAttemptID = receiveAttempt(existing)
+		opts.DurableWrites = durableWrites(m, existing)
 		return opts, nil
 	}
 	prev, err := r.previousCell(ctx, m, epoch)
@@ -902,4 +905,15 @@ func receiveAttempt(inst *runtimev1alpha1.MachineInstance) string {
 		return ""
 	}
 	return inst.Spec.Migration.ReceiveAttemptID
+}
+
+// durableWrites is what inst, the instance of m's current epoch, is to show of
+// its source's guest's writes: what m's attempt recorded with its commit while
+// inst is still its target, and what it shows once it is Active.
+func durableWrites(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
+	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
+		st := m.Status.Migration
+		return st != nil && st.TargetEpoch == inst.Spec.Epoch && st.DurableWrites
+	}
+	return inst.Spec.Migration != nil && inst.Spec.Migration.DurableWrites
 }

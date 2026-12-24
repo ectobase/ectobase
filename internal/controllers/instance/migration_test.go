@@ -152,6 +152,41 @@ func TestExpandInstanceWithOptions(t *testing.T) {
 	}
 }
 
+// TestDurableWritesComeWithTheRole: a live target gets what its source's host
+// said in the write that turns it Active, and keeps it when the attempt ended.
+func TestDurableWritesComeWithTheRole(t *testing.T) {
+	committed := &computev1alpha1.MachineMigrationStatus{TargetEpoch: 3, Phase: computev1alpha1.MigrationPhaseSwitchingOver, DurableWrites: true}
+	target := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Epoch: 3, Role: runtimev1alpha1.RoleMigrationTarget}}
+	active := target.DeepCopy()
+	active.Spec.Role = runtimev1alpha1.RoleActive
+	said := active.DeepCopy()
+	said.Spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a-1", DurableWrites: true}
+	other := *committed
+	other.TargetEpoch = 4
+	for _, tt := range []struct {
+		name string
+		st   *computev1alpha1.MachineMigrationStatus
+		inst *runtimev1alpha1.MachineInstance
+		want bool
+	}{
+		{"the target at the commit", committed, target, true},
+		{"the target of another attempt", &other, target, false},
+		{"no attempt", nil, target, false},
+		{"Active without it: never added", committed, active, false},
+		{"Active with it, the attempt over", nil, said, true},
+	} {
+		m := testMachine()
+		m.Status.Migration = tt.st
+		if got := durableWrites(m, tt.inst); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	opts := InstanceOptions{ReceiveAttemptID: "a-1", DurableWrites: true}
+	if mig := ExpandInstanceWith(testMachine(), 3, testClass(), opts).Spec.Migration; mig == nil || mig.DurableWrites == nil || !*mig.DurableWrites {
+		t.Errorf("spec.migration = %+v, want durableWrites", mig)
+	}
+}
+
 func TestExpandGrantsWithMode(t *testing.T) {
 	nets, vols := ExpandGrantsWith(testMachine(), 3, "i-uid", testVolumes(), testNetworks(), runtimev1alpha1.GrantModeMigrationTarget)
 	for _, na := range nets {

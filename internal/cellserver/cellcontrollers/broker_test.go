@@ -114,9 +114,9 @@ func TestBroker(t *testing.T) {
 		{"a VolumeAttachment's status.hostBinding, which central shows", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
 			g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a"}, Revision: 1}
 		}), volGrant("a")), true},
-		{"a VolumeAttachment's status.handover, which stays in central", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
-			g.Status.Handover = &runtimeapi.VolumeHandover{Source: runtimeapi.HandoverReleased}
-		}), volGrant("a")), false},
+		{"a VolumeAttachment's status.handover and promotedEpoch, which central shows", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.Handover, g.Status.PromotedEpoch = &runtimeapi.VolumeHandover{Source: runtimeapi.HandoverReleased}, 1
+		}), volGrant("a")), true},
 		{"add the computelet's finalizer to a grant copy", update(broker, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 		}), netGrant("a")), false},
@@ -217,7 +217,7 @@ func TestBrokerPathsCoverTheTypes(t *testing.T) {
 		{runtimev1alpha1.NetworkAttachmentSpec{}, networkSpecFields, []string{"assignmentRef"}},
 		{runtimev1alpha1.VolumeAttachmentSpec{}, volumeSpecFields, []string{"assignmentRef"}},
 		{runtimev1alpha1.NetworkAttachmentStatus{}, networkStatusFields, []string{"binding", "hostBinding"}},
-		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, []string{"handover"}},
+		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, nil},
 	} {
 		typ := reflect.TypeOf(tt.typ)
 		got := slices.Sorted(slices.Values(slices.Concat(tt.listed, tt.excluded)))
