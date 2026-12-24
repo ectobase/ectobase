@@ -370,12 +370,12 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		}).WithTimeout(time.Minute).Should(Succeed())
 	})
 
-	// §7 #23: an old session's CreateMachine stalls across a recreation of
-	// its Host. The controller manager runs, so the old incarnation's copy
-	// is force-released and its retired record goes, and the cell's lost
-	// host quarantine is short.
-	It("keeps a recreated host quarantined UnresolvedOperations while an old session's create is held, then ForeignMachines for the late machine, until the operator removes it (§7 #23)", func(ctx SpecContext) {
-		const host = "inv-23"
+	// recreation runs what both §7 #23 specs need: the controller manager, so that
+	// the old incarnation's copy is force-released and its retired record goes, with a
+	// short quarantine of a lost host, and host on rt, clear. recreate has an admin
+	// recreate the Host and returns the new session's inventory.
+	recreation := func(ctx context.Context, host string, ip net.IP, rt *fake.MachineRuntime) (p *testenv.Computelet, recreate func() func(Gomega) *runtimev1alpha1.HostInventory) {
+		GinkgoHelper()
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration = 4 * time.Second
 		spec.LostHostQuarantine.Duration = 5 * time.Second
@@ -383,61 +383,106 @@ var _ = Describe("inventory and journal", Ordered, func() {
 		testenv.SetCellConfiguration(ctx, c, spec)
 		cm := testenv.RunCellControllerManager(cc, testenv.CellScheme(), testenv.CellProcessOptions{})
 		DeferCleanup(cm.Stop)
-
-		rt := fake.NewMachineRuntime()
-		o := options(host, net.ParseIP("10.251.0.23"), rt, testenv.NewJournalDir())
+		o := options(host, ip, rt, testenv.NewJournalDir())
 		o.CallTimeout = 2 * time.Second
-		release := rt.HoldCall("CreateMachine", "c-x23")
-		DeferCleanup(release)
-		p := run(o, nil)
+		p = run(o, nil)
 		Eventually(func(g Gomega) {
 			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
 		}).WithTimeout(time.Minute).Should(Succeed())
+		return p, func() func(Gomega) *runtimev1alpha1.HostInventory {
+			GinkgoHelper()
+			uid, err := cc.RecreateHost(ctx, host)
+			Expect(err).NotTo(HaveOccurred())
+			return func(g Gomega) *runtimev1alpha1.HostInventory {
+				h := hostOf(ctx, g, host)
+				g.Expect(h.UID).To(Equal(uid))
+				g.Expect(h.Status.Inventory).NotTo(BeNil())
+				g.Expect(h.Status.Inventory.HostUID).To(Equal(uid), "the new session's inventory")
+				g.Expect(record(ctx, g, host).Spec.HostUID).To(Equal(uid), "the new incarnation's record")
+				return h.Status.Inventory
+			}
+		}
+	}
+
+	// §7 #23: an old session's CreateMachine stalls across a recreation of its Host.
+	// Once the runtime answered DeleteMachine for the id, the create has no effect,
+	// however late (M5 contracts, 13.17.13).
+	It("keeps a recreated host quarantined UnresolvedOperations while an old session's create may still make a machine, and clears without an operator once the runtime answered its DeleteMachine (§7 #23)", func(ctx SpecContext) {
+		const host = "inv-23"
+		rt := fake.NewMachineRuntime()
+		release := rt.HoldCall("CreateMachine", "c-x23")
+		DeferCleanup(release)
+		answer := rt.HoldCall("DeleteMachine", "c-x23")
+		DeferCleanup(answer)
+		_, recreate := recreation(ctx, host, net.ParseIP("10.251.0.23"), rt)
 		x := newInstance(ctx, "x23", "c23")
 		Eventually(boundTo(ctx, x)).WithTimeout(time.Minute).Should(Equal(host))
 		Eventually(rt.Holding("CreateMachine", "c-x23")).WithTimeout(time.Minute).Should(BeClosed(), "the old session's create is held")
-		old := hostOf(ctx, Default, host).UID
 
-		By("an admin recreates the Host: the old session quiesces with x uncertain, and a new session starts")
-		uid, err := cc.RecreateHost(ctx, host)
-		Expect(err).NotTo(HaveOccurred())
-		inventoryOf := func(g Gomega) *runtimev1alpha1.HostInventory {
-			h := hostOf(ctx, g, host)
-			g.Expect(h.UID).To(Equal(uid))
-			g.Expect(h.Status.Inventory).NotTo(BeNil())
-			g.Expect(h.Status.Inventory.HostUID).To(Equal(uid), "the new session's inventory")
-			return h.Status.Inventory
-		}
-		Eventually(func(g Gomega) {
+		By("an admin recreates the Host: the new session finds the create open, and the runtime does not answer its DeleteMachine")
+		inventoryOf := recreate()
+		unresolved := func(g Gomega) {
 			g.Expect(inventoryOf(g).UnresolvedOperations).To(ContainElement(And(HaveField("Op", "CreateMachine"), HaveField("Target", ContainSubstring("c-x23")))))
-			rec := record(ctx, g, host)
-			g.Expect(rec.Spec.HostUID).To(Equal(uid), "the new incarnation's record")
 			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineUnresolvedOperations))
-		}).WithTimeout(2 * time.Minute).Should(Succeed())
+		}
+		Eventually(unresolved).WithTimeout(2 * time.Minute).Should(Succeed())
+		Eventually(rt.Holding("DeleteMachine", "c-x23")).WithTimeout(time.Minute).Should(BeClosed(), "the new session asks for an end of the id")
 		b := newInstance(ctx, "b23", "c23")
 		Consistently(func(g Gomega) {
-			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineUnresolvedOperations), "for as long as the create is held")
+			unresolved(g)
 			g.Expect(boundTo(ctx, b)(g)).To(BeEmpty(), "no placement on the host")
 		}).WithTimeout(5 * time.Second).Should(Succeed())
 
-		By("the create is released: x appears, the create resolves as present, and x is foreign, preserved")
+		By("the runtime answers: the create is settled while it is still held, and b is placed")
+		answer()
+		Eventually(func(g Gomega) {
+			g.Expect(inventoryOf(g).UnresolvedOperations).To(BeEmpty())
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		Eventually(boundTo(ctx, b)).WithTimeout(time.Minute).Should(Equal(host))
+
+		By("the create goes through at last: it makes no machine")
 		release()
+		Consistently(func(g Gomega) {
+			_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-x23"})
+			g.Expect(status.Code(err)).To(Equal(codes.NotFound), "x has no machine: %v", err)
+			g.Expect(inventoryOf(g).ForeignMachines).To(BeEmpty())
+			g.Expect(record(ctx, g, host).Spec.Quarantine).To(BeNil())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+	})
+
+	// §7 #23, the machine is there: its create took effect, with its answers lost,
+	// before the Host was recreated. Nothing in the cell explains it any more, so it is
+	// foreign and preserved.
+	It("keeps a recreated host quarantined ForeignMachines for a machine that an old session's unanswered create made, until the operator removes it (§7 #23)", func(ctx SpecContext) {
+		const host = "inv-23f"
+		rt := fake.NewMachineRuntime()
+		rt.DropAnswers("CreateMachine", 1000)
+		p, recreate := recreation(ctx, host, net.ParseIP("10.251.0.123"), rt)
+		f := newInstance(ctx, "f23", "c23f")
+		Eventually(boundTo(ctx, f)).WithTimeout(time.Minute).Should(Equal(host))
+		Eventually(func(g Gomega) {
+			_, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-f23"})
+			g.Expect(err).NotTo(HaveOccurred())
+		}).WithTimeout(time.Minute).Should(Succeed())
+
+		inventoryOf := recreate()
+		b := newInstance(ctx, "b23f", "c23f")
 		Eventually(func(g Gomega) {
 			inv := inventoryOf(g)
 			g.Expect(inv.UnresolvedOperations).To(BeEmpty())
-			g.Expect(inv.ForeignMachines).To(ContainElement(HaveField("ID", "c-x23")))
+			g.Expect(inv.ForeignMachines).To(ContainElement(HaveField("ID", "c-f23")))
 			g.Expect(reasons(ctx, g, host)).To(ContainElement(runtimev1alpha1.QuarantineForeignMachines))
-		}).WithTimeout(time.Minute).Should(Succeed())
+		}).WithTimeout(2 * time.Minute).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(boundTo(ctx, b)(g)).To(BeEmpty(), "no placement on the host")
-			g.Expect(p.Calls()).NotTo(ContainElement(Or(Equal("DeleteMachine c-x23"), Equal("UpdatePower c-x23"))), "x is preserved")
+			g.Expect(p.Calls()).NotTo(ContainElement(Or(Equal("DeleteMachine c-f23"), Equal("UpdatePower c-f23"))), "the machine is preserved")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
-		resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-x23"})
+		resp, err := rt.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "c-f23"})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(resp.GetMachine().GetRef().GetId()).To(Equal("c-x23"))
-		Expect(old).NotTo(Equal(uid))
 
-		By("the operator removes x: the quarantine clears, and b is placed")
+		By("the operator removes it: the quarantine clears, and b is placed")
+		rt.DropAnswers("CreateMachine", -rt.AnswersToDrop("CreateMachine"))
 		_, err = rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: resp.GetMachine().GetRef()})
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
