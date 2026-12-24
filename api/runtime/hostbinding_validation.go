@@ -53,7 +53,8 @@ func validateHostBindingUpdate(cur, old *HostBinding) field.ErrorList {
 // complete, and of a revision the grant's hostBinding reached. While a cell copy
 // is labelled for a host, which is what shows it to that host, it carries no
 // other host's authorization: neither the label nor the authorization is written
-// until the other is gone.
+// until the other is gone. An execution's grant, which its host may hold before the
+// cell recorded their binding on it, has none until then.
 func validateAuthorization(o *VolumeAttachment) field.ErrorList {
 	a, b := o.Status.Authorization, o.Status.HostBinding
 	if a == nil {
@@ -66,6 +67,8 @@ func validateAuthorization(o *VolumeAttachment) field.ErrorList {
 			fmt.Sprintf("is host %s (%s): the copy is labelled for host %s (%s)", a.HostRef.Name, a.HostRef.UID, host, o.Annotations[AnnotationHostUID])))
 	}
 	switch {
+	case b == nil && o.Spec.AssignmentRef != nil:
+		errs = append(errs, field.Forbidden(p, "an execution's grant is authorized for the binding that status.hostBinding records, and it records none"))
 	case a.BindingRevision < 1:
 		errs = append(errs, field.Invalid(p.Child("bindingRevision"), a.BindingRevision, "must be at least 1"))
 	case b != nil && a.BindingRevision > b.Revision:

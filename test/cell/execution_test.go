@@ -26,6 +26,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -256,34 +257,47 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Expect(d.broker.Create(ctx, plain)).To(Succeed())
 		d.condition(ctx, plain, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable)
 
-		By("the execution: bound, and told nothing of its grants before its binding is recorded on them")
+		By("the execution: bound, and no permission for its disk before the binding is recorded on it")
 		d.accepted(ctx)
 		disks.delegate(ctx, d)
-		x, v, n = d.run(ctx, 1)
+		Expect(d.advance(ctx, d.manager, 1)).To(Succeed())
+		x = d.execution(1)
+		Expect(d.manager.Create(ctx, x)).To(Succeed())
+		v, n = d.grants(1, x)
+		Expect(d.manager.Create(ctx, v)).To(Succeed())
+		Expect(d.manager.Create(ctx, n)).To(Succeed())
 		Expect(disks.publish(ctx, d, v)).To(Succeed())
 		d.connected(ctx, v, n)
-		d.boundTo(ctx, x, h1.ref)
-		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonWaitingForGrants)
-		for _, g := range []client.Object{v, n} {
-			Expect(adm.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
-			Expect(g.GetLabels()).NotTo(HaveKey(runtimev1alpha1.LabelHost), g.GetName())
-		}
-		h1.expectNotStarted(x)
-
-		By("the binding recorded beside a permission for another host: the cell does not show the host the disk")
 		other := &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: "x-other", UID: "other-uid"}, Credential: []byte("other")}
-		Expect(d.authorize(ctx, v, other)).To(Succeed(), "given before the binding was recorded")
-		d.recordBinding(ctx, x, v, n)
-		Consistently(func(g Gomega) {
+		own := &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: h1.ref, Credential: []byte("own")}
+		refused := func(when string) {
+			GinkgoHelper()
+			for who, a := range map[string]*runtimev1alpha1.VolumeAuthorization{"another host": other, "its own host": own} {
+				Expect(d.authorize(ctx, v, a)).To(MatchError(ContainSubstring("status.authorization")), "%s, for %s", when, who)
+			}
+			Expect(adm.Get(ctx, client.ObjectKeyFromObject(v), v)).To(Succeed())
+			Expect(v.Status.HostBinding).To(BeNil())
+			Expect(v.Status.Authorization).To(BeNil())
+		}
+		refused("before the execution is bound")
+		Expect(writeStatus(ctx, d, d.pool, v, ready[*runtimev1alpha1.VolumeAttachment])).To(Succeed())
+		Expect(writeStatus(ctx, d, d.evpn, n, ready[*runtimev1alpha1.NetworkAttachment])).To(Succeed())
+		d.boundTo(ctx, x, h1.ref)
+
+		By("the host holding the disk before its binding is recorded on it: it finds no permission there, and starts nothing")
+		Eventually(func(g Gomega) {
 			g.Expect(adm.Get(ctx, client.ObjectKeyFromObject(v), v)).To(Succeed())
-			g.Expect(v.Labels).NotTo(HaveKey(runtimev1alpha1.LabelHost))
-		}).WithTimeout(3 * time.Second).Should(Succeed())
+			g.Expect(binding.HeldFor(v, h1.ref)).To(BeTrue())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonWaitingForAuthorization)
+		refused("while the host holds it")
+		h1.passes(ctx, x.UID)
 		h1.expectNotStarted(x)
 
-		By("no permission")
-		Expect(d.authorize(ctx, v, nil)).To(Succeed())
-		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonWaitingForAuthorization)
+		By("the binding recorded, and no permission for it yet")
+		d.recordBinding(ctx, x, v, n)
 		h1.passes(ctx, x.UID)
+		d.condition(ctx, x, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonWaitingForAuthorization)
 		h1.expectNotStarted(x)
 		Expect(d.authorize(ctx, v, other)).NotTo(Succeed(), "the cell takes only the recorded binding's")
 

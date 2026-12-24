@@ -5,20 +5,29 @@ package computelet
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 )
 
 // anExecution makes boundInstance an execution of a delegated Machine, the
@@ -352,6 +361,106 @@ func TestAnExecutionIsReleasedUnderItsIDs(t *testing.T) {
 		t.Error("the volume's grant is still held")
 	}
 	h.expectEmpty(t)
+}
+
+// The cell records an execution's binding on the very grant this host holds.
+// Whichever of the two writes first, that and the host's letting go, the other
+// one is refused: a binding on record, which the backend may have authorized, is
+// never let go without a word.
+func TestAnExecutionsGrantIsNotLetGoPastItsBinding(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	host := &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID}
+	unbound := func(va *runtimev1alpha1.VolumeAttachment) { va.Status.HostBinding, va.Status.Authorization = nil, nil }
+	for _, bindsFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "bound meanwhile", false: "let go first"}[bindsFirst], func(t *testing.T) {
+			root := volumeGrant("root", itsVolume, unbound)
+			root.UID = "g"
+			c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(root).WithStatusSubresource(root).WithInterceptorFuncs(interceptor.Funcs{
+				// An apiserver answers a JSON patch whose test fails with 422.
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					err := c.Patch(ctx, obj, patch, opts...)
+					if err != nil && strings.Contains(err.Error(), "test failed") {
+						return apierrors.NewInvalid(schema.GroupKind{Kind: "VolumeAttachment"}, obj.GetName(), nil)
+					}
+					return err
+				}}).Build()
+			h := newExecution(t)
+			h.signs()
+			h.r.Client, h.r.reader = c, c
+			read := func() *runtimev1alpha1.VolumeAttachment {
+				t.Helper()
+				va := &runtimev1alpha1.VolumeAttachment{}
+				if err := c.Get(t.Context(), client.ObjectKeyFromObject(root), va); err != nil {
+					t.Fatal(err)
+				}
+				return va
+			}
+			bind := func(va *runtimev1alpha1.VolumeAttachment) error {
+				va.Status.HostBinding = itsBinding(1)
+				return c.Status().Update(t.Context(), va)
+			}
+
+			host1, cell := read(), read()
+			if !bindsFirst {
+				if err := h.r.releaseVolume(t.Context(), host1, host); err != nil {
+					t.Fatal(err)
+				}
+				if err := bind(cell); !apierrors.IsConflict(err) {
+					t.Fatalf("the binding of a grant that was let go: %v, want a conflict", err)
+				}
+				if va := read(); binding.Holds(va) || va.Status.HostBinding != nil || h.calls.count(unstageMethod) != 0 {
+					t.Fatalf("held %v, binding %v, want neither, and nothing said", binding.Holds(va), va.Status.HostBinding)
+				}
+				return
+			}
+			if err := bind(cell); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.r.releaseVolume(t.Context(), host1, host); !errors.Is(err, errBindingPending) {
+				t.Fatalf("letting go of what was bound meanwhile: %v, want it refused", err)
+			}
+			if !binding.Holds(read()) {
+				t.Fatal("let go without a word")
+			}
+			if err := h.r.releaseVolume(t.Context(), read(), host); err != nil {
+				t.Fatal(err)
+			}
+			if va := read(); binding.Holds(va) || va.Annotations[runtimev1alpha1.ReleaseStatementKey(1)] == "" {
+				t.Fatalf("held %v, annotations %v, want it let go with a statement", binding.Holds(va), va.Annotations)
+			}
+		})
+	}
+}
+
+// TestAnAddedVolumeIsNotTakenForARemovedOne: the cache may show the held grant of
+// an added volume before the instance that names it. The host lets go of a volume
+// only if the instance, as it is now, does not name it.
+func TestAnAddedVolumeIsNotTakenForARemovedOne(t *testing.T) {
+	for _, added := range []bool{true, false} {
+		t.Run(map[bool]string{true: "added", false: "removed"}[added], func(t *testing.T) {
+			h := newHarness(t, boundInstance(anExecution, withVolumes("root")), boundGrant(withFinalizer, ofExecution),
+				volumeGrant("root", itsVolume), volumeGrant("data", itsVolume))
+			h.setAuthority(nil)
+			h.signs()
+			now := []string{"root"}
+			if added {
+				now = append(now, "data")
+			}
+			h.apiserver(t, boundInstance(anExecution, withVolumes(now...)), boundGrant(withFinalizer, ofExecution),
+				volumeGrant("root", itsVolume), volumeGrant("data", itsVolume))
+			h.reconcileOK(t)
+			want := 1
+			if added {
+				want = 0
+			}
+			if got := h.calls.count(unstageMethod); got != want {
+				t.Fatalf("%d calls of Unstage, want %d", got, want)
+			}
+		})
+	}
 }
 
 // TestAnExecutionsPluginOutage: like an Active instance's, the machine keeps

@@ -21,6 +21,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
@@ -313,7 +314,9 @@ func (r *Reconciler) createGrants(ctx context.Context, s *state, x *runtimev1alp
 
 // bind shows each grant the host its execution is bound to: the provider
 // authorizes that one and no other. An authorization of another binding goes
-// in the same write.
+// in the same write, which is refused if the grant changed since it was read. A
+// volume's is recorded once the host holds the grant (see bindable), and the
+// authorization of a host that let go of it goes before the next one holds it.
 func (r *Reconciler) bind(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
 	next := waits
 	var errs []error
@@ -323,21 +326,30 @@ func (r *Reconciler) bind(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 			continue
 		}
 		obj := g.DeepCopyObject().(client.Object)
-		var b *runtimev1alpha1.HostBinding
+		changed := false
 		switch o := obj.(type) {
 		case *runtimev1alpha1.NetworkAttachment:
-			if b = broker.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
-				o.Status.HostBinding = b
+			if b := broker.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
+				o.Status.HostBinding, changed = b, true
 			}
 		case *runtimev1alpha1.VolumeAttachment:
-			if b = broker.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
-				o.Status.HostBinding = b
-				if a := o.Status.Authorization; a != nil && (a.BindingRevision != b.Revision || a.HostRef != b.HostRef) {
+			a := o.Status.Authorization
+			if !bindable(o, x) {
+				// The hold brings the next pass. No host gets the grant while
+				// it carries what another one was given.
+				if a != nil && x.Spec.HostRef != nil && a.HostRef != *x.Spec.HostRef && !binding.HeldFor(o, a.HostRef) {
+					o.Status.Authorization, changed = nil, true
+				}
+				break
+			}
+			if b := broker.NextHostBinding(o.Status.HostBinding, x, x.Spec.HostRef); b != nil {
+				o.Status.HostBinding, changed = b, true
+				if a != nil && (a.BindingRevision != b.Revision || a.HostRef != b.HostRef) {
 					o.Status.Authorization = nil
 				}
 			}
 		}
-		if b == nil {
+		if !changed {
 			continue
 		}
 		n, err := done(r.Status().Update(ctx, obj), "recording the binding of "+g.GetName())
@@ -347,6 +359,16 @@ func (r *Reconciler) bind(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		}
 	}
 	return next, errors.Join(errs...)
+}
+
+// bindable reports whether the volume grant g may show the host x is bound to:
+// that host holds g, and x is still bound there, held and not leaving. x was read
+// after g (see read), so its host sees g when it releases x, and lets go of it. A
+// host that holds nothing would never say so, and the backend would wait for its
+// word (M5 contracts, 13.13.4). It is the broker's volumeBinding for the cell.
+func bindable(g *runtimev1alpha1.VolumeAttachment, x *runtimev1alpha1.MachineInstance) bool {
+	return x.Spec.HostRef != nil && binding.HeldFor(g, *x.Spec.HostRef) &&
+		binding.Holds(x) && binding.Of(x, true).State() == binding.Bound
 }
 
 // recover takes a frozen epoch to its end: its Fence, Complete once every

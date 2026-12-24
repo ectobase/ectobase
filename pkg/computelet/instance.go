@@ -1235,6 +1235,10 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 // stopped (see stopped). The way out for a copy that nobody but its deletion
 // takes away is therefore to power the Machine off and on.
 //
+// A held copy was named when the host scheduler had the host hold it. So one that
+// the instance, read after the copy, does not name was taken from it. A cache that
+// lags may show the copy of an added volume before the instance that names it.
+//
 // The boot volume is never hot-unplugged. A removed volume that the machine
 // boots from (the instance's first volume, or one the machine reports with
 // the boot order) keeps its copy until the machine is deleted.
@@ -1253,10 +1257,24 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 		return nil, fmt.Errorf("listing volume grant copies: %w", err)
 	}
 	var gone []*runtimev1alpha1.VolumeAttachment
+	var live *runtimev1alpha1.MachineInstance
 	for i := range list.Items {
-		if va := &list.Items[i]; removedVolume(inst, va) {
-			gone = append(gone, va)
+		va := &list.Items[i]
+		if !removedVolume(inst, va) {
+			continue
 		}
+		if va.DeletionTimestamp.IsZero() {
+			if live == nil {
+				live = &runtimev1alpha1.MachineInstance{}
+				if err := r.reader.Get(ctx, client.ObjectKeyFromObject(inst), live); err != nil {
+					return nil, client.IgnoreNotFound(err)
+				}
+			}
+			if live.UID != inst.UID || namesVolume(live, va) {
+				continue // the cache is behind; its event brings the next pass
+			}
+		}
+		gone = append(gone, va)
 	}
 	if len(gone) == 0 {
 		return nil, nil

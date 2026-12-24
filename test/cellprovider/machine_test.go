@@ -27,6 +27,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hostlease"
@@ -394,6 +395,10 @@ func (e *execution) released() {
 	for _, obj := range []client.Object{e.disk, e.eth0} {
 		Expect(e.s.manager.Delete(ctx, obj)).To(Succeed())
 	}
+	if e.host != nil {
+		By("the host letting go of the disk")
+		Expect(applyutil.DropFinalizer(ctx, e.s.admin, e.s.admin, e.disk, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+	}
 	Eventually(func(g Gomega) {
 		for _, obj := range []client.Object{e.disk, e.eth0} {
 			g.Expect(e.s.admin.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
@@ -402,10 +407,20 @@ func (e *execution) released() {
 	}).Should(Succeed())
 }
 
-// bindVolume has the cell bind e's disk alone to h.
+// bindVolume has the cell bind e's disk alone to h, which holds it first: the
+// scheduler labels it and puts the computelet's finalizer on it in one write.
 func (e *execution) bindVolume(h *runtimev1alpha1.Host) {
 	GinkgoHelper()
 	e.place(h)
+	Eventually(func() error {
+		if err := e.s.admin.Get(ctx, client.ObjectKeyFromObject(e.disk), e.disk); err != nil {
+			return err
+		}
+		e.disk.Labels[runtimev1alpha1.LabelHost] = h.Name
+		metav1.SetMetaDataAnnotation(&e.disk.ObjectMeta, runtimev1alpha1.AnnotationHostUID, string(h.UID))
+		controllerutil.AddFinalizer(e.disk, runtimev1alpha1.FinalizerComputelet)
+		return e.s.admin.Update(ctx, e.disk)
+	}).Should(Succeed())
 	writeStatus(e.s, e.s.manager, e.disk, func(g *runtimev1alpha1.VolumeAttachment) { g.Status.HostBinding = e.binding(h) })
 }
 

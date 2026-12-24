@@ -17,6 +17,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
@@ -103,8 +104,8 @@ func managerExecution(old, cur *runtimeapi.MachineInstance) error {
 	return ownership(managerName, old, cur, fieldPaths("spec", []string{"power", "interfaces", "volumes"}))
 }
 
-// managerGrant: on a grant of an execution, its hostBinding, and with it the
-// end of an authorization of another binding; and the finalizer that says
+// managerGrant: on a grant of an execution, its hostBinding, and the end of an
+// authorization of another binding or of a host that let go; and the finalizer that says
 // whether its subject was released. want is old with what of the status may
 // change taken from cur.
 func managerGrant(a admission.Attributes, old, cur metav1.Object, want metav1.Object) error {
@@ -114,19 +115,21 @@ func managerGrant(a admission.Attributes, old, cur metav1.Object, want metav1.Ob
 		}
 		return onlyFinalizer(old, cur, runtimeapi.FinalizerDelegation, want)
 	}
-	if err := same(want.(runtime.Object), cur.(runtime.Object), managerName+" writes only a grant's status.hostBinding, and removes an authorization of another binding"); err != nil {
+	if err := same(want.(runtime.Object), cur.(runtime.Object), managerName+" writes only a grant's status.hostBinding, and removes an authorization of another binding, or of a host that let go"); err != nil {
 		return err
 	}
 	return ownership(managerName, old, cur, fieldPaths("status", []string{"hostBinding", "authorization"}))
 }
 
 // managerVolumeStatus is old with cur's hostBinding, and without an
-// authorization that cur removed, if it was of another binding.
+// authorization that cur removed, if it was of another binding, or of a host that
+// does not hold the grant any more.
 func managerVolumeStatus(old, cur *runtimeapi.VolumeAttachment) *runtimeapi.VolumeAttachment {
 	want := old.DeepCopy()
 	want.Status.HostBinding = cur.Status.HostBinding
 	if auth, b := old.Status.Authorization, cur.Status.HostBinding; auth != nil && cur.Status.Authorization == nil &&
-		b != nil && (auth.BindingRevision != b.Revision || auth.HostRef != b.HostRef) {
+		(b != nil && (auth.BindingRevision != b.Revision || auth.HostRef != b.HostRef) ||
+			!binding.HeldFor(old, runtimev1alpha1.HostReference{Name: auth.HostRef.Name, UID: auth.HostRef.UID})) {
 		want.Status.Authorization = nil
 	}
 	return want

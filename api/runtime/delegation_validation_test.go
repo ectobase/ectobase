@@ -458,6 +458,21 @@ func TestGrantDelegation(t *testing.T) {
 			o.Labels, o.Annotations, o.Status.HostBinding = hosted, incarnation, binding.DeepCopy()
 			o.Status.Authorization = &VolumeAuthorization{BindingRevision: 1, HostRef: hostOne}
 		}), nil},
+		{"an execution's volume grant on its host, its binding not recorded yet", va(execV, func(o *VolumeAttachment) {
+			o.Labels, o.Annotations = hosted, incarnation
+		}), nil},
+		{"the same, authorized for that host", va(execV, func(o *VolumeAttachment) {
+			o.Labels, o.Annotations = hosted, incarnation
+			o.Status.Authorization = &VolumeAuthorization{BindingRevision: 1, HostRef: hostOne}
+		}), []string{"status.authorization: Forbidden"}},
+		{"on no host, authorized without a binding", va(execV, func(o *VolumeAttachment) {
+			o.Status.Authorization = &VolumeAuthorization{BindingRevision: 1, HostRef: hostOne}
+		}), []string{"status.authorization: Forbidden"}},
+		{"on one host, authorized for the one bound before", va(execV, func(o *VolumeAttachment) {
+			o.Labels, o.Annotations = map[string]string{LabelHost: "host-2"}, map[string]string{AnnotationHostUID: "h2"}
+			o.Status.HostBinding = binding.DeepCopy()
+			o.Status.Authorization = &VolumeAuthorization{BindingRevision: 1, HostRef: hostOne}
+		}), []string{"status.authorization.hostRef: Forbidden"}},
 		{"an execution's network grant, committed", na(execN, func(o *NetworkAttachment) {
 			o.Labels, o.Annotations, o.Status.HostBinding = hosted, incarnation, binding.DeepCopy()
 			o.Status.Binding, o.Status.CommittedBinding, o.Status.CommittedEpoch = &NetworkBinding{Epoch: 7}, &NetworkBinding{Epoch: 7}, 7

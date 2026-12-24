@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -19,6 +20,9 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/eri/fake"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -427,34 +431,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	// The same with the controller manager as it runs, and the real scheduler
 	// and computelets. Only the provider libraries are still played.
 	It("runs in the cell controller manager, in a cell whose authority has run out", func(ctx SpecContext) {
-		own := testenv.StartCell()
-		testenv.SetCellAuthority(ctx, clientFor(own.BrokerConfig()),
-			&runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(-time.Minute).Truncate(time.Second)}})
-		config := testenv.DefaultCellConfiguration()
-		config.HostGracePeriod.Duration = 5 * time.Second
-		testenv.SetCellConfiguration(ctx, cellAdmin(own), config)
-		for _, run := range []func(*testenv.Cell, *runtime.Scheme, testenv.CellProcessOptions) *testenv.Process{testenv.RunCellScheduler, testenv.RunCellControllerManager} {
-			p := run(own, testenv.CellScheme(), testenv.CellProcessOptions{})
-			DeferCleanup(p.Stop)
-		}
-		l := newLab(ctx, own, 0)
-		m := l.deliver(ctx)
-		hosts := []*executionHost{newExecutionHost(own, "p-one", "10.252.0.1"), newExecutionHost(own, "p-two", "10.252.0.2")}
-		for _, h := range hosts {
-			h.volumes.Authority, h.volumes.CheckCredential = m.volumes.Hosts, m.volumes.CheckCredential
-			h.start(ctx, l.admin)
-			DeferCleanup(func() { h.Stop() })
-		}
-		comesTo := func(what string, done func() bool) {
-			GinkgoHelper()
-			Eventually(func() bool {
-				l.check(ctx, m)
-				m.volumePass(ctx)
-				m.networkPass(ctx)
-				l.check(ctx, m)
-				return done()
-			}).WithTimeout(time.Minute).Should(BeTrue(), "%s%s", what, l.dump(ctx))
-		}
+		l, m, hosts, comesTo := realCell(ctx, nil)
 		runsAt := func(epoch int64) (at, other *executionHost) {
 			GinkgoHelper()
 			var x *runtimev1alpha1.MachineInstance
@@ -518,6 +495,133 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		comesTo("the copy is gone", func() bool { return m.assignment(ctx) == nil })
 		Expect(now.machines(ctx)).To(BeEmpty())
 		Expect(m.volumes.AttachmentIDs()).To(BeEmpty())
+	})
+
+	// The one way to a second binding of an execution: its host has no room for it.
+	It("binds an execution anew once its host let go, and shows the next host nothing of the first one's", func(ctx SpecContext) {
+		cas := fake.NewCellCAs()
+		var mu sync.Mutex
+		var full string // the host that refused the machine
+		l, m, hosts, comesTo := realCell(ctx, func(m *labMachine, hosts []*executionHost) {
+			m.volumes.NeedStatements(cas.Roots)
+			for _, h := range hosts {
+				h.volumes.Signer = cas.Signer("cell-uid", h.name)
+				h.rt.SetCreateHook(func(ref *machinev1alpha1.MachineRef) error {
+					mu.Lock()
+					defer mu.Unlock()
+					if full == "" {
+						full = h.name
+					}
+					if full == h.name {
+						return eristatus.InsufficientCapacity("no room for %s", ref.GetId())
+					}
+					return nil
+				})
+			}
+		})
+		admin, err := client.NewWithWatch(l.c.AdminConfig(), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		w, err := admin.Watch(ctx, &runtimev1alpha1.VolumeAttachmentList{}, client.InNamespace(m.ns))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(w.Stop)
+		var versions []*runtimev1alpha1.VolumeAttachment
+		go func() {
+			for e := range w.ResultChan() {
+				if g, ok := e.Object.(*runtimev1alpha1.VolumeAttachment); ok {
+					mu.Lock()
+					versions = append(versions, g)
+					mu.Unlock()
+				}
+			}
+		}()
+
+		var x *runtimev1alpha1.MachineInstance
+		comesTo("it runs at epoch 6", func() bool {
+			x = m.current(ctx)
+			return x != nil && meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionReady)
+		})
+		first, second := hosts[0], hosts[1]
+		if full != first.name {
+			first, second = second, first
+		}
+		Expect(full).To(Equal(first.name))
+		Expect(x.Spec.Epoch).To(BeEquivalentTo(6), "the same execution")
+		Expect(x.Spec.HostRef).To(HaveValue(Equal(second.ref)))
+		Expect(first.machines(ctx)).To(BeEmpty())
+		Expect(second.machines(ctx)).To(ConsistOf(string(x.UID)))
+		Expect(first.volumes.AttachmentIDs()).To(BeEmpty())
+		Expect(first.Calls()).To(ContainElements("Stage c-disk.8", "Unstage c-disk.8"))
+		Expect(m.fences(ctx)).To(BeEmpty())
+		Expect(m.answers).To(BeEmpty(), "the backend had the first host's word when it was asked for the second")
+
+		By("every version of the disk's grant: what a host may read is what carries its label")
+		now := m.volumeGrants(ctx)
+		Expect(now).To(HaveLen(1))
+		var seen []*runtimev1alpha1.VolumeAttachment
+		Eventually(func(g Gomega) {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = slices.Clone(versions)
+			g.Expect(seen).To(ContainElement(HaveField("ResourceVersion", now[0].ResourceVersion)))
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+		const none = ""
+		var steps []string
+		step := func(s string) {
+			if len(steps) == 0 || steps[len(steps)-1] != s {
+				steps = append(steps, s)
+			}
+		}
+		of := map[runtimev1alpha1.HostReference]string{first.ref: "A", second.ref: "B"}
+		credentials := map[string]string{}
+		for _, g := range seen {
+			if g.Spec.InstanceUID != x.UID {
+				continue
+			}
+			label, held, bound, authorized := none, none, none, none
+			for ref, h := range of {
+				if g.Labels[runtimev1alpha1.LabelHost] == ref.Name {
+					Expect(g.Annotations[runtimev1alpha1.AnnotationHostUID]).To(Equal(string(ref.UID)))
+					label = h
+				}
+				if binding.HeldFor(g, ref) {
+					held = h
+				}
+			}
+			if b := g.Status.HostBinding; b != nil {
+				bound = of[b.HostRef]
+			}
+			if a := g.Status.Authorization; a != nil {
+				authorized = of[a.HostRef]
+				Expect(a.Credential).NotTo(BeEmpty())
+				if had, ok := credentials[authorized]; ok {
+					Expect(string(a.Credential)).To(Equal(had))
+				}
+				credentials[authorized] = string(a.Credential)
+				Expect(label).To(BeElementOf(none, authorized), "a host may read another one's credential")
+			}
+			step(fmt.Sprintf("label=%s held=%s bound=%s authorized=%s", label, held, bound, authorized))
+		}
+		Expect(credentials).To(HaveLen(2))
+		Expect(credentials["A"]).NotTo(Equal(credentials["B"]))
+		GinkgoWriter.Println(strings.Join(steps, "\n"))
+		// The scheduler's label and the cell's end of the authorization go their own
+		// ways once A let go; whatever is between is checked above.
+		Expect(steps).To(ContainElements(
+			"label= held= bound= authorized=",
+			"label=A held=A bound= authorized=",
+			"label=A held=A bound=A authorized=",
+			"label=A held=A bound=A authorized=A",
+			"label= held= bound=A authorized=",
+			"label=B held=B bound=A authorized=",
+			"label=B held=B bound=B authorized=",
+			"label=B held=B bound=B authorized=B",
+		))
+		Expect(steps[len(steps)-4:]).To(Equal([]string{
+			"label= held= bound=A authorized=",
+			"label=B held=B bound=A authorized=",
+			"label=B held=B bound=B authorized=",
+			"label=B held=B bound=B authorized=B",
+		}))
 	})
 
 	// The execution is created again at an epoch that ran, and the backend
@@ -723,4 +827,43 @@ func everyWrite(run func(dies func(write int) bool) int) {
 	}
 	By("the leader changes after every write")
 	run(func(int) bool { return true })
+}
+
+// realCell is a cell, its authority run out, with its real scheduler and
+// controller manager, a delegated Machine, and two hosts whose real computelets run
+// on fake providers. comesTo plays the provider libraries until done. change, if
+// not nil, is called before the computelets start.
+func realCell(ctx context.Context, change func(*labMachine, []*executionHost)) (l *lab, m *labMachine, hosts []*executionHost, comesTo func(what string, done func() bool)) {
+	GinkgoHelper()
+	own := testenv.StartCell()
+	testenv.SetCellAuthority(ctx, clientFor(own.BrokerConfig()),
+		&runtimev1alpha1.CellAuthority{ValidUntil: &metav1.Time{Time: time.Now().Add(-time.Minute).Truncate(time.Second)}})
+	config := testenv.DefaultCellConfiguration()
+	config.HostGracePeriod.Duration = 5 * time.Second
+	testenv.SetCellConfiguration(ctx, cellAdmin(own), config)
+	for _, run := range []func(*testenv.Cell, *runtime.Scheme, testenv.CellProcessOptions) *testenv.Process{testenv.RunCellScheduler, testenv.RunCellControllerManager} {
+		p := run(own, testenv.CellScheme(), testenv.CellProcessOptions{})
+		DeferCleanup(p.Stop)
+	}
+	l = newLab(ctx, own, 0)
+	m = l.deliver(ctx)
+	hosts = []*executionHost{newExecutionHost(own, "p-one", "10.252.0.1"), newExecutionHost(own, "p-two", "10.252.0.2")}
+	if change != nil {
+		change(m, hosts)
+	}
+	for _, h := range hosts {
+		h.volumes.Authority, h.volumes.CheckCredential = m.volumes.Hosts, m.volumes.CheckCredential
+		h.start(ctx, l.admin)
+		DeferCleanup(func() { h.Stop() })
+	}
+	return l, m, hosts, func(what string, done func() bool) {
+		GinkgoHelper()
+		Eventually(func() bool {
+			l.check(ctx, m)
+			m.volumePass(ctx)
+			m.networkPass(ctx)
+			l.check(ctx, m)
+			return done()
+		}).WithTimeout(time.Minute).Should(BeTrue(), "%s%s", what, l.dump(ctx))
+	}
 }

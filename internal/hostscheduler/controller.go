@@ -866,21 +866,27 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 		if g.GetLabels()[runtimev1alpha1.LabelHost] == host.Name && g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(host.UID) {
 			continue
 		}
-		if _, ok := g.(*runtimev1alpha1.VolumeAttachment); ok && !g.GetDeletionTimestamp().IsZero() {
-			continue // it takes no finalizer any more, and so no host
+		if _, ok := g.(*runtimev1alpha1.VolumeAttachment); ok && (!g.GetDeletionTimestamp().IsZero() || !namesVolume(fresh, g.GetName())) {
+			// One being deleted takes no finalizer any more, and so no host.
+			// One that inst does not name yet would look like one that was
+			// taken from it, and its host would let go of it for good. The
+			// change of inst brings the next pass.
+			continue
 		}
 		if na, ok := g.(*runtimev1alpha1.NetworkAttachment); ok && !slots.Has(na.Name) {
 			// No NIC slot yet (G-label refuses it): growNICs first.
 			continue
-		}
-		if inst.Spec.Role == runtimev1alpha1.RoleExecution && !bindingRecorded(g, inst, host) {
-			continue // the record enqueues inst again (grantToInstance)
 		}
 		if err := r.Apply(ctx, hostLabel(g, host), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
 			return fmt.Errorf("labelling grant copy %s with host %s (%s): %w", g.GetName(), host.Name, host.UID, err)
 		}
 	}
 	return nil
+}
+
+// namesVolume reports whether inst has a volume of the grant copy called name.
+func namesVolume(inst *runtimev1alpha1.MachineInstance, name string) bool {
+	return slices.ContainsFunc(inst.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return v.AttachmentName == name })
 }
 
 // letGoOrphans drops the hold from every volume grant copy of the instance name
@@ -890,9 +896,9 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 // the copy only through its instance, and never lets go of it.
 //
 // This says nothing to the backend: if a host was authorized for the copy, the
-// backend goes on waiting for that host's statement. A copy of a central grant
-// never was, as the broker records its binding only while the instance of a held
-// copy is bound (the broker's volumeBinding).
+// backend goes on waiting for that host's statement. None was: the binding, which
+// goes before the authorization, is recorded only while the instance of a held copy
+// is bound (the broker's volumeBinding, celllifecycle's bindable for an execution).
 func (r *Reconciler) letGoOrphans(ctx context.Context, name types.NamespacedName, current types.UID) error {
 	vols := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, vols, client.InNamespace(name.Namespace)); err != nil {

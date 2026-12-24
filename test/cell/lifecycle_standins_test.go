@@ -36,12 +36,14 @@ import (
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/celllifecycle"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
+	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -504,7 +506,7 @@ func (m *labMachine) volumePass(ctx context.Context) {
 			if !controllerutil.ContainsFinalizer(g, storagev1alpha1.FinalizerVolumeProvider) || m.held(ctx, g) || m.forgetful {
 				continue
 			}
-			_, err := m.volumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Delegation: ref})
+			_, err := m.volumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Delegation: ref, Statements: volumeprovider.Statements(g)})
 			Expect(over(err)).To(BeTrue(), "%v", err)
 			Expect(applyutil.DropFinalizer(ctx, m.pool, m.admin, g, storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
 			continue
@@ -517,10 +519,10 @@ func (m *labMachine) volumePass(ctx context.Context) {
 		} else {
 			meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady})
 			g.Status.Phase, g.Status.Context = runtimev1alpha1.GrantPhaseReady, fakes.VolumeContext(volume)
-			if b := g.Status.HostBinding; b != nil {
+			if b := g.Status.HostBinding; b != nil && m.held(ctx, g) && binding.HeldFor(g, b.HostRef) {
 				answer, err := m.volumes.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch,
-					Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)},
-					CellUid: "cell-uid", InstanceUid: string(b.InstanceUID), MachineEpoch: b.MachineEpoch, BindingRevision: b.Revision, Delegation: ref})
+					Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, Addresses: m.addressOf(ctx, b.HostRef),
+					CellUid: "cell-uid", InstanceUid: string(b.InstanceUID), MachineEpoch: b.MachineEpoch, BindingRevision: b.Revision, Delegation: ref, Statements: volumeprovider.Statements(g)})
 				if err != nil {
 					g.Status.Authorization = nil
 					meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionAuthorized, err))
@@ -555,6 +557,19 @@ func (m *labMachine) volumePass(ctx context.Context) {
 		}
 		m.enforced(ctx, m.pool, f, ssd)
 	}
+}
+
+// addressOf is the address the clients of host connect from, the first it
+// reported. The others may be shared, and no Fence names those.
+func (m *labMachine) addressOf(ctx context.Context, host runtimev1alpha1.HostReference) []string {
+	GinkgoHelper()
+	obj := &runtimev1alpha1.Host{}
+	if err := m.admin.Get(ctx, client.ObjectKey{Name: host.Name}, obj); apierrors.IsNotFound(err) || err == nil && (obj.UID != host.UID || len(obj.Status.Addresses) == 0) {
+		return nil
+	} else {
+		Expect(err).NotTo(HaveOccurred())
+	}
+	return obj.Status.Addresses[:1]
 }
 
 // networkPass is the network library's: it commits, withdraws, fences, and
@@ -677,8 +692,8 @@ func (m *labMachine) enforced(ctx context.Context, c client.Client, f *runtimev1
 }
 
 // schedule is the host scheduler's: it binds an execution whose grants are
-// Ready to a host that is there, and labels its grants once they show the
-// binding.
+// Ready to a host that is there, and labels the grants it names, the volumes' with the
+// computelet's hold.
 func (l *lab) schedule(ctx context.Context, m *labMachine) {
 	GinkgoHelper()
 	asg := m.assignment(ctx)
@@ -705,10 +720,13 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 			}
 			continue
 		}
-		for _, g := range grants {
-			if g.binding != nil && g.binding.HostRef == *x.Spec.HostRef && g.GetLabels()[runtimev1alpha1.LabelHost] == "" && g.GetDeletionTimestamp().IsZero() {
+		for name, g := range grants {
+			if namedBy(x, name) && g.GetLabels()[runtimev1alpha1.LabelHost] == "" && g.GetDeletionTimestamp().IsZero() {
 				g.GetLabels()[runtimev1alpha1.LabelHost] = x.Spec.HostRef.Name
 				g.SetAnnotations(testenv.HostUIDAnnotation(x))
+				if _, volume := g.Object.(*runtimev1alpha1.VolumeAttachment); volume {
+					controllerutil.AddFinalizer(g.Object, runtimev1alpha1.FinalizerComputelet)
+				}
 				Expect(l.admin.Update(ctx, g.Object)).To(Succeed())
 			}
 		}
@@ -811,9 +829,11 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 			l.letGo(ctx, h, x)
 			continue
 		}
+		if !controllerutil.ContainsFinalizer(x, runtimev1alpha1.FinalizerComputelet) {
+			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
+		}
 		vm := h.vms[x.UID]
 		if vm == nil && l.usable(ctx, x, grants) && !slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool { return !g.of(h) }) {
-			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
 			vm = &labVM{m: m, epoch: x.Spec.Epoch}
 			h.vms[x.UID] = vm
 		}
@@ -827,7 +847,7 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 			case !namedBy(x, name):
 				l.letGo(ctx, h, g.Object)
 				continue
-			case controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerComputelet):
+			case controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerComputelet) && g.of(h):
 			case g.ready && g.of(h) && g.GetDeletionTimestamp().IsZero():
 				Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), g.Object)).To(Succeed())
 			default:

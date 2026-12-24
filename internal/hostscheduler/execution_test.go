@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -20,6 +19,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 )
 
 // placeable is the execution web.e6 of the assignment web.e5, with what it is
@@ -201,33 +201,49 @@ func TestCurrentExecution(t *testing.T) {
 	}
 }
 
-// TestAGrantIsLabelledAfterItsBinding: an execution's grant gets the label of
-// its host, which shows it to that host, only once the cell recorded this
-// binding on it.
-func TestAGrantIsLabelledAfterItsBinding(t *testing.T) {
+// TestAHostHoldsWhatItsInstanceNames: a volume grant that the instance does not
+// name yet is held by nobody. To its host it would be one that was taken away,
+// which it lets go of for good.
+func TestAHostHoldsWhatItsInstanceNames(t *testing.T) {
+	p := newPlaceable()
 	host := runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid"}
-	bound := runtimev1alpha1.HostBinding{Revision: 1, HostRef: host, InstanceUID: "x-uid", MachineEpoch: 6}
-	for name, tc := range map[string]struct {
-		change func(*runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding
-		want   bool
-	}{
-		"recorded":            {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { return b }, true},
-		"not recorded":        {func(*runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { return nil }, false},
-		"another host's":      {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { b.HostRef.UID = "h2-uid"; return b }, false},
-		"another execution's": {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { b.InstanceUID = "before"; return b }, false},
-		"another epoch's":     {func(b *runtimev1alpha1.HostBinding) *runtimev1alpha1.HostBinding { b.MachineEpoch = 5; return b }, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := newPlaceable()
-			p.disk.Status.HostBinding, p.eth0.Status.HostBinding = tc.change(bound.DeepCopy()), tc.change(bound.DeepCopy())
-			for _, g := range []client.Object{p.disk, p.eth0} {
-				if got := bindingRecorded(g, p.x, host); got != tc.want {
-					t.Errorf("%s: %t, want %t", g.GetName(), got, tc.want)
-				}
-			}
-		})
+	p.x.Spec.HostRef = &host
+	c := p.stored(t, nil)
+	added := p.disk.DeepCopy()
+	added.Name, added.UID, added.ResourceVersion, added.Spec.Volume = "web.e6.data", "x-data", "", "data"
+	if err := c.Create(t.Context(), added); err != nil {
+		t.Fatal(err)
 	}
-	if bindingRecorded(&corev1.Pod{}, newPlaceable().x, host) {
-		t.Error("an object that is no grant has a binding")
+	r := &Reconciler{Client: c}
+	held := func() string {
+		t.Helper()
+		if err := r.labelGrants(t.Context(), p.x, host, nil); err != nil {
+			t.Fatal(err)
+		}
+		list := &runtimev1alpha1.VolumeAttachmentList{}
+		if err := c.List(t.Context(), list); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for i := range list.Items {
+			if binding.HeldFor(&list.Items[i], host) {
+				out = append(out, list.Items[i].Name)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	if got := held(); got != "web.e6.disk" {
+		t.Fatalf("the host holds %q, want the disk only", got)
+	}
+	x := &runtimev1alpha1.MachineInstance{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(p.x), x); err != nil {
+		t.Fatal(err)
+	}
+	x.Spec.Volumes = append(x.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: added.Name})
+	if err := c.Update(t.Context(), x); err != nil {
+		t.Fatal(err)
+	}
+	if got := held(); got != "web.e6.data web.e6.disk" {
+		t.Fatalf("the host holds %q, want both once the instance names them", got)
 	}
 }

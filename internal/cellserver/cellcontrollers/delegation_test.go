@@ -118,12 +118,21 @@ func hostBinding(revision int64, h string) *runtimeapi.HostBinding {
 	return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: h, UID: types.UID("h-" + h)}, InstanceUID: "x2", MachineEpoch: 2}
 }
 
-// authorized is volExecution with an authorization of revision 1, on host a.
+// authorized is volExecution with an authorization of revision 1, on host a, which
+// holds it.
 func authorized() *runtimeapi.VolumeAttachment {
 	g := volExecution()
+	g.Finalizers = append(g.Finalizers, runtimev1alpha1.FinalizerComputelet)
+	g.Labels[runtimev1alpha1.LabelHost] = "a"
+	metav1.SetMetaDataAnnotation(&g.ObjectMeta, runtimev1alpha1.AnnotationHostUID, "h-a")
 	g.Status.HostBinding = hostBinding(1, "a")
 	g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: 1, HostRef: g.Status.HostBinding.HostRef}
 	return g
+}
+
+// letGo is g without the hold of its host, which the label may outlive.
+func letGo(g *runtimeapi.VolumeAttachment) *runtimeapi.VolumeAttachment {
+	return with(g, without[*runtimeapi.VolumeAttachment](runtimev1alpha1.FinalizerComputelet))
 }
 
 // TestBrokerDelegation: of a delegated Machine the broker delivers copies
@@ -305,6 +314,7 @@ func TestManagerDelegation(t *testing.T) {
 			g.Status.HostBinding, g.Status.Authorization = hostBinding(2, "b"), nil
 		}), authorized()), true},
 		{"an authorization of the current binding goes", update(m, "status", with(authorized(), func(g *runtimeapi.VolumeAttachment) { g.Status.Authorization = nil }), authorized()), false},
+		{"an authorization of a host that let go goes", update(m, "status", with(letGo(authorized()), func(g *runtimeapi.VolumeAttachment) { g.Status.Authorization = nil }), letGo(authorized())), true},
 		{"its own authorization", update(m, "status", authorized(), with(authorized(), func(g *runtimeapi.VolumeAttachment) { g.Status.Authorization = nil })), false},
 		{"a grant's phase", update(m, "status", with(volExecution(), func(g *runtimeapi.VolumeAttachment) { g.Status.Phase = "Pending" }), volExecution()), false},
 		{"an interface's binding", update(m, "status", with(netExecution(), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = &runtimeapi.NetworkBinding{Epoch: 2} }), netExecution()), false},

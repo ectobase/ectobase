@@ -130,6 +130,18 @@ var _ = Describe("host scheduler", func() {
 		return inst
 	}
 
+	// withVolume has inst name volume, whose grant copy is called grant: a host
+	// holds no other.
+	withVolume := func(inst *runtimev1alpha1.MachineInstance, volume, grant string) {
+		Eventually(func() error {
+			if err := pool.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+				return err
+			}
+			inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: volume, AttachmentName: grant})
+			return pool.Update(ctx, inst)
+		}).Should(Succeed())
+	}
+
 	// newGrant creates inst's eth0 grant copy at epoch, in phase, owned by
 	// inst as the broker owns the copies it delivers (PluginUsage counts
 	// only those).
@@ -1051,6 +1063,7 @@ var _ = Describe("host scheduler", func() {
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 
 		By("a second grant copy, delivered later")
+		withVolume(inst, "root", "web.root")
 		late := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
@@ -1136,7 +1149,7 @@ var _ = Describe("host scheduler", func() {
 		inst := newInstance("web", "1", "1Gi")
 		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		withVolume(inst, "root", "root")
 		volume := func(name string) *runtimev1alpha1.VolumeAttachment {
 			va := &runtimev1alpha1.VolumeAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, OwnerReferences: []metav1.OwnerReference{{

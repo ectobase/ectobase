@@ -153,7 +153,8 @@ func machineOf(instance string) string {
 
 // read reads the state of the assignment key. The record is read after the
 // grants: an entry is written before its grant, so a grant without an entry
-// in the later read has none (M5 contracts, 2.5, rule 9).
+// in the later read has none (M5 contracts, 2.5, rule 9). The executions are read
+// after the grants too (see bindable).
 func (r *Reconciler) read(ctx context.Context, key types.NamespacedName) (*state, error) {
 	s := &state{key: key}
 	of := []client.ListOption{client.InNamespace(key.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachine: machineOf(key.Name)}}

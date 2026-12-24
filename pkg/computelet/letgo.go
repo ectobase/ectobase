@@ -54,9 +54,11 @@ func boundHere(va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostInca
 // staged under them. Holding it would hold it forever.
 //
 // Without a binding to host nothing was ever authorized here, and there is
-// nothing to say, once that is known: an execution's grant is labelled only
-// after its binding, and the broker brings the last binding of any other before
-// it deletes the copy. Until then it is errBindingPending.
+// nothing to say, once that is known: the broker brings the last binding of a
+// copy before it deletes that. Until then it is errBindingPending. An execution's
+// grant is no copy, and shows its binding itself: whoever writes first, the cell
+// the binding or this host its letting go, has the other refused (see
+// releaseVolume).
 func (r *instanceReconciler) letGo(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostIncarnation) (*corev1alpha1.SignedStatement, error) {
 	req, err := UnstageRequest(va, host)
 	if errors.Is(err, ErrInvalid) {
@@ -118,13 +120,22 @@ func (r *instanceReconciler) unstagePlugins(va *runtimev1alpha1.VolumeAttachment
 
 // releaseVolume lets go of the volume grant copy va, which nothing on the host
 // uses any more, and drops the computelet's finalizer from it, in one write with
-// what its plugin said. Said once for a binding, it is not asked again.
+// what its plugin said. Said once for a binding, it is not asked again. An
+// execution's grant without a binding to this host is let go only as it was read:
+// if the binding came meanwhile, it is errBindingPending, and the next pass says
+// how the host let go.
 func (r *instanceReconciler) releaseVolume(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostIncarnation) error {
 	opts, err := r.saying(ctx, va, host)
 	if err != nil {
 		return err
 	}
-	if err := applyutil.DropFinalizer(ctx, r.Client, r.reader, va, runtimev1alpha1.FinalizerComputelet, opts...); err != nil {
+	if va.Spec.AssignmentRef != nil && boundHere(va, host) == 0 {
+		opts = append(opts, applyutil.IfUnchanged())
+	}
+	switch err := applyutil.DropFinalizer(ctx, r.Client, r.reader, va, runtimev1alpha1.FinalizerComputelet, opts...); {
+	case errors.Is(err, applyutil.ErrChanged):
+		return fmt.Errorf("%w: %w", errBindingPending, err)
+	case err != nil:
 		return fmt.Errorf("releasing the volume grant copy %s: %w", va.Name, err)
 	}
 	return nil

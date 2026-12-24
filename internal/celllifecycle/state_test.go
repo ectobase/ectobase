@@ -6,6 +6,7 @@ package celllifecycle
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
@@ -206,10 +208,13 @@ func TestNothingStartsWhileTheDelegationIsPrepared(t *testing.T) {
 // next one, so that nobody takes it for the new binding's.
 func TestAnAuthorizationGoesWithItsBinding(t *testing.T) {
 	g := executionGrant(6, "base")
+	heldOnH(g)
+	x := execution(6)
+	x.Finalizers = append(x.Finalizers, runtimev1alpha1.FinalizerComputelet)
 	earlier := runtimev1alpha1.HostReference{Name: "h", UID: "uid-earlier-h"}
 	g.Status.HostBinding = &runtimev1alpha1.HostBinding{InstanceUID: "uid-web.e6", MachineEpoch: 6, HostRef: earlier, Revision: 3}
 	g.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 3, HostRef: earlier}
-	r := reconciler(assignment(6), base(), execution(6), g, host(false))
+	r := reconciler(assignment(6), base(), x, g, host(false))
 	pass(t, r)
 	got := &runtimev1alpha1.VolumeAttachment{}
 	if err := r.Get(context.Background(), client.ObjectKeyFromObject(g), got); err != nil {
@@ -220,6 +225,110 @@ func TestAnAuthorizationGoesWithItsBinding(t *testing.T) {
 	}
 	if got.Status.Authorization != nil {
 		t.Errorf("the authorization of revision 3 is still there: %+v", got.Status.Authorization)
+	}
+}
+
+// TestTheAuthorizationOfAHostThatLetGoGoes: a grant that carries what another host
+// was given takes no label of the next one, and without the label no binding is
+// recorded. So it goes on its own first, and not while that host holds the grant.
+func TestTheAuthorizationOfAHostThatLetGoGoes(t *testing.T) {
+	earlier := runtimev1alpha1.HostReference{Name: "h0", UID: "uid-h0"}
+	for name, held := range map[string]bool{"let go": false, "held": true} {
+		t.Run(name, func(t *testing.T) {
+			g, x := executionGrant(6, "base"), execution(6)
+			g.Status.HostBinding = &runtimev1alpha1.HostBinding{InstanceUID: "uid-web.e6", MachineEpoch: 6, HostRef: earlier, Revision: 1}
+			g.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: earlier}
+			if held {
+				heldOnH(g)
+				g.Labels[runtimev1alpha1.LabelHost], g.Annotations[runtimev1alpha1.AnnotationHostUID] = earlier.Name, string(earlier.UID)
+			}
+			r := reconciler(assignment(6), base(), x, g, host(false))
+			pass(t, r)
+			got := &runtimev1alpha1.VolumeAttachment{}
+			if err := r.Get(context.Background(), client.ObjectKeyFromObject(g), got); err != nil {
+				t.Fatal(err)
+			}
+			if b := got.Status.HostBinding; b.Revision != 1 || b.HostRef != earlier {
+				t.Errorf("binding %+v, want the last one", b)
+			}
+			if there := got.Status.Authorization != nil; there != held {
+				t.Errorf("the authorization is there: %t, want %t", there, held)
+			}
+		})
+	}
+}
+
+// heldOnH makes g held for the host h, as the host scheduler does.
+func heldOnH(g *runtimev1alpha1.VolumeAttachment) {
+	g.Finalizers = append(g.Finalizers, runtimev1alpha1.FinalizerComputelet)
+	g.Labels[runtimev1alpha1.LabelHost] = "h"
+	g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "uid-h"}
+}
+
+// A volume's binding is recorded only while its host holds both the grant and the
+// execution, and so sees the grant when it lets the execution go: the backend may
+// wait for the host's word from the binding on.
+func TestAVolumeIsBoundOnlyOnceItsHostHoldsIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		grant func(*runtimev1alpha1.VolumeAttachment)
+		x     func(*runtimev1alpha1.MachineInstance)
+		// meanwhile is what the host does to the grant right before the write.
+		meanwhile func(*runtimev1alpha1.VolumeAttachment)
+		want      bool
+	}{
+		"held":         {want: true},
+		"not held yet": {grant: func(g *runtimev1alpha1.VolumeAttachment) { *g = *executionGrant(6, "base") }},
+		"held by another": {grant: func(g *runtimev1alpha1.VolumeAttachment) {
+			g.Annotations[runtimev1alpha1.AnnotationHostUID] = "uid-earlier-h"
+		}},
+		"the execution is not held": {x: func(x *runtimev1alpha1.MachineInstance) { x.Finalizers = nil }},
+		"the execution is rejected": {x: func(x *runtimev1alpha1.MachineInstance) {
+			x.Status.Host = "h"
+			x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit}}
+		}},
+		"the execution is leaving": {x: func(x *runtimev1alpha1.MachineInstance) { x.DeletionTimestamp = &metav1.Time{Time: time.Now()} }},
+		"let go meanwhile": {meanwhile: func(g *runtimev1alpha1.VolumeAttachment) {
+			g.Finalizers = slices.DeleteFunc(g.Finalizers, func(f string) bool { return f == runtimev1alpha1.FinalizerComputelet })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, x := executionGrant(6, "base"), execution(6)
+			heldOnH(g)
+			x.Finalizers = append(x.Finalizers, runtimev1alpha1.FinalizerComputelet)
+			if tc.grant != nil {
+				tc.grant(g)
+			}
+			if tc.x != nil {
+				tc.x(x)
+			}
+			r := reconciler(assignment(6), base(), x, g, host(false))
+			host := r.Client
+			r.Client = interceptor.NewClient(host.(client.WithWatch), interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if _, ok := obj.(*runtimev1alpha1.VolumeAttachment); ok && tc.meanwhile != nil {
+						now := &runtimev1alpha1.VolumeAttachment{}
+						if err := c.Get(ctx, client.ObjectKeyFromObject(obj), now); err != nil {
+							return err
+						}
+						tc.meanwhile(now)
+						if err := c.Update(ctx, now); err != nil {
+							return err
+						}
+						tc.meanwhile = nil
+					}
+					return c.SubResource(sub).Update(ctx, obj, opts...)
+				},
+			})
+			pass(t, r)
+			pass(t, r)
+			got := &runtimev1alpha1.VolumeAttachment{}
+			if err := r.Get(context.Background(), client.ObjectKeyFromObject(g), got); err != nil {
+				t.Fatal(err)
+			}
+			if b := got.Status.HostBinding; (b != nil) != tc.want {
+				t.Errorf("binding %+v, want one: %v", b, tc.want)
+			}
+		})
 	}
 }
 

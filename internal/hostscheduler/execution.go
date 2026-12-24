@@ -71,21 +71,6 @@ func uncached[V, T any, P interface {
 	}
 }
 
-// bindingRecorded: the cell recorded execution inst's binding to host on its
-// grant g (status.hostBinding). The host label follows it, never precedes it:
-// the host must not see a grant with the authorization of another binding. The
-// cache does for it: an execution is bound to one incarnation at most once.
-func bindingRecorded(g client.Object, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) bool {
-	var b *runtimev1alpha1.HostBinding
-	switch g := g.(type) {
-	case *runtimev1alpha1.NetworkAttachment:
-		b = g.Status.HostBinding
-	case *runtimev1alpha1.VolumeAttachment:
-		b = g.Status.HostBinding
-	}
-	return b != nil && b.HostRef == host && b.InstanceUID == inst.UID && b.MachineEpoch == inst.Spec.Epoch
-}
-
 // currentExecution is the request for the execution an assignment's copy
 // records as its current one: a change of the copy (its phase, the record)
 // decides whether that is placed.
