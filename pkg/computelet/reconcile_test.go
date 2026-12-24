@@ -987,27 +987,27 @@ func TestAnUnreadableMachineDoesNotKeepARemovedInterface(t *testing.T) {
 }
 
 // The guest's memory goes on only with the disks it knows, no more and no
-// fewer.
+// fewer, and of a name only the attachment it has.
 func TestDisksDiffer(t *testing.T) {
-	for _, tt := range []struct {
-		named, has []string
-		differ     bool
+	disk := func(name, attachment string) *machinev1alpha1.Volume {
+		return &machinev1alpha1.Volume{Name: name, AttachmentId: attachment}
+	}
+	root, data := disk("root", "r1"), disk("data", "d1")
+	for name, tt := range map[string]struct {
+		named, has []*machinev1alpha1.Volume
+		differ     string
 	}{
-		{[]string{"root", "data"}, []string{"data", "root"}, false},
-		{nil, nil, false},
-		{[]string{"root", "data"}, []string{"root"}, true},
-		{[]string{"root"}, []string{"root", "data"}, true},
-		{[]string{"root", "logs"}, []string{"root", "data"}, true},
+		"the same":                      {named: []*machinev1alpha1.Volume{root, data}, has: []*machinev1alpha1.Volume{data, root}},
+		"none":                          {},
+		"one fewer":                     {[]*machinev1alpha1.Volume{root, data}, []*machinev1alpha1.Volume{root}, "has the disks [root (r1)], and its target would have [data (d1) root (r1)]"},
+		"one more":                      {[]*machinev1alpha1.Volume{root}, []*machinev1alpha1.Volume{root, data}, "has the disks [data (d1) root (r1)], and"},
+		"another name":                  {[]*machinev1alpha1.Volume{root, disk("logs", "d1")}, []*machinev1alpha1.Volume{root, data}, "would have [logs (d1) root (r1)]"},
+		"another attachment":            {[]*machinev1alpha1.Volume{root, disk("data", "d2")}, []*machinev1alpha1.Volume{root, data}, "has the disks [data (d1) root (r1)], and its target would have [data (d2) root (r1)]"},
+		"an attachment, not a scratch":  {[]*machinev1alpha1.Volume{root, disk("data", "")}, []*machinev1alpha1.Volume{root, data}, "would have [data root (r1)]"},
+		"an attachment it does not say": {named: []*machinev1alpha1.Volume{root, data}, has: []*machinev1alpha1.Volume{disk("root", ""), data}},
 	} {
-		inst, machine := &runtimev1alpha1.MachineInstance{}, &machinev1alpha1.Machine{}
-		for _, n := range tt.named {
-			inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: n})
-		}
-		for _, n := range tt.has {
-			machine.Volumes = append(machine.Volumes, &machinev1alpha1.Volume{Name: n})
-		}
-		if got := disksDiffer(inst, machine); (got != "") != tt.differ {
-			t.Errorf("named %v, has %v: %q", tt.named, tt.has, got)
+		if got := disksDiffer(tt.named, &machinev1alpha1.Machine{Volumes: tt.has}); (got != "") != (tt.differ != "") || !strings.Contains(got, tt.differ) {
+			t.Errorf("%s: %q, want %q", name, got, tt.differ)
 		}
 	}
 }
@@ -1032,7 +1032,7 @@ func TestAGuestThatLacksADiskSaysSoAndDoesNotMigrateLive(t *testing.T) {
 	}
 	report, _ := h.migrationReport()
 	if report == nil || *report.Phase != runtimev1alpha1.InstanceMigrationFailed || report.Durable == nil || !*report.Durable || report.TransferStarted != nil ||
-		!strings.Contains(*report.Message, "the guest has the disks [root], and its target would have [data root]") {
+		!strings.Contains(*report.Message, "the guest has the disks [root (cv-web-root)], and its target would have [data (cv-web-data) root (cv-web-root)]") {
 		t.Errorf("migration report %+v, want it refused for good, before any transfer", report)
 	}
 }

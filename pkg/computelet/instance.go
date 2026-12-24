@@ -256,7 +256,11 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.setPlugins(ctx, inst, append(gone, kept...)); err != nil {
 		return ctrl.Result{}, err
 	}
-	report, migrateErr := r.migrateSource(ctx, inst, machine)
+	volumes, err := Volumes(inst, vols)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	report, migrateErr := r.migrateSource(ctx, inst, machine, volumes)
 	report = withDurableWrites(report, inst.Status.Migration, machine)
 	if res, ok := lagging(migrateErr, r.resync); ok {
 		return res, nil
@@ -315,10 +319,6 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	if still {
 		return ctrl.Result{RequeueAfter: again}, nil
-	}
-	volumes, err := Volumes(inst, vols)
-	if err != nil {
-		return ctrl.Result{}, err
 	}
 	ready := ReadyFor(inst.Spec.Power, state)
 	if lacks := lacking(machine, volumes); state == runtimev1alpha1.InstanceStateRunning && ready.Status == metav1.ConditionTrue && len(lacks) > 0 {

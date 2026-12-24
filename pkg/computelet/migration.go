@@ -4,9 +4,12 @@
 package computelet
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -440,8 +442,8 @@ func Migrating(inst *runtimev1alpha1.MachineInstance) bool {
 }
 
 // migrateSource drives the source side of a live migration of inst, whose
-// machine, as realize observed it, is machine (migration spec §4, [af]
-// §4.22.1). Every Migrate and CancelMigration names an attempt, and is
+// machine, as realize observed it, is machine and whose volumes are volumes
+// (migration spec §4, [af] §4.22.1). Every Migrate and CancelMigration names an attempt, and is
 // journalled (see Journal):
 //   - a target endpoint the machine does not migrate to as its attempt yet:
 //     Migrate, which is idempotent per attempt. An attempt is never started
@@ -462,7 +464,7 @@ func Migrating(inst *runtimev1alpha1.MachineInstance) bool {
 // without a report to retry with backoff, and with one, the Failed report
 // of a Migrate answered STALE_EPOCH or FENCED, for fail to report
 // Superseded once the report is written.
-func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) (*runtimev1alpha1.InstanceMigrationStatus, error) {
+func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, volumes []*machinev1alpha1.Volume) (*runtimev1alpha1.InstanceMigrationStatus, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
 		return inst.Status.Migration, nil // realize found it valid; nothing ran under another ref
@@ -501,7 +503,7 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		if why := r.eps.LiveMigrationRefusal(); why != "" {
 			return nil, fmt.Errorf("refusing to migrate to %s as attempt %s: %s", endpoint, attempt, why)
 		}
-		st, report, err := r.migrate(ctx, ref, attempt, endpoint, disksDiffer(inst, machine))
+		st, report, err := r.migrate(ctx, ref, attempt, endpoint, disksDiffer(volumes, machine))
 		if err != nil || report != nil {
 			return report, err
 		}
@@ -519,21 +521,33 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 	return inst.Status.Migration, nil
 }
 
-// disksDiffer says how the disks machine has differ from the volumes its
-// instance names, which the target of a migration has; "" if they do not. The
-// guest's memory knows the disks machine has, so it goes on only with those.
-func disksDiffer(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) string {
-	want, has := sets.New[string](), sets.New[string]()
-	for _, v := range inst.Spec.Volumes {
-		want.Insert(v.Name)
+// disksDiffer says how the disks machine has differ from volumes, those its
+// instance names and the target of a migration has; "" if they do not. A disk is
+// a name and, where machine says it, an attachment. The guest's memory knows the
+// disks machine has, so it goes on only with those.
+func disksDiffer(volumes []*machinev1alpha1.Volume, machine *machinev1alpha1.Machine) string {
+	want, has := map[string]string{}, map[string]string{}
+	for _, v := range volumes {
+		want[v.GetName()] = v.GetAttachmentId()
 	}
 	for _, v := range machine.GetVolumes() {
-		has.Insert(v.GetName())
+		has[v.GetName()] = cmp.Or(v.GetAttachmentId(), want[v.GetName()])
 	}
-	if want.Equal(has) {
+	if maps.Equal(want, has) {
 		return ""
 	}
-	return fmt.Sprintf("the guest has the disks [%s], and its target would have [%s]", strings.Join(sets.List(has), " "), strings.Join(sets.List(want), " "))
+	disks := func(of map[string]string) string {
+		var out []string
+		for _, name := range slices.Sorted(maps.Keys(of)) {
+			disk := name
+			if of[name] != "" {
+				disk += " (" + of[name] + ")"
+			}
+			out = append(out, disk)
+		}
+		return strings.Join(out, " ")
+	}
+	return fmt.Sprintf("the guest has the disks [%s], and its target would have [%s]", disks(has), disks(want))
 }
 
 // migrate calls Migrate of attempt to endpoint, journalled, and returns the
