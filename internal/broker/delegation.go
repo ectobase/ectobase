@@ -295,9 +295,11 @@ func (r *Reconciler) deleteGrantCopy(ctx context.Context, copied client.Object) 
 //
 // So none may be recorded later. An original being deleted takes none: the
 // binding is written on condition that the grant did not change. Another, whose
-// instance was replaced, could take one from a broker that no longer leads. Its
-// grant would then wait for a word that never comes, and an operator: nothing is
-// written twice for it.
+// instance was replaced, could take one from a broker that lost its lead after it
+// read the copy held (volumeBinding), and writes only now. No host ever has the
+// volume by that binding, but its grant waits for a host's word that never comes,
+// until an operator fences it (docs/operations.md, "A volume that its last host
+// did not let go of"). It never lets two hosts write.
 func (r *Reconciler) deliverLastBinding(ctx context.Context, copied *runtimev1alpha1.VolumeAttachment) error {
 	if isBaseGrant(copied) {
 		return nil // no host ever has it

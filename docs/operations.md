@@ -290,6 +290,42 @@ causes clear on their own:
 
 A Machine that runs keeps its volumes, whatever the condition says.
 
+### A volume that its last host did not let go of
+
+A storage backend that needs its hosts' word (see "Release statements" in
+[deployment.md](deployment.md)) connects a volume to the next host, and lets a
+grant go, only once the last host said that it let go. Until then a condition of
+the central grant is False and names the host: `Authorized` on the grant that
+waits for the volume, `Ready` on the grant that is being released. Its reason is
+one of:
+
+- **`ReleaseRequired`**: the host has not said it yet. It says so by itself once
+  its computelet and its volume plugin run and the storage answers.
+- **`ReleaseUnsure`**: the host let go, but writes that the guest was told are
+  done may be missing in the volume.
+
+No time ends this wait. If the host does not come back, or you accept
+`ReleaseUnsure`, order the recovery of the Machine's current epoch:
+
+```sh
+kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
+```
+
+It fences the epoch at the storage, and the Machine starts again on the next one.
+A Machine that is deleted already, or a volume that was detached from a running
+Machine, has no such order yet.
+
+Two cases never end by themselves, and need the order although the host is
+healthy:
+
+- The grant names a host that never held its copy (`status.hostBinding`, with no
+  such copy in the cell). A broker that had lost its election can record a binding
+  after the copy it was for was replaced. No host had the volume by it.
+- The backend refuses the statement because the plugin's certificate expired
+  before the backend read it. A host writes its statement once and cannot repeat
+  it. Keep the certificates of volume plugins valid for longer than the longest
+  outage of central or of a backend.
+
 A Machine that central has not placed yet shows an outage of the storage in
 `VolumesReady=False` instead, naming the volume and the VolumePool:
 
