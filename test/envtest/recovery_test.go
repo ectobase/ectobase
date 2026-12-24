@@ -464,7 +464,6 @@ var _ = Describe("recovery", func() {
 		m = waitRunning(m, 2)
 		expectReleased(m, 1, 2)
 		expectNothingFenced(m, vol, 2)
-		Expect(network.Fenced()).NotTo(ContainElement(HaveField("Subject.MachineId", string(m.UID))), "the network backend was asked to fence nothing of the Machine")
 		expectRoute(m, 2)
 		route, _ := routeOf(m)
 		Expect(route.Binding).NotTo(Equal("rebound"), "the new epoch is committed on its own binding")

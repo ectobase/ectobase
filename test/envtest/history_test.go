@@ -152,7 +152,16 @@ func expectReleased(m *computev1alpha1.Machine, from, next int64) {
 		}
 		g.Expect(past.of(g, &runtimev1alpha1.MachineInstance{}, at(from)).deleted).NotTo(BeZero(), "the instance of epoch %d is still there", from)
 	}).Should(Succeed())
-	Expect(past.of(Default, &runtimev1alpha1.Fence{}, at(from)).created).To(BeZero(), "epoch %d was fenced; its host is alive and let go", from)
+	expectNoFence(m, from)
+}
+
+// expectNoFence checks that the epoch of m never had a Fence. The history may
+// not show the latest one yet, so central is read too.
+func expectNoFence(m *computev1alpha1.Machine, epoch int64) {
+	GinkgoHelper()
+	at := client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, epoch)}
+	Expect(central.Get(context.Background(), at, &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "epoch %d is fenced", epoch)
+	Expect(past.of(Default, &runtimev1alpha1.Fence{}, at).created).To(BeZero(), "epoch %d was fenced", epoch)
 }
 
 // volumeGrants is how many volumes of m have a grant.
@@ -167,15 +176,15 @@ func volumeGrants(m *computev1alpha1.Machine) int {
 }
 
 // expectNothingFenced checks that nothing of m, whose epochs so far are those up
-// to epoch, was ever fenced, and that the storage backend was asked for no Fence
-// of vol, m's volume, and excludes nobody from it: a planned move leaves nothing
-// behind.
+// to epoch, was ever fenced, that neither backend was asked for a Fence, of vol,
+// m's volume, or of an interface of m, and that nobody is excluded from vol: a
+// planned move leaves nothing behind.
 func expectNothingFenced(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, epoch int64) {
 	GinkgoHelper()
 	for e := int64(1); e <= epoch; e++ {
-		at := client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, e)}
-		Expect(past.of(Default, &runtimev1alpha1.Fence{}, at).created).To(BeZero(), "epoch %d was fenced", e)
+		expectNoFence(m, e)
 	}
+	Expect(network.Fenced()).NotTo(ContainElement(HaveField("Subject.MachineId", string(m.UID))), "the network backend was asked to fence the Machine")
 	Expect(storage.Backend.FencedUpTo(string(vol.UID))).To(BeZero(), "the backend was asked to fence the volume")
 	Expect(storage.Backend.Exclusions(string(vol.UID))).To(BeEmpty(), "the backend excludes a client of the volume")
 }
