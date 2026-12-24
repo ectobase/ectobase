@@ -136,7 +136,7 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass | 4,630 | < 1 s |
 | `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
 | `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
-| `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | not completed: 503,664,494 distinct states without a violation, stopped by a full disk | 39,328,467 were left in the queue | 3 h 2 min |
+| `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | not run in full: 503,664,494 distinct states without a violation, stopped by a full disk | 39,328,467 were left in the queue | 3 h 2 min |
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
 | `HostRejoinCopies` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; an operator may remove a block; every command ever sent to the backend may take effect again at any later step | pass | 1,049,112 | 9 s |
@@ -145,9 +145,9 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HostRejoinLive` | quick | one attachment, and all of this together; liveness | pass | 88,192 | 11 s |
 | `HostRejoinForgets` | quick | the same after a restore of the cell, for a volume under a name that the cell forgot | fails `ClosedAlways` as expected (R10): it waits for its host, or for an operator | 88,192 | 3 s |
 | `HostRejoinLift` | quick | the design before: the host keeps its name, and the blocks are lifted at the rejoin | fails (R8) | 24,077 (to the violation) | 1 s |
-| `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | not run since each attachment has an entry of its own | | |
-| `HostRejoinThree` | full | three attachments, commands repeated, a lost record of ended names; safety | not run since each attachment has an entry of its own | | |
-| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | not run since each attachment has an entry of its own (R7) | | |
+| `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | pass | 1,049,112 | 4 min 09 s (10 workers) |
+| `HostRejoinThree` | full | three attachments, commands repeated, a lost record of ended names; safety | pass | 84,644,480 | 16 min 57 s (10 workers) |
+| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time (R7) | pass | 42,666,144 | 12 min 12 s (10 workers) |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the end of the generation (ordered, or because a provider refuses it), the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 176,912 | 22 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 176,912 | 2 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step | pass | 350,656 | 3 s |
