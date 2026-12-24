@@ -79,6 +79,7 @@ func reporting(r runtimev1alpha1.InstanceMigrationStatus) func(*runtimev1alpha1.
 // connected gives a volume grant copy a volume context realize can decode.
 func connected(va *runtimev1alpha1.VolumeAttachment) {
 	va.Status.Context = fakes.VolumeContext(va.Spec.VolumeRef.Name)
+	va.Status.PromotedEpoch, va.Status.Handover = va.Spec.Epoch, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}
 }
 
 func powered(p runtimev1alpha1.Power) func(*runtimev1alpha1.MachineInstance) {

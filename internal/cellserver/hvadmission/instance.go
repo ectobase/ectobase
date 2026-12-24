@@ -24,7 +24,7 @@ import (
 
 // hypervisorRecoveryReasons are the RecoveryRequested reasons a computelet
 // sets (terminated.go): every other reason belongs to another writer.
-var hypervisorRecoveryReasons = []string{runtimev1alpha1.ReasonTerminated, runtimev1alpha1.ReasonBindingChanged}
+var hypervisorRecoveryReasons = []string{runtimev1alpha1.ReasonTerminated, runtimev1alpha1.ReasonBindingChanged, runtimev1alpha1.ReasonMemoryDropped}
 
 // instance admits a host's write to an instance the boundary found bound to
 // it: a finalizer-only update of the main resource, or its own status.

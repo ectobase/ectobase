@@ -175,7 +175,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		switch {
 		case errors.Is(err, errGone):
 			return ctrl.Result{}, nil
-		case errors.Is(err, errExecutionStateLost):
+		case errors.Is(err, errExecutionStateLost), errors.Is(err, errMemoryDropped):
 			return r.executionLost(ctx, inst, err)
 		case errors.Is(err, errPromoteUnconfirmed):
 			ctrl.LoggerFrom(ctx).Info("the promotion is not confirmed yet; promoting again later", "reason", err.Error())
@@ -1526,13 +1526,16 @@ func (r *instanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// executionLost handles a target whose execution state its host reports
-// lost before its promotion (errExecutionStateLost): it is never recorded
-// promoted; it reports Terminated, and asks central to recover it at once
-// (see ExecutionLostRequest), which fences and replaces its epoch as for a
-// machine that terminated.
+// executionLost handles a target that is never promoted: its host reports its
+// execution state lost (errExecutionStateLost), or its guest's memory may not
+// match the volumes (errMemoryDropped). It reports Terminated, and asks central
+// to replace its epoch at once (see ExecutionLostRequest).
 func (r *instanceReconciler) executionLost(ctx context.Context, inst *runtimev1alpha1.MachineInstance, lost error) (ctrl.Result, error) {
-	if obj := ExecutionLostRequest(inst, r.host, lost.Error(), metav1.Now()); obj != nil {
+	reason, message := runtimev1alpha1.ReasonTerminated, fmt.Sprintf("%s: the machine's execution state is lost on host %s before its promotion: %s", ExecutionStateLostMessage, r.host, lost)
+	if errors.Is(lost, errMemoryDropped) {
+		reason, message = runtimev1alpha1.ReasonMemoryDropped, fmt.Sprintf("on host %s: %s", r.host, lost)
+	}
+	if obj := ExecutionLostRequest(inst, reason, message, metav1.Now()); obj != nil {
 		if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); err != nil {
 			return ctrl.Result{}, ignoreGone(fmt.Errorf("asking for the recovery of a lost execution state: %w", err))
 		}

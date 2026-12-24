@@ -703,8 +703,9 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 // interfaces and the volumes go first: a pass that stops between finds the
 // machine still a target, and promotes everything again.
 //
-// None of them is issued before every grant's provider handed it over
-// (see handoffPending): VolumeRuntime.Promote moved the writer authority to
+// None of them is issued before every grant's provider handed it over (see
+// handoffPending), nor if the guest's memory may not match its volumes (see
+// memoryMatches): VolumeRuntime.Promote moved the writer authority to
 // the target (design §4.24) and NetworkRuntime.Promote its identity, before
 // the plugins activate them on this host and the runtime resumes the guest.
 //
@@ -715,8 +716,8 @@ func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
 // lost, is Failed for good, and so is the machine's promotion when its host
 // reports the received state lost before any Promote (see ExecutionLost):
 // no Promote of the target's epoch is made again, by this session or a
-// later one, and the pass ends with errExecutionStateLost before any call
-// (design §4.22.2, "The recovery path"). Every Promote names the attempt
+// later one, and the pass ends with errExecutionStateLost, or errMemoryDropped,
+// before any call (design §4.22.2, "The recovery path"). Every Promote names the attempt
 // the target received (ReceiveAttempt), and the runtime Promote is keyed by
 // it.
 //
@@ -735,8 +736,8 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	}
 	machineKey := machineCallKey(ref)
 	machineKey.Attempt = attempt
-	if r.journal.PromoteLost(machineKey) {
-		return fmt.Errorf("%w: the journal holds a Promote of epoch %d that found it lost; none is made again", errExecutionStateLost, ref.GetEpoch())
+	if reason := r.journal.PromoteBarred(machineKey); reason != "" {
+		return fmt.Errorf("%w: the journal says so of epoch %d; no Promote of it is made", promoteBarred(reason), ref.GetEpoch())
 	}
 	via := make([]pluginConn, 0, len(inst.Spec.Interfaces))
 	for _, iface := range inst.Spec.Interfaces {
@@ -810,10 +811,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		return err
 	}
 	if ExecutionLost(observed) {
-		if err := r.recordLost(machineKey, "its host reports the received execution state lost"); err != nil {
-			return err
-		}
-		return fmt.Errorf("%w: its host reports the machine %v, receive %v", errExecutionStateLost, observed.GetState(), observed.GetReceive().GetState())
+		return r.barPromote(machineKey, ReasonExecutionStateLost, fmt.Sprintf("its host reports the machine %v, receive %v", observed.GetState(), observed.GetReceive().GetState()))
 	}
 	a, err := r.readAllocation(ctx, inst)
 	if err != nil {
@@ -834,6 +832,16 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	// plugins, then the runtime.
 	if pending := handoffPending(inst, nets, vols); pending != "" {
 		return fmt.Errorf("%w: %s", errHandoffPending, pending)
+	}
+	// Then whether the guest goes on with its memory: decided once, before the
+	// first Promote on this host.
+	if !r.journal.KeepsMemory(machineKey) {
+		if unmatched := memoryMatches(inst, vols); unmatched != "" {
+			return r.barPromote(machineKey, ReasonMemoryDropped, "writes that the guest was told are done may be missing in "+unmatched)
+		}
+		if err := r.journal.KeepMemory(machineKey); err != nil {
+			return fmt.Errorf("journalling that %s goes on with its memory: %w", machineKey.describe(), err)
+		}
 	}
 	for i, iface := range inst.Spec.Interfaces {
 		key := JournalKey{Kind: AttachmentNetwork, Attachment: reqs[i].GetAttachmentId(), Machine: ref.GetId(), MachineUID: ref.GetMachineId(),
@@ -936,6 +944,33 @@ func (r *instanceReconciler) endPromote(id uint64, key JournalKey, err error, lo
 // asked to recover it (see executionLost).
 var errExecutionStateLost = errors.New("the machine's execution state is lost")
 
+// errMemoryDropped: the guest's memory may not match its volumes, so the target
+// is never promoted, and central is asked to start the Machine from them (see
+// executionLost).
+var errMemoryDropped = errors.New("the guest's memory is dropped")
+
+// memoryMatches names the volumes of inst, whose grants are all handed over,
+// that may lack a write the guest was told is done, "" if the guest may go on
+// with its memory (M5 contracts 13.7): the source's host vouched for every
+// volume (status.handover.complete), or the source's runtime told the guest of
+// no write before the volume's backend had it (spec.migration.durableWrites),
+// which a Fence of the source cannot undo.
+func memoryMatches(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment) string {
+	if inst.Spec.Migration != nil && inst.Spec.Migration.DurableWrites {
+		return ""
+	}
+	var unmatched []string
+	for _, v := range inst.Spec.Volumes {
+		if v.AttachmentName == "" {
+			continue
+		}
+		if h := vols[v.AttachmentName].Status.Handover; h == nil || !h.Complete {
+			unmatched = append(unmatched, "volume "+v.Name)
+		}
+	}
+	return strings.Join(unmatched, ", ")
+}
+
 // errHandoffPending: a grant's provider has not taken the target as the
 // active holder yet (see handoffPending): nothing is promoted on the host,
 // and the pass looks again soon. The grant copy's status, which the broker
@@ -949,11 +984,10 @@ var errHandoffPending = errors.New("waiting for the providers' handoff")
 // grant reports MigrationTarget until its provider's ACTIVE Publish (a
 // volume) or Commit (a network) succeeded, which follows the provider's
 // own Promote of a held target: the writer handoff of a volume (§4.24),
-// the identity transfer of a network attachment. An ACTIVE call accepted at
-// the grant's epoch is what proves that Promote (ERI spec §3 rule 4 refuses
-// it for an unpromoted target), not promotedEpoch, which stays unset when
-// the provider stopped before writing it, or when the target was never
-// committed as one. Partial handoff keeps the guest paused: no plugin and
+// the identity transfer of a network attachment. A volume also has to say how its
+// source ended (promotedEpoch at its epoch, and handover, written in one apply);
+// a network grant's promotedEpoch does not count, as it stays unset when the
+// target was never committed as one. Partial handoff keeps the guest paused: no plugin and
 // no runtime Promote is issued.
 //
 // That Ready counts for this handoff alone. A volume grant is one
@@ -976,7 +1010,7 @@ func handoffPending(inst *runtimev1alpha1.MachineInstance, nets map[string]*runt
 		if v.AttachmentName == "" {
 			continue
 		}
-		if va := vols[v.AttachmentName]; !handedOver(va.Spec.Mode, va.Status.Conditions) {
+		if va := vols[v.AttachmentName]; !handedOver(va.Spec.Mode, va.Status.Conditions) || va.Status.PromotedEpoch != va.Spec.Epoch || va.Status.Handover == nil {
 			pending = append(pending, "volume "+v.Name)
 		}
 	}

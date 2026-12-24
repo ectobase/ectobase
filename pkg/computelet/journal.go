@@ -78,6 +78,11 @@ const (
 	// JournalPromote is a migration target's Promote: of the machine (a
 	// key without Kind), or of one of its interfaces or volumes (its Kind).
 	JournalPromote JournalOp = "Promote"
+	// JournalKeepMemory is no call: it records, once and before the first
+	// Promote, that a migration target goes on with the guest's memory (see
+	// Journal.KeepMemory). That it does not is a Promote Failed with
+	// ReasonMemoryDropped.
+	JournalKeepMemory JournalOp = "KeepMemory"
 )
 
 // opens is the attach that each release closes: the release's Done closes
@@ -195,8 +200,9 @@ type JournalEntry struct {
 	// older version left in flight, one lost since keeps no tombstone.
 	Promised string `json:"promised,omitempty"`
 	// Reason is why a Failed call failed for good: ReasonExecutionStateLost
-	// for a Promote whose machine's received execution state is gone. No
-	// Promote of its key is made again (PromoteLost).
+	// for a Promote whose machine's received execution state is gone,
+	// ReasonMemoryDropped for one that may not go on with it. No Promote of its
+	// key is made again (PromoteBarred).
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -205,12 +211,21 @@ type JournalEntry struct {
 // §4.22.2, "The recovery path").
 const ReasonExecutionStateLost = "ExecutionStateLost"
 
+// ReasonMemoryDropped is the Reason of a Promote that is not made because the
+// guest's memory may not match its volumes (see memoryMatches).
+const ReasonMemoryDropped = runtimev1alpha1.ReasonMemoryDropped
+
 // retainedUntilRetired says whether e is kept until its machine is
 // retired (Forget), however old: a migration call (its record binds the
-// attempt to its machine and endpoint), and a Promote of a lost execution
-// state (it keeps its key from being promoted again).
+// attempt to its machine and endpoint), and a Promote of an execution state
+// that is lost or dropped (it keeps its key from being promoted again).
 func (e *JournalEntry) retainedUntilRetired() bool {
-	return (e.Key.Attempt != "" || e.Reason == ReasonExecutionStateLost) && e.Resolved != resolvedRetired
+	return (e.Key.Attempt != "" || e.bars()) && e.Resolved != resolvedRetired
+}
+
+// bars says whether e is a runtime Promote that Failed for good.
+func (e *JournalEntry) bars() bool {
+	return e.Op == JournalPromote && e.Key.Kind == "" && (e.Reason == ReasonExecutionStateLost || e.Reason == ReasonMemoryDropped)
 }
 
 // pendingState is what a call left Pending becomes once no answer can come
@@ -1479,20 +1494,70 @@ func (j *Journal) EndCall(id uint64, state JournalState, reason, message string)
 	return nil
 }
 
-// PromoteLost says whether a runtime Promote of key's machine and epoch
-// failed for good because its execution state is lost ([af] §4.22.2): no
-// Promote of that epoch is made again, by this session or a later one,
-// whatever attempt it names.
-func (j *Journal) PromoteLost(key JournalKey) bool {
+// PromoteBarred is why a runtime Promote of key's machine and epoch failed for
+// good, ReasonExecutionStateLost ([af] §4.22.2) or ReasonMemoryDropped, "" if
+// none did: no Promote of that epoch is made again, by this session or a later
+// one, whatever attempt it names.
+func (j *Journal) PromoteBarred(key JournalKey) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for _, e := range j.entries {
-		if e.Op == JournalPromote && e.Key.Kind == "" && e.Key.Machine == key.Machine && e.Key.MachineUID == key.MachineUID &&
-			e.Key.Epoch == key.Epoch && e.Reason == ReasonExecutionStateLost {
+		if e.bars() && e.Key.Machine == key.Machine && e.Key.MachineUID == key.MachineUID && e.Key.Epoch == key.Epoch {
+			return e.Reason
+		}
+	}
+	return ""
+}
+
+// KeepMemory records that the target of key goes on with the guest's memory. It
+// is one record, on disk when KeepMemory returns; a repeat records nothing.
+func (j *Journal) KeepMemory(key JournalKey) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.keepsMemory(key) {
+		return nil
+	}
+	return j.record(&JournalEntry{Op: JournalKeepMemory, Key: key, State: JournalCompleted})
+}
+
+// KeepsMemory says whether KeepMemory recorded key.
+func (j *Journal) KeepsMemory(key JournalKey) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.keepsMemory(key)
+}
+
+// keepsMemory is KeepsMemory. The caller holds j.mu.
+func (j *Journal) keepsMemory(key JournalKey) bool {
+	for _, e := range j.entries {
+		if e.Op == JournalKeepMemory && e.Key == key {
 			return true
 		}
 	}
 	return false
+}
+
+// BarPromote records the runtime Promote of key Failed for good, without its
+// having been made (see PromoteBarred), in one record.
+func (j *Journal) BarPromote(key JournalKey, reason, message string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.record(&JournalEntry{Op: JournalPromote, Key: key, State: JournalFailed, Reason: reason, Message: message})
+}
+
+// record appends e, begun and ended now. The caller holds j.mu.
+func (j *Journal) record(e *JournalEntry) error {
+	if err := j.usable(); err != nil {
+		return err
+	}
+	now := j.now()
+	e.ID, e.Session, e.HostUID, e.BegunAt, e.EndedAt = j.next, j.session, j.hostUID, now, &now
+	if err := j.append(journalLine{Entry: e}); err != nil {
+		return err
+	}
+	j.next++
+	j.entries[e.ID] = e
+	return nil
 }
 
 // attemptCall says whether e is a source's migration call (Migrate,

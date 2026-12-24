@@ -297,7 +297,7 @@ func TestLostPromoteOutlivesCompaction(t *testing.T) {
 	if err := j.Compact(); err != nil {
 		t.Fatal(err)
 	}
-	if !j.PromoteLost(machineKey("t1", 2)) {
+	if j.PromoteBarred(machineKey("t1", 2)) != ReasonExecutionStateLost {
 		t.Fatal("a compaction dropped the lost Promote of a machine not deleted")
 	}
 	if err := j.Forget("t1"); err != nil {

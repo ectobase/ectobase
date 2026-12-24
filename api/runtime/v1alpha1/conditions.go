@@ -99,6 +99,11 @@ const (
 	// first, so the Machine moves to a new epoch with new grants. Its
 	// computelet sets it.
 	ReasonBindingChanged = "BindingChanged"
+	// ReasonMemoryDropped: a live migration's target does not go on with the
+	// guest's memory, as its source ended without every write that the guest
+	// was told is done in the volumes. The Machine starts again from them. Its
+	// computelet sets it.
+	ReasonMemoryDropped = "MemoryDropped"
 
 	// ReasonAllocationMissing (Ready False): a gated operation is not made
 	// (cell allocation and fencing design §4.8): the host's record of its

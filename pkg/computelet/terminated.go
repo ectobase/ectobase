@@ -129,15 +129,15 @@ func BindingChangedRequest(inst *runtimev1alpha1.MachineInstance, message string
 // recovers as a machine that terminated.
 const ExecutionStateLostMessage = "ExecutionStateLost"
 
-// ExecutionLostRequest returns the apply, under RecoveryFieldManager, that
-// asks central to recover inst, a promoted target whose execution state its
-// host on host reports lost (detail says how): RecoveryRequested=True/
-// Terminated with a message that begins with ExecutionStateLostMessage, at
-// once (the loss is definite: no grace), stamped with inst's generation and
-// guarded by its UID. It returns nil as RecoveryRequest does.
-func ExecutionLostRequest(inst *runtimev1alpha1.MachineInstance, host, detail string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
+// ExecutionLostRequest returns the apply, under RecoveryFieldManager, that asks
+// central to replace inst, a target that is never promoted:
+// RecoveryRequested=True with reason, Terminated (message then begins with
+// ExecutionStateLostMessage) or MemoryDropped, at once (it is definite: no
+// grace), stamped with inst's generation and guarded by its UID. It returns nil
+// as RecoveryRequest does.
+func ExecutionLostRequest(inst *runtimev1alpha1.MachineInstance, reason, message string, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
-		c.Status == metav1.ConditionTrue && (c.Reason != runtimev1alpha1.ReasonTerminated || c.ObservedGeneration == inst.Generation) {
+		c.Status == metav1.ConditionTrue && (c.Reason != reason || c.ObservedGeneration == inst.Generation) {
 		return nil
 	}
 	return runtimeac.MachineInstance(inst.Name, inst.Namespace).
@@ -145,8 +145,8 @@ func ExecutionLostRequest(inst *runtimev1alpha1.MachineInstance, host, detail st
 		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionRecoveryRequested).
 			WithStatus(metav1.ConditionTrue).
-			WithReason(runtimev1alpha1.ReasonTerminated).
-			WithMessage(fmt.Sprintf("%s: the machine's execution state is lost on host %s before its promotion: %s", ExecutionStateLostMessage, host, detail)).
+			WithReason(reason).
+			WithMessage(message).
 			WithObservedGeneration(inst.Generation).
 			WithLastTransitionTime(now)))
 }

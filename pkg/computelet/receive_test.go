@@ -107,7 +107,7 @@ func TestAReceiveReportedLostIsNeverPromoted(t *testing.T) {
 		t.Fatalf("%d Promote calls for a target reported lost, want none: %v", n, h.calls.methods())
 	}
 	key := JournalKey{Machine: "ci-web", MachineUID: "m-web", Epoch: 2, Attempt: receivedAttempt}
-	if !h.r.journal.PromoteLost(key) {
+	if h.r.journal.PromoteBarred(key) != ReasonExecutionStateLost {
 		t.Fatalf("the journal does not hold the loss: %+v", h.r.journal.Entries())
 	}
 	if c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested); c == nil || *c.Reason != runtimev1alpha1.ReasonTerminated {

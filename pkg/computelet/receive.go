@@ -53,19 +53,22 @@ func ReceivedAttempt(m *machinev1alpha1.Machine) string {
 	return ""
 }
 
-// recordLost journals the runtime Promote of key as Failed for good
-// (ReasonExecutionStateLost) without making it: the host reports the
-// received state lost, so no Promote of the epoch is made again, by this
-// session or a later one (Journal.PromoteLost).
-func (r *instanceReconciler) recordLost(key JournalKey, why string) error {
-	id, err := r.journal.BeginCompletion(JournalPromote, key, false, why)
-	if err != nil {
-		return fmt.Errorf("journalling the lost execution state of %s: %w", key.describe(), err)
+// barPromote journals the runtime Promote of key as Failed for good without
+// making it, for reason (see Journal.PromoteBarred), and returns the error that
+// ends the pass.
+func (r *instanceReconciler) barPromote(key JournalKey, reason, why string) error {
+	if err := r.journal.BarPromote(key, reason, why+"; no Promote is made"); err != nil {
+		return fmt.Errorf("journalling that %s is not promoted: %w", key.describe(), err)
 	}
-	if err := r.journal.EndCall(id, JournalFailed, ReasonExecutionStateLost, why+"; no Promote is made"); err != nil {
-		return fmt.Errorf("journalling the lost execution state of %s: %w", key.describe(), err)
+	return fmt.Errorf("%w: %s", promoteBarred(reason), why)
+}
+
+// promoteBarred is the error of a Promote barred for reason.
+func promoteBarred(reason string) error {
+	if reason == ReasonMemoryDropped {
+		return errMemoryDropped
 	}
-	return nil
+	return errExecutionStateLost
 }
 
 // prepareOutcome is the journal's outcome of the PrepareMigration of ref for
