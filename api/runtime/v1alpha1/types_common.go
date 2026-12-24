@@ -315,18 +315,24 @@ const (
 type HandoverEnd string
 
 const (
+	// HandoverPending: not decided. The grant is a live migration's target,
+	// and not promoted as far as its provider knows.
+	HandoverPending HandoverEnd = "Pending"
 	// HandoverReleased: its host let go of the volume.
 	HandoverReleased HandoverEnd = "Released"
-	// HandoverFenced: the storage backend cut it off.
+	// HandoverFenced: the storage backend cut it off, or was asked to.
 	HandoverFenced HandoverEnd = "Fenced"
+	// HandoverUnknown: it ended, and nobody can tell any more how.
+	HandoverUnknown HandoverEnd = "Unknown"
 )
 
 // VolumeHandover is how a live migration's source gave a volume up.
 type VolumeHandover struct {
 	Source HandoverEnd `json:"source"`
-	// Complete: the source's host said that every write its guest was told is
-	// done is in the volume, so that the guest's memory matches it. It may
-	// have said so after a Fence.
+	// Complete: every holder before the target is known, and its host said
+	// that every write its guest was told is done is in the volume, so that
+	// the guest's memory matches it. It is true only once the target is
+	// promoted, and never becomes true after it was decided to be false.
 	Complete bool `json:"complete"`
 }
 

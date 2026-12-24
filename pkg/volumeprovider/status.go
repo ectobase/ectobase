@@ -78,7 +78,8 @@ func (f grantFacts) equal(o grantFacts) bool {
 // refuses, as va holds no target at its epoch, and keeps its Conflict.
 // What the backend's answer can't tell is a promote that went through while
 // its promotedEpoch was never written (the volumeprovider stopped in between):
-// the next ACTIVE Publish succeeds, and promotedEpoch stays unset.
+// the next ACTIVE Publish succeeds. The handover that va shows since it was
+// published as a target tells it (see settleHandover).
 func PromoteOnConflict(va *runtimev1alpha1.VolumeAttachment, publishErr error) bool {
 	return publishErr != nil && va.Spec.Mode == runtimev1alpha1.GrantModeActive && va.Status.PromotedEpoch < va.Spec.Epoch &&
 		computelet.Classify(publishErr) == computelet.Conflict

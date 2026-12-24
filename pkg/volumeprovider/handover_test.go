@@ -4,17 +4,21 @@
 package volumeprovider
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -78,6 +82,7 @@ func newHandover(t *testing.T) *handover {
 		t.Fatal(err)
 	}
 	h.pass(t)
+	h.store(t)
 	h.flip(t, h.key, metav1.Condition{Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonMigrationTarget})
 	return h
 }
@@ -113,7 +118,7 @@ func (h *handover) say(t *testing.T, outcome corev1alpha1.ReleaseOutcome) {
 	}
 }
 
-// ended is how the target's grant says that the source ended, "" if not, and
+// ended is how the target's grant says that the source ended, and
 // whether every write is in the volume.
 func (h *handover) ended() (runtimev1alpha1.HandoverEnd, bool) {
 	if got := h.lastGrantStatus(); got.Status.Handover != nil {
@@ -150,7 +155,7 @@ func (h *handover) wantWaiting(t *testing.T, result ctrl.Result, left time.Durat
 	if got := h.lastGrantStatus(); got.Status.PromotedEpoch != nil {
 		t.Fatalf("promoted before the source let go: %+v", got.Status)
 	}
-	if end, _ := h.ended(); end != "" || h.fences() != 0 || !h.backend.CanWrite(sourceClient) {
+	if end, _ := h.ended(); end != runtimev1alpha1.HandoverPending || h.fences() != 0 || !h.backend.CanWrite(sourceClient) {
 		t.Fatalf("the source ended %q with %d fences, want it left alone", end, h.fences())
 	}
 }
@@ -175,7 +180,8 @@ func TestHandoverByTheSourcesWord(t *testing.T) {
 
 // TestHandoverFences: a source whose host cannot say that its writes are done is
 // fenced at once, one that says nothing at the deadline. The word that comes
-// later ends the exclusion, and says that the volume is complete after all.
+// later ends the exclusion with the source's grant, but raises nothing: nobody
+// knows whom else the Fence cut off, and the guest may have gone on.
 func TestHandoverFences(t *testing.T) {
 	t.Run("unsure", func(t *testing.T) {
 		h := newHandover(t)
@@ -198,7 +204,14 @@ func TestHandoverFences(t *testing.T) {
 		h.store(t)
 		h.say(t, flushed)
 		h.pass(t)
-		h.wantPromoted(t, runtimev1alpha1.HandoverFenced, true)
+		h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
+		source := h.source(t)
+		if err := h.grants.Delete(t.Context(), source); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.grants.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(source)}); err != nil {
+			t.Fatal(err)
+		}
 		if left := h.backend.Exclusions("v-uid"); len(left) != 0 {
 			t.Fatalf("exclusions %v after the source's word, want none", left)
 		}
@@ -208,19 +221,219 @@ func TestHandoverFences(t *testing.T) {
 // store writes what the harness only recorded: the target's status.
 func (h *handover) store(t *testing.T) {
 	t.Helper()
-	va := &runtimev1alpha1.VolumeAttachment{}
-	if err := h.grants.Get(t.Context(), h.key.NamespacedName, va); err != nil {
-		t.Fatal(err)
+	h.put(t, h.lastGrantStatus())
+}
+
+func (h *handover) put(t *testing.T, wrote *runtimeac.VolumeAttachmentApplyConfiguration) {
+	t.Helper()
+	va := h.target(t)
+	if e := wrote.Status.PromotedEpoch; e != nil {
+		va.Status.PromotedEpoch = *e
 	}
-	if got := h.lastGrantStatus().Status; got.PromotedEpoch != nil {
-		va.Status.PromotedEpoch = *got.PromotedEpoch
-	}
-	if end, complete := h.ended(); end != "" {
-		va.Status.Handover = &runtimev1alpha1.VolumeHandover{Source: end, Complete: complete}
+	if got := wrote.Status.Handover; got != nil {
+		va.Status.Handover = &runtimev1alpha1.VolumeHandover{Source: *got.Source, Complete: *got.Complete}
 	}
 	if err := h.grants.Status().Update(t.Context(), va); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// target is the target's grant as it is stored.
+func (h *handover) target(t *testing.T) *runtimev1alpha1.VolumeAttachment {
+	t.Helper()
+	va := &runtimev1alpha1.VolumeAttachment{}
+	if err := h.grants.Get(t.Context(), h.key.NamespacedName, va); err != nil {
+		t.Fatal(err)
+	}
+	return va
+}
+
+// source is the source's grant as it is stored.
+func (h *handover) source(t *testing.T) *runtimev1alpha1.VolumeAttachment {
+	t.Helper()
+	va := &runtimev1alpha1.VolumeAttachment{}
+	if err := h.grants.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e1.root"}, va); err != nil {
+		t.Fatal(err)
+	}
+	return va
+}
+
+// forget removes the source's grant: only the backend knows the holder then.
+func (h *handover) forget(t *testing.T) {
+	t.Helper()
+	va := h.source(t)
+	va.Finalizers = nil
+	if err := h.grants.Update(t.Context(), va); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.grants.Delete(t.Context(), va); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// released ends the source on its host's word, not by the target's grant.
+func (h *handover) released(t *testing.T) {
+	t.Helper()
+	h.say(t, flushed)
+	req, err := UnpublishRequest(h.source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.backend.Unpublish(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// process is a volumeprovider that dies after left more calls, to the backend
+// or to the apiserver: none of the later ones is made.
+type process struct {
+	grpc.ClientConnInterface
+	left  int
+	died  bool
+	wrote *runtimeac.VolumeAttachmentApplyConfiguration
+}
+
+func (p *process) step() error {
+	if p.left == 0 {
+		p.died = true
+		return status.Error(codes.Unavailable, "the process is gone")
+	}
+	p.left--
+	return nil
+}
+
+func (p *process) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if err := p.step(); err != nil {
+		return err
+	}
+	return p.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
+
+func (p *process) apply(obj runtime.ApplyConfiguration) error {
+	if err := p.step(); err != nil {
+		return err
+	}
+	if va, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && va.Status != nil {
+		p.wrote = va
+	}
+	return nil
+}
+
+// run makes one pass over the target in a new process that dies after calls
+// calls, never if negative, and stores what it wrote. It reports whether it died.
+func (h *handover) run(t *testing.T, calls int) bool {
+	t.Helper()
+	p := &process{ClientConnInterface: h.calls, left: calls}
+	h.grants.volumes = volumeruntimev1alpha1.NewVolumeRuntimeClient(p)
+	h.grants.handovers = handovers{now: h.grants.handovers.now}
+	h.applyErr = p.apply
+	if _, err := h.grants.Reconcile(t.Context(), h.key); err != nil && !p.died {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if p.wrote != nil {
+		h.put(t, p.wrote)
+	}
+	return p.died
+}
+
+// TestHandoverSurvivesACrashAnywhere: wherever the provider dies, between any two
+// of its calls, the next one ends the promotion with how the source ended on the
+// target's grant. It never says more than is known: what was decided before the
+// crash stands, and complete is on the grant only with the promotion.
+func TestHandoverSurvivesACrashAnywhere(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before func(*handover, *testing.T)
+		want   runtimev1alpha1.VolumeHandover
+	}{
+		"the source's word": {func(h *handover, t *testing.T) { h.say(t, flushed) },
+			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}},
+		"unsure": {func(h *handover, t *testing.T) { h.say(t, unsure) },
+			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverFenced}},
+		"released before": {func(h *handover, t *testing.T) { h.released(t) },
+			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}},
+		"fenced before": {func(h *handover, t *testing.T) {
+			if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 1, Reason: "HostLost"}); err != nil {
+				t.Fatal(err)
+			}
+		}, runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverFenced}},
+		"released before, its grant gone": {func(h *handover, t *testing.T) { h.released(t); h.forget(t) },
+			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			decided := 0
+			for calls, died := 0, true; died; calls++ {
+				h := newHandover(t)
+				tc.before(h, t)
+				died = h.run(t, calls)
+				left, want := h.target(t).Status, tc.want
+				if left.Handover.Complete && left.PromotedEpoch != 2 {
+					t.Fatalf("after %d calls: complete without a promotion: %+v", calls, left)
+				}
+				if !undecided(left.Handover) {
+					want = *left.Handover
+					decided++
+				}
+				h.run(t, -1)
+				if got := h.target(t).Status; got.PromotedEpoch != 2 || *got.Handover != want {
+					t.Fatalf("after a crash behind %d calls, which left %+v: promoted at %d, %+v; want %+v",
+						calls, left.Handover, got.PromotedEpoch, got.Handover, want)
+				}
+				if want.Complete && !tc.want.Complete || want.Source != tc.want.Source {
+					t.Fatalf("after %d calls the grant says %+v; the source ended as %+v", calls, want, tc.want)
+				}
+				if h.backend.CanWrite(sourceClient) {
+					t.Fatalf("after %d calls: promoted, and the source's client can still write", calls)
+				}
+			}
+			if decided == 0 {
+				t.Fatal("no pass got to a decision")
+			}
+		})
+	}
+}
+
+// TestHandoverOfAnUnknownHolder: the grants before the target vouch for every
+// write, but the backend still has a holder that none of them is. Nobody can
+// vouch for that one: the volume is not complete, however it ends, and whatever
+// is said later.
+func TestHandoverOfAnUnknownHolder(t *testing.T) {
+	unknown := func(t *testing.T) *handover {
+		h := newHandover(t)
+		h.forget(t)
+		known := sourceGrant()
+		known.Name, known.UID = "web.e0.root", "va-0"
+		if err := h.grants.Create(t.Context(), known); err != nil {
+			t.Fatal(err)
+		}
+		h.calls.answer = func(_ string, reply any) {
+			if resp, ok := reply.(*volumeruntimev1alpha1.UnpublishResponse); ok {
+				resp.Outcome = flushed
+			}
+		}
+		h.pass(t)
+		h.store(t)
+		if got := h.target(t).Status; got.PromotedEpoch != 0 || got.Handover.Complete || undecided(got.Handover) {
+			t.Fatalf("while the backend asks for a holder without a grant: %+v", got)
+		}
+		return h
+	}
+	t.Run("fenced at the deadline", func(t *testing.T) {
+		h := unknown(t)
+		h.clock = h.clock.Add(DefaultHandoverDeadline)
+		h.pass(t)
+		h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
+		h.store(t)
+		h.pass(t) // the known grants still vouch
+		h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
+	})
+	t.Run("ended by another", func(t *testing.T) {
+		h := unknown(t)
+		if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 1, Reason: "HostLost"}); err != nil {
+			t.Fatal(err)
+		}
+		h.pass(t)
+		h.wantPromoted(t, runtimev1alpha1.HandoverReleased, false)
+	})
 }
 
 // TestHandoverIsRecordedFirst: that the source is fenced is on the target's

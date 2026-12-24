@@ -312,7 +312,8 @@ host has not let go of a volume within `--handover-deadline` of
 `ectobase-volumeprovider` (5s), or says that acknowledged writes may be missing,
 the provider fences the source's epochs and then connects the target. The
 deadline only sets how long the guest may stay paused; the target is never
-connected before the source is released or fenced. An offline move, which has no
+connected before the source is released or fenced. A provider that restarts in
+that time starts the deadline again, so the pause can then exceed it. An offline move, which has no
 paused guest, waits and fences nothing.
 
 ### The cell's processes

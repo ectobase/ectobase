@@ -234,8 +234,8 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 	if err != nil {
 		return r.fail(ctx, va, err, facts)
 	}
-	if err := r.lateWord(ctx, va, &facts); err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "asking how a fenced source let go")
+	if err := r.settleHandover(ctx, va, &facts); err != nil {
+		return r.fail(ctx, va, err, facts)
 	}
 	grantContext, err := GrantContext(published.GetConnection())
 	if err != nil {
@@ -243,7 +243,12 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 	}
 	ready := granted()
 	if va.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget {
+		// That it is a target is on it before central can turn it Active: a
+		// promotion that no pass wrote is known by it (see settleHandover).
 		ready = grantedAsTarget()
+		if facts.handover == nil {
+			facts.handover = &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverPending}
+		}
 	}
 	var unanswered error
 	facts.authorization, unanswered = r.authorize(ctx, va)
@@ -257,7 +262,8 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 
 // promote answers the CONFLICT an ACTIVE Publish of va got (see
 // PromoteOnConflict): a target publication whose mode turned Active is
-// promoted (migration spec §3.7.4), its promote recorded in facts, and then
+// promoted (migration spec §3.7.4), its promote recorded in facts once it is
+// known how the source ended (see settleHandover), and then
 // published again, which its promoted holder answers. A Promote that finds
 // no target of va's at its epoch leaves the Publish's conflict as the
 // outcome; STALE_EPOCH or FENCED on Promote is Superseded, and a transient
@@ -284,8 +290,12 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 		}
 		return nil, conflict
 	}
-	facts.promotedEpoch = va.Spec.Epoch
 	r.handovers.forget(va.UID)
+	if undecided(facts.handover) {
+		facts.handover = &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverPending} // settleHandover asks
+	} else {
+		facts.promotedEpoch = va.Spec.Epoch
+	}
 	published, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, pub)
 	if err != nil {
 		return nil, fmt.Errorf("publishing: %w", err)

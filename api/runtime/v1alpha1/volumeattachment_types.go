@@ -69,9 +69,10 @@ type VolumeAttachmentStatus struct {
 	// from a migration target to active.
 	// +optional
 	PromotedEpoch int64 `json:"promotedEpoch,omitempty"`
-	// Handover is how the holder before this one ended, when the provider
-	// promoted the grant from a live migration's target. It is written before
-	// the promotion, and absent if the provider did not have to end it.
+	// Handover is how the holder before this one ended, on the grant of a
+	// live migration's target. Absent or Pending means that it is not decided,
+	// never that it ended well. What the provider does to end that holder is
+	// written before it does it, and the result with promotedEpoch.
 	// +optional
 	Handover *VolumeHandover `json:"handover,omitempty"`
 	// HostBinding is the host the cell committed the grant to, written by
