@@ -47,7 +47,8 @@ type holds struct {
 // machine id, and "ListMachines". A VolumeRuntime holds Delegate, Publish,
 // AuthorizeHost, Unpublish, Promote, Fence and Unfence by volume id, a
 // NetworkRuntime Delegate, Commit, Withdraw, Promote, Fence and Unfence by
-// "<machine_id>/<interface>".
+// "<machine_id>/<interface>". A VolumePlugin holds Stage, and a NetworkPlugin
+// Attach, by attachment id.
 func (h *holds) HoldCall(method, id string) (release func()) {
 	hold := &callHold{gate: make(chan struct{}), waiting: make(chan struct{})}
 	k := callKey{method, id}

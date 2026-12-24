@@ -449,7 +449,7 @@ func TestReason(t *testing.T) {
 		"no reason beside one":               {"x", []*corev1alpha1.SignedStatement{say("x", over, nil), say("x", none, nil)}, eristatus.ReasonReleaseUnsure, none},
 		"cut off, and restarted since":       {"x", []*corev1alpha1.SignedStatement{say("x", over, nil), say("x", cut, nil)}, eristatus.ReasonReleaseUnsure, over},
 		"FLUSHED does not outweigh a reason": {"x", []*corev1alpha1.SignedStatement{flushedToo, say("x", cut, nil)}, eristatus.ReasonReleaseUnsure, cut},
-		"settled":                            {"x", []*corev1alpha1.SignedStatement{say("x", over, func(st *corev1alpha1.ReleaseStatement) { st.Settled = true })}, eristatus.ReasonReleaseUnsure, none},
+		"settled":                            {"x", []*corev1alpha1.SignedStatement{say("x", over, func(st *corev1alpha1.ReleaseStatement) { st.Settled = true })}, eristatus.ReasonReleaseUnsure, over},
 		"another generation's":               {"x", []*corev1alpha1.SignedStatement{say("y", over, nil)}, eristatus.ReasonReleaseRequired, none},
 		"without a generation":               {"x", []*corev1alpha1.SignedStatement{say("", over, nil)}, eristatus.ReasonReleaseRequired, none},
 		"a backend that ends none":           {"", []*corev1alpha1.SignedStatement{say("y", over, nil)}, eristatus.ReasonReleaseUnsure, none},

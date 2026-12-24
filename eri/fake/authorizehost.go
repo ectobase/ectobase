@@ -48,13 +48,19 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 	if err := ValidHost(req.GetHost()); err != nil {
 		return nil, err
 	}
+	if f.generations == nil {
+		req = proto.CloneOf(req)
+		req.Host = withoutGeneration(req.GetHost())
+	} else if err := subject.ValidateGeneration(req.GetHost()); err != nil {
+		return nil, err
+	}
 	mode, err := grantMode(req.GetMode())
 	if err != nil {
 		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	epochs, err := f.records.load(req.GetVolumeId())
+	epochs, err := f.load(req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +69,9 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 		if err := epochs.CheckDelegation(req); err != nil {
 			return nil, err
 		}
+	}
+	if err := f.generations.refuse(req.GetHost()); err != nil {
+		return nil, err
 	}
 	pub := f.publications[id]
 	if pub == nil && (!known || req.GetDelegation() == nil) {
@@ -109,7 +118,7 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 		}
 	}
 	if newer {
-		if _, err := f.letGo(id, req.GetStatements()); err != nil {
+		if _, _, err := f.letGo(id, req.GetStatements(), true); err != nil {
 			return nil, err
 		}
 		next := &hostAuthorization{binding: proto.CloneOf(req)}
@@ -158,6 +167,14 @@ func (f *VolumeRuntime) promotable(id string, req *volumeruntimev1alpha1.Promote
 	if err := ValidHost(req.GetHost()); err != nil {
 		return err
 	}
+	if f.generations != nil {
+		if err := subject.ValidateGeneration(req.GetHost()); err != nil {
+			return err
+		}
+	}
+	if err := f.generations.refuse(req.GetHost()); err != nil {
+		return err
+	}
 	rec := f.authorizations[id]
 	switch {
 	case f.Hosts.fenced(req.GetHost()):
@@ -201,7 +218,7 @@ func (f *VolumeRuntime) Authorization(id string) *volumeruntimev1alpha1.Authoriz
 func (f *VolumeRuntime) CheckCredential(id string, credential []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if rec := f.authorizations[id]; rec != nil && len(credential) > 0 &&
+	if rec := f.authorizations[id]; rec != nil && len(credential) > 0 && !f.generations.Blocked(rec.binding.GetHost().GetGeneration()) &&
 		(string(credential) == string(rec.credential) || string(credential) == string(rec.previous)) {
 		return nil
 	}

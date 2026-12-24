@@ -1675,7 +1675,9 @@ type ReleaseStatement struct {
 	// is invalid. The plugin gives one only if no flush of the attachment had
 	// failed before, so that nothing but the last seconds before the cut can be
 	// missing. A flush that failed because the client was cut off does not count.
-	// The outcome stays UNSURE with every reason. VolumeRuntime.Unpublish says what
+	// The outcome stays UNSURE with every reason. A statement with a reason may be
+	// settled: a backend answers the open requests of a client it cut off with
+	// errors, and a restart later does not undo that. VolumeRuntime.Unpublish says what
 	// the backend makes of it.
 	UnsureReason  UnsureReason `protobuf:"varint,11,opt,name=unsure_reason,json=unsureReason,proto3,enum=ectobase.eri.core.v1alpha1.UnsureReason" json:"unsure_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields

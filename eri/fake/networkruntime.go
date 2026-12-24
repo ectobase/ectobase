@@ -5,7 +5,9 @@ package fake
 
 import (
 	"context"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -50,6 +52,10 @@ type NetworkRuntime struct {
 	missed map[string]string
 	// addressOf reads a host's address from a binding (ReadBindings).
 	addressOf func(binding []byte) string
+	// generations is FenceByGeneration; nil without. cut are the attachments that a
+	// Fence which was OK covered.
+	generations *Generations
+	cut         map[string]bool
 }
 
 // Route is where the fabric sends a subject's traffic: the preferred
@@ -67,6 +73,7 @@ func NewNetworkRuntime() *NetworkRuntime {
 		released:  map[string]released{},
 		preferred: map[string]string{},
 		missed:    map[string]string{},
+		cut:       map[string]bool{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName},
@@ -121,7 +128,7 @@ func (f *NetworkRuntime) delegate(req *networkruntimev1alpha1.DelegateRequest) (
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rec, err := f.records.load(subj)
+	rec, err := f.load(subj)
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +136,20 @@ func (f *NetworkRuntime) delegate(req *networkruntimev1alpha1.DelegateRequest) (
 		return nil, err
 	}
 	return &networkruntimev1alpha1.DelegateResponse{}, f.records.store(subj, rec)
+}
+
+// load is VolumeRuntime.load.
+func (f *NetworkRuntime) load(subj string) (*subject.Record, error) {
+	rec, err := f.records.load(subj)
+	if err != nil {
+		return nil, err
+	}
+	for id, c := range f.commits {
+		if s, _, _ := f.live(id); s == subj && f.generations.cutOff(c.GetHost().GetGeneration()) {
+			rec.CutOff(id)
+		}
+	}
+	return rec, nil
 }
 
 // callID names s in HoldCall and FailCall.
@@ -148,11 +169,19 @@ func (f *NetworkRuntime) commit(req *networkruntimev1alpha1.CommitRequest) (*net
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rec, err := f.records.load(subj)
+	rec, err := f.load(subj)
 	if err != nil {
 		return nil, err
 	}
 	if err := rec.CheckDelegation(req); err != nil {
+		return nil, err
+	}
+	if f.generations != nil {
+		if err := subject.ValidateGeneration(req.GetHost()); err != nil {
+			return nil, err
+		}
+	}
+	if err := f.generations.refuse(req.GetHost()); err != nil {
 		return nil, err
 	}
 	if req.GetDelegation() != nil {
@@ -176,6 +205,9 @@ func (f *NetworkRuntime) commit(req *networkruntimev1alpha1.CommitRequest) (*net
 		// The fake keeps the binding it committed.
 		if !sameGrant(stored, req) {
 			return nil, eristatus.Conflict("attachment %s is already committed with a different binding or context", req.GetAttachmentId())
+		}
+		if f.generations != nil && !proto.Equal(stored.GetHost(), req.GetHost()) {
+			return nil, eristatus.Conflict("attachment %s is already committed on host %s in generation %s", req.GetAttachmentId(), stored.GetHost().GetName(), stored.GetHost().GetGeneration())
 		}
 		return &networkruntimev1alpha1.CommitResponse{}, nil
 	}
@@ -305,6 +337,11 @@ func (f *NetworkRuntime) fence(req *networkruntimev1alpha1.FenceRequest) (*netwo
 	if err != nil {
 		return nil, err
 	}
+	if f.generations != nil {
+		if err := subject.ValidateLost(req); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	rec, err := f.records.load(subj)
@@ -319,12 +356,52 @@ func (f *NetworkRuntime) fence(req *networkruntimev1alpha1.FenceRequest) (*netwo
 		return nil, err
 	}
 	f.dropFenced(subj)
-	f.fenced.record(subj, req.GetUpToEpoch(), req.GetHostAddresses())
 	resp := &networkruntimev1alpha1.FenceResponse{}
+	if f.generations != nil {
+		return resp, f.endLost(subj, rec, req)
+	}
+	f.fenced.record(subj, req.GetUpToEpoch(), req.GetHostAddresses())
 	if len(req.GetHostAddresses()) > 0 {
 		resp.HostNotCutOff = f.missed[subj]
 	}
 	return resp, nil
+}
+
+// endLost ends the generations of the lost hosts that attachments of subj up to
+// the Fence's epoch were active on, and those that only the caller names, but for
+// a cell's that is not the caller's. The caller holds f.mu.
+func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkruntimev1alpha1.FenceRequest) error {
+	ends, covered := map[string]bool{}, []string{}
+	for _, h := range req.GetLostHosts() {
+		ends[h.GetGeneration()] = true
+	}
+	for id, c := range f.commits {
+		cell, host := c.GetDelegation().GetCellUid(), c.GetHost()
+		if ref := req.GetDelegation(); ref != nil && cell != "" && cell != ref.GetCellUid() {
+			for _, h := range req.GetLostHosts() {
+				if h.GetUid() == host.GetUid() || h.GetGeneration() == host.GetGeneration() {
+					delete(ends, h.GetGeneration())
+				}
+			}
+			continue
+		}
+		if s, epoch, _ := f.live(id); s != subj || epoch > req.GetUpToEpoch() {
+			continue
+		}
+		covered = append(covered, id)
+		if !f.cut[id] && rec.State().Holders[id].Mode != subject.MigrationTarget && subject.Lost(req, cell, host) {
+			ends[host.GetGeneration()] = true
+		}
+	}
+	for _, generation := range slices.Sorted(maps.Keys(ends)) {
+		if err := f.generations.end(generation); err != nil {
+			return err
+		}
+	}
+	for _, id := range covered {
+		f.cut[id] = true
+	}
+	return nil
 }
 
 // MissHost makes every Fence of subj that carries host addresses answer that
@@ -408,6 +485,7 @@ func (f *NetworkRuntime) Delegation(subj *corev1alpha1.NetworkSubject) *subject.
 // hosts apart per cell_uid.
 func (f *NetworkRuntime) AssessHosts(_ context.Context, req *networkruntimev1alpha1.AssessHostsRequest) (*networkruntimev1alpha1.AssessHostsResponse, error) {
 	hosts := f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())
+	f.generations.assess(hosts)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fenced.shown {

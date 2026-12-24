@@ -219,8 +219,8 @@ func verifyAll(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now
 // generations (Holder.Generation). It releases the attachment for GENERATION_OVER
 // once it ended the generation, and for CUT_OFF if the generation has ended
 // already. Unspecified means that only a Fence ends the holder: a statement that
-// says UNSURE gives no reason, or is settled. Of several, one from after a restart
-// goes before one that says CUT_OFF.
+// says UNSURE gives no reason. Whether it is settled does not matter. Of several,
+// one from after a restart goes before one that says CUT_OFF.
 func Reason(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) corev1alpha1.UnsureReason {
 	why := corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
 	_, unsure, _ := verifyAll(signed, roots, now, want)
@@ -241,7 +241,7 @@ func Reason(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now ti
 
 // reason is why st says UNSURE, as far as a backend goes by it.
 func reason(st *corev1alpha1.ReleaseStatement, want Holder) corev1alpha1.UnsureReason {
-	if want.Generation == "" || st.GetSettled() {
+	if want.Generation == "" {
 		return corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
 	}
 	return st.GetUnsureReason()

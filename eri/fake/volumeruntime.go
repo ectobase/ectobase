@@ -6,6 +6,7 @@ package fake
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -108,6 +109,10 @@ type VolumeRuntime struct {
 	failures map[string]importFailure
 	// fenced are the host addresses of every Fence, by volume.
 	fenced fencedAddresses
+	// generations is FenceByGeneration; nil without. overs are the attachments
+	// released because their generation had ended.
+	generations *Generations
+	overs       map[string]bool
 }
 
 type fakeVolume struct {
@@ -173,6 +178,7 @@ func NewVolumeRuntime() *VolumeRuntime {
 		outcomes:       map[string]corev1alpha1.ReleaseOutcome{},
 		sourceSizes:    map[string]int64{},
 		failures:       map[string]importFailure{},
+		overs:          map[string]bool{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
@@ -314,7 +320,7 @@ func (f *VolumeRuntime) delegate(req *volumeruntimev1alpha1.DelegateRequest) (*v
 	if err := f.ready(req.GetVolumeId()); err != nil {
 		return nil, err
 	}
-	rec, err := f.records.load(req.GetVolumeId())
+	rec, err := f.load(req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
@@ -322,6 +328,22 @@ func (f *VolumeRuntime) delegate(req *volumeruntimev1alpha1.DelegateRequest) (*v
 		return nil, err
 	}
 	return &volumeruntimev1alpha1.DelegateResponse{}, f.records.store(req.GetVolumeId(), rec)
+}
+
+// load returns the record of volume id, with the holders that are cut off because
+// their generation ended, here or at another endpoint of the backend. The caller
+// holds f.mu.
+func (f *VolumeRuntime) load(id string) (*subject.Record, error) {
+	rec, err := f.records.load(id)
+	if err != nil {
+		return nil, err
+	}
+	for att, auth := range f.authorizations {
+		if auth.binding.GetVolumeId() == id && f.generations.cutOff(auth.binding.GetHost().GetGeneration()) {
+			rec.CutOff(att)
+		}
+	}
+	return rec, nil
 }
 
 // ready checks that volume id is there and READY. The caller holds f.mu.
@@ -347,7 +369,7 @@ func (f *VolumeRuntime) publish(req *volumeruntimev1alpha1.PublishRequest) (*vol
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rec, err := f.records.load(req.GetVolumeId())
+	rec, err := f.load(req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +431,7 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	if _, ok := f.volumes[volumeID]; !ok && delegated {
 		return nil, status.Errorf(codes.NotFound, "volume %s not found", volumeID)
 	}
-	rec, err := f.records.load(volumeID)
+	rec, err := f.load(volumeID)
 	if err != nil {
 		return nil, err
 	}
@@ -423,14 +445,14 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 		return nil, err
 	}
 	if slices.Contains(gone, req.GetAttachmentId()) && req.GetEndsDelegation() == nil && !ended {
-		outcome, err := f.letGo(req.GetAttachmentId(), req.GetStatements())
+		outcome, over, err := f.letGo(req.GetAttachmentId(), req.GetStatements(), !neverWrote)
 		if err != nil && !neverWrote {
 			return nil, err
 		}
 		if neverWrote {
 			f.onlyRead(req.GetAttachmentId())
 		}
-		f.outcomes[req.GetAttachmentId()] = outcome
+		f.outcomes[req.GetAttachmentId()], f.overs[req.GetAttachmentId()] = outcome, over
 		if auth := f.authorizations[req.GetAttachmentId()]; auth != nil {
 			rec.Said(req.GetAttachmentId(), auth.binding.GetBindingRevision(), outcome)
 		}
@@ -452,7 +474,8 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 			f.released[id] = released{subject: vol, epoch: epoch}
 		}
 	}
-	return &volumeruntimev1alpha1.UnpublishResponse{Fenced: req.GetEpoch() <= rec.State().FencedUpTo, Outcome: f.outcomes[req.GetAttachmentId()]}, nil
+	return &volumeruntimev1alpha1.UnpublishResponse{Fenced: req.GetEpoch() <= rec.State().FencedUpTo, Outcome: f.outcomes[req.GetAttachmentId()],
+		Excluded: f.overs[req.GetAttachmentId()]}, nil
 }
 
 // live returns the volume and epoch attachment id is published for.
@@ -469,9 +492,13 @@ func (f *VolumeRuntime) Promote(_ context.Context, req *volumeruntimev1alpha1.Pr
 }
 
 func (f *VolumeRuntime) promote(req *volumeruntimev1alpha1.PromoteRequest) (*volumeruntimev1alpha1.PromoteResponse, error) {
+	if f.generations == nil {
+		req = proto.CloneOf(req)
+		req.Host = withoutGeneration(req.GetHost())
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rec, err := f.records.load(req.GetVolumeId())
+	rec, err := f.load(req.GetVolumeId())
 	if err != nil {
 		return nil, err
 	}
@@ -522,6 +549,11 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 	if req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Fence needs a volume_id")
 	}
+	if f.generations != nil {
+		if err := subject.ValidateLost(req); err != nil {
+			return nil, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.volumes[req.GetVolumeId()]; !ok {
@@ -538,29 +570,64 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 	if err := f.records.store(req.GetVolumeId(), rec); err != nil {
 		return nil, err
 	}
-	f.fenced.record(req.GetVolumeId(), req.GetUpToEpoch(), req.GetHostAddresses())
+	if f.generations == nil {
+		f.fenced.record(req.GetVolumeId(), req.GetUpToEpoch(), req.GetHostAddresses())
+	}
 	covered := func(id string) bool {
 		vol, epoch, ok := f.live(id)
 		return ok && vol == req.GetVolumeId() && epoch <= req.GetUpToEpoch()
 	}
-	missing := ""
+	missing, ends := "", f.lostNames(req)
 	for id, auth := range f.authorizations {
 		if !covered(id) {
 			continue
 		}
 		delete(f.wanting, id)
-		if req.GetHostExclusionRequired() && !f.excludes && !f.excluded[id] && rec.State().Holders[id].Mode != subject.MigrationTarget &&
-			!cutOffAt(auth, f.fenced.stand(req.GetVolumeId())) {
-			f.wanting[id], missing = true, id
+		host := auth.binding.GetHost()
+		mayWrite := !f.excluded[id] && (rec.State().Holders[id].Mode != subject.MigrationTarget || f.generations != nil && f.raising[id])
+		switch {
+		case f.generations.cutOff(host.GetGeneration()):
+		case mayWrite && f.generations != nil && subject.Lost(req, auth.binding.GetCellUid(), host):
+			// Nobody writes before the end is in effect, also after a crash.
+			f.wanting[id], ends[host.GetGeneration()] = true, true
+		case req.GetHostExclusionRequired() && !f.excludes && mayWrite && !cutOffAt(auth, f.fenced.stand(req.GetVolumeId())):
+			f.wanting[id], missing = true, fmt.Sprintf("%s, bound to host %s (generation %q)", id, host.GetName(), host.GetGeneration())
+		}
+	}
+	for _, generation := range slices.Sorted(maps.Keys(ends)) {
+		if f.heldExclusions[req.GetVolumeId()] {
+			return nil, status.Errorf(codes.Unavailable, "generation %s is not ended yet", generation)
+		}
+		if err := f.generations.end(generation); err != nil {
+			return nil, err
 		}
 	}
 	switch {
-	case req.GetHostExclusionRequired() && !f.excludes && len(req.GetHostAddresses()) == 0:
+	case f.generations == nil && req.GetHostExclusionRequired() && !f.excludes && len(req.GetHostAddresses()) == 0:
 		return nil, addressesRequired(req, "no address of the lost host is named")
 	case missing != "":
-		return nil, addressesRequired(req, "no address given is that of the host of attachment "+missing)
+		return nil, addressesRequired(req, "nothing given cuts off the host of attachment "+missing)
 	}
 	return &volumeruntimev1alpha1.FenceResponse{}, f.excludeFenced(req.GetVolumeId())
+}
+
+// lostNames are the generations that a Fence names as lost, but for those of a
+// cell that is not the caller's.
+func (f *VolumeRuntime) lostNames(req *volumeruntimev1alpha1.FenceRequest) map[string]bool {
+	names := map[string]bool{}
+	if f.generations == nil {
+		return names
+	}
+	for _, h := range req.GetLostHosts() {
+		names[h.GetGeneration()] = true
+		for _, auth := range f.authorizations {
+			known := auth.binding.GetHost()
+			if ref := req.GetDelegation(); ref != nil && auth.binding.GetCellUid() != ref.GetCellUid() && (known.GetUid() == h.GetUid() || known.GetGeneration() == h.GetGeneration()) {
+				delete(names, h.GetGeneration())
+			}
+		}
+	}
+	return names
 }
 
 // excludeFenced finishes the Fences of a volume whose watermark is on record: of
@@ -571,6 +638,14 @@ func (f *VolumeRuntime) excludeFenced(volumeID string, ids ...string) error {
 	for id := range f.publications {
 		vol, epoch, _ := f.live(id)
 		if vol != volumeID || epoch > upTo || f.excluded[id] || len(ids) > 0 && !slices.Contains(ids, id) {
+			continue
+		}
+		if auth := f.authorizations[id]; auth != nil && f.generations.cutOff(auth.binding.GetHost().GetGeneration()) {
+			if b := f.binding(id); f.roots != nil && b != nil {
+				f.fencedOn[id] = b
+			}
+			f.excluded[id] = true
+			delete(f.wanting, id)
 			continue
 		}
 		if f.heldExclusions[volumeID] || f.wanting[id] {
@@ -766,6 +841,7 @@ func (f *VolumeRuntime) importsOCI() bool {
 // hosts apart per cell_uid.
 func (f *VolumeRuntime) AssessHosts(_ context.Context, req *volumeruntimev1alpha1.AssessHostsRequest) (*volumeruntimev1alpha1.AssessHostsResponse, error) {
 	hosts := f.Hosts.assessFor(req.GetCellUid(), req.GetHosts())
+	f.generations.assess(hosts)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fenced.shown {

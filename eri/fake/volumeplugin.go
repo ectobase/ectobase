@@ -26,9 +26,12 @@ import (
 // VolumePlugin is a fake VolumePlugin on one host. Its subject is the volume_id
 // and its holders are attachment ids. It stages every volume as a block
 // device.
+//
+// It keeps a Stage that HoldCall holds, over a Restart and a Reboot too.
 type VolumePlugin struct {
 	volumepluginv1alpha1.UnimplementedVolumePluginServer
 	Identity
+	holds
 
 	// Authority, when set, enforces host scope on Stage and Promote
 	// (core.HostIncarnation); unset, any host is accepted.
@@ -46,6 +49,8 @@ type VolumePlugin struct {
 	mu sync.Mutex
 	// boot is the host's boot id, another one after Reboot.
 	boot string
+	// boots are the host generations it staged under, each with its boot.
+	boots hostBoots
 	// letGo is what the plugin records of each attachment it was asked to let
 	// go of, or that a reboot took away: it survives both.
 	letGo map[string]*lettingGo
@@ -66,6 +71,8 @@ type volumeStage struct {
 	// writable: a guest may have written to it. A target that was never
 	// promoted and a read-only disk have nothing to lose.
 	writable bool
+	// flushFailed: a flush failed while the backend still served the client.
+	flushFailed bool
 }
 
 // ClientBackend is what a VolumePlugin needs of the backend its clients
@@ -85,6 +92,10 @@ type lettingGo struct {
 	unsure bool
 	// unsettled: a request of the device was never answered. It stays.
 	unsettled bool
+	// generation is the one it was staged under. flushFailed and cutOff say why it
+	// is unsure (reason).
+	generation          string
+	flushFailed, cutOff bool
 }
 
 // NewVolumePlugin returns an empty fake VolumePlugin.
@@ -95,6 +106,7 @@ func NewVolumePlugin() *VolumePlugin {
 		released: map[string]released{},
 
 		boot:       rand.Text(),
+		boots:      hostBoots{},
 		letGo:      map[string]*lettingGo{},
 		writeCache: map[string]bool{},
 		inUse:      map[string]bool{},
@@ -118,6 +130,13 @@ func (f *VolumePlugin) Register(s *grpc.Server) {
 func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.StageRequest) (*volumepluginv1alpha1.StageResponse, error) {
 	if req.GetAttachmentId() == "" || req.GetVolumeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Stage needs an attachment_id and a volume_id")
+	}
+	f.await("Stage", req.GetAttachmentId())
+	f.mu.Lock()
+	err := f.boots.admit(req.GetHost(), f.boot)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	if f.Authority != nil {
 		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), req.GetVolumeId(), req.GetHost()); err != nil {
@@ -151,6 +170,10 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 		return proto.CloneOf(stored.resp), nil
 	}
 
+	// The host may have gone down since the first look.
+	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
+		return nil, err
+	}
 	client := "client-" + rand.Text()
 	if f.Backend != nil {
 		if err := f.Backend.Connect(req.GetAttachmentId(), client, req.GetConnection().GetCredential()); err != nil {
@@ -219,11 +242,13 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 	}
 	if stage != nil {
 		excluded := f.Backend != nil && f.Backend.Excluded(stage.client)
+		stage.flushFailed = stage.flushFailed || stage.writable && !excluded && f.failFlush[id]
 		failed := stage.writable && (f.failFlush[id] || excluded)
 		if !excluded && (f.unanswered[id] || failed && !f.writeCache[id]) {
 			return nil, status.Errorf(codes.Unavailable, "attachment %s is not flushed; its device stays", id)
 		}
 		f.letGoOf(id, stage, failed, stage.writable && f.unanswered[id])
+		f.letGo[id].cutOff = f.letGo[id].cutOff || excluded
 		f.released[id] = released{subject: volumeID, epoch: stage.req.GetEpoch()}
 	}
 	if f.Signer == nil || req.GetHost() == nil || req.GetBindingRevision() == 0 {
@@ -234,7 +259,12 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 	if rec := f.letGo[id]; rec != nil {
 		st.Clients, st.Settled, st.Outcome = rec.clients, !rec.unsettled, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
 		if rec.unsure {
-			st.Outcome = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+			st.Outcome, st.UnsureReason = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE, f.reason(rec)
+		}
+		if rec.generation != "" {
+			// What it was staged under, whatever the caller says.
+			st.Host = proto.CloneOf(st.GetHost())
+			st.Host.Generation = rec.generation
 		}
 	}
 	signed, err := f.Signer.Sign(st)
@@ -242,6 +272,20 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 		return nil, status.Errorf(codes.Internal, "signing the release statement of attachment %s: %v", id, err)
 	}
 	return &volumepluginv1alpha1.UnstageResponse{Statement: signed}, nil
+}
+
+// reason is why rec is unsure, as the plugin says it: nothing for a flush that
+// failed before anything else, nor without a generation.
+func (f *VolumePlugin) reason(rec *lettingGo) corev1alpha1.UnsureReason {
+	switch {
+	case rec.generation == "" || rec.flushFailed:
+		return corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
+	case f.boots[rec.generation] != f.boot:
+		return corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER
+	case rec.cutOff:
+		return corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF
+	}
+	return corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
 }
 
 // letGoOf ends attachment id's stage here and records how.
@@ -254,6 +298,7 @@ func (f *VolumePlugin) letGoOf(id string, stage *volumeStage, unsure, unsettled 
 	}
 	rec.clients = append(rec.clients, stage.client)
 	rec.unsure, rec.unsettled = rec.unsure || unsure, rec.unsettled || unsettled
+	rec.generation, rec.flushFailed = stage.req.GetHost().GetGeneration(), rec.flushFailed || stage.flushFailed
 	if f.Backend != nil {
 		f.Backend.Disconnect(stage.client)
 	}

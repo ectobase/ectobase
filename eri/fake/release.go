@@ -32,7 +32,9 @@ import (
 type client struct {
 	volume, attachment string
 	credential         string
-	excluded           bool
+	// generation is its host's; empty without FenceByGeneration.
+	generation string
+	excluded   bool
 	// onlyReads: its attachment ended before it ever got the right to write.
 	onlyReads bool
 }
@@ -60,7 +62,7 @@ func (f *VolumeRuntime) Connect(id, name string, credential []byte) error {
 	if auth == nil || auth.binding.GetEpoch() <= f.records.state(auth.binding.GetVolumeId()).FencedUpTo {
 		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostNotAuthorized, "attachment %s is authorized on no host", id)
 	}
-	f.clients[name] = &client{volume: auth.binding.GetVolumeId(), attachment: id, credential: string(credential)}
+	f.clients[name] = &client{volume: auth.binding.GetVolumeId(), attachment: id, credential: string(credential), generation: auth.binding.GetHost().GetGeneration()}
 	return nil
 }
 
@@ -94,6 +96,9 @@ func (f *VolumeRuntime) CanWrite(name string) bool {
 
 // serves reports whether the backend still answers c.
 func (f *VolumeRuntime) serves(c *client) bool {
+	if f.generations.Blocked(c.generation) {
+		return false
+	}
 	if f.roots != nil {
 		return !c.excluded
 	}
@@ -138,28 +143,65 @@ func (f *VolumeRuntime) binding(id string) *bound {
 	}
 	b := auth.binding
 	return &bound{cell: b.GetCellUid(), holder: statement.Holder{VolumeID: b.GetVolumeId(), AttachmentID: id, Epoch: b.GetEpoch(),
-		BindingRevision: b.GetBindingRevision(), HostName: b.GetHost().GetName(), HostUID: b.GetHost().GetUid(),
+		BindingRevision: b.GetBindingRevision(), HostName: b.GetHost().GetName(), HostUID: b.GetHost().GetUid(), Generation: b.GetHost().GetGeneration(),
 		Clients: slices.Sorted(maps.Keys(f.clientsOf(func(c *client) bool { return c.attachment == id && c.credential == string(auth.credential) })))}}
 }
 
 // letGo checks that the host attachment id is authorized on let go of it, and
-// then forgets its clients. It changes nothing if it refuses.
-func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement) (corev1alpha1.ReleaseOutcome, error) {
-	b, outcome := f.binding(id), corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED
+// then forgets its clients. over says that it ends without that, as the
+// generation of its host has ended. If it refuses, it changes nothing but this:
+// with mayEnd it ends the generation, and notes a doubt.
+func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement, mayEnd bool) (outcome corev1alpha1.ReleaseOutcome, over bool, err error) {
+	b := f.binding(id)
 	if b == nil {
-		return outcome, nil
+		return outcome, false, nil
 	}
 	if f.roots != nil {
+		if host := f.records.state(b.holder.VolumeID).Holders[id].Doubt; host != "" {
+			return outcome, false, eristatus.ReleaseUnsure("host %s let go of attachment %s without knowing whether every write arrived: only a Fence ends it", host, id)
+		}
 		st, err := statement.Judge(signed, f.roots(b.cell), time.Now(), b.holder)
+		if eristatus.Reason(err) == eristatus.ReasonReleaseUnsure && f.generations != nil && mayEnd {
+			return f.unsure(b, statement.Reason(signed, f.roots(b.cell), time.Now(), b.holder), err)
+		}
 		if err != nil {
-			return outcome, err
+			return outcome, false, err
 		}
 		outcome = st.GetOutcome()
 	}
 	for _, name := range b.holder.Clients {
 		delete(f.clients, name)
 	}
-	return outcome, nil
+	return outcome, false, nil
+}
+
+// unsure judges a statement about b that says UNSURE for a reason, where refusal
+// is the answer of a backend that takes none. Its clients stay on record: the
+// block of the generation is on them.
+func (f *VolumeRuntime) unsure(b *bound, why corev1alpha1.UnsureReason, refusal error) (corev1alpha1.ReleaseOutcome, bool, error) {
+	const none, unsure = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+	switch why {
+	case corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER:
+		if err := f.generations.end(b.holder.Generation); err != nil {
+			return none, false, err
+		}
+		return unsure, true, nil
+	case corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF:
+		if f.generations.cutOff(b.holder.Generation) {
+			return unsure, true, nil
+		}
+		return none, false, refusal
+	}
+	// The record as it was before the refused call.
+	rec, err := f.records.load(b.holder.VolumeID)
+	if err != nil {
+		return none, false, err
+	}
+	rec.Doubt(b.holder.AttachmentID, b.holder.HostName)
+	if err := f.records.store(b.holder.VolumeID, rec); err != nil {
+		return none, false, err
+	}
+	return none, false, refusal
 }
 
 // onlyRead notes that the clients of attachment id, which ended as a target that

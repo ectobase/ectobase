@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -25,10 +26,12 @@ import (
 )
 
 // NetworkPlugin is a fake NetworkPlugin. Its subject is machine_id/interface and
-// its holders are attachment ids. It always plumbs a tap device.
+// its holders are attachment ids. It always plumbs a tap device. It keeps an
+// Attach that HoldCall holds, over a Reboot too.
 type NetworkPlugin struct {
 	networkpluginv1alpha1.UnimplementedNetworkPluginServer
 	Identity
+	holds
 
 	// Node names the fake's host in the bindings it answers (see Binding).
 	// NewNetworkPlugin gives each fake its own, fake-node-<n>; set it before
@@ -43,8 +46,15 @@ type NetworkPlugin struct {
 	// Authority, when set, enforces host scope on Attach and Promote
 	// (core.HostIncarnation); unset, any host is accepted.
 	Authority HostAuthority
+	// IssueIdentity, when set, is a network that gives each host generation an
+	// identity of its own (Generations.Identity). Attach puts it in the binding.
+	IssueIdentity func(generation string) (string, error)
 
-	mu          sync.Mutex
+	mu sync.Mutex
+	// boot is the host's boot, another one after Reboot, and boots the host
+	// generations it attached under, each with its boot.
+	boot        string
+	boots       hostBoots
 	tracker     *subject.Tracker
 	attachments map[string]*networkAttachment
 	released    map[string]released
@@ -65,6 +75,8 @@ func NewNetworkPlugin() *NetworkPlugin {
 		tracker:     subject.NewTracker(subject.NodeTier),
 		attachments: map[string]*networkAttachment{},
 		released:    map[string]released{},
+		boot:        rand.Text(),
+		boots:       hostBoots{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName},
@@ -97,6 +109,13 @@ func fakeMAC(id string) string {
 func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.AttachRequest) (*networkpluginv1alpha1.AttachResponse, error) {
 	if req.GetAttachmentId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Attach needs an attachment_id")
+	}
+	f.await("Attach", req.GetAttachmentId())
+	f.mu.Lock()
+	err := f.boots.admit(req.GetHost(), f.boot)
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	if f.Authority != nil {
 		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), "", req.GetHost()); err != nil {
@@ -131,6 +150,17 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 		return proto.CloneOf(stored.resp), nil
 	}
 
+	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
+		return nil, err
+	}
+	binding := f.Binding(req.GetAttachmentId())
+	if f.IssueIdentity != nil {
+		identity, err := f.IssueIdentity(req.GetHost().GetGeneration())
+		if err != nil {
+			return nil, err
+		}
+		binding = append(binding, "@"+identity...)
+	}
 	name := req.GetAttachmentId()
 	if len(name) > 8 {
 		name = name[:8]
@@ -139,7 +169,7 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 		Device: &corev1alpha1.NetworkDevice{Kind: &corev1alpha1.NetworkDevice_Tap{Tap: &corev1alpha1.TapDevice{Name: "tap-" + name}}},
 	}
 	if !f.Bare {
-		resp.Mac, resp.Mtu, resp.Binding = fakeMAC(req.GetAttachmentId()), 1500, f.Binding(req.GetAttachmentId())
+		resp.Mac, resp.Mtu, resp.Binding = fakeMAC(req.GetAttachmentId()), 1500, binding
 	}
 	f.attachments[req.GetAttachmentId()] = &networkAttachment{req: proto.CloneOf(req), resp: resp}
 	return proto.CloneOf(resp), nil
@@ -192,6 +222,16 @@ func (f *NetworkPlugin) Detach(_ context.Context, req *networkpluginv1alpha1.Det
 		f.tracker.Tombstone(subj, req.GetAttachmentId())
 	}
 	return &networkpluginv1alpha1.DetachResponse{}, nil
+}
+
+// Reboot is a reboot of the host: every device is gone, and the plugin still
+// knows which attachments were detached.
+func (f *NetworkPlugin) Reboot() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boot = rand.Text()
+	clear(f.attachments)
+	f.Restart()
 }
 
 // AttachmentIDs returns the ids of the attachments the fake holds, sorted.

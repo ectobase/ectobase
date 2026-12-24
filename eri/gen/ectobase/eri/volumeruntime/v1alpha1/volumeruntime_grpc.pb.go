@@ -220,7 +220,7 @@ type VolumeRuntimeClient interface {
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
 	//   - from a backend that declares eri.ectobase.dev/generation-fencing: a
-	//     valid statement that says UNSURE, not settled, with an unsure_reason.
+	//     valid statement that says UNSURE with an unsure_reason, settled or not.
 	//     GENERATION_OVER: the backend ends the generation, unless it has already,
 	//     and answers OK. CUT_OFF: OK if the provider has ended the generation; if
 	//     not, the next rule holds, and the backend excludes nobody. Such an
@@ -608,7 +608,7 @@ type VolumeRuntimeServer interface {
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
 	//   - from a backend that declares eri.ectobase.dev/generation-fencing: a
-	//     valid statement that says UNSURE, not settled, with an unsure_reason.
+	//     valid statement that says UNSURE with an unsure_reason, settled or not.
 	//     GENERATION_OVER: the backend ends the generation, unless it has already,
 	//     and answers OK. CUT_OFF: OK if the provider has ended the generation; if
 	//     not, the next rule holds, and the backend excludes nobody. Such an
