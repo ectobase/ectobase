@@ -24,6 +24,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
 | `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; the race between its return and the end of its generation; an entry for each attachment, made by the call that relies on it; the loss of the whole cell, a restored cell and a lost record of ended names; only an operator removes an entry | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 | `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
+| `ByBinding.tla` | one volume at a provider that keeps no record of ended generations: each binding has an address of its own, and is over once its host let go of it, or once its entry was made and read back. Proposed; the provider's contract still has the record of names | M5 plan 10.22, contracts 13.17 |
 
 ## Running
 
@@ -161,6 +162,11 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `TicketRuleReach` | quick | the rule does end an entry | fails `NeverGoes` as expected | 733,442 (to the violation) | 6 s (4 workers) |
 | `TicketRuleReachBeside` | quick | also while another attachment with the same address has a connection | fails `NeverGoesBeside` as expected | 444,636 (to the violation) | 4 s (4 workers) |
 | `TicketRule` | full | one attachment, two OSDs, two processes | pass | 6,082,814 | 1 min 04 s (4 workers) |
+| `ByBinding` | quick | two bindings of one volume, two hosts that restart once each: every call from anybody, late or again, for an earlier boot too; the plugin's record may go with a restart; two volumes' attachments may have one address; safety | pass | 709,247 | 8 s (4 workers) |
+| `ByBindingEpochs` | full | the same with three bindings, each of an epoch of its own | pass | 50,421,170 | 10 min (4 workers) |
+| `ByBindingAgain` | full | the same with three bindings of two epochs, one of them bound again | pass | 11,786,337 | 1 min 27 s (4 workers) |
+| `ByBindingLive` | quick | one host; liveness: once core wants the volume free, it is | pass | 60,492 | 4 s |
+| `ByBindingRestore` | quick | the same, and the cell forgets what it granted | fails `NextGetsIn` as expected: nobody asks for the end of a binding that core forgot, and the next holder is refused until an operator has the epochs before it fenced | about 110,000 (to the violation) | 4 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the end of the generation (ordered, or because a provider refuses it), the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 176,912 | 22 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 176,912 | 2 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step | pass | 350,656 | 3 s |
@@ -327,6 +333,12 @@ name the property; the table names the one the configuration checks.
 | `oneForAll`: what is shown for one obligation ends all of the entry | T1 | `TicketRuleSharedHarm` | `NoLateWrite` fails |
 | `purgedAsked`: an OSD that was purged is still waited for | - | `TicketRuleLive` | `Goes` fails |
 | `nKept`: N stays although the numbers began anew | - | `TicketRuleRestart` | `NotOfBefore` fails |
+| `beforeReadBack`: a binding is over once its entry is on record | R8 | `ByBinding` | `OneWriter` fails |
+| `staleRevision`: an older revision replaces a newer one | contracts 13.12 | `ByBinding` | `OneWriter` fails |
+| `perAttachment`: a rebind does not end the binding before | R8 | `ByBinding` | `OneWriter` fails |
+| `overWithoutEntry`: `GENERATION_OVER` ends a binding without an entry | R8 | `ByBinding` | `OneWriter` fails (requests of the dead client still arrive) |
+| `generationNotCompared`: the same revision for the next boot of the host is taken for the same binding | R7 | `ByBinding` | `OneBoot` fails: a restored cell gives the next boot a revision it used before, the plugin has lost its record, and the client of this boot has the address of the dead one, whose requests still arrive |
+| `stageAnyBoot`: a host stages what was bound to an earlier boot | R7 | `ByBinding` | `OneBoot` fails |
 | `readyUnclean`, `issueAnyGeneration`, `stageAnyGeneration` | R7 | `HostRejoinCopies` | `NoOldWriter` holds (not in `make models-mutations`) |
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
@@ -1348,6 +1360,17 @@ corrected wording.
   address, and that a client announces the address of its credential, are assumptions.
   That an operator removes an entry only on true evidence is one too. Each attachment has
   a volume of its own: who may follow whom on one volume is `ReleaseRecord`.
+- `ByBinding`: a revision is only compared within an epoch, so `ByBindingEpochs` and
+  `ByBindingAgain` together are all cases of three bindings with at most two revisions an
+  epoch. Left out are a fourth binding, a third revision of one epoch, a third host and a
+  second restart of a host. All in one configuration it was not completed: no violation in
+  175,951,167 distinct states, every level down to depth 12.
+- `ByBinding`: that a binding gets an address that no binding of this volume had before is an
+  assumption, and so is that a host stages only what is bound to its present boot. The
+  computelet compares that with its Host, which has the boot's id. The plugin compares too,
+  but not once it lost its record. An entry goes only on evidence that no client is left, so
+  a binding that is cut is followed no further. A lost host, a failed flush and requests
+  that arrive early only take steps away from the adversary: the safety runs leave them out.
 - **Who knows what is current: assumed, not shown.** `HostRejoin` and `HostLost` let these
   parties know something that a real one only reads or is told:
   - *The Host shows the name that the host works under.* `gen` is both. After a restore of the
