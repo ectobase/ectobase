@@ -57,7 +57,7 @@ var _ = Describe("a network grant whose Host is deleted before the host let go",
 		network = testnetwork.Start(central, centralCfg, "gone", func(b *fake.NetworkRuntime) { b.FenceByGeneration(fake.NewGenerations()) })
 		testenv.CreateNetworkClass(ctx, central, "gone", "gone", networkingv1alpha1.HostFencingRequired)
 		status := computeac.ComputeCell(servedCell).WithStatus(computeac.ComputeCellStatus().WithClasses(
-			computeac.CellClassStatus().WithName("manual").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(
+			computeac.CellClassStatus().WithName("manual").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile(),
 			computeac.CellNetworkProfile().WithPlugins(computeac.CellNetworkPlugin().WithName("gone").WithDeviceKinds("TAP"))))
 		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-gone"), client.ForceOwnership)).To(Succeed())
 		Expect(central.Create(ctx, &computev1alpha1.MachineClass{
