@@ -310,6 +310,7 @@ causes clear on their own:
 | `HostNotAuthorized` | the host is fenced at the storage: release the fence with the provider's own procedure, once nothing of the old epochs runs there |
 | `IntegrityIncident` | resolve the incident at the storage provider |
 | `PreviousBindingNotRevoked` | wait: the provider still excludes the host the volume was authorized for before. If it stays, look at the provider |
+| `ReleaseRequired`, `ReleaseUnsure` | an earlier holder of the volume has not let go, or not for sure ([below](#a-volume-that-its-last-host-did-not-let-go-of)). If core does not know that holder, recover the waiting Machine: its message names the epoch |
 | `StaleHostIncarnation`, `StaleBindingRevision`, `BindingRevisionConflict` | not repeated: the grant needs another host binding. Recover the Machine by hand (`compute.ectobase.dev/recover=<epoch>`) if none comes |
 
 A Machine that runs keeps its volumes, whatever the condition says.

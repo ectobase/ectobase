@@ -27,15 +27,22 @@ func TestVolumesAuthorized(t *testing.T) {
 		return va
 	}
 	if c := VolumesAuthorized([]runtimev1alpha1.VolumeAttachment{grant("root", "", "", ""),
-		grant("data", metav1.ConditionTrue, runtimev1alpha1.ReasonAuthorized, "")}); c != nil {
+		grant("data", metav1.ConditionTrue, runtimev1alpha1.ReasonAuthorized, "")}, 3); c != nil {
 		t.Fatalf("VolumesAuthorized without a refusal = %+v, want nil", c)
 	}
 	refused := VolumesAuthorized([]runtimev1alpha1.VolumeAttachment{grant("root", metav1.ConditionTrue, runtimev1alpha1.ReasonAuthorized, ""),
 		grant("data", metav1.ConditionFalse, runtimev1alpha1.ReasonPreviousBindingNotRevoked, "host-a still has it"),
-		grant("logs", metav1.ConditionFalse, runtimev1alpha1.ReasonIntegrityIncident, "incident 7")})
+		grant("logs", metav1.ConditionFalse, runtimev1alpha1.ReasonIntegrityIncident, "incident 7")}, 3)
 	if refused == nil || refused.Type != computev1alpha1.ConditionVolumesAuthorized || refused.Status != metav1.ConditionFalse ||
 		refused.Reason != runtimev1alpha1.ReasonPreviousBindingNotRevoked || refused.Message != "volume data: host-a still has it; volume logs: incident 7" {
 		t.Fatalf("VolumesAuthorized = %+v", refused)
+	}
+	for _, reason := range []string{runtimev1alpha1.ReasonReleaseRequired, runtimev1alpha1.ReasonReleaseUnsure} {
+		held := VolumesAuthorized([]runtimev1alpha1.VolumeAttachment{grant("data", metav1.ConditionFalse, runtimev1alpha1.ReasonProviderNotReady, "down"),
+			grant("logs", metav1.ConditionFalse, reason, "it has holder x")}, 3)
+		if want := "volume data: down; volume logs: it has holder x. If the earlier holder does not let go, an operator can cut it off by annotating this Machine with compute.ectobase.dev/recover=3"; held == nil || held.Reason != runtimev1alpha1.ReasonProviderNotReady || held.Message != want {
+			t.Fatalf("VolumesAuthorized with %s = %+v, want the message %q", reason, held, want)
+		}
 	}
 
 	m := testMachine()
