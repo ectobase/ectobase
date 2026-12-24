@@ -8,10 +8,13 @@ import (
 	"slices"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
@@ -24,33 +27,76 @@ import (
 // tell it from one that waited in a buffer. An operation not listed has no
 // row: core never resolves its uncertain calls by a repeat.
 
+// deletedRows check that a deleted machine's id is never created again
+// (MachineRuntime.DeleteMachine): of every runtime, whatever it lists.
+func (s *machineSuite) deletedRows(t *testing.T) {
+	remove := func(t *testing.T, ref *machinev1alpha1.MachineRef) error {
+		_, err := s.source(t).DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: ref})
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
+		return err
+	}
+	gone := func(t *testing.T, ref *machinev1alpha1.MachineRef, when string) {
+		t.Helper()
+		_, err := s.source(t).GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: ref.GetId()})
+		expectCode(t, err, codes.NotFound, "GetMachine of the deleted machine "+when)
+	}
+	// late sends every call that could make req's machine again.
+	late := func(t *testing.T, req *machinev1alpha1.CreateMachineRequest, when string) {
+		t.Helper()
+		if _, err := s.create(t, s.source(t), req); err == nil {
+			t.Fatalf("a CreateMachine %s created the machine", when)
+		}
+		if _, err := s.source(t).PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: req.GetRef(), AttemptId: unique("attempt")}); err == nil {
+			t.Fatalf("a PrepareMigration %s prepared the machine", when)
+		}
+		gone(t, req.GetRef(), "after calls "+when)
+	}
+	for name, mode := range map[string]corev1alpha1.GrantMode{"machine": active, "migration target": target} {
+		t.Run("a "+name+" that was deleted is never created again", func(t *testing.T) {
+			req := s.createReq(t, unique("m"), unique("machine"), 1, mode)
+			_, err := s.create(t, s.source(t), req)
+			expectOK(t, err, "CreateMachine")
+			expectOK(t, remove(t, req.GetRef()), "DeleteMachine")
+			late(t, req, "after its DeleteMachine")
+			if s.f.Restart != nil {
+				s.f.Restart(t)
+				gone(t, req.GetRef(), "after a restart")
+			}
+		})
+		t.Run("a "+name+" whose DeleteMachine overtook its CreateMachine is never created", func(t *testing.T) {
+			req := s.createReq(t, unique("m"), unique("machine"), 1, mode)
+			expectOK(t, remove(t, req.GetRef()), "DeleteMachine before any CreateMachine")
+			late(t, req, "that its DeleteMachine overtook")
+		})
+	}
+	t.Run("G25: a CreateMachine that is held back makes no machine once DeleteMachine was answered", func(t *testing.T) {
+		if s.f.HoldCreate == nil {
+			t.Skip("MachineFixture.HoldCreate is not set")
+		}
+		req := s.createReq(t, unique("m"), unique("machine"), 1, active)
+		keptCall(t, s.f.HoldCreate, req.GetRef().GetId(), func() error { _, err := s.create(t, s.source(t), req); return err }, func() {},
+			func() error { return remove(t, req.GetRef()) })
+		gone(t, req.GetRef(), "after the held CreateMachine")
+	})
+}
+
 // safeRetryRows runs the MachineRuntime rows of the operations Source
 // lists.
 func (s *machineSuite) safeRetryRows(t *testing.T, caps map[string]string) {
 	if capability.SafeRetries(caps, capability.SafeRetryCreateMachine) {
-		t.Run("safe retry: a delayed CreateMachine of a deleted machine never creates it again", func(t *testing.T) {
+		t.Run("safe retry: a repeated CreateMachine makes one machine", func(t *testing.T) {
 			c := s.source(t)
 			req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-			_, err := s.create(t, c, req)
-			expectOK(t, err, "CreateMachine")
-			_, err = s.create(t, c, req)
-			expectOK(t, err, "the repeated CreateMachine (one machine)")
-			_, err = c.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: req.GetRef()})
-			expectOK(t, err, "DeleteMachine")
-			if _, err := s.create(t, c, req); err == nil {
-				t.Fatal("the delayed CreateMachine of the deleted machine succeeded: a delayed copy must not create it again")
+			for range 2 {
+				_, err := s.create(t, c, req)
+				expectOK(t, err, "CreateMachine")
 			}
-			if _, err := c.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: req.GetRef().GetId()}); err == nil {
-				t.Fatal("the deleted machine exists again after a delayed CreateMachine")
-			}
-		})
-		t.Run("safe retry: a CreateMachine that arrives only after its DeleteMachine is refused", func(t *testing.T) {
-			c := s.source(t)
-			req := s.createReq(t, unique("m"), unique("machine"), 1, active)
-			_, err := c.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: req.GetRef()})
-			expectOK(t, err, "DeleteMachine before any CreateMachine")
-			if _, err := s.create(t, c, req); err == nil {
-				t.Fatal("the CreateMachine that its DeleteMachine overtook created the machine")
+			resp, err := c.ListMachines(t.Context(), &machinev1alpha1.ListMachinesRequest{})
+			expectOK(t, err, "ListMachines")
+			if n := len(slices.DeleteFunc(resp.GetMachines(), func(m *machinev1alpha1.Machine) bool { return m.GetRef().GetId() != req.GetRef().GetId() })); n != 1 {
+				t.Fatalf("a repeated CreateMachine left %d machines", n)
 			}
 		})
 	}

@@ -77,6 +77,10 @@ type MachineFixture struct {
 	// (MachineRuntime.CancelMigration). Optional: without it, the row that
 	// checks that is skipped.
 	Restart func(t *testing.T)
+	// HoldCreate, when set, keeps the next CreateMachine of a machine id at Source
+	// before it takes effect. arrived is closed once it is kept, and release lets it
+	// go on. Optional: without it, the row on it is skipped.
+	HoldCreate func(t *testing.T, id string) (arrived <-chan struct{}, release func())
 	// HoldRequest, when set, leaves a request of the guest of Source's
 	// machine id to a volume without an answer (hold), or lets it be
 	// answered: its backend stops answering, and answers again. NewSpec's
@@ -149,6 +153,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 	s.pausedReceive = info.GetCapabilities()[capability.MigrationPausedReceive] == "true"
 	sourceInfo, err := identityv1alpha1.NewIdentityClient(connect(t, f.Source, s.tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
 	expectOK(t, err, "GetInfo of Source")
+	s.deletedRows(t)
 	s.safeRetryRows(t, sourceInfo.GetCapabilities())
 
 	t.Run("CreateMachine is idempotent", func(t *testing.T) {

@@ -80,6 +80,10 @@ func pausedFixture(t *testing.T, source, target *fake.MachineRuntime, f conforma
 	f.Target = dialer(fake.Serve(t, target.Register))
 	f.Restart = func(*testing.T) { source.Restart() }
 	f.RestartTarget = func(*testing.T) { target.Restart() }
+	f.HoldCreate = func(_ *testing.T, id string) (<-chan struct{}, func()) {
+		release := source.HoldCall("CreateMachine", id)
+		return source.Holding("CreateMachine", id), release
+	}
 	f.HoldRequest = holdRequest(source)
 	f.LoseExecution = func(t *testing.T, id string) {
 		if !target.SetTerminated(id, true) {

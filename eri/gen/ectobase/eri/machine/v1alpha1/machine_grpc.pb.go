@@ -71,6 +71,17 @@ type MachineRuntimeClient interface {
 	// with reason INSUFFICIENT_CAPACITY and creates and acquires nothing; its
 	// manager then places the machine on another host (ERI spec §7).
 	CreateMachine(ctx context.Context, in *CreateMachineRequest, opts ...grpc.CallOption) (*CreateMachineResponse, error)
+	// DeleteMachine ends a machine for good. Once it was answered, OK or NotFound,
+	// no CreateMachine or PrepareMigration of that id makes a machine, however late
+	// it comes, also one that was in progress when the delete arrived. This holds for
+	// every MachineRuntime, without a capability, so the answer settles every call
+	// about the id whose outcome is unknown.
+	//
+	// The runtime remembers the id while its process runs. It need not longer: a call
+	// dies with the process that took it, and a caller deletes only after its create
+	// has returned or its deadline has passed. What a create wrote to disk is another
+	// matter (a record, a unit): it is removed durably before the answer, so that
+	// neither a restart nor a reboot brings the machine back.
 	DeleteMachine(ctx context.Context, in *DeleteMachineRequest, opts ...grpc.CallOption) (*DeleteMachineResponse, error)
 	GetMachine(ctx context.Context, in *GetMachineRequest, opts ...grpc.CallOption) (*GetMachineResponse, error)
 	ListMachines(ctx context.Context, in *ListMachinesRequest, opts ...grpc.CallOption) (*ListMachinesResponse, error)
@@ -370,6 +381,17 @@ type MachineRuntimeServer interface {
 	// with reason INSUFFICIENT_CAPACITY and creates and acquires nothing; its
 	// manager then places the machine on another host (ERI spec §7).
 	CreateMachine(context.Context, *CreateMachineRequest) (*CreateMachineResponse, error)
+	// DeleteMachine ends a machine for good. Once it was answered, OK or NotFound,
+	// no CreateMachine or PrepareMigration of that id makes a machine, however late
+	// it comes, also one that was in progress when the delete arrived. This holds for
+	// every MachineRuntime, without a capability, so the answer settles every call
+	// about the id whose outcome is unknown.
+	//
+	// The runtime remembers the id while its process runs. It need not longer: a call
+	// dies with the process that took it, and a caller deletes only after its create
+	// has returned or its deadline has passed. What a create wrote to disk is another
+	// matter (a record, a unit): it is removed durably before the answer, so that
+	// neither a restart nor a reboot brings the machine back.
 	DeleteMachine(context.Context, *DeleteMachineRequest) (*DeleteMachineResponse, error)
 	GetMachine(context.Context, *GetMachineRequest) (*GetMachineResponse, error)
 	ListMachines(context.Context, *ListMachinesRequest) (*ListMachinesResponse, error)
