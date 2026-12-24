@@ -1086,7 +1086,9 @@ func (e *JournalEntry) answeredOK() bool {
 
 // madeBy says what this journal has of the plugin attachment that op (Attach or
 // Stage) made: made, the plugin answered one OK, and held, it did so in this boot and
-// none was released since.
+// none was released since. The binding's revision does not matter: NEVER_STAGED is about
+// the attachment on this host, which never stages it again once it is unstaged. And a
+// host that let an instance go is never bound to it again (hostscheduler.takeBack).
 func (j *Journal) madeBy(op JournalOp, attachment string) (made, held bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

@@ -173,8 +173,8 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 // without the epoch's end, and takes back an order that is still open (see kept).
 func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (next outcome, wait *metav1.Condition, err error) {
 	if lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost) == lifecycle.AwaitOperator {
-		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d waits for its lost host %s to come back, as the class's recovery policy is Manual%s, and with it every other Machine on that host",
-			s.record().Epoch, host.Name, s.wayOut()), nil
+		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d waits for its lost host %s to come back, as the class's recovery policy is Manual%s, and with it every other Machine on that host%s",
+			s.record().Epoch, host.Name, s.wayOut(), lifecycle.WasOff(s.current())), nil
 	}
 	if wait, err = r.massLost(ctx, s); wait != nil || err != nil {
 		return waits, wait, err

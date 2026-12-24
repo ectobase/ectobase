@@ -95,6 +95,21 @@ func TestAwaitingOperatorNamesThePolicy(t *testing.T) {
 	}
 }
 
+func TestWasOff(t *testing.T) {
+	for state, off := range map[runtimev1alpha1.InstanceState]bool{
+		runtimev1alpha1.InstanceStateStopped: true, runtimev1alpha1.InstanceStateRunning: false,
+		runtimev1alpha1.InstanceStatePending: false, runtimev1alpha1.InstanceStatePaused: false,
+		runtimev1alpha1.InstanceStateTerminated: false,
+	} {
+		if got := WasOff(&runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{State: state}}); (got != "") != off {
+			t.Errorf("state %s: %q, want the host's last word only for a guest that is off", state, got)
+		}
+	}
+	if got := WasOff(nil); got != "" {
+		t.Errorf("no instance: %q, want nothing", got)
+	}
+}
+
 func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 	f := &runtimev1alpha1.Fence{
 		ObjectMeta: metav1.ObjectMeta{Generation: 1},

@@ -113,6 +113,16 @@ func AwaitingOperator(epoch int64, why Ending, policy runtimev1alpha1.RecoveryPo
 	}
 }
 
+// WasOff says, for a Machine that waits for its lost host, that the last word of the
+// host was that the guest is off; "" if it was not. That is no proof: a start may have
+// reached the host before it was lost.
+func WasOff(inst *runtimev1alpha1.MachineInstance) string {
+	if inst == nil || inst.Status.State != runtimev1alpha1.InstanceStateStopped {
+		return ""
+	}
+	return "; the host last reported the guest as off, so a recovery most likely ends no running guest of this Machine"
+}
+
 // PlacedOnLostCell is the Recovery condition of an epoch placed on cell after
 // it was Lost: no victim of the loss, so nothing recovers it automatically,
 // and placement is sticky, so it stays there until the cell returns or the

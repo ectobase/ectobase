@@ -252,7 +252,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	action := Decide(policy, trigger)
 	switch action {
 	case AwaitOperator:
-		return r.setRecovery(ctx, m, epoch, AwaitingOperator(epoch, trigger, policy, false))
+		c := AwaitingOperator(epoch, trigger, policy, false)
+		if trigger == EndingHostLost {
+			c.Message += WasOff(inst)
+		}
+		return r.setRecovery(ctx, m, epoch, c)
 	case ReleaseThenAdvance:
 		return r.release(ctx, m, computev1alpha1.MachineReleaseReason(trigger))
 	}
