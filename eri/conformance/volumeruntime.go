@@ -80,6 +80,10 @@ type VolumeRuntimeFixture struct {
 	// credential for attachmentID. The rows that check that a credential is
 	// revoked do so only with it.
 	CredentialWorks func(t *testing.T, attachmentID string, credential []byte) bool
+	// Release speaks for the hosts, on a backend that needs their word to
+	// release a holder. Without it the suite expects a backend whose own
+	// revocation is final, and Unpublish OK without a statement.
+	Release *ReleaseFixture
 	// Restart restarts the backend's process on the same storage and returns
 	// once it serves again; the suite dials again after it. Required of a
 	// backend that advertises delegation.
@@ -122,9 +126,15 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 	sd := volumeruntimev1alpha1.File_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto.Services().ByName("VolumeRuntime")
 	identityRows(t, f.Dial, tm, string(sd.FullName()))
 
-	client := func(t *testing.T) volumeruntimev1alpha1.VolumeRuntimeClient {
+	if f.Release != nil {
+		required(t, "ReleaseFixture", "Sign", f.Release.Sign == nil)
+		required(t, "ReleaseFixture", "Exclusions", f.Release.Connect != nil && f.Release.Exclusions == nil)
+	}
+	raw := func(t *testing.T) volumeruntimev1alpha1.VolumeRuntimeClient {
 		return volumeruntimev1alpha1.NewVolumeRuntimeClient(connect(t, f.Dial, tm.call))
 	}
+	hosts := newHosts(f.Release)
+	client := func(t *testing.T) volumeruntimev1alpha1.VolumeRuntimeClient { return hosts.client(t, raw(t)) }
 	createReq := func(id string, size int64) *volumeruntimev1alpha1.CreateVolumeRequest {
 		return &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: size, Parameters: f.Parameters}
 	}
@@ -529,7 +539,14 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 		expectReason(t, err, eristatus.ReasonConflict, "Publish with another read_only")
 	})
 
-	authorizeRows(t, authorizeSuite{f: f, client: client, publish: publish, unpublish: unpublish, newVolume: newVolume})
+	authorizing := authorizeSuite{f: f, client: client, hosts: hosts, publish: publish, unpublish: unpublish, newVolume: newVolume}
+	authorizeRows(t, authorizing)
+	releaseRows(t, releaseSuite{authorizeSuite: authorizing, raw: raw, create: func(t *testing.T, id string) {
+		t.Helper()
+		deleteLater(t, id)
+		_, err := client(t).CreateVolume(t.Context(), createReq(id, size))
+		expectOK(t, err, "CreateVolume")
+	}})
 
 	t.Run("DeleteVolume is IN_USE while the volume is published", func(t *testing.T) {
 		// ERI spec §7.6.
@@ -585,10 +602,13 @@ func VolumeRuntime(t *testing.T, f VolumeRuntimeFixture) {
 			// Promote names an authorized binding: every holder gets one.
 			authorized[id] = authorizeReq(id, vol, epoch, mode, f.HostAddresses)
 			_, aerr := client(t).AuthorizeHost(t.Context(), authorized[id])
-			expectOK(t, aerr, "AuthorizeHost of a new publication")
+			if eristatus.Reason(aerr) != eristatus.ReasonReleaseRequired { // it superseded one: releaseRows
+				expectOK(t, aerr, "AuthorizeHost of a new publication")
+			}
 			return nil
 		},
-		release: unpublish,
+		release:  unpublish,
+		handover: unpublish,
 		promote: func(t *testing.T, vol, id string, epoch int64) error {
 			_, err := client(t).Promote(t.Context(), promoteBound(authorized[id]))
 			return err

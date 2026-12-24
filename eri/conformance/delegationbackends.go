@@ -131,7 +131,7 @@ func (s volumeDelegation) rows(t *testing.T) {
 	// The subject and its volume, for the rows that need both.
 	var volume delegatedVolume
 	suite := delegationSuite{
-		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", restart: s.f.Restart, noAddressFences: s.f.NoAddressFencing,
+		dial: s.f.Dial, tm: s.tm, acquireVerb: "Publish", releaseVerb: "Unpublish", writer: true, restart: s.f.Restart, noAddressFences: s.f.NoAddressFencing,
 		newSubject: func(t *testing.T) func(*testing.T) delegable {
 			t.Helper()
 			v := s.named(unique("vol"))
@@ -246,6 +246,7 @@ func (s volumeDelegation) rows(t *testing.T) {
 			d = sub.give(newDelegation(delegatedBase, delegatedEnd))
 			sub.serves(at(d, 11), "of the cell")
 			expectReason(t, deleteVolume(t, v.id), eristatus.ReasonInUse, "DeleteVolume of a delegated volume with a holder")
+			sub.mustRelease(at(d, 11))
 			sub.mustRelease(baseRelease(d))
 			expectOK(t, deleteVolume(t, v.id), "DeleteVolume once the base grant is released")
 			expectCode(t, sub.tryGive(d), codes.NotFound, "the Delegate delayed past DeleteVolume")

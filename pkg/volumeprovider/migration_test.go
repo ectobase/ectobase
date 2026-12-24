@@ -63,7 +63,7 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
 	target.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
 	target.Status.HostBinding = targetBinding
-	h := newHarness(t, vol, class, target, targetReport())
+	h := newHarness(t, vol, class, sourceGrant(), target, targetReport())
 	ctx := t.Context()
 	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
 		t.Fatal(err)
@@ -116,8 +116,8 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 	if _, err := h.grants.Reconcile(ctx, key); err != nil {
 		t.Fatalf("Reconcile after the flip: %v", err)
 	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 1 {
-		t.Fatalf("%d Promote calls, want one", n)
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 2 {
+		t.Fatalf("%d Promote calls, want one beside the source and one after its release", n)
 	}
 	got = lastStatus()
 	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 || *got.Status.Conditions[0].Reason != runtimev1alpha1.ReasonReady {
@@ -154,7 +154,7 @@ func publishedTarget(t *testing.T) (*harness, ctrl.Request) {
 	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
 	target.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
 	target.Status.HostBinding = targetBinding
-	h := newHarness(t, vol, class, target, targetReport())
+	h := newHarness(t, vol, class, sourceGrant(), target, targetReport())
 	ctx := t.Context()
 	if _, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: "v-uid", SizeBytes: 1}); err != nil {
 		t.Fatal(err)
@@ -170,6 +170,13 @@ func publishedTarget(t *testing.T) (*harness, ctrl.Request) {
 		t.Fatalf("a target publication: %+v", got)
 	}
 	return h, key
+}
+
+// sourceGrant is the grant sourcePublish is of.
+func sourceGrant() *runtimev1alpha1.VolumeAttachment {
+	va := placedGrant()
+	va.UID = "va-1"
+	return va
 }
 
 // sourcePublish is the source's publication in publishedTarget.
@@ -218,8 +225,8 @@ func TestFlippedTargetIsPromotedWhateverItsReadyShows(t *testing.T) {
 	if _, err := h.grants.Reconcile(t.Context(), key); err != nil {
 		t.Fatalf("Reconcile after the flip: %v", err)
 	}
-	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 1 {
-		t.Fatalf("%d Promote calls, want one", n)
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 2 {
+		t.Fatalf("%d Promote calls, want one beside the source and one after its release", n)
 	}
 	got := h.lastGrantStatus()
 	if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 ||
@@ -264,8 +271,8 @@ func TestPromotedEpochSurvivesAFailedPublish(t *testing.T) {
 			h.flip(t, key, grantedAsTarget())
 			h.grants.volumes = volumeruntimev1alpha1.NewVolumeRuntimeClient(&promoteThenFail{countingConn: h.calls, err: tc.err})
 			_, _ = h.grants.Reconcile(t.Context(), key)
-			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 1 {
-				t.Fatalf("%d Promote calls, want one", n)
+			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName); n != 2 {
+				t.Fatalf("%d Promote calls, want one beside the source and one after its release", n)
 			}
 			got := h.lastGrantStatus()
 			if got == nil || got.Status.PromotedEpoch == nil || *got.Status.PromotedEpoch != 2 || *got.Status.Conditions[0].Reason != tc.reason {

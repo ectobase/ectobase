@@ -4,6 +4,7 @@
 package fake_test
 
 import (
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,7 +27,7 @@ import (
 func TestVolumeRuntimeConformance(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	f.SetSourceSize(oversized, 2*conformance.DefaultVolumeSize)
-	runVolumeRuntimeConformance(t, f)
+	runVolumeRuntimeConformance(t, f, nil)
 }
 
 // TestVolumeRuntimeConformanceFailedTooLarge runs the suite against a fake
@@ -35,7 +36,36 @@ func TestVolumeRuntimeConformance(t *testing.T) {
 func TestVolumeRuntimeConformanceFailedTooLarge(t *testing.T) {
 	f := fake.NewVolumeRuntime()
 	f.FailImport(oversized, eristatus.ReasonSourceTooLarge, "the disk is 2 GiB, more than the volume's 1 GiB")
-	runVolumeRuntimeConformance(t, f)
+	runVolumeRuntimeConformance(t, f, nil)
+}
+
+// TestVolumeRuntimeConformanceNeedsStatements runs the suite against the other
+// kind of backend: a client goes on writing until its host says it let go, or a
+// Fence excludes it.
+func TestVolumeRuntimeConformanceNeedsStatements(t *testing.T) {
+	f, cas := fake.NewVolumeRuntime(), fake.NewCellCAs()
+	f.SetSourceSize(oversized, 2*conformance.DefaultVolumeSize)
+	f.NeedStatements(cas.Roots)
+	runVolumeRuntimeConformance(t, f, &conformance.ReleaseFixture{
+		Sign: func(t *testing.T, cellUID string, st *corev1alpha1.ReleaseStatement) *corev1alpha1.SignedStatement {
+			t.Helper()
+			signed, err := cas.Signer(cellUID, st.GetHost().GetName()).Sign(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return signed
+		},
+		Connect: func(t *testing.T, req *volumeruntimev1alpha1.AuthorizeHostRequest, credential []byte) string {
+			t.Helper()
+			name := "client-" + rand.Text()
+			if err := f.Connect(req.GetAttachmentId(), name, credential); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { f.Disconnect(name) })
+			return name
+		},
+		Exclusions: func(_ *testing.T, volumeID string) []string { return f.Exclusions(volumeID) },
+	})
 }
 
 // oversized is the reference of a disk larger than a conformance volume.
@@ -43,7 +73,7 @@ const oversized = "registry.example.com/disks/too-large:1"
 
 // runVolumeRuntimeConformance runs the VolumeRuntime suite against f, with
 // every source the fixture can name, and checks that it leaks nothing.
-func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime) {
+func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime, release *conformance.ReleaseFixture) {
 	t.Helper()
 	// Long enough for the rows that need an import still running to find
 	// it, short enough for the suite.
@@ -72,6 +102,7 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime) {
 		CredentialWorks: func(_ *testing.T, id string, credential []byte) bool {
 			return f.CheckCredential(id, credential) == nil
 		},
+		Release:      release,
 		Restart:      func(*testing.T) { f.Restart() },
 		Eventually:   5 * time.Second,
 		PollInterval: 20 * time.Millisecond,

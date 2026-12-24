@@ -301,7 +301,7 @@ type UnstageRequest struct {
 	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
 	// host and binding_revision are the binding the attachment was to be staged
 	// under (VolumeRuntime.AuthorizeHost). They are only named in the statement:
-	// an Unstage is never refused for them.
+	// an Unstage is never refused for them, and without them answers none.
 	Host            *v1alpha1.HostIncarnation `protobuf:"bytes,4,opt,name=host,proto3" json:"host,omitempty"`
 	BindingRevision int64                     `protobuf:"varint,5,opt,name=binding_revision,json=bindingRevision,proto3" json:"binding_revision,omitempty"`
 	unknownFields   protoimpl.UnknownFields

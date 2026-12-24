@@ -176,7 +176,7 @@ type VolumeRuntimeClient interface {
 	// no delayed Publish brings it back, also on a volume the backend does not
 	// know. It cuts nobody off: a holder ends released, by its host's word, or
 	// fenced, by Fence. In this order:
-	//   - fenced already, or released already: OK. A valid statement then also
+	//   - fenced already, or released already: OK. A valid statement, UNSURE too,
 	//     ends what the backend keeps against exactly the clients it names;
 	//   - never authorized on a host: OK;
 	//   - a valid statement of the host it was last authorized on, with outcome
@@ -195,7 +195,8 @@ type VolumeRuntimeClient interface {
 	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
 	// off: while an attachment at a lower epoch is neither released nor fenced
 	// it is RELEASE_REQUIRED, and changes nothing. The caller releases the
-	// previous holder (Unpublish) or fences it, and repeats the Promote. It is
+	// previous holder (Unpublish) or fences it, and repeats the Promote: so
+	// RELEASE_REQUIRED is the last check, for a Promote nothing else refuses. It is
 	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
@@ -469,7 +470,7 @@ type VolumeRuntimeServer interface {
 	// no delayed Publish brings it back, also on a volume the backend does not
 	// know. It cuts nobody off: a holder ends released, by its host's word, or
 	// fenced, by Fence. In this order:
-	//   - fenced already, or released already: OK. A valid statement then also
+	//   - fenced already, or released already: OK. A valid statement, UNSURE too,
 	//     ends what the backend keeps against exactly the clients it names;
 	//   - never authorized on a host: OK;
 	//   - a valid statement of the host it was last authorized on, with outcome
@@ -488,7 +489,8 @@ type VolumeRuntimeServer interface {
 	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
 	// off: while an attachment at a lower epoch is neither released nor fenced
 	// it is RELEASE_REQUIRED, and changes nothing. The caller releases the
-	// previous holder (Unpublish) or fences it, and repeats the Promote. It is
+	// previous holder (Unpublish) or fences it, and repeats the Promote: so
+	// RELEASE_REQUIRED is the last check, for a Promote nothing else refuses. It is
 	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)

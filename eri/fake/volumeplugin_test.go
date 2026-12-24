@@ -29,6 +29,29 @@ func TestVolumePluginConformance(t *testing.T) {
 	expectClean(t, f)
 }
 
+// TestVolumePluginConformanceWithStatements runs the suite against a plugin of a
+// backend that needs its hosts' word.
+func TestVolumePluginConformanceWithStatements(t *testing.T) {
+	f, cas := fake.NewVolumePlugin(), fake.NewCellCAs()
+	f.Signer = cas.Signer("cell", "h")
+	conformance.VolumePlugin(t, conformance.VolumePluginFixture{
+		Dial: dialer(fake.Serve(t, f.Register)),
+		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
+			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte("key-of-" + attachmentID)}
+		},
+		Statements: &conformance.StatementFixture{
+			Roots: cas.Roots("cell"), Host: &corev1alpha1.HostIncarnation{Name: "h", Uid: "u1"},
+			Restart: func(*testing.T) { f.Restart() },
+			Reboot:  func(*testing.T) { f.Reboot() },
+			FailFlush: func(_ *testing.T, id string) func() {
+				f.FailFlush(id, true)
+				return func() { f.FailFlush(id, false) }
+			},
+		},
+	})
+	expectClean(t, f)
+}
+
 func TestVolumePluginFakeDevice(t *testing.T) {
 	c := volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, fake.NewVolumePlugin().Register))
 	for _, tc := range []struct {

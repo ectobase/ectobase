@@ -108,6 +108,13 @@ func (b *Bindings) SetExcluded(hostUID string, excluded bool) {
 	b.excluded[hostUID] = excluded
 }
 
+// fenced reports whether a host-wide fence excludes host.
+func (b *Bindings) fenced(host *corev1alpha1.HostIncarnation) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.excluded[host.GetUid()]
+}
+
 // SetIncarnation tells the provider host name's latest incarnation, whoever
 // calls: any other of that name is refused.
 func (b *Bindings) SetIncarnation(name, hostUID string) {

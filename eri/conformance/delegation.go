@@ -83,6 +83,8 @@ type delegationSuite struct {
 	dial                     Dialer
 	tm                       timing
 	acquireVerb, releaseVerb string
+	// writer: a holder ends released or fenced, never by another call.
+	writer bool
 	// maxEpoch is the highest epoch the backend orders; 0 if it has no limit
 	// of its own.
 	maxEpoch int64
@@ -212,6 +214,15 @@ func (d *delegated) mustFence(f fenceCall) {
 func (d *delegated) mustRelease(c grantCall) {
 	d.t.Helper()
 	expectOK(d.t, d.release(d.t.Context(), c), d.suite.releaseVerb)
+}
+
+// endHolder releases c, a holder of the cell's, before the release of its base
+// grant, where that one ends no holder itself.
+func (d *delegated) endHolder(c grantCall) {
+	d.t.Helper()
+	if d.suite.writer {
+		d.mustRelease(c)
+	}
 }
 
 // verb is one call by its name.
@@ -570,6 +581,7 @@ func cellRows(t *testing.T, s delegationSuite) {
 			if end.ends == nil {
 				sub.mustFence(fenceCall{upTo: delegatedEnd})
 			} else {
+				sub.endHolder(held)
 				sub.mustRelease(baseRelease(d))
 			}
 			when := "of the cell, after " + how + " ended the delegation"
@@ -891,6 +903,11 @@ func endRows(t *testing.T, s delegationSuite) {
 		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
 		held := at(d, 11)
 		sub.serves(held, "of the cell")
+		if s.writer {
+			expectRefused(t, sub.release(t.Context(), baseRelease(d)), eristatus.ReasonReleaseRequired, rel+" with ends_delegation beside the cell's holder")
+			sub.serves(held, "after the refused "+rel)
+		}
+		sub.endHolder(held)
 		for range 2 {
 			sub.mustRelease(baseRelease(d))
 		}

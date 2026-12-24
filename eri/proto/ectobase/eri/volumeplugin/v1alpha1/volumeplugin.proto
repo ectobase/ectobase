@@ -40,7 +40,9 @@ service VolumePlugin {
   // and for good, as a later one that succeeds says nothing of the writes lost.
   //
   // What it records survives a reboot. An attachment that was staged and not
-  // flushed when the host went down is UNSURE, never NEVER_STAGED.
+  // flushed when the host went down is UNSURE, never NEVER_STAGED. One that no
+  // guest could write to, read_only or a target never promoted, has nothing to
+  // flush: it is FLUSHED.
   //
   // Repeated, it answers the same outcome, signed again if the plugin's
   // certificate changed.
@@ -89,7 +91,7 @@ message UnstageRequest {
   int64 epoch = 3;
   // host and binding_revision are the binding the attachment was to be staged
   // under (VolumeRuntime.AuthorizeHost). They are only named in the statement:
-  // an Unstage is never refused for them.
+  // an Unstage is never refused for them, and without them answers none.
   ectobase.eri.core.v1alpha1.HostIncarnation host = 4;
   int64 binding_revision = 5;
 }

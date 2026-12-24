@@ -64,7 +64,9 @@ type VolumePluginClient interface {
 	// and for good, as a later one that succeeds says nothing of the writes lost.
 	//
 	// What it records survives a reboot. An attachment that was staged and not
-	// flushed when the host went down is UNSURE, never NEVER_STAGED.
+	// flushed when the host went down is UNSURE, never NEVER_STAGED. One that no
+	// guest could write to, read_only or a target never promoted, has nothing to
+	// flush: it is FLUSHED.
 	//
 	// Repeated, it answers the same outcome, signed again if the plugin's
 	// certificate changed.
@@ -146,7 +148,9 @@ type VolumePluginServer interface {
 	// and for good, as a later one that succeeds says nothing of the writes lost.
 	//
 	// What it records survives a reboot. An attachment that was staged and not
-	// flushed when the host went down is UNSURE, never NEVER_STAGED.
+	// flushed when the host went down is UNSURE, never NEVER_STAGED. One that no
+	// guest could write to, read_only or a target never promoted, has nothing to
+	// flush: it is FLUSHED.
 	//
 	// Repeated, it answers the same outcome, signed again if the plugin's
 	// certificate changed.

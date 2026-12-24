@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"crypto/rand"
 	"maps"
 	"slices"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/eri/subject"
 )
 
@@ -35,16 +37,51 @@ type VolumePlugin struct {
 	// credential with (VolumeRuntime.CheckCredential); unset, any is
 	// accepted.
 	CheckCredential func(attachmentID string, credential []byte) error
+	// Signer, when set, signs the statement every Unstage answers; unset, the
+	// plugin is one of a backend that needs none (VolumeRuntime.NeedStatements).
+	Signer *statement.Signer
+	// Backend, when set, sees the plugin's clients: a VolumeRuntime.
+	Backend ClientBackend
 
-	mu       sync.Mutex
-	tracker  *subject.Tracker
-	staged   map[string]*volumeStage
-	released map[string]released
+	mu sync.Mutex
+	// boot is the host's boot id, another one after Reboot.
+	boot string
+	// letGo is what the plugin records of each attachment it was asked to let
+	// go of, or that a reboot took away: it survives both.
+	letGo map[string]*lettingGo
+	// writeCache, inUse and failFlush are the attachments SetWriteCache, SetInUse and
+	// FailFlush name.
+	writeCache, inUse, failFlush map[string]bool
+	tracker                      *subject.Tracker
+	staged                       map[string]*volumeStage
+	released                     map[string]released
 }
 
 type volumeStage struct {
 	req  *volumepluginv1alpha1.StageRequest
 	resp *volumepluginv1alpha1.StageResponse
+	// client is the backend's name for the mapping's client.
+	client string
+	// writable: a guest may have written to it. A target that was never
+	// promoted and a read-only disk have nothing to lose.
+	writable bool
+}
+
+// ClientBackend is what a VolumePlugin needs of the backend its clients
+// connect to.
+type ClientBackend interface {
+	Connect(attachmentID, client string, credential []byte) error
+	Disconnect(client string)
+	// Excluded reports whether the backend has cut client off for good.
+	Excluded(client string) bool
+}
+
+// lettingGo is the plugin's record of how an attachment ended here.
+type lettingGo struct {
+	// clients are those the attachment ever had on this host.
+	clients []string
+	// unsure: writes the guest was told are done may be missing. It stays.
+	unsure bool
 }
 
 // NewVolumePlugin returns an empty fake VolumePlugin.
@@ -53,6 +90,12 @@ func NewVolumePlugin() *VolumePlugin {
 		tracker:  subject.NewTracker(subject.NodeTier),
 		staged:   map[string]*volumeStage{},
 		released: map[string]released{},
+
+		boot:       rand.Text(),
+		letGo:      map[string]*lettingGo{},
+		writeCache: map[string]bool{},
+		inUse:      map[string]bool{},
+		failFlush:  map[string]bool{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName},
@@ -100,14 +143,21 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 		if !sameGrant(stored.req, req) {
 			return nil, eristatus.Conflict("attachment %s is already staged with different content", req.GetAttachmentId())
 		}
+		stored.writable = stored.writable || mode == subject.Active && !req.GetReadOnly()
 		return proto.CloneOf(stored.resp), nil
 	}
 
+	client := "client-" + rand.Text()
+	if f.Backend != nil {
+		if err := f.Backend.Connect(req.GetAttachmentId(), client, req.GetConnection().GetCredential()); err != nil {
+			return nil, err
+		}
+	}
 	resp := &volumepluginv1alpha1.StageResponse{
 		Device:    &corev1alpha1.VolumeDevice{Kind: &corev1alpha1.VolumeDevice_BlockPath{BlockPath: "/dev/fake/" + req.GetAttachmentId()}},
 		Decrypted: req.GetEncryption() != nil,
 	}
-	f.staged[req.GetAttachmentId()] = &volumeStage{req: proto.CloneOf(req), resp: resp}
+	f.staged[req.GetAttachmentId()] = &volumeStage{req: proto.CloneOf(req), resp: resp, client: client, writable: mode == subject.Active && !req.GetReadOnly()}
 	return proto.CloneOf(resp), nil
 }
 
@@ -138,23 +188,110 @@ func (f *VolumePlugin) Promote(ctx context.Context, req *volumepluginv1alpha1.Pr
 	if err := f.tracker.Promote(volumeID, epoch); err != nil {
 		return nil, err
 	}
+	if s := f.staged[req.GetAttachmentId()]; s != nil {
+		s.writable = !s.req.GetReadOnly()
+	}
 	return &volumepluginv1alpha1.PromoteResponse{}, nil
 }
 
-// Unstage removes a staging. Like every cleanup verb it never fails.
+// Unstage lets go of an attachment for good, and says with Signer how it ended.
+// It is Unavailable while a guest uses the device, and while a disk without a
+// write cache cannot be flushed.
 func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.UnstageRequest) (*volumepluginv1alpha1.UnstageResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	volumeID := req.GetVolumeId()
-	if vol, epoch, ok := f.live(req.GetAttachmentId()); ok {
-		volumeID = vol
-		delete(f.staged, req.GetAttachmentId())
-		f.released[req.GetAttachmentId()] = released{subject: vol, epoch: epoch}
+	id, volumeID := req.GetAttachmentId(), req.GetVolumeId()
+	if f.inUse[id] {
+		return nil, status.Errorf(codes.Unavailable, "a guest uses attachment %s", id)
 	}
+	stage := f.staged[id]
+	if stage != nil {
+		volumeID = stage.req.GetVolumeId()
+	}
+	// From here on it is never staged again, whatever becomes of the flush.
 	if volumeID != "" {
-		f.tracker.Tombstone(volumeID, req.GetAttachmentId())
+		f.tracker.Tombstone(volumeID, id)
 	}
-	return &volumepluginv1alpha1.UnstageResponse{}, nil
+	if stage != nil {
+		excluded := f.Backend != nil && f.Backend.Excluded(stage.client)
+		failed := stage.writable && (f.failFlush[id] || excluded)
+		if failed && !f.writeCache[id] && !excluded {
+			return nil, status.Errorf(codes.Unavailable, "flushing attachment %s failed; its device stays", id)
+		}
+		f.letGoOf(id, stage, failed)
+		f.released[id] = released{subject: volumeID, epoch: stage.req.GetEpoch()}
+	}
+	if f.Signer == nil || req.GetHost() == nil || req.GetBindingRevision() == 0 {
+		return &volumepluginv1alpha1.UnstageResponse{}, nil
+	}
+	st := &corev1alpha1.ReleaseStatement{VolumeId: volumeID, AttachmentId: id, Epoch: req.GetEpoch(), BindingRevision: req.GetBindingRevision(),
+		Host: req.GetHost(), BootId: f.boot, Outcome: corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED}
+	if rec := f.letGo[id]; rec != nil {
+		st.Clients, st.Outcome = rec.clients, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
+		if rec.unsure {
+			st.Outcome = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+		}
+	}
+	signed, err := f.Signer.Sign(st)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "signing the release statement of attachment %s: %v", id, err)
+	}
+	return &volumepluginv1alpha1.UnstageResponse{Statement: signed}, nil
+}
+
+// letGoOf ends attachment id's stage here and records how.
+func (f *VolumePlugin) letGoOf(id string, stage *volumeStage, unsure bool) {
+	delete(f.staged, id)
+	rec := f.letGo[id]
+	if rec == nil {
+		rec = &lettingGo{}
+		f.letGo[id] = rec
+	}
+	rec.clients = append(rec.clients, stage.client)
+	rec.unsure = rec.unsure || unsure
+	if f.Backend != nil {
+		f.Backend.Disconnect(stage.client)
+	}
+}
+
+// Reboot is a reboot of the host: every device is gone without a flush, and
+// the plugin still knows which there were.
+func (f *VolumePlugin) Reboot() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boot = rand.Text()
+	for id, stage := range f.staged {
+		f.letGoOf(id, stage, stage.writable)
+	}
+	clear(f.inUse)
+	f.Restart()
+}
+
+// SetInUse says whether a guest uses attachment id's device.
+func (f *VolumePlugin) SetInUse(id string, inUse bool) { f.set(f.inUse, id, inUse) }
+
+// SetWriteCache says whether attachment id's disk has a volatile write cache:
+// then one failed flush loses writes for good.
+func (f *VolumePlugin) SetWriteCache(id string, cache bool) { f.set(f.writeCache, id, cache) }
+
+// FailFlush makes every flush of attachment id fail, or work again.
+func (f *VolumePlugin) FailFlush(id string, fail bool) { f.set(f.failFlush, id, fail) }
+
+func (f *VolumePlugin) set(of map[string]bool, id string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	of[id] = v
+}
+
+// Client returns the backend's name for the client of attachment id's device,
+// "" if it is not staged.
+func (f *VolumePlugin) Client(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.staged[id]; s != nil {
+		return s.client
+	}
+	return ""
 }
 
 // AttachmentIDs returns the ids of the attachments the fake stages, sorted,

@@ -30,6 +30,9 @@ type VolumePluginFixture struct {
 	// provider names anyway (such as the attachment or volume id): the
 	// suite checks that no answer echoes it. Required.
 	NewConnection func(t *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection
+	// Statements says how the plugin's release statements are verified. Unset,
+	// the plugin is one whose backend needs none, and Unstage must answer none.
+	Statements *StatementFixture
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
@@ -148,6 +151,14 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 			}
 		})
 	}
+
+	stated := stagedRows{f: f.Statements, client: client,
+		newStage: func(t *testing.T) *volumepluginv1alpha1.StageRequest {
+			return stageReq(t, newVolume(t), unique("att"), 3, active)
+		},
+		stage: func(t *testing.T, req *volumepluginv1alpha1.StageRequest) error { _, err := stage(t, req); return err },
+	}
+	stated.rows(t)
 
 	grantRows(t, grants[*volume]{
 		tier:        nodeTier,

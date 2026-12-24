@@ -1,0 +1,467 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package fake_test
+
+import (
+	"slices"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+)
+
+const (
+	modeActive = corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
+	modeTarget = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
+)
+
+// releaseWorld is a backend with a plugin on each of two hosts, "a" and "b". It
+// checks after every call that no volume has two clients that can write.
+type releaseWorld struct {
+	t       *testing.T
+	backend *fake.VolumeRuntime
+	runtime volumeruntimev1alpha1.VolumeRuntimeClient
+	plugins map[string]*fake.VolumePlugin
+	nodes   map[string]volumepluginv1alpha1.VolumePluginClient
+	// clients are all that ever connected, by volume.
+	clients map[string][]string
+}
+
+// attachment is a volume's attachment on a host.
+type attachment struct {
+	id, volume, host string
+	epoch            int64
+	mode             corev1alpha1.GrantMode
+	revision         int64
+}
+
+// onBothBackends runs test on a backend whose own revocation is final, and on
+// one that keeps clients until a statement or a Fence ends them.
+func onBothBackends(t *testing.T, test func(t *testing.T, w *releaseWorld, needsStatements bool)) {
+	for name, needs := range map[string]bool{"revocation is final": false, "needs statements": true} {
+		t.Run(name, func(t *testing.T) {
+			cas := fake.NewCellCAs()
+			w := &releaseWorld{t: t, backend: fake.NewVolumeRuntime(), plugins: map[string]*fake.VolumePlugin{},
+				nodes: map[string]volumepluginv1alpha1.VolumePluginClient{}, clients: map[string][]string{}}
+			if needs {
+				w.backend.NeedStatements(cas.Roots)
+			}
+			w.runtime = volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, w.backend.Register))
+			for _, host := range []string{"a", "b"} {
+				p := fake.NewVolumePlugin()
+				p.Backend = w.backend
+				if needs {
+					p.Signer = cas.Signer("cell", host)
+				}
+				w.plugins[host] = p
+				w.nodes[host] = volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, p.Register))
+			}
+			test(t, w, needs)
+		})
+	}
+}
+
+func (w *releaseWorld) check() {
+	w.t.Helper()
+	for volume, clients := range w.clients {
+		if can := slices.DeleteFunc(slices.Clone(clients), func(c string) bool { return !w.backend.CanWrite(c) }); len(can) > 1 {
+			w.t.Fatalf("volume %s has %d writers: %q", volume, len(can), can)
+		}
+	}
+}
+
+// must repeats call, as every caller does, until its answer is not lost.
+func (w *releaseWorld) must(what string, call func() error) {
+	w.t.Helper()
+	for range 5 {
+		err := call()
+		w.check()
+		if err == nil {
+			return
+		}
+		if status.Code(err) != codes.Unavailable {
+			w.t.Fatalf("%s: %v", what, err)
+		}
+	}
+	w.t.Fatalf("%s stays Unavailable", what)
+}
+
+func (w *releaseWorld) publish(a attachment) error {
+	_, err := w.runtime.Publish(w.t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode})
+	return err
+}
+
+func (a attachment) binding() *volumeruntimev1alpha1.AuthorizeHostRequest {
+	return &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode,
+		Host: incarnation(a.host), Addresses: []string{"192.0.2.1"}, CellUid: "cell", InstanceUid: a.id, MachineEpoch: a.epoch, BindingRevision: a.revision}
+}
+
+func incarnation(host string) *corev1alpha1.HostIncarnation {
+	return &corev1alpha1.HostIncarnation{Name: host, Uid: "uid-" + host}
+}
+
+func (w *releaseWorld) authorize(a attachment, said ...*corev1alpha1.SignedStatement) ([]byte, error) {
+	req := a.binding()
+	req.Statements = said
+	resp, err := w.runtime.AuthorizeHost(w.t.Context(), req)
+	return resp.GetCredential(), err
+}
+
+func (w *releaseWorld) stage(a attachment, credential []byte) error {
+	_, err := w.nodes[a.host].Stage(w.t.Context(), &volumepluginv1alpha1.StageRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode,
+		Host: incarnation(a.host), Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: a.volume, Credential: credential}})
+	if c := w.plugins[a.host].Client(a.id); c != "" && !slices.Contains(w.clients[a.volume], c) {
+		w.clients[a.volume] = append(w.clients[a.volume], c)
+	}
+	return err
+}
+
+// attach publishes, authorizes and stages a new attachment, which can write
+// then if it is an active one.
+func (w *releaseWorld) attach(volume, host string, epoch int64, mode corev1alpha1.GrantMode) attachment {
+	w.t.Helper()
+	a := attachment{id: volume + "-" + host, volume: volume, host: host, epoch: epoch, mode: mode, revision: 1}
+	w.must("Publish", func() error { return w.publish(a) })
+	var credential []byte
+	w.must("AuthorizeHost", func() (err error) { credential, err = w.authorize(a); return err })
+	w.must("Stage", func() error { return w.stage(a, credential) })
+	if got := w.writes(a); got != (mode == modeActive) {
+		w.t.Fatalf("attachment %s can write: %v", a.id, got)
+	}
+	return a
+}
+
+func (w *releaseWorld) writes(a attachment) bool {
+	return w.backend.CanWrite(w.plugins[a.host].Client(a.id))
+}
+
+func (w *releaseWorld) volume(id string) {
+	w.t.Helper()
+	w.must("CreateVolume", func() error {
+		_, err := w.runtime.CreateVolume(w.t.Context(), &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: 1 << 30})
+		return err
+	})
+}
+
+// unstage makes a's host let go, and returns its statement.
+func (w *releaseWorld) unstage(a attachment) (*corev1alpha1.SignedStatement, error) {
+	resp, err := w.nodes[a.host].Unstage(w.t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch,
+		Host: incarnation(a.host), BindingRevision: a.revision})
+	w.check()
+	return resp.GetStatement(), err
+}
+
+func (w *releaseWorld) letsGo(a attachment) *corev1alpha1.SignedStatement {
+	w.t.Helper()
+	signed, err := w.unstage(a)
+	if err != nil {
+		w.t.Fatalf("Unstage of %s: %v", a.id, err)
+	}
+	return signed
+}
+
+func statements(signed *corev1alpha1.SignedStatement) []*corev1alpha1.SignedStatement {
+	if signed == nil {
+		return nil
+	}
+	return []*corev1alpha1.SignedStatement{signed}
+}
+
+func (w *releaseWorld) unpublish(a attachment, signed *corev1alpha1.SignedStatement) error {
+	_, err := w.runtime.Unpublish(w.t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Statements: statements(signed)})
+	return err
+}
+
+func (w *releaseWorld) promote(a attachment) error {
+	_, err := w.runtime.Promote(w.t.Context(), &volumeruntimev1alpha1.PromoteRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch,
+		Host: incarnation(a.host), BindingRevision: a.revision})
+	return err
+}
+
+func (w *releaseWorld) fence(volume string, upTo int64) error {
+	_, err := w.runtime.Fence(w.t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: volume, UpToEpoch: upTo, Reason: "HandoverDeadline"})
+	return err
+}
+
+// handover is the protocol of a live handover's end, as the provider library
+// follows it: Promote, and only when that needs it, the source's end. signed is
+// the source's statement; due says that no more is waited for. It runs step
+// before each call, and answers how the source ended, "" while it waits.
+func (w *releaseWorld) handover(source, target attachment, signed *corev1alpha1.SignedStatement, due bool, step func()) string {
+	w.t.Helper()
+	outcome := "Released"
+	for range 20 {
+		step()
+		err := w.promote(target)
+		w.check()
+		switch {
+		case err == nil:
+			return outcome
+		case status.Code(err) == codes.Unavailable:
+			continue
+		case eristatus.Reason(err) != eristatus.ReasonReleaseRequired:
+			w.t.Fatalf("Promote: %v", err)
+		}
+		step()
+		err = w.unpublish(source, signed)
+		w.check()
+		switch reason := eristatus.Reason(err); {
+		case err == nil, status.Code(err) == codes.Unavailable:
+			continue
+		case reason == eristatus.ReasonReleaseUnsure, reason == eristatus.ReasonReleaseRequired && due:
+			outcome = "Fenced"
+			step()
+			w.must("Fence", func() error { return w.fence(target.volume, target.epoch-1) })
+		case reason == eristatus.ReasonReleaseRequired:
+			return ""
+		default:
+			w.t.Fatalf("Unpublish: %v", err)
+		}
+	}
+	w.t.Fatal("the handover does not end")
+	return ""
+}
+
+func (w *releaseWorld) excluded(volume string, want int) {
+	w.t.Helper()
+	if got := w.backend.Exclusions(volume); len(got) != want {
+		w.t.Fatalf("volume %s keeps %q excluded, want %d", volume, got, want)
+	}
+}
+
+func (w *releaseWorld) moved(source, target attachment) {
+	w.t.Helper()
+	if !w.writes(target) {
+		w.t.Fatal("the target cannot write after the handover")
+	}
+	if w.writes(source) {
+		w.t.Fatal("the source can write after the handover")
+	}
+}
+
+// migrating is a volume at the commit of its live migration from host a to b.
+func (w *releaseWorld) migrating(volume string) (source, target attachment) {
+	w.t.Helper()
+	w.volume(volume)
+	return w.attach(volume, "a", 1, modeActive), w.attach(volume, "b", 2, modeTarget)
+}
+
+func TestReleaseLostAnswers(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, _ bool) {
+		lose := func() {
+			for _, method := range []string{"CreateVolume", "Publish", "AuthorizeHost", "Unpublish", "Promote", "Fence"} {
+				w.backend.DropAnswers(method, 1)
+			}
+		}
+		lose()
+		source, target := w.migrating("vol")
+		signed := w.letsGo(source)
+		lose()
+		if got := w.handover(source, target, signed, false, func() {}); got != "Released" {
+			t.Fatalf("the source ended %q", got)
+		}
+		w.moved(source, target)
+		w.excluded("vol", 0)
+	})
+}
+
+// TestReleaseDelayedCalls: every call of the source's life arrives once more,
+// after the target took over.
+func TestReleaseDelayedCalls(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, _ bool) {
+		source, target := w.migrating("vol")
+		credential, err := w.authorize(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed := w.letsGo(source)
+		w.handover(source, target, signed, false, func() {})
+
+		for what, call := range map[string]func() error{
+			"Publish":       func() error { return w.publish(source) },
+			"AuthorizeHost": func() error { _, err := w.authorize(source); return err },
+			"Stage":         func() error { return w.stage(source, credential) },
+			"Promote":       func() error { return w.promote(source) },
+		} {
+			if err := call(); err == nil {
+				t.Errorf("the source's delayed %s was taken", what)
+			}
+			w.check()
+		}
+		w.must("the source's delayed Unpublish", func() error { return w.unpublish(source, signed) })
+		w.must("a delayed Fence of the source", func() error { return w.fence("vol", 1) })
+		w.moved(source, target)
+		w.excluded("vol", 0)
+	})
+}
+
+func TestReleaseFailedFlush(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		t.Run("without a write cache", func(t *testing.T) {
+			source, target := w.migrating("direct")
+			w.plugins["a"].FailFlush(source.id, true)
+			if signed, err := w.unstage(source); status.Code(err) != codes.Unavailable || signed != nil {
+				t.Fatalf("Unstage = %v, %v, want Unavailable", signed, err)
+			}
+			w.plugins["a"].FailFlush(source.id, false)
+			if got := w.handover(source, target, w.letsGo(source), false, func() {}); got != "Released" {
+				t.Fatalf("the source ended %q", got)
+			}
+			w.excluded("direct", 0)
+		})
+		t.Run("with a write cache", func(t *testing.T) {
+			source, target := w.migrating("cached")
+			w.plugins["a"].SetWriteCache(source.id, true)
+			w.plugins["a"].FailFlush(source.id, true)
+			w.letsGo(source)
+			w.plugins["a"].FailFlush(source.id, false)
+			// A flush that would work now says nothing of the writes lost.
+			signed := w.letsGo(source)
+			want, left := "Released", 0
+			if needs {
+				want, left = "Fenced", 1
+			}
+			if got := w.handover(source, target, signed, false, func() {}); got != want {
+				t.Fatalf("the source ended %q, want %q", got, want)
+			}
+			w.moved(source, target)
+			w.excluded("cached", left)
+			w.must("Unpublish", func() error { return w.unpublish(source, signed) })
+			w.excluded("cached", 0)
+		})
+		t.Run("of a disk the backend has cut off", func(t *testing.T) {
+			source, target := w.migrating("fenced")
+			w.plugins["a"].FailFlush(source.id, true)
+			w.must("Fence", func() error { return w.fence("fenced", 1) })
+			signed := w.letsGo(source)
+			w.handover(source, target, signed, false, func() {})
+			w.moved(source, target)
+			w.must("Unpublish", func() error { return w.unpublish(source, signed) })
+			w.excluded("fenced", 0)
+		})
+	})
+}
+
+// TestReleasePartialHandover: of two volumes one is released and the other not.
+// Each is settled by itself; the caller resumes the guest after both.
+func TestReleasePartialHandover(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		source1, target1 := w.migrating("one")
+		source2, target2 := w.migrating("two")
+		w.plugins["a"].SetInUse(source2.id, true) // its host does not let go
+		signed := w.letsGo(source1)
+		if _, err := w.unstage(source2); status.Code(err) != codes.Unavailable {
+			t.Fatalf("Unstage of a disk in use: %v", err)
+		}
+		if got := w.handover(source1, target1, signed, false, func() {}); got != "Released" {
+			t.Fatalf("the first source ended %q", got)
+		}
+		w.moved(source1, target1)
+		if !needs {
+			return // it cuts the second off by itself
+		}
+		if got := w.handover(source2, target2, nil, false, func() {}); got != "" {
+			t.Fatalf("the second source ended %q before it is due", got)
+		}
+		if !w.writes(source2) || w.writes(target2) {
+			t.Fatal("the second volume changed hands without a release")
+		}
+		if got := w.handover(source2, target2, nil, true, func() {}); got != "Fenced" {
+			t.Fatalf("the second source ended %q", got)
+		}
+		w.moved(source2, target2)
+		w.excluded("one", 0)
+		w.excluded("two", 1)
+	})
+}
+
+// TestReleaseRestarts restarts the backend and the plugins between any two
+// steps, and reboots the source's host once it signed.
+func TestReleaseRestarts(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, _ bool) {
+		restart := func() {
+			w.backend.Restart()
+			w.plugins["a"].Restart()
+			w.plugins["b"].Restart()
+			w.check()
+		}
+		source, target := w.migrating("vol")
+		restart()
+		w.letsGo(source)
+		restart()
+		w.plugins["a"].Reboot()
+		signed := w.letsGo(source) // the same word again
+		if got := w.handover(source, target, signed, false, restart); got != "Released" {
+			t.Fatalf("the source ended %q", got)
+		}
+		w.moved(source, target)
+		w.excluded("vol", 0)
+	})
+}
+
+// TestReleaseStaleStatement: a statement of an earlier attachment, epoch or
+// revision releases nothing and lifts nothing.
+func TestReleaseStaleStatement(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		if !needs {
+			t.Skip("the backend takes no statement")
+		}
+		w.volume("vol")
+		first := w.attach("vol", "a", 1, modeActive)
+		old := w.letsGo(first)
+		w.must("Unpublish", func() error { return w.unpublish(first, old) })
+
+		second := w.attach("vol", "b", 2, modeActive)
+		if err := w.unpublish(second, old); eristatus.Reason(err) != eristatus.ReasonReleaseRequired {
+			t.Fatalf("Unpublish with an earlier holder's statement: %v", err)
+		}
+		// The host has no room: the same attachment goes back to the other one.
+		third := second
+		third.host, third.revision = "a", 2
+		if _, err := w.authorize(third, old); eristatus.Reason(err) != eristatus.ReasonReleaseRequired {
+			t.Fatalf("a rebind with an earlier holder's statement: %v", err)
+		}
+		if !w.writes(second) {
+			t.Fatal("a refused release cut the holder off")
+		}
+		said := w.letsGo(second)
+		credential, err := w.authorize(third, old, said)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.must("Stage", func() error { return w.stage(third, credential) })
+		w.must("Fence", func() error { return w.fence("vol", 2) })
+		w.excluded("vol", 1)
+		w.must("Unpublish with the statement of revision 1", func() error { return w.unpublish(third, said) })
+		w.excluded("vol", 1)
+		last := w.letsGo(third)
+		w.must("Unpublish with its own statement", func() error { return w.unpublish(third, last) })
+		w.excluded("vol", 0)
+	})
+}
+
+// TestReleaseLateStatement: a statement that comes after the Fence ends the
+// exclusion, also one of a disk that could not be flushed any more.
+func TestReleaseLateStatement(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		if !needs {
+			t.Skip("the backend keeps no exclusion")
+		}
+		source, target := w.migrating("vol")
+		if got := w.handover(source, target, nil, true, func() {}); got != "Fenced" {
+			t.Fatalf("the source ended %q", got)
+		}
+		w.excluded("vol", 1)
+		signed := w.letsGo(source)
+		w.must("Unpublish", func() error { return w.unpublish(source, signed) })
+		w.excluded("vol", 0)
+		w.moved(source, target)
+	})
+}

@@ -30,7 +30,8 @@ type hostAuthorization struct {
 // binding it takes is recorded with Hosts (Bindings.Bind), so a VolumePlugin
 // with Hosts as its Authority stages the attachment there only.
 //
-// A newer binding_revision revokes the credential of the one before at
+// A newer binding_revision needs the word of the host before, on a backend that
+// takes it (NeedStatements), and revokes the credential of the one before at
 // once, unless HoldRevocation holds it back. From then on the newer
 // revision is the recorded one: an earlier one is stale, although no
 // credential is issued yet.
@@ -102,6 +103,9 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 	}
 
 	if newer {
+		if err := f.letGo(id, req.GetStatements()); err != nil {
+			return nil, err
+		}
 		next := &hostAuthorization{binding: proto.CloneOf(req)}
 		if rec != nil {
 			// A credential still being revoked stays the one to revoke: the
@@ -134,7 +138,7 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 func sameBinding(a, b *volumeruntimev1alpha1.AuthorizeHostRequest) bool {
 	a, b = proto.CloneOf(a), proto.CloneOf(b)
 	for _, r := range []*volumeruntimev1alpha1.AuthorizeHostRequest{a, b} {
-		r.Addresses, r.Mode = nil, 0
+		r.Addresses, r.Mode, r.Statements = nil, 0, nil
 	}
 	return proto.Equal(a, b)
 }
@@ -147,6 +151,8 @@ func (f *VolumeRuntime) promotable(id string, req *volumeruntimev1alpha1.Promote
 	}
 	rec := f.authorizations[id]
 	switch {
+	case f.Hosts.fenced(req.GetHost()):
+		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostNotAuthorized, "a host-wide fence excludes host %s", req.GetHost().GetName())
 	case rec == nil || rec.credential == nil:
 		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostNotAuthorized, "attachment %s is authorized on no host", id)
 	case req.GetBindingRevision() < rec.binding.GetBindingRevision():

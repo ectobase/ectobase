@@ -15,6 +15,8 @@ import (
 // back, so a Restart loses nothing and a test sees what State keeps.
 type records struct {
 	stored map[string][]byte
+	// writer: the records are subject.LoadWriterRecord's.
+	writer bool
 	// observe, if set, is told every state that is stored.
 	observe func(subj string, st subject.SubjectState)
 }
@@ -26,6 +28,9 @@ func (r records) load(subj string) (*subject.Record, error) {
 		if err := json.Unmarshal(b, &st); err != nil {
 			return nil, fmt.Errorf("the record of %s: %w", subj, err)
 		}
+	}
+	if r.writer {
+		return subject.LoadWriterRecord(subj, st)
 	}
 	return subject.LoadRecord(subj, st)
 }

@@ -43,6 +43,9 @@ type grants[S any] struct {
 	// MachineRuntime, whose Promote needs a completed migration; its suite
 	// checks the Promote rows through real migrations instead.
 	promote func(t *testing.T, s S, id string, epoch int64) error
+	// handover, if the backend wants it, ends the active holder id at epoch
+	// before a Promote takes over from it.
+	handover func(t *testing.T, s S, id string, epoch int64) error
 	// fence and unfence run the backend tier's fence verbs.
 	fence   func(t *testing.T, s S, upTo int64) error
 	unfence func(t *testing.T, s S) error
@@ -148,6 +151,10 @@ func grantRows[S any](t *testing.T, g grants[S]) {
 		ok(t, s, b, 2, target, acq+" b@2 MIGRATION_TARGET")
 		ok(t, s, a, 1, active, "re-"+acq+" of the active a@1 during dual-hold")
 		ok(t, s, b, 2, target, "re-"+acq+" of the target b@2 during dual-hold")
+		if g.handover != nil {
+			expectReason(t, g.promote(t, s, b, 2), eristatus.ReasonReleaseRequired, "Promote b@2 beside a@1")
+			expectOK(t, g.handover(t, s, a, 1), rel+" a@1")
+		}
 		expectOK(t, g.promote(t, s, b, 2), "Promote b@2")
 		return s, a, b
 	}

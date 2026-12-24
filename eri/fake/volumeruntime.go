@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"crypto/x509"
 	"maps"
 	"math"
 	"slices"
@@ -85,6 +86,13 @@ type VolumeRuntime struct {
 	// unpublished are the Unpublish calls' holder_released, by attachment:
 	// true once any call carried it.
 	unpublished map[string]bool
+	// roots is NeedStatements; nil without. clients are those that connected,
+	// by name, and disconnected those that ended. fencedOn are the bindings of
+	// the attachments whose clients a Fence excluded.
+	roots        func(cellUID string) *x509.CertPool
+	clients      map[string]*client
+	disconnected map[string]bool
+	fencedOn     map[string]*bound
 	// sourceSizes are the disk sizes SetSourceSize recorded, by reference.
 	sourceSizes map[string]int64
 	// failures are the import outcomes FailImport recorded, by reference.
@@ -135,7 +143,7 @@ type volumePublication struct {
 func NewVolumeRuntime() *VolumeRuntime {
 	return &VolumeRuntime{
 		Hosts:        NewBindings(),
-		records:      records{stored: map[string][]byte{}},
+		records:      records{stored: map[string][]byte{}, writer: true},
 		volumes:      map[string]*fakeVolume{},
 		publications: map[string]*volumePublication{},
 		released:     map[string]released{},
@@ -143,6 +151,10 @@ func NewVolumeRuntime() *VolumeRuntime {
 		authorizations:  map[string]*hostAuthorization{},
 		heldRevocations: map[string]bool{},
 		excluded:        map[string]bool{},
+
+		clients:      map[string]*client{},
+		disconnected: map[string]bool{},
+		fencedOn:     map[string]*bound{},
 
 		unpublished: map[string]bool{},
 		sourceSizes: map[string]int64{},
@@ -366,8 +378,9 @@ func (f *VolumeRuntime) publish(req *volumeruntimev1alpha1.PublishRequest) (*vol
 }
 
 // Unpublish revokes a publication and its credential, and with
-// ends_delegation every one of that delegation. Without a delegation it never
-// fails, like every cleanup verb.
+// ends_delegation every one of that delegation. A holder that is not fenced is
+// released by its host's word only, on a backend that needs it
+// (NeedStatements).
 func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.UnpublishRequest) (*volumeruntimev1alpha1.UnpublishResponse, error) {
 	return serve(&f.backendFaults, "Unpublish", req.GetVolumeId(), func() (*volumeruntimev1alpha1.UnpublishResponse, error) { return f.unpublish(req) })
 }
@@ -379,22 +392,29 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	if vol, _, ok := f.live(req.GetAttachmentId()); ok && !delegated {
 		volumeID = vol
 	}
-	gone := []string{req.GetAttachmentId()}
-	if _, ok := f.volumes[volumeID]; ok {
-		rec, err := f.records.load(volumeID)
-		if err != nil {
-			return nil, err
-		}
-		if gone, err = rec.Release(req); err != nil {
-			return nil, err
-		}
-		if err := f.records.store(volumeID, rec); err != nil {
-			return nil, err
-		}
-	} else if delegated {
+	if _, ok := f.volumes[volumeID]; !ok && delegated {
 		return nil, status.Errorf(codes.NotFound, "volume %s not found", volumeID)
 	}
+	rec, err := f.records.load(volumeID)
+	if err != nil {
+		return nil, err
+	}
+	ended := rec.Ended(req)
+	// Who may call comes first. Nothing is stored before the host's word.
+	gone, err := rec.Release(req)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(gone, req.GetAttachmentId()) && req.GetEndsDelegation() == nil && !ended {
+		if err := f.letGo(req.GetAttachmentId(), req.GetStatements()); err != nil {
+			return nil, err
+		}
+	}
+	if err := f.records.store(volumeID, rec); err != nil {
+		return nil, err
+	}
 	for _, id := range gone {
+		f.lift(id, req.GetStatements())
 		f.unpublished[id] = f.unpublished[id] || req.GetHolderReleased()
 		if vol, epoch, ok := f.live(id); ok && vol == volumeID {
 			delete(f.publications, id)
@@ -442,14 +462,18 @@ func (f *VolumeRuntime) promote(req *volumeruntimev1alpha1.PromoteRequest) (*vol
 		return nil, eristatus.Conflict("attachment %s is published for volume %s at epoch %d", req.GetAttachmentId(), volumeID, epoch)
 	}
 	// Its epoch first: a superseded or fenced holder stays that, whatever its
-	// binding. A refused binding stores nothing.
-	if err := rec.Promote(req); err != nil {
-		return nil, err
+	// binding. The holder in its way last: whoever hears of it ends it.
+	perr := rec.Promote(req)
+	if perr != nil && eristatus.Reason(perr) != eristatus.ReasonReleaseRequired {
+		return nil, perr
 	}
 	if _, _, live := f.live(req.GetAttachmentId()); live {
 		if err := f.promotable(req.GetAttachmentId(), req); err != nil {
 			return nil, err
 		}
+	}
+	if perr != nil {
+		return nil, perr
 	}
 	return &volumeruntimev1alpha1.PromoteResponse{}, f.records.store(volumeID, rec)
 }
@@ -495,6 +519,7 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 	}
 	for id := range f.publications {
 		if covered(id) {
+			f.exclude(id)
 			f.excluded[id] = true
 		}
 	}

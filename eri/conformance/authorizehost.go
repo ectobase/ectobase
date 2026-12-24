@@ -20,6 +20,7 @@ import (
 type authorizeSuite struct {
 	f         VolumeRuntimeFixture
 	client    func(t *testing.T) volumeruntimev1alpha1.VolumeRuntimeClient
+	hosts     *hosts
 	publish   func(t *testing.T, req *volumeruntimev1alpha1.PublishRequest) (*volumeruntimev1alpha1.PublishResponse, error)
 	unpublish func(t *testing.T, vol, id string, epoch int64) error
 	newVolume func(t *testing.T) string
@@ -132,6 +133,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 		// The host replaced by another of its name and addresses.
 		next := rebound(req)
 		next.Host.Name = req.GetHost().GetName()
+		next.Statements = s.hosts.says(t, req, flushed)
 		fresh := authorize(t, next, "AuthorizeHost at revision 2")
 		if len(fresh) > 0 && bytes.Equal(old, fresh) {
 			t.Fatal("the new binding got the earlier binding's credential")
@@ -182,6 +184,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 		authorize(t, req, "AuthorizeHost at revision 1")
 		release := s.f.HoldRevocation(t, req.GetAttachmentId())
 		next := rebound(req)
+		next.Statements = s.hosts.says(t, req, flushed)
 		for range 2 {
 			refused(t, next, eristatus.ReasonPreviousBindingNotRevoked, "AuthorizeHost at revision 2 before the revocation")
 		}
@@ -249,11 +252,14 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 		stale.BindingRevision = 1
 		expectReason(t, promote(stale), eristatus.ReasonStaleBindingRevision, "Promote at an earlier binding_revision")
 
+		expectOK(t, s.unpublish(t, src.GetVolumeId(), src.GetAttachmentId(), 1), "Unpublish of the holder")
 		expectOK(t, promote(promoteBound(dst)), "Promote")
 		if again := authorize(t, asActive, "AuthorizeHost as ACTIVE after Promote"); !bytes.Equal(credential, again) {
 			t.Fatal("Promote changed the credential")
 		}
 		refused(t, dst, eristatus.ReasonModeConflict, "AuthorizeHost as MIGRATION_TARGET after Promote")
-		refused(t, src, eristatus.ReasonStaleEpoch, "AuthorizeHost of the superseded holder")
+		if _, err := s.client(t).AuthorizeHost(t.Context(), src); err == nil {
+			t.Fatal("AuthorizeHost of the released holder succeeded")
+		}
 	})
 }

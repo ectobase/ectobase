@@ -259,7 +259,13 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 	if err != nil {
 		return nil, err
 	}
-	if _, err := eriCall(ctx, r.callTimeout, r.volumes.Promote, req); err != nil {
+	_, err = eriCall(ctx, r.callTimeout, r.volumes.Promote, req)
+	if eristatus.Reason(err) == eristatus.ReasonReleaseRequired {
+		if err = r.releaseEarlier(ctx, va); err == nil {
+			_, err = eriCall(ctx, r.callTimeout, r.volumes.Promote, req)
+		}
+	}
+	if err != nil {
 		if o := computelet.Classify(err); (o == computelet.Superseded || o == computelet.Transient) && !VolumeLost(err) {
 			return nil, fmt.Errorf("promoting: %w", err)
 		}
@@ -271,6 +277,30 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 		return nil, fmt.Errorf("publishing: %w", err)
 	}
 	return published, nil
+}
+
+// releaseEarlier releases the holders of va's volume from before va, by their
+// grants. Their Machine's guest runs on va's host, so nothing uses them.
+func (r *grantReconciler) releaseEarlier(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
+	grants := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, grants, client.InNamespace(va.Namespace),
+		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: va.Labels[storagev1alpha1.LabelVolumeUID]}); err != nil {
+		return fmt.Errorf("listing the grants of the volume: %w", err)
+	}
+	for i := range grants.Items {
+		earlier := &grants.Items[i]
+		if earlier.Spec.Epoch >= va.Spec.Epoch || !r.ours(earlier) || earlier.Spec.Delegation != nil {
+			continue
+		}
+		req, err := UnpublishRequest(earlier)
+		if err != nil {
+			return err
+		}
+		if _, err := eriCall(ctx, r.callTimeout, r.volumes.Unpublish, req); ignoreERINotFound(err) != nil {
+			return fmt.Errorf("releasing %s: %w", earlier.Name, err)
+		}
+	}
+	return nil
 }
 
 // LiveMigration reports whether a live migration may hold a Volume of class,

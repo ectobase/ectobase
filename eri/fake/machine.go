@@ -145,10 +145,11 @@ type MachineRuntime struct {
 	// the fake serves, or through SetPromoteHook.
 	PromoteHook func(ref *machinev1alpha1.MachineRef) PromoteFault
 
-	mu       sync.Mutex
-	tracker  *subject.Tracker
-	machines map[string]*machineEntry
-	released map[string]released
+	mu            sync.Mutex
+	durableWrites bool // SetDurableWrites
+	tracker       *subject.Tracker
+	machines      map[string]*machineEntry
+	released      map[string]released
 	// attempts binds every migration attempt the fake knows, its
 	// tombstones included, to the id of the source machine it names. They
 	// are kept with the machine, and go with it at DeleteMachine.
@@ -364,6 +365,8 @@ func (f *MachineRuntime) snapshot(e *machineEntry, now time.Time) *machinev1alph
 		Mode:      e.mode,
 		Migration: e.migrationStatus(),
 		Power:     e.observed,
+
+		DurableWrites: f.durableWrites,
 	}
 	switch {
 	case e.terminated:
@@ -1102,6 +1105,14 @@ func (f *MachineRuntime) SetTerminated(id string, terminated bool) bool {
 		e.observed = e.power
 	}
 	return true
+}
+
+// SetDurableWrites says whether the fake reports durable_writes of its
+// machines. It does not unless told.
+func (f *MachineRuntime) SetDurableWrites(durable bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.durableWrites = durable
 }
 
 // SetMigrationGroup reports group as the host's migration group
