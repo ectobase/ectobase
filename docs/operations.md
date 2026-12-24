@@ -439,7 +439,7 @@ There is no smaller order: to cut off a volume that was detached from a running
 Machine and that the host does not let go of, the running Machine is recovered
 too, so its guest restarts.
 
-Two cases never end by themselves, and need the order although the host is
+Three cases never end by themselves, and need the order although the host is
 healthy:
 
 - The grant names a host that never held its copy (`status.hostBinding`, with no
@@ -449,6 +449,7 @@ healthy:
   before the backend read it. A host writes its statement once and cannot repeat
   it. Keep the certificates of volume plugins valid for longer than the longest
   outage of central or of a backend.
+- The volume plugin lost its state ([below](#a-plugin-that-lost-its-state)).
 
 A Machine that central has not placed yet shows an outage of the storage in
 `VolumesReady=False` instead, naming the volume and the VolumePool:
@@ -461,6 +462,23 @@ A Machine that central has not placed yet shows an outage of the storage in
 The Machine then goes on by itself. A Volume created during the outage is
 placed on no pool until one is Ready: its own `Scheduled=False` says so, and
 the Machine can name no pool.
+
+### A plugin that lost its state
+
+The Host says `VolumePluginsReady=False/PluginStateLost` (or
+`NetworkPluginsReady`) if a plugin has no record of an attachment that it made
+since the host's last start. The host may still have the device, and it has no
+true word on what was written. So the grant's copy stays held, the volume does
+not move, and a statement `NEVER_STAGED` is not passed on.
+
+1. Restart the host. It has no device after that, and lets go of the copy. An
+   interface, and a volume whose backend needs no statement, are done with this.
+2. A backend that needs the host's word (Ceph) goes on waiting with
+   `ReleaseRequired`, as nobody can give it any more. Order the recovery of the
+   Machine, as above. You can do that first, for the Machine to go on at once;
+   the host then keeps the old copy until it restarts.
+3. Before the plugin goes on, follow its provider's operations guide for a lost
+   state.
 
 ### A volume grant that was deleted by hand
 
@@ -673,6 +691,18 @@ mandatory, before anything else of the cell runs again:
    quarantine after. The scheduler can keep running throughout. When no
    record is `restorePending`, remove `spec.restore` from the
    `CellConfiguration`.
+
+What this means for the guests that run: on a host that restarted, or
+returned from a loss, after the snapshot was taken, the restored cell shows
+the host's old name. The host ends that name and lets go of everything that
+the cell's instances explain, so **the guests there that the cell still knows
+are stopped**, and their Machines start again. Those that it does not know go on, and keep the host from taking
+anything new, until you end them. On a host that still works under the name of
+the snapshot, the guests run on.
+
+If a host's journal was lost as well, run `ectobase-computelet journal init` and
+then restart the host. Without its journal the computelet does not see that the
+restored name is an old one, and would work under it.
 
 A restored record admits no reservation, NIC grow or bind until step 5.
 Skipping step 1 leaves the cell placing against records that may miss

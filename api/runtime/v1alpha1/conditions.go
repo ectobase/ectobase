@@ -201,6 +201,10 @@ const (
 	// ReasonDuplicatePlugin: two sockets report one plugin name; both are
 	// left out.
 	ReasonDuplicatePlugin = "DuplicatePlugin"
+	// ReasonPluginStateLost: on a Host, a plugin says that it has no such
+	// attachment as one that it made since the host's last start. It stays held, as
+	// the host may still have the device, until an operator acts.
+	ReasonPluginStateLost = "PluginStateLost"
 	// ConditionProviderAvailable reports, on a Pending NetworkAttachment or
 	// VolumeAttachment while it is False, that no provider serves its plugin
 	// or pool.
@@ -213,7 +217,7 @@ const (
 	// ConditionVolumePluginsReady reports, on a Host, whether every volume
 	// plugin socket passed its check and every volume driver is claimed by
 	// one plugin. It never flips the Host's Ready. False with
-	// PluginUnavailable, DuplicatePlugin or AmbiguousDriver.
+	// PluginUnavailable, DuplicatePlugin, AmbiguousDriver or PluginStateLost.
 	ConditionVolumePluginsReady = "VolumePluginsReady"
 	// ReasonVolumePluginsReady: every socket passed, and no driver is
 	// ambiguous.

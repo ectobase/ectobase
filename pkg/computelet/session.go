@@ -22,6 +22,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
@@ -172,7 +173,11 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 		}
 		// Cleanup never waits on the journal: the release is made, and its
 		// unrecorded outcome leaves the attachment open (over-counted).
-		return conn.Invoke(ctx, method, args, reply, opts...)
+		callErr := conn.Invoke(ctx, method, args, reply, opts...)
+		if _, lost := c.forgot(op, key, reply, callErr); lost != nil {
+			return lost
+		}
+		return callErr
 	}
 	if p, ok := conn.(pinned); ok && makesMachine(op) {
 		// After the intent, which keeps an empty list that comes in now from
@@ -184,6 +189,10 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	}
 	callErr := conn.Invoke(ctx, method, args, reply, opts...)
 	state, message := c.outcome(ctx, conn, op, key, callErr)
+	absent, lost := c.forgot(op, key, reply, callErr)
+	if absent {
+		state, message = JournalFailed, answeredNotFound // no release (EndSafe)
+	}
 	// An OK answer resolves an earlier uncertain call it repeats, or one of
 	// the attachment it releases, only at an endpoint that promises safe
 	// retry of the operation (EndSafe); it is asked only then.
@@ -195,7 +204,50 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 	// An outcome that cannot be recorded leaves the intent, read back
 	// Uncertain by the next session.
 	_ = c.s.journal.EndSafe(id, state, message, provider)
+	if lost != nil {
+		return lost
+	}
 	return callErr
+}
+
+// errPluginForgot marks an attachment that its plugin attached or staged, and now
+// says it does not have. Its state may be lost, while the host still has the device:
+// nothing is released by such an answer.
+var errPluginForgot = errors.New("the plugin no longer knows an attachment that it made: it may have lost its state")
+
+// forgot judges a plugin's answer to a release by what the journal has (M5
+// contracts, 13.17.13). absent: the plugin says that it has no such attachment, by
+// NotFound or by the statement NEVER_STAGED. The latter would be a false word of this
+// host if the plugin had staged the volume, in whatever boot, and is taken out of
+// reply: the backend goes on waiting, until a Fence. err, errPluginForgot, says that
+// the release does not count, as the plugin had made the attachment in this boot. A
+// restart of the host takes the device, whatever the plugin remembers.
+//
+// If the outcome of the attach is not known, only the plugin can say, and it is taken
+// at its word.
+func (c *sessionConn) forgot(op JournalOp, key JournalKey, reply any, answer error) (absent bool, err error) {
+	if op != JournalDetach && op != JournalUnstage {
+		return false, nil
+	}
+	made, held := c.s.journal.madeBy(opens[op], key.Attachment)
+	if status.Code(answer) != codes.NotFound {
+		r, ok := reply.(*volumepluginv1alpha1.UnstageResponse)
+		if answer != nil || !ok || !made || !saysNeverStaged(r.GetStatement()) {
+			return false, nil
+		}
+		r.Statement = nil
+	}
+	if held {
+		return true, fmt.Errorf("%w (plugin %s)", errPluginForgot, c.plugin)
+	}
+	return true, nil
+}
+
+// saysNeverStaged reports whether s says NEVER_STAGED. Its signature is the
+// backend's to check.
+func saysNeverStaged(s *corev1alpha1.SignedStatement) bool {
+	st := &corev1alpha1.ReleaseStatement{}
+	return s != nil && proto.Unmarshal(s.GetStatement(), st) == nil && st.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED
 }
 
 // listed takes what the machine runtime at conn lists for the record of who has
@@ -345,15 +397,9 @@ func (c *sessionConn) outcome(ctx context.Context, conn grpc.ClientConnInterface
 		}
 		return JournalFailed, msg + "; the machine is not on"
 	}
-	if status.Code(err) == codes.NotFound {
-		switch op {
-		case JournalDeleteMachine:
-			// It bars the id, at every MachineRuntime (machine.proto, DeleteMachine).
-			return JournalCompleted, answeredNotFound
-		case JournalDetach, JournalUnstage:
-			// A plugin that lost its state answers this too: no release (EndSafe).
-			return JournalFailed, answeredNotFound
-		}
+	if op == JournalDeleteMachine && status.Code(err) == codes.NotFound {
+		// It bars the id, at every MachineRuntime (machine.proto, DeleteMachine).
+		return JournalCompleted, answeredNotFound
 	}
 	// An attach answered with an error stays open (possibly attached) until
 	// its key is released; a release answered with an error leaves it open.

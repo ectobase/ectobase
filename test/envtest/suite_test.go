@@ -133,6 +133,9 @@ type fakeHost struct {
 	// lease is the Host's Lease duration, hostLease unless a spec sets
 	// another before start.
 	lease time.Duration
+	// journalDir keeps its computelet's journal over a stop, "" for one in memory, and
+	// boot is the host's boot, "" for this machine's.
+	journalDir, boot string
 	// stop stops the host's computelet; start runs a new one.
 	stop func()
 }
@@ -378,6 +381,8 @@ func (h *fakeHost) start() {
 		ResyncInterval:   time.Second,
 		LeaseDuration:    h.lease,
 		TerminatedGrace:  terminatedGrace,
+		JournalDir:       h.journalDir,
+		BootID:           h.boot,
 	}
 	pl, err := computelet.New(opts)
 	Expect(err).NotTo(HaveOccurred())

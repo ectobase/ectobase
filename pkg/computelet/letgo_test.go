@@ -295,3 +295,114 @@ func TestAReleasedCopyIsNotReady(t *testing.T) {
 		t.Fatal("a copy that this host released is ready")
 	}
 }
+
+// forgets has the volume plugin lose its state: it answers for every attachment as if it
+// had never staged it, with its signed word (signed) or NotFound.
+func (h *harness) forgets(t *testing.T, signed bool) {
+	if !signed {
+		h.calls.failWith(unstageMethod, status.Error(codes.NotFound, "no such attachment"))
+		return
+	}
+	lost := fake.NewVolumePlugin()
+	lost.Signer = h.volumePlugin.Signer
+	h.r.serveVolumes(volumesOn(h.r.journal, fakeVolumes, &countingConn{ClientConnInterface: fake.Serve(t, lost.Register), log: h.calls}))
+}
+
+// madeIn has every call on record made in boot, and the host be in present.
+func (h *harness) madeIn(boot, present string) {
+	for _, e := range h.r.journal.entries {
+		e.Boot = boot
+	}
+	h.r.journal.boot = present
+}
+
+// The plugin staged the volume in this boot, and now has no such attachment: the host
+// may still have the device. The copy stays held, nothing is said, and the instance says
+// what is wrong. Asked again, the answer is no better. After a restart of the host no
+// device is left, so the copy goes, still without a word: "never staged" would be false,
+// and the backend waits for a Fence.
+func TestAForgottenVolumeStaysHeld(t *testing.T) {
+	for name, signed := range map[string]bool{"NEVER_STAGED": true, "NotFound": false} {
+		t.Run(name, func(t *testing.T) {
+			h := deletedWithRoot(t)
+			h.signs()
+			h.madeIn("boot-1", "boot-1")
+			h.forgets(t, signed)
+			for range 2 {
+				h.reconcileOK(t)
+				if st, dropped := h.said(t, "web.root", 1); st != nil || dropped {
+					t.Fatalf("said %v, finalizer dropped %v; want nothing said, and held", st, dropped)
+				}
+			}
+			if got := h.readyReason(); got != runtimev1alpha1.ReasonPluginUnavailable {
+				t.Fatalf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonPluginUnavailable)
+			}
+			if f := h.r.journal.forgotten(); len(f) != 1 || f[0].Key.Attachment != "cv-web-root" {
+				t.Fatalf("the Host would name %v, want cv-web-root", f)
+			}
+
+			h.madeIn("boot-1", "boot-2")
+			// The write is lost after the plugin answered: its next answer counts no more.
+			h.applyErr = func(obj runtime.ApplyConfiguration) error {
+				if _, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok {
+					return errors.New("injected")
+				}
+				return nil
+			}
+			if _, err := h.reconcile(t); err == nil {
+				t.Fatal("reconcile succeeded although the finalizer was not dropped")
+			}
+			h.applyErr = nil
+			h.reconcileOK(t)
+			if st, dropped := h.said(t, "web.root", 1); st != nil || !dropped {
+				t.Fatalf("after a restart: said %v, finalizer dropped %v; want nothing said, and dropped", st, dropped)
+			}
+			if f := h.r.journal.forgotten(); len(f) != 0 {
+				t.Fatalf("after a restart the Host would still name %v", f)
+			}
+		})
+	}
+}
+
+// Whether a Stage without an answer reached the plugin only the plugin knows: its word
+// is passed on.
+func TestAStageOfUnknownOutcomeMayNeverHaveBeen(t *testing.T) {
+	h := deletedWithRoot(t)
+	h.signs()
+	for _, e := range h.r.journal.entries {
+		if e.Op == JournalStage {
+			e.State = JournalUncertain
+		}
+	}
+	h.forgets(t, true)
+	h.reconcileOK(t)
+	h.wantSaid(t, "root", 1, neverStaged, true)
+}
+
+// The same for an interface: NotFound from the plugin that attached it in this boot
+// releases nothing.
+func TestAForgottenInterfaceStaysHeld(t *testing.T) {
+	inst, na := boundInstance(deleting), boundGrant(withFinalizer)
+	h := newHarness(t, inst, na)
+	h.apiserver(t, inst, na)
+	h.withSession(t)
+	h.running(t)
+	id, err := h.r.journal.Begin(JournalAttach, JournalKey{Kind: AttachmentNetwork, Attachment: na.BackendAttachmentID(), MachineUID: "test-machine-uid", Epoch: 1, Name: "eth0", Plugin: na.Spec.PluginName()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.journal.End(id, JournalCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.madeIn("boot-1", "boot-1")
+	h.calls.failWith(detachMethod, status.Error(codes.NotFound, "no such attachment"))
+	h.reconcileOK(t)
+	if applied, _ := h.finalizerApplied(na.Name); applied {
+		t.Fatal("the grant copy was let go although the plugin forgot its attachment")
+	}
+	h.madeIn("boot-1", "boot-2")
+	h.reconcileOK(t)
+	if applied, set := h.finalizerApplied(na.Name); !applied || set {
+		t.Fatalf("after a restart: finalizer applied=%v set=%v, want it dropped", applied, set)
+	}
+}

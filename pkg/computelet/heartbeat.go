@@ -593,6 +593,13 @@ func (h *heartbeat) checkPlugins(ctx context.Context, caps map[string]string, ch
 		}
 		found.network, found.networkReady = HostPlugins(probes, DeviceKinds(caps))
 		found.volume, found.volumesReady = HostVolumePlugins(probes)
+		for _, e := range h.journal.forgotten() {
+			c := &found.networkReady
+			if e.Key.Kind == AttachmentVolume {
+				c = &found.volumesReady
+			}
+			forgot(c, &e)
+		}
 		h.plugins = found
 	}
 	if h.plugins.sockets == nil {
@@ -603,6 +610,16 @@ func (h *heartbeat) checkPlugins(ctx context.Context, caps map[string]string, ch
 		return none
 	}
 	return h.plugins
+}
+
+// forgot adds to a Host's plugins condition that the plugin of e no longer knows it.
+func forgot(c *metav1.Condition, e *JournalEntry) {
+	why := fmt.Sprintf("%s: %v (plugin %s). %s", e.Key.describe(), errPluginForgot, e.Key.Plugin, forgottenWayOut)
+	if c.Status == metav1.ConditionFalse {
+		c.Message += "; " + why
+		return
+	}
+	c.Status, c.Reason, c.Message = metav1.ConditionFalse, runtimev1alpha1.ReasonPluginStateLost, why
 }
 
 // pluginConns are the clients of plugins, by name, each of the session and

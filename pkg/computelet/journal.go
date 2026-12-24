@@ -287,9 +287,12 @@ const (
 	// NotFound: no call about it has an effect any more, however late, at any
 	// MachineRuntime (machine.proto, DeleteMachine).
 	resolvedDeleted = "deleted"
+	// resolvedByOperator precedes the outcome that an operator found (ResolveJournal).
+	resolvedByOperator = "operator:"
 )
 
-// answeredNotFound is the message of a release answered NotFound.
+// answeredNotFound is the message of a release whose endpoint says that there is no
+// such thing: it answered NotFound, or a plugin said NEVER_STAGED (sessionConn.forgot).
 const answeredNotFound = "NotFound"
 
 // The audit record kinds.
@@ -796,7 +799,8 @@ func (j *Journal) End(id uint64, state JournalState, message string) error {
 //     attach is of another boot, and only of the attachment identity it names:
 //     otherwise a delayed copy of the attach may still set it up, and the entry
 //     stays open and unresolved;
-//   - a plugin's release answered NotFound is no release. The plugin may have lost
+//   - a plugin's release answered NotFound (or NEVER_STAGED, see
+//     sessionConn.forgot) is no release. The plugin may have lost
 //     what it knew, while the host still has the device. It closes only an attach
 //     of another boot: the restart of the host took the device, whatever the
 //     plugin remembers;
@@ -1068,6 +1072,46 @@ func (j *Journal) attachmentsToSettle() []JournalEntry {
 	seen := map[JournalKey]bool{}
 	return j.select_(func(e *JournalEntry) bool {
 		if !e.Open || e.Key.Kind == "" || !j.earlierBoot(e) || seen[e.Key] {
+			return false
+		}
+		seen[e.Key] = true
+		return true
+	})
+}
+
+// answeredOK says whether the plugin's attach e is known to have been made.
+func (e *JournalEntry) answeredOK() bool {
+	return e.State == JournalCompleted || e.Resolved == resolvedByOperator+"present"
+}
+
+// madeBy says what this journal has of the plugin attachment that op (Attach or
+// Stage) made: made, the plugin answered one OK, and held, it did so in this boot and
+// none was released since.
+func (j *Journal) madeBy(op JournalOp, attachment string) (made, held bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, e := range j.entries {
+		if e.Op == op && e.Key.Kind != "" && e.Key.Attachment == attachment && e.answeredOK() {
+			made, held = true, held || e.Open && !j.earlierBoot(e)
+		}
+	}
+	return made, held
+}
+
+// forgotten are the attachments of this boot that their plugin made, and then said it
+// does not have (see sessionConn.forgot), one per key.
+func (j *Journal) forgotten() []JournalEntry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	denied := map[string]bool{}
+	for _, e := range j.entries {
+		if e.State == JournalFailed && e.Message == answeredNotFound && !j.earlierBoot(e) {
+			denied[string(opens[e.Op])+" "+e.Key.Attachment] = true
+		}
+	}
+	seen := map[JournalKey]bool{}
+	return j.select_(func(e *JournalEntry) bool {
+		if !denied[string(e.Op)+" "+e.Key.Attachment] || !e.Open || e.Key.Kind == "" || !e.answeredOK() || j.earlierBoot(e) || seen[e.Key] {
 			return false
 		}
 		seen[e.Key] = true
@@ -1577,7 +1621,7 @@ func ResolveJournal(dir, lockFile string, id uint64, outcome, reason, operator, 
 	}
 	j.audits = append(j.audits, a)
 	c := *e
-	c.Resolved = "operator:" + outcome
+	c.Resolved = resolvedByOperator + outcome
 	if outcome == "absent" {
 		c.Open = false
 	}

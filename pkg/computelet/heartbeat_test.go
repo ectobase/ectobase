@@ -68,7 +68,7 @@ func TestNetworkPluginsProbesEachSocketOnItsOwn(t *testing.T) {
 	// the other would take twice that, lease/2; probed at once, about one
 	// budget. The bound leaves a budget's slack for a loaded -race run.
 	const lease = 2 * time.Second
-	h := &heartbeat{opts: Options{LeaseDuration: lease, CallTimeout: lease}, eps: &endpoints{}, sockets: newPluginSockets("", []PluginEndpoint{
+	h := &heartbeat{opts: Options{LeaseDuration: lease, CallTimeout: lease}, journal: OpenJournal(""), eps: &endpoints{}, sockets: newPluginSockets("", []PluginEndpoint{
 		{Endpoint: "wedged1", Conn: wedgedInfo{fake.Serve(t, wedged1.Register)}},
 		{Endpoint: "healthy", Conn: fake.Serve(t, healthy.Register)},
 		{Endpoint: "wedged2", Conn: wedgedInfo{fake.Serve(t, wedged2.Register)}},

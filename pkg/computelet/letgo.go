@@ -12,6 +12,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
@@ -51,7 +52,8 @@ func boundHere(va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostInca
 // volume never staged here, to the plugin that would have.
 //
 // While that plugin is out, or is not known because the journal is not usable,
-// it is errPluginGone, and va stays held. A copy whose ids are missing was never
+// it is errPluginGone, and va stays held; also if it staged va in this boot and does
+// not know it any more (see sessionConn.forgot). A copy whose ids are missing was never
 // staged under them. Holding it would hold it forever.
 //
 // Without a binding to host nothing was ever authorized here, and there is
@@ -80,6 +82,9 @@ func (r *instanceReconciler) letGo(ctx context.Context, va *runtimev1alpha1.Volu
 	var said *corev1alpha1.SignedStatement
 	for _, p := range plugins {
 		resp, err := eriCall(ctx, r, p.Endpoint, p.client.Unstage, req)
+		if errors.Is(err, errPluginForgot) {
+			return nil, forgotten("volume "+va.Spec.Volume, r.host, err)
+		}
 		if ignoreERINotFound(err) != nil {
 			return nil, fmt.Errorf("unstaging volume %s: %w", va.Spec.Volume, err)
 		}
@@ -92,6 +97,15 @@ func (r *instanceReconciler) letGo(ctx context.Context, va *runtimev1alpha1.Volu
 	}
 	return said, nil
 }
+
+// forgotten is errPluginGone for what, whose plugin says that it has no such
+// attachment although it made it.
+func forgotten(what, host string, err error) error {
+	return fmt.Errorf("%w: %s stays held, as host %s may still have its device: %w. %s", errPluginGone, what, host, err, forgottenWayOut)
+}
+
+// forgottenWayOut is what an operator does about an attachment that its plugin forgot.
+const forgottenWayOut = "Restart the host, which then lets it go. If the storage still waits for the host's word, or the host cannot be restarted, order the recovery of the Machine (" + computev1alpha1.AnnotationRecover + ")"
 
 // unstagePlugins are the plugins va's Unstage goes to: the one that staged it,
 // now or before an earlier Unstage; else, if it was bound here, its driver's. A

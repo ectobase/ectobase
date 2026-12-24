@@ -1492,7 +1492,7 @@ func removed(inst *runtimev1alpha1.MachineInstance, na *runtimev1alpha1.NetworkA
 }
 
 // errPluginGone marks a held interface or volume whose plugin the host no
-// longer serves, so it cannot be released: that only ever goes through its
+// longer serves, or that its plugin forgot, so it cannot be released: that only ever goes through its
 // own plugin, and the plugin's absence does not prove the attachment gone.
 // For an interface:
 // Its grant copy keeps the computelet's finalizer, and the instance reports
@@ -1512,7 +1512,8 @@ func problem(err, sentinel error) string {
 //
 // Detach runs whenever the copy carries an attachment id, and is this
 // instance's or carries the finalizer: an extra Detach is safe (NotFound
-// counts as done), a missed one leaks the attachment. A held copy whose
+// counts as done, unless the plugin had attached it in this boot, see
+// sessionConn.forgot), a missed one leaks the attachment. A held copy whose
 // plugin the host no longer serves is errPluginGone, and stays held.
 func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) error {
 	if na.Spec.InstanceName != inst.Name && !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
@@ -1544,7 +1545,9 @@ func (r *instanceReconciler) detachHeld(ctx context.Context, inst *runtimev1alph
 		case !ok:
 			// Not held, and its plugin is not here: nothing was attached under it.
 		default:
-			if _, err := eriCall(ctx, r, p.endpoint, p.client.Detach, detach); ignoreERINotFound(err) != nil {
+			if _, err := eriCall(ctx, r, p.endpoint, p.client.Detach, detach); errors.Is(err, errPluginForgot) {
+				return forgotten("interface "+iface, r.host, err)
+			} else if ignoreERINotFound(err) != nil {
 				return fmt.Errorf("detaching interface %s: %w", iface, err)
 			}
 		}

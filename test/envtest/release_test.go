@@ -6,10 +6,15 @@ package envtest_test
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -18,12 +23,27 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// uninitialised is a volume plugin without its state: it stages nothing, so that a
+// repeated Stage does not hide the loss.
+type uninitialised struct {
+	grpc.ClientConnInterface
+	on atomic.Bool
+}
+
+func (c *uninitialised) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if c.on.Load() && method == volumepluginv1alpha1.VolumePlugin_Stage_FullMethodName {
+		return status.Error(codes.FailedPrecondition, "the plugin has no state")
+	}
+	return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+}
 
 // A storage backend that cannot end a client by itself moves a volume on only
 // once its host said that it let go (M5 contracts, section 13). These specs run
@@ -65,6 +85,7 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 		for _, h := range pair {
 			h.volumePlugin.Authority, h.volumePlugin.CheckCredential = backend.Hosts, backend.CheckCredential
 			h.volumePlugin.Backend, h.volumePlugin.Signer = backend, cas.Signer(string(registered.UID), h.name)
+			h.journalDir, h.boot = testenv.NewJournalDir(), "boot-1"
 			h.start()
 		}
 		DeferCleanup(func(ctx SpecContext) {
@@ -184,5 +205,93 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
 		goes(m, 2)
 		deleteVolume(vol)
+	})
+
+	// Its word would be false: it says NEVER_STAGED of a volume that it staged. Nothing
+	// is released by it, and both ways out work: the operator's recovery, and a restart
+	// of the host, after which the storage still waits for a word that nobody can give.
+	//
+	// It is the last one here: the plugins it gives the hosts end with it.
+	It("does not take the word of a plugin that lost its state", func() {
+		for i, restartFirst := range []bool{false, true} {
+			By(fmt.Sprintf("a Machine whose host restarts first: %v", restartFirst))
+			name := fmt.Sprintf("forgot-%d", i)
+			vol := newVolume(name)
+			m := waitRunning(recoveryMachine(ns, name, "small", vol, selector), 1)
+			host := hostNamed(pair, m.Status.Host)
+
+			By("the plugin losing its state, and the Machine being deleted")
+			host.stop()
+			old := host.volumePlugin
+			host.volumePlugin = fake.NewVolumePlugin()
+			host.volumePlugin.Authority, host.volumePlugin.CheckCredential = old.Authority, old.CheckCredential
+			host.volumePlugin.Backend, host.volumePlugin.Signer = old.Backend, old.Signer
+			conn := &uninitialised{ClientConnInterface: fake.Serve(GinkgoT(), host.volumePlugin.Register)}
+			conn.on.Store(true)
+			host.volumePluginConn = &stagingRecorder{ClientConnInterface: conn, s: host.stagings}
+			host.start()
+			Expect(central.Delete(ctx, m)).To(Succeed())
+			copies := func(g Gomega) []runtimev1alpha1.VolumeAttachment {
+				list := &runtimev1alpha1.VolumeAttachmentList{}
+				g.Expect(host.client.List(ctx, list, client.MatchingLabels{runtimev1alpha1.LabelHost: host.name})).To(Succeed())
+				return list.Items
+			}
+			Eventually(func(g Gomega) {
+				h := &runtimev1alpha1.Host{}
+				g.Expect(host.client.Get(ctx, client.ObjectKey{Name: host.name}, h)).To(Succeed())
+				c := meta.FindStatusCondition(h.Status.Conditions, runtimev1alpha1.ConditionVolumePluginsReady)
+				g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPluginStateLost), c.Message)
+				g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover))
+			}).WithTimeout(recoveryTimeout).Should(Succeed())
+			waits := func(g Gomega) {
+				_, err := grantOf(m, 1)
+				g.Expect(err).NotTo(HaveOccurred(), "the grant stays")
+				g.Expect(backend.AttachmentIDs()).To(HaveLen(1))
+			}
+			Consistently(func(g Gomega) {
+				waits(g)
+				g.Expect(copies(g)).To(HaveLen(1), "the host may still have the device")
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+
+			restart := func() {
+				GinkgoHelper()
+				By("restarting the host, which has no device any more")
+				host.stop()
+				host.boot += "+"
+				host.start()
+				Eventually(func(g Gomega) { g.Expect(copies(g)).To(BeEmpty()) }).WithTimeout(recoveryTimeout).Should(Succeed())
+			}
+			if restartFirst {
+				restart()
+				Consistently(waits).WithTimeout(3 * time.Second).Should(Succeed())
+				Eventually(func(g Gomega) {
+					va, err := grantOf(m, 1)
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady).Reason).To(Equal(runtimev1alpha1.ReasonReleaseRequired))
+					g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+					g.Expect(meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery).Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
+				}).WithTimeout(recoveryTimeout).Should(Succeed())
+			}
+
+			By("the operator ordering the recovery")
+			Eventually(func() error {
+				if err := central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+					return err
+				}
+				metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
+				return central.Update(ctx, m)
+			}).Should(Succeed())
+			goes(m, 1)
+			Expect(backend.Exclusions(string(vol.UID))).To(HaveLen(1), "nobody knows that the client is gone")
+			if !restartFirst {
+				restart()
+			}
+
+			By("the plugin's state being initialised, and the host and the volume going on")
+			conn.on.Store(false)
+			next := waitRunning(recoveryMachine(ns, name+"-next", "small", vol, selector), 1)
+			goes(next, 1)
+			deleteVolume(vol)
+		}
 	})
 })

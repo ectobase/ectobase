@@ -91,8 +91,10 @@ func TestReleaseHoldsACopyWhileUnstageFails(t *testing.T) {
 	}
 }
 
+// NotFound counts for a volume that the journal has no OK Stage of. For one that it has,
+// the plugin has lost its state: see TestAForgottenVolumeStaysHeld.
 func TestReleaseCountsUnstageNotFoundAsDone(t *testing.T) {
-	h := deletedWithRoot(t)
+	h := neverRealized(t, connected, boundAt(1))
 	h.calls.failWith(unstageMethod, status.Error(codes.NotFound, "injected"))
 
 	h.reconcileOK(t)
