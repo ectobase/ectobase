@@ -136,6 +136,68 @@ func (DeviceKind) EnumDescriptor() ([]byte, []int) {
 	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{1}
 }
 
+// ReleaseOutcome is what a release statement says of the holder's writes.
+type ReleaseOutcome int32
+
+const (
+	// RELEASE_OUTCOME_UNSPECIFIED makes a statement invalid.
+	ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED ReleaseOutcome = 0
+	// RELEASE_OUTCOME_FLUSHED: every write the guest was told is done is at the
+	// backend, and the device is gone.
+	ReleaseOutcome_RELEASE_OUTCOME_FLUSHED ReleaseOutcome = 1
+	// RELEASE_OUTCOME_NEVER_STAGED: this host never had the attachment. A plugin
+	// whose record shows a staging of it, also one from before a reboot, never
+	// says so.
+	ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED ReleaseOutcome = 2
+	// RELEASE_OUTCOME_UNSURE: the device is gone, but a flush failed or its
+	// outcome is not known. It is not a release: a write sent before may still
+	// reach the backend, and a write the guest was told is done may be lost.
+	ReleaseOutcome_RELEASE_OUTCOME_UNSURE ReleaseOutcome = 3
+)
+
+// Enum value maps for ReleaseOutcome.
+var (
+	ReleaseOutcome_name = map[int32]string{
+		0: "RELEASE_OUTCOME_UNSPECIFIED",
+		1: "RELEASE_OUTCOME_FLUSHED",
+		2: "RELEASE_OUTCOME_NEVER_STAGED",
+		3: "RELEASE_OUTCOME_UNSURE",
+	}
+	ReleaseOutcome_value = map[string]int32{
+		"RELEASE_OUTCOME_UNSPECIFIED":  0,
+		"RELEASE_OUTCOME_FLUSHED":      1,
+		"RELEASE_OUTCOME_NEVER_STAGED": 2,
+		"RELEASE_OUTCOME_UNSURE":       3,
+	}
+)
+
+func (x ReleaseOutcome) Enum() *ReleaseOutcome {
+	p := new(ReleaseOutcome)
+	*p = x
+	return p
+}
+
+func (x ReleaseOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ReleaseOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_ectobase_eri_core_v1alpha1_core_proto_enumTypes[2].Descriptor()
+}
+
+func (ReleaseOutcome) Type() protoreflect.EnumType {
+	return &file_ectobase_eri_core_v1alpha1_core_proto_enumTypes[2]
+}
+
+func (x ReleaseOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ReleaseOutcome.Descriptor instead.
+func (ReleaseOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{2}
+}
+
 // Delegation hands a range of a subject's epochs to one cell: the cell's
 // calls hold the subject at the epochs base_epoch+1 to up_to_epoch, and
 // central's hold it at none, until central ends the delegation. The subject is
@@ -1454,6 +1516,182 @@ func (x *HostReadiness) GetIncidents() []*ProviderIncident {
 	return nil
 }
 
+// ReleaseStatement is a VolumePlugin's word that its host let go of an
+// attachment and never stages it again. It has no time in it: nobody decides
+// by one.
+type ReleaseStatement struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	VolumeId     string                 `protobuf:"bytes,1,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
+	AttachmentId string                 `protobuf:"bytes,2,opt,name=attachment_id,json=attachmentId,proto3" json:"attachment_id,omitempty"`
+	// epoch is the volume epoch (ERI spec §7.2).
+	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// binding_revision is the host binding the attachment was staged under
+	// (AuthorizeHostRequest).
+	BindingRevision int64            `protobuf:"varint,4,opt,name=binding_revision,json=bindingRevision,proto3" json:"binding_revision,omitempty"`
+	Host            *HostIncarnation `protobuf:"bytes,5,opt,name=host,proto3" json:"host,omitempty"`
+	// boot_id is the host's boot the statement was made in, for the operator.
+	BootId  string         `protobuf:"bytes,6,opt,name=boot_id,json=bootId,proto3" json:"boot_id,omitempty"`
+	Outcome ReleaseOutcome `protobuf:"varint,7,opt,name=outcome,proto3,enum=ectobase.eri.core.v1alpha1.ReleaseOutcome" json:"outcome,omitempty"`
+	// clients are the backend's own names of the clients that are gone, opaque
+	// to everybody but the backend and its plugin. Empty with NEVER_STAGED.
+	Clients       []string `protobuf:"bytes,8,rep,name=clients,proto3" json:"clients,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseStatement) Reset() {
+	*x = ReleaseStatement{}
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseStatement) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseStatement) ProtoMessage() {}
+
+func (x *ReleaseStatement) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseStatement.ProtoReflect.Descriptor instead.
+func (*ReleaseStatement) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ReleaseStatement) GetVolumeId() string {
+	if x != nil {
+		return x.VolumeId
+	}
+	return ""
+}
+
+func (x *ReleaseStatement) GetAttachmentId() string {
+	if x != nil {
+		return x.AttachmentId
+	}
+	return ""
+}
+
+func (x *ReleaseStatement) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *ReleaseStatement) GetBindingRevision() int64 {
+	if x != nil {
+		return x.BindingRevision
+	}
+	return 0
+}
+
+func (x *ReleaseStatement) GetHost() *HostIncarnation {
+	if x != nil {
+		return x.Host
+	}
+	return nil
+}
+
+func (x *ReleaseStatement) GetBootId() string {
+	if x != nil {
+		return x.BootId
+	}
+	return ""
+}
+
+func (x *ReleaseStatement) GetOutcome() ReleaseOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED
+}
+
+func (x *ReleaseStatement) GetClients() []string {
+	if x != nil {
+		return x.Clients
+	}
+	return nil
+}
+
+// SignedStatement is a ReleaseStatement with the signature of the host's
+// VolumePlugin. Whoever carries it judges nothing of it; library
+// eri/statement signs and verifies it, and limits its size.
+type SignedStatement struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// statement is a marshalled ReleaseStatement: exactly the bytes signed.
+	Statement []byte `protobuf:"bytes,1,opt,name=statement,proto3" json:"statement,omitempty"`
+	// signature is over a fixed prefix and statement (eri/statement).
+	Signature []byte `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
+	// certificate_chain is DER, the signer's certificate first, up to but not
+	// including the CA of the host's cell.
+	CertificateChain [][]byte `protobuf:"bytes,3,rep,name=certificate_chain,json=certificateChain,proto3" json:"certificate_chain,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SignedStatement) Reset() {
+	*x = SignedStatement{}
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignedStatement) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignedStatement) ProtoMessage() {}
+
+func (x *SignedStatement) ProtoReflect() protoreflect.Message {
+	mi := &file_ectobase_eri_core_v1alpha1_core_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignedStatement.ProtoReflect.Descriptor instead.
+func (*SignedStatement) Descriptor() ([]byte, []int) {
+	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *SignedStatement) GetStatement() []byte {
+	if x != nil {
+		return x.Statement
+	}
+	return nil
+}
+
+func (x *SignedStatement) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *SignedStatement) GetCertificateChain() [][]byte {
+	if x != nil {
+		return x.CertificateChain
+	}
+	return nil
+}
+
 var File_ectobase_eri_core_v1alpha1_core_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
@@ -1548,7 +1786,20 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12/\n" +
 	"\x13exclusion_guarantee\x18\x05 \x01(\bR\x12exclusionGuarantee\x126\n" +
 	"\x17fence_integrity_healthy\x18\x06 \x01(\bR\x15fenceIntegrityHealthy\x12J\n" +
-	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents*_\n" +
+	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\"\xcf\x02\n" +
+	"\x10ReleaseStatement\x12\x1b\n" +
+	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12#\n" +
+	"\rattachment_id\x18\x02 \x01(\tR\fattachmentId\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12)\n" +
+	"\x10binding_revision\x18\x04 \x01(\x03R\x0fbindingRevision\x12?\n" +
+	"\x04host\x18\x05 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12\x17\n" +
+	"\aboot_id\x18\x06 \x01(\tR\x06bootId\x12D\n" +
+	"\aoutcome\x18\a \x01(\x0e2*.ectobase.eri.core.v1alpha1.ReleaseOutcomeR\aoutcome\x12\x18\n" +
+	"\aclients\x18\b \x03(\tR\aclients\"z\n" +
+	"\x0fSignedStatement\x12\x1c\n" +
+	"\tstatement\x18\x01 \x01(\fR\tstatement\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x12+\n" +
+	"\x11certificate_chain\x18\x03 \x03(\fR\x10certificateChain*_\n" +
 	"\tGrantMode\x12\x1a\n" +
 	"\x16GRANT_MODE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11GRANT_MODE_ACTIVE\x10\x01\x12\x1f\n" +
@@ -1560,7 +1811,12 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\x16DEVICE_KIND_VHOST_USER\x10\x02\x12\x12\n" +
 	"\x0eDEVICE_KIND_VF\x10\x03\x12\x14\n" +
 	"\x10DEVICE_KIND_VDPA\x10\x04\x12\x17\n" +
-	"\x13DEVICE_KIND_MACVTAP\x10\x05B\x84\x02\n" +
+	"\x13DEVICE_KIND_MACVTAP\x10\x05*\x8c\x01\n" +
+	"\x0eReleaseOutcome\x12\x1f\n" +
+	"\x1bRELEASE_OUTCOME_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17RELEASE_OUTCOME_FLUSHED\x10\x01\x12 \n" +
+	"\x1cRELEASE_OUTCOME_NEVER_STAGED\x10\x02\x12\x1a\n" +
+	"\x16RELEASE_OUTCOME_UNSURE\x10\x03B\x84\x02\n" +
 	"\x1ecom.ectobase.eri.core.v1alpha1B\tCoreProtoP\x01ZLgithub.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1;corev1alpha1\xa2\x02\x03EEC\xaa\x02\x1aEctobase.Eri.Core.V1alpha1\xca\x02\x1aEctobase\\Eri\\Core\\V1alpha1\xe2\x02&Ectobase\\Eri\\Core\\V1alpha1\\GPBMetadata\xea\x02\x1dEctobase::Eri::Core::V1alpha1b\x06proto3"
 
 var (
@@ -1575,48 +1831,53 @@ func file_ectobase_eri_core_v1alpha1_core_proto_rawDescGZIP() []byte {
 	return file_ectobase_eri_core_v1alpha1_core_proto_rawDescData
 }
 
-var file_ectobase_eri_core_v1alpha1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_ectobase_eri_core_v1alpha1_core_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_ectobase_eri_core_v1alpha1_core_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_ectobase_eri_core_v1alpha1_core_proto_goTypes = []any{
 	(GrantMode)(0),           // 0: ectobase.eri.core.v1alpha1.GrantMode
 	(DeviceKind)(0),          // 1: ectobase.eri.core.v1alpha1.DeviceKind
-	(*Delegation)(nil),       // 2: ectobase.eri.core.v1alpha1.Delegation
-	(*EndedDelegation)(nil),  // 3: ectobase.eri.core.v1alpha1.EndedDelegation
-	(*DelegationRef)(nil),    // 4: ectobase.eri.core.v1alpha1.DelegationRef
-	(*NetworkSubject)(nil),   // 5: ectobase.eri.core.v1alpha1.NetworkSubject
-	(*NetworkDevice)(nil),    // 6: ectobase.eri.core.v1alpha1.NetworkDevice
-	(*TapDevice)(nil),        // 7: ectobase.eri.core.v1alpha1.TapDevice
-	(*VhostUserDevice)(nil),  // 8: ectobase.eri.core.v1alpha1.VhostUserDevice
-	(*PCIDevice)(nil),        // 9: ectobase.eri.core.v1alpha1.PCIDevice
-	(*VDPADevice)(nil),       // 10: ectobase.eri.core.v1alpha1.VDPADevice
-	(*MacvtapDevice)(nil),    // 11: ectobase.eri.core.v1alpha1.MacvtapDevice
-	(*VolumeConnection)(nil), // 12: ectobase.eri.core.v1alpha1.VolumeConnection
-	(*AtRestKey)(nil),        // 13: ectobase.eri.core.v1alpha1.AtRestKey
-	(*VolumeDevice)(nil),     // 14: ectobase.eri.core.v1alpha1.VolumeDevice
-	(*EmptyDisk)(nil),        // 15: ectobase.eri.core.v1alpha1.EmptyDisk
-	(*HostIncarnation)(nil),  // 16: ectobase.eri.core.v1alpha1.HostIncarnation
-	(*HostTarget)(nil),       // 17: ectobase.eri.core.v1alpha1.HostTarget
-	(*ProviderIncident)(nil), // 18: ectobase.eri.core.v1alpha1.ProviderIncident
-	(*HostReadiness)(nil),    // 19: ectobase.eri.core.v1alpha1.HostReadiness
-	nil,                      // 20: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	(ReleaseOutcome)(0),      // 2: ectobase.eri.core.v1alpha1.ReleaseOutcome
+	(*Delegation)(nil),       // 3: ectobase.eri.core.v1alpha1.Delegation
+	(*EndedDelegation)(nil),  // 4: ectobase.eri.core.v1alpha1.EndedDelegation
+	(*DelegationRef)(nil),    // 5: ectobase.eri.core.v1alpha1.DelegationRef
+	(*NetworkSubject)(nil),   // 6: ectobase.eri.core.v1alpha1.NetworkSubject
+	(*NetworkDevice)(nil),    // 7: ectobase.eri.core.v1alpha1.NetworkDevice
+	(*TapDevice)(nil),        // 8: ectobase.eri.core.v1alpha1.TapDevice
+	(*VhostUserDevice)(nil),  // 9: ectobase.eri.core.v1alpha1.VhostUserDevice
+	(*PCIDevice)(nil),        // 10: ectobase.eri.core.v1alpha1.PCIDevice
+	(*VDPADevice)(nil),       // 11: ectobase.eri.core.v1alpha1.VDPADevice
+	(*MacvtapDevice)(nil),    // 12: ectobase.eri.core.v1alpha1.MacvtapDevice
+	(*VolumeConnection)(nil), // 13: ectobase.eri.core.v1alpha1.VolumeConnection
+	(*AtRestKey)(nil),        // 14: ectobase.eri.core.v1alpha1.AtRestKey
+	(*VolumeDevice)(nil),     // 15: ectobase.eri.core.v1alpha1.VolumeDevice
+	(*EmptyDisk)(nil),        // 16: ectobase.eri.core.v1alpha1.EmptyDisk
+	(*HostIncarnation)(nil),  // 17: ectobase.eri.core.v1alpha1.HostIncarnation
+	(*HostTarget)(nil),       // 18: ectobase.eri.core.v1alpha1.HostTarget
+	(*ProviderIncident)(nil), // 19: ectobase.eri.core.v1alpha1.ProviderIncident
+	(*HostReadiness)(nil),    // 20: ectobase.eri.core.v1alpha1.HostReadiness
+	(*ReleaseStatement)(nil), // 21: ectobase.eri.core.v1alpha1.ReleaseStatement
+	(*SignedStatement)(nil),  // 22: ectobase.eri.core.v1alpha1.SignedStatement
+	nil,                      // 23: ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
 }
 var file_ectobase_eri_core_v1alpha1_core_proto_depIdxs = []int32{
-	7,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
-	8,  // 1: ectobase.eri.core.v1alpha1.NetworkDevice.vhost_user:type_name -> ectobase.eri.core.v1alpha1.VhostUserDevice
-	9,  // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
-	10, // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
-	11, // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
-	20, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
-	12, // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
-	15, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
-	16, // 8: ectobase.eri.core.v1alpha1.HostTarget.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	16, // 9: ectobase.eri.core.v1alpha1.HostReadiness.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
-	18, // 10: ectobase.eri.core.v1alpha1.HostReadiness.incidents:type_name -> ectobase.eri.core.v1alpha1.ProviderIncident
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	8,  // 0: ectobase.eri.core.v1alpha1.NetworkDevice.tap:type_name -> ectobase.eri.core.v1alpha1.TapDevice
+	9,  // 1: ectobase.eri.core.v1alpha1.NetworkDevice.vhost_user:type_name -> ectobase.eri.core.v1alpha1.VhostUserDevice
+	10, // 2: ectobase.eri.core.v1alpha1.NetworkDevice.vf:type_name -> ectobase.eri.core.v1alpha1.PCIDevice
+	11, // 3: ectobase.eri.core.v1alpha1.NetworkDevice.vdpa:type_name -> ectobase.eri.core.v1alpha1.VDPADevice
+	12, // 4: ectobase.eri.core.v1alpha1.NetworkDevice.macvtap:type_name -> ectobase.eri.core.v1alpha1.MacvtapDevice
+	23, // 5: ectobase.eri.core.v1alpha1.VolumeConnection.attributes:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection.AttributesEntry
+	13, // 6: ectobase.eri.core.v1alpha1.VolumeDevice.connection:type_name -> ectobase.eri.core.v1alpha1.VolumeConnection
+	16, // 7: ectobase.eri.core.v1alpha1.VolumeDevice.empty_disk:type_name -> ectobase.eri.core.v1alpha1.EmptyDisk
+	17, // 8: ectobase.eri.core.v1alpha1.HostTarget.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	17, // 9: ectobase.eri.core.v1alpha1.HostReadiness.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	19, // 10: ectobase.eri.core.v1alpha1.HostReadiness.incidents:type_name -> ectobase.eri.core.v1alpha1.ProviderIncident
+	17, // 11: ectobase.eri.core.v1alpha1.ReleaseStatement.host:type_name -> ectobase.eri.core.v1alpha1.HostIncarnation
+	2,  // 12: ectobase.eri.core.v1alpha1.ReleaseStatement.outcome:type_name -> ectobase.eri.core.v1alpha1.ReleaseOutcome
+	13, // [13:13] is the sub-list for method output_type
+	13, // [13:13] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_ectobase_eri_core_v1alpha1_core_proto_init() }
@@ -1642,8 +1903,8 @@ func file_ectobase_eri_core_v1alpha1_core_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc), len(file_ectobase_eri_core_v1alpha1_core_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   19,
+			NumEnums:      3,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

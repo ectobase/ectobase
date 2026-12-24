@@ -35,7 +35,7 @@
 // without that check, and Tracker.Restore refuses a state with a delegation, so
 // a verb still on a Tracker fails instead of passing it by.
 //
-//	rec, err := subject.LoadRecord(volumeID, stored.Subject) // nil: no record yet
+//	rec, err := subject.LoadWriterRecord(volumeID, stored.Subject) // nil: no record yet
 //	if err := rec.Acquire(req); err != nil {                 // req: the PublishRequest
 //		return nil, err
 //	}
@@ -45,6 +45,7 @@
 //
 // What a backend does:
 //
+//   - A VolumeRuntime loads a LoadWriterRecord, a NetworkRuntime a LoadRecord.
 //   - It stores State in the same write as what it keeps itself of the subject,
 //     conditional on the version it read. The delegation and the epochs are one
 //     value. After an error it stores nothing.

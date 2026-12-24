@@ -861,7 +861,14 @@ type Machine struct {
 	ExecutionState ExecutionState `protobuf:"varint,8,opt,name=execution_state,json=executionState,proto3,enum=ectobase.eri.machine.v1alpha1.ExecutionState" json:"execution_state,omitempty"`
 	// receive is, on a migration target of a runtime advertising
 	// eri.ectobase.dev/migration-paused-receive, its receive; unset otherwise.
-	Receive       *MigrationReceive `protobuf:"bytes,9,opt,name=receive,proto3" json:"receive,omitempty"`
+	Receive *MigrationReceive `protobuf:"bytes,9,opt,name=receive,proto3" json:"receive,omitempty"`
+	// durable_writes: the guest is told that a write is done only once the
+	// volume's backend has it, on every volume of the machine, since the machine
+	// started. The runtime says so of the machine as it runs, by how it opened
+	// the disks. If the backend cuts such a machine's host off after its memory
+	// was sent to another host, the volumes still match that memory. False, or a
+	// runtime that does not know: a write the guest was told is done may be lost.
+	DurableWrites bool `protobuf:"varint,10,opt,name=durable_writes,json=durableWrites,proto3" json:"durable_writes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -957,6 +964,13 @@ func (x *Machine) GetReceive() *MigrationReceive {
 		return x.Receive
 	}
 	return nil
+}
+
+func (x *Machine) GetDurableWrites() bool {
+	if x != nil {
+		return x.DurableWrites
+	}
+	return false
 }
 
 // CreateMachineRequest creates a machine. Its idempotency identity is ref,
@@ -2440,7 +2454,7 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12)\n" +
 	"\x10transfer_started\x18\x04 \x01(\bR\x0ftransferStarted\x12\x1d\n" +
 	"\n" +
-	"attempt_id\x18\x05 \x01(\tR\tattemptId\"\xfc\x04\n" +
+	"attempt_id\x18\x05 \x01(\tR\tattemptId\"\xa3\x05\n" +
 	"\aMachine\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x129\n" +
 	"\x04mode\x18\x02 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12A\n" +
@@ -2452,7 +2466,9 @@ const file_ectobase_eri_machine_v1alpha1_machine_proto_rawDesc = "" +
 	"interfaces\x12?\n" +
 	"\avolumes\x18\a \x03(\v2%.ectobase.eri.machine.v1alpha1.VolumeR\avolumes\x12V\n" +
 	"\x0fexecution_state\x18\b \x01(\x0e2-.ectobase.eri.machine.v1alpha1.ExecutionStateR\x0eexecutionState\x12I\n" +
-	"\areceive\x18\t \x01(\v2/.ectobase.eri.machine.v1alpha1.MigrationReceiveR\areceive\"\xce\x01\n" +
+	"\areceive\x18\t \x01(\v2/.ectobase.eri.machine.v1alpha1.MigrationReceiveR\areceive\x12%\n" +
+	"\x0edurable_writes\x18\n" +
+	" \x01(\bR\rdurableWrites\"\xce\x01\n" +
 	"\x14CreateMachineRequest\x12;\n" +
 	"\x03ref\x18\x01 \x01(\v2).ectobase.eri.machine.v1alpha1.MachineRefR\x03ref\x129\n" +
 	"\x04mode\x18\x02 \x01(\x0e2%.ectobase.eri.core.v1alpha1.GrantModeR\x04mode\x12>\n" +

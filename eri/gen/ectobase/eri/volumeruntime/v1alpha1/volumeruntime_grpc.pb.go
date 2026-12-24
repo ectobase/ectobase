@@ -140,12 +140,12 @@ type VolumeRuntimeClient interface {
 	//     instance_uid, machine_epoch or read_only: BINDING_REVISION_CONFLICT.
 	//     The record stands;
 	//   - a newer binding_revision: OK with a new credential, but only once
-	//     the previous one is revoked and its sessions are excluded at the
-	//     backend. A credential that was certainly never used needs only its
-	//     revocation; one that may have been used needs the exclusion too.
-	//     Until then PREVIOUS_BINDING_NOT_REVOKED: no credential is issued,
-	//     the backend goes on revoking, and the caller repeats the request.
-	//     The record already names the newer binding: an earlier
+	//     the host of the previous one let go (statements, judged as by
+	//     Unpublish) and its credential is revoked. Without the host's word
+	//     RELEASE_REQUIRED or RELEASE_UNSURE, and nothing changes. While the
+	//     revocation is not done, PREVIOUS_BINDING_NOT_REVOKED: no credential
+	//     is issued, the backend goes on revoking, and the caller repeats the
+	//     request. The record then names the newer binding already: an earlier
 	//     binding_revision is stale from then on.
 	// The mode follows Promote: ACTIVE for an attachment still held as a
 	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
@@ -154,6 +154,8 @@ type VolumeRuntimeClient interface {
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
+	// RELEASE_REQUIRED (ACTIVE, while an attachment at a lower epoch, also one
+	// that a later Publish superseded, is neither released nor fenced),
 	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
 	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
 	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
@@ -170,8 +172,31 @@ type VolumeRuntimeClient interface {
 	// one attachment and binding_revision, and is never issued again for
 	// another.
 	AuthorizeHost(ctx context.Context, in *AuthorizeHostRequest, opts ...grpc.CallOption) (*AuthorizeHostResponse, error)
+	// Unpublish releases an attachment for good: its credential is deleted, and
+	// no delayed Publish brings it back, also on a volume the backend does not
+	// know. It cuts nobody off: a holder ends released, by its host's word, or
+	// fenced, by Fence. In this order:
+	//   - fenced already, or released already: OK. A valid statement then also
+	//     ends what the backend keeps against exactly the clients it names;
+	//   - never authorized on a host: OK;
+	//   - a valid statement of the host it was last authorized on, with outcome
+	//     FLUSHED or NEVER_STAGED: OK;
+	//   - otherwise nothing changes: RELEASE_UNSURE if the valid statement says
+	//     UNSURE, else RELEASE_REQUIRED (FailedPrecondition). The caller gets
+	//     the statement, or calls Fence.
+	// A statement is valid if a certificate of the cell's CA signed it for the
+	// host, attachment, epoch and revision on record, and it names every client
+	// the backend recorded. A backend whose own revocation is final, so that no
+	// write of the holder can follow it, needs no statement and answers OK.
+	//
+	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
+	// attachment of the cell is neither released nor fenced.
 	Unpublish(ctx context.Context, in *UnpublishRequest, opts ...grpc.CallOption) (*UnpublishResponse, error)
-	// Promote switches a MIGRATION_TARGET attachment to active.
+	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
+	// off: while an attachment at a lower epoch is neither released nor fenced
+	// it is RELEASE_REQUIRED, and changes nothing. The caller releases the
+	// previous holder (Unpublish) or fences it, and repeats the Promote. It is
+	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
@@ -408,12 +433,12 @@ type VolumeRuntimeServer interface {
 	//     instance_uid, machine_epoch or read_only: BINDING_REVISION_CONFLICT.
 	//     The record stands;
 	//   - a newer binding_revision: OK with a new credential, but only once
-	//     the previous one is revoked and its sessions are excluded at the
-	//     backend. A credential that was certainly never used needs only its
-	//     revocation; one that may have been used needs the exclusion too.
-	//     Until then PREVIOUS_BINDING_NOT_REVOKED: no credential is issued,
-	//     the backend goes on revoking, and the caller repeats the request.
-	//     The record already names the newer binding: an earlier
+	//     the host of the previous one let go (statements, judged as by
+	//     Unpublish) and its credential is revoked. Without the host's word
+	//     RELEASE_REQUIRED or RELEASE_UNSURE, and nothing changes. While the
+	//     revocation is not done, PREVIOUS_BINDING_NOT_REVOKED: no credential
+	//     is issued, the backend goes on revoking, and the caller repeats the
+	//     request. The record then names the newer binding already: an earlier
 	//     binding_revision is stale from then on.
 	// The mode follows Promote: ACTIVE for an attachment still held as a
 	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
@@ -422,6 +447,8 @@ type VolumeRuntimeServer interface {
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
+	// RELEASE_REQUIRED (ACTIVE, while an attachment at a lower epoch, also one
+	// that a later Publish superseded, is neither released nor fenced),
 	// HOST_NOT_AUTHORIZED (a host-wide fence excludes the host),
 	// STALE_HOST_INCARNATION (the backend knows a later incarnation of the
 	// host), PROVIDER_NOT_READY and INTEGRITY_INCIDENT (core.HostIncarnation).
@@ -438,8 +465,31 @@ type VolumeRuntimeServer interface {
 	// one attachment and binding_revision, and is never issued again for
 	// another.
 	AuthorizeHost(context.Context, *AuthorizeHostRequest) (*AuthorizeHostResponse, error)
+	// Unpublish releases an attachment for good: its credential is deleted, and
+	// no delayed Publish brings it back, also on a volume the backend does not
+	// know. It cuts nobody off: a holder ends released, by its host's word, or
+	// fenced, by Fence. In this order:
+	//   - fenced already, or released already: OK. A valid statement then also
+	//     ends what the backend keeps against exactly the clients it names;
+	//   - never authorized on a host: OK;
+	//   - a valid statement of the host it was last authorized on, with outcome
+	//     FLUSHED or NEVER_STAGED: OK;
+	//   - otherwise nothing changes: RELEASE_UNSURE if the valid statement says
+	//     UNSURE, else RELEASE_REQUIRED (FailedPrecondition). The caller gets
+	//     the statement, or calls Fence.
+	// A statement is valid if a certificate of the cell's CA signed it for the
+	// host, attachment, epoch and revision on record, and it names every client
+	// the backend recorded. A backend whose own revocation is final, so that no
+	// write of the holder can follow it, needs no statement and answers OK.
+	//
+	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
+	// attachment of the cell is neither released nor fenced.
 	Unpublish(context.Context, *UnpublishRequest) (*UnpublishResponse, error)
-	// Promote switches a MIGRATION_TARGET attachment to active.
+	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
+	// off: while an attachment at a lower epoch is neither released nor fenced
+	// it is RELEASE_REQUIRED, and changes nothing. The caller releases the
+	// previous holder (Unpublish) or fences it, and repeats the Promote. It is
+	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the

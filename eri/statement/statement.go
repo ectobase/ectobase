@@ -1,0 +1,307 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package statement signs and verifies release statements
+// (core.ReleaseStatement): a host's VolumePlugin says that it let go of an
+// attachment, and the storage backend releases the attachment on that word,
+// without cutting the host off.
+//
+// Between the two the statement passes through objects that others may write.
+// They judge nothing and can forge nothing: the plugin signs with a key of its
+// own, and the backend verifies against the CA of the cell that its own record
+// binds the attachment to.
+//
+// A plugin:
+//
+//	signer, err := statement.NewSigner(certPEM, keyPEM)
+//	signed, err := signer.Sign(&corev1alpha1.ReleaseStatement{...})
+//
+// A backend, in Unpublish and AuthorizeHost:
+//
+//	st, err := statement.Judge(req.GetStatements(), roots, time.Now(), statement.Holder{...})
+//	if err != nil { return nil, err } // RELEASE_REQUIRED or RELEASE_UNSURE
+package statement
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/ectobase/ectobase/eri/eristatus"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+)
+
+const (
+	// domain precedes the statement in what is signed, so that no signature
+	// the key makes for something else is one of a statement.
+	domain = "ectobase.dev/eri/release-statement/v1\x00"
+
+	// UserPrefix and Group are a plugin's identity in its certificate: CN
+	// UserPrefix + host name, O Group.
+	UserPrefix = "system:volumeplugin:"
+	Group      = "ectobase:volume-plugins"
+
+	// KeyUsage is the extended key usage of a plugin's certificate, its only
+	// one: it signs statements and authenticates to no server.
+	KeyUsage = x509.ExtKeyUsageCodeSigning
+
+	// MaxEncoded is the most bytes an encoded statement has (Encode).
+	MaxEncoded = 8 << 10
+	// maxSize is what MaxEncoded leaves for the message.
+	maxSize = MaxEncoded / 4 * 3
+)
+
+// Signer signs the statements of one host's plugin.
+type Signer struct {
+	key   crypto.Signer
+	chain [][]byte
+}
+
+// NewSigner returns the signer of a certificate (chain) and its key, both PEM.
+func NewSigner(certPEM, keyPEM []byte) (*Signer, error) {
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("the plugin's certificate: %w", err)
+	}
+	switch pair.PrivateKey.(type) {
+	case *ecdsa.PrivateKey, ed25519.PrivateKey:
+	default:
+		return nil, fmt.Errorf("the plugin's key is a %T; statements are signed with ECDSA or Ed25519", pair.PrivateKey)
+	}
+	if err := isPlugin(pair.Leaf); err != nil {
+		return nil, err
+	}
+	return &Signer{key: pair.PrivateKey.(crypto.Signer), chain: pair.Certificate}, nil
+}
+
+// Sign signs st. A statement no backend would take is refused.
+func (s *Signer) Sign(st *corev1alpha1.ReleaseStatement) (*corev1alpha1.SignedStatement, error) {
+	if err := validate(st); err != nil {
+		return nil, err
+	}
+	raw, err := proto.Marshal(st)
+	if err != nil {
+		return nil, err
+	}
+	msg, opts := signedBytes(raw), crypto.SignerOpts(crypto.Hash(0))
+	if _, ok := s.key.(*ecdsa.PrivateKey); ok {
+		sum := sha256.Sum256(msg)
+		msg, opts = sum[:], crypto.SHA256
+	}
+	sig, err := s.key.Sign(rand.Reader, msg, opts)
+	if err != nil {
+		return nil, fmt.Errorf("signing the release statement: %w", err)
+	}
+	signed := &corev1alpha1.SignedStatement{Statement: raw, Signature: sig, CertificateChain: s.chain}
+	if n := proto.Size(signed); n > maxSize {
+		return nil, fmt.Errorf("the signed release statement has %d bytes; at most %d are allowed", n, maxSize)
+	}
+	return signed, nil
+}
+
+// Holder is what a backend has on record of the attachment it is to release:
+// what a statement must say to be about it.
+type Holder struct {
+	VolumeID, AttachmentID string
+	Epoch, BindingRevision int64
+	// HostName and HostUID are the host incarnation it was authorized on.
+	HostName, HostUID string
+	// Clients are the backend's names of every client it saw the attachment
+	// use. A statement that leaves one out does not end the holder.
+	Clients []string
+}
+
+// Verify returns the statement in signed if a plugin of the cell whose CA is
+// in roots signed it, and it is about want. It may say UNSURE: Judge knows
+// that this is no release.
+func Verify(signed *corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) (*corev1alpha1.ReleaseStatement, error) {
+	if roots == nil {
+		// x509 would take the system's.
+		return nil, errors.New("no CA is known for the cell of the attachment's host")
+	}
+	if n := proto.Size(signed); n > maxSize {
+		return nil, fmt.Errorf("it has %d bytes; at most %d are allowed", n, maxSize)
+	}
+	leaf, err := signer(signed.GetCertificateChain(), roots, now)
+	if err != nil {
+		return nil, err
+	}
+	algorithm := x509.PureEd25519
+	if _, ok := leaf.PublicKey.(*ecdsa.PublicKey); ok {
+		algorithm = x509.ECDSAWithSHA256
+	}
+	if err := leaf.CheckSignature(algorithm, signedBytes(signed.GetStatement()), signed.GetSignature()); err != nil {
+		return nil, fmt.Errorf("its signature: %w", err)
+	}
+	st := &corev1alpha1.ReleaseStatement{}
+	if err := proto.Unmarshal(signed.GetStatement(), st); err != nil {
+		return nil, fmt.Errorf("decoding it: %w", err)
+	}
+	if err := validate(st); err != nil {
+		return nil, err
+	}
+	if host := st.GetHost().GetName(); leaf.Subject.CommonName != UserPrefix+host {
+		return nil, fmt.Errorf("%q signed it for host %q", leaf.Subject.CommonName, host)
+	}
+	if err := about(st, want); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// Judge finds the statement about want among signed. It returns it if the
+// holder is released by it. Otherwise the error is the ERI answer:
+// RELEASE_UNSURE if one is about want and says UNSURE, whatever else another
+// says, and RELEASE_REQUIRED if none is, saying what is wrong with each.
+func Judge(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) (*corev1alpha1.ReleaseStatement, error) {
+	var found *corev1alpha1.ReleaseStatement
+	var wrong []error
+	for i, s := range signed {
+		st, err := Verify(s, roots, now, want)
+		if err != nil {
+			wrong = append(wrong, fmt.Errorf("statement %d: %w", i+1, err))
+			continue
+		}
+		if st.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE {
+			return nil, eristatus.ReleaseUnsure("host %s let go of attachment %s, but not every write is known to have arrived", want.HostName, want.AttachmentID)
+		}
+		found = st
+	}
+	if found == nil {
+		why := errors.Join(wrong...)
+		if why == nil {
+			why = errors.New("there is no statement of its host")
+		}
+		return nil, eristatus.ReleaseRequired("attachment %s is held by host %s (%s), which did not release it: %v", want.AttachmentID, want.HostName, want.HostUID, why)
+	}
+	return found, nil
+}
+
+// Encode returns signed as text, for an annotation.
+func Encode(signed *corev1alpha1.SignedStatement) (string, error) {
+	raw, err := proto.Marshal(signed)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxSize {
+		return "", fmt.Errorf("the signed release statement has %d bytes; at most %d are allowed", len(raw), maxSize)
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
+}
+
+// Decode is the reverse of Encode. It verifies nothing.
+func Decode(text string) (*corev1alpha1.SignedStatement, error) {
+	if len(text) > MaxEncoded {
+		return nil, fmt.Errorf("an encoded release statement of %d bytes; at most %d are allowed", len(text), MaxEncoded)
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(text)
+	if err != nil {
+		return nil, fmt.Errorf("decoding a release statement: %w", err)
+	}
+	signed := &corev1alpha1.SignedStatement{}
+	if err := proto.Unmarshal(raw, signed); err != nil {
+		return nil, fmt.Errorf("decoding a release statement: %w", err)
+	}
+	return signed, nil
+}
+
+func signedBytes(statement []byte) []byte {
+	return append([]byte(domain), statement...)
+}
+
+// signer returns the leaf of chain if it is a plugin's certificate, valid now
+// under roots.
+func signer(chain [][]byte, roots *x509.CertPool, now time.Time) (*x509.Certificate, error) {
+	if len(chain) == 0 {
+		return nil, errors.New("it has no certificate")
+	}
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		return nil, fmt.Errorf("its certificate: %w", err)
+	}
+	between := x509.NewCertPool()
+	for _, der := range chain[1:] {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, fmt.Errorf("its certificate chain: %w", err)
+		}
+		between.AddCert(c)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: between, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{KeyUsage}}); err != nil {
+		return nil, fmt.Errorf("its certificate: %w", err)
+	}
+	return leaf, isPlugin(leaf)
+}
+
+// isPlugin checks the identity in a certificate: a plugin's, and nothing
+// else's.
+func isPlugin(c *x509.Certificate) error {
+	host := len(c.Subject.CommonName) > len(UserPrefix) && c.Subject.CommonName[:len(UserPrefix)] == UserPrefix
+	switch {
+	case !host || !slices.Equal(c.Subject.Organization, []string{Group}):
+		return fmt.Errorf("the certificate of %q in %q is not a volume plugin's", c.Subject.CommonName, c.Subject.Organization)
+	case !slices.Equal(c.ExtKeyUsage, []x509.ExtKeyUsage{KeyUsage}) || len(c.UnknownExtKeyUsage) > 0:
+		// Without a list, any use of it is valid.
+		return fmt.Errorf("the certificate of %q is not one for signing statements only", c.Subject.CommonName)
+	}
+	switch c.PublicKey.(type) {
+	case *ecdsa.PublicKey, ed25519.PublicKey:
+		return nil
+	}
+	return fmt.Errorf("the certificate of %q has a %T; statements are signed with ECDSA or Ed25519", c.Subject.CommonName, c.PublicKey)
+}
+
+// validate checks what every statement must have, whomever it is for.
+func validate(st *corev1alpha1.ReleaseStatement) error {
+	switch {
+	case st.GetVolumeId() == "" || st.GetAttachmentId() == "" || st.GetEpoch() < 1 || st.GetBindingRevision() < 1 ||
+		st.GetHost().GetName() == "" || st.GetHost().GetUid() == "":
+		return errors.New("a release statement names a volume, an attachment, an epoch, a binding revision and a host incarnation")
+	case len(st.ProtoReflect().GetUnknown())+len(st.GetHost().ProtoReflect().GetUnknown()) > 0:
+		return errors.New("the release statement has fields this version does not know")
+	case slices.Contains(st.GetClients(), ""):
+		return errors.New("the release statement names a client without a name")
+	}
+	switch st.GetOutcome() {
+	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE:
+		return nil
+	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED:
+		if len(st.GetClients()) > 0 {
+			return errors.New("the release statement names clients of an attachment that was never staged")
+		}
+		return nil
+	}
+	return fmt.Errorf("the release statement has outcome %v", st.GetOutcome())
+}
+
+// about says how st differs from what the backend has on record.
+func about(st *corev1alpha1.ReleaseStatement, want Holder) error {
+	var missing []string
+	for _, c := range want.Clients {
+		if !slices.Contains(st.GetClients(), c) {
+			missing = append(missing, c)
+		}
+	}
+	switch {
+	case st.GetVolumeId() != want.VolumeID || st.GetAttachmentId() != want.AttachmentID || st.GetEpoch() != want.Epoch:
+		return fmt.Errorf("it is about attachment %s of volume %s at epoch %d", st.GetAttachmentId(), st.GetVolumeId(), st.GetEpoch())
+	case st.GetHost().GetName() != want.HostName || st.GetHost().GetUid() != want.HostUID:
+		return fmt.Errorf("it is of host %s (%s)", st.GetHost().GetName(), st.GetHost().GetUid())
+	case st.GetBindingRevision() != want.BindingRevision:
+		return fmt.Errorf("it is about binding revision %d, not %d", st.GetBindingRevision(), want.BindingRevision)
+	case len(missing) > 0:
+		return fmt.Errorf("it does not say that the clients %q are gone", missing)
+	}
+	return nil
+}

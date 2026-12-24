@@ -65,6 +65,8 @@ type (
 type Record struct {
 	name string
 	t    *Tracker
+	// writer: LoadWriterRecord.
+	writer bool
 }
 
 // LoadRecord returns the record of subject name as State returned it; a nil
@@ -78,6 +80,57 @@ func LoadRecord(name string, st *SubjectState) (*Record, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// LoadWriterRecord is LoadRecord for a subject that only one holder may write
+// to: a volume. A VolumeRuntime uses it. Nobody gets write access while an
+// earlier holder is neither released nor fenced, also one that a later
+// acquire superseded: Authorize of an active holder, Promote, and the Release
+// that ends a delegation then answer RELEASE_REQUIRED and change nothing. Every
+// Release leaves a tombstone.
+//
+// Release takes the caller's word. The backend asks for the host's before it
+// (statement.Judge), unless Ended.
+//
+// A network has no such rule: its Promote moves the address away from a
+// source that still holds it.
+func LoadWriterRecord(name string, st *SubjectState) (*Record, error) {
+	r, err := LoadRecord(name, st)
+	if err != nil {
+		return nil, err
+	}
+	r.writer = true
+	return r, nil
+}
+
+// released refuses with RELEASE_REQUIRED while a holder below epoch is neither
+// released nor fenced, on a writer record.
+func (r *Record) released(epoch int64) error {
+	s := r.t.lookup(r.name)
+	if !r.writer || s == nil {
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.holders)) {
+		if e := s.holders[id].epoch; e < epoch && e > s.fencedUpTo {
+			return eristatus.ReleaseRequired("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, id, e)
+		}
+	}
+	return nil
+}
+
+// Ended reports whether req's attachment is released or fenced already, so
+// that its Release needs nobody's word.
+func (r *Record) Ended(req ReleaseRequest) bool {
+	s := r.t.lookup(r.name)
+	if s == nil {
+		return false
+	}
+	epoch := req.GetEpoch()
+	if h, ok := s.holders[req.GetAttachmentId()]; ok {
+		epoch = h.epoch
+	}
+	_, released := s.releasedIDs[req.GetAttachmentId()]
+	return released || epoch <= s.fencedUpTo
 }
 
 // State is what the backend stores, in one write, before it answers OK. It is
@@ -280,7 +333,8 @@ func (r *Record) Acquire(req AcquireRequest) error {
 }
 
 // Authorize checks that req's attachment, a holder, may still act
-// (AuthorizeHost): Tracker.Use. It changes nothing.
+// (AuthorizeHost): Tracker.Use, and on a writer record that no earlier holder
+// of an active one is left. It changes nothing.
 func (r *Record) Authorize(req AuthorizeRequest) error {
 	if err := r.CheckDelegation(req); err != nil {
 		return err
@@ -293,14 +347,27 @@ func (r *Record) Authorize(req AuthorizeRequest) error {
 			return err
 		}
 	}
-	return r.t.Use(r.name, req.GetAttachmentId(), req.GetEpoch())
+	if err := r.t.Use(r.name, req.GetAttachmentId(), req.GetEpoch()); err != nil {
+		return err
+	}
+	if r.t.lookup(r.name).holders[req.GetAttachmentId()].mode == MigrationTarget {
+		return nil // it does not write before its Promote
+	}
+	return r.released(req.GetEpoch())
 }
 
 // Promote makes the migration target at req's epoch the active holder:
-// Tracker.Promote. The backend checks that the target is req's attachment.
+// Tracker.Promote. The backend checks that the target is req's attachment. On a
+// writer record it is refused while an earlier holder is left, but only if it
+// would succeed otherwise: who gets RELEASE_REQUIRED fences.
 func (r *Record) Promote(req GrantRequest) error {
 	if err := r.CheckDelegation(req); err != nil {
 		return err
+	}
+	if s := r.t.lookup(r.name); s != nil && s.targetID != "" && s.target == req.GetEpoch() && s.admit(r.name, s.target) == nil {
+		if err := r.released(s.target); err != nil {
+			return err
+		}
 	}
 	return r.t.Promote(r.name, req.GetEpoch())
 }
@@ -327,7 +394,11 @@ func (r *Record) Release(req ReleaseRequest) (released []string, err error) {
 		if last.active() && isOf(last.BaseAttachmentID, id) {
 			return nil, r.delegatedToAnother()
 		}
-		r.t.Release(r.name, id)
+		if r.writer {
+			r.t.Tombstone(r.name, id)
+		} else {
+			r.t.Release(r.name, id)
+		}
 		return []string{id}, nil
 	case last != nil && last.Ended && last.names(ref) && req.GetEpoch() > last.BaseEpoch && r.covers(last, req) == nil:
 		// Its own attachment of the ended delegation: fenced or released already.
@@ -349,7 +420,8 @@ func (r *Record) Release(req ReleaseRequest) (released []string, err error) {
 }
 
 // releaseDelegation is central's release of base grant id: it ends the delegation
-// given with it, fences every epoch up to its end and releases what held one.
+// given with it, fences every epoch up to its end and releases what held one. On
+// a writer record nothing may hold one any more.
 func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation) ([]string, error) {
 	if id == "" {
 		return nil, status.Error(codes.InvalidArgument, "ends_delegation comes with the attachment_id of the base grant")
@@ -363,6 +435,9 @@ func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation
 			return nil, r.delegatedToAnother()
 		}
 		end = max(end, last.UpToEpoch)
+	}
+	if err := r.released(end + 1); err != nil {
+		return nil, err
 	}
 	if err := r.t.Fence(r.name, end); err != nil {
 		return nil, err

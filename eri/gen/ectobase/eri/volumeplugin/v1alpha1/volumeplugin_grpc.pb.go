@@ -47,6 +47,27 @@ type VolumePluginClient interface {
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
+	// Unstage lets go of an attachment for good: this host never stages it
+	// again, also one it never staged. A plugin whose backend needs the host's
+	// word (VolumeRuntime.Unpublish, RELEASE_REQUIRED) answers a signed
+	// statement. In this order, it
+	//   1. records durably that it stages the attachment no more, and waits for
+	//      a Stage in progress;
+	//   2. flushes, and records durably how that went;
+	//   3. lets go of the device;
+	//   4. signs. It signs nothing while anything of 1 to 3 is open.
+	// It never lets go while a guest uses the device: Unavailable, and the
+	// caller repeats it. If the flush of a disk without a volatile write cache
+	// fails, the plugin keeps the device and answers Unavailable, until a flush
+	// succeeds, or the backend has cut the client off: then the outcome is
+	// UNSURE. With a volatile cache one failed flush makes it UNSURE at once
+	// and for good, as a later one that succeeds says nothing of the writes lost.
+	//
+	// What it records survives a reboot. An attachment that was staged and not
+	// flushed when the host went down is UNSURE, never NEVER_STAGED.
+	//
+	// Repeated, it answers the same outcome, signed again if the plugin's
+	// certificate changed.
 	Unstage(ctx context.Context, in *UnstageRequest, opts ...grpc.CallOption) (*UnstageResponse, error)
 }
 
@@ -108,6 +129,27 @@ type VolumePluginServer interface {
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
+	// Unstage lets go of an attachment for good: this host never stages it
+	// again, also one it never staged. A plugin whose backend needs the host's
+	// word (VolumeRuntime.Unpublish, RELEASE_REQUIRED) answers a signed
+	// statement. In this order, it
+	//   1. records durably that it stages the attachment no more, and waits for
+	//      a Stage in progress;
+	//   2. flushes, and records durably how that went;
+	//   3. lets go of the device;
+	//   4. signs. It signs nothing while anything of 1 to 3 is open.
+	// It never lets go while a guest uses the device: Unavailable, and the
+	// caller repeats it. If the flush of a disk without a volatile write cache
+	// fails, the plugin keeps the device and answers Unavailable, until a flush
+	// succeeds, or the backend has cut the client off: then the outcome is
+	// UNSURE. With a volatile cache one failed flush makes it UNSURE at once
+	// and for good, as a later one that succeeds says nothing of the writes lost.
+	//
+	// What it records survives a reboot. An attachment that was staged and not
+	// flushed when the host went down is UNSURE, never NEVER_STAGED.
+	//
+	// Repeated, it answers the same outcome, signed again if the plugin's
+	// certificate changed.
 	Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error)
 	mustEmbedUnimplementedVolumePluginServer()
 }

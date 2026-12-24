@@ -331,3 +331,53 @@ message HostReadiness {
   bool fence_integrity_healthy = 6;
   repeated ProviderIncident incidents = 7;
 }
+
+// ReleaseOutcome is what a release statement says of the holder's writes.
+enum ReleaseOutcome {
+  // RELEASE_OUTCOME_UNSPECIFIED makes a statement invalid.
+  RELEASE_OUTCOME_UNSPECIFIED = 0;
+  // RELEASE_OUTCOME_FLUSHED: every write the guest was told is done is at the
+  // backend, and the device is gone.
+  RELEASE_OUTCOME_FLUSHED = 1;
+  // RELEASE_OUTCOME_NEVER_STAGED: this host never had the attachment. A plugin
+  // whose record shows a staging of it, also one from before a reboot, never
+  // says so.
+  RELEASE_OUTCOME_NEVER_STAGED = 2;
+  // RELEASE_OUTCOME_UNSURE: the device is gone, but a flush failed or its
+  // outcome is not known. It is not a release: a write sent before may still
+  // reach the backend, and a write the guest was told is done may be lost.
+  RELEASE_OUTCOME_UNSURE = 3;
+}
+
+// ReleaseStatement is a VolumePlugin's word that its host let go of an
+// attachment and never stages it again. It has no time in it: nobody decides
+// by one.
+message ReleaseStatement {
+  string volume_id = 1;
+  string attachment_id = 2;
+  // epoch is the volume epoch (ERI spec §7.2).
+  int64 epoch = 3;
+  // binding_revision is the host binding the attachment was staged under
+  // (AuthorizeHostRequest).
+  int64 binding_revision = 4;
+  HostIncarnation host = 5;
+  // boot_id is the host's boot the statement was made in, for the operator.
+  string boot_id = 6;
+  ReleaseOutcome outcome = 7;
+  // clients are the backend's own names of the clients that are gone, opaque
+  // to everybody but the backend and its plugin. Empty with NEVER_STAGED.
+  repeated string clients = 8;
+}
+
+// SignedStatement is a ReleaseStatement with the signature of the host's
+// VolumePlugin. Whoever carries it judges nothing of it; library
+// eri/statement signs and verifies it, and limits its size.
+message SignedStatement {
+  // statement is a marshalled ReleaseStatement: exactly the bytes signed.
+  bytes statement = 1;
+  // signature is over a fixed prefix and statement (eri/statement).
+  bytes signature = 2;
+  // certificate_chain is DER, the signer's certificate first, up to but not
+  // including the CA of the host's cell.
+  repeated bytes certificate_chain = 3;
+}

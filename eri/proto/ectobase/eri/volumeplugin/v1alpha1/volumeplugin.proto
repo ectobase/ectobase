@@ -23,6 +23,27 @@ service VolumePlugin {
   rpc Stage(StageRequest) returns (StageResponse);
   // Promote switches a MIGRATION_TARGET staging to active.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
+  // Unstage lets go of an attachment for good: this host never stages it
+  // again, also one it never staged. A plugin whose backend needs the host's
+  // word (VolumeRuntime.Unpublish, RELEASE_REQUIRED) answers a signed
+  // statement. In this order, it
+  //   1. records durably that it stages the attachment no more, and waits for
+  //      a Stage in progress;
+  //   2. flushes, and records durably how that went;
+  //   3. lets go of the device;
+  //   4. signs. It signs nothing while anything of 1 to 3 is open.
+  // It never lets go while a guest uses the device: Unavailable, and the
+  // caller repeats it. If the flush of a disk without a volatile write cache
+  // fails, the plugin keeps the device and answers Unavailable, until a flush
+  // succeeds, or the backend has cut the client off: then the outcome is
+  // UNSURE. With a volatile cache one failed flush makes it UNSURE at once
+  // and for good, as a later one that succeeds says nothing of the writes lost.
+  //
+  // What it records survives a reboot. An attachment that was staged and not
+  // flushed when the host went down is UNSURE, never NEVER_STAGED.
+  //
+  // Repeated, it answers the same outcome, signed again if the plugin's
+  // certificate changed.
   rpc Unstage(UnstageRequest) returns (UnstageResponse);
 }
 
@@ -66,5 +87,13 @@ message UnstageRequest {
   string volume_id = 2;
   // epoch is the volume epoch (ERI spec §7.2).
   int64 epoch = 3;
+  // host and binding_revision are the binding the attachment was to be staged
+  // under (VolumeRuntime.AuthorizeHost). They are only named in the statement:
+  // an Unstage is never refused for them.
+  ectobase.eri.core.v1alpha1.HostIncarnation host = 4;
+  int64 binding_revision = 5;
 }
-message UnstageResponse {}
+message UnstageResponse {
+  // statement is unset if the plugin's backend needs none.
+  ectobase.eri.core.v1alpha1.SignedStatement statement = 1;
+}

@@ -91,6 +91,17 @@ const (
 	ReasonStaleBindingRevision      = "STALE_BINDING_REVISION"
 	ReasonBindingRevisionConflict   = "BINDING_REVISION_CONFLICT"
 	ReasonPreviousBindingNotRevoked = "PREVIOUS_BINDING_NOT_REVOKED"
+	// The release refusals of VolumeRuntime, each with code
+	// FailedPrecondition; none changes anything.
+	// RELEASE_REQUIRED: a holder is neither released by its host nor fenced:
+	// Unpublish of it without a valid statement, or Promote, AuthorizeHost
+	// or the end of a delegation while it is there. The call is repeated with
+	// the statement, or after a Fence.
+	// RELEASE_UNSURE: the host let go, and does not know whether every
+	// write arrived. No better statement follows: only a Fence ends the
+	// holder.
+	ReasonReleaseRequired = "RELEASE_REQUIRED"
+	ReasonReleaseUnsure   = "RELEASE_UNSURE"
 	// The delegation refusals (core.Delegation), each with code
 	// FailedPrecondition; none changes anything.
 	// DELEGATION_ENDED: the delegation the call is made under is over: it
@@ -185,6 +196,17 @@ func ExecutionStateLost(format string, args ...any) error {
 // PromotionRequired refuses an UpdatePower of a received migration target.
 func PromotionRequired(format string, args ...any) error {
 	return New(codes.FailedPrecondition, ReasonPromotionRequired, format, args...)
+}
+
+// ReleaseRequired refuses a call while a holder is neither released nor
+// fenced.
+func ReleaseRequired(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonReleaseRequired, format, args...)
+}
+
+// ReleaseUnsure refuses a release whose statement is UNSURE.
+func ReleaseUnsure(format string, args ...any) error {
+	return New(codes.FailedPrecondition, ReasonReleaseUnsure, format, args...)
 }
 
 // DelegationEnded refuses a call under a delegation that is over.

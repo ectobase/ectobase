@@ -300,6 +300,13 @@ message Machine {
   // receive is, on a migration target of a runtime advertising
   // eri.ectobase.dev/migration-paused-receive, its receive; unset otherwise.
   MigrationReceive receive = 9;
+  // durable_writes: the guest is told that a write is done only once the
+  // volume's backend has it, on every volume of the machine, since the machine
+  // started. The runtime says so of the machine as it runs, by how it opened
+  // the disks. If the backend cuts such a machine's host off after its memory
+  // was sent to another host, the volumes still match that memory. False, or a
+  // runtime that does not know: a write the guest was told is done may be lost.
+  bool durable_writes = 10;
 }
 
 // CreateMachineRequest creates a machine. Its idempotency identity is ref,
