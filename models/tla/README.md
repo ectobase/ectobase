@@ -19,6 +19,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
 | `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; the race between its return and the end of its generation; an entry for each attachment, made by the call that relies on it; the loss of the whole cell, a restored cell and a lost record of ended names; only an operator removes an entry | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
+| `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
 
 ## Running
 
@@ -149,6 +150,13 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | pass | 1,049,112 | 4 min 09 s (10 workers) |
 | `HostRejoinThree` | full | three attachments, commands repeated, a lost record of ended names; safety | pass | 84,644,480 | 16 min 57 s (10 workers) |
 | `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time (R7) | pass | 42,666,144 | 12 min 12 s (10 workers) |
+| `TicketRuleOne` | quick | one attachment, one OSD, two processes of the provider: every fault at any step | pass | 37,514 | 1 s (4 workers) |
+| `TicketRuleShared` | quick | two attachments that state one address, one process | pass | 694,248 | 7 s (4 workers) |
+| `TicketRuleLive` | quick | two OSDs: once the client has let go and every OSD answers, the entry goes; liveness | pass | 899,722 | 1 min 10 s (4 workers) |
+| `TicketRuleRestart` | quick | one OSD, and the numbers of the secrets begin anew once; safety and liveness | pass | 751,450 | about 1 min (4 workers) |
+| `TicketRuleReach` | quick | the rule does end an entry | fails `NeverGoes` as expected | 733,442 (to the violation) | 6 s (4 workers) |
+| `TicketRuleReachBeside` | quick | also while another attachment with the same address has a connection | fails `NeverGoesBeside` as expected | 444,636 (to the violation) | 4 s (4 workers) |
+| `TicketRule` | full | one attachment, two OSDs, two processes | pass | 6,082,814 | 1 min 04 s (4 workers) |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the end of the generation (ordered, or because a provider refuses it), the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 176,912 | 22 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 176,912 | 2 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step | pass | 350,656 | 3 s |
@@ -269,6 +277,20 @@ name the property; the table names the one the configuration checks.
 | `fenceBeforeEnd`: a Fence ends the generation of a lost host before the Host says that it is over | R10 | `HostRejoinCopies` | `ReadyCanWrite` fails (the host came back under it) |
 | `closeWithoutEntry`: after a restart a binding is forgotten on the statement alone | R8 | `HostRejoinCopies` | `NoOldWriter` fails (requests of the dead client still arrive) |
 | `ignoreRefusal`: a host goes on under a generation that a provider refuses | R10 | `HostRejoinLive` | `Renews` fails |
+| `nBeforeTheUsersEnd`: N is read while the user may still get tickets | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `ticketsLive`: the monitors' secrets are not waited for | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `oneSoonEnough`: the pass begins one secret too soon | T2 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `oldKey`: a pass takes the key that it finds, not one of its own | T4 | `TicketRuleOneHarm` | `NoLateWrite` fails (a monitor that lags takes the login) |
+| `refusalIgnored`: an OSD that refuses the new ticket counts as done | T2 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `strayCounts`: an OSD takes secrets from a session that is over | T2 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `monitorLags`: a monitor without a lease gives an OSD secrets | T2 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `connectionsStay`: they are not looked for | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `byAddress`: they are looked for by the address, not by the user | T3 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `downLeftOut`: an OSD that is marked down is not asked | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `silenceIsConsent`: one that does not answer counts as done | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
+| `oneForAll`: what is shown for one obligation ends all of the entry | T1 | `TicketRuleSharedHarm` | `NoLateWrite` fails |
+| `purgedAsked`: an OSD that was purged is still waited for | - | `TicketRuleLive` | `Goes` fails |
+| `nKept`: N stays although the numbers began anew | - | `TicketRuleRestart` | `NotOfBefore` fails |
 | `readyUnclean`, `issueAnyGeneration`, `stageAnyGeneration` | R7 | `HostRejoinCopies` | `NoOldWriter` holds (not in `make models-mutations`) |
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
@@ -729,6 +751,46 @@ of the provider is the proof (`Refused`): the host lets go of everything, at eve
 provider, and takes a new name. It costs one name and does not repeat, because nobody
 has a new name on record (`FreshIsUsable`).
 
+### The end of an entry without a word (`TicketRule.tla`)
+
+An entry goes once nobody can open a connection with the old rights any more, and nobody has
+one open. The head of the model has the steps. Nothing in it is a time.
+
+| Property | Meaning |
+|---|---|
+| `NoLateWrite` | once a Fence was answered, the old holder never writes again, whatever goes afterwards |
+| `GoneIsGone` | an obligation goes only if no OSD of the map has a connection of the user, and no ticket of it opens one |
+| `OwedIsListed` | the entry stays while anybody owes it, also for another attachment with the same address |
+| `TakenIsFresh` | an OSD that takes a ticket of now has no secret that seals an old one |
+| `Goes` (liveness) | the entry goes by itself, once the client has let go for good and every OSD of the map answers |
+| `NotOfBefore` (liveness) | an N of before the numbers began anew is read again, while the obligation is owed |
+
+**T1. Tickets first, then connections, at every OSD of the map.** An OSD looks at a ticket only
+when a connection opens. Whoever looks for connections first can miss one that an old
+ticket opens afterwards. An OSD that is marked down may live, keep its connections and be marked up
+again: it is asked too, and as long as it cannot answer the entry stays, or until an
+operator purges it.
+
+**T2. An OSD that takes a new ticket has no old secret.** It keeps three at most, without gaps, and new
+tickets are sealed with the middle or the newest one. So the pass waits until the monitors have none below
+N + 2; one secret less is not enough (`oneSoonEnough`). An OSD that is cut off from its monitors refuses the new ticket, and the
+entry stays (`refusalIgnored`). Nothing is changed at an OSD.
+It holds because an OSD never goes back to older secrets: what arrives from a monitor that
+it left is thrown away (`strayCounts`), and a monitor gives secrets only under its lease (`monitorLags`).
+
+**T3. A connection is known by its user, not by its address.** Trace (`byAddress`): the ticket was
+checked, and the client has not stated its address yet. The OSD has taken its rights by
+then. It lists such a connection with the user's name and without the address. The name also
+tells apart two attachments that state one address (`TicketRuleReachBeside`).
+
+**T4. The login is a proof only with a key that the same pass made.** A monitor gives tickets at a login without a look at
+its lease. One that knows it is out of the quorum refuses new sessions, but not one that was made at another monitor
+and moves to it, and until it knows it refuses nobody. Trace (`oldKey`): a monitor lags; the pass logs in there and gets
+an old ticket; an OSD that is cut off too takes it, and has no connection; the entry goes, and
+the client opens a connection with its own old ticket. A monitor that knows a key of after step 3
+has seen step 3. A pass that finds the key replaced begins anew, and a key is lost with its process. A new user for
+each pass says the same: a monitor of before does not know the user.
+
 ### Lost serialized on the Lease (`HostLost.tla`)
 
 One host name: its Host object (incarnations 1 and 2), its host Lease
@@ -1173,6 +1235,23 @@ corrected wording.
 - The deadline is "any time after the commit": safety does not depend on its
   value. A loss of the target's host is the lost-host path, not modelled here.
 
+**TicketRule.tla**
+
+- An entry is added, read back and removed in one step each, and what a Fence waits for is
+  one value. `entries.go` has the locks for that; `WriterHandoff` has late commands.
+- A monitor that lags gives old tickets at a login, also to a user that is over. So a client has every
+  ticket here that there ever was for its user, up to the user's end. All else that a
+  monitor answers is as of now: that is its lease, which is assumed to hold. `auth dump-keys` is
+  answered by the leading one alone.
+- An OSD has two secrets here, not three, as the monitors have: the last that sealed old tickets is one closer.
+- A login with a key that another pass replaced may still succeed here, at a monitor that lags. It is safe as well.
+- An OSD that is marked down applies no write, as its peers refuse it. A pool with one copy has no peers.
+- A request that waits in an OSD goes with its connection (`osd_discard_disconnected_ops`, Ceph's
+  default). With that switched off, the rule is not shown.
+- Nobody gives a fenced attachment rights again. What a purged OSD still does reaches nobody.
+- The model ends with its last secret. The real ones go on, so `Goes` counts from an N that
+  the model can leave behind.
+
 **AttachmentRelease.tla, HostRejoin.tla**
 
 - One volume, one host per epoch; a block is one value, applied at every OSD at
@@ -1394,6 +1473,20 @@ computelet; `ColdStart` central's recovery.
 | `Return`, `Reboot`, `Clean`, `Refused`, `Rejoin` | the host comes back, or a provider refuses its name: it lets go and takes a new one |
 | `Settle`, `Release` | an Unstage whose statement is settled; the release after an unclean restart, whose statement names the generation that is over |
 | `Restore` | the cell's API restored from a backup |
+
+### TicketRule.tla
+
+Not built yet: the right column is the plan.
+
+| Model action | Ceph's provider |
+|---|---|
+| `Owe`, `Add`, `Seen`, `Answer`, `EndUser` | the Fence as it is (`entries.go`, `cut`) |
+| `ReadN`, `WriteN` | one `auth dump-keys`: the user is gone or has only `ExcludedCaps`, and the highest secret of the OSDs' tickets; onto the obligation |
+| `Begin` | another `auth dump-keys`: every secret is N + 2 or above; if all are below N, `ReadN` again |
+| `NewKey`, `Login` | a new user for each pass, its key in memory only, and a new connection to the cluster with it. To a monitor of before, an unknown user is what an unknown key is |
+| `Look` | over that connection, `messenger dump client` to every OSD of the map: no connection of the user, in any of its lists. No answer, or a refusal, ends the pass |
+| `Release` | the release of the obligation, and the end of the entry with the last one (`finishRelease`) |
+| `Drop` | the process dies, or the audit gives the pass up |
 
 ### HostLost.tla
 

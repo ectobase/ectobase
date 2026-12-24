@@ -1,0 +1,265 @@
+----------------------------- MODULE TicketRule -----------------------------
+(***************************************************************************)
+(* The end of an entry on Ceph's blocklist without anybody's word. An      *)
+(* entry goes once nobody can open a connection with the old rights any    *)
+(* more, and nobody has an old one open:                                   *)
+(*                                                                         *)
+(*  1. the Fence as ever: the entry, and the user's end;                   *)
+(*  2. N: the highest secret that seals tickets, read together with the    *)
+(*     user's end. No ticket with the old rights has a higher one;         *)
+(*  3. the monitors have no secret below N + 2 any more;                   *)
+(*  4. a new key for the provider's own user, then a login with it. Only a  *)
+(*     monitor that has seen 3 knows the key. A login asks for no lease:   *)
+(*     a monitor that does not know yet that it lags, or that a session of *)
+(*     another one moves to, would hand out an old ticket. The pass makes  *)
+(*     the key itself, after its own 3, and keeps it to itself: one that   *)
+(*     finds its key replaced, or dies, begins anew;                       *)
+(*  5. with that ticket a question to every OSD of the map: no connection  *)
+(*     of the user, by its name. An OSD keeps the last few secrets,        *)
+(*     without gaps. One that takes the new ticket has none up to N;       *)
+(*  6. the obligation goes, and the entry with the last one.               *)
+(*                                                                         *)
+(* If the highest number is below N, the numbers began anew (an operator   *)
+(* threw all secrets away): N is read again. Secrets are told apart here   *)
+(* by a serial that goes on; the provider sees only the numbers.           *)
+(*                                                                         *)
+(* A monitor that lags still gives tickets to a user that is over, but     *)
+(* only with secrets that it knew before: none is above N.                 *)
+(*                                                                         *)
+(* Nothing is changed at an OSD. N is on the provider's record, for each   *)
+(* obligation; any process goes on from there. An OSD that does not        *)
+(* answer, or does not take the ticket, stops the pass.                    *)
+(*                                                                         *)
+(* Two attachments of different volumes may state one address: they share  *)
+(* the entry. The clients never let go: they connect with any ticket they  *)
+(* have, at any time, also halfway, and keep a connection as long as they  *)
+(* like. The commit of an entry, and the locks of who adds and who removes *)
+(* one, are one step here (entries.go has them). An OSD that is marked     *)
+(* down applies nothing: its peers refuse it, which needs a pool of size 2 *)
+(* or more.                                                                *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets, TLC
+
+CONSTANTS Atts, Osds, Procs,
+    Max,        \* the last secret the monitors make
+    Restarts,   \* the numbers may begin anew, once
+    Mutation    \* "none", or the check that is left out
+
+Mut(x) == Mutation = x
+
+VARIABLES
+    \* the monitors
+    hi,         \* they have the secrets {hi - 1, hi}, and seal tickets with either
+    base,       \* the number of secret s is s - base
+    user,       \* per attachment: "none" | "rw" | "over" (deleted, or only ExcludedCaps)
+    last,       \* the highest secret there was as the user ended
+    key,        \* the highest secret there was as the provider's user got its present key
+    listed,     \* the entry is on the blocklist
+    map,        \* the OSDs in the map
+    up,         \* of them, those marked up
+    \* the OSDs
+    alive,      \* the processes that run, whatever the map says
+    sec,        \* the secrets an OSD has: {sec - 1, sec}; 0: none
+    pend,       \* an answer with secrets on its way to it, likewise; 0: none
+    stray,      \* one of a session that is over, likewise: thrown away as it arrives
+    conn,       \* per OSD and attachment, a connection with the right to write:
+                \* "none" | "half" (the ticket is checked, no address stated) | "open"
+    \* the provider's record
+    rec,        \* the obligation: "none" | "owed" | "in" (the entry was seen) | "gone"
+    n,          \* N; 0: not read yet
+    relied,     \* the Fence was answered: another writes
+    loc         \* what a process does now, lost with it
+mons == <<hi, base, user, last, key, listed>>
+place == <<map, up, alive>>
+osd == <<sec, pend, stray, conn>>
+prov == <<rec, n, relied>>
+vars == <<mons, place, osd, prov, loc>>
+
+Idle == [s |-> "idle", a |-> 0, v |-> 0, todo |-> {}]
+Init ==
+    /\ hi = 2 /\ base = 0 /\ user = [a \in Atts |-> "none"] /\ last = [a \in Atts |-> 0] /\ key = 2 /\ listed = FALSE
+    /\ map = Osds /\ up = Osds /\ alive = Osds
+    /\ sec = [o \in Osds |-> 2] /\ pend = [o \in Osds |-> 0] /\ stray = [o \in Osds |-> 0]
+    /\ conn = [o \in Osds |-> [a \in Atts |-> "none"]]
+    /\ rec = [a \in Atts |-> "none"] /\ n = [a \in Atts |-> 0]
+    /\ relied = [a \in Atts |-> FALSE]
+    /\ loc = [p \in Procs |-> Idle]
+
+----------------------------------------------------------------------------
+\* Ceph
+Rotate == hi < Max /\ hi' = hi + 1 /\ UNCHANGED <<base, user, last, key, listed, place, osd, prov, loc>>
+\* An operator has the monitors throw all of them away: the numbers begin at 1.
+Anew == Restarts /\ base = 0 /\ hi + 2 <= Max /\ base' = hi /\ hi' = hi + 2 /\ UNCHANGED <<user, last, key, listed, place, osd, prov, loc>>
+\* An OSD asks its monitor for the secrets when it likes, and the answer takes its time.
+Ask(o) ==
+    /\ o \in alive /\ pend[o] = 0 /\ sec[o] # hi
+    /\ \E v \in IF Mut("monitorLags") THEN 2..hi ELSE {hi} : pend' = [pend EXCEPT ![o] = v]
+    /\ UNCHANGED <<mons, place, sec, stray, conn, prov, loc>>
+Deliver(o) ==
+    /\ pend[o] # 0 /\ sec' = [sec EXCEPT ![o] = pend[o]] /\ pend' = [pend EXCEPT ![o] = 0]
+    /\ UNCHANGED <<mons, place, stray, conn, prov, loc>>
+\* It changes the monitor. The connection to the one before is not its session's any more,
+\* and what arrives over it is thrown away (MonClient::ms_dispatch).
+Switch(o) ==
+    /\ pend[o] # 0 /\ stray[o] = 0 /\ pend' = [pend EXCEPT ![o] = 0]
+    /\ stray' = IF Mut("strayCounts") THEN [stray EXCEPT ![o] = pend[o]] ELSE stray
+    /\ UNCHANGED <<mons, place, sec, conn, prov, loc>>
+Stray(o) ==
+    /\ stray[o] # 0 /\ sec' = [sec EXCEPT ![o] = stray[o]] /\ stray' = [stray EXCEPT ![o] = 0]
+    /\ UNCHANGED <<mons, place, pend, conn, prov, loc>>
+\* The map loses sight of an OSD that runs on with all it has, and sees it again.
+MarkDown(o) == o \in up /\ up' = up \ {o} /\ UNCHANGED <<mons, map, alive, osd, prov, loc>>
+MarkUp(o) == o \in (map \cap alive) \ up /\ up' = up \cup {o} /\ UNCHANGED <<mons, map, alive, osd, prov, loc>>
+\* Its process ends, and may start again: without connections or secrets.
+Stop(o) ==
+    /\ o \in alive /\ alive' = alive \ {o} /\ up' = up \ {o}
+    /\ sec' = [sec EXCEPT ![o] = 0] /\ pend' = [pend EXCEPT ![o] = 0] /\ stray' = [stray EXCEPT ![o] = 0]
+    /\ conn' = [conn EXCEPT ![o] = [a \in Atts |-> "none"]]
+    /\ UNCHANGED <<mons, map, prov, loc>>
+Start(o) == o \in map \ alive /\ alive' = alive \cup {o} /\ UNCHANGED <<mons, map, up, osd, prov, loc>>
+\* An operator removes one for good. Its process may run on: nobody ever listens to it.
+Purge(o) ==
+    /\ o \in map \ up /\ Cardinality(map) > 1 /\ map' = map \ {o}
+    /\ UNCHANGED <<mons, up, alive, osd, prov, loc>>
+
+----------------------------------------------------------------------------
+\* The attachments and their clients
+\* AuthorizeHost gives a user, with the address that the others have too.
+Grant(a) == user[a] = "none" /\ user' = [user EXCEPT ![a] = "rw"] /\ UNCHANGED <<hi, base, last, key, listed, place, osd, prov, loc>>
+\* The tickets that its client may have, by the secret that seals them. Any monitor gives one, also
+\* one that lags, and that so does not know of the user's end: it may have all there ever were.
+Tickets(a) == 1..(IF user[a] = "none" THEN 0 ELSE IF user[a] = "rw" THEN hi ELSE last[a])
+\* An OSD looks at the ticket's seal, and at nothing else.
+Connect(o, a) ==
+    /\ o \in alive /\ conn[o][a] = "none" /\ sec[o] # 0
+    /\ Tickets(a) \cap {sec[o] - 1, sec[o]} # {}
+    /\ conn' = [conn EXCEPT ![o][a] = "half"]
+    /\ UNCHANGED <<mons, place, sec, pend, stray, prov, loc>>
+State(o, a) ==
+    /\ conn[o][a] = "half" /\ conn' = [conn EXCEPT ![o][a] = "open"]
+    /\ UNCHANGED <<mons, place, sec, pend, stray, prov, loc>>
+Close(o, a) ==
+    /\ conn[o][a] # "none" /\ conn' = [conn EXCEPT ![o][a] = "none"]
+    /\ UNCHANGED <<mons, place, sec, pend, stray, prov, loc>>
+
+----------------------------------------------------------------------------
+\* The provider. Every step below is one transaction on the record, or one question.
+Owed(a) == rec[a] \in {"owed", "in"}
+Owe(a) ==
+    /\ user[a] # "none" /\ rec[a] = "none" /\ rec' = [rec EXCEPT ![a] = "owed"]
+    /\ UNCHANGED <<mons, place, osd, n, relied, loc>>
+Add == (\E a \in Atts : Owed(a)) /\ ~listed /\ listed' = TRUE /\ UNCHANGED <<hi, base, user, last, key, place, osd, prov, loc>>
+Seen(a) ==
+    /\ rec[a] = "owed" /\ listed /\ rec' = [rec EXCEPT ![a] = "in"]
+    /\ UNCHANGED <<mons, place, osd, n, relied, loc>>
+Answer(a) ==
+    /\ rec[a] = "in" /\ ~relied[a] /\ relied' = [relied EXCEPT ![a] = TRUE]
+    /\ UNCHANGED <<mons, place, osd, rec, n, loc>>
+EndUser(a) ==
+    /\ rec[a] = "in" /\ user[a] = "rw" /\ user' = [user EXCEPT ![a] = "over"]
+    /\ last' = [last EXCEPT ![a] = hi] /\ UNCHANGED <<hi, base, key, listed, place, osd, prov, loc>>
+
+Do(p, l) == loc' = [loc EXCEPT ![p] = l]
+At(p, s) == loc[p].s = s
+\* Step 2: one answer of the leading monitor has the users and the secrets.
+ReadN(p, a) ==
+    /\ At(p, "idle") /\ rec[a] = "in" /\ (n[a] = 0 \/ (hi - base < n[a] /\ ~Mut("nKept")))
+    /\ user[a] = "over" \/ Mut("nBeforeTheUsersEnd")
+    /\ Do(p, [Idle EXCEPT !.s = "n", !.a = a, !.v = hi - base])
+    /\ UNCHANGED <<mons, place, osd, prov>>
+WriteN(p) ==
+    /\ At(p, "n") /\ Do(p, Idle)
+    /\ LET a == loc[p].a IN
+       n' = IF rec[a] = "in" /\ (n[a] = 0 \/ loc[p].v < n[a]) THEN [n EXCEPT ![a] = loc[p].v] ELSE n
+    /\ UNCHANGED <<mons, place, osd, rec, relied>>
+\* Step 3, and the map. The monitors have {hi - 1, hi}.
+Dead(a) == n[a] # 0 /\ hi - 1 - base >= (IF Mut("oneSoonEnough") THEN n[a] + 1 ELSE n[a] + 2)
+Asked == IF Mut("downLeftOut") THEN up ELSE IF Mut("purgedAsked") THEN Osds ELSE map
+Begin(p, a) ==
+    /\ At(p, "idle") /\ rec[a] = "in" /\ n[a] # 0 /\ (Dead(a) \/ Mut("ticketsLive"))
+    /\ Do(p, [Idle EXCEPT !.s = "key", !.a = a, !.todo = Asked])
+    /\ UNCHANGED <<mons, place, osd, prov>>
+\* Step 4. The key is in the state that the monitors have now, and in later ones until
+\* another pass replaces it. A new user for each pass is the same step: a monitor whose state is
+\* from before it does not know the user, as it would not know the key, and refuses the login.
+\* "oldKey": the pass takes the one that it finds.
+NewKey(p) ==
+    /\ At(p, "key") /\ key' = (IF Mut("oldKey") THEN key ELSE hi)
+    /\ Do(p, [loc[p] EXCEPT !.s = "login", !.v = key'])
+    /\ UNCHANGED <<hi, base, user, last, listed, place, osd, prov>>
+\* A monitor in any of those states takes the login, and seals the ticket with either secret.
+\* (That a replaced key fails is left out: it only makes a pass begin anew, as Drop does.)
+Login(p, s) ==
+    /\ At(p, "login") /\ \E m \in loc[p].v..hi : s \in {m - 1, m}
+    /\ Do(p, [loc[p] EXCEPT !.s = "look", !.v = s])
+    /\ UNCHANGED <<mons, place, osd, prov>>
+\* Step 5. An OSD that is marked down, or does not run, cannot be asked, and one that does not
+\* have the ticket's secret refuses.
+Answers(o) == o \in up \cap alive
+Takes(o, s) == sec[o] # 0 /\ s \in {sec[o] - 1, sec[o]}
+Silent(o) == Mut("silenceIsConsent") /\ ~Answers(o)
+Sees(o, a) == IF Mut("byAddress") THEN conn[o][a] = "open" ELSE conn[o][a] # "none"
+Look(p, o) ==
+    /\ At(p, "look") /\ o \in loc[p].todo
+    /\ \/ Silent(o) \/ (Mut("refusalIgnored") /\ ~Takes(o, loc[p].v))
+       \/ Answers(o) /\ Takes(o, loc[p].v) /\ (~Sees(o, loc[p].a) \/ Mut("connectionsStay"))
+    /\ Do(p, [loc[p] EXCEPT !.todo = @ \ {o}])
+    /\ UNCHANGED <<mons, place, osd, prov>>
+\* Step 6. The entry goes only with the last obligation, and Owe waits for that.
+Release(p) ==
+    /\ At(p, "look") /\ loc[p].todo = {} /\ Do(p, Idle)
+    /\ LET a == loc[p].a
+           left == [b \in Atts |-> IF b = a \/ (Mut("oneForAll") /\ Owed(b)) THEN "gone" ELSE rec[b]] IN
+       /\ rec[a] = "in" /\ rec' = left
+       /\ listed' = (listed /\ \E b \in Atts : left[b] \in {"owed", "in"})
+    /\ UNCHANGED <<hi, base, user, last, key, place, osd, n, relied>>
+\* A process gives a pass up, or dies: at any step.
+Drop(p) == ~At(p, "idle") /\ Do(p, Idle) /\ UNCHANGED <<mons, place, osd, prov>>
+
+Ceph == Rotate \/ Anew \/ \E o \in Osds : Ask(o) \/ Deliver(o) \/ Switch(o) \/ Stray(o) \/ MarkDown(o) \/ MarkUp(o) \/ Stop(o) \/ Start(o) \/ Purge(o)
+Client == \E a \in Atts : Grant(a) \/ \E o \in Osds : Connect(o, a) \/ State(o, a) \/ Close(o, a)
+FenceIt == Add \/ \E a \in Atts : Owe(a) \/ Seen(a) \/ Answer(a) \/ EndUser(a)
+Pass(p) ==
+    \/ WriteN(p) \/ NewKey(p) \/ Release(p) \/ \E s \in 1..Max : Login(p, s)
+    \/ \E a \in Atts : ReadN(p, a) \/ Begin(p, a)
+    \/ \E o \in Osds : Look(p, o)
+Next == Ceph \/ Client \/ FenceIt \/ \E p \in Procs : Pass(p) \/ Drop(p)
+Spec == Init /\ [][Next]_vars
+
+----------------------------------------------------------------------------
+\* A client that states its address reaches an OSD that applies what it sends.
+CanWrite(a) == ~listed /\ \E o \in up \cap alive : conn[o][a] = "open"
+\* Once the Fence was answered, the old holder never writes again.
+NoLateWrite == \A a \in Atts : relied[a] => ~CanWrite(a)
+\* An obligation goes only once nobody can ever come back with the old rights.
+GoneIsGone == \A a \in Atts : rec[a] = "gone" =>
+    /\ user[a] = "over"
+    /\ \A o \in map : /\ conn[o][a] = "none"
+                      /\ Tickets(a) \cap {sec[o] - 1, sec[o], pend[o] - 1, pend[o], hi - 1, hi} = {}
+\* While one is owed, the entry that was seen stays.
+OwedIsListed == \A a \in Atts : rec[a] = "in" => listed
+\* What step 5 rests on: an OSD that takes a ticket of now has none of the old secrets.
+TakenIsFresh == \A a \in Atts, o \in Osds : user[a] = "over" /\ Dead(a) /\ (Takes(o, hi - 1) \/ Takes(o, hi)) => Tickets(a) \cap {sec[o] - 1, sec[o]} = {}
+\* To be violated: the rule does end an entry, also beside a connection of another's.
+NeverGoes == ~(\E a \in Atts : rec[a] = "gone" /\ relied[a])
+NeverGoesBeside == ~(\E a, b \in Atts : a # b /\ rec[a] = "gone" /\ user[b] = "rw" /\ \E o \in map : conn[o][b] = "open")
+
+----------------------------------------------------------------------------
+\* The entry goes by itself, once the client has let go for good and every OSD of the
+\* map answers from then on, whatever was before. (Max ends the model's secrets, so only an N counts
+\* that they can still leave behind, and only once the numbers cannot begin anew any more.)
+Blocked(p) == At(p, "look") /\ \E o \in loc[p].todo : ~Answers(o) \/ ~Takes(o, loc[p].v) \/ Sees(o, loc[p].a)
+GiveUp(p) == Blocked(p) /\ Drop(p)
+Fair ==
+    /\ WF_vars(Rotate)
+    /\ \A o \in Osds : WF_vars(Ask(o)) /\ WF_vars(Deliver(o))
+    /\ \A p \in Procs : WF_vars(Pass(p)) /\ WF_vars(GiveUp(p))
+FairSpec == Spec /\ Fair
+Calm == \A o \in map : Answers(o) /\ \A a \in Atts : conn[o][a] = "none"
+Steady == <>[]Calm /\ (\A o \in Osds : <>[][~Switch(o)]_vars) /\ \A p \in Procs : <>[][Drop(p) => Blocked(p)]_vars
+Counts(a) == n[a] # 0 /\ base + n[a] <= Max - 3 /\ (Restarts => base # 0)
+Goes == Steady => \A a \in Atts : [](Counts(a) => <>(rec[a] = "gone"))
+\* An N of before the numbers began anew does not stay: the monitors may take months to get there.
+NotOfBefore == Steady => \A a \in Atts : [](rec[a] = "in" /\ n[a] > hi - base => <>(rec[a] = "gone" \/ n[a] <= hi - base))
+
+=============================================================================
