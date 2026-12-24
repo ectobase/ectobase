@@ -68,7 +68,7 @@ func untilAnswered[T any](ctx context.Context, api string, ask func() (T, error)
 		}
 		select {
 		case <-ctx.Done():
-			return answer, err
+			return answer, ctx.Err() // err would have the informer wait once more
 		case <-time.After(next()):
 		}
 	}

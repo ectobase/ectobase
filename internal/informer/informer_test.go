@@ -143,3 +143,68 @@ func TestSilenceIsLogged(t *testing.T) {
 		}
 	})
 }
+
+// silent is an API whose requests hang until their context ends.
+type silent struct{ outage }
+
+func (s *silent) ListWithContext(ctx context.Context, _ metav1.ListOptions) (runtime.Object, error) {
+	s.asked.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (s *silent) WatchWithContext(ctx context.Context, _ metav1.ListOptions) (watch.Interface, error) {
+	s.asked.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestInformerEndsAtOnce: an informer that is stopped ends at once, while a
+// request hangs and between two that were refused, before its first list as
+// well as after it.
+func TestInformerEndsAtOnce(t *testing.T) {
+	refused := func(synced bool) func() (toolscache.ListerWatcher, *outage) {
+		return func() (toolscache.ListerWatcher, *outage) {
+			c := &outage{err: syscall.ECONNREFUSED}
+			c.away.Store(!synced)
+			return c, c
+		}
+	}
+	for name, api := range map[string]func() (toolscache.ListerWatcher, *outage){
+		"the first request hangs": func() (toolscache.ListerWatcher, *outage) { s := &silent{}; return s, &s.outage },
+		"the first is refused":    refused(false),
+		"refused after a list":    refused(true),
+	} {
+		for _, after := range []time.Duration{0, 100 * time.Millisecond, 3 * time.Second, time.Minute} {
+			t.Run(name+", stopped after "+after.String(), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					lw, central := api()
+					ctx, stop := context.WithCancel(t.Context())
+					defer stop()
+					informer := Of("central")(lw, &runtimev1alpha1.MachineInstance{}, 0, toolscache.Indexers{})
+					if err := informer.SetWatchErrorHandler(func(*toolscache.Reflector, error) {}); err != nil {
+						t.Fatal(err)
+					}
+					ended := make(chan struct{})
+					go func() { defer close(ended); informer.RunWithContext(ctx) }()
+					synctest.Wait()
+					if w := central.open.Load(); w != nil {
+						central.away.Store(true)
+						w.Stop()
+						synctest.Wait()
+					}
+					time.Sleep(after)
+					asked, at := central.asked.Load(), time.Now()
+					if asked == 0 {
+						t.Fatal("it asked nothing")
+					}
+					stop()
+					<-ended
+					if took, more := time.Since(at), central.asked.Load()-asked; took > 0 || more > 1 { // after a watch that ends it may try a list
+						t.Errorf("it ended after %v and %d more requests", took, more)
+					}
+				})
+			})
+		}
+	}
+}
