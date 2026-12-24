@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,6 +31,7 @@ import (
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -247,11 +250,17 @@ func (w *world) play(ctx context.Context) {
 		w.e.giveUp(w)
 	}
 	if f := w.fence(ctx); f != nil {
-		for _, enforcer := range f.Spec.Enforcers {
-			obj := runtimeac.Fence(f.Name, w.ns).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
-				runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test").WithObservedGeneration(f.Generation)))
-			Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
-		}
+		w.enforce(ctx, f)
+	}
+}
+
+// enforce has f's enforcers say that they enforced it.
+func (w *world) enforce(ctx context.Context, f *runtimev1alpha1.Fence) {
+	GinkgoHelper()
+	for _, enforcer := range f.Spec.Enforcers {
+		obj := runtimeac.Fence(f.Name, w.ns).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
+			runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test").WithObservedGeneration(f.Generation)))
+		Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
 	}
 }
 
@@ -495,3 +504,145 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 			start: detach, stuck: true, giveUp: recoverIt, fence: runtimev1alpha1.FenceReasonManual}),
 	)
 })
+
+// A pass that read no Fence just before there was one makes a grant that the Fence
+// does not cover. A Machine deleted then goes only once that grant is released.
+var _ = Describe("a deleted Machine whose fenced epoch has a grant that its Fence missed", func() {
+	ctx := context.Background()
+
+	nothing := func(*world) {}
+	recoverIt := func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationRecover) }
+	cellNamed := func(name string) *computev1alpha1.ComputeCell {
+		GinkgoHelper()
+		c := &computev1alpha1.ComputeCell{}
+		Expect(unlimited.Get(ctx, client.ObjectKey{Name: name}, c)).To(Succeed())
+		return c
+	}
+
+	DescribeTable("goes only with that grant",
+		func(end, deleted, then func(w *world), fences ...string) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-missed-"}}
+			Expect(unlimited.Create(ctx, ns)).To(Succeed())
+			DeferCleanup(unlimited.Delete, ctx, ns)
+			Expect(client.IgnoreAlreadyExists(unlimited.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "crash-recover"},
+				Spec: computev1alpha1.MachineClassSpec{
+					Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				}}))).To(Succeed())
+			evpn := computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}
+			w := &world{ns: ns.Name, e: ending{stuck: true}, m: &computev1alpha1.Machine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
+				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "crash-recover"},
+					Interfaces: []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: evpn}}},
+			}}
+			Expect(unlimited.Create(ctx, w.m)).To(Succeed())
+			req := ctrl.Request{NamespacedName: w.key("web")}
+			grant := &instance.Reconciler{Client: unlimited, APIReader: unlimited}
+			recovery := &lifecycle.Reconciler{Client: unlimited, APIReader: unlimited}
+			pass := func(r interface {
+				Reconcile(context.Context, ctrl.Request) (ctrl.Result, error)
+			}) {
+				GinkgoHelper()
+				_, err := r.Reconcile(ctx, req)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			for range 2 {
+				pass(grant)
+				w.play(ctx)
+			}
+			cell := testenv.CreateCell(ctx, unlimited, w.ns, nil)
+			DeferCleanup(unlimited.Delete, ctx, cell)
+			Expect(unlimited.Apply(ctx, runtimeac.MachineInstance("web.e1", w.ns).WithUID(w.instances(ctx)[1].UID).WithSpec(runtimeac.MachineInstanceSpec().
+				WithCellRef(runtimeac.CellObjectReference().WithName(cell.Name).WithUID(cell.UID))), client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+			w.report(ctx, w.instances(ctx)[1], runtimev1alpha1.InstanceStateRunning, "")
+
+			By("a pass that is to grant eth1 read no Fence, and is held while there comes one")
+			m := w.machine(ctx)
+			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: "eth1", Attachment: evpn})
+			Expect(unlimited.Update(ctx, m)).To(Succeed())
+			held := &fenceHeld{Reader: unlimited, during: func() {
+				end(w)
+				for range 5 {
+					if w.fence(ctx) != nil {
+						break
+					}
+					pass(recovery)
+					w.play(ctx)
+				}
+				Expect(w.fence(ctx)).NotTo(BeNil())
+			}}
+			pass(&instance.Reconciler{Client: unlimited, APIReader: held})
+			missed := &runtimev1alpha1.NetworkAttachment{}
+			Expect(unlimited.Get(ctx, w.key("web.e1.eth1"), missed)).To(Succeed())
+			Expect(lifecycle.Covers(w.fence(ctx), missed)).To(BeFalse())
+			Expect(unlimited.Apply(ctx, runtimeac.NetworkAttachment(missed.Name, w.ns).WithUID(missed.UID).WithSpec(runtimeac.NetworkAttachmentSpec().
+				WithCellRef(runtimeac.CellObjectReference().WithName(cell.Name).WithUID(cell.UID))), client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+			w.deliver(ctx, missed)
+
+			By("deleting the Machine")
+			Expect(unlimited.Delete(ctx, w.machine(ctx))).To(Succeed())
+			deleted(w)
+			seen, last := map[string]bool{}, int64(0)
+			for i := range 30 {
+				if w.machine(ctx) == nil {
+					break
+				}
+				if i == 15 {
+					Expect(w.grants(ctx, "1")).To(HaveLen(1), "its host has not let go, and nobody cut it off")
+					then(w)
+				}
+				pass(grant)
+				pass(recovery)
+				if m := w.machine(ctx); m != nil {
+					last = m.Status.Epoch
+				}
+				Expect(maps.Keys(w.instances(ctx))).NotTo(ContainElement(BeNumerically(">", 1)), "no other epoch gets an instance, and so no place")
+				Expect(append(w.grants(ctx, "2"), w.grants(ctx, "3")...)).To(BeEmpty(), "nor a grant")
+				l := &runtimev1alpha1.FenceList{}
+				Expect(unlimited.List(ctx, l, client.InNamespace(w.ns))).To(Succeed())
+				for i := range l.Items {
+					seen[l.Items[i].Name] = true
+					w.enforce(ctx, &l.Items[i])
+				}
+				w.play(ctx)
+				if w.machine(ctx) == nil {
+					Expect(w.grants(ctx, "1")).To(BeEmpty(), "the Machine is gone, and nobody ends what is left of it")
+				}
+			}
+			Expect(w.machine(ctx)).To(BeNil(), "the Machine goes")
+			Expect(last).To(Equal(int64(2)), "one more epoch ends all that is left")
+			Expect(slices.Sorted(maps.Keys(seen))).To(Equal(fences))
+		},
+		Entry("whose host is lost: the next epoch's Fence covers it", func(w *world) {
+			w.report(ctx, w.instances(ctx)[1], runtimev1alpha1.InstanceStateTerminated, runtimev1alpha1.ReasonHostLost)
+		}, nothing, nothing, "web.e1", "web.e2"),
+		Entry("whose host is alive: once that let go", recoverIt, nothing, func(w *world) { w.e.stuck = false }, "web.e1"),
+		Entry("whose cell is lost: once the operator confirmed the cell's exclusion, without an order for the Machine", recoverIt,
+			func(w *world) {
+				c := cellNamed(w.ns)
+				c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue,
+					Reason: computev1alpha1.ReasonHeartbeatLost, LastTransitionTime: metav1.NewTime(time.Now().Add(time.Second)),
+					Message: computev1alpha1.LostMessage("loss-"+w.ns, "test")})
+				Expect(unlimited.Status().Update(ctx, c)).To(Succeed())
+			},
+			func(w *world) {
+				testenv.AnnotateCell(ctx, unlimited, cellNamed(w.ns), computev1alpha1.AnnotationExclusionConfirmed, "loss-"+w.ns)
+			}, "web.e1", "web.e2"),
+	)
+})
+
+// fenceHeld is a reader whose first read of a Fence is held, answered as it was
+// before, while during goes on.
+type fenceHeld struct {
+	client.Reader
+	during func()
+}
+
+func (r *fenceHeld) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if _, ok := obj.(*runtimev1alpha1.Fence); ok && r.during != nil {
+		during := r.during
+		r.during = nil
+		during()
+	}
+	return err
+}

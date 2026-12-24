@@ -122,11 +122,16 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 		return EndingHostLost, nil
 	}
 	for i := range insts {
-		if insts[i].Spec.Epoch != m.Status.Epoch || !left.Has(m.Status.Epoch) {
-			continue // what an earlier cell still holds is the operator's to cut off
+		current := insts[i].Spec.Epoch == m.Status.Epoch
+		if !left.Has(insts[i].Spec.Epoch) || !current && m.DeletionTimestamp.IsZero() {
+			continue // what an earlier cell still holds is the operator's to cut off, unless m goes
 		}
-		if lost, _, err := r.cellLost(ctx, &insts[i]); err != nil || lost {
-			return EndingCellLost, err
+		if lost, _, err := r.cellLost(ctx, &insts[i]); err != nil {
+			return "", err
+		} else if lost && current {
+			return EndingCellLost, nil
+		} else if lost {
+			return EndingHostLost, nil // CellLost is said of the epoch's own cell
 		}
 	}
 	return "", nil
@@ -161,16 +166,28 @@ func (r *Reconciler) waitsFor(ctx context.Context, m *computev1alpha1.Machine, i
 	if err != nil || waits != "" {
 		return waits, err
 	}
+	waits, live, err := r.instanceLeft(ctx, m)
+	if err != nil || waits != "" {
+		return waits, err
+	}
+	return r.grantsLeft(ctx, r.APIReader, m, live)
+}
+
+// instanceLeft says which instance of m the apiserver shows that is not being
+// deleted, "" for none, and which there are. Once there is none, no grant of m is
+// created any more (the GrantAssignment admission), so a list of them read after
+// this is complete.
+func (r *Reconciler) instanceLeft(ctx context.Context, m *computev1alpha1.Machine) (string, []runtimev1alpha1.MachineInstance, error) {
 	live := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.APIReader.List(ctx, live, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
-		return "", fmt.Errorf("listing the instances of %s: %w", m.Name, err)
+		return "", nil, fmt.Errorf("listing the instances of %s: %w", m.Name, err)
 	}
 	for i := range live.Items {
 		if live.Items[i].DeletionTimestamp.IsZero() {
-			return fmt.Sprintf("waiting for the deletion of the instance %s", live.Items[i].Name), nil
+			return fmt.Sprintf("waiting for the deletion of the instance %s", live.Items[i].Name), nil, nil
 		}
 	}
-	return r.grantsLeft(ctx, r.APIReader, m, live.Items)
+	return "", live.Items, nil
 }
 
 // grantsLeft names the grants of m that reader shows, by the host that has to

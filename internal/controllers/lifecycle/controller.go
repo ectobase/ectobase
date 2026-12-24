@@ -1210,6 +1210,11 @@ func (r *Reconciler) finalize(ctx context.Context, m *computev1alpha1.Machine) (
 // endLast ends the epoch of m, which is being deleted, and reports whether it is
 // over. A delegated epoch ends with its assignment, and a Machine without one
 // has nothing.
+//
+// A fenced epoch may have a grant that its Fence does not cover (see Covers), and
+// nobody would end that once m is gone. m then goes on to its next epoch, at which
+// nothing is granted: that one waits for what is left, as any release does, and a
+// Fence of its own covers it.
 func (r *Reconciler) endLast(ctx context.Context, m *computev1alpha1.Machine) (bool, ctrl.Result, error) {
 	if m.Status.Epoch == 0 || instance.Delegated(m) || !controllerutil.ContainsFinalizer(m, FinalizerRelease) {
 		return true, ctrl.Result{}, nil
@@ -1230,7 +1235,21 @@ func (r *Reconciler) endLast(ctx context.Context, m *computev1alpha1.Machine) (b
 		return false, ctrl.Result{}, err
 	}
 	_, over, res, err := r.released(ctx, m, fence)
-	return over, res, err
+	if err != nil || !over {
+		return false, res, err
+	}
+	if waits, _, err := r.instanceLeft(ctx, m); err != nil {
+		return false, res, err
+	} else if waits != "" {
+		res, err := r.showEnd(ctx, m, Releasing(m.Status.Epoch, m.Status.Release.Reason, waits))
+		return false, res, err
+	}
+	left, err := epochsLeft(ctx, r.APIReader, m)
+	if err != nil || len(left) == 0 {
+		return err == nil, res, err
+	}
+	res, err = r.advanceTo(ctx, m, NextEpoch(m))
+	return false, res, err
 }
 
 // stopping reports whether m, which is being deleted, waits for its guest to

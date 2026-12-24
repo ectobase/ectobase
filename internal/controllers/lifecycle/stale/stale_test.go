@@ -421,6 +421,17 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%s is still there: %v", obj.GetName(), err)
 	}
 
+	It("lets no Machine go while its fenced epoch's instance may still get a grant", func() {
+		fencedUnderWait()
+		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
+		settle(5)
+		Expect(live().Status.Epoch).To(Equal(int64(1)))
+		Expect(recovery().Message).To(ContainSubstring("waiting for the deletion of the instance web.e1"))
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		settle(3)
+		gone(&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}})
+	})
+
 	It("releases what a Complete Fence covers when the Machine is deleted in the foreground, its Fence gone first", func() {
 		na := fencedUnderWait()
 
