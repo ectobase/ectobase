@@ -539,6 +539,9 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	cleanups = append(cleanups, leaderGate.release)
 	short := testenv.CellProcessOptions{LeaseDuration: 2 * time.Second, RenewDeadline: time.Second, RetryPeriod: 200 * time.Millisecond}
 	leaderOpts, followerOpts := short, short
+	// Only the leader has to lose its lead fast: how long the follower waits for it is
+	// in the Lease. On a busy machine one slow answer would cost the follower its own.
+	followerOpts.LeaseDuration, followerOpts.RenewDeadline = 15*time.Second, election.RenewDeadline
 	leaderOpts.KeepLeadOnStop = true
 	leaderOpts.Config = cellEnv.SchedulerConfig()
 	leaderOpts.Config.Wrap(leaderGate.wrap)
