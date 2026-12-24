@@ -1350,8 +1350,9 @@ var _ = Describe("instance reconciler", func() {
 	})
 
 	// received makes the target name on h receive its attempt, paused, as a
-	// source's successful transfer to it does, and commits its network
-	// grants as bound there, as their provider does (see handoffPending).
+	// source's successful transfer to it does, commits its network
+	// grants as bound there, and promotes its volume grants, as their providers do
+	// (see handoffPending).
 	received := func(h *fakeHost, name string) {
 		Expect(h.machines.Receive("ci-"+name, "attempt-"+name)).To(BeTrue(), "the target is prepared for its attempt")
 		nets := &runtimev1alpha1.NetworkAttachmentList{}
@@ -1366,6 +1367,20 @@ var _ = Describe("instance reconciler", func() {
 				g.Expect(na.Status.Binding).NotTo(BeNil())
 				na.Status.CommittedEpoch, na.Status.CommittedBinding = na.Spec.Epoch, na.Status.Binding.DeepCopy()
 				g.Expect(pool.Status().Update(ctx, na)).To(Succeed())
+			}).Should(Succeed())
+		}
+		vols := &runtimev1alpha1.VolumeAttachmentList{}
+		Expect(pool.List(ctx, vols, client.InNamespace(ns.Name))).To(Succeed())
+		for i := range vols.Items {
+			if vols.Items[i].Spec.InstanceName != name {
+				continue
+			}
+			Eventually(func(g Gomega) {
+				va := &runtimev1alpha1.VolumeAttachment{}
+				g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(&vols.Items[i]), va)).To(Succeed())
+				va.Status.PromotedEpoch = va.Spec.Epoch
+				va.Status.Handover = &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}
+				g.Expect(pool.Status().Update(ctx, va)).To(Succeed())
 			}).Should(Succeed())
 		}
 	}
