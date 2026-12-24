@@ -50,7 +50,7 @@ func (p *Plugin) provider(id policy.Provider, a admission.Attributes) error {
 			want.Status = *cur.Status.DeepCopy()
 			want.Status.HostBinding = old.Status.HostBinding
 		}
-		return providerGrant(id, a, old, cur, old.Spec.AssignmentRef, want, storagev1alpha1.FinalizerVolumeProvider, volumeStatusFields)
+		return providerGrant(id, a, old, cur, old.Spec.AssignmentRef, want, storagev1alpha1.FinalizerVolumeProvider, volumeAnswerFields)
 	case *runtimeapi.NetworkAttachment:
 		old, ok := a.GetOldObject().(*runtimeapi.NetworkAttachment)
 		if !ok || id.Kind != runtimeapi.ProviderNetworkPlugin || old.Spec.PluginName() != id.Name {
@@ -80,6 +80,11 @@ func (p *Plugin) provider(id policy.Provider, a admission.Attributes) error {
 	}
 	return fmt.Errorf("a provider writes no %s", what(a))
 }
+
+// volumeAnswerFields are the status fields of a volume grant that a provider in
+// the cell writes: what the broker delivers of central's provider, but the
+// hostBinding, which is the cell controller manager's here.
+var volumeAnswerFields = slices.DeleteFunc(slices.Clone(volumeStatusFields), func(f string) bool { return f == "hostBinding" })
 
 var errNotServed = errors.New("a provider writes only the grants it serves")
 

@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -98,56 +96,47 @@ func (p *Plugin) volumeAttachment(ctx context.Context, host string, a admission.
 	if err != nil {
 		return ownerReadFailed(host, err)
 	}
-	released, err := holderReleased(old, cur)
+	statements, err := hostStatements(host, old, cur)
 	if err != nil {
 		return err
 	}
-	if !released {
-		return finalizersOnly(old, cur, bound, func() runtime.Object {
-			want := old.DeepCopy()
-			want.Finalizers = cur.Finalizers
-			return want
-		})
+	want := func() runtime.Object {
+		want := old.DeepCopy()
+		want.Finalizers = cur.Finalizers
+		for _, key := range statements {
+			delete(want.Annotations, key)
+			if text, ok := cur.Annotations[key]; ok {
+				metav1.SetMetaDataAnnotation(&want.ObjectMeta, key, text)
+			}
+		}
+		return want
 	}
-	if f, ok := fieldallow.Twice(cur.Finalizers); ok {
-		return fmt.Errorf("finalizer %s given twice", f)
+	paths := make([]fieldpath.Path, 0, len(statements))
+	for _, key := range statements {
+		paths = append(paths, fieldallow.Path("metadata", "annotations", key))
 	}
-	want := old.DeepCopy()
-	want.Finalizers = cur.Finalizers
-	want.Annotations = maps.Clone(old.Annotations)
-	if want.Annotations == nil {
-		want.Annotations = map[string]string{}
-	}
-	want.Annotations[runtimev1alpha1.AnnotationHolderReleased] = "true"
-	if !fieldallow.SameAfter(want, cur) {
-		return fmt.Errorf("a host records %s only as it drops the finalizer %s, and changes nothing else", runtimev1alpha1.AnnotationHolderReleased, runtimev1alpha1.FinalizerComputelet)
-	}
-	return ownership(old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet),
-		fieldallow.Path("metadata", "annotations", runtimev1alpha1.AnnotationHolderReleased)})
+	return finalizersOnly(old, cur, bound, want, paths...)
 }
 
-// holderReleased judges a host's write of AnnotationHolderReleased on a
-// volume grant copy, and reports whether the write records it: set to
-// "true" only in the write that drops the computelet's finalizer (the
-// holder's last word on the copy), never changed or removed afterwards,
-// and no finalizer of the computelet's is added to a copy that carries it
-// (no holder takes a released copy again).
-func holderReleased(old, cur *runtimeapi.VolumeAttachment) (bool, error) {
-	was, is := old.Annotations[runtimev1alpha1.AnnotationHolderReleased], cur.Annotations[runtimev1alpha1.AnnotationHolderReleased]
-	added, ok := fieldallow.OnlyFinalizer(old.Finalizers, cur.Finalizers, runtimev1alpha1.FinalizerComputelet)
-	switch {
-	case was != "" && is != was:
-		return false, fmt.Errorf("%s does not change once recorded", runtimev1alpha1.AnnotationHolderReleased)
-	case was != "" && added:
-		return false, fmt.Errorf("a host acquires no grant copy whose holder released it (%s)", runtimev1alpha1.AnnotationHolderReleased)
-	case was != "" || is == "":
-		return false, nil
-	case is != "true":
-		return false, fmt.Errorf("%s is recorded as \"true\"", runtimev1alpha1.AnnotationHolderReleased)
-	case !ok || !slices.Contains(old.Finalizers, runtimev1alpha1.FinalizerComputelet) || slices.Contains(cur.Finalizers, runtimev1alpha1.FinalizerComputelet):
-		return false, fmt.Errorf("a host records %s only in the write that drops its finalizer %s", runtimev1alpha1.AnnotationHolderReleased, runtimev1alpha1.FinalizerComputelet)
+// hostStatements are the release statements (binding.Statements) that a host's
+// write of a volume grant copy changes: it writes one, about its own binding, on
+// a copy it holds, with or before the drop of its finalizer, and removes those
+// nobody asks for any more. It takes no copy again that says that it let go.
+func hostStatements(host string, old, cur *runtimeapi.VolumeAttachment) ([]string, error) {
+	added, removed, err := binding.Statements(old, cur)
+	if err != nil {
+		return nil, err
 	}
-	return true, nil
+	b := old.Status.HostBinding
+	switch {
+	case len(added)+len(removed) > 0 && !binding.Holds(old):
+		return nil, fmt.Errorf("a host says that it let go only of a grant copy it holds (finalizer %s)", runtimev1alpha1.FinalizerComputelet)
+	case len(added) > 1 || len(added) == 1 && (b == nil || b.HostRef.Name != host || b.HostRef != grantHost(old) || added[0] != runtimev1alpha1.ReleaseStatementKey(b.Revision)):
+		return nil, errors.New("a host says that it let go only of its own binding (status.hostBinding)")
+	case b != nil && b.HostRef.Name == host && old.Annotations[runtimev1alpha1.ReleaseStatementKey(b.Revision)] != "" && binding.Holds(cur) && !binding.Holds(old):
+		return nil, errors.New("a host takes no grant copy again that it let go of")
+	}
+	return append(added, removed...), nil
 }
 
 // ownerReadFailed refuses a host's write whose grant owner could not be

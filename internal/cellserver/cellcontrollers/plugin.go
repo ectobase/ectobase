@@ -48,6 +48,11 @@ type Options struct {
 	// RecoveryRequested=True/HostLost upgrade only for one that is gone or
 	// Lost; a read error refuses either (fail closed).
 	Host func(ctx context.Context, name string) (*runtimeapi.Host, error)
+	// Instance reads an instance as stored, from etcd and never from a cache:
+	// (nil, nil) if there is none. The cell scheduler lets go of a volume grant
+	// copy only if the instance that controls it is gone; a read error refuses
+	// it (fail closed).
+	Instance func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error)
 	// Lease reads the Lease namespace/name as stored, from etcd and never
 	// from a cache (a quorum read): (nil, nil) if there is none. Every
 	// non-exempt write of the cell scheduler and the cell controller manager

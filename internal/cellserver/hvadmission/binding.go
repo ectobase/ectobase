@@ -83,12 +83,22 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 			if err := grantTransition(old, cur); err != nil {
 				return err
 			}
+			if to := grantHost(cur); to.Name != "" && grantHost(old) != to && !binding.Holds(cur) {
+				return errUnheld
+			}
 			return p.grantLabel(ctx, old, cur)
+		}
+		if grantHost(cur).Name != "" && !binding.Holds(cur) {
+			return errUnheld
 		}
 		return p.grantLabel(ctx, nil, cur)
 	}
 	return nil
 }
+
+// errUnheld: a volume grant copy is labelled for a host only as it is held for it.
+var errUnheld = fmt.Errorf("a volume grant copy gets the %s label only with the finalizer %s: its host has to let go of it, also if it never takes it",
+	runtimev1alpha1.LabelHost, runtimev1alpha1.FinalizerComputelet)
 
 // instanceTransition: I3 for spec.hostRef, with the Host incarnation (name
 // and UID) as one value, and the host label naming it. old is nil for a

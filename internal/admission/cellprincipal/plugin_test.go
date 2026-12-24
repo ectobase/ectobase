@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/admission/cellprincipal"
 	"github.com/ectobase/ectobase/internal/centralcell"
 )
@@ -349,6 +351,27 @@ func TestGrants(t *testing.T) {
 		g.Finalizers = []string{runtimev1alpha1.FinalizerBroker, "other"}
 		return g
 	}
+	// heldAt is deletingHeld, bound at a revision, of which one is authorized.
+	heldAt := func(bound, authorized int64) *runtimeapi.VolumeAttachment {
+		g := deletingHeld()
+		g.Status.HostBinding = &runtimeapi.HostBinding{Revision: bound}
+		g.Status.Authorization = &runtimeapi.VolumeAuthorization{BindingRevision: authorized}
+		return g
+	}
+	with := func(g *runtimeapi.VolumeAttachment, f func(*runtimeapi.VolumeAttachment)) *runtimeapi.VolumeAttachment {
+		f(g)
+		return g
+	}
+	alive := func(g *runtimeapi.VolumeAttachment) { g.DeletionTimestamp = nil }
+	unheld := func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{"other"} }
+	// said is g with a statement, and with the finalizers given, if any.
+	said := func(g *runtimeapi.VolumeAttachment, revision, text string, finalizers ...string) *runtimeapi.VolumeAttachment {
+		g.Annotations = map[string]string{runtimev1alpha1.AnnotationReleaseStatement + revision: text}
+		if finalizers != nil {
+			g.Finalizers = finalizers
+		}
+		return g
+	}
 	for _, tc := range []struct {
 		name     string
 		sub      string
@@ -376,47 +399,22 @@ func TestGrants(t *testing.T) {
 		{"volume spec", "", va(), func() runtime.Object { g := va(); g.Spec.InstanceName = "x"; return g }(), false},
 		{"volume status", "status", va(), func() runtime.Object { g := va(); g.Status.Phase = "Ready"; return g }(), false},
 		{"volume status unchanged", "status", va(), va(), true},
-		// Live-migration plan LM5: the holder-released record, on a grant
-		// being deleted that the broker still holds, in the write that
-		// drops its hold or before; never changed or removed.
-		{"volume holder released, as the hold goes", "", deletingHeld(), func() runtime.Object {
-			g := deletingHeld()
-			g.Finalizers = []string{"other"}
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
-			return g
-		}(), true},
-		{"volume holder released, the hold kept", "", deletingHeld(), func() runtime.Object {
-			g := deletingHeld()
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
-			return g
-		}(), true},
-		{"volume holder released, another value", "", deletingHeld(), func() runtime.Object {
-			g := deletingHeld()
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "yes"}
-			return g
-		}(), false},
-		{"volume holder released, not being deleted", "", func() runtime.Object { g := va(); g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}; return g }(), func() runtime.Object {
-			g := va()
-			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
-			return g
-		}(), false},
-		{"volume holder released, after the hold went", "", func() runtime.Object { g := deletingHeld(); g.Finalizers = []string{"other"}; return g }(), func() runtime.Object {
-			g := deletingHeld()
-			g.Finalizers = []string{"other"}
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
-			return g
-		}(), false},
-		{"volume holder released, with another change", "", deletingHeld(), func() runtime.Object {
-			g := deletingHeld()
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true", "x": "y"}
-			return g
-		}(), false},
-		{"volume holder release removed", "", func() runtime.Object {
-			g := deletingHeld()
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
-			return g
-		}(), deletingHeld(), false},
+		// The release statements of a volume grant's hosts, while the broker
+		// holds the grant: each about a binding it had, written once.
+		{"volume statement, as the hold goes", "", heldAt(3, 2), said(heldAt(3, 2), "3", "x", "other"), true},
+		{"volume statement, the hold kept", "", heldAt(3, 2), said(heldAt(3, 2), "3", "x"), true},
+		{"volume statement, not being deleted", "", with(heldAt(3, 2), alive), said(with(heldAt(3, 2), alive), "3", "x"), true},
+		{"volume statement, empty", "", heldAt(3, 2), said(heldAt(3, 2), "3", ""), false},
+		{"volume statement, too long", "", heldAt(3, 2), said(heldAt(3, 2), "3", strings.Repeat("x", statement.MaxEncoded+1)), false},
+		{"volume statement, of a binding it never had", "", heldAt(3, 2), said(heldAt(3, 2), "4", "x"), false},
+		{"volume statement, of no binding", "", heldAt(3, 2), said(heldAt(3, 2), "x", "x"), false},
+		{"volume statement, after the hold went", "", with(heldAt(3, 2), unheld), said(with(heldAt(3, 2), unheld), "3", "x"), false},
+		{"volume statement, with another change", "", heldAt(3, 2), with(said(heldAt(3, 2), "3", "x"), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations["x"] = "y"
+		}), false},
+		{"volume statement changed", "", said(heldAt(3, 2), "3", "x"), said(heldAt(3, 2), "3", "y"), false},
+		{"volume statement removed, of the authorized binding", "", said(heldAt(3, 2), "2", "x"), heldAt(3, 2), false},
+		{"volume statement removed, of a binding before it", "", said(heldAt(3, 2), "1", "x"), heldAt(3, 2), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := validate(p, attrs(cellA, tc.sub, tc.cur, tc.old)); (err == nil) != tc.admit {

@@ -33,6 +33,14 @@ func TestScheduler(t *testing.T) {
 		{"bind: spec.hostRef and the host label in one write", update(scheduler, "", with(b, func(i *runtimeapi.MachineInstance) {
 			i.ManagedFields = []metav1.ManagedFieldsEntry{managed(runtimev1alpha1.FieldManagerHostScheduler, "", bindingFields)}
 		}), inst), true},
+		{"bind, held for the host in the same write", update(scheduler, "", with(b, func(i *runtimeapi.MachineInstance) {
+			i.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+			i.ManagedFields = []metav1.ManagedFieldsEntry{managed(runtimev1alpha1.FieldManagerHostScheduler, "",
+				`{"f:metadata":{"f:finalizers":{"v:\"runtime.ectobase.dev/computelet\"":{}},"f:labels":{"f:runtime.ectobase.dev/host":{}}},"f:spec":{"f:hostRef":{"f:name":{}}}}`)}
+		}), inst), true},
+		{"bind, with another finalizer", update(scheduler, "", with(b, func(i *runtimeapi.MachineInstance) {
+			i.Finalizers = []string{"example.com/x"}
+		}), inst), false},
 		{"unbind", update(scheduler, "", inst, with(b, func(i *runtimeapi.MachineInstance) {
 			i.ManagedFields = []metav1.ManagedFieldsEntry{managed(runtimev1alpha1.FieldManagerHostScheduler, "", bindingFields)}
 		})), true},
@@ -91,6 +99,12 @@ func TestScheduler(t *testing.T) {
 		}), netGrant("")), true},
 		{"unlabel a grant copy", update(scheduler, "", netGrant(""), netGrant("a")), true},
 		{"label a volume grant copy", update(scheduler, "", volGrant("a"), volGrant("")), true},
+		{"label a volume grant copy, held for the host in the same write", update(scheduler, "", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+		}), volGrant("")), true},
+		{"label a network grant copy, with the computelet's finalizer", update(scheduler, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
+			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+		}), netGrant("")), false},
 		{"unlabel a volume grant copy", update(scheduler, "", volGrant(""), volGrant("a")), true},
 		{"a grant copy's context", update(scheduler, "status", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
 			g.Status.Context = []byte("other")
@@ -126,6 +140,49 @@ func TestScheduler(t *testing.T) {
 			l.Namespace, l.Spec.HolderIdentity = runtimev1alpha1.DefaultHostLeaseNamespace, ptr.To("a")
 		})), false},
 	})
+}
+
+// TestSchedulerLetsGoOfOrphans: the cell scheduler drops the computelet's
+// finalizer from a volume grant copy only while the instance that controls it is
+// gone, read afresh, and changes nothing else with it.
+func TestSchedulerLetsGoOfOrphans(t *testing.T) {
+	held := with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+		g.Finalizers = []string{"other", runtimev1alpha1.FinalizerComputelet}
+	})
+	released := with(held, func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{"other"} })
+	owner := with(instance(), func(i *runtimeapi.MachineInstance) { i.UID = held.OwnerReferences[0].UID })
+	for name, tc := range map[string]struct {
+		stored *runtimeapi.MachineInstance
+		err    error
+		cur    *runtimeapi.VolumeAttachment
+		ok     bool
+	}{
+		"the instance is gone":                     {nil, nil, released, true},
+		"another instance has its name":            {with(owner, func(i *runtimeapi.MachineInstance) { i.UID = "another" }), nil, released, true},
+		"the instance is there":                    {owner, nil, released, false},
+		"the instance cannot be read":              {nil, errors.New("etcd: secret detail"), released, false},
+		"gone, another finalizer dropped with it":  {nil, nil, with(released, func(g *runtimeapi.VolumeAttachment) { g.Finalizers = nil }), false},
+		"gone, unlabelled in the same write":       {nil, nil, with(released, func(g *runtimeapi.VolumeAttachment) { g.Labels, g.Annotations = volGrant("").Labels, nil }), false},
+		"gone, but only the other finalizer drops": {nil, nil, with(held, func(g *runtimeapi.VolumeAttachment) { g.Finalizers = g.Finalizers[1:] }), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := primed(Options{Host: hosts{"a": storedHost("a")}.get, Lease: (&electionLeases{renewed: testNow}).get, Now: func() time.Time { return testNow },
+				Instance: func(_ context.Context, namespace, name string) (*runtimeapi.MachineInstance, error) {
+					if namespace != held.Namespace || name != held.OwnerReferences[0].Name {
+						t.Errorf("read %s/%s", namespace, name)
+					}
+					return tc.stored, tc.err
+				}})
+			a := update(scheduler, "", tc.cur, held)
+			err := p.Validate(current(a), a, nil)
+			if (err == nil) != tc.ok {
+				t.Fatalf("admitted %v, want %v: %v", err == nil, tc.ok, err)
+			}
+			if err != nil && strings.Contains(err.Error(), "secret detail") {
+				t.Errorf("the refusal discloses the cause: %v", err)
+			}
+		})
+	}
 }
 
 // TestBindReadFailsClosed: a bind whose Host cannot be read is refused, and

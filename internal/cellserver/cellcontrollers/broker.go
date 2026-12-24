@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,7 +35,7 @@ var (
 	networkStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "promotedEpoch", "committedEpoch",
 		"committedBinding", "conditions"} // not binding: the computelet's; not hostBinding: central's only
 	volumeStatusFields = []string{"phase", "allowedTopology", "context", "liveMigration", "liveMigrationRefusal", "promotedEpoch",
-		"authorization", "conditions"} // not hostBinding: central's only
+		"authorization", "hostBinding", "conditions"} // not handover: central's only
 )
 
 // copyResources are the copies the broker delivers and deletes.
@@ -46,7 +47,7 @@ var copyResources = []string{"machineinstances", "networkattachments", "volumeat
 // delivered status, deletes copies, creates the CellIdentity and writes its
 // status, and renews its election Lease. The binding (spec.hostRef, the
 // host label, the rejected-hosts annotation), a volume grant copy's
-// holder-released annotation, the finalizers but its own on a volume grant
+// release statements, the finalizers but its own on a volume grant
 // copy, an instance copy's status and a network grant's status.binding are
 // others'. Of an assignment's copy it writes status.delegation.phase, never
 // the cell's record beside it (status.execution); and of the cell's own
@@ -196,18 +197,26 @@ func brokerVolumeGrant(a admission.Attributes, cur *runtimeapi.VolumeAttachment)
 		want.Finalizers = cur.Finalizers
 		want.Spec = *cur.Spec.DeepCopy()
 		want.Labels = withKeys(cur.Labels, old.Labels, runtimev1alpha1.LabelHost)
-		want.Annotations = withKeys(cur.Annotations, old.Annotations, runtimev1alpha1.AnnotationHostUID, runtimev1alpha1.AnnotationHolderReleased)
+		notIts := []string{runtimev1alpha1.AnnotationHostUID}
+		for _, g := range []*runtimeapi.VolumeAttachment{old, cur} {
+			for key := range g.Annotations {
+				if strings.HasPrefix(key, runtimev1alpha1.AnnotationReleaseStatement) {
+					notIts = append(notIts, key)
+				}
+			}
+		}
+		want.Annotations = withKeys(cur.Annotations, old.Annotations, notIts...)
 		want.OwnerReferences = cur.OwnerReferences
-		paths = append(mainPaths(volumeSpecFields, old, cur, []string{runtimev1alpha1.LabelHost},
-			[]string{runtimev1alpha1.AnnotationHostUID, runtimev1alpha1.AnnotationHolderReleased}),
+		paths = append(mainPaths(volumeSpecFields, old, cur, []string{runtimev1alpha1.LabelHost}, notIts),
 			fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker))
 	}
 	if a.GetSubresource() == "status" || created {
 		want.Status = *cur.Status.DeepCopy()
+		want.Status.Handover = old.Status.Handover // central's only
 		paths = append(paths, fieldPaths("status", volumeStatusFields)...)
 	}
 	if err := same(want, cur, "the broker changes a volume grant copy's spec, labels but the host label, annotations but host-uid and "+
-		"holder-released, owner references, its own finalizer and its status"); err != nil {
+		"the release statements, owner references, its own finalizer and its status"); err != nil {
 		return err
 	}
 	return ownership("the broker", old, cur, paths)

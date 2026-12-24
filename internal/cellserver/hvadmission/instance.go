@@ -50,8 +50,9 @@ func (p *Plugin) instance(host string, a admission.Attributes, cur *runtimeapi.M
 }
 
 // finalizersOnly admits a change of the computelet's finalizer alone: added
-// only while bound (the binding is Bound), dropped in any state.
-func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Object) error {
+// only while bound (the binding is Bound), dropped in any state. want is old with
+// what else of cur is allowed, and paths who may own that.
+func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Object, paths ...fieldpath.Path) error {
 	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
 		return fmt.Errorf("finalizer %s given twice", f)
 	}
@@ -66,7 +67,7 @@ func finalizersOnly(old, cur metav1.Object, bound bool, want func() runtime.Obje
 	case !fieldallow.SameAfter(want(), cur.(runtime.Object)):
 		return fmt.Errorf("a host changes only the finalizer %s", runtimev1alpha1.FinalizerComputelet)
 	}
-	return ownership(old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
+	return ownership(old, cur, append(paths, fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)))
 }
 
 func (p *Plugin) instanceStatus(host string, old, cur *runtimeapi.MachineInstance) error {

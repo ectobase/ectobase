@@ -50,6 +50,9 @@ func labelled(host string, owner types.UID) *runtimeapi.NetworkAttachment {
 
 func volLabelled(host string, owner types.UID) *runtimeapi.VolumeAttachment {
 	na := labelled(host, owner)
+	if host != "" {
+		na.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	}
 	return &runtimeapi.VolumeAttachment{ObjectMeta: *na.ObjectMeta.DeepCopy()}
 }
 
@@ -170,6 +173,22 @@ func TestGrantLabelOnlyForTheOwnersBinding(t *testing.T) {
 				t.Errorf("%s, %s: %v, want admitted=%v", tt.name, kind, err, tt.ok)
 			}
 		}
+	}
+	// A volume grant is held for the host in the write that labels it: that host
+	// has to let go of it, also if it never takes it.
+	unheld := volLabelled("a", "u1")
+	unheld.Finalizers = nil
+	for name, a := range map[string]admission.Attributes{
+		"update": attrs(broker, admission.Update, "", unheld, volLabelled("", "u1")),
+		"create": create(unheld, "kubectl"),
+	} {
+		if err := validate(testPlugin(boundTo("a")), a); err == nil {
+			t.Errorf("%s: a volume grant labelled without the computelet's finalizer is admitted", name)
+		}
+	}
+	// It goes, and the label stays.
+	if err := validate(failing, attrs(broker, admission.Update, "", unheld, volLabelled("a", "u1"))); err != nil {
+		t.Errorf("a released volume grant that keeps its label: %v", err)
 	}
 	// A label kept as it is needs no owner read: the broker's re-sync of a
 	// labelled copy goes on while its owner is being taken back.

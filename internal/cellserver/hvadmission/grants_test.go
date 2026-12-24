@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"k8s.io/utils/ptr"
 
@@ -238,18 +239,46 @@ func TestOwnerReadFailureDisclosesNothing(t *testing.T) {
 	}
 }
 
-// Live-migration plan LM5: a host records that it released a volume grant
-// copy (AnnotationHolderReleased) only in the write that drops its own
-// finalizer, as "true", and never changes or removes it afterwards; it
-// takes no released copy again.
-func TestVolumeGrantHolderReleased(t *testing.T) {
-	const key = runtimev1alpha1.AnnotationHolderReleased
+// A host says that it let go of a volume grant copy (AnnotationReleaseStatement)
+// once per binding, only about its own, on a copy it holds: as it drops its
+// finalizer, or before (a live migration's source). It never changes that, and
+// takes no copy again that it let go of.
+func TestVolumeGrantReleaseStatements(t *testing.T) {
 	owner := boundInstance("a")
-	holding := func() *runtimeapi.VolumeAttachment { g := volGrant(owner); g.Finalizers = []string{fin}; return g }
-	released := func() *runtimeapi.VolumeAttachment {
+	key := runtimev1alpha1.ReleaseStatementKey
+	// holding is a's copy, bound to it at revision 2, for which it is authorized,
+	// with these statements.
+	holding := func(statements ...int64) *runtimeapi.VolumeAttachment {
 		g := volGrant(owner)
-		g.Annotations = map[string]string{key: "true"}
+		g.Finalizers = []string{fin}
+		g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "host-uid"}
+		ref := runtimeapi.HostReference{Name: "a", UID: "host-uid"}
+		g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: ref, Revision: 2}
+		g.Status.Authorization = &runtimeapi.VolumeAuthorization{HostRef: ref, BindingRevision: 2}
+		for _, rev := range statements {
+			g.Annotations[key(rev)] = "said"
+		}
 		return g
+	}
+	unheld := func(g *runtimeapi.VolumeAttachment) *runtimeapi.VolumeAttachment { g.Finalizers = nil; return g }
+	of := func(g *runtimeapi.VolumeAttachment, host, uid string) *runtimeapi.VolumeAttachment {
+		g.Status.HostBinding.HostRef = runtimeapi.HostReference{Name: host, UID: types.UID(uid)}
+		return g
+	}
+	say := func(rev int64, text string) func(*runtimeapi.VolumeAttachment) {
+		return func(g *runtimeapi.VolumeAttachment) { g.Annotations[key(rev)] = text }
+	}
+	and := func(fs ...func(*runtimeapi.VolumeAttachment)) func(*runtimeapi.VolumeAttachment) {
+		return func(g *runtimeapi.VolumeAttachment) {
+			for _, f := range fs {
+				f(g)
+			}
+		}
+	}
+	drop := func(g *runtimeapi.VolumeAttachment) { g.Finalizers = nil }
+	take := func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{fin} }
+	unsay := func(rev int64) func(*runtimeapi.VolumeAttachment) {
+		return func(g *runtimeapi.VolumeAttachment) { delete(g.Annotations, key(rev)) }
 	}
 	for _, tt := range []struct {
 		name   string
@@ -257,27 +286,23 @@ func TestVolumeGrantHolderReleased(t *testing.T) {
 		mutate func(*runtimeapi.VolumeAttachment)
 		admit  bool
 	}{
-		{"the finalizer dropped with the record", holding(), func(g *runtimeapi.VolumeAttachment) {
-			g.Finalizers = nil
-			g.Annotations = map[string]string{key: "true"}
-		}, true},
-		{"the finalizer dropped alone", holding(), func(g *runtimeapi.VolumeAttachment) { g.Finalizers = nil }, true},
-		{"the record without dropping the finalizer", holding(), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations = map[string]string{key: "true"}
-		}, false},
-		{"the record on a copy the host does not hold", volGrant(owner), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations = map[string]string{key: "true"}
-		}, false},
-		{"another value", holding(), func(g *runtimeapi.VolumeAttachment) {
-			g.Finalizers = nil
-			g.Annotations = map[string]string{key: "yes"}
-		}, false},
-		{"another change with the record", holding(), func(g *runtimeapi.VolumeAttachment) {
-			g.Finalizers = nil
-			g.Annotations = map[string]string{key: "true", "other": "x"}
-		}, false},
-		{"the record removed", released(), func(g *runtimeapi.VolumeAttachment) { g.Annotations = nil }, false},
-		{"a released copy taken again", released(), func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{fin} }, false},
+		{"the finalizer dropped with the statement", holding(), and(drop, say(2, "x")), true},
+		{"the finalizer dropped alone", holding(), drop, true},
+		{"the statement, the finalizer kept", holding(), say(2, "x"), true},
+		{"the finalizer dropped after the statement", holding(2), drop, true},
+		{"on a copy the host does not hold", unheld(holding()), say(2, "x"), false},
+		{"with the finalizer taken", unheld(holding()), and(take, say(2, "x")), false},
+		{"about an earlier binding", holding(), say(1, "x"), false},
+		{"about a later binding", holding(), say(3, "x"), false},
+		{"about another host's binding", of(holding(), "b", "host-uid"), say(2, "x"), false},
+		{"about the host's earlier incarnation", of(holding(), "a", "other-uid"), say(2, "x"), false},
+		{"empty", holding(), say(2, ""), false},
+		{"with another annotation", holding(), and(say(2, "x"), func(g *runtimeapi.VolumeAttachment) { g.Annotations["other"] = "x" }), false},
+		{"changed", holding(2), say(2, "x"), false},
+		{"removed", holding(2), unsay(2), false},
+		{"removed, of a binding before the authorized one", holding(1), unsay(1), true},
+		{"a copy taken again after the host let go", unheld(holding(2)), take, false},
+		{"a copy taken that an earlier host let go", unheld(holding(1)), take, true},
 	} {
 		cur := tt.old.DeepCopy()
 		cur.ResourceVersion = "99"

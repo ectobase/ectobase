@@ -111,6 +111,12 @@ func TestBroker(t *testing.T) {
 		{"a VolumeAttachment's status.context", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
 			g.Status.Context = []byte("rotated")
 		}), volGrant("a")), true},
+		{"a VolumeAttachment's status.hostBinding, which central shows", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a"}, Revision: 1}
+		}), volGrant("a")), true},
+		{"a VolumeAttachment's status.handover, which stays in central", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.Handover = &runtimeapi.VolumeHandover{Source: runtimeapi.HandoverReleased}
+		}), volGrant("a")), false},
 		{"add the computelet's finalizer to a grant copy", update(broker, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 		}), netGrant("a")), false},
@@ -119,7 +125,7 @@ func TestBroker(t *testing.T) {
 		})), false},
 
 		// A volume grant copy carries the broker's own finalizer; the
-		// holder-released record is its host's (live-migration plan LM5).
+		// release statements are its hosts'.
 		{"create a volume grant copy with its own finalizer", create(broker, with(volGrant(""), func(g *runtimeapi.VolumeAttachment) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
 		})), true},
@@ -127,19 +133,19 @@ func TestBroker(t *testing.T) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet, runtimev1alpha1.FinalizerBroker}
 		}), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) { g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet} })), true},
 		{"drop its finalizer from a released volume grant copy", update(broker, "", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			g.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): "x"}
 		}), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+			g.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): "x"}
 			g.Finalizers = []string{runtimev1alpha1.FinalizerBroker}
 		})), true},
 		{"drop its finalizer and the computelet's", update(broker, "", volGrant("a"), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet, runtimev1alpha1.FinalizerBroker}
 		})), false},
-		{"record a volume grant copy's holder release", update(broker, "", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+		{"write a volume grant copy's release statement", update(broker, "", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): "x"}
 		}), volGrant("a")), false},
-		{"remove a volume grant copy's holder release", update(broker, "", volGrant("a"), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+		{"remove a volume grant copy's release statement", update(broker, "", volGrant("a"), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): "x"}
 		})), false},
 
 		// Deletes of copies, and nothing else.
@@ -211,7 +217,7 @@ func TestBrokerPathsCoverTheTypes(t *testing.T) {
 		{runtimev1alpha1.NetworkAttachmentSpec{}, networkSpecFields, []string{"assignmentRef"}},
 		{runtimev1alpha1.VolumeAttachmentSpec{}, volumeSpecFields, []string{"assignmentRef"}},
 		{runtimev1alpha1.NetworkAttachmentStatus{}, networkStatusFields, []string{"binding", "hostBinding"}},
-		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, []string{"hostBinding"}},
+		{runtimev1alpha1.VolumeAttachmentStatus{}, volumeStatusFields, []string{"handover"}},
 	} {
 		typ := reflect.TypeOf(tt.typ)
 		got := slices.Sorted(slices.Values(slices.Concat(tt.listed, tt.excluded)))

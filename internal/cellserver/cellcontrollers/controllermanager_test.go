@@ -238,8 +238,8 @@ func TestControllerManager(t *testing.T) {
 		{"release a grant labelled with a live Host", update(controllerManager, "", with(netGrant("live"), released), with(netGrant("live"), holding)), false},
 		{"release a grant without the host label", update(controllerManager, "", with(volGrant(""), released), with(volGrant(""), holding)), false},
 		{"release a grant, and unlabel it", update(controllerManager, "", with(netGrant(""), released), with(netGrant("gone"), holding)), false},
-		{"release a volume grant, recording a holder release", update(controllerManager, "", with(with(volGrant("gone"), released), func(g *runtimeapi.VolumeAttachment) {
-			g.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"}
+		{"release a volume grant, with a statement in its host's place", update(controllerManager, "", with(with(volGrant("gone"), released), func(g *runtimeapi.VolumeAttachment) {
+			g.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): "x"}
 		}), with(volGrant("gone"), holding)), false},
 		{"a grant's status", update(controllerManager, "status", with(netGrant("gone"), func(g *runtimeapi.NetworkAttachment) {
 			g.Status.Binding = nil

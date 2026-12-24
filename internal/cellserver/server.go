@@ -198,7 +198,7 @@ func (o *Options) admission() admission.Interface {
 func (o *Options) admissionReading(owner func(ctx context.Context, namespace, name string) (*runtimeapi.MachineInstance, error),
 	host func(ctx context.Context, name string) (*runtimeapi.Host, error),
 	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
-	cc := cellcontrollers.Options{Host: host, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, Progress: o.progress}
+	cc := cellcontrollers.Options{Host: host, Instance: alloc.Instance, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, Progress: o.progress}
 	delegated := delegation.New(delegation.Options{Hosts: o.boundary.Hosts, Instance: alloc.Instance,
 		NetworkAttachment: alloc.NetworkAttachment, VolumeAttachment: alloc.VolumeAttachment, Fence: o.boundary.CellFence})
 	alloc.Delegated = delegated.Evidence

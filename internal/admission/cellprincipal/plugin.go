@@ -24,13 +24,12 @@
 //     host incarnation the cell lists (its ComputeCell's status.hosts), and
 //     each other one is the next revision (see hostBinding).
 //   - Grants: the broker's finalizer, added or removed (it holds a grant
-//     while the cell has its copy). On a volume grant being deleted that
-//     the broker holds, the holder-released record ("true", never
-//     changed or removed), with or before the finalizer's removal. An
+//     while the cell has its copy). On a volume grant that the broker holds,
+//     the release statements of its hosts, each written once. An
 //     instance's main resource is read only: the cell reflects its
 //     execution status, nothing else.
 //   - Nothing else: no create, no delete, no spec, label or annotation but
-//     that one.
+//     those.
 package cellprincipal
 
 import (
@@ -38,7 +37,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -53,6 +51,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/centralcell"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
@@ -240,22 +239,21 @@ func brokerFinalizer[T object](old, cur T) error {
 }
 
 // brokerVolumeGrant admits brokerFinalizer's writes on a central volume
-// grant, and the one other the cell makes on it: recording that its holder
-// confirmed the grant's teardown (runtimev1alpha1.AnnotationHolderReleased,
-// "true"), on a grant being deleted that its broker still holds, so the
-// record precedes the release. It is never changed or removed once set.
+// grant, and the one other the cell makes on it, while its broker holds it: it
+// adds what the grant's hosts said when they let go of it, and removes what
+// nobody asks for any more (binding.Statements). The provider judges it: a
+// statement is signed, and the cell can only withhold it.
 func brokerVolumeGrant(old, cur *runtimeapi.VolumeAttachment) error {
-	key := runtimev1alpha1.AnnotationHolderReleased
-	was, is := old.Annotations[key], cur.Annotations[key]
-	switch {
-	case was == is:
+	added, removed, err := binding.Statements(old, cur)
+	if err != nil {
+		return err
+	}
+	keys := append(added, removed...)
+	if len(keys) == 0 {
 		return brokerFinalizer(old, cur)
-	case was != "":
-		return fmt.Errorf("%s does not change once recorded", key)
-	case is != "true":
-		return fmt.Errorf("%s is recorded as \"true\"", key)
-	case old.DeletionTimestamp == nil || !slices.Contains(old.Finalizers, runtimev1alpha1.FinalizerBroker):
-		return fmt.Errorf("%s is recorded only on a grant being deleted that the broker still holds", key)
+	}
+	if !slices.Contains(old.Finalizers, runtimev1alpha1.FinalizerBroker) {
+		return errors.New("release statements are carried only to a grant that the broker still holds")
 	}
 	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
 		return fmt.Errorf("finalizer %s given twice", f)
@@ -265,12 +263,15 @@ func brokerVolumeGrant(old, cur *runtimeapi.VolumeAttachment) error {
 	}
 	want := old.DeepCopy()
 	want.Finalizers = cur.Finalizers
-	want.Annotations = maps.Clone(old.Annotations)
-	if want.Annotations == nil {
-		want.Annotations = map[string]string{}
+	allowed := []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker)}
+	for _, key := range keys {
+		delete(want.Annotations, key)
+		if text, ok := cur.Annotations[key]; ok {
+			metav1.SetMetaDataAnnotation(&want.ObjectMeta, key, text)
+		}
+		allowed = append(allowed, fieldallow.Path("metadata", "annotations", key))
 	}
-	want.Annotations[key] = is
-	return same(want, cur, old, fieldallow.FinalizerPath(runtimev1alpha1.FinalizerBroker), fieldallow.Path("metadata", "annotations", key))
+	return same(want, cur, old, allowed...)
 }
 
 // instanceConditions are the instance conditions a cell reflects.

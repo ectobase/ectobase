@@ -141,9 +141,9 @@ func volumeGrant(inst *runtimeapi.MachineInstance, labelled bool) *runtimeapi.Vo
 }
 
 // TestHoldAcquisition: F-add (§4.5, §4.14): the computelet's finalizer is
-// added only by the hypervisor of the copy's recorded host, and only while
-// that Host is still the recorded incarnation; no other identity adds it,
-// admins included. Another finalizer is not this rule's.
+// added only by the hypervisor of the copy's recorded host, or in the write
+// that binds the copy to a host, and only while that Host is still the recorded
+// incarnation; no other identity adds it to a bound copy, admins included. Another finalizer is not this rule's.
 func TestHoldAcquisition(t *testing.T) {
 	hostA := &user.DefaultInfo{Name: policy.HypervisorPrefix + "h1", Groups: []string{policy.GroupHypervisors, user.AllAuthenticated}}
 	hostB := &user.DefaultInfo{Name: policy.HypervisorPrefix + "h2", Groups: []string{policy.GroupHypervisors, user.AllAuthenticated}}
@@ -155,6 +155,11 @@ func TestHoldAcquisition(t *testing.T) {
 	grant := grantOf(inst, "eth0", "evpn", true)
 	heldGrant := grant.DeepCopy()
 	heldGrant.Finalizers = []string{finalizerComputelet}
+	disk, unboundDisk := volumeGrant(inst, true), volumeGrant(inst, false)
+	heldDisk := disk.DeepCopy()
+	heldDisk.Finalizers = []string{finalizerComputelet}
+	unboundHeldDisk := unboundDisk.DeepCopy()
+	unboundHeldDisk.Finalizers = []string{finalizerComputelet}
 	recreated := func() *cell { c := testCell(); c.hosts["h1"].UID = "hu2"; return c }
 	for _, tc := range []struct {
 		name     string
@@ -171,6 +176,13 @@ func TestHoldAcquisition(t *testing.T) {
 		{"h2's hypervisor", testCell(), hostB, held, inst, "hypervisor of host h1"},
 		{"an admin", testCell(), admin, held, inst, "hypervisor"},
 		{"the scheduler", testCell(), scheduler, held, inst, "hypervisor"},
+		{"the scheduler, binding", bindCell(), scheduler, held, boundInstance("1", "", ""), ""},
+		{"the scheduler, binding to a host recreated since", bindCell(func(c *cell, _ *runtimeapi.HostAllocation) { c.hosts["h1"].UID = "hu2" }),
+			scheduler, held, boundInstance("1", "", ""), "incarnation"},
+		{"the scheduler, labelling a volume grant", testCell(), scheduler, heldDisk, unboundDisk, ""},
+		{"the scheduler, labelling a volume grant for a host recreated since", recreated(), scheduler, heldDisk, unboundDisk, "incarnation"},
+		{"the scheduler, on a labelled volume grant", testCell(), scheduler, heldDisk, disk, "hypervisor"},
+		{"the scheduler, on an unlabelled volume grant", testCell(), scheduler, unboundHeldDisk, unboundDisk, "bound to a host"},
 		{"an admin adds another finalizer", testCell(), admin, other, inst, ""},
 		{"a release is not this rule's", testCell(), admin, inst, held, ""},
 	} {
@@ -180,7 +192,7 @@ func TestHoldAcquisition(t *testing.T) {
 
 // TestCopyCreate: the create path of instances and grants (review I4). No
 // copy is created holding the computelet's finalizer, by any identity (F-add
-// is a hypervisor's update of a bound copy), and a network grant created
+// is an update), and a network grant created
 // labelled passes G-label's slot check as a label added by an update does.
 func TestCopyCreate(t *testing.T) {
 	inst := boundInstance("1", "h1", "hu1")

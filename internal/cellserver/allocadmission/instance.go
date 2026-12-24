@@ -19,13 +19,13 @@ import (
 
 // copyCreate admits the create of an instance or grant copy (design §4.5,
 // "Instance and grant writes"; review I4), for every writer: B-create for
-// an instance, no computelet finalizer on any copy (F-add is a hypervisor's
-// update of a copy already bound), and G-label's slot for a network grant
+// an instance, no computelet finalizer on any copy (F-add is an update that
+// binds a copy, or a hypervisor's of one already bound), and G-label's slot for a network grant
 // created labelled.
 func (p *Plugin) copyCreate(ctx context.Context, cur runtime.Object) error {
 	obj := cur.(metav1.Object)
 	if slices.Contains(obj.GetFinalizers(), finalizerComputelet) {
-		return fmt.Errorf("no copy is created holding the finalizer %s: only the hypervisor of its host adds it, to a bound copy", finalizerComputelet)
+		return fmt.Errorf("no copy is created holding the finalizer %s: it is added as a copy is bound to a host, or by that host's hypervisor", finalizerComputelet)
 	}
 	if inst, ok := cur.(*runtimeapi.MachineInstance); ok {
 		return boundCreate(inst)
@@ -48,9 +48,11 @@ func (p *Plugin) copyUpdate(ctx context.Context, a admission.Attributes, old, cu
 
 // holdAcquisition: F-add (design §4.5, §4.14). The computelet's finalizer
 // is added only by the hypervisor of the host the copy records (an
-// instance's spec.hostRef, a grant's host label and host-uid annotation),
-// and only while that Host is still the recorded incarnation (a quorum
-// read). No other identity adds it, admins included. Once the Host is
+// instance's spec.hostRef, a grant's host label and host-uid annotation), or
+// by whoever binds the copy to a host, for that host and in that write (a bind,
+// a volume grant's label); and only while that Host is still the recorded
+// incarnation (a quorum read). No other identity adds it, admins included, and
+// nobody to a copy that is bound already. Once the Host is
 // gone or recreated, no hold on a copy of the old incarnation is ever
 // added again, which makes the forced release and a retired record's
 // release stable.
@@ -59,11 +61,14 @@ func (p *Plugin) holdAcquisition(ctx context.Context, a admission.Attributes, ol
 		return nil
 	}
 	rec := recorded(old)
+	binds := rec.Name == ""
+	if binds {
+		rec = recorded(cur)
+	}
 	if rec.Name == "" {
 		return fmt.Errorf("the finalizer %s is added only to a copy bound to a host", finalizerComputelet)
 	}
-	host, ok := policy.Hypervisor(a.GetUserInfo())
-	if !ok || host != rec.Name {
+	if host, ok := policy.Hypervisor(a.GetUserInfo()); !binds && (!ok || host != rec.Name) {
 		return fmt.Errorf("the finalizer %s is added only by the hypervisor of host %s", finalizerComputelet, rec.Name)
 	}
 	h, err := p.host(ctx, rec.Name)
