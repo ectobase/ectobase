@@ -66,8 +66,8 @@ func (h *Host) Resume(ctx context.Context) error { return h.ask(ctx, wire.HostRe
 func (h *Host) Reboot(ctx context.Context) error { return h.ask(ctx, wire.HostReboot) }
 
 // LoseAnswers makes the host's machine runtime do what the next n calls of
-// method ask for, and answer UNAVAILABLE. method is a call that changes a
-// machine, such as "CreateMachine".
+// method ask for, and answer UNAVAILABLE; with 0 it answers again. method is a
+// call that changes a machine, such as "CreateMachine".
 func (h *Host) LoseAnswers(ctx context.Context, method string, n int) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostLoseAnswers, Name: h.name, Method: method, Count: n})
 }

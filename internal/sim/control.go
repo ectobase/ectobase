@@ -206,10 +206,10 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 		if err := droppable(r.Method); err != nil {
 			return nil, err
 		}
-		if r.Count < 1 {
+		if r.Count < 0 {
 			return nil, fmt.Errorf("%d answers cannot be lost", r.Count)
 		}
-		return func() { h.machines.DropAnswers(r.Method, r.Count) }, nil
+		return func() { h.machines.DropAnswers(r.Method, r.Count-h.machines.AnswersToDrop(r.Method)) }, nil
 	}
 
 	if !h.running() {

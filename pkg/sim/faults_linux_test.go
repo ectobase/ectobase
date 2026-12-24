@@ -67,7 +67,7 @@ func TestFaults(t *testing.T) {
 	t.Run("what does not exist", func(t *testing.T) {
 		refused(env.Provider("missing").Stop(ctx), `no provider "missing"`)
 		refused(host.LoseAnswers(ctx, "GetMachine", 1), "only those of CreateMachine")
-		refused(host.LoseAnswers(ctx, "CreateMachine", 0), "0 answers")
+		refused(host.LoseAnswers(ctx, "CreateMachine", -1), "-1 answers")
 		refused(host.CrashAt(ctx, "later"), `no crash point "later"`)
 	})
 
