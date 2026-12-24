@@ -391,7 +391,7 @@ var _ = Describe("a delegated Machine", func() {
 			Expect(st.TargetEpoch).To(Equal(1 + w + 1))
 
 			holdGrant("web.e1.eth0")
-			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped))
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped).WithConditions(readyNow("web.e1")))
 			Expect(inPhase(1, runtimev1alpha1.DelegationPhaseRevoking).Status.Delegation.RevokeReason).To(BeEmpty(), "its cell and the backends let go of it")
 			expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "waiting for")
 			Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
@@ -403,6 +403,35 @@ var _ = Describe("a delegated Machine", func() {
 			Expect(a.Spec.PreviousCellRef).To(Equal(&runtimev1alpha1.CellObjectReference{Name: to.Name, UID: to.UID}))
 			asBroker(a.Name, runtimeac.MachineInstanceStatus().WithState(runtimev1alpha1.InstanceStateRunning))
 			expectMigration(m, computev1alpha1.ReasonSucceeded, "")
+		})
+
+		// A guest that its host could not power on again is Stopped as well. It may
+		// run at any moment, until the host saw that it is to be off.
+		It("does not take a Stopped from before for the stop it asked for", func() {
+			m, vol := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
+			to := testenv.CreateCell(ctx, k8sClient, "to-"+ns.Name, nil)
+			before := readyNow("web.e1")
+			stopped := func(ready *metav1ac.ConditionApplyConfiguration) {
+				GinkgoHelper()
+				asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped).WithConditions(ready))
+			}
+			stopped(before)
+			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			toldToStop("web.e1")
+			stopped(before)
+			Consistently(func(g Gomega) {
+				a := assignment(g, 1)
+				g.Expect(a.Status.State).To(Equal(runtimev1alpha1.InstanceStateStopped))
+				g.Expect(instance.DelegationPhaseOf(a)).To(Equal(runtimev1alpha1.DelegationPhaseActive), "nothing is released")
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+			expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "")
+
+			stopped(readyNow("web.e1"))
+			movedOn(m, vol, 1)
+			noFence(Default, "web.e1")
 		})
 
 		It("is given up before the stop is over, and burns only its target epoch", func() {

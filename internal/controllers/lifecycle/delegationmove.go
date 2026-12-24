@@ -16,6 +16,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 )
 
 // ineligibleRetry is how soon a Machine whose next epoch cannot be delegated
@@ -56,7 +57,7 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 			res, err = r.startRollback(ctx, m, a, recovery, Cause{Message: why})
 			return false, res, true, err
 		}
-		if sourceStopped(a) {
+		if instance.GuestStopped(a) {
 			return true, ctrl.Result{}, false, nil
 		}
 		res, err = r.moveMessage(ctx, m, StoppingMessage(st))
@@ -123,11 +124,4 @@ func (r *Reconciler) showExecution(ctx context.Context, m *computev1alpha1.Machi
 	}
 	m.Status.ExecutionEpoch = epoch
 	return nil
-}
-
-// sourceStopped reports whether an assignment's cell reports its machine
-// stopped: Stopped, or Terminated, a VM that died and never runs again on its
-// host.
-func sourceStopped(source *runtimev1alpha1.MachineInstance) bool {
-	return source.Status.State == runtimev1alpha1.InstanceStateStopped || source.Status.State == runtimev1alpha1.InstanceStateTerminated
 }

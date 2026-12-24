@@ -131,7 +131,9 @@ var (
 //     epoch central saw it pass: central keeps the later one;
 //   - host, state, HostScheduled and Ready are the execution's. Those of an
 //     earlier epoch are not kept for the next. The addresses of the last host
-//     are, until there is another: a lost host stays fenceable;
+//     are, until there is another: a lost host stays fenceable. Ready is of
+//     central's present spec only once the execution has the power that asks for:
+//     until then its state may change yet, whatever it is now;
 //   - LocalEpochsAvailable and LocalRecovery are the copy's, and go with it.
 func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, facts *HostFacts, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	conditions := []metav1.Condition{deliveredCondition(central, now)}
@@ -155,6 +157,8 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 	if runs != nil {
 		host, state = runs.Status.Host, runs.Status.State
 	}
+	off := func(i *runtimev1alpha1.MachineInstance) bool { return i.Spec.Power == runtimev1alpha1.PowerOff }
+	follows := runs != nil && off(runs) == off(copied) && off(copied) == off(central)
 	for _, t := range executionConditions {
 		var c *metav1.Condition
 		if same {
@@ -162,8 +166,16 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 		}
 		if runs != nil {
 			if rc := meta.FindStatusCondition(runs.Status.Conditions, t); rc != nil && rc.ObservedGeneration == runs.Generation {
+				shown := c
 				c = rc.DeepCopy()
-				c.ObservedGeneration = central.Generation
+				switch {
+				case follows || t != runtimev1alpha1.ConditionReady:
+					c.ObservedGeneration = central.Generation
+				case shown != nil && shown.ObservedGeneration != central.Generation:
+					c.ObservedGeneration = shown.ObservedGeneration
+				default:
+					c.ObservedGeneration = 0
+				}
 			}
 		}
 		if c != nil {

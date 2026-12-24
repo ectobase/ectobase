@@ -22,6 +22,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/testenv"
 )
 
@@ -334,6 +335,62 @@ func TestAssignmentStatus(t *testing.T) {
 			}
 			if len(s.Conditions) != len(tt.conditions) {
 				t.Errorf("conditions %+v, want %v", s.Conditions, tt.conditions)
+			}
+		})
+	}
+}
+
+// TestReadyFollowsThePower: central takes a guest for stopped by its state, with
+// Ready of the generation that powers it off (instance.GuestStopped). A state that
+// the execution had before that order reached it is of no such generation, also a
+// Stopped, which a guest shows as well whose host could not power it on again.
+func TestReadyFollowsThePower(t *testing.T) {
+	const off, on = runtimev1alpha1.PowerOff, runtimev1alpha1.PowerOn
+	now := metav1.Now()
+	ready := func(generation int64) []metav1.Condition {
+		return []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "R", ObservedGeneration: generation, LastTransitionTime: now}}
+	}
+	for name, tt := range map[string]struct {
+		central, copied, runs runtimev1alpha1.Power
+		shown, seen           int64 // Ready's generation in central, and on the execution (at 2)
+		want                  int64
+		stopped               bool
+	}{
+		"off, everywhere":                              {central: off, copied: off, runs: off, shown: 5, seen: 2, want: 6, stopped: true},
+		"the order is not in the cell yet":             {central: off, copied: on, runs: on, shown: 5, seen: 2, want: 5},
+		"the execution has no order yet":               {central: off, copied: off, runs: on, shown: 5, seen: 2, want: 5},
+		"the host has not seen the order yet":          {central: off, copied: off, runs: off, shown: 5, seen: 1, want: 5},
+		"no word of it in central, and no order there": {central: off, copied: on, runs: on, seen: 2, want: 0},
+		"to be on": {central: on, copied: on, runs: on, shown: 5, seen: 2, want: 6},
+		"to be on again, the execution still off": {central: on, copied: off, runs: off, shown: 5, seen: 2, want: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			central := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e5", UID: "c-asg", Generation: 6},
+				Spec:   runtimev1alpha1.MachineInstanceSpec{Role: runtimev1alpha1.RoleAssignment, Epoch: 5, Power: tt.central},
+				Status: runtimev1alpha1.MachineInstanceStatus{Execution: &runtimev1alpha1.InstanceExecution{Epoch: 7}}}
+			if tt.shown != 0 {
+				central.Status.Conditions = ready(tt.shown)
+			}
+			copied := assignmentCopy(func(a *runtimev1alpha1.MachineInstance) { a.Spec.Power, a.Status.Execution.Epoch = tt.copied, 7 })
+			x := execution("x", "c-asg", 7)
+			x.Spec.Power, x.Status.State, x.Status.Conditions = tt.runs, runtimev1alpha1.InstanceStateStopped, ready(tt.seen)
+			raw, err := json.Marshal(broker.AssignmentStatus(central, copied, x, nil, now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := central.DeepCopy()
+			got.Status = runtimev1alpha1.MachineInstanceStatus{}
+			if err := json.Unmarshal(raw, got); err != nil {
+				t.Fatal(err)
+			}
+			got.Generation = central.Generation
+			c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionReady)
+			if c == nil || c.ObservedGeneration != tt.want {
+				t.Errorf("Ready %+v, want it of generation %d", c, tt.want)
+			}
+			got.Spec.Power = tt.central
+			if stopped := instance.GuestStopped(got); stopped != tt.stopped {
+				t.Errorf("central takes it for stopped: %t, want %t", stopped, tt.stopped)
 			}
 		})
 	}

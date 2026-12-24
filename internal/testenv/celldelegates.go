@@ -239,9 +239,12 @@ func (d *CellDelegates) place(ctx context.Context, x *runtimev1alpha1.MachineIns
 	if x.Spec.Power == runtimev1alpha1.PowerOff {
 		state = runtimev1alpha1.InstanceStateStopped
 	}
-	if x.Status.State == state && x.Status.Host == host {
+	if c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionReady); x.Status.State == state && x.Status.Host == host &&
+		c != nil && c.ObservedGeneration == x.Generation {
 		return nil
 	}
 	x.Status.State, x.Status.Host = state, host
+	meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+		Reason: runtimev1alpha1.ReasonReady, ObservedGeneration: x.Generation})
 	return d.c.Status().Update(ctx, x)
 }
