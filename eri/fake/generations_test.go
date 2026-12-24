@@ -233,6 +233,9 @@ func TestNetworkIssuesIdentities(t *testing.T) {
 	if _, err := runtime.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 1, LostHosts: []*corev1alpha1.HostIncarnation{host("x")}}); err != nil {
 		t.Fatal(err)
 	}
+	if h := r.Held(); h.Blocked != 1 || !slices.Equal(h.Blocks, []string{"attachment att1 of generation x"}) {
+		t.Fatalf("after the Fence the backend holds %+v", h)
+	}
 	if g.Accepts(identity(first)) {
 		t.Fatal("the network still takes traffic by the identity of the ended generation")
 	}

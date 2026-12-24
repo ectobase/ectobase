@@ -41,6 +41,8 @@ type host struct {
 	socketDir  string
 
 	machines    *fake.MachineRuntime
+	network     *fake.NetworkPlugin
+	volumes     *fake.VolumePlugin
 	runs        *runs
 	stopServers []func()
 	run         *computeletRun
@@ -86,13 +88,13 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 func (h *host) boot() {
 	h.options.BootID = string(uuid.NewUUID())
 	h.machines, h.runs = fake.NewMachineRuntime(), &runs{}
-	network := fake.NewNetworkPlugin()
-	network.Provider, network.Node = networkPlugin, h.name
+	h.network, h.volumes = fake.NewNetworkPlugin(), h.newVolumes()
+	h.network.Provider, h.network.Node = networkPlugin, h.name
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
 		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.UnaryInterceptor(h.runs.see)),
-		serve(filepath.Join(plugins, wire.NetworkSocket), network.Register),
-		serve(filepath.Join(plugins, wire.VolumeSocket), h.newVolumes().Register),
+		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register),
+		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register),
 	}
 }
 

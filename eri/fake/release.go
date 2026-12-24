@@ -226,7 +226,10 @@ func (f *VolumeRuntime) exclude(id string) {
 	if b := f.binding(id); f.roots != nil && b != nil {
 		f.fencedOn[id] = b
 		for _, c := range f.clientsOf(func(c *client) bool { return c.attachment == id }) {
-			c.excluded = true
+			if !c.excluded {
+				c.excluded = true
+				f.exclusions++
+			}
 		}
 	}
 }

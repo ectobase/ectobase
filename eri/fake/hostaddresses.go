@@ -23,6 +23,8 @@ type addressFence struct {
 type fencedAddresses struct {
 	seen     map[string]map[string]struct{}
 	standing map[string]map[addressFence]struct{}
+	// made is how many standing ones there ever were.
+	made int
 	// shown: AssessHosts tells of them (ShowAddressFences).
 	shown bool
 }
@@ -31,18 +33,23 @@ type fencedAddresses struct {
 func (a *fencedAddresses) record(subject string, upTo int64, addrs []string) {
 	for _, addr := range addrs {
 		add(&a.seen, subject, addr)
-		add(&a.standing, subject, addressFence{addr, upTo})
+		if add(&a.standing, subject, addressFence{addr, upTo}) {
+			a.made++
+		}
 	}
 }
 
-func add[K comparable](sets *map[string]map[K]struct{}, subject string, k K) {
+// add reports whether k is new in the set of subject.
+func add[K comparable](sets *map[string]map[K]struct{}, subject string, k K) (added bool) {
 	if *sets == nil {
 		*sets = map[string]map[K]struct{}{}
 	}
 	if (*sets)[subject] == nil {
 		(*sets)[subject] = map[K]struct{}{}
 	}
+	_, there := (*sets)[subject][k]
 	(*sets)[subject][k] = struct{}{}
+	return !there
 }
 
 // unfence ends the address fences of subject that Fences above epoch above set.

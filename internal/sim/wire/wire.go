@@ -91,6 +91,15 @@ type Status struct {
 	Cells    []Cell `json:",omitempty"`
 	// Runs answers HostRuns.
 	Runs []Run `json:",omitempty"`
+	// Holdings answers Holdings.
+	Holdings []Holding `json:",omitempty"`
+}
+
+// Holding is what a part of a provider keeps (pkg/sim, Holdings).
+type Holding struct {
+	Part                string
+	Attachments, Blocks []string `json:",omitempty"`
+	Blocked             int      `json:",omitempty"`
 }
 
 // Run is a machine that a host's runtime was asked to run.
@@ -161,6 +170,8 @@ const (
 	// AttachRequest is answered with the ready Status. The connection then
 	// stays open until the environment ends.
 	AttachRequest = "attach"
+	// Holdings is answered with what the simulated providers keep.
+	Holdings = "holdings"
 
 	HostKill        = "host kill"
 	HostStart       = "host start"

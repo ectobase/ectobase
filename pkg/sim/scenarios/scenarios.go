@@ -43,6 +43,9 @@ type Scenario struct {
 	// About is what it checks, in a sentence.
 	About string
 	Needs []Need
+	// Loss: it loses a host or a cell, so central fences what ran there. After any
+	// other scenario, a Fence or a block that there was is a failure.
+	Loss bool
 	// Run returns nil if the system behaves as it should.
 	Run func(ctx context.Context, env *sim.Env, f Fixture) error
 }
@@ -72,7 +75,15 @@ type Fixture struct {
 	Network func(ctx context.Context, env *sim.Env, namespace string) (computev1alpha1.NetworkAttachmentSource, error)
 	// Volume returns the VolumeClass for the volumes in namespace.
 	Volume func(ctx context.Context, env *sim.Env, namespace string) (class string, err error)
+	// Holdings says what the providers under test keep because of Machines, as
+	// sim.Env.Holdings does of the simulated ones. The check after each scenario
+	// asks for it. Without it, what they keep is not checked, and the results of a
+	// Fixture with a Network or a Volume say so.
+	Holdings func(ctx context.Context, env *sim.Env) ([]sim.Holdings, error)
 }
+
+// external: a provider that is not simulated is under test.
+func (f Fixture) external() bool { return f.Network != nil || f.Volume != nil }
 
 // ErrUnavailable is for a Fixture that cannot make what it is asked for
 // here, because a server is missing for example: the scenario is then
@@ -113,6 +124,9 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 	// LeftOut are steps that a scenario did without, and why.
 	LeftOut []string `json:"leftOut,omitempty"`
+	// Blocks are those that providers keep since a scenario with a Loss, though
+	// everything of it is deleted and the host or cell is back.
+	Blocks  []string `json:"blocks,omitempty"`
 	Seconds float64  `json:"seconds"`
 
 	needs []Need
@@ -162,7 +176,7 @@ func (s Scenario) Check(ctx context.Context, env *sim.Env, f Fixture) Result {
 		err = s.Run(context.WithValue(ctx, leftOutKey{}, out), env, f)
 	}
 	r.Seconds = time.Since(start).Round(10 * time.Millisecond).Seconds()
-	r.LeftOut = out.steps
+	r.LeftOut, r.Blocks = out.steps, out.blocks
 	if err == nil {
 		return r
 	}
@@ -296,11 +310,11 @@ func (r Report) MarshalJSON() ([]byte, error) {
 	}{r.OK(), counts, fields(r)})
 }
 
-// leftOut collects a scenario's Result.LeftOut. It travels in the context,
+// leftOut collects a scenario's Result.LeftOut and Result.Blocks. It travels in the context,
 // because a scenario returns only an error.
 type leftOut struct {
-	mu    sync.Mutex
-	steps []string
+	mu            sync.Mutex
+	steps, blocks []string
 }
 
 type leftOutKey struct{}
@@ -310,5 +324,13 @@ func leaveOut(ctx context.Context, format string, args ...any) {
 		out.mu.Lock()
 		defer out.mu.Unlock()
 		out.steps = append(out.steps, fmt.Sprintf(format, args...))
+	}
+}
+
+func keep(ctx context.Context, blocks []string) {
+	if out, ok := ctx.Value(leftOutKey{}).(*leftOut); ok {
+		out.mu.Lock()
+		defer out.mu.Unlock()
+		out.blocks = blocks
 	}
 }

@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	// patience is how long a condition may take. Whoever watches an API that
+	// patience is how long a condition may take by default. Whoever watches an API that
 	// went away twice within two minutes sleeps up to a minute before it asks
 	// again, and, as its place in the watch is gone by then, up to another
 	// minute before it lists (client-go's Reflector). Half a minute is for the
@@ -55,6 +55,13 @@ type world struct {
 	network computev1alpha1.NetworkAttachmentSource
 	// volumeClass is the VolumeClass of the scenario's volumes.
 	volumeClass string
+	fixture     Fixture
+	// loss: the scenario loses a host or a cell (Scenario.Loss).
+	loss bool
+	// patience is how long a condition may take.
+	patience time.Duration
+	// books are of the check after the scenario; nil until it began.
+	books *books
 
 	// undo are run at the end, the last one first.
 	undo []func(context.Context) error
@@ -80,8 +87,9 @@ func newScheme() (*runtime.Scheme, error) {
 
 // inWorld runs f in a new world and cleans up after it. Whatever f failed
 // with comes with what the APIs showed at that moment.
-func inWorld(ctx context.Context, env *sim.Env, fixture Fixture, f func(context.Context, *world) error) error {
-	w := &world{env: env, network: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}, volumeClass: sim.VolumeClass}
+func inWorld(ctx context.Context, env *sim.Env, fixture Fixture, loss bool, f func(context.Context, *world) error) error {
+	w := &world{env: env, network: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}, volumeClass: sim.VolumeClass,
+		fixture: fixture, loss: loss, patience: patience}
 	scheme, err := newScheme()
 	if err != nil {
 		return err
@@ -114,6 +122,9 @@ func inWorld(ctx context.Context, env *sim.Env, fixture Fixture, f func(context.
 		return fmt.Errorf("before the scenario, the environment is not in order (an earlier scenario that failed can be the reason):\n%w", err)
 	}
 	err = w.prepare(ctx, fixture)
+	if err == nil {
+		err = w.open(alive)
+	}
 	if err == nil {
 		err = f(ctx, w)
 	}
@@ -183,7 +194,10 @@ func (w *world) atTheEnd(f func(context.Context) error) { w.undo = append(w.undo
 // the environment is in order again. ctx is not the scenario's, which may
 // have ended.
 func (w *world) close(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*patience)
+	if w.books != nil && w.books.stop != nil {
+		defer w.books.stop()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*w.patience)
 	defer cancel()
 	var errs []error
 	for _, f := range slices.Backward(w.undo) {
@@ -198,6 +212,9 @@ func (w *world) close(ctx context.Context) error {
 	}
 	if errors.Join(errs...) == nil {
 		errs = append(errs, w.whole(ctx))
+	}
+	if errors.Join(errs...) == nil && w.books != nil {
+		errs = append(errs, w.settled(ctx))
 	}
 	return errors.Join(errs...)
 }
@@ -229,7 +246,7 @@ func (f *failure) Error() string {
 // of what is expected.
 func (w *world) await(ctx context.Context, expected string, check func() error, look ...string) error {
 	start := time.Now()
-	limit := time.NewTimer(patience)
+	limit := time.NewTimer(w.patience)
 	defer limit.Stop()
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()

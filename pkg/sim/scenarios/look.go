@@ -70,9 +70,9 @@ func machineLine(m *computev1alpha1.Machine) string {
 // leftovers are the kinds that Machines and Volumes leave behind while they
 // are deleted. A cell has copies of some of them.
 func leftovers(central bool) []client.ObjectList {
-	lists := []client.ObjectList{&runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.VolumeAttachmentList{}}
+	lists := []client.ObjectList{&runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.FenceList{}}
 	if central {
-		lists = append(lists, &runtimev1alpha1.FenceList{}, &computev1alpha1.MachineList{}, &storagev1alpha1.VolumeList{})
+		lists = append(lists, &computev1alpha1.MachineList{}, &storagev1alpha1.VolumeList{})
 	}
 	return lists
 }
@@ -199,7 +199,7 @@ func (w *world) nothingLeft(ctx context.Context) error {
 				return err
 			}
 			return w.hostsEmpty(ctx, c)
-		}, w.in(c, "get machineinstances,networkattachments,volumeattachments -o yaml"), w.in(c, "get hosts,hostallocations -o yaml")); err != nil {
+		}, w.in(c, "get machineinstances,networkattachments,volumeattachments,fences -o yaml"), w.in(c, "get hosts,hostallocations -o yaml")); err != nil {
 			return err
 		}
 	}

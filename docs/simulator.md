@@ -115,6 +115,15 @@ A `Fixture` makes the network and the volume class that the Machines of a scenar
 
 UNSUPPORTED and SKIPPED are no failures by themselves. `Mandatory`, or `--mandatory`, takes names of scenarios and needs, and makes it one if any of them did not run. Use it in CI: a run in which nothing ran is green otherwise. A scenario that did without one of its steps, for example because the machine runtime is not simulated, says so as "left out".
 
+After each scenario everything it made is deleted, and it fails if anything is left:
+
+- in the APIs of central and the cells, or in what the hosts report: a machine, an open attachment, or a call of which nobody knows how it ended;
+- at the providers: an attachment at a backend, a disk or an interface on a host.
+
+A scenario that loses no host and no cell also fails if there was a Fence or a block, even for a moment. After the others, the blocks that a provider still keeps are listed as "still blocked". That is no failure: nothing in core ends such a block today.
+
+What a provider keeps shows in no API. The simulated ones answer `sim.Env.Holdings`. If yours takes the place of one, answer the same for it in `Fixture.Holdings`; without that, the result says "not checked".
+
 The scenarios need the fast timings, and an environment without other Machines: they fill hosts, stop central and lose cells.
 
 ## What a green run proves

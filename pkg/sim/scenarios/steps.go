@@ -38,7 +38,7 @@ const (
 // use it: a poll could miss it. wait waits until act returned.
 func (w *world) on(ctx context.Context, api client.WithWatch, l client.ObjectList, expected string,
 	match func(client.Object) bool, act func(client.Object) error) (wait func() error, err error) {
-	ctx, cancel := context.WithTimeout(ctx, patience)
+	ctx, cancel := context.WithTimeout(ctx, w.patience)
 	events, err := api.Watch(ctx, l)
 	if err != nil {
 		cancel()

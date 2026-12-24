@@ -36,6 +36,8 @@ type environment struct {
 	links     map[string]*testenv.Link
 	hosts     map[string]*host
 	providers map[string]provider
+	// backends are what the simulated providers drive, by provider.
+	backends map[string]backend
 }
 
 // provider is a simulated provider's controller. Its backend stays.
@@ -106,12 +108,17 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 		cancel()
 	}()
 	answer := wire.Status{}
-	if r.Do == wire.HostRuns {
+	switch r.Do {
+	case wire.HostRuns:
 		answer = e.runs(r.Name)
-	} else if err := e.act(ctx, r); err != nil {
-		answer.Error = err.Error()
+	case wire.Holdings:
+		answer.Holdings = e.holdings()
+	default:
+		if err := e.act(ctx, r); err != nil {
+			answer.Error = err.Error()
+		}
+		e.log.Info("fault", "do", r.Do, "name", r.Name, "error", answer.Error)
 	}
-	e.log.Info("fault", "do", r.Do, "name", r.Name, "error", answer.Error)
 	_ = json.NewEncoder(conn).Encode(answer)
 }
 

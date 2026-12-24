@@ -105,6 +105,9 @@ func runScenarios(args []string) (code int) {
 		for _, step := range r.LeftOut {
 			_, _ = fmt.Fprintf(progress, "    left out: %s\n", step)
 		}
+		for _, block := range r.Blocks {
+			_, _ = fmt.Fprintf(progress, "    still blocked: %s\n", block)
+		}
 	})
 	switch {
 	case ctx.Err() != nil:

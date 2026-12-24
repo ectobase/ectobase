@@ -102,7 +102,9 @@ type VolumeRuntime struct {
 	roots        func(cellUID string) *x509.CertPool
 	clients      map[string]*client
 	disconnected map[string]bool
-	fencedOn     map[string]*bound
+	// exclusions is how many clients were ever excluded.
+	exclusions int
+	fencedOn   map[string]*bound
 	// sourceSizes are the disk sizes SetSourceSize recorded, by reference.
 	sourceSizes map[string]int64
 	// failures are the import outcomes FailImport recorded, by reference.

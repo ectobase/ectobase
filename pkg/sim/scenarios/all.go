@@ -30,7 +30,16 @@ import (
 // asks for.
 func scenario(name, about string, steps func(context.Context, *world) error, needs ...Need) Scenario {
 	return Scenario{Name: name, About: about, Needs: append(needs, HostFencing),
-		Run: func(ctx context.Context, env *sim.Env, f Fixture) error { return inWorld(ctx, env, f, steps) }}
+		Run: func(ctx context.Context, env *sim.Env, f Fixture) error { return inWorld(ctx, env, f, false, steps) }}
+}
+
+// withLoss is a scenario that loses a host or a cell: Fences and blocks belong to it.
+// In any other the check after it fails for one.
+func withLoss(name, about string, steps func(context.Context, *world) error, needs ...Need) Scenario {
+	s := scenario(name, about, steps, needs...)
+	s.Loss = true
+	s.Run = func(ctx context.Context, env *sim.Env, f Fixture) error { return inWorld(ctx, env, f, true, steps) }
+	return s
 }
 
 func quantity(n int64) *resource.Quantity { return resource.NewQuantity(n, resource.DecimalSI) }
@@ -164,10 +173,10 @@ var lifecycle = scenario("lifecycle",
 		if err := w.power(ctx, first, computev1alpha1.PowerOn); err != nil {
 			return err
 		}
-		crash, cancel := context.WithTimeoutCause(ctx, patience, errors.New("it made no call to a provider"))
+		crash, cancel := context.WithTimeoutCause(ctx, w.patience, errors.New("it made no call to a provider"))
 		defer cancel()
 		if err := h.Start(crash); err != nil {
-			return w.unexpected("the computelet of "+h.Name()+" powers the Machine on", err, patience, w.in(c, "get machineinstances -o yaml"))
+			return w.unexpected("the computelet of "+h.Name()+" powers the Machine on", err, w.patience, w.in(c, "get machineinstances -o yaml"))
 		}
 		restarted := time.Now()
 		if err := w.inventory(ctx, c, h.Name(), "the computelet of "+h.Name()+" found out how the call ended that it crashed in", restarted,
@@ -307,7 +316,7 @@ func (w *world) alwaysRecovers(ctx context.Context) (string, error) {
 		computev1alpha1.RecoveryPolicyFenceAndRecover)
 }
 
-var hostLoss = scenario("host-loss",
+var hostLoss = withLoss("host-loss",
 	"After the loss of a host, a Machine's old epoch is fenced before it runs on another host with its volume; the host returns, and what was left on it is removed.",
 	func(ctx context.Context, w *world) error {
 		class, err := w.alwaysRecovers(ctx)
@@ -414,7 +423,7 @@ var hostLoss = scenario("host-loss",
 		return w.runs(ctx, m, 2)
 	}, TwoHosts)
 
-var centralDisconnection = scenario("central-disconnection",
+var centralDisconnection = withLoss("central-disconnection",
 	"Central stops as soon as it began to recover a Machine. VMs run on, the cell's authority runs out and it starts nothing, also not on a host that rebooted; once central is back, the VM of that host starts afresh at a new epoch, and the recovery goes on.",
 	func(ctx context.Context, w *world) error {
 		class, err := w.alwaysRecovers(ctx)
@@ -547,7 +556,7 @@ var centralDisconnection = scenario("central-disconnection",
 		return nil
 	}, TwoHosts)
 
-var cellLoss = scenario("cell-loss",
+var cellLoss = withLoss("cell-loss",
 	"A cell that is cut off is lost. Its Machines move only after an operator confirmed that nothing of it runs any more, and it starts nothing until it is readmitted.",
 	func(ctx context.Context, w *world) error {
 		class, err := w.alwaysRecovers(ctx)

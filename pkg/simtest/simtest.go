@@ -69,6 +69,9 @@ func Run(t *testing.T, env *sim.Env, o scenarios.Options) {
 			for _, step := range r.LeftOut {
 				t.Logf("left out: %s", step)
 			}
+			for _, block := range r.Blocks {
+				t.Logf("still blocked: %s", block)
+			}
 			switch r.Outcome {
 			case scenarios.Fail:
 				t.Errorf("%s\n%s", s.About, r.Reason)

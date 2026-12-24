@@ -117,10 +117,11 @@ func (b *builder) startControllers(ctx context.Context) {
 
 	b.env.central.startControllers()
 
-	b.env.providers[networkPlugin] = testnetwork.Start(b.central, b.config, networkPlugin)
+	network := testnetwork.Start(b.central, b.config, networkPlugin)
+	b.env.providers[networkPlugin], b.env.backends[networkPlugin] = network, network.Backend
 	testenv.CreateNetworkClass(ctx, b.central, wire.NetworkClass, networkPlugin, networkingv1alpha1.HostFencingRequired)
 	b.storage = teststorage.StartProvider(ctx, b.central, b.config, volumePool)
-	b.env.providers[volumePool] = b.storage
+	b.env.providers[volumePool], b.env.backends[volumePool] = b.storage, b.storage.Backend
 	succeed(b.central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: wire.MachineClass},
 		Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
