@@ -273,6 +273,7 @@ func TestManagerDelegation(t *testing.T) {
 			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))
 		}), asg), false},
 		{"its phase", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Delegation.Phase = runtimeapi.DelegationPhaseRevoking }), asg), false},
+		{"Revoked", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Delegation.Phase = runtimeapi.DelegationPhaseRevoked }), asg), false},
 		{"its phase with the record", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
 			i.Status.Delegation.Phase, i.Status.Execution.Epoch = runtimeapi.DelegationPhaseRevoking, 3
 		}), asg), false},

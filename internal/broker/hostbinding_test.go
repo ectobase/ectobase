@@ -30,13 +30,12 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// listHost has the served cell's ComputeCell list host, as the broker's
-// heartbeat does, and makes the storage pool's report of it, as central's
-// controllers do.
-func listHost(ctx context.Context, host runtimev1alpha1.HostReference) {
+// cellLists has the served cell's ComputeCell list host, as the broker's
+// heartbeat does.
+func cellLists(ctx context.Context, host runtimev1alpha1.HostReference) (cell *computev1alpha1.ComputeCell, listed computev1alpha1.CellHost) {
 	GinkgoHelper()
-	cell := &computev1alpha1.ComputeCell{}
-	listed := computev1alpha1.CellHost{Name: host.Name, UID: host.UID, Generation: host.Generation, Addresses: []string{"192.0.2.10"}}
+	cell = &computev1alpha1.ComputeCell{}
+	listed = computev1alpha1.CellHost{Name: host.Name, UID: host.UID, Generation: host.Generation, Addresses: []string{"192.0.2.10"}}
 	Eventually(func(g Gomega) {
 		g.Expect(central.Get(ctx, client.ObjectKey{Name: servedCell}, cell)).To(Succeed())
 		if !slices.ContainsFunc(cell.Status.Hosts, func(h computev1alpha1.CellHost) bool { return h.UID == host.UID }) {
@@ -44,6 +43,14 @@ func listHost(ctx context.Context, host runtimev1alpha1.HostReference) {
 			g.Expect(central.Status().Update(ctx, cell)).To(Succeed())
 		}
 	}).Should(Succeed())
+	return cell, listed
+}
+
+// listHost has the served cell list host (cellLists), and makes the storage
+// pool's report of it, as central's controllers do.
+func listHost(ctx context.Context, host runtimev1alpha1.HostReference) {
+	GinkgoHelper()
+	cell, listed := cellLists(ctx, host)
 	volumePool := &storagev1alpha1.VolumePool{}
 	Expect(central.Get(ctx, client.ObjectKey{Name: storage.Pool}, volumePool)).To(Succeed())
 	cell.Status.Hosts = []computev1alpha1.CellHost{listed}

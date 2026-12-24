@@ -522,6 +522,39 @@ the provider's fence of it ends, even once it is back:
 `OutstandingHostFence` as its reason. The provider's operations guide says
 when a fence ends.
 
+## A deleted host that never let go of an interface
+
+Deleting a Host says that it does not come back under that name. It does not say
+that its VM is off the network. So the host's hold on a network grant stays, on
+the grant's copy in the cell and with it on the instance's copy, until the
+interface was cut off:
+
+- With the recovery policy `FenceAndRecover` or `Wait` the epoch is fenced by
+  itself, as after any host loss, also while the Machine is being deleted.
+- With `Manual` it waits: `Recovery=False/AwaitingOperator` names the host. Order
+  the recovery of the epoch (`compute.ectobase.dev/recover=<epoch>`), also for a
+  Machine that is being deleted.
+
+The cell refuses to drop the hold by hand, for a cell admin too. Two other
+finalizers of a NetworkAttachment say that the interface is off the network. Nothing
+checks that when you remove one by hand, so it is then your word for it, and the
+interface's address may go to another VM while the old one still sends:
+
+- `runtime.ectobase.dev/broker`, in central;
+- `runtime.ectobase.dev/networkprovider`, in the cell, on a grant that the cell made
+  itself for a delegated Machine.
+
+While the hold stays, so does the old incarnation's allocation record. **A host
+that registers again under the same name gets no VM until then**; under another
+name it gets them at once. Nothing else waits for the hold: later epochs of the
+Machine have objects of their own, and a cell has no namespaces to delete.
+
+If central is gone for good, or the cell stays disconnected, nobody answers for the
+copies that central delivered, and they stay. Nothing in the cell can end them, a
+Fence there neither, as that covers delegated Machines only. Register the host
+under another name. A delegated Machine is cut off by its cell, without central,
+unless its policy is `Manual`.
+
 ## A recovery that waits for the storage
 
 `Recovery=False/FenceFailed` with `the lost host may still write` means: the

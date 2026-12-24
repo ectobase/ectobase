@@ -96,7 +96,10 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if a.GetSubresource() != "" {
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
-		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object { return want })
+		if err := p.networkRelease(ctx, old); err != nil {
+			return err
+		}
+		return p.release(ctx, managerName, old, cur, grantHost(old), func() runtime.Object { return want })
 	case *runtimeapi.VolumeAttachment:
 		old, _ := a.GetOldObject().(*runtimeapi.VolumeAttachment)
 		if old == nil {
@@ -112,7 +115,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if a.GetSubresource() != "" {
 			return fmt.Errorf("the cell controller manager writes no %s", what(a))
 		}
-		return p.release(ctx, old, cur, grantHost(old), func() runtime.Object { return want })
+		return p.release(ctx, managerName, old, cur, grantHost(old), func() runtime.Object { return want })
 	case *runtimeapi.Fence:
 		old, _ := a.GetOldObject().(*runtimeapi.Fence)
 		if old == nil {
@@ -319,6 +322,44 @@ func (p *Plugin) host(ctx context.Context, name, what string) (*runtimeapi.Host,
 	return h, nil
 }
 
+// networkRelease refuses the release of a network grant whose host never let go of the
+// interface, unless it is one of the cell's own, being deleted, and either its provider
+// let go of it, or its delegation is Revoked (hostwatch.cutOff). Both are read here, not
+// taken from the hostwatch: old is the stored grant, and the assignment is read from etcd.
+// The broker releases a copy.
+//
+// The provider's finalizer is taken off by the provider alone (providerGrant), and off a
+// grant that a computelet holds only under a Complete Fence that covers it
+// (networkprovider, finish). No other identity may, but a cell admin, whose word it then
+// is that the interface is off the network (docs/operations.md). It cannot come back on a
+// grant that is being deleted.
+//
+// Revoked is central's word, which only the broker writes here (brokerInstance). Central
+// writes it once every backend ended the whole range for good: under a Complete Fence that
+// names every subject on record (lifecycle, endByFence), or once the record is empty, from
+// which a subject goes when its provider released the base grant (instance.Records.Settle).
+// A subject is on record before the cell has a grant of it.
+func (p *Plugin) networkRelease(ctx context.Context, old *runtimeapi.NetworkAttachment) error {
+	if ref := old.Spec.AssignmentRef; ref != nil && old.DeletionTimestamp != nil {
+		if !slices.Contains(old.Finalizers, runtimev1alpha1.FinalizerNetworkProvider) {
+			return nil
+		}
+		if p.o.Instance == nil {
+			return errors.New("the cell cannot read instances: no release of a network grant")
+		}
+		asg, err := p.o.Instance(ctx, old.Namespace, ref.Name)
+		if err != nil {
+			return refusal.ReadFailed(fmt.Sprintf("instance %s (the release of a network grant)", ref.Name), err)
+		}
+		if asg != nil && asg.Labels[runtimev1alpha1.LabelCentralUID] == string(ref.UID) && asg.Status.Delegation != nil &&
+			asg.Status.Delegation.Phase == runtimeapi.DelegationPhaseRevoked {
+			return nil
+		}
+	}
+	return refusal.WithCause(refusal.CauseHoldNotReleasable, fmt.Errorf("network grant %s stays held for its host, which never let go of the interface, until that is cut off: "+
+		"%s releases one of the cell's own once its provider let go of it, or its delegation is Revoked, and the broker a copy once central's grant is gone", old.Name, managerName))
+}
+
 // release admits the forced release (spec §5.4): the removal of the
 // computelet's finalizer, and nothing else, from a copy whose host (an
 // instance's spec.hostRef, a grant's host label, as stored) names a Host
@@ -327,16 +368,18 @@ func (p *Plugin) host(ctx context.Context, name, what string) (*runtimeapi.Host,
 // is not enough, since the cell controller manager declares Lost itself.
 // The release frees cell-side holds only, and does not wait for central's
 // Fence, which the cell cannot observe: backend exclusion stays the
-// Fence's. A read error refuses (fail closed).
-func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host runtimeapi.HostReference, want func() runtime.Object) error {
+// Fence's. So a network grant's hold, the only sign that its host never let
+// go, has a further condition of who releases it. A read error refuses (fail
+// closed).
+func (p *Plugin) release(ctx context.Context, who string, old, cur metav1.Object, host runtimeapi.HostReference, want func() runtime.Object) error {
 	if f, ok := fieldallow.Twice(cur.GetFinalizers()); ok {
 		return fmt.Errorf("finalizer %s given twice", f)
 	}
 	added, ok := fieldallow.OnlyFinalizer(old.GetFinalizers(), cur.GetFinalizers(), runtimev1alpha1.FinalizerComputelet)
 	if !ok || added || !slices.Contains(old.GetFinalizers(), runtimev1alpha1.FinalizerComputelet) {
-		return fmt.Errorf("the cell controller manager only removes the finalizer %s", runtimev1alpha1.FinalizerComputelet)
+		return fmt.Errorf("%s only removes the finalizer %s", who, runtimev1alpha1.FinalizerComputelet)
 	}
-	if err := same(want(), cur.(runtime.Object), "the cell controller manager only removes the finalizer "+runtimev1alpha1.FinalizerComputelet); err != nil {
+	if err := same(want(), cur.(runtime.Object), who+" only removes the finalizer "+runtimev1alpha1.FinalizerComputelet); err != nil {
 		return err
 	}
 	if host.Name == "" || host.UID == "" {
@@ -350,7 +393,7 @@ func (p *Plugin) release(ctx context.Context, old, cur metav1.Object, host runti
 	if h != nil && h.UID == host.UID {
 		return refusal.WithCause(refusal.CauseHoldNotReleasable, fmt.Errorf("the computelet's finalizer is released only once the copy's Host incarnation is gone: host %s is still %s (a cell admin deletes a lost Host to release its holds)", host.Name, host.UID))
 	}
-	return ownership("the cell controller manager", old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
+	return ownership(who, old, cur, []fieldpath.Path{fieldallow.FinalizerPath(runtimev1alpha1.FinalizerComputelet)})
 }
 
 // declaresLost reports whether cur turns the Host Lost.
@@ -402,7 +445,9 @@ func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host)
 	switch {
 	case clears && !returned:
 		return fmt.Errorf("host %s has not returned from the loss that its Lease is marked with: Lost stays", cur.Name)
-	case clears && old.Status.HostGeneration != nil && old.Status.EndedHostGeneration == old.Status.HostGeneration.Name:
+	case clears && old.Status.HostGeneration == nil:
+		return fmt.Errorf("host %s shows no generation: Lost stays", cur.Name)
+	case clears && old.Status.EndedHostGeneration == old.Status.HostGeneration.Name:
 		return fmt.Errorf("host %s has not taken another generation since %s ended: Lost stays", cur.Name, old.Status.EndedHostGeneration)
 	case clears:
 		return nil

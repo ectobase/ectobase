@@ -93,6 +93,12 @@ func TestChainOrder(t *testing.T) {
 		}
 		return g
 	}
+	// own makes it a network grant of the cell's own that its provider let go of.
+	own := func(g *runtimeapi.NetworkAttachment) *runtimeapi.NetworkAttachment {
+		g.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
+		g.Spec.AssignmentRef = &runtimeapi.GrantAssignmentReference{Name: "web.e0", UID: "c-asg", GrantUID: "c-eth0"}
+		return g
+	}
 	// The stored owner web.e1 is bound to a; Host a exists, b does not.
 	tok := fencingtoken.Token{LeaseUID: "lease-u", Transitions: 1, Holder: "pod-1_a"}
 	owner := bound("a")
@@ -195,8 +201,9 @@ func TestChainOrder(t *testing.T) {
 		{"the broker unlabels a grant", brk, admission.Update, upd, grant(""), grant("a"), "host label"},
 		// The controller manager's forced release passes I1–I4 (nothing of
 		// the binding changes); its ownership needs the Host gone.
-		{"the controller manager releases a grant of a live Host", mgr, admission.Update, upd, grant("a"), with(grant("a"), held), "is still"},
-		{"the controller manager releases a grant of a gone Host", mgr, admission.Update, upd, grant("b"), with(grant("b"), held), ""},
+		{"the controller manager releases a grant of a live Host", mgr, admission.Update, upd, own(grant("a")), with(own(grant("a")), held), "is still"},
+		{"the controller manager releases a grant of a gone Host", mgr, admission.Update, upd, own(grant("b")), with(own(grant("b")), held), ""},
+		{"the controller manager releases the copy of a grant", mgr, admission.Update, upd, grant("b"), with(grant("b"), held), "the broker a copy"},
 
 		// The rules of delegated Machines (package delegation), for every
 		// writer: a copy without its original's UID, which the broker's

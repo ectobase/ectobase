@@ -46,10 +46,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -480,8 +482,17 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 }
 
 // releaseCopies drops the computelet's finalizer from every instance copy bound
-// to host, a Host that is gone, and from the network and volume grant copies
-// those instances name, grants first. Their computelet can never release them.
+// to host, a Host that is gone, and from the volume grant copies those
+// instances name, grants first. Their computelet can never release them. A
+// volume's backend asks for the host's own statement all the same.
+//
+// The hold on a network grant is itself the only sign that the host never let go
+// of the interface, and that a Host is deleted says nothing about that: the VM may
+// still send. So it stays until the grant is released at its backend, which a
+// Complete Fence brings about: a copy's until central's grant is gone (the broker
+// drops it then), one of the cell's own until its host is cut off
+// (cutOff). The instance stays held as long, so that its request for recovery is there
+// to be read, however long the broker is away.
 //
 // Everything is read past the cache: the computelet may have put its finalizer
 // on a copy after the cache last saw it, and nothing enqueues the Host again
@@ -526,9 +537,15 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string, current typ
 			return fmt.Errorf("listing network attachment copies: %w", err)
 		}
 		for j := range nets.Items {
-			if na := &nets.Items[j]; na.Spec.InstanceName == inst.Name && !ofIncarnation(na, current) {
-				released = grant(na) && released
+			na := &nets.Items[j]
+			if na.Spec.InstanceName != inst.Name || ofIncarnation(na, current) || !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
+				continue
 			}
+			over, err := r.cutOff(ctx, na)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			released = over && grant(na) && released
 		}
 		vols := &runtimev1alpha1.VolumeAttachmentList{}
 		if err := r.reader().List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
@@ -547,6 +564,31 @@ func (r *Reconciler) releaseCopies(ctx context.Context, host string, current typ
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// cutOff: na is a grant of the cell's own that is being deleted, and its host need not
+// say any more that it let go. Either na's provider let go of it, which it does for a
+// grant that a computelet holds only under a Complete Fence. Or its delegation is
+// Revoked: every backend ended its whole range for good. A missing assignment says
+// nothing: the cell may have been restored without it. The cell admits the release by
+// the same rule, and by its own reads (cellcontrollers.networkRelease has the reasons).
+func (r *Reconciler) cutOff(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (bool, error) {
+	ref := na.Spec.AssignmentRef
+	if ref == nil || na.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+	if !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerNetworkProvider) {
+		return true, nil
+	}
+	asg := &runtimev1alpha1.MachineInstance{}
+	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: na.Namespace, Name: ref.Name}, asg); client.IgnoreNotFound(err) != nil {
+		return false, fmt.Errorf("reading the assignment %s of the grant %s: %w", ref.Name, na.Name, err)
+	}
+	return asg.Labels[runtimev1alpha1.LabelCentralUID] == string(ref.UID) && revoked(asg), nil
+}
+
+func revoked(asg *runtimev1alpha1.MachineInstance) bool {
+	return asg.Status.Delegation != nil && asg.Status.Delegation.Phase == runtimev1alpha1.DelegationPhaseRevoked
 }
 
 // ofIncarnation: grant g is labelled for the incarnation current (its
@@ -587,7 +629,9 @@ func (r *Reconciler) now() time.Time {
 
 // SetupWithManager registers the hostwatch. A Lease maps to the Host it is
 // named after, and an instance copy to the Host its host label names, so a
-// copy bound to a Lost or deleted Host is handled as soon as it appears.
+// copy bound to a Lost or deleted Host is handled as soon as it appears. A network
+// grant that is being deleted does so too, and an assignment whose delegation is
+// Revoked, with the host of its execution: a deleted Host's holds wait for them.
 // A leader-election runnable forgets every renewal seen before this
 // leadership began, so nothing is Lost before a whole Lease duration plus
 // grace has passed under it (Frozen, see liveness.Observer). Unless one is
@@ -614,6 +658,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	byHostLabel := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		host := obj.GetLabels()[runtimev1alpha1.LabelHost]
+		if asg, ok := obj.(*runtimev1alpha1.MachineInstance); ok && revoked(asg) && asg.Status.Execution != nil && asg.Status.Execution.HostRef != nil {
+			host = asg.Status.Execution.HostRef.Name
+		}
 		if host == "" {
 			return nil
 		}
@@ -627,6 +674,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.Host{}).
 		Watches(&coordinationv1.Lease{}, byLease).
 		Watches(&runtimev1alpha1.MachineInstance{}, byHostLabel).
+		Watches(&runtimev1alpha1.NetworkAttachment{}, byHostLabel, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			return !obj.GetDeletionTimestamp().IsZero()
+		}))).
 		Complete(r.tracked(r))
 }
 

@@ -172,7 +172,7 @@ func (p *Plugin) managerInstance(ctx context.Context, old, cur *runtimeapi.Machi
 	if old.Spec.HostRef != nil {
 		host = *old.Spec.HostRef
 	}
-	return p.release(ctx, old, cur, host, func() runtime.Object { return withFinalizers(old.DeepCopy(), cur) })
+	return p.release(ctx, managerName, old, cur, host, func() runtime.Object { return withFinalizers(old.DeepCopy(), cur) })
 }
 
 // releases: the write changes the computelet's finalizer, so the forced

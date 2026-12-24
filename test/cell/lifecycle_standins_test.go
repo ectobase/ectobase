@@ -41,6 +41,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/fakes"
+	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
@@ -74,6 +75,10 @@ type lab struct {
 	late func(verb string, obj client.Object)
 	// full: the scheduler finds no room.
 	full bool
+	// watch is the hostwatch beside the leader, and never dies. In every round it
+	// answers the orders, and looks at the host watched, if set.
+	watch   *hostwatch.Reconciler
+	watched string
 }
 
 // labHost is a host. One that is away does nothing, and its VMs run on.
@@ -301,6 +306,10 @@ func (l *lab) elect(ctx context.Context) {
 		},
 	})
 	l.dead = dead
+	l.watch = &hostwatch.Reconciler{Client: base, APIReader: base, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+		Config: func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
+			return testenv.DefaultCellConfiguration(), nil
+		}}
 	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
 }
 
@@ -314,6 +323,13 @@ func (l *lab) round(ctx context.Context) {
 		}
 		_, err := l.leader.Reconcile(ctx, m.request())
 		if !*l.dead {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		// The hostwatch answers the order to end a lost host's generation.
+		_, err = l.watch.ReconcileOrder(ctx, m.request())
+		Expect(err).NotTo(HaveOccurred())
+		if l.watched != "" {
+			_, err := l.watch.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: l.watched}})
 			Expect(err).NotTo(HaveOccurred())
 		}
 		l.others(ctx, m)

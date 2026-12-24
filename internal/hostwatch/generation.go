@@ -35,10 +35,10 @@ import (
 // out and would remove them.
 const GenerationFieldManager = "ectobase-hostwatch-generation"
 
-// reconcileOrder answers the order that the instance req names carries, once the
+// ReconcileOrder answers the order that the instance req names carries, once the
 // generation is over. An order about a host that is not Lost is void: it stays
 // unanswered, and is looked at again when the Host changes.
-func (r *Reconciler) reconcileOrder(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Reconciler) ReconcileOrder(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	inst := &runtimev1alpha1.MachineInstance{}
 	if err := r.Get(ctx, req.NamespacedName, inst); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -129,7 +129,7 @@ func (r *Reconciler) setupGenerations(mgr ctrl.Manager) error {
 		Named("hostwatch-generation-orders").
 		For(&runtimev1alpha1.MachineInstance{}).
 		Watches(&runtimev1alpha1.Host{}, toOrders, builder.WithPredicates(decisive)).
-		Complete(r.tracked(reconcile.Func(r.reconcileOrder))); err != nil {
+		Complete(r.tracked(reconcile.Func(r.ReconcileOrder))); err != nil {
 		return err
 	}
 	return ctrl.NewControllerManagedBy(mgr).

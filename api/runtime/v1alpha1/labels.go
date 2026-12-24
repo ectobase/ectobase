@@ -69,7 +69,9 @@ const AnnotationHostExclusionConfirmed = "runtime.ectobase.dev/host-exclusion-co
 // FinalizerComputelet holds an instance copy, the network grant copies its
 // computelet attached, and the volume grant copies its machine uses, until the
 // computelet has released them on its host: detached the interface, and deleted
-// the machine or hot-unplugged the disk.
+// the machine or hot-unplugged the disk. If the Host is deleted before, the holds are
+// released without it, but the one on a network grant only once the interface was cut
+// off or central's grant is gone: it is the only sign that the host never let go.
 const FinalizerComputelet = "runtime.ectobase.dev/computelet"
 
 // FinalizerNetworkProvider holds a central NetworkAttachment its network

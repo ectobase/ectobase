@@ -149,7 +149,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	}
 	switch id {
 	case policy.GroupCellBroker:
-		err = p.broker(a)
+		err = p.broker(ctx, a)
 	case policy.GroupCellScheduler:
 		err = p.scheduler(ctx, a)
 	case policy.GroupCellControllerManager:

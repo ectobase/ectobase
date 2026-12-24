@@ -70,6 +70,24 @@ func released[T metav1.Object](m T) {
 	m.SetManagedFields(mf)
 }
 
+// withdrawn is a network grant of the cell's own, on host, which is being deleted
+// and which its provider let go of.
+func withdrawn(host string) *runtimeapi.NetworkAttachment {
+	return with(netGrant(host), leaving, func(g *runtimeapi.NetworkAttachment) {
+		g.Spec.AssignmentRef = &runtimeapi.GrantAssignmentReference{Name: "web.e5", UID: "c-asg"}
+	})
+}
+
+func leaving(g *runtimeapi.NetworkAttachment) {
+	g.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
+}
+
+func provided(g *runtimeapi.NetworkAttachment) {
+	g.Finalizers = append(g.Finalizers, runtimev1alpha1.FinalizerNetworkProvider)
+}
+
+func kept(g *runtimeapi.NetworkAttachment) { g.DeletionTimestamp = nil }
+
 // TestControllerManager: the cell controller manager owns loss, drain and
 // the forced release (cell-controllers spec §5.4, plan B D-B3).
 func TestControllerManager(t *testing.T) {
@@ -236,7 +254,15 @@ func TestControllerManager(t *testing.T) {
 		})), false},
 		{"add the computelet's finalizer", update(controllerManager, "", with(bound("gone"), holding), bound("gone")), false},
 		{"a write that releases nothing", update(controllerManager, "", bound("gone"), bound("gone")), false},
-		{"release a grant labelled with a gone Host", update(controllerManager, "", with(netGrant("gone"), released), with(netGrant("gone"), holding)), true},
+		{"release a volume grant labelled with a gone Host", update(controllerManager, "", with(volGrant("gone"), released), with(volGrant("gone"), holding)), true},
+		{"release a network grant copy: its host never let go", update(controllerManager, "", with(netGrant("gone"), released), with(netGrant("gone"), holding)), false},
+		{"release a network grant of the cell's own that its provider let go of", update(controllerManager, "", with(withdrawn("gone"), released), with(withdrawn("gone"), holding)), true},
+		{"the same of a Lost Host", update(controllerManager, "", with(withdrawn("lost"), released), with(withdrawn("lost"), holding)), false},
+		{"release one that its provider still holds", update(controllerManager, "", with(withdrawn("gone"), provided, released), with(withdrawn("gone"), provided, holding)), false},
+		{"release one that is not being deleted", update(controllerManager, "", with(withdrawn("gone"), kept, released), with(withdrawn("gone"), kept, holding)), false},
+		{"remove the provider's finalizer from a held one", update(controllerManager, "", with(withdrawn("gone"), holding), with(withdrawn("gone"), provided, holding)), false},
+		{"the same by the broker", update(broker, "", with(withdrawn("gone"), holding), with(withdrawn("gone"), provided, holding)), false},
+		{"the same by the scheduler", update(scheduler, "", with(withdrawn("gone"), holding), with(withdrawn("gone"), provided, holding)), false},
 		{"release a volume grant labelled with a Lost Host", update(controllerManager, "", with(volGrant("lost"), released), with(volGrant("lost"), holding)), false},
 		{"release a grant labelled with a live Host", update(controllerManager, "", with(netGrant("live"), released), with(netGrant("live"), holding)), false},
 		{"release a grant without the host label", update(controllerManager, "", with(volGrant(""), released), with(volGrant(""), holding)), false},
@@ -374,13 +400,45 @@ func TestReleasePerIncarnation(t *testing.T) {
 		{"release an instance of a recreated Host's old incarnation", update(controllerManager, "", with(bound("again"), released), with(bound("again"), holding)), true},
 		{"release an instance of the live incarnation", update(controllerManager, "", with(bound("live"), released), with(bound("live"), holding)), false},
 		{"release a grant of a recreated Host's old incarnation, by its annotation", update(controllerManager, "",
-			with(netGrant("again"), released), with(netGrant("again"), holding)), true},
-		{"release a grant of the live incarnation", update(controllerManager, "", with(netGrant("live"), released), with(netGrant("live"), holding)), false},
+			with(withdrawn("again"), released), with(withdrawn("again"), holding)), true},
+		{"release a grant of the live incarnation", update(controllerManager, "", with(withdrawn("live"), released), with(withdrawn("live"), holding)), false},
 		{"release a grant that records no incarnation", update(controllerManager, "",
-			with(with(netGrant("again"), noUID), released), with(with(netGrant("again"), noUID), holding)), false},
+			with(withdrawn("again"), noUID, released), with(withdrawn("again"), noUID, holding)), false},
+		{"release a copy, as the broker", update(broker, "", with(netGrant("again"), leaving, released), with(netGrant("again"), leaving, holding)), true},
+		{"release a copy of the live incarnation, as the broker", update(broker, "", with(netGrant("live"), leaving, released), with(netGrant("live"), leaving, holding)), false},
 		{"request the recovery of a recreated Host's old incarnation", update(controllerManager, "status", with(bound("again"), hostLost), bound("again")), true},
 		{"request the recovery of the live incarnation", update(controllerManager, "status", with(bound("live"), hostLost), bound("live")), false},
 	})
+}
+
+// TestReleaseOfARevokedDelegation: a network grant that its provider still holds is
+// released only if the cell reads that its delegation is Revoked.
+func TestReleaseOfARevokedDelegation(t *testing.T) {
+	asg := func(uid string, phase runtimeapi.DelegationPhase) *runtimeapi.MachineInstance {
+		return &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "web.e5", UID: "cell-asg", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: uid}},
+			Status: runtimeapi.MachineInstanceStatus{Delegation: &runtimeapi.InstanceDelegationStatus{Phase: phase}}}
+	}
+	for _, tt := range []struct {
+		name  string
+		asg   *runtimeapi.MachineInstance
+		err   error
+		admit bool
+	}{
+		{name: "Revoked", asg: asg("c-asg", runtimeapi.DelegationPhaseRevoked), admit: true},
+		{name: "Revoking", asg: asg("c-asg", runtimeapi.DelegationPhaseRevoking)},
+		{name: "another assignment is Revoked", asg: asg("c-later", runtimeapi.DelegationPhaseRevoked)},
+		{name: "no assignment"},
+		{name: "the read fails", err: errors.New("etcd is away")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := testPlugin(hosts{})
+			p.o.Instance = func(context.Context, string, string) (*runtimeapi.MachineInstance, error) { return tt.asg, tt.err }
+			a := update(controllerManager, "", with(withdrawn("gone"), provided, released), with(withdrawn("gone"), provided, holding))
+			if err := p.Validate(current(a), a, nil); (err == nil) != tt.admit {
+				t.Errorf("answered %v, admit is %t", err, tt.admit)
+			}
+		})
+	}
 }
 
 // TestLostRevalidated: Q5 (design §10, strengthened), clock-free and
@@ -492,6 +550,7 @@ func TestALossIsTakenBackHostFirst(t *testing.T) {
 	}{
 		{"clear Lost of a host that has returned", marked, back, clears(back), true},
 		{"clear Lost, its present generation ended", marked, back, clears(says(marker, "x", lostHost("a"))), false},
+		{"clear Lost, no generation shown", marked, back, clears(with(says(marker, "y", lostHost("a")), func(h *runtimeapi.Host) { h.Status.HostGeneration = nil })), false},
 		{"clear Lost, no echo", marked, back, clears(says("", "y", lostHost("a"))), false},
 		{"clear Lost, the echo of an earlier loss", marked, back, clears(says(hostlease.Marker(*marked.Spec.HolderIdentity, "3"), "y", lostHost("a"))), false},
 		{"clear Lost, the marker gone already", unmarked, back, clears(back), false},

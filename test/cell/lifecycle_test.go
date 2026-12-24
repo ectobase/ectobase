@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -269,6 +270,101 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		l.starts(ctx, m, 7)
 		l.settle(ctx)
 		Expect(m.why(ctx)).To(BeEmpty())
+	})
+
+	// That a Host is deleted says that the host does not come back under that name,
+	// not that its VM is off the network (M5 contracts, 13.17).
+	Describe("a released epoch whose Host is deleted before the host let go of the interface", func() {
+		// released has the epoch 6 of a Machine without a disk released, and deletes the
+		// Host of its VM, which is away, before that let go.
+		released := func(ctx context.Context, p runtimev1alpha1.RecoveryPolicy) (*lab, *labMachine) {
+			GinkgoHelper()
+			l := newLab(ctx, cc, 3)
+			m := l.deliver(ctx, policyOf(p), func(i *runtimev1alpha1.MachineInstance) { i.Spec.Volumes = nil })
+			old := l.starts(ctx, m, 6)
+			// The guest is powered off and on again: that starts it anew, whatever the policy.
+			m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOff })
+			old.vms[m.current(ctx).UID].dead = true
+			l.until(ctx, "the VM is terminated", func() bool {
+				return m.executions(ctx)[0].Status.State == runtimev1alpha1.InstanceStateTerminated
+			})
+			old.away = true
+			m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOn })
+			l.settle(ctx)
+			Expect(m.assignment(ctx).Status.Execution.Release).NotTo(BeNil())
+			Expect(m.networkGrants(ctx)).To(HaveLen(1))
+			Expect(l.admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: old.name}})).To(Succeed())
+			l.watched = old.name
+			return l, m
+		}
+
+		It("is cut off before the next epoch starts", func(ctx SpecContext) {
+			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyFenceAndRecover)
+			l.until(ctx, "the next epoch", func() bool { return m.assignment(ctx).Status.Execution.Epoch == 7 })
+			Expect(m.fences(ctx)).To(HaveLen(1))
+			Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
+			l.settle(ctx)
+			Expect(m.executions(ctx)).To(HaveLen(1), "nothing holds the first epoch any more")
+			Expect(m.networkGrants(ctx)).To(HaveLen(1))
+		})
+
+		It("waits for the operator under Manual", func(ctx SpecContext) {
+			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyManual)
+			l.settle(ctx)
+			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonAwaitingOperator))
+			c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+			Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=5"))
+			Expect(m.fences(ctx)).To(BeEmpty())
+		})
+
+		It("is cut off when the Machine is deleted, and goes", func(ctx SpecContext) {
+			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyFenceAndRecover)
+			m.revoke(ctx)
+			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+			cut := false
+			l.until(ctx, "the copy is gone", func() bool {
+				cut = cut || slices.ContainsFunc(m.fences(ctx), lifecycle.Complete)
+				return m.assignment(ctx) == nil
+			})
+			Expect(cut).To(BeTrue(), "the interface went without a Fence")
+		})
+
+		It("stays held under Manual when the Machine is deleted, until the operator had central cut it off", func(ctx SpecContext) {
+			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyManual)
+			m.revoke(ctx)
+			l.settle(ctx)
+			g := m.networkGrants(ctx)
+			Expect(g).To(HaveLen(1))
+			Expect(g[0].Finalizers).To(ContainElements(runtimev1alpha1.FinalizerComputelet, runtimev1alpha1.FinalizerNetworkProvider))
+			Expect(m.executions(ctx)).To(HaveLen(1))
+
+			By("a host registering again under the name, which has nothing of the old one's")
+			old := l.hosts[slices.IndexFunc(l.hosts, func(h *labHost) bool { return h.name == l.watched })]
+			before := old.uid
+			l.register(ctx, old)
+			Expect(old.uid).NotTo(Equal(before))
+			seesNothing := func() {
+				GinkgoHelper()
+				own := []client.ListOption{client.InNamespace(m.asg.Namespace), client.MatchingLabels{runtimev1alpha1.LabelHost: old.name}}
+				nets, insts := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.MachineInstanceList{}
+				Expect(old.c.List(ctx, nets, own...)).To(Succeed())
+				Expect(old.c.List(ctx, insts, own...)).To(Succeed())
+				Expect(nets.Items).To(BeEmpty())
+				Expect(insts.Items).To(BeEmpty())
+				Expect(old.c.Patch(ctx, g[0].DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))).To(Satisfy(apierrors.IsNotFound))
+			}
+			seesNothing()
+			l.settle(ctx)
+			Expect(m.networkGrants(ctx)).To(HaveLen(1))
+			Expect(m.networkGrants(ctx)[0].Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
+
+			By("the operator ordering the recovery in central")
+			m.recover(ctx)
+			l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+			Expect(m.networkGrants(ctx)).To(BeEmpty())
+			seesNothing()
+		})
 	})
 
 	It("moves every Machine when several hosts are lost at once", func(ctx SpecContext) {

@@ -229,7 +229,7 @@ with no host schedulable, so central places nothing in the cell.
 Registration, the heartbeat (`Connected`), delivery and reflection go on,
 and so does everything of the hostwatch that is not a loss decision: a
 deleted Host's copies ask for recovery and their computelet holds are
-released, copies bound to a Host already Lost ask for recovery, and
+released (a network grant's once it was cut off), copies bound to a Host already Lost ask for recovery, and
 draining goes on.
 
 ```yaml
@@ -366,9 +366,12 @@ each identity only its own writes: the broker delivers copies unbound and
 never binds; only the cell scheduler binds (spec.hostRef, the host label,
 `HostScheduled`). With the binding of an instance copy, and with the host label
 of a volume grant's copy, it puts on the computelet's finalizer: from then on
-the copy goes only once that host let go of it, also if it never took it. Only the cell controller manager declares a host Lost,
-asks for recovery with reason `HostLost` or migration with reason
-`Drain`, and releases the holds of a deleted Host's copies.
+the copy goes only once that host let go of it, also if it never took it. Only
+the cell controller manager declares a host Lost, asks for recovery with reason
+`HostLost` or migration with reason `Drain`, and releases the holds of a deleted
+Host's copies. The hold on a network grant is the exception: it stays until the
+host is cut off
+([A deleted host that never let go of an interface](operations.md#a-deleted-host-that-never-let-go-of-an-interface)).
 
 Of a delegated Machine the broker delivers the copy of its assignment and
 of the assignment's grants, and writes `status.delegation.phase`. The cell
@@ -1045,7 +1048,9 @@ A host sees only the instance copies and grant copies bound to its Host's
 **current incarnation** (its UID). Deleting a Host retires everything
 bound to it: the computelet registers the Host again as a new incarnation,
 which sees none of its predecessor's copies, and every open watch of the
-host ends at the deletion.
+host ends at the deletion. That a Host is deleted does not say that its VMs are
+off the network: an interface they held is given to nobody else before a Fence
+cut it off.
 
 The host's certificate authenticates only its name. Two machines holding
 valid certificates for one name are indistinguishable to the cell. To

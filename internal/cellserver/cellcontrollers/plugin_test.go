@@ -205,9 +205,11 @@ func electionLease(name string) *coordinationv1.Lease {
 }
 
 // with returns a copy of obj changed by f.
-func with[T runtime.Object](obj T, f func(T)) T {
+func with[T runtime.Object](obj T, fs ...func(T)) T {
 	c := obj.DeepCopyObject().(T)
-	f(c)
+	for _, f := range fs {
+		f(c)
+	}
 	return c
 }
 

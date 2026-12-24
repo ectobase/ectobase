@@ -26,6 +26,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
@@ -99,6 +100,25 @@ var _ = Describe("hostwatch", func() {
 		return inst
 	}
 
+	copyMeta := func(inst *runtimev1alpha1.MachineInstance, name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: inst.Spec.HostRef.Name},
+			Annotations: testenv.HostUIDAnnotation(inst),
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
+				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}}
+	}
+	// newVolumeCopy creates the grant copy of inst's volume, as newGrantCopies does.
+	newVolumeCopy := func(inst *runtimev1alpha1.MachineInstance, volume string) *runtimev1alpha1.VolumeAttachment {
+		va := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: copyMeta(inst, inst.Name+"."+volume),
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{
+				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: volume}, InstanceName: inst.Name, InstanceUID: inst.UID,
+				Volume: volume, Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
+			},
+		}
+		Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed()) // held with its label
+		return va
+	}
+
 	// newGrantCopies creates inst's network and volume grant copies, held by
 	// the computelet's finalizer, controlled by inst and labelled with its
 	// host, as the binding controller labels them: a computelet holds only
@@ -106,27 +126,14 @@ var _ = Describe("hostwatch", func() {
 	// on a gone Host finds a grant's host by that label (cell-controllers
 	// spec §5.4).
 	newGrantCopies := func(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.NetworkAttachment, *runtimev1alpha1.VolumeAttachment) {
-		copyMeta := func(name string) metav1.ObjectMeta {
-			return metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: inst.Spec.HostRef.Name},
-				Annotations: testenv.HostUIDAnnotation(inst),
-				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
-					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}}
-		}
 		na := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: copyMeta(inst.Name + ".eth0"),
+			ObjectMeta: copyMeta(inst, inst.Name+".eth0"),
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 			},
 		}
-		va := &runtimev1alpha1.VolumeAttachment{
-			ObjectMeta: copyMeta(inst.Name + ".data"),
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{
-				VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "data"}, InstanceName: inst.Name, InstanceUID: inst.UID,
-				Volume: "data", Epoch: 3, Mode: runtimev1alpha1.GrantModeActive,
-			},
-		}
 		Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
-		Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed()) // held with its label
+		va := newVolumeCopy(inst, "data")
 		hold(na)
 		return na, va
 	}
@@ -160,6 +167,30 @@ var _ = Describe("hostwatch", func() {
 		live := obj.DeepCopyObject().(client.Object)
 		g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(obj), live)).To(Succeed())
 		return live.GetFinalizers()
+	}
+	// released: nobody holds obj any more.
+	released := func(g Gomega, obj client.Object) {
+		live := obj.DeepCopyObject().(client.Object)
+		if err := pool.Get(ctx, client.ObjectKeyFromObject(obj), live); !apierrors.IsNotFound(err) {
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(live.GetFinalizers()).To(BeEmpty(), "%s released", obj.GetName())
+		}
+	}
+	// brokerReleases: inst and its network grant copy na stay held for a gone host,
+	// until the broker finds central's grant gone, and drops the hold of na.
+	brokerReleases := func(inst *runtimev1alpha1.MachineInstance, na *runtimev1alpha1.NetworkAttachment) {
+		GinkgoHelper()
+		Expect(client.IgnoreNotFound(pool.Delete(ctx, na))).To(Succeed())
+		Consistently(func(g Gomega) {
+			for _, obj := range []client.Object{inst, na} {
+				g.Expect(finalizersOf(g, obj)).To(ContainElement(runtimev1alpha1.FinalizerComputelet), "%s: the host never let go of the interface", obj.GetName())
+			}
+		}).WithTimeout(time.Second).Should(Succeed())
+		broker, err := client.New(cellEnv.BrokerConfig(), client.Options{Scheme: testenv.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		live := &runtimev1alpha1.NetworkAttachment{}
+		Expect(pool.Get(ctx, client.ObjectKeyFromObject(na), live)).To(Succeed())
+		Expect(applyutil.DropFinalizer(ctx, broker, pool, live, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
 	}
 
 	BeforeEach(func() {
@@ -364,9 +395,12 @@ var _ = Describe("hostwatch", func() {
 			// The suite's hostwatch may see the name absent between the delete
 			// and the create: either message names what was lost.
 			g.Expect(c.Message).To(Or(And(ContainSubstring(string(oldUID)), ContainSubstring(string(newUID))), ContainSubstring("Host absent")))
-			for _, obj := range []client.Object{old, na, va} {
-				g.Expect(finalizersOf(g, obj)).To(BeEmpty(), "%s released", obj.GetName())
-			}
+			released(g, va)
+		}).Should(Succeed())
+		brokerReleases(old, na)
+		Eventually(func(g Gomega) {
+			released(g, old)
+			released(g, na)
 		}).Should(Succeed())
 
 		By("the new incarnation taking a copy while the old one's is still bound")
@@ -429,9 +463,10 @@ var _ = Describe("hostwatch", func() {
 
 		By("deleting the Host, the operator's signal that it is gone")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key(va.Name), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		brokerReleases(inst, na)
 		Eventually(pool.Get).WithArguments(ctx, key(inst.Name), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(pool.Get).WithArguments(ctx, key(na.Name), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		Eventually(pool.Get).WithArguments(ctx, key(va.Name), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
 	It("declares nothing Lost while the cell has no CellConfiguration, and looks again", func() {
@@ -500,9 +535,12 @@ var _ = Describe("hostwatch", func() {
 			c, _ := recoveryOf(g, inst.Name)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
-			for _, obj := range []client.Object{inst, na, va} {
-				g.Expect(finalizersOf(g, obj)).To(BeEmpty(), "%s: the computelet's hold is released", obj.GetName())
-			}
+			released(g, va)
+		}).Should(Succeed())
+		brokerReleases(inst, na)
+		Eventually(func(g Gomega) {
+			released(g, inst)
+			released(g, na)
 		}).Should(Succeed())
 	})
 
@@ -677,6 +715,8 @@ var _ = Describe("hostwatch", func() {
 
 		By("deleting the Host")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: gone}})).To(Succeed())
+		Eventually(finalizersOf).WithArguments(va).Should(ConsistOf(otherHold))
+		brokerReleases(inst, na)
 		for _, obj := range []client.Object{inst, na, va} {
 			Eventually(finalizersOf).WithArguments(obj).Should(ConsistOf(otherHold), "%s: only the computelet's hold is released", obj.GetName())
 		}
@@ -861,20 +901,9 @@ var _ = Describe("hostwatch", func() {
 		h := newHost("s")
 		renew(h, 0, 40)
 		inst := newCopy("web.e1", h)
-		na, va := newGrantCopies(inst)
-		By("a held network grant copy the cell refuses to release, as not this Host's")
-		stray := &runtimev1alpha1.NetworkAttachment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: inst.Name + ".eth1", Labels: map[string]string{runtimev1alpha1.LabelHost: h},
-				Annotations: testenv.HostUIDAnnotation(inst),
-				OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
-					Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{
-				ClassName: "evpn", InstanceName: inst.Name, InstanceUID: inst.UID, Interface: "eth1", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "evpn", UID: "plugin-uid"}, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
-			},
-		}
-		// Labelled once its owner's entry holds its slot (G-label).
-		Expect(testenv.CreateGrant(ctx, pool, stray)).To(Succeed())
-		hold(stray)
+		va := newVolumeCopy(inst, "data")
+		By("a held grant copy the cell refuses to release, as not this Host's")
+		stray := newVolumeCopy(inst, "stray")
 
 		// A hostwatch that sees the Host gone (the suite's own does not: the
 		// Host is there; a copy can no longer be held without naming its host,
@@ -882,20 +911,20 @@ var _ = Describe("hostwatch", func() {
 		// A 403 that does not say the copy is not this Host's to release is
 		// retried, as any failure (B7.4b review, I3): its instance stays held.
 		plain := &failingRelease{Client: pool, goneHost: h, grant: stray.Name, times: 1000,
-			answer: apierrors.NewForbidden(runtimev1alpha1.Resource("networkattachments"), stray.Name, errors.New("refused for another reason"))}
+			answer: apierrors.NewForbidden(runtimev1alpha1.Resource("volumeattachments"), stray.Name, errors.New("refused for another reason"))}
 		r := &hostwatch.Reconciler{Client: plain, APIReader: plain, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).To(HaveOccurred(), "a refusal of no known cause is retried")
 		Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "its instance stays held until then")
 
 		// The cell says so with the cause refusal.CauseHoldNotReleasable.
-		notHis := apierrors.NewForbidden(runtimev1alpha1.Resource("networkattachments"), stray.Name, errors.New("not this Host's to release"))
+		notHis := apierrors.NewForbidden(runtimev1alpha1.Resource("volumeattachments"), stray.Name, errors.New("not this Host's to release"))
 		notHis.ErrStatus.Details.Causes = append(notHis.ErrStatus.Details.Causes, metav1.StatusCause{Type: refusal.CauseHoldNotReleasable})
 		refuse := &failingRelease{Client: pool, goneHost: h, grant: stray.Name, times: 1000, answer: notHis}
 		r = &hostwatch.Reconciler{Client: refuse, APIReader: refuse, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred(), "a copy the cell will not release is skipped")
-		for _, obj := range []client.Object{inst, na, va} {
+		for _, obj := range []client.Object{inst, va} {
 			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s released", obj.GetName())
 		}
 		Expect(finalizersOf(Default, stray)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "left for the operator")
@@ -998,9 +1027,12 @@ var _ = Describe("hostwatch", func() {
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
 		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 		Expect(err).NotTo(HaveOccurred())
-		for _, obj := range []client.Object{inst, na, va} {
-			Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s: the computelet's hold is released", obj.GetName())
-		}
+		released(Default, va)
+		brokerReleases(inst, na)
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+		Expect(err).NotTo(HaveOccurred())
+		released(Default, inst)
+		released(Default, na)
 	})
 
 	// The cell answers a release it cannot decide on now (its election
@@ -1013,25 +1045,25 @@ var _ = Describe("hostwatch", func() {
 	}{
 		{"an unreadable election Lease", fencingtoken.Retry(errors.New("the cell could not read the election Lease: retry later"))},
 		{"an expired election Lease", fencingtoken.Retry(fmt.Errorf("%w at 12:00", fencingtoken.ErrExpired))},
-		{"a stale token", fencingtoken.Refusal(runtimev1alpha1.Resource("networkattachments"), "web.e1.eth0",
+		{"a stale token", fencingtoken.Refusal(runtimev1alpha1.Resource("volumeattachments"), "web.e1.data",
 			fmt.Errorf("%w: the election Lease is held by %q since transition %d", fencingtoken.ErrStale, "other", 3))},
 	} {
 		It("retries a grant copy's release the cell answers with "+tc.name+", and keeps the instance held until it went", func() {
 			h := newHost("f")
 			inst := newCopy("web.e1", h)
-			na, va := newGrantCopies(inst)
+			va, other := newVolumeCopy(inst, "data"), newVolumeCopy(inst, "other")
 			// A hostwatch that sees the Host gone (the suite's own does not:
-			// the Host is there) and whose first release of na the cell answers so.
-			failing := &failingRelease{Client: pool, goneHost: h, grant: na.Name, answer: tc.answer, times: 1}
+			// the Host is there) and whose first release of va the cell answers so.
+			failing := &failingRelease{Client: pool, goneHost: h, grant: va.Name, answer: tc.answer, times: 1}
 			r := &hostwatch.Reconciler{Client: failing, APIReader: failing, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).To(HaveOccurred(), "the release is retried")
-			Expect(finalizersOf(Default, na)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
+			Expect(finalizersOf(Default, va)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet))
 			Expect(finalizersOf(Default, inst)).To(ConsistOf(runtimev1alpha1.FinalizerComputelet),
 				"the instance stays held, so its grant copies are found again")
 			_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
 			Expect(err).NotTo(HaveOccurred())
-			for _, obj := range []client.Object{inst, na, va} {
+			for _, obj := range []client.Object{inst, va, other} {
 				Expect(finalizersOf(Default, obj)).To(BeEmpty(), "%s released once the cell answers", obj.GetName())
 			}
 		})

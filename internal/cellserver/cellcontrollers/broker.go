@@ -4,6 +4,7 @@
 package cellcontrollers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
 )
 
@@ -49,10 +51,11 @@ var copyResources = []string{"machineinstances", "networkattachments", "volumeat
 // host label, the rejected-hosts annotation), a volume grant copy's
 // release statements, the finalizers but its own on a volume grant
 // copy, an instance copy's status and a network grant's status.binding are
-// others'. Of an assignment's copy it writes status.delegation.phase, never
-// the cell's record beside it (status.execution); and of the cell's own
-// executions, their grants and Fences nothing.
-func (p *Plugin) broker(a admission.Attributes) error {
+// others', but it releases a network grant copy whose host is gone. Of an
+// assignment's copy it writes status.delegation.phase, never the cell's record
+// beside it (status.execution); and of the cell's own executions, their grants
+// and Fences nothing.
+func (p *Plugin) broker(ctx context.Context, a admission.Attributes) error {
 	if a.GetOperation() == admission.Delete {
 		if a.GetSubresource() == "" && slices.Contains(copyResources, a.GetResource().Resource) {
 			return notTheCells(a.GetOldObject())
@@ -72,7 +75,7 @@ func (p *Plugin) broker(a admission.Attributes) error {
 	case *runtimeapi.MachineInstance:
 		return brokerInstance(a, cur)
 	case *runtimeapi.NetworkAttachment:
-		return brokerNetworkGrant(a, cur)
+		return p.brokerNetworkGrant(ctx, a, cur)
 	case *runtimeapi.VolumeAttachment:
 		return brokerVolumeGrant(a, cur)
 	case *runtimeapi.CellIdentity:
@@ -143,7 +146,7 @@ func brokerInstance(a admission.Attributes, cur *runtimeapi.MachineInstance) err
 		[]string{runtimev1alpha1.LabelHost}, []string{runtimev1alpha1.AnnotationRejectedHosts}))
 }
 
-func brokerNetworkGrant(a admission.Attributes, cur *runtimeapi.NetworkAttachment) error {
+func (p *Plugin) brokerNetworkGrant(ctx context.Context, a admission.Attributes, cur *runtimeapi.NetworkAttachment) error {
 	old, _ := a.GetOldObject().(*runtimeapi.NetworkAttachment)
 	created := old == nil
 	if created {
@@ -151,6 +154,13 @@ func brokerNetworkGrant(a admission.Attributes, cur *runtimeapi.NetworkAttachmen
 			return errNoHostLabel
 		}
 		old = &runtimeapi.NetworkAttachment{ObjectMeta: fieldallow.CreatedMeta(cur)}
+	} else if a.GetSubresource() == "" && releases(old, cur) {
+		if old.DeletionTimestamp == nil {
+			return refusal.WithCause(refusal.CauseHoldNotReleasable, fmt.Errorf("network grant copy %s is not being deleted: it stays held", old.Name))
+		}
+		// Its host is gone and never let go of the interface. That central's grant is
+		// gone, which it waits for, the cell cannot see (broker.releaseLostCopies).
+		return p.release(ctx, "the broker", old, cur, grantHost(old), func() runtime.Object { return withFinalizers(old.DeepCopy(), cur) })
 	}
 	want := old.DeepCopy()
 	var paths []fieldpath.Path
@@ -167,7 +177,7 @@ func brokerNetworkGrant(a admission.Attributes, cur *runtimeapi.NetworkAttachmen
 		paths = append(paths, fieldPaths("status", networkStatusFields)...)
 	}
 	if err := same(want, cur, "the broker changes a network grant copy's spec, labels but the host label, annotations but host-uid, "+
-		"owner references and its status but status.binding, never its finalizers"); err != nil {
+		"owner references and its status but status.binding, and of its finalizers only a gone host's"); err != nil {
 		return err
 	}
 	return ownership("the broker", old, cur, paths)

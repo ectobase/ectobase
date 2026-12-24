@@ -6,6 +6,7 @@ package hvadmission
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -230,6 +231,38 @@ func TestInstanceBinding(t *testing.T) {
 	} {
 		if err := validate(testPlugin(), tt.a); (err == nil) != tt.ok {
 			t.Errorf("%s: %v, want admitted=%v", tt.name, err, tt.ok)
+		}
+	}
+}
+
+// TestAnAdminLeavesALostHostsNetworkHold: a cell admin takes the computelet's hold off
+// a network grant while the host is there, and not once it is gone, replaced or Lost:
+// it is then the only sign that the host never let go of the interface. The refusal
+// says what to do instead.
+func TestAnAdminLeavesALostHostsNetworkHold(t *testing.T) {
+	admin := &user.DefaultInfo{Name: "op", Groups: []string{policy.GroupCellAdmins, user.AllAuthenticated}}
+	grant := labelled("a", "u1")
+	grant.Name, grant.Labels[runtimev1alpha1.LabelMachine], grant.Labels[runtimev1alpha1.LabelEpoch] = "web.e1.eth0", "web", "1"
+	held := grant.DeepCopy()
+	held.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	there := &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: hostUID("a")}}
+	replaced, lost := there.DeepCopy(), there.DeepCopy()
+	replaced.UID = "another"
+	lost.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue}}
+	for name, tt := range map[string]struct {
+		host *runtimeapi.Host
+		err  error
+		ok   bool
+	}{
+		"there": {host: there, ok: true}, "gone": {}, "replaced": {host: replaced}, "Lost": {host: lost}, "unreadable": {host: there, err: errors.New("etcd down")},
+	} {
+		p := New(Options{Host: func(context.Context, string) (*runtimeapi.Host, error) { return tt.host, tt.err }})
+		err := validate(p, attrs(admin, admission.Update, "", grant, held))
+		if (err == nil) != tt.ok {
+			t.Errorf("a host that is %s: %v, want admitted=%v", name, err, tt.ok)
+		}
+		if err != nil && tt.err == nil && (!strings.Contains(err.Error(), "web.e1.eth0") || !strings.Contains(err.Error(), "compute.ectobase.dev/recover")) {
+			t.Errorf("a host that is %s: the refusal does not say what to do: %v", name, err)
 		}
 	}
 }

@@ -164,9 +164,10 @@ down for 4.1 s.
   `hostFencing: NotRequired`, a lost host that still runs may use the same
   MAC and IP address as the recovered Machine
   ([Host fencing at the network](deployment.md#host-fencing-at-the-network)).
-- **evpn fences the control plane, not the data plane.** A Fence
-  withdraws routes, but a lost host can still send VXLAN frames to MACs it
-  knows (there are no underlay ACLs), and a stale route can stay at the
+- **evpn cuts a lost host off at the other hosts, not at itself.** After a
+  Fence, every host that follows the fabric drops the frames of the fenced
+  holder. A host that is itself cut off from its route reflectors keeps the
+  state it had until it is back, and a stale route can stay at the
   reflectors for up to 30 s after a leader handover (the evpn provider's
   operations guide, *Known gaps*).
 - **Core does not check a network binding against its host.** It passes the

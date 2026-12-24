@@ -5,6 +5,7 @@ package cell_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -250,12 +251,25 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 
 		By("the operator deleting the Host, the trusted trigger")
 		Expect(admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
-		Expect(release(ctx, na.DeepCopy())).To(Succeed())
 		Expect(release(ctx, inst.DeepCopy())).To(Succeed())
 		Expect(finalizersOf(ctx, inst)).To(BeEmpty())
+
+		By("the broker alone releasing the copy of a network grant, once that is deleted: the host never let go of the interface")
+		Expect(refusedByAdmission(release(ctx, na.DeepCopy()))).To(BeTrue(), "by the controller manager")
+		brokerReleases := func() error {
+			return applyutil.DropFinalizer(ctx, broker, broker, na.DeepCopy(), runtimev1alpha1.FinalizerComputelet)
+		}
+		Expect(refusedByAdmission(brokerReleases())).To(BeTrue(), "while it is not being deleted")
+		const kept = "test.ectobase.dev/hold"
+		Expect(admin.Patch(ctx, na.DeepCopy(), client.RawPatch(types.JSONPatchType, fmt.Appendf(nil, `[{"op":"add","path":"/metadata/finalizers/-","value":%q}]`, kept)))).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) error {
+			return client.IgnoreNotFound(applyutil.DropFinalizer(ctx, admin, admin, na.DeepCopy(), kept))
+		})
+		Expect(broker.Delete(ctx, na.DeepCopy())).To(Succeed())
+		Expect(brokerReleases()).To(Succeed())
 		gotNA := &runtimev1alpha1.NetworkAttachment{}
 		Expect(admin.Get(ctx, client.ObjectKeyFromObject(na), gotNA)).To(Succeed())
-		Expect(gotNA.Finalizers).To(BeEmpty())
+		Expect(gotNA.Finalizers).To(ConsistOf(kept))
 		Expect(gotNA.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h), "the release changes nothing else")
 	})
 })

@@ -7,16 +7,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/authentication/user"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 )
 
 // bindingTransitions keeps, for every writer (the broker, the host
@@ -71,6 +76,9 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 			if err := grantTransition(old, cur); err != nil {
 				return err
 			}
+			if err := p.adminRelease(ctx, a.GetUserInfo(), old, cur); err != nil {
+				return err
+			}
 			return p.grantLabel(ctx, old, cur)
 		}
 		return p.grantLabel(ctx, nil, cur)
@@ -94,6 +102,33 @@ func (p *Plugin) bindingTransitions(ctx context.Context, a admission.Attributes)
 		return p.grantLabel(ctx, nil, cur)
 	}
 	return nil
+}
+
+// adminRelease: a cell admin takes the computelet's hold off a network grant only
+// while its host is there and not Lost: that host's computelet asks for it if it
+// cannot detach the interface (a plugin that is gone). Of a host that is gone or Lost
+// the hold is the only sign that it never let go of the interface. Without it, central
+// or the cell would give the interface to the next epoch with no Fence. Who releases
+// it then is cellcontrollers' (broker.releaseLostCopies, hostwatch.releaseCopies). The
+// Host is read from etcd, and compared by its UID: another one may have its name.
+func (p *Plugin) adminRelease(ctx context.Context, u user.Info, old, cur *runtimeapi.NetworkAttachment) error {
+	if !binding.Holds(old) || binding.Holds(cur) || !slices.Contains(u.GetGroups(), policy.GroupCellAdmins) {
+		return nil
+	}
+	host := grantHost(old)
+	if p.o.Host == nil {
+		return errors.New("the cell cannot read Hosts: no release of a network grant")
+	}
+	h, err := p.o.Host(ctx, host.Name)
+	if err != nil {
+		return refusal.ReadFailed("host "+host.Name+" (the release of a network grant)", err)
+	}
+	if h != nil && h.UID == host.UID && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
+		return nil
+	}
+	return fmt.Errorf("network grant %s of epoch %s stays held for host %s (%s), which is gone or Lost and never let go of the interface: have it cut off instead, "+
+		"by annotating the Machine %s in central with %s=<its epoch there>, and the hold goes once the Fence is Complete",
+		old.Name, old.Labels[runtimev1alpha1.LabelEpoch], host.Name, host.UID, old.Labels[runtimev1alpha1.LabelMachine], computev1alpha1.AnnotationRecover)
 }
 
 // errUnheld: a volume grant copy is labelled for a host only as it is held for it.

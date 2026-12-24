@@ -562,6 +562,9 @@ func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instan
 	if err := r.settleVolumeCopies(ctx, namespace, instance); err != nil {
 		return err
 	}
+	if err := r.releaseLostCopies(ctx, namespace, instance); err != nil {
+		return err
+	}
 	nets := &runtimev1alpha1.NetworkAttachmentList{}
 	if err := r.Central.List(ctx, nets, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("listing central network attachments: %w", err)
@@ -629,6 +632,49 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 	}
 	if err := applyutil.DropFinalizer(ctx, r.Central, r.CentralReader, original, runtimev1alpha1.FinalizerBroker); err != nil {
 		return fmt.Errorf("releasing central grant %s: %w", original.GetName(), err)
+	}
+	return nil
+}
+
+// releaseLostCopies drops the computelet's hold on the network grant copies of the
+// instance named instance that are being deleted, whose Host incarnation is gone and
+// whose central original is gone too. Until then that hold keeps the copy, and the
+// copy central's grant: nobody but the host can say that it let go of the interface,
+// so central has to have it cut off (M5 contracts, 13.17). That the original is gone
+// is no proof that it was cut off: central may have been restored from before the
+// grant. It need not be one. Central never reads a copy to decide, so dropping it
+// gives the interface to nobody, and what bars another holder is its provider's own
+// record. Only an answer of central counts, never a failed read or the cache. The
+// cache suggests that the Host is gone; the cell admits the release by a read of its
+// own.
+func (r *Reconciler) releaseLostCopies(ctx context.Context, namespace, instance string) error {
+	copies := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.Pool.List(ctx, copies, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("listing network attachment copies: %w", err)
+	}
+	for i := range copies.Items {
+		na := &copies.Items[i]
+		host, uid := na.Labels[runtimev1alpha1.LabelHost], na.Annotations[runtimev1alpha1.AnnotationHostUID]
+		if na.Spec.InstanceName != instance || na.DeletionTimestamp.IsZero() || assignmentOf(na) != nil || host == "" ||
+			!controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
+			continue
+		}
+		h, err := getOrNil(ctx, r.Pool, client.ObjectKey{Name: host}, &runtimev1alpha1.Host{})
+		if err != nil {
+			return fmt.Errorf("reading host %s: %w", host, err)
+		}
+		if h != nil && string(h.UID) == uid {
+			continue // it lets go itself
+		}
+		if gone, err := r.originalGone(ctx, na, &runtimev1alpha1.NetworkAttachment{}); err != nil {
+			return err
+		} else if !gone {
+			continue
+		}
+		if err := applyutil.DropFinalizer(ctx, r.Pool, r.PoolReader, na, runtimev1alpha1.FinalizerComputelet); err != nil {
+			return fmt.Errorf("releasing the copy %s, held for the gone host %s: %w", na.Name, host, err)
+		}
+		log.FromContext(ctx).Info("released a network grant copy of a gone host: central's grant is gone", "grant", na.Name, "host", host)
 	}
 	return nil
 }
@@ -894,9 +940,9 @@ func (r *Reconciler) originalGone(ctx context.Context, copied, original client.O
 // adds no foregroundDeletion or orphan finalizer either, so no deletion
 // waits for a collector; see cellserver.noGarbageCollector.) A grant copy
 // whose instance copy is gone, or was re-created under another UID, is no
-// longer visible to the host that holds it: if that host still holds its
-// computelet finalizer, only hostwatch's forced release frees it (plan B,
-// M6).
+// longer visible to the host that holds it. If that host still holds it and is
+// gone, a volume's is released by the hostwatch and a network's by the broker
+// (releaseLostCopies).
 func (r *Reconciler) deleteReplica(ctx context.Context, replica *runtimev1alpha1.MachineInstance) error {
 	deleteCopy := func(ctx context.Context, copied, _ client.Object) error {
 		return r.deleteGrantCopy(ctx, copied)

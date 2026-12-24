@@ -21,7 +21,7 @@ import (
 // TestBroker: the broker delivers unbound copies and owns their delivered
 // fields (cell-controllers spec §5.4, plan B D-B3).
 func TestBroker(t *testing.T) {
-	p := testPlugin(nil)
+	p := testPlugin(hosts{"lost": lostHost("lost")})
 	inst := instance()
 	b := bound("a")
 	identity := &runtimeapi.CellIdentity{ObjectMeta: metav1.ObjectMeta{Name: "local", UID: "ci"},
@@ -120,6 +120,12 @@ func TestBroker(t *testing.T) {
 		{"add the computelet's finalizer to a grant copy", update(broker, "", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 		}), netGrant("a")), false},
+		{"release a network grant copy of a gone Host", update(broker, "", with(netGrant("gone"), leaving, released), with(netGrant("gone"), leaving, holding)), true},
+		{"release one that is not being deleted", update(broker, "", with(netGrant("gone"), released), with(netGrant("gone"), holding)), false},
+		{"release a network grant copy of a Lost Host", update(broker, "", with(netGrant("lost"), leaving, released), with(netGrant("lost"), leaving, holding)), false},
+		{"release a network grant copy of a gone Host, and unlabel it", update(broker, "", with(netGrant(""), leaving, released), with(netGrant("gone"), leaving, holding)), false},
+		{"release a network grant of the cell's own", update(broker, "", with(withdrawn("gone"), released), with(withdrawn("gone"), holding)), false},
+		{"release a volume grant copy of a gone Host", update(broker, "", with(volGrant("gone"), released), with(volGrant("gone"), holding)), false},
 		{"remove the computelet's finalizer from a grant copy", update(broker, "", volGrant("a"), with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
 			g.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 		})), false},
