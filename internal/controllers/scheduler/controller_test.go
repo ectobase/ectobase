@@ -219,14 +219,12 @@ var _ = Describe("scheduler", func() {
 		newMachine("two", "eth0")
 		Eventually(scheduledReason).WithArguments("two.e1").Should(Equal(runtimev1alpha1.ReasonUnschedulable))
 
-		By("deleting the first Machine and, as envtest runs no garbage collector, its instance")
+		By("deleting the first Machine and, as the suite runs no lifecycle controller to release its epoch, its instance")
 		Expect(k8sClient.Delete(ctx, one)).To(Succeed())
-		Eventually(func() bool {
-			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(one), &computev1alpha1.Machine{}))
-		}).Should(BeTrue())
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("one.e1"), inst)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, inst)).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("one.e1"), inst).Should(Satisfy(apierrors.IsNotFound), "with its grants")
 
 		By("the waiting instance being placed without any cell change")
 		Eventually(instanceCell).WithArguments("two.e1").Should(Equal(cellName("a")))
