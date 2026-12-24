@@ -250,12 +250,15 @@ var _ = Describe("instance reconciler", func() {
 		va := &runtimev1alpha1.VolumeAttachment{}
 		Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
 		Expect(pool.Delete(ctx, va)).To(Succeed())
+		Expect(pool.Get(ctx, key("web.root"), va)).To(Succeed())
+		va.Finalizers = nil // no host took it
+		Expect(pool.Update(ctx, va)).To(Succeed())
 		replaced := &runtimev1alpha1.VolumeAttachment{
 			ObjectMeta: metav1.ObjectMeta{Namespace: va.Namespace, Name: va.Name, Labels: va.Labels, Annotations: va.Annotations, OwnerReferences: va.OwnerReferences},
 			Spec:       va.Spec,
 		}
 		replaced.Spec.Epoch = 7
-		Expect(pool.Create(ctx, replaced)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, replaced)).To(Succeed())
 		replaced.Status = va.Status
 		Expect(pool.Status().Update(ctx, replaced)).To(Succeed())
 
@@ -709,9 +712,10 @@ var _ = Describe("instance reconciler", func() {
 
 		Expect(pool.Delete(ctx, inst)).To(Succeed())
 		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
-		// Its grant copy carries an attachment id, so release detaches it
-		// anyway: an extra Detach is safe, a missed one leaks.
-		Expect(h.calls.methods()).To(HaveEach(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName))
+		// Its grant copies carry attachment ids, so release detaches and
+		// unstages them anyway: an extra Detach is safe, a missed one leaks, and
+		// the volume's holder ends only with its plugin's word.
+		Expect(h.calls.methods()).To(HaveEach(BeElementOf(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName, volumepluginv1alpha1.VolumePlugin_Unstage_FullMethodName)))
 		Expect(h.machineCount()).To(BeZero())
 		Expect(h.network.AttachmentIDs()).To(BeEmpty())
 	})

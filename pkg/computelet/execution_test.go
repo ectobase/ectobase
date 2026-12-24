@@ -411,7 +411,7 @@ func TestATerminatedMachineAcquiresNothing(t *testing.T) {
 		"an Active instance": {func(t *testing.T) *harness {
 			return newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 		}, "ci-web"},
-		"an execution": {newExecution, "pool-web"},
+		"an execution": {func(t *testing.T) *harness { return newExecution(t) }, "pool-web"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := tc.start(t)
