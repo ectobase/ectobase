@@ -25,6 +25,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
 	"github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/sim/wire"
@@ -44,6 +45,7 @@ type host struct {
 	socketDir  string
 
 	machines    *fake.MachineRuntime
+	runs        *runs
 	stopServers []func()
 	run         *computeletRun
 }
@@ -87,12 +89,12 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 // recover its Machines.
 func (h *host) boot() {
 	h.options.BootID = string(uuid.NewUUID())
-	h.machines = fake.NewMachineRuntime()
+	h.machines, h.runs = fake.NewMachineRuntime(), &runs{}
 	network := fake.NewNetworkPlugin()
 	network.Provider, network.Node = networkPlugin, h.name
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
-		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register),
+		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.UnaryInterceptor(h.runs.see)),
 		serve(filepath.Join(plugins, wire.NetworkSocket), network.Register),
 		serve(filepath.Join(plugins, wire.VolumeSocket), h.newVolumes().Register),
 	}
@@ -105,10 +107,43 @@ func (h *host) shutDown() {
 	h.stopServers = nil
 }
 
-func serve(path string, register func(*grpc.Server)) (stop func()) {
+// runs are the machines that a host's runtime was asked to run since the host's last
+// boot, in order, whatever it answered: what is not among them ran at no time.
+type runs struct {
+	mu  sync.Mutex
+	all []wire.Run
+}
+
+func (r *runs) see(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+	var ref *machinev1alpha1.MachineRef
+	switch req := req.(type) {
+	case *machinev1alpha1.CreateMachineRequest:
+		ref = req.GetRef()
+	case *machinev1alpha1.PrepareMigrationRequest:
+		ref = req.GetRef()
+	case *machinev1alpha1.UpdatePowerRequest:
+		if req.GetPower() == machinev1alpha1.Power_POWER_ON {
+			ref = req.GetRef()
+		}
+	}
+	if ref != nil {
+		r.mu.Lock()
+		r.all = append(r.all, wire.Run{Machine: ref.GetMachineId(), Epoch: ref.GetEpoch()})
+		r.mu.Unlock()
+	}
+	return next(ctx, req)
+}
+
+func (r *runs) list() []wire.Run {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.all)
+}
+
+func serve(path string, register func(*grpc.Server), options ...grpc.ServerOption) (stop func()) {
 	lis, err := socket.Listen("unix://" + path)
 	succeed(err)
-	s := grpc.NewServer()
+	s := grpc.NewServer(options...)
 	register(s)
 	go func() { _ = s.Serve(lis) }()
 	return s.Stop

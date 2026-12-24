@@ -415,7 +415,7 @@ var hostLoss = scenario("host-loss",
 	}, TwoHosts)
 
 var centralDisconnection = scenario("central-disconnection",
-	"Central stops as soon as it began to recover a Machine. VMs run on, the cell's authority runs out and it starts nothing; once central is back, all resumes, the recovery too.",
+	"Central stops as soon as it began to recover a Machine. VMs run on, the cell's authority runs out and it starts nothing, also not on a host that rebooted; once central is back, the VM of that host starts afresh at a new epoch, and the recovery goes on.",
 	func(ctx context.Context, w *world) error {
 		class, err := w.alwaysRecovers(ctx)
 		if err != nil {
@@ -488,42 +488,61 @@ var centralDisconnection = scenario("central-disconnection",
 			return err
 		}
 
-		// The host loses its VM. The cell would start it again, and may not.
-		rebooted := time.Now()
+		// The host loses its VM. That one is over and never starts again: a host has a
+		// new generation after each boot, and what was bound to an earlier one may only
+		// be let go of, since a provider may have blocked it (M5 contracts, 13.17). So
+		// the copy is Terminated, and not waiting for the authority to start: this is
+		// no loss of the recovery, which starts the VM from its volumes at a new
+		// epoch. Only central can give that one, and does once it is back.
+		epoch, rebooted := int64(1), time.Now()
 		if err := h.Reboot(ctx); errors.Is(err, sim.ErrExternal) {
-			leaveOut(ctx, "a VM that the cell may not start again: %v", err)
+			leaveOut(ctx, "a VM whose host rebooted while central is away: %v", err)
 		} else if err != nil {
 			return err
 		} else {
-			if err := w.copyIn(ctx, c, first, "is not started again without authority (Ready is AuthorityUnavailable)", refused); err != nil {
+			epoch = 2
+			if err := w.copyIn(ctx, c, first, "is Terminated: its host has a new generation since it rebooted", func(i *runtimev1alpha1.MachineInstance) bool {
+				return i.Status.State == runtimev1alpha1.InstanceStateTerminated
+			}); err != nil {
 				return err
 			}
-			if err := w.inventory(ctx, c, h.Name(), "without authority, the rebooted host "+h.Name()+" has no VM", rebooted,
-				func(i *runtimev1alpha1.HostInventory) bool { return i.Machines == 0 }); err != nil {
+			none := func(i *runtimev1alpha1.HostInventory) bool { return i.Machines == 0 }
+			for range 3 { // looks one after the other: it stays so
+				if err := w.inventory(ctx, c, h.Name(), "without authority, the rebooted host "+h.Name()+" has no VM", rebooted, none); err != nil {
+					return err
+				}
+				rebooted = time.Now()
+			}
+			// And had none in between.
+			if runs, err := h.Runs(ctx); err != nil {
 				return err
+			} else if len(runs) > 0 {
+				return w.unexpected("without authority, nothing starts on the rebooted host "+h.Name(), fmt.Errorf("its runtime was asked to run %+v", runs), 0)
 			}
 		}
 
 		if err := w.env.Central().Start(ctx); err != nil {
 			return err
 		}
-		if err := w.inventory(ctx, c, h.Name(), "after central is back, "+h.Name()+" runs a VM again", time.Now(),
-			func(i *runtimev1alpha1.HostInventory) bool { return i.Machines >= 1 }); err != nil {
-			return err
-		}
-		if err := w.copyIn(ctx, c, first, "is Running after central is back, and nobody asks to recover it", func(i *runtimev1alpha1.MachineInstance) bool {
-			return running(i) && !meta.IsStatusConditionTrue(i.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
-		}); err != nil {
-			return err
+		if err := w.runs(ctx, steady, epoch); err != nil {
+			return fmt.Errorf("central is back:\n%w", err)
 		}
 		if err := w.recovered(ctx, m, "disk", runtimev1alpha1.FenceReasonHostLost); err != nil {
 			return fmt.Errorf("central was stopped while it recovered the Machine:\n%w", err)
 		}
-		if err := w.runs(ctx, steady, 1); err != nil {
-			return err
-		}
 		if err := w.create(ctx, w.machine("new", []*cell{c}, ofClass(class))); err != nil {
 			return fmt.Errorf("a new Machine, after central is back:\n%w", err)
+		}
+		if epoch == 1 {
+			return w.runs(ctx, steady, 1)
+		}
+		// To the end, nothing asked for the VM of before the reboot.
+		runs, err := h.Runs(ctx)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(runs, sim.Run{Machine: steady.UID, Epoch: 1}) || !slices.Contains(runs, sim.Run{Machine: steady.UID, Epoch: 2}) {
+			return w.unexpected("since it rebooted, the host "+h.Name()+" ran the Machine "+steady.Name+" at epoch 2 and never at epoch 1", fmt.Errorf("its runtime was asked to run %+v", runs), 0)
 		}
 		return nil
 	}, TwoHosts)

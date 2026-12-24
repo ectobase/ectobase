@@ -104,6 +104,37 @@ func TestPowerOnWithoutAuthority(t *testing.T) {
 	}
 }
 
+// TestAMachineThatIsGoneIsNotMadeAgainWithoutAuthority: a copy that ran and whose
+// machine its runtime has no more, under the same generation of the host, is
+// started again like a new one: with authority only.
+func TestAMachineThatIsGoneIsNotMadeAgainWithoutAuthority(t *testing.T) {
+	ran := func(i *runtimev1alpha1.MachineInstance) {
+		i.Status.Host, i.Status.State = "host-1", runtimev1alpha1.InstanceStateRunning
+	}
+	h := newHarness(t, boundInstance(ran), boundGrant(withFinalizer))
+	h.running(t)
+	h.reconcileOK(t)
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonReady {
+		t.Fatalf("Ready reason %q, want the machine running", got)
+	}
+	ref, err := MachineRef(boundInstance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.machineC.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: ref}); err != nil {
+		t.Fatal(err)
+	}
+	h.setAuthority(nil)
+	before := h.calls.count(createMachine)
+	h.reconcileOK(t)
+	if n := h.calls.count(createMachine) - before; n != 0 {
+		t.Errorf("%d CreateMachine calls without authority, want none", n)
+	}
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonAuthorityUnavailable {
+		t.Errorf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonAuthorityUnavailable)
+	}
+}
+
 // TestKeepingAndCleanupNeedNoAuthority: adopting a running machine,
 // powering one off and deleting a copy's machine all go on without
 // authority: only new execution needs it.

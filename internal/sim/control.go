@@ -106,11 +106,24 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 		cancel()
 	}()
 	answer := wire.Status{}
-	if err := e.act(ctx, r); err != nil {
+	if r.Do == wire.HostRuns {
+		answer = e.runs(r.Name)
+	} else if err := e.act(ctx, r); err != nil {
 		answer.Error = err.Error()
 	}
 	e.log.Info("fault", "do", r.Do, "name", r.Name, "error", answer.Error)
 	_ = json.NewEncoder(conn).Encode(answer)
+}
+
+// runs answers wire.HostRuns.
+func (e *environment) runs(name string) wire.Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h, ok := e.hosts[name]
+	if !ok {
+		return wire.Status{Error: fmt.Sprintf("no host %q", name)}
+	}
+	return wire.Status{Runs: h.runs.list()}
 }
 
 // act does what r asks. An error that it finds before it changes anything is

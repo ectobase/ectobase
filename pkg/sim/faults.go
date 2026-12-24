@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/ectobase/ectobase/internal/sim/wire"
 )
 
@@ -75,6 +77,28 @@ func (h *Host) LoseAnswers(ctx context.Context, method string, n int) error {
 // whatever call. Start waits for that.
 func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostCrashAt, Name: h.name, Point: string(point)})
+}
+
+// Run is a machine that a host's runtime was asked to run.
+type Run struct {
+	// Machine is the UID of the Machine.
+	Machine types.UID
+	Epoch   int64
+}
+
+// Runs returns each machine that the host's runtime was asked to run since the host's
+// last boot, in order and with repeats, whatever it answered. So one that is not among
+// them did not run there, not even for a moment that the APIs do not show.
+func (h *Host) Runs(ctx context.Context) ([]Run, error) {
+	answer, err := h.env.query(ctx, wire.Request{Do: wire.HostRuns, Name: h.name})
+	if err != nil {
+		return nil, err
+	}
+	runs := make([]Run, 0, len(answer.Runs))
+	for _, r := range answer.Runs {
+		runs = append(runs, Run{Machine: types.UID(r.Machine), Epoch: r.Epoch})
+	}
+	return runs, nil
 }
 
 func (h *Host) ask(ctx context.Context, do string) error {
@@ -164,12 +188,18 @@ func Attach(dir string) (*Env, error) {
 	return e, nil
 }
 
-// ask sends r to the simulator and waits for its answer.
+// ask is query for a request that is answered with no more than its success.
 func (e *Env) ask(ctx context.Context, r wire.Request) error {
+	_, err := e.query(ctx, r)
+	return err
+}
+
+// query sends r to the simulator and waits for its answer.
+func (e *Env) query(ctx context.Context, r wire.Request) (wire.Status, error) {
 	what := strings.TrimSpace(r.Do + " " + r.Name)
 	conn, err := e.dial(ctx)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return wire.Status{}, fmt.Errorf("%s: %w", what, err)
 	}
 	defer func() { _ = conn.Close() }()
 	// The simulator sees the end of the connection and gives up.
@@ -181,15 +211,15 @@ func (e *Env) ask(ctx context.Context, r wire.Request) error {
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return fmt.Errorf("%s: %w", what, context.Cause(ctx))
+		return wire.Status{}, fmt.Errorf("%s: %w", what, context.Cause(ctx))
 	case err != nil:
-		return fmt.Errorf("%s: the simulator does not answer: %w", what, err)
+		return wire.Status{}, fmt.Errorf("%s: the simulator does not answer: %w", what, err)
 	case answer.External:
-		return fmt.Errorf("%s: %w", what, ErrExternal)
+		return wire.Status{}, fmt.Errorf("%s: %w", what, ErrExternal)
 	case answer.Error != "":
-		return fmt.Errorf("%s: %s", what, answer.Error)
+		return wire.Status{}, fmt.Errorf("%s: %s", what, answer.Error)
 	}
-	return nil
+	return answer, nil
 }
 
 func (e *Env) dial(ctx context.Context) (net.Conn, error) {

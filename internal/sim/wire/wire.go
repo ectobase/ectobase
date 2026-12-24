@@ -89,6 +89,14 @@ type Status struct {
 	// External: the part is not simulated, so it has no faults.
 	External bool   `json:",omitempty"`
 	Cells    []Cell `json:",omitempty"`
+	// Runs answers HostRuns.
+	Runs []Run `json:",omitempty"`
+}
+
+// Run is a machine that a host's runtime was asked to run.
+type Run struct {
+	Machine string // the Machine's UID
+	Epoch   int64
 }
 
 // Cell is a cell and the names of its hosts.
@@ -161,6 +169,7 @@ const (
 	HostReboot      = "host reboot"
 	HostLoseAnswers = "host lose-answers"
 	HostCrashAt     = "host crash-at"
+	HostRuns        = "host runs"
 	CellCut         = "cell cut"
 	CellJoin        = "cell join"
 	CentralStop     = "central stop"
