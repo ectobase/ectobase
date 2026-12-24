@@ -153,6 +153,9 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step | pass | 350,656 | 3 s |
 | `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 169,886 | 3 s |
 | `MCJournalResolutionMachine` | quick | the same for a machine at a runtime that never creates a deleted id again: a delete whose answer may be lost, a restart of the runtime | pass | 618,486 | 11 s |
+| `MCJournalRepeat` | quick | the attach of a machine that runs, repeated at each resync, at a provider promising nothing: a repeat answered, timed out or cut off by a crash, its late copy, the compaction that drops the older entry, a release, a reboot at any step | pass | 15,096 | 1 s |
+| `MCJournalRepeatPromise` | quick | the same at a provider promising safe retry | pass | 23,886 | 1 s |
+| `MCJournalRepeatMachine` | quick | the same for the `CreateMachine` of a machine that runs, at a runtime that may restart | pass | 48,068 | 1 s |
 | `Delegation` | quick | two assignments, each delegated or undelegated, in either cell; every message delayed and repeated, partial delegation and partial revocation | pass | 147,521 | 6 s |
 | `DelegationCell` | quick | one assignment, W = 3, two hosts: two local moves, late writes, a restore of the cell's etcd | pass | 1,474,385 | 42 s |
 | `DelegationVolume` | quick | one assignment, two hosts: subjects recorded, frozen, fenced, released and removed in separate steps, late writes | pass | 1,782,423 | 42 s |
@@ -279,6 +282,10 @@ name the property; the table names the one the configuration checks.
 | `notFoundBarsNothing`: a delete that finds no machine does not bar the id | machine.proto `DeleteMachine`, contracts 13.17 | `MCJournalResolutionMachine` | `NoUnaccountedDevice` fails (the create arrives after it) |
 | `lateCallOutlivesProcess`: a create that timed out reaches the runtime's next process | machine.proto `DeleteMachine` | `MCJournalResolutionMachine` | `NoUnaccountedDevice` fails: a bar in memory is not enough then |
 | `deletesBeforeTheCallEnds`, `lostAnswerResolves`: the computelet deletes while its create still waits, or takes a delete without an answer for one | contracts 13.17 | `MCJournalResolutionMachine` | `NoUnaccountedDevice` fails |
+| `repeatRecordsNothing`: the repeat of an answered attach has no intent on record | [af] §4.19 "Idempotence" | `MCJournalRepeat` | `NoUnaccountedDevice` fails: the computelet crashes during the repeat, whose copy arrives after the release. Safe where the provider promises safe retry, and for a machine, whose delete bars its id |
+| `answeredReplacesUncertain`: an answered entry replaces one without an answer | [af] §4.19 "Retention" | `MCJournalRepeat` | `NoUnaccountedDevice` fails |
+| `replacesBeforeAnswer`: the older entry goes once the repeat is begun, not once it is answered | contracts 13.17.13 | `MCJournalRepeat` | `AnswerRemembered` fails: the journal no longer knows that the plugin had made the attachment |
+| `replacesInMemoryOnly`: the older entry leaves the memory, and the file only at a later compaction | [af] §4.19 "Retention" | `MCJournalRepeat` | `ReleasedStaysClosed` fails: a release closes only the newer entry, and after a crash the older one is open again |
 | `exceptionIgnoresAllocation`, `exceptionIgnoresForeign`: the gate's exact-repeat exception skips the allocation check, or the foreign evidence | [af] §4.17 | `MCJournalResolution` | `NoActivationWithoutAllocation`, `NoBypassWithForeign` fail |
 | `dropIgnoresNonce`, `dropAll`: a reason drops on a stale snapshot, or every reason drops when one is satisfied | [af] §4.17 | `MCJournalResolution` | `ReasonsLeaveOnFreshEvidence` fails |
 | `unfenceLowers`: `Unfence` lowers the watermark | M5 plan, rule 1 | `Delegation` | `RevokedNoAccess` fails |
