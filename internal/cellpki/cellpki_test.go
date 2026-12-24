@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
@@ -53,6 +54,34 @@ func TestHypervisor(t *testing.T) {
 	roots.AppendCertsFromPEM(ca.PEM)
 	if _, err := c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 		t.Errorf("does not verify against the CA: %v", err)
+	}
+}
+
+// TestVolumePlugin: the certificate signs release statements, and is no client
+// certificate.
+func TestVolumePlugin(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ca.VolumePlugin("Bad.Host"); err == nil {
+		t.Error("a plugin's certificate for an invalid host name was issued")
+	}
+	crt, key, err := ca.VolumePlugin("host-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := statement.NewSigner(crt, key); err != nil {
+		t.Errorf("the plugin cannot sign with it: %v", err)
+	}
+	c := parse(t, crt)
+	if c.Subject.CommonName != "system:volumeplugin:host-1" || !slices.Equal(c.Subject.Organization, []string{"ectobase:volume-plugins"}) {
+		t.Errorf("subject %v", c.Subject)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.PEM)
+	if _, err := c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err == nil {
+		t.Error("it is a client certificate")
 	}
 }
 

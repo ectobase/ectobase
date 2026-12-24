@@ -4,7 +4,8 @@
 // Command cellpki issues a cell's certificates into a directory (cell-apiserver
 // spec §5): ca.crt, serving.{crt,key}, broker.{crt,key}, scheduler.{crt,key},
 // controller-manager.{crt,key} (the three controller identities, CN = O),
-// admin.{crt,key}, hypervisor-<host>.{crt,key} per --host,
+// admin.{crt,key}, hypervisor-<host>.{crt,key} and
+// volumeplugin-<host>.{crt,key} per --host,
 // provider-<enforcer>.{crt,key,kubeconfig} per --provider (its "/" a "-"), and
 // admin.kubeconfig for --server. A provider's kubeconfig names its files as
 // they are in its Secret (docs/deployment.md): ca.crt, tls.crt and tls.key,
@@ -123,6 +124,10 @@ func run(args []string) error {
 	for _, h := range hosts {
 		crt, key, err := ca.Hypervisor(h.name, h.storage...)
 		if err := add("hypervisor-"+h.name, crt, key, err); err != nil {
+			return err
+		}
+		crt, key, err = ca.VolumePlugin(h.name)
+		if err := add("volumeplugin-"+h.name, crt, key, err); err != nil {
 			return err
 		}
 	}

@@ -4,7 +4,8 @@
 // Package cellpki issues a cell's certificates (cell-apiserver spec §5): its
 // CA, the cell-apiserver's serving certificate, and the client certificates
 // of its controllers (broker, cell scheduler, cell controller manager), its
-// admins, each of its hosts and each provider that serves it.
+// admins, each of its hosts and each provider that serves it; and of each host's
+// volume plugin the certificate it signs release statements with (eri/statement).
 package cellpki
 
 import (
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 )
 
@@ -114,6 +116,17 @@ func (ca *CA) Provider(enforcer string) (certPEM, keyPEM []byte, err error) {
 		return nil, nil, err
 	}
 	return ca.Client(p.UserName(), policy.GroupCellProviders)
+}
+
+// VolumePlugin issues the certificate that host's volume plugin signs its
+// release statements with, CN system:volumeplugin:<host> in
+// ectobase:volume-plugins; host must pass runtime.ValidateHostName. It is no
+// client certificate: with it nobody gets into the cell's API.
+func (ca *CA) VolumePlugin(host string) (certPEM, keyPEM []byte, err error) {
+	if errs := runtimeapi.ValidateHostName(host); len(errs) > 0 {
+		return nil, nil, fmt.Errorf("host %q: %s", host, strings.Join(errs, "; "))
+	}
+	return ca.issue(pkix.Name{CommonName: statement.UserPrefix + host, Organization: []string{statement.Group}}, statement.KeyUsage, nil, nil)
 }
 
 // Admin issues a cell admin's certificate for cn.

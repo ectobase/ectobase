@@ -171,6 +171,7 @@ CA never authenticates, even for a host of the same name. Each Secret holds
 | `cell.schedulerSecret` (`ectobase-cell-scheduler`) | the cell scheduler | `ectobase:cell-scheduler` | exactly `ectobase:cell-scheduler` |
 | `cell.controllerManagerSecret` (`ectobase-cell-controller-manager`) | the cell controller manager | `ectobase:cell-controller-manager` | exactly `ectobase:cell-controller-manager` |
 | `ectobase-hypervisor-<host>`, per `cell.hosts` entry | the host's computelet; one IP SAN per storage address | `system:hypervisor:<host>` | exactly `ectobase:hypervisors` |
+| the volume plugin's on the host, per host whose storage provider needs [release statements](#release-statements) | the host's volume plugin; extended key usage code signing, **not** client authentication | `system:volumeplugin:<host>` | exactly `ectobase:volume-plugins` |
 | the provider's, in central ([below](#a-provider-that-serves-cells-directly)) | a provider that serves the cell's own executions: `<enforcer>` is its name on a Fence, `volumepool/<pool>` or the network plugin's | `system:provider:<enforcer>` | exactly `ectobase:cell-providers` |
 | (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
 
@@ -181,7 +182,8 @@ runs each computelet with exactly its entry's `storageAddresses` as
 `--storage-address`; issue its certificate for the same. `hack/cellpki`
 issues a cell's certificates for the kind smoke test (`go run
 ./hack/cellpki --out DIR --server URL --san IP --host NAME=IP,...`, and
-`--provider ENFORCER` for a provider, with its kubeconfig);
+`--provider ENFORCER` for a provider, with its kubeconfig; each `--host` also
+gets its volume plugin's);
 production installers issue their own with the same rules
 (`internal/cellpki`).
 
@@ -287,6 +289,23 @@ central as the cell's principal ([The broker and its
 credentials](#the-broker-and-its-credentials)). It elects its leader on a
 Lease in the cell's `ectobase-election`, creates no Namespaces (a cell has
 none) and emits no Events.
+
+### Release statements
+
+A storage backend that cannot end a client by itself (Ceph) moves a volume to
+another host only once the host before let go of it: its volume plugin says so
+in a statement, signed with [its certificate](#a-cell). Mount that certificate and
+its key into the plugin alone, never into the computelet or the broker, which
+only carry the statement. Whoever has the key can say of any volume on that
+host that it is flushed and gone.
+
+The backend takes a statement only from the cell that its own record binds the
+volume to, so it needs each cell's CA by the UID of its ComputeCell:
+`--cell-ca <uid>=<file>`, once per cell, also for a cell it does not serve
+directly. Give it the cell's `ca.crt`; no two cells may share one. The file is
+read again for every statement. When you replace a cell's CA, let the file hold
+both until every plugin has its new certificate. Without the CA, no volume on
+the cell's hosts is released, and each move waits.
 
 ### The cell's processes
 
