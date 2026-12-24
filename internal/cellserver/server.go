@@ -46,6 +46,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/lease"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
+	"github.com/ectobase/ectobase/internal/finalizerguard"
 )
 
 // Options are the cell mode's flags.
@@ -147,7 +148,7 @@ func (o *Options) standalone() apiserver.Standalone {
 			// deletion's finalizer would never be removed, and the object
 			// would hang. Its stores add none (the broker deletes grant
 			// copies itself).
-			c.RESTOptionsGetter = noGarbageCollector{c.RESTOptionsGetter}
+			c.RESTOptionsGetter = finalizerguard.Options(noGarbageCollector{c.RESTOptionsGetter})
 			o.boundary.SetRESTOptionsGetter(c.RESTOptionsGetter)
 			c.AddReadyzChecks(o.boundary.ReadyzCheck(), o.boundary.FenceCheck())
 			// A degraded replica closes its hypervisor connections, and a

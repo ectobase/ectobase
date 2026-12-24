@@ -19,6 +19,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/fence"
+	"github.com/ectobase/ectobase/internal/finalizerguard"
 )
 
 // Server assembles central isolation for the builder (central mode): the
@@ -50,6 +51,7 @@ func (s *Server) Configure(b *apiserver.Builder) *apiserver.Builder {
 	return b.
 		WithStorageDecorator(s.bound.Decorate).
 		WithAuthorizationDecorator(func(c *genericapiserver.RecommendedConfig, delegated authorizer.Authorizer) (authorizer.Authorizer, error) {
+			c.RESTOptionsGetter = finalizerguard.Options(c.RESTOptionsGetter)
 			s.optsGetter = c.RESTOptionsGetter
 			if err := c.AddPostStartHook("central-cell-fence", s.start); err != nil {
 				return nil, err
