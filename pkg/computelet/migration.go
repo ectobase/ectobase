@@ -442,8 +442,8 @@ func Migrating(inst *runtimev1alpha1.MachineInstance) bool {
 }
 
 // migrateSource drives the source side of a live migration of inst, whose
-// machine, as realize observed it, is machine and whose volumes are volumes
-// (migration spec §4, [af] §4.22.1). Every Migrate and CancelMigration names an attempt, and is
+// machine, as realize observed it, is machine (migration spec §4, [af] §4.22.1).
+// refused, unless "", is why it starts no migration (see migrate). Every Migrate and CancelMigration names an attempt, and is
 // journalled (see Journal):
 //   - a target endpoint the machine does not migrate to as its attempt yet:
 //     Migrate, which is idempotent per attempt. An attempt is never started
@@ -464,7 +464,7 @@ func Migrating(inst *runtimev1alpha1.MachineInstance) bool {
 // without a report to retry with backoff, and with one, the Failed report
 // of a Migrate answered STALE_EPOCH or FENCED, for fail to report
 // Superseded once the report is written.
-func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, volumes []*machinev1alpha1.Volume) (*runtimev1alpha1.InstanceMigrationStatus, error) {
+func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, refused string) (*runtimev1alpha1.InstanceMigrationStatus, error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
 		return inst.Status.Migration, nil // realize found it valid; nothing ran under another ref
@@ -503,7 +503,7 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		if why := r.eps.LiveMigrationRefusal(); why != "" {
 			return nil, fmt.Errorf("refusing to migrate to %s as attempt %s: %s", endpoint, attempt, why)
 		}
-		st, report, err := r.migrate(ctx, ref, attempt, endpoint, disksDiffer(volumes, machine))
+		st, report, err := r.migrate(ctx, ref, attempt, endpoint, refused)
 		if err != nil || report != nil {
 			return report, err
 		}

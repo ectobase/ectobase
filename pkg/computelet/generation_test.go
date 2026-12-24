@@ -17,6 +17,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
@@ -153,5 +154,88 @@ func TestNothingIsAcquiredUnderAnEndedGeneration(t *testing.T) {
 				t.Fatalf("Ready reason %s (%s)", got, h.readyMessage())
 			}
 		})
+	}
+}
+
+// TestAnEndedGenerationIsLetGoBeforeTheNext: the host's generation was ended while
+// it runs. Its machine goes, then the volume and the interface, and only a host that
+// has nothing left takes another name (M5 contracts, 13.17.10).
+func TestAnEndedGenerationIsLetGoBeforeTheNext(t *testing.T) {
+	inst, root := boundInstance(withVolumes("root")), volumeGrant("root", connected, boundAt(3))
+	h := newHarness(t, inst, boundGrant(withFinalizer), root)
+	h.signs()
+	h.running(t, "root")
+	h.staged(t, inst, root)
+	var taken string
+	beat := &heartbeat{eps: h.r.eps, journal: h.r.journal, machines: h.machineC, opts: Options{HostName: testHost, BootID: "boot-1", CallTimeout: DefaultCallTimeout},
+		client: crfake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+				taken = *obj.(*runtimeac.HostApplyConfiguration).Status.HostGeneration.Name
+				return nil
+			},
+		}).Build()}
+	host := runtimeac.Host(testHost).WithUID(types.UID(testHostUID)).WithResourceVersion("1").
+		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName("x").WithBootID("boot-1")).WithEndedHostGeneration("x"))
+	keeps := func(why string) {
+		t.Helper()
+		if err := beat.ensureGeneration(t.Context(), host); err != nil || taken != "" {
+			t.Fatalf("%s: ensureGeneration %v, took %q", why, err, taken)
+		}
+	}
+	keeps("with a machine and a volume")
+
+	h.reconcileOK(t)
+	h.expectCalls(t, map[string]int{attachMethod: 0, stageMethod: 0, createMachine: 0, updatePower: 0})
+	h.expectEmpty(t)
+	h.wantSaid(t, "root", 3, flushed, false)
+	if got := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest).GetHost().GetGeneration(); got != "x" {
+		t.Errorf("Unstage names generation %q, want x", got)
+	}
+	if applied, _ := h.finalizerApplied("web.eth0"); applied {
+		t.Error("the network grant copy was released, though its instance is not")
+	}
+	if got := h.stateApplied(); got != runtimev1alpha1.InstanceStateTerminated {
+		t.Errorf("state %s", got)
+	}
+	if c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested); c == nil || !strings.Contains(*c.Message, "generation x of host "+testHost+" was ended") {
+		t.Errorf("RecoveryRequested %+v", c)
+	}
+
+	h.r.eps.pass.Lock()
+	keeps("while a pass runs")
+	h.r.eps.pass.Unlock()
+	if err := beat.ensureGeneration(t.Context(), host); err != nil || taken == "" || h.r.eps.Generation() != taken || h.r.eps.Ended() {
+		t.Fatalf("ensureGeneration %v, took %q", err, taken)
+	}
+}
+
+// TestAnEndedGenerationEndsAMigrationFirst: how it ended is reported, and goes with
+// the machine.
+func TestAnEndedGenerationEndsAMigrationFirst(t *testing.T) {
+	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant(withFinalizer))
+	h.running(t)
+	h.migrate(t, testEndpoint, fake.MigrationNeverFinishes)
+	h.r.eps.setGeneration("x", true)
+	h.reconcileOK(t)
+	h.expectCalls(t, map[string]int{migrateMethod: 0, cancelMethod: 1})
+	h.expectEmpty(t)
+	if r, ok := h.migrationReport(); !ok || r.Phase == nil || *r.Phase != runtimev1alpha1.InstanceMigrationCancelled {
+		t.Fatalf("the migration's report %+v", r)
+	}
+}
+
+// TestAnEndedGenerationEndsATarget, which is never promoted.
+func TestAnEndedGenerationEndsATarget(t *testing.T) {
+	h := newHarness(t, boundInstance(promotable, func(i *runtimev1alpha1.MachineInstance) { i.Spec.Role = runtimev1alpha1.RoleMigrationTarget }), boundGrant(atEpoch2, withFinalizer))
+	h.target(t)
+	h.r.eps.setGeneration("x", true)
+	h.reconcileOK(t)
+	h.expectEmpty(t)
+	h.expectNoPromote(t)
+	if c := h.conditionApplied(runtimev1alpha1.ConditionMigrationTargetReady); c == nil || *c.Reason != runtimev1alpha1.ReasonExecutionStateLost {
+		t.Fatalf("MigrationTargetReady %+v", c)
+	}
+	if got := h.stateApplied(); got != runtimev1alpha1.InstanceStateTerminated {
+		t.Errorf("state %s", got)
 	}
 }

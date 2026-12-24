@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -68,7 +69,7 @@ func New(opts Options) (*Computelet, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating the computelet's manager: %w", err)
 	}
-	eps := &endpoints{}
+	eps := &endpoints{changed: make(chan event.GenericEvent, 1)}
 	// Every ERI call of this process goes through its session (design
 	// §4.19): journaled before it is made, refused once the session ends.
 	journal := OpenJournal(opts.JournalDir)

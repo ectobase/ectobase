@@ -23,6 +23,7 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -47,8 +48,16 @@ const endpointMachineRuntime = "MachineRuntime"
 type endpoints struct {
 	mu    sync.RWMutex
 	ready bool
-	// generation is the host's present one (see ensureGeneration).
-	generation  string
+	// generation is the host's present one (see ensureGeneration), ended whether
+	// it has ended, and changed wakes the instance reconciler once either changes.
+	generation string
+	ended      bool
+	changed    chan event.GenericEvent
+	// pass is held by each pass of the instance reconciler, and while the host
+	// takes another generation because the present one has ended. So passes run one at
+	// a time. The controller makes no more anyway (MaxConcurrentReconciles is 1);
+	// raising that needs an RWMutex here.
+	pass        sync.Mutex
 	deviceKinds []corev1alpha1.DeviceKind
 	// plugins are the network plugins the host has, by name (see
 	// HostPlugins), and volumes its volume plugins (see HostVolumePlugins).
@@ -120,11 +129,26 @@ func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind, plugins map
 	}
 }
 
-// setGeneration records the host's present generation.
-func (e *endpoints) setGeneration(name string) {
+// setGeneration records the host's present generation, and whether it has ended.
+// Every instance is looked at anew once either changes.
+func (e *endpoints) setGeneration(name string, ended bool) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.generation = name
+	changed := e.generation != name || e.ended != ended
+	e.generation, e.ended = name, ended
+	e.mu.Unlock()
+	if changed {
+		select {
+		case e.changed <- event.GenericEvent{Object: &runtimev1alpha1.Host{}}:
+		default: // one waits already, or nobody listens
+		}
+	}
+}
+
+// Ended reports whether the host's present generation has ended. That stays so.
+func (e *endpoints) Ended() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.ended
 }
 
 // Generation is the host's present generation.

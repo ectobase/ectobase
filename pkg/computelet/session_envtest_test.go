@@ -122,6 +122,36 @@ var _ = Describe("computelet session", func() {
 		Expect(err).To(MatchError(computelet.ErrHostLost))
 	})
 
+	// M5 contracts, 13.17.10: a computelet that starts anew does not know yet what the
+	// host still has, as its journal is not verified. That must not keep it from
+	// finding out.
+	It("takes another generation if the present one was ended while no computelet ran", func() {
+		h := newFakeHost()
+		dir := GinkgoT().TempDir()
+		_, err := computelet.InitJournal(dir, "", "installer", "boot")
+		Expect(err).NotTo(HaveOccurred())
+		persistent := func(o *computelet.Options) { o.JournalDir = dir }
+		host := &runtimev1alpha1.Host{}
+		read := func(g Gomega) string {
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Status.HostGeneration).NotTo(BeNil())
+			return host.Status.HostGeneration.Name
+		}
+		_, stop := run(h, persistent)
+		Eventually(func(g Gomega) {
+			read(g)
+			g.Expect(leaseOfHost(g, h.name).Annotations).To(HaveKey(runtimev1alpha1.AnnotationJournal))
+		}).Should(Succeed())
+		stop()
+
+		ended := read(Default)
+		host.Status.EndedHostGeneration = ended
+		Expect(pool.Status().Update(ctx, host)).To(Succeed())
+		_, stop = run(h, persistent)
+		DeferCleanup(stop)
+		Eventually(read).WithTimeout(20 * time.Second).ShouldNot(Equal(ended))
+	})
+
 	It("keeps a persistent journal: named on its Lease and in its inventory, and a lost one is never silently empty", func() {
 		h := newFakeHost()
 		dir := GinkgoT().TempDir()

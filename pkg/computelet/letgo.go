@@ -191,6 +191,12 @@ func (r *instanceReconciler) letGoMigrated(ctx context.Context, inst *runtimev1a
 	if !migratedSource(inst) {
 		return nil
 	}
+	return r.letGoVolumes(ctx, inst)
+}
+
+// letGoVolumes lets go of the volumes of inst, which its machine uses no more, and
+// says so on their grant copies, once each. The copies stay held.
+func (r *instanceReconciler) letGoVolumes(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	list := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
 		return fmt.Errorf("listing volume grant copies: %w", err)
@@ -216,7 +222,7 @@ func (r *instanceReconciler) letGoMigrated(ctx context.Context, inst *runtimev1a
 		}
 		opts, err := r.saying(ctx, va, host)
 		if err != nil {
-			return fmt.Errorf("letting go of a migrated machine's volumes: %w", err)
+			return fmt.Errorf("letting go of volume %s: %w", va.Spec.Volume, err)
 		}
 		if len(opts) == 0 {
 			continue

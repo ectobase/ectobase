@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -75,6 +76,8 @@ type instanceReconciler struct {
 // is (see setStatus and setMigration): a host must not echo them (ERI
 // §7.6), so this is a defence in depth.
 func (r *instanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	r.eps.pass.Lock()
+	defer r.eps.pass.Unlock()
 	res, err := r.reconcile(ctx, req)
 	if err == nil {
 		return res, nil
@@ -148,9 +151,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.release(ctx, inst)
 	}
 	switch inst.Spec.Role {
-	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleExecution:
-	case runtimev1alpha1.RoleMigrationTarget:
-		return r.reconcileTarget(ctx, inst)
+	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleExecution, runtimev1alpha1.RoleMigrationTarget:
 	default:
 		return ctrl.Result{}, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonUnsupported,
@@ -165,8 +166,11 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if NeedsPromote(inst) && !Held(inst) && over != "" {
-		return r.executionLost(ctx, inst, errGenerationOver)
+	if over != "" {
+		return r.reconcileOver(ctx, inst, over)
+	}
+	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
+		return r.reconcileTarget(ctx, inst)
 	}
 	if NeedsPromote(inst) && !Held(inst) {
 		// The promotion goes first: a hot-unplug the target cannot make, or
@@ -242,47 +246,35 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, ignoreErrGone(err)
 	}
 
-	var machine *machinev1alpha1.Machine
-	var volumes []*machinev1alpha1.Volume
-	if over != "" {
-		// Its grants do not matter: nothing is made with them any more.
-		if machine, err = r.overMachine(ctx, inst); err != nil {
-			return r.fail(ctx, inst, err)
-		}
+	nets, vols, waits, err := r.grants(ctx, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if waits != "" {
 		if err := r.setPlugins(ctx, inst, gone); err != nil {
 			return ctrl.Result{}, err
 		}
-	} else {
-		nets, vols, waits, err := r.grants(ctx, inst)
-		if err != nil {
-			return ctrl.Result{}, err
+		var res ctrl.Result
+		if inst.Spec.Power == runtimev1alpha1.PowerOff {
+			res.RequeueAfter = r.resync // its machine may still be stopping
 		}
-		if waits != "" {
-			if err := r.setPlugins(ctx, inst, gone); err != nil {
-				return ctrl.Result{}, err
-			}
-			var res ctrl.Result
-			if inst.Spec.Power == runtimev1alpha1.PowerOff {
-				res.RequeueAfter = r.resync // its machine may still be stopping
-			}
-			return res, r.waitForGrants(ctx, inst, waits)
-		}
-		var kept []string
-		machine, kept, err = r.realize(ctx, inst, nets, vols)
-		if errors.Is(err, errGone) {
-			return ctrl.Result{}, nil
-		}
-		if err != nil {
-			return r.fail(ctx, inst, err)
-		}
-		if err := r.setPlugins(ctx, inst, append(gone, kept...)); err != nil {
-			return ctrl.Result{}, err
-		}
-		if volumes, err = Volumes(inst, vols); err != nil {
-			return ctrl.Result{}, err
-		}
+		return res, r.waitForGrants(ctx, inst, waits)
 	}
-	report, migrateErr := r.migrateSource(ctx, inst, machine, volumes)
+	machine, kept, err := r.realize(ctx, inst, nets, vols)
+	if errors.Is(err, errGone) {
+		return ctrl.Result{}, nil
+	}
+	if err != nil {
+		return r.fail(ctx, inst, err)
+	}
+	if err := r.setPlugins(ctx, inst, append(gone, kept...)); err != nil {
+		return ctrl.Result{}, err
+	}
+	volumes, err := Volumes(inst, vols)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	report, migrateErr := r.migrateSource(ctx, inst, machine, disksDiffer(volumes, machine))
 	report = withDurableWrites(report, inst.Status.Migration, machine)
 	if res, ok := lagging(migrateErr, r.resync); ok {
 		return res, nil
@@ -332,7 +324,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	// The ERI has no watch: observe the machine, and its migration, again
 	// after the resync interval, or when a terminated machine's grace ends,
 	// or after the migration poll interval while its migration runs.
-	again, err := r.watchTerminated(ctx, inst, machine, over)
+	again, err := r.watchTerminated(ctx, inst, machine, "")
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -355,8 +347,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 // local clock times it (terminated-recovery spec §1), and returns when to
 // observe the machine again: when the grace period ends, if sooner than the
 // resync interval. There is no grace for a machine whose generation is over, as
-// nothing brings it back; over is then the one the host works under now (see
-// over). A machine that leaves the state before starts anew. The request is applied under RecoveryFieldManager (see RecoveryRequest).
+// nothing brings it back; over then says why (see over). A machine that leaves the
+// state before starts anew. The request is applied under RecoveryFieldManager (see
+// RecoveryRequest).
 func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, over string) (time.Duration, error) {
 	now := time.Now()
 	if r.now != nil {
@@ -379,8 +372,7 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 		return r.resync, nil
 	}
 	if over != "" {
-		obj.Status.Conditions[0].WithMessage(fmt.Sprintf("host %s works under generation %s now: what ran there under %s ended with it",
-			r.host, over, inst.Spec.HostRef.Generation))
+		obj.Status.Conditions[0].WithMessage(over)
 	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); err != nil {
 		return 0, ignoreGone(fmt.Errorf("asking for the recovery of a terminated machine: %w", err))
@@ -1152,21 +1144,14 @@ func (r *instanceReconciler) machineAbsent(ctx context.Context, inst *runtimev1a
 // that it was superseded or rejected, which its host scheduler acts on.
 func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	log := ctrl.LoggerFrom(ctx)
-	del, err := DeleteMachineRequest(inst)
-	switch {
-	case errors.Is(err, ErrInvalid):
-		// Without its ids, realize never called the host: nothing was
-		// acquired under them, so there is nothing to delete.
-		log.Info("releasing no machine: the instance has no machine ref", "reason", err.Error())
-	case err != nil:
+	ref, err := r.deleteMachine(ctx, inst)
+	if err != nil {
 		return err
-	default:
-		if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DeleteMachine, del); ignoreERINotFound(err) != nil {
-			return fmt.Errorf("deleting machine: %w", err)
-		}
+	}
+	if ref != nil {
 		// The source epoch is retired: its attempts' records go, as their
 		// tombstones do on the host.
-		if err := r.journal.Forget(del.GetRef().GetId()); err != nil {
+		if err := r.journal.Forget(ref.GetId()); err != nil {
 			return fmt.Errorf("forgetting the machine's migration attempts: %w", err)
 		}
 	}
@@ -1253,6 +1238,23 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	}
 	r.terminated.forget(inst.UID)
 	return r.setFinalizer(ctx, inst, false)
+}
+
+// deleteMachine deletes inst's machine and returns its ref, nil if inst has none:
+// without its ids, realize never called the host, and nothing was acquired.
+func (r *instanceReconciler) deleteMachine(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (*machinev1alpha1.MachineRef, error) {
+	del, err := DeleteMachineRequest(inst)
+	if errors.Is(err, ErrInvalid) {
+		ctrl.LoggerFrom(ctx).Info("deleting no machine: the instance has no machine ref", "reason", err.Error())
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DeleteMachine, del); ignoreERINotFound(err) != nil {
+		return nil, fmt.Errorf("deleting machine: %w", err)
+	}
+	return del.GetRef(), nil
 }
 
 // releaseRemovedVolumes hot-unplugs, while the instance lives, every volume
@@ -1513,10 +1515,18 @@ func problem(err, sentinel error) string {
 // counts as done), a missed one leaks the attachment. A held copy whose
 // plugin the host no longer serves is errPluginGone, and stays held.
 func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) error {
-	held := controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet)
-	if na.Spec.InstanceName != inst.Name && !held {
+	if na.Spec.InstanceName != inst.Name && !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet) {
 		return nil // another instance's grant, never attached by this one
 	}
+	if err := r.detachHeld(ctx, inst, iface, na); err != nil {
+		return err
+	}
+	return r.setFinalizer(ctx, na, false)
+}
+
+// detachHeld is detach for a copy that stays held.
+func (r *instanceReconciler) detachHeld(ctx context.Context, inst *runtimev1alpha1.MachineInstance, iface string, na *runtimev1alpha1.NetworkAttachment) error {
+	held := controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerComputelet)
 	detach, err := DetachRequest(inst, iface, na)
 	switch {
 	case errors.Is(err, ErrInvalid):
@@ -1539,7 +1549,7 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 			}
 		}
 	}
-	return r.setFinalizer(ctx, na, false)
+	return nil
 }
 
 // grants loads the grant copies inst names, by name. waits names the first
@@ -1789,7 +1799,21 @@ func (r *instanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.MachineInstance{}).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, toInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, toInstance).
+		WatchesRawSource(source.Channel(r.eps.changed, handler.EnqueueRequestsFromMapFunc(r.all))).
 		Complete(r)
+}
+
+// all are the instances of the host: its generation is another one, or has ended.
+func (r *instanceReconciler) all(ctx context.Context, _ client.Object) []reconcile.Request {
+	list := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, list); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "listing the host's instances: they are looked at after the resync interval")
+	}
+	requests := make([]reconcile.Request, len(list.Items))
+	for i := range list.Items {
+		requests[i].NamespacedName = client.ObjectKeyFromObject(&list.Items[i])
+	}
+	return requests
 }
 
 // executionLost handles a target that is never promoted: its host reports its
