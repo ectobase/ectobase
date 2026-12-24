@@ -12,7 +12,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
 | `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones; and the signed handover, in which the source lets go and no fence is made | [af] §4.24, §4.25; M5 plan 10.20 |
 | `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
-| `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
+| `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release, or a release after a reboot) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
 | `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
@@ -148,8 +148,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 19,093,826 | 4 min 22 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
-| `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories | pass | 141,290 | < 1 s |
-| `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 65,666 | < 1 s |
+| `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step,656 | 3 s |
+| `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 169,886 | 3 s |
 | `Delegation` | quick | two assignments, each delegated or undelegated, in either cell; every message delayed and repeated, partial delegation and partial revocation | pass | 147,521 | 6 s |
 | `DelegationCell` | quick | one assignment, W = 3, two hosts: two local moves, late writes, a restore of the cell's etcd | pass | 1,474,385 | 42 s |
 | `DelegationVolume` | quick | one assignment, two hosts: subjects recorded, frozen, fenced, released and removed in separate steps, late writes | pass | 1,782,423 | 42 s |
@@ -266,6 +266,8 @@ name the property; the table names the one the configuration checks.
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
 | `resolveWithoutGuarantee`, `releaseWithoutGuarantee`: a repeat, or a detach, resolves the entry without the provider's promise | [af] §4.19 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails |
 | `noTombstone`: the provider promises safe retry and keeps no tombstone | identity.proto `safe-retry` | `MCJournalResolution` | `NoUnaccountedDevice` fails |
+| `rebootResolves`: the reboot alone settles an uncertain attach | contracts 13.17 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails (the plugin takes up a call that it kept on disk) |
+| `resumesAfterRelease`: a plugin takes up a kept call after it answered the release in the new boot | contracts 13.17 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails |
 | `exceptionIgnoresAllocation`, `exceptionIgnoresForeign`: the gate's exact-repeat exception skips the allocation check, or the foreign evidence | [af] §4.17 | `MCJournalResolution` | `NoActivationWithoutAllocation`, `NoBypassWithForeign` fail |
 | `dropIgnoresNonce`, `dropAll`: a reason drops on a stale snapshot, or every reason drops when one is satisfied | [af] §4.17 | `MCJournalResolution` | `ReasonsLeaveOnFreshEvidence` fails |
 | `unfenceLowers`: `Unfence` lowers the watermark | M5 plan, rule 1 | `Delegation` | `RevokedNoAccess` fails |

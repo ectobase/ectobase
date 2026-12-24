@@ -221,6 +221,8 @@ mutations=(
   "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice resolveWithoutGuarantee"
   "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice releaseWithoutGuarantee"
   "JournalResolution MCJournalResolution NoUnaccountedDevice noTombstone"
+  "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice rebootResolves"
+  "JournalResolution MCJournalResolutionNoPromise NoUnaccountedDevice resumesAfterRelease"
   "JournalResolution MCJournalResolution NoActivationWithoutAllocation exceptionIgnoresAllocation"
   "JournalResolution MCJournalResolution NoBypassWithForeign exceptionIgnoresForeign"
   "JournalResolution MCJournalResolution ReasonsLeaveOnFreshEvidence dropIgnoresNonce"

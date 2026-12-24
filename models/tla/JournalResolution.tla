@@ -23,6 +23,13 @@
 (*   - the gate admits a repeat while quarantined only under UO alone,     *)
 (*     the allocation valid, no foreign machine reported, and the          *)
 (*     provider's promise (the reconciliation exception).                  *)
+(*   - the host may reboot once, in the middle of anything. The device and  *)
+(*     every call on its way go with the old boot, as calls go over a      *)
+(*     local socket. A plugin may have kept a call on its disk and take it *)
+(*     up again. Nothing repeats it under the new generation (M5 plan      *)
+(*     10.22). A release answered in the new boot resolves the entry, with *)
+(*     or without the promise: after it the plugin sets the attachment up  *)
+(*     no more. The reboot alone resolves nothing.                         *)
 (*                                                                         *)
 (* Mutation drops one check:                                               *)
 (*   resolveWithoutGuarantee  a repeat resolves without the promise        *)
@@ -32,6 +39,8 @@
 (*   dropIgnoresNonce         a reason drops on a stale snapshot           *)
 (*   dropAll                  a satisfied reason drops every reason        *)
 (*   noTombstone              the provider promises, and keeps no tombstone *)
+(*   rebootResolves           the reboot alone resolves and closes the entry *)
+(*   resumesAfterRelease      a plugin takes a kept call up after its release *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -40,6 +49,7 @@ CONSTANTS
     MaxNonce,    \* bound on the nonces the scheduler mints
     MaxForeign,  \* bound on foreign machines appearing
     MaxTime,     \* bound on the logical clock of snapshots
+    Reboots,     \* TRUE: the host may reboot once
     Mutation
 
 Reasons == {"FM", "UO"}
@@ -49,7 +59,9 @@ VARIABLES
     alloc,      \* "valid" | "released": central's allocation of the attachment
     device,     \* "absent" | "present": the attachment at the provider
     tomb,       \* the provider tombstoned the attachment's identity
-    orig,       \* the original attach: "none" | "sent" | "late" | "done"
+    orig,       \* the original attach: "none" | "sent" | "late" | "done" | "kept" (on the plugin's disk, over a reboot)
+    booted,     \* the host rebooted
+    freed,      \* the plugin answered the release in the new boot
     unres,      \* the journal holds the attach Uncertain, unresolved
     open,       \* the journal counts the attachment open
     foreign,    \* a foreign machine runs on the host
@@ -65,7 +77,7 @@ VARIABLES
     badActivation, \* a repeat set the attachment up without a valid allocation
     badRetry    \* a repeat ran under quarantine with a foreign machine reported
 
-vars == <<alloc, device, tomb, orig, unres, open, foreign, appeared, q, nonce, snap, inv, t,
+vars == <<alloc, device, tomb, orig, booted, freed, unres, open, foreign, appeared, q, nonce, snap, inv, t,
           entered, dropEvidence, dropSound, badActivation, badRetry>>
 
 Init ==
@@ -73,6 +85,8 @@ Init ==
     /\ device = "absent"
     /\ tomb = FALSE
     /\ orig = "none"
+    /\ booted = FALSE
+    /\ freed = FALSE
     /\ unres = FALSE
     /\ open = FALSE
     /\ foreign = FALSE
@@ -95,33 +109,34 @@ Apply == IF Guarantee /\ tomb /\ Mutation # "noTombstone" THEN UNCHANGED device 
 \* The computelet sends the original attach: the gate admits it with a
 \* valid allocation and no quarantine.
 SendOriginal ==
-    /\ orig = "none" /\ alloc = "valid" /\ q = {}
+    /\ orig = "none" /\ alloc = "valid" /\ q = {} /\ ~booted
     /\ orig' = "sent" /\ open' = TRUE
-    /\ UNCHANGED <<alloc, device, tomb, unres, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, device, tomb, unres, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* The original is answered in time: Completed.
 Answered ==
     /\ orig = "sent" /\ Apply /\ orig' = "done"
-    /\ UNCHANGED <<alloc, tomb, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, tomb, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* Its deadline expires: Uncertain, and its copy stays in flight.
 TimedOut ==
     /\ orig = "sent" /\ orig' = "late" /\ unres' = TRUE
-    /\ UNCHANGED <<alloc, device, tomb, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, device, tomb, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* The delayed original reaches the provider, at any later time.
 DelayedOriginal ==
     /\ orig = "late" /\ Apply /\ orig' = "done"
-    /\ UNCHANGED <<alloc, tomb, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, tomb, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* The gate admits the exact repeat: without a quarantine as any call, and
 \* under UO alone by the reconciliation exception.
 GateAdmitsRepeat ==
-    \/ q = {} /\ alloc = "valid"
-    \/ /\ q = {"UO"}
-       /\ alloc = "valid" \/ Mutation = "exceptionIgnoresAllocation"
-       /\ ~inv.foreign \/ Mutation = "exceptionIgnoresForeign"
-       /\ Guarantee
+    /\ ~booted   \* another generation: nothing of the old one is made again
+    /\ \/ q = {} /\ alloc = "valid"
+       \/ /\ q = {"UO"}
+          /\ alloc = "valid" \/ Mutation = "exceptionIgnoresAllocation"
+          /\ ~inv.foreign \/ Mutation = "exceptionIgnoresForeign"
+          /\ Guarantee
 
 Resolves == Guarantee \/ Mutation = "resolveWithoutGuarantee"
 
@@ -133,7 +148,7 @@ Retry ==
     /\ unres' = IF Resolves THEN FALSE ELSE unres
     /\ badActivation' = (badActivation \/ alloc # "valid")
     /\ badRetry' = (badRetry \/ (q # {} /\ inv.foreign))
-    /\ UNCHANGED <<alloc, tomb, orig, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound>>
+    /\ UNCHANGED <<alloc, tomb, orig, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, booted, freed>>
 
 \* The repeat took effect, and the computelet crashed before recording its
 \* outcome: the next session reads it back Uncertain (unres stays).
@@ -142,16 +157,31 @@ RetryLost ==
     /\ device' = "present" /\ open' = TRUE
     /\ badActivation' = (badActivation \/ alloc # "valid")
     /\ badRetry' = (badRetry \/ (q # {} /\ inv.foreign))
-    /\ UNCHANGED <<alloc, tomb, orig, unres, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound>>
+    /\ UNCHANGED <<alloc, tomb, orig, unres, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, booted, freed>>
+
+\* The host goes down and is up again.
+Reboot ==
+    /\ Reboots /\ ~booted /\ booted' = TRUE
+    /\ device' = "absent"
+    /\ orig' \in IF orig \in {"sent", "late"} THEN {"done", "kept"} ELSE {orig}
+    /\ IF Mutation = "rebootResolves" THEN unres' = FALSE /\ open' = FALSE
+       ELSE unres' = (unres \/ orig = "sent") /\ UNCHANGED open
+    /\ UNCHANGED <<alloc, tomb, freed, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+
+\* The plugin takes up a call that it kept on disk.
+Resumed ==
+    /\ orig = "kept" /\ (~freed \/ Mutation = "resumesAfterRelease")
+    /\ Apply /\ orig' = "done"
+    /\ UNCHANGED <<alloc, tomb, booted, freed, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
 
 \* Central releases the allocation.
 Release ==
     /\ alloc = "valid" /\ alloc' = "released"
-    /\ UNCHANGED <<device, tomb, orig, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<device, tomb, orig, unres, open, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* The computelet detaches the released attachment (cleanup ignores the
 \* quarantine): the provider tombstones the identity where it promises safe
-\* retry, and the release resolves the entry only then.
+\* retry, and the release resolves the entry only then, or in a new boot.
 Detach ==
     /\ alloc = "released" /\ (open \/ unres \/ device = "present")
     \* The computelet makes one call of an instance at a time: an attach it
@@ -160,18 +190,19 @@ Detach ==
     /\ device' = "absent"
     /\ tomb' = (tomb \/ Guarantee)
     /\ open' = FALSE
-    /\ unres' = IF unres /\ (Guarantee \/ Mutation = "releaseWithoutGuarantee") THEN FALSE ELSE unres
-    /\ UNCHANGED <<alloc, orig, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ freed' = booted
+    /\ unres' = IF unres /\ (Guarantee \/ booted \/ Mutation = "releaseWithoutGuarantee") THEN FALSE ELSE unres
+    /\ UNCHANGED <<alloc, orig, foreign, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted>>
 
 ForeignAppears ==
     /\ ~foreign /\ appeared < MaxForeign
     /\ foreign' = TRUE /\ appeared' = appeared + 1
-    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* An operator removes it (never automatically).
 ForeignRemoved ==
     /\ foreign /\ foreign' = FALSE
-    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, appeared, q, nonce, snap, inv, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* The computelet takes an inventory: the journal, the host, the nonce the
 \* record carries now.
@@ -179,12 +210,12 @@ Take ==
     /\ ~snap.valid /\ t < MaxTime
     /\ t' = t + 1
     /\ snap' = [nonce |-> nonce, unres |-> unres, foreign |-> foreign, at |-> t + 1, valid |-> TRUE]
-    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, foreign, appeared, q, nonce, inv, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, foreign, appeared, q, nonce, inv, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* It publishes it, possibly long after taking it.
 Publish ==
     /\ snap.valid /\ inv' = snap /\ snap' = None
-    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, foreign, appeared, q, nonce, t, entered, dropEvidence, dropSound, badActivation, badRetry>>
+    /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, foreign, appeared, q, nonce, t, entered, dropEvidence, dropSound, badActivation, badRetry, booted, freed>>
 
 \* What the published inventory calls for.
 Found == {r \in Reasons : (r = "FM" /\ inv.foreign) \/ (r = "UO" /\ inv.unres)}
@@ -209,11 +240,11 @@ Schedule ==
        /\ entered' = [r \in Reasons |-> IF r \in add THEN t ELSE entered[r]]
        /\ dropEvidence' = [r \in Reasons |-> IF r \in drop THEN inv.at ELSE dropEvidence[r]]
        /\ dropSound' = [r \in Reasons |-> IF r \in drop THEN Satisfied(r) ELSE dropSound[r]]
-       /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, foreign, appeared, snap, inv, t, badActivation, badRetry>>
+       /\ UNCHANGED <<alloc, device, tomb, orig, unres, open, foreign, appeared, snap, inv, t, badActivation, badRetry, booted, freed>>
 
 Next ==
     \/ SendOriginal \/ Answered \/ TimedOut \/ DelayedOriginal
-    \/ Retry \/ RetryLost \/ Release \/ Detach
+    \/ Retry \/ RetryLost \/ Release \/ Detach \/ Reboot \/ Resumed
     \/ ForeignAppears \/ ForeignRemoved
     \/ Take \/ Publish \/ Schedule
 
@@ -223,7 +254,7 @@ Spec == Init /\ [][Next]_vars
 TypeOK ==
     /\ alloc \in {"valid", "released"}
     /\ device \in {"absent", "present"}
-    /\ orig \in {"none", "sent", "late", "done"}
+    /\ orig \in {"none", "sent", "late", "done", "kept"}
     /\ q \subseteq Reasons
     /\ nonce \in 0..MaxNonce
 
