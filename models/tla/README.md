@@ -11,7 +11,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `Allocation.tla` | fencing tokens, `HostAllocation` reserve / bind / confirm / void / remove, capacity, Host incarnations, quarantine and inventory, the computelet's activation gate | [af] §3, §4.4–4.8, §4.14–4.19 |
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
 | `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones; and the signed handover, in which the source lets go and no fence is made | [af] §4.24, §4.25; M5 plan 10.20 |
-| `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: its return, and the end of its generation; the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
+| `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease, and its return: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader; and what becomes of a run of a VM on that host, whose Fence names no host. Proposed; core still ends a lost host's generation | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72; the proposal of 2026-12-24 (a Fence cuts off attachments, not hosts) |
 | `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release, a release after a reboot, or the delete of a machine) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
 | `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
@@ -167,8 +167,10 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ByBindingAgain` | full | the same with three bindings of two epochs, one of them bound again | pass | 11,786,337 | 1 min 27 s (4 workers) |
 | `ByBindingLive` | quick | one host; liveness: once core wants the volume free, it is | pass | 60,492 | 4 s |
 | `ByBindingRestore` | quick | the same, and the cell forgets what it granted | fails `NextGetsIn` as expected: nobody asks for the end of a binding that core forgot, and the next holder is refused until an operator has the epochs before it fenced | about 110,000 (to the violation) | 4 s |
-| `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the end of the generation (ordered, or because a provider refuses it), the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 176,912 | 22 s |
-| `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 176,912 | 2 s |
+| `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 27,916 | 3 s (4 workers) |
+| `HostLostRun` | quick | the same with one failover, and a run of a VM on the host: its record is closed for a move or for the loss, on an old word too; the host may be back before the Fence is made; the Machine may be held; safety and liveness | pass | 259,802 | 42 s (4 workers) |
+| `HostLostUntold` | quick | the same | fails `WorkNeverMeets` as expected: a host is back, the Fence is enforced, and its cell was not told yet, so it places new work beside the copy | to the violation | < 5 s |
+| `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 27,916 | < 1 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step | pass | 350,656 | 3 s |
 | `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 169,886 | 3 s |
 | `MCJournalResolutionMachine` | quick | the same for a machine at a runtime that never creates a deleted id again: a delete whose answer may be lost, a restart of the runtime | pass | 618,486 | 11 s |
@@ -343,10 +345,14 @@ name the property; the table names the one the configuration checks.
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
-| `blindHostWrites`: the hostwatch writes Lost, its end or the clearing without the version of the Host it decided on | contracts 13.17 | `HostLost` | `EndedHasReason` fails (the late end of a deposed leader lands on a host that is back) |
+| `blindHostWrites`: the hostwatch writes Lost or the clearing without the version of the Host it decided on | contracts 13.17 | `HostLost` | `LostSerialized` fails (the late Lost of a deposed leader lands on a host that is back) |
 | `leaseFirst`: the marker goes from the Lease before Lost goes from the Host | contracts 13.17 | `HostLost` | `LostStaysLost` fails |
 | `completesReturned`: the next leader completes a declaration although the host returned from it | contracts 13.17 | `HostLost` | `LostSerialized` fails |
-| `clearsEnded`: Lost is cleared although the generation has ended | contracts 13.17 | `HostLost` | `EndedHasReason` fails |
+| `judgesAgain`: the Fence is made only if the host is still lost by then, whatever the closed record says | proposal, "To close first", 1 | `HostLostRun` | liveness (`ClosedEnds`) fails: the host is back, nobody cuts the run off, and nobody asks the host for it |
+| `heldKeeps`: the copy of a run that was cut off stays while its Machine is held | proposal, "To close first", 2 | `HostLostRun` | liveness (`CutOffGoes`) fails: a returned host keeps a guest on a dead disk |
+| `returnIsRelease`: a host that is back counts as one that let go | the same | `HostLostRun` | `OneRun` fails |
+| `returnDropsAll`: a returned host drops every copy (the rule until then) | the same, "Core" | `HostLostRun` | `KeepsTheRest` fails |
+| `workFirst`: a returned host takes new work before it let go of the copies that its cell knows to be over | the same, "Added at the approval" | `HostLostRun` | `WorkWaits` fails |
 | `resolveWithoutGuarantee`, `releaseWithoutGuarantee`: a repeat, or a detach, resolves the entry without the provider's promise | [af] §4.19 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails |
 | `noTombstone`: the provider promises safe retry and keeps no tombstone | identity.proto `safe-retry` | `MCJournalResolution` | `NoUnaccountedDevice` fails |
 | `rebootResolves`: the reboot alone settles an uncertain attach | contracts 13.17 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails (the plugin takes up a call that it kept on disk) |
@@ -899,8 +905,12 @@ fails over and may leave one write on its way.
 | `MarkedNeverRenewed` | a marked Lease is never renewed: its incarnation's sessions are never live again (B7.4b.17's deviation: a restarted session of the same incarnation is refused too) |
 | `LostStaysLost` | a Lost incarnation has not renewed since the Lease state Lost was decided on |
 | `DeadHostDeclaredLost` (liveness) | a host that stops renewing while it holds its incarnation's Lease is declared Lost or recreated, also across a failover between the marker and the Lost write |
-| `EndedHasReason` | a generation ends only while its host is lost or a provider refuses it, and Lost goes only once the host has another one |
-| `ReturnedComesBack` (liveness) | a host that asked to come back may renew again, or its generation ended |
+| `OneRun`, `FenceIsForLoss` | the next epoch runs only once the host let go of the run or the run is cut off; only a run whose host was lost is cut off |
+| `KeepsTheRest` | a returned host keeps a run that nobody ended |
+| `WorkWaits` | a host gets no new work while it has a copy that its cell knows to be over |
+| `ReturnedComesBack` (liveness) | a host that asked to come back may renew again |
+| `ClosedEnds`, `GoesOn` (liveness) | a closed run is over in the end, also if its host came back in between; then the Machine goes on, unless it is held |
+| `CutOffGoes` (liveness) | no working host keeps the guest of a run that was cut off, held or not |
 
 **Result.** With the marker (`HostLost`), every property holds. Without it
 (`lostWithoutMarker`, the rule before B7.4b.17), TLC finds the write skew:
@@ -913,9 +923,16 @@ marked Lease and no Lost can tell a declaration that it has to complete from a r
 that it has to complete. Every write of the hostwatch on the Host needs the version it
 decided on (`blindHostWrites`): today Lost is applied with the UID alone.
 
-A provider may have ended the generation without a word of the cell (`Refuse`: central fenced
-the whole cell, or the cell was restored). The hostwatch then writes the end also for a host
-that is not Lost, so there is one writer and one word that the host acts on.
+**The run of a VM** (`HostLostRun`). The one write that closes its record says why, and the
+Fence follows that record. Whoever closes it may have old news, so a host that is back at
+that moment has this one run restarted for nothing, and never a second writer. If the Fence
+looked at the Host again (`judgesAgain`), the Machine would be stuck: the record says that the
+host is lost, the host is back, and so nobody makes the Fence, and nobody asks the host.
+
+A returned host gets no new work while it has a copy that its cell knows to be over. Before
+the cell knows, it cannot hold work back: central's Fence is enforced at the backends, and a
+cell without a connection to central learns of it later (`HostLostUntold`). So for that long
+a new guest there may still reach the old one, which the proposal accepts.
 
 ### Delegation to a cell (`Delegation.tla`, `SubjectRecord.tla`, `CellAnswers.tla`)
 
@@ -1488,9 +1505,11 @@ corrected wording.
   token on the marker and the Lost write (FI6) is not modelled.
 - A new incarnation's takeover removes the marker (B7.4b.17 leaves it inert);
   readmission (§4.27) and an admin's removal of the marker are not modelled.
-- The order that ends a generation is not modelled: `DecideEnd` may come at any
-  time while the host is lost, so a late or repeated order is among them. The
-  order names the generation, which only keeps a later one from being ended.
+- One run, on the first incarnation of the Host. Its Fence is one step to make and one to
+  enforce; a backend that refuses it, and the recovery of a whole lost cell, are not here.
+  What enforcing takes at a volume backend is `ByBinding`. The brake and the operator's order
+  only decide when a record is closed, and that may be at any time.
+- That a host with a restored cell marks its own generation as ended is not modelled.
 
 **Delegation.tla**
 
@@ -1728,8 +1747,10 @@ Not built yet: the right column is the plan.
 | `Observe` | the hostwatch's read past its cache (step 3); a Lease already marked for the incarnation is completed |
 | `Mark` | the lost-marker CAS at the resourceVersion seen unrenewed |
 | `AdmitRead`, `Commit` | cellcontrollers' quorum read of the Lease, then the Host write with its `metadata.uid` precondition and the Host's version |
-| `Return` | the refused host echoes the marker on its Host, with a new name if its generation has ended |
-| `DecideEnd` | the mark `ended` on the Host (13.17) |
+| `Return` | the refused host echoes the marker on its Host; it keeps its name and its guests |
+| `Close`, `MakeFence`, `Enforce` | the closed record of an epoch with its reason, the Fence that follows it, its Complete |
+| `Tell`, `LetGo` | the deletion of the copy in the cell; the computelet tears it down |
+| `Place` | the cell scheduler binds another instance to the host |
 | `DecideClear`, `DecideDrop` | the hostwatch clears Lost on the Host, then takes the marker from the Lease |
 | `Crash` | a controller manager failover; `LandLate`: its last write arrives after it |
 
