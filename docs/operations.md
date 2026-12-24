@@ -368,6 +368,22 @@ The Machine then goes on by itself. A Volume created during the outage is
 placed on no pool until one is Ready: its own `Scheduled=False` says so, and
 the Machine can name no pool.
 
+### A volume grant that was deleted by hand
+
+A guest that runs keeps its disks as long as its instance names them: a guest
+that lost one disk and ran on would go on writing to the others, and what it
+left on them would no longer be the state of one moment. Central therefore takes
+a data volume out of the instance first, when a Machine drops it, names another
+Volume in its place, or its central VolumeAttachment is deleted, and puts it back
+with the next attachment.
+
+Nothing does that for a grant copy that is deleted in the cell, or for a central
+grant whose finalizers were removed by force. The instance then stays
+`Ready=False/WaitingForGrants`, its message names the volume, and the guest runs
+on with the disk. Power the Machine off and on: the host lets the old grant go
+once the guest is stopped. The boot volume is the exception: its grant stays
+(`BootVolumeInUse`) until the epoch ends, by an offline move or a recovery.
+
 ## A Machine that is Paused
 
 A live migration that fails can leave the guest standing still on its host. The

@@ -9,7 +9,9 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -130,6 +132,57 @@ func (r *Reconciler) volumeGrants(ctx context.Context, m *computev1alpha1.Machin
 		out.grants[mv.Name] = g
 	}
 	return out, r.storageProviders(ctx, out.grants)
+}
+
+// leaving lists the volumes of m that its instance at epoch, which opts expands,
+// is to do without for now: their attachment is on its way out, being deleted
+// or of another Volume than m names now, while a guest may use it. A computelet
+// takes a disk from a guest that runs only when its instance no longer names
+// it, never because a grant is being deleted, so without this the attachment
+// would stay, and with it the volume's next one. The instance names the volume
+// again in the pass that applies that one.
+//
+// A guest never starts without a disk m asks for: a volume is taken only from
+// a guest that runs, as the cell reports it of the instance as central has it
+// now, power and all. Any other instance names all of m's volumes, and waits
+// for their grants; its host lets an attachment go that is being deleted, as
+// no guest uses it. The boot volume, m's first, is never taken from a guest,
+// nor is a volume from a migration's target.
+func (r *Reconciler) leaving(ctx context.Context, m *computev1alpha1.Machine, epoch int64, opts InstanceOptions) (sets.Set[string], error) {
+	if opts.Role != runtimev1alpha1.RoleActive || opts.PowerOff || instancePower(m.Spec.Power) == runtimev1alpha1.PowerOff {
+		return nil, nil
+	}
+	out := sets.New[string]()
+	for i, mv := range m.Spec.Volumes {
+		if i == 0 || mv.VolumeRef == nil {
+			continue
+		}
+		va := &runtimev1alpha1.VolumeAttachment{}
+		found, err := r.lookup(ctx, va, client.ObjectKey{Namespace: m.Namespace, Name: GrantName(m, epoch, mv.Name)})
+		if err != nil {
+			return nil, err
+		}
+		if found && ownedBy(va, m.UID) && (!va.DeletionTimestamp.IsZero() || va.Spec.VolumeRef.Name != mv.VolumeRef.Name) {
+			out.Insert(mv.Name)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	inst := &runtimev1alpha1.MachineInstance{}
+	found, err := lookupIn(ctx, r.APIReader, inst, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch)})
+	if err != nil || !found || !ownedBy(inst, m.UID) || inst.Spec.Power == runtimev1alpha1.PowerOff ||
+		(inst.Status.State != runtimev1alpha1.InstanceStateRunning && inst.Status.State != runtimev1alpha1.InstanceStatePaused) {
+		return nil, err
+	}
+	// The state of an earlier generation may be that of an earlier power-on. A
+	// volume the instance does not name already is not given to it meanwhile.
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady); c == nil || c.ObservedGeneration != inst.Generation {
+		for _, v := range inst.Spec.Volumes {
+			out.Delete(v.Name)
+		}
+	}
+	return out, nil
 }
 
 // storageProviders gives each placed grant without a storage provider its

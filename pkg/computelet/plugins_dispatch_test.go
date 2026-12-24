@@ -388,8 +388,8 @@ func TestAHeldInterfaceWithoutTheMachineIsNotKept(t *testing.T) {
 	if n := h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName); n != 0 {
 		t.Errorf("%d CreateMachine calls, want none", n)
 	}
-	if n := h.calls.count(machinev1alpha1.MachineRuntime_GetMachine_FullMethodName); n != 1 {
-		t.Errorf("%d GetMachine calls, want the one that found no machine", n)
+	if n := h.calls.count(machinev1alpha1.MachineRuntime_GetMachine_FullMethodName); n != 2 {
+		t.Errorf("%d GetMachine calls, want the pass's and realize's, which found no machine", n)
 	}
 }
 

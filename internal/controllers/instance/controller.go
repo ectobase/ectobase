@@ -295,6 +295,9 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 	if err != nil {
 		return machineVolumes{}, nil, err
 	}
+	if opts.Without, err = r.leaving(ctx, m, epoch, opts); err != nil {
+		return machineVolumes{}, nil, err
+	}
 	inst := ExpandInstanceWith(m, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerGrants)
 	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return machineVolumes{}, nil, fmt.Errorf("applying machine instance %s: %w", *inst.Name, err)

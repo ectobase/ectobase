@@ -593,6 +593,78 @@ var _ = Describe("instance reconciler", func() {
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
 	})
 
+	Describe("grant copies being deleted while the instance names their volumes", func() {
+		volumes := []string{"web.data", "web.logs"}
+		var h *fakeHost
+		var inst *runtimev1alpha1.MachineInstance
+		plugged := func() []string {
+			got, err := h.rawMachines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: "ci-web"})
+			Expect(err).NotTo(HaveOccurred())
+			var names []string
+			for _, v := range got.GetMachine().GetVolumes() {
+				names = append(names, v.GetName())
+			}
+			return names
+		}
+		// It ends with the grant copies being deleted, and the guest running on.
+		BeforeEach(func() {
+			h = newFakeHost()
+			h.start()
+			inst = newInstance("web", h.name, func(i *runtimev1alpha1.MachineInstance) {
+				i.Spec.Volumes = append(i.Spec.Volumes,
+					runtimev1alpha1.InstanceVolume{Name: "data", AttachmentName: "web.data"}, runtimev1alpha1.InstanceVolume{Name: "logs", AttachmentName: "web.logs"})
+			})
+			newGrants(inst, fakes.VolumeContext)
+			expectState("web", runtimev1alpha1.InstanceStateRunning)
+			for _, name := range volumes {
+				Expect(pool.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}})).To(Succeed())
+			}
+			expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
+			Consistently(func(g Gomega) {
+				for _, name := range volumes {
+					va := &runtimev1alpha1.VolumeAttachment{}
+					g.Expect(pool.Get(ctx, key(name), va)).To(Succeed())
+					g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
+				}
+				g.Expect(plugged()).To(ConsistOf("root", "scratch", "data", "logs"))
+			}).WithTimeout(3 * time.Second).Should(Succeed())
+			expectState("web", runtimev1alpha1.InstanceStateRunning)
+		})
+		expectVolumesGone := func() {
+			GinkgoHelper()
+			for _, name := range volumes {
+				Eventually(pool.Get).WithArguments(ctx, key(name), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+			}
+		}
+
+		It("ends the machine with all of its disks when the instance goes, and lets the volumes go after it", func() {
+			Expect(pool.Delete(ctx, inst)).To(Succeed())
+			expectReleased()
+			expectVolumesGone()
+			Expect(h.machineCount()).To(BeZero())
+			methods := h.calls.methods()
+			Expect(methods).NotTo(ContainElement(machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName))
+			Expect(slices.Index(methods, volumepluginv1alpha1.VolumePlugin_Unstage_FullMethodName)).To(BeNumerically(">", slices.Index(methods, machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)))
+			Expect(h.volumePlugin.AttachmentIDs()).To(BeEmpty())
+		})
+
+		It("lets the volumes go once the machine is powered off", func() {
+			Eventually(func(g Gomega) {
+				got := &runtimev1alpha1.MachineInstance{}
+				g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+				got.Spec.Power = runtimev1alpha1.PowerOff
+				g.Expect(pool.Update(ctx, got)).To(Succeed())
+			}).Should(Succeed())
+			expectVolumesGone()
+			expectState("web", runtimev1alpha1.InstanceStateStopped)
+			Expect(plugged()).To(ConsistOf("root", "scratch"))
+			Expect(h.volumePlugin.AttachmentIDs()).To(ConsistOf("cv-web-root"))
+			methods := h.calls.methods()
+			Expect(slices.Index(methods, machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName)).To(
+				BeNumerically(">", slices.Index(methods, machinev1alpha1.MachineRuntime_UpdatePower_FullMethodName)))
+		})
+	})
+
 	It("never hot-unplugs the boot volume, and holds its grant copy until the machine is deleted", func() {
 		h := newFakeHost()
 		h.start()

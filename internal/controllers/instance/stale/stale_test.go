@@ -6,6 +6,7 @@ package stale_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -266,6 +267,154 @@ var _ = Describe("instance controller under a stale cache", func() {
 		Expect(va.Spec.Epoch).To(Equal(int64(1)), "the first epoch of the other Volume")
 		Expect(va.Labels).To(HaveKeyWithValue(storagev1alpha1.LabelVolumeUID, string(other.UID)))
 		Expect(getVolume("data").Status.AttachmentEpoch).To(Equal(int64(1)))
+	})
+
+	Describe("a volume whose attachment is on its way out", func() {
+		const hold = "test.ectobase.dev/hold"
+		names := func() []string {
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			var names []string
+			for _, v := range inst.Spec.Volumes {
+				names = append(names, v.Name)
+			}
+			return names
+		}
+		// report is what web's cell says of its instance at its current generation.
+		report := func(state runtimev1alpha1.InstanceState) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			inst.Status.State = state
+			meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady,
+				Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady, ObservedGeneration: inst.Generation})
+			Expect(k8sClient.Status().Update(ctx, inst)).To(Succeed())
+		}
+		change := func(mutate func(m *computev1alpha1.Machine)) {
+			m := &computev1alpha1.Machine{}
+			Expect(k8sClient.Get(ctx, key("web"), m)).To(Succeed())
+			mutate(m)
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+		}
+		remove := func(name string) {
+			change(func(m *computev1alpha1.Machine) {
+				m.Spec.Volumes = slices.DeleteFunc(m.Spec.Volumes, func(v computev1alpha1.MachineVolume) bool { return v.Name == name })
+			})
+		}
+		swap := func() {
+			change(func(m *computev1alpha1.Machine) { m.Spec.Volumes[1].VolumeRef.Name = "other" })
+		}
+		power := func(p computev1alpha1.Power) {
+			change(func(m *computev1alpha1.Machine) { m.Spec.Power = p })
+			settle("web")
+		}
+		deleteGrant := func(name string) {
+			va, err := getGrant(name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Delete(ctx, va)).To(Succeed())
+		}
+		free := func(name string) {
+			va, err := getGrant(name)
+			Expect(err).NotTo(HaveOccurred())
+			va.Finalizers = nil
+			Expect(k8sClient.Update(ctx, va)).To(Succeed())
+		}
+
+		BeforeEach(func() {
+			for _, name := range []string{"os", "data", "logs", "other"} {
+				newVolume(name)
+			}
+			newMachine("web", "os")
+			change(func(m *computev1alpha1.Machine) {
+				for _, name := range []string{"data", "logs"} {
+					m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: name, VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}})
+				}
+			})
+			settle("web")
+			// The backend and the host hold the attachments.
+			for _, name := range []string{"web.e1.root", "web.e1.data"} {
+				va, err := getGrant(name)
+				Expect(err).NotTo(HaveOccurred())
+				va.Finalizers = []string{hold}
+				Expect(k8sClient.Update(ctx, va)).To(Succeed())
+				DeferCleanup(func() {
+					if va, err := getGrant(name); err == nil {
+						va.Finalizers = nil
+						Expect(k8sClient.Update(ctx, va)).To(Succeed())
+					}
+				})
+			}
+		})
+
+		DescribeTable("leaves a guest that runs, and comes back with the next attachment",
+			func(leave func(), volume string) {
+				report(runtimev1alpha1.InstanceStateRunning)
+				leave()
+				settle("web")
+				Expect(names()).To(Equal([]string{"root", "logs"}), "the guest keeps its other disks")
+
+				By("staying away until the attachment is gone, whatever the cell has seen")
+				settle("web")
+				Expect(names()).To(Equal([]string{"root", "logs"}))
+				report(runtimev1alpha1.InstanceStateRunning)
+				settle("web")
+				Expect(names()).To(Equal([]string{"root", "logs"}))
+				Expect(volumesReady("web").Reason).To(Equal(computev1alpha1.ReasonVolumeReleasing))
+
+				free("web.e1.data")
+				settle("web")
+				Expect(names()).To(Equal([]string{"root", "data", "logs"}))
+				va, err := getGrant("web.e1.data")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(va.Spec.VolumeRef.Name).To(Equal(volume))
+				Expect(va.DeletionTimestamp).To(BeNil())
+			},
+			Entry("another Volume under its name", swap, "other"),
+			Entry("removed and added again", func() {
+				remove("data")
+				settle("web")
+				change(func(m *computev1alpha1.Machine) {
+					m.Spec.Volumes = slices.Insert(m.Spec.Volumes, 1, computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}})
+				})
+			}, "data"),
+			Entry("its attachment deleted by hand", func() { deleteGrant("web.e1.data") }, "data"),
+		)
+
+		DescribeTable("stays with an instance whose guest is yet to start, or to stop",
+			func(arrange func()) {
+				arrange()
+				settle("web")
+				Expect(names()).To(Equal([]string{"root", "data", "logs"}))
+			},
+			Entry("no state is reported", swap),
+			Entry("the machine is only being started", func() { report(runtimev1alpha1.InstanceStatePending); swap() }),
+			Entry("the machine is stopped", func() { report(runtimev1alpha1.InstanceStateStopped); swap() }),
+			Entry("the machine died", func() { report(runtimev1alpha1.InstanceStateTerminated); swap() }),
+			Entry("the Machine is to be off", func() {
+				report(runtimev1alpha1.InstanceStateRunning)
+				power(computev1alpha1.PowerOff)
+				report(runtimev1alpha1.InstanceStateRunning)
+				swap()
+			}),
+			Entry("the state reported is that of the power-on before", func() {
+				report(runtimev1alpha1.InstanceStateRunning)
+				power(computev1alpha1.PowerOff)
+				power(computev1alpha1.PowerOn)
+				swap()
+			}),
+			Entry("it left the guest before the Machine was powered off", func() {
+				report(runtimev1alpha1.InstanceStateRunning)
+				swap()
+				settle("web")
+				Expect(names()).To(Equal([]string{"root", "logs"}))
+				power(computev1alpha1.PowerOff)
+				Expect(names()).To(Equal([]string{"root", "data", "logs"}))
+				power(computev1alpha1.PowerOn)
+			}),
+			Entry("it is the boot volume", func() {
+				report(runtimev1alpha1.InstanceStateRunning)
+				deleteGrant("web.e1.root")
+			}),
+		)
 	})
 
 	It("takes no epoch while a network grant of an earlier incarnation holds its name", func() {

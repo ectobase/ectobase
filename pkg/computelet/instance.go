@@ -4,6 +4,7 @@
 package computelet
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -188,6 +189,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 			return r.fail(ctx, inst, err)
 		}
 	}
+	if err := r.observe(ctx, inst); err != nil {
+		return r.fail(ctx, inst, err)
+	}
 	if err := r.letGoMigrated(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -226,7 +230,11 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		if err := r.setPlugins(ctx, inst, gone); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, r.waitForGrants(ctx, inst)
+		var res ctrl.Result
+		if inst.Spec.Power == runtimev1alpha1.PowerOff {
+			res.RequeueAfter = r.resync // its machine may still be stopping
+		}
+		return res, r.waitForGrants(ctx, inst)
 	}
 
 	machine, kept, err := r.realize(ctx, inst, nets, vols)
@@ -545,31 +553,98 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	// A migration target's power follows its promotion, and a source's is
 	// held by its migration (see MigrationHolds). A TERMINATED machine is
 	// never powered on again: its VM died, a host refuses to start it, and
-	// its recovery is central's (see watchTerminated).
-	if want := Power(inst.Spec.Power); inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget && !MigrationHolds(inst, machine) &&
-		machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != want {
-		pctx := ctx
-		if want == machinev1alpha1.Power_POWER_ON {
-			var err error
-			if pctx, err = g.check(ctx, opPowerOn, "", ""); err != nil {
+	// its recovery is central's (see watchTerminated). One that is to be off
+	// was powered off at the start of the pass (see observe).
+	if on := machinev1alpha1.Power_POWER_ON; Power(inst.Spec.Power) == on && inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget &&
+		!MigrationHolds(inst, machine) && machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != on {
+		pctx, err := g.check(ctx, opPowerOn, "", "")
+		if err != nil {
+			return nil, nil, err
+		}
+		if isExecution(inst) {
+			if err := r.authorizeStart(ctx, opPowerOn, inst, staged, g.a.hostUID); err != nil {
 				return nil, nil, err
 			}
-			if isExecution(inst) {
-				if err := r.authorizeStart(ctx, opPowerOn, inst, staged, g.a.hostUID); err != nil {
-					return nil, nil, err
-				}
-			}
 		}
-		// The generation orders the requests: a delayed one never undoes a
-		// later one at a runtime promising safe retry of UpdatePower.
-		updated, err := eriCall(pctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: want, Generation: inst.Generation})
-		if err != nil {
-			return nil, nil, fmt.Errorf("updating power: %w", err)
+		if machine, err = r.updatePower(pctx, inst, ref, on); err != nil {
+			return nil, nil, err
 		}
-		machine = updated.GetMachine()
 	}
 	r.bind(ctx, inst, nets, attachedBy)
 	return machine, kept, nil
+}
+
+// observe reads the machine of inst before anything else is done for inst, and
+// powers it off when inst is to be off: a guest is stopped whatever the state
+// of its grants and its plugins, and a failed Attach, Stage or unplug does not
+// keep it running. The state it observes goes to inst and to its status, as the
+// rest of the pass may not come to observe one: a state reported at inst's
+// generation was seen at that generation. Central goes by that: it takes a
+// volume from a guest that runs, and never from one that is yet to start.
+//
+// The machine is left as it is while a migration holds it (see
+// MigrationHolds), and a TERMINATED one, whose VM died, has nothing to stop. A
+// machine the host no longer has runs no guest, whatever inst still says.
+func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	if Held(inst) {
+		return nil
+	}
+	ref, err := MachineRef(inst)
+	if errors.Is(err, ErrInvalid) {
+		return nil // realize never called the host, and reports it
+	}
+	if err != nil {
+		return err
+	}
+	machine, err := r.existingMachine(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if machine == nil {
+		if s := inst.Status.State; s != runtimev1alpha1.InstanceStateRunning && s != runtimev1alpha1.InstanceStatePaused {
+			return nil
+		}
+		state := runtimev1alpha1.InstanceStatePending
+		if inst.Spec.Power == runtimev1alpha1.PowerOff {
+			state = runtimev1alpha1.InstanceStateStopped
+		}
+		return r.setState(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
+	}
+	if off := machinev1alpha1.Power_POWER_OFF; Power(inst.Spec.Power) == off && !MigrationHolds(inst, machine) &&
+		machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != off {
+		if machine, err = r.updatePower(ctx, inst, ref, off); err != nil {
+			return err
+		}
+	}
+	state := State(machine.GetState())
+	ready := ReadyFor(inst.Spec.Power, state)
+	if StandsStill(machine) {
+		state, ready = runtimev1alpha1.InstanceStatePaused, pausedReady(machine)
+	}
+	if state == inst.Status.State {
+		return nil
+	}
+	return r.setState(ctx, inst, state, ready)
+}
+
+// setState is setStatus, and has inst show the state for the rest of the pass.
+func (r *instanceReconciler) setState(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {
+	if err := r.setStatus(ctx, inst, state, ready); err != nil {
+		return err
+	}
+	inst.Status.State = state
+	return nil
+}
+
+// updatePower sets the machine of ref, inst's, to power. The generation orders
+// the requests: a delayed one never undoes a later one at a runtime promising
+// safe retry of UpdatePower.
+func (r *instanceReconciler) updatePower(ctx context.Context, inst *runtimev1alpha1.MachineInstance, ref *machinev1alpha1.MachineRef, power machinev1alpha1.Power) (*machinev1alpha1.Machine, error) {
+	updated, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.UpdatePower, &machinev1alpha1.UpdatePowerRequest{Ref: ref, Power: power, Generation: inst.Generation})
+	if err != nil {
+		return nil, fmt.Errorf("updating power: %w", err)
+	}
+	return updated.GetMachine(), nil
 }
 
 // existingMachine reads the host's machine of ref, nil when it has none.
@@ -1059,14 +1134,20 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 }
 
 // releaseRemovedVolumes hot-unplugs, while the instance lives, every volume
-// whose grant copy the computelet holds but that the instance no longer uses:
-// the copy is being deleted, or the instance no longer names it (see
-// removedVolume). The machine's DetachVolume runs first, then the
-// Unstage of the plugin that staged it (see releaseVolume), and only once both succeeded (NotFound
-// counts as done) is the copy's finalizer dropped: until then the copy, and
-// through the broker the central grant and the Volume, stay held, so no
-// other machine can take the Volume while this one may still have the disk
-// plugged.
+// whose grant copy the computelet holds but that the instance no longer names.
+// The machine's DetachVolume runs first, then the Unstage of the plugin that
+// staged it (see releaseVolume), and only once both succeeded (NotFound counts
+// as done) is the copy's finalizer dropped: until then the copy, and through
+// the broker the central grant and the Volume, stay held, so no other machine
+// can take the Volume while this one may still have the disk plugged.
+//
+// A copy that is only being deleted is no order to unplug, while the instance
+// names it: a guest that loses one disk and runs on goes on writing to the
+// others, and what it leaves on them is no longer the state of one moment. The
+// guest keeps the disk until the instance no longer names it, which is how
+// central takes a volume from a running Machine, or until its machine is
+// stopped (see stopped). The way out for a copy that nobody but its deletion
+// takes away is therefore to power the Machine off and on.
 //
 // The boot volume is never hot-unplugged. A removed volume that the machine
 // boots from (the instance's first volume, or one the machine reports with
@@ -1077,8 +1158,9 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 // reconcile goes on to report the migration.
 //
 // It returns the Ready condition to report while a copy stays held for one
-// of those reasons (BootVolumeInUse, VolumeDetachFailed), or nil once every
-// removed volume is released.
+// of those reasons (BootVolumeInUse, VolumeDetachFailed, and WaitingForGrants
+// for one that is only being deleted), or nil once every volume it is to
+// release is released.
 func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (*metav1.Condition, error) {
 	list := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.List(ctx, list, client.InNamespace(inst.Namespace)); err != nil {
@@ -1130,21 +1212,25 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 		plugged[v.GetName()] = v
 	}
 
-	var held *metav1.Condition
+	// boot goes before failed, and failed before kept.
+	var boot, failed, kept *metav1.Condition
 	for _, va := range gone {
 		name := va.Spec.Volume
 		disk, isPlugged := plugged[name]
 		if bootVolume(inst, va) || (isPlugged && disk.GetBootOrder() == BootOrder) {
-			held = &metav1.Condition{Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonBootVolumeInUse,
+			boot = &metav1.Condition{Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonBootVolumeInUse,
 				Message: fmt.Sprintf("volume %s is the machine's boot volume, which is never hot-unplugged; its grant copy %s stays held until the machine is deleted", name, va.Name)}
+			continue
+		}
+		if namesVolume(inst, va) && !stopped(got.GetMachine()) {
+			kept = &metav1.Condition{Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants,
+				Message: fmt.Sprintf("the grant copy %s of volume %s is being deleted while the instance names it; the guest keeps the disk until its machine is powered off", va.Name, name)}
 			continue
 		}
 		if isPlugged {
 			_, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DetachVolume, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: name})
 			if ignoreERINotFound(err) != nil {
-				if held == nil || held.Reason != runtimev1alpha1.ReasonBootVolumeInUse {
-					held = detachFailed(fmt.Errorf("unplugging volume %s: %w", name, err))
-				}
+				failed = detachFailed(fmt.Errorf("unplugging volume %s: %w", name, err))
 				continue
 			}
 		}
@@ -1152,11 +1238,25 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 		if errors.Is(err, errBindingPending) {
 			continue // never staged: the copy changing enqueues the instance
 		}
-		if err != nil && (held == nil || held.Reason != runtimev1alpha1.ReasonBootVolumeInUse) {
-			held = detachFailed(err)
+		if err != nil {
+			failed = detachFailed(err)
 		}
 	}
-	return held, nil
+	return cmp.Or(boot, failed, kept), nil
+}
+
+// stopped reports whether no guest runs in machine (nil: the host has none),
+// by the runtime's word, nor will before this computelet asks for it: it is
+// off as it was asked to be, or its VM died. One that is off although it is to
+// run is not: the runtime may be starting it.
+func stopped(machine *machinev1alpha1.Machine) bool {
+	switch machine.GetState() {
+	case machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED:
+		return true
+	case machinev1alpha1.MachineState_MACHINE_STATE_STOPPED:
+		return machine.GetPower() == machinev1alpha1.Power_POWER_OFF
+	}
+	return machine == nil
 }
 
 // holds reports whether the computelet still holds inst, or, though it let go of
@@ -1180,16 +1280,16 @@ func heldVolume(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.Volum
 }
 
 // removedVolume reports whether va is a volume grant copy of inst that the
-// computelet holds but inst no longer uses: it is being deleted, or inst no
-// longer names it. The broker deletes such a copy once its central grant is
+// computelet holds and is to release once it may: inst no longer names it, or
+// it is being deleted. The broker deletes such a copy once its central grant is
 // being deleted, and only the computelet can release it.
 func removedVolume(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) bool {
-	if !heldVolume(inst, va) {
-		return false
-	}
-	return !va.DeletionTimestamp.IsZero() || !slices.ContainsFunc(inst.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool {
-		return v.AttachmentName == va.Name
-	})
+	return heldVolume(inst, va) && (!va.DeletionTimestamp.IsZero() || !namesVolume(inst, va))
+}
+
+// namesVolume reports whether va is the grant copy of one of inst's volumes.
+func namesVolume(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.VolumeAttachment) bool {
+	return slices.ContainsFunc(inst.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return v.AttachmentName == va.Name })
 }
 
 // bootVolume reports whether va grants inst's boot volume, its first.

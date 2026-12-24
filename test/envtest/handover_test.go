@@ -41,8 +41,8 @@ var _ = Describe("Volume handover", func() {
 
 	// newMachine creates a Machine of class small, without interfaces, that
 	// boots from an emptyDisk and has the volume data naming the Volume
-	// volume.
-	newMachine := func(name, volume string) *computev1alpha1.Machine {
+	// volume, and one named as its Volume for each of more.
+	newMachine := func(name, volume string, more ...string) *computev1alpha1.Machine {
 		m := &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: computev1alpha1.MachineSpec{
@@ -53,6 +53,9 @@ var _ = Describe("Volume handover", func() {
 					{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}},
 				},
 			},
+		}
+		for _, v := range more {
+			m.Spec.Volumes = append(m.Spec.Volumes, computev1alpha1.MachineVolume{Name: v, VolumeRef: &computev1alpha1.LocalObjectReference{Name: v}})
 		}
 		Expect(central.Create(ctx, m)).To(Succeed())
 		return m
@@ -262,6 +265,72 @@ var _ = Describe("Volume handover", func() {
 		cleanup(vol, a, b)
 		Expect(violation()).NotTo(HaveOccurred())
 	})
+
+	// Each entry has the attachment of one volume end while the instance is to
+	// keep a volume of that name, and the guest is to run on.
+	DescribeTable("takes one volume from a running Machine, which runs on with the others, and gives it the next",
+		func(leave func(change func(func(*computev1alpha1.Machine))), next string) {
+			vol := teststorage.NewVolume(ctx, central, ns.Name, "shared")
+			logs := teststorage.NewVolume(ctx, central, ns.Name, "logs")
+			other := teststorage.NewVolume(ctx, central, ns.Name, "other")
+			a := newMachine("a", vol.Name, logs.Name)
+			expectRunning(a)
+			h := hostOf(a)
+			Expect(plugged(h, a)).To(Equal([]string{"boot", "data", "logs"}))
+			old := &runtimev1alpha1.VolumeAttachment{}
+			Expect(central.Get(ctx, key("a.e1.data"), old)).To(Succeed())
+
+			leave(func(mutate func(*computev1alpha1.Machine)) {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					g.Expect(central.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+					mutate(a)
+					g.Expect(central.Update(ctx, a)).To(Succeed())
+				}).Should(Succeed())
+			})
+			Eventually(func(g Gomega) {
+				va := &runtimev1alpha1.VolumeAttachment{}
+				g.Expect(central.Get(ctx, key("a.e1.data"), va)).To(Succeed())
+				g.Expect(va.UID).NotTo(Equal(old.UID))
+				g.Expect(va.Spec.VolumeRef.Name).To(Equal(next))
+				g.Expect(va.Status.Phase).To(Equal(runtimev1alpha1.GrantPhaseReady))
+				inst := &runtimev1alpha1.MachineInstance{}
+				g.Expect(central.Get(ctx, key("a.e1"), inst)).To(Succeed())
+				g.Expect(inst.Spec.Volumes).To(HaveLen(3))
+				g.Expect(meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+			}).Should(Succeed())
+			Expect(plugged(h, a)).To(ContainElements("boot", "logs"))
+			got, err := h.machines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: string(old.Spec.InstanceUID)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got.GetMachine().GetState()).To(Equal(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING), "the guest runs on")
+
+			expectNothingFenced(a, vol, 1)
+			release(a)
+			for _, v := range []*storagev1alpha1.Volume{logs, other} {
+				Expect(central.Delete(ctx, v)).To(Succeed())
+			}
+			cleanup(vol)
+		},
+		Entry("another Volume under its name", func(change func(func(*computev1alpha1.Machine))) {
+			change(func(m *computev1alpha1.Machine) { m.Spec.Volumes[1].VolumeRef.Name = "other" })
+		}, "other"),
+		Entry("removed and added again at once", func(change func(func(*computev1alpha1.Machine))) {
+			var data computev1alpha1.MachineVolume
+			change(func(m *computev1alpha1.Machine) {
+				data = *m.Spec.Volumes[1].DeepCopy()
+				m.Spec.Volumes = slices.Delete(m.Spec.Volumes, 1, 2)
+			})
+			Eventually(func(g Gomega) {
+				va := &runtimev1alpha1.VolumeAttachment{}
+				err := central.Get(ctx, key("a.e1.data"), va)
+				g.Expect(apierrors.IsNotFound(err) || !va.DeletionTimestamp.IsZero()).To(BeTrue(), "%v", err)
+			}).WithPolling(5 * time.Millisecond).Should(Succeed())
+			change(func(m *computev1alpha1.Machine) { m.Spec.Volumes = slices.Insert(m.Spec.Volumes, 1, data) })
+		}, "shared"),
+		Entry("its attachment deleted by hand", func(func(func(*computev1alpha1.Machine))) {
+			Expect(central.Delete(ctx, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "a.e1.data"}})).To(Succeed())
+		}, "shared"),
+	)
 
 	// handedOver creates a, which runs on a Volume, and b, which waits for it.
 	// It returns them with the Volume, a's host, and its client there.

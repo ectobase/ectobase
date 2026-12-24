@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -66,6 +67,9 @@ type InstanceOptions struct {
 	// host said of its guest's writes (the Machine's
 	// status.migration.durableWrites). It never changes after that.
 	DurableWrites bool
+	// Without names the volumes the instance is to do without for now (see
+	// Reconciler.leaving).
+	Without sets.Set[string]
 }
 
 // ExpandInstance returns the MachineInstance fields the instance controller
@@ -129,6 +133,9 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 			WithAttachmentName(GrantName(m, epoch, iface.Name)))
 	}
 	for _, vol := range m.Spec.Volumes {
+		if opts.Without.Has(vol.Name) {
+			continue
+		}
 		v := runtimeac.InstanceVolume().WithName(vol.Name)
 		switch {
 		case vol.VolumeRef != nil:

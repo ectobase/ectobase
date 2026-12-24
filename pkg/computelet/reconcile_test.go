@@ -706,7 +706,9 @@ func TestRemovedVolumeIsUnpluggedBeforeItsCopyIsLetGo(t *testing.T) {
 		data *runtimev1alpha1.VolumeAttachment
 	}{
 		{"no longer named", boundInstance(withVolumes("root")), volumeGrant("data")},
-		{"its copy being deleted", boundInstance(withVolumes("root", "data")), volumeGrant("data", terminatingVolume)},
+		{"no longer named, its copy being deleted", boundInstance(withVolumes("root")), volumeGrant("data", terminatingVolume)},
+		{"named, its copy being deleted, the machine to be off", boundInstance(withVolumes("root", "data"), powered(runtimev1alpha1.PowerOff)),
+			volumeGrant("data", terminatingVolume)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -724,6 +726,127 @@ func TestRemovedVolumeIsUnpluggedBeforeItsCopyIsLetGo(t *testing.T) {
 			}
 			if applied, _ := h.volumeFinalizerApplied("web.root"); applied {
 				t.Error("the finalizer of the boot volume's copy was applied")
+			}
+		})
+	}
+}
+
+// A guest that runs keeps a disk its instance names, though the grant copy is
+// being deleted: with one disk gone, what it goes on writing to the others is
+// no longer the state of one moment.
+func TestARunningGuestKeepsTheDiskItsInstanceNames(t *testing.T) {
+	for name, state := range map[string]func(*harness, *testing.T){
+		"running": func(*harness, *testing.T) {},
+		"off, though it is to run": func(h *harness, t *testing.T) {
+			h.r.machines = offWhileOn{h.r.machines}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(withVolumes("root", "data")), boundGrant(withFinalizer), volumeGrant("root"), volumeGrant("data", terminatingVolume))
+			h.running(t, "root", "data")
+			state(h, t)
+
+			res, err := h.reconcile(t)
+			if err != nil || res.RequeueAfter <= 0 {
+				t.Fatalf("reconcile = %+v, %v, want a requeue", res, err)
+			}
+			if n := h.calls.count(detachVolume); n != 0 {
+				t.Errorf("%d DetachVolume calls", n)
+			}
+			if applied, _ := h.volumeFinalizerApplied("web.data"); applied {
+				t.Error("data's copy was let go while the guest has the disk")
+			}
+			if got := h.readyReason(); got != runtimev1alpha1.ReasonWaitingForGrants {
+				t.Errorf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonWaitingForGrants)
+			}
+		})
+	}
+}
+
+// offWhileOn is a MachineRuntime whose machines are STOPPED, though their
+// power is on: the runtime may be starting them.
+type offWhileOn struct {
+	machinev1alpha1.MachineRuntimeClient
+}
+
+func (c offWhileOn) GetMachine(ctx context.Context, req *machinev1alpha1.GetMachineRequest, opts ...grpc.CallOption) (*machinev1alpha1.GetMachineResponse, error) {
+	got, err := c.MachineRuntimeClient.GetMachine(ctx, req, opts...)
+	if m := got.GetMachine(); m != nil {
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_STOPPED
+	}
+	return got, err
+}
+
+// An instance says at its generation what was seen at it, also while a grant
+// keeps the pass from going on: central takes a volume only from a guest that
+// runs.
+func TestTheStateIsThatOfThisPassWhateverHoldsItUp(t *testing.T) {
+	shown := func(state runtimev1alpha1.InstanceState, p runtimev1alpha1.Power) *runtimev1alpha1.MachineInstance {
+		return boundInstance(withVolumes("root", "data"), powered(p), func(inst *runtimev1alpha1.MachineInstance) { inst.Status.State = state })
+	}
+	running, stoppedState := runtimev1alpha1.InstanceStateRunning, runtimev1alpha1.InstanceStateStopped
+	for name, tt := range map[string]struct {
+		inst    *runtimev1alpha1.MachineInstance
+		machine func(*harness, *testing.T)
+		want    runtimev1alpha1.InstanceState
+	}{
+		"off since, and to run again": {shown(running, runtimev1alpha1.PowerOn),
+			func(h *harness, t *testing.T) { h.running(t, "root"); h.power(t, machinev1alpha1.Power_POWER_OFF) }, stoppedState},
+		"gone, and to run":    {shown(running, runtimev1alpha1.PowerOn), func(*harness, *testing.T) {}, runtimev1alpha1.InstanceStatePending},
+		"gone, and to be off": {shown(running, runtimev1alpha1.PowerOff), func(*harness, *testing.T) {}, stoppedState},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, tt.inst, boundGrant(withFinalizer), volumeGrant("root"))
+			tt.machine(h, t)
+			h.reconcileOK(t)
+			if got := h.lastState(); got != tt.want {
+				t.Errorf("state %q, want %s", got, tt.want)
+			}
+			if got := h.readyReason(); got != runtimev1alpha1.ReasonWaitingForGrants {
+				t.Errorf("Ready reason %q, want %s", got, runtimev1alpha1.ReasonWaitingForGrants)
+			}
+		})
+	}
+}
+
+// Power off waits for no grant, no plugin and no unplug.
+func TestPowerOffWaitsForNothing(t *testing.T) {
+	unavailable := status.Error(codes.Unavailable, "injected")
+	notReady := func(va *runtimev1alpha1.VolumeAttachment) { va.Status.Phase = runtimev1alpha1.GrantPhasePending }
+	tests := []struct {
+		name string
+		inst *runtimev1alpha1.MachineInstance
+		vols []*runtimev1alpha1.VolumeAttachment
+		fail string
+	}{
+		{name: "a grant is not Ready", inst: boundInstance(withVolumes("root", "data")), vols: []*runtimev1alpha1.VolumeAttachment{volumeGrant("root"), volumeGrant("data", notReady)}},
+		{name: "a grant is missing", inst: boundInstance(withVolumes("root", "data")), vols: []*runtimev1alpha1.VolumeAttachment{volumeGrant("root")}},
+		{name: "the boot volume's grant is being deleted", inst: boundInstance(withVolumes("root")), vols: []*runtimev1alpha1.VolumeAttachment{volumeGrant("root", terminatingVolume)}},
+		{name: "a removed volume cannot be unplugged", inst: boundInstance(withVolumes("root")), vols: []*runtimev1alpha1.VolumeAttachment{volumeGrant("root"), volumeGrant("data")}, fail: detachVolume},
+		{name: "an interface cannot be attached", inst: boundInstance(withVolumes("root")), vols: []*runtimev1alpha1.VolumeAttachment{volumeGrant("root")}, fail: networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.inst.Spec.Power = runtimev1alpha1.PowerOff
+			objs := []client.Object{tt.inst, boundGrant(withFinalizer)}
+			for _, va := range tt.vols {
+				objs = append(objs, va)
+			}
+			h := newHarness(t, objs...)
+			h.running(t, "root", "data")
+			if tt.fail == detachVolume {
+				h.r.machines = &failingMachines{MachineRuntimeClient: h.r.machines, detach: unavailable}
+			} else if tt.fail != "" {
+				h.calls.failWith(tt.fail, unavailable)
+			}
+
+			// What fails after it fails the pass, not the stop.
+			_, _ = h.reconcile(t)
+			if n := h.calls.count(updatePower); n != 1 {
+				t.Errorf("%d UpdatePower calls, want one", n)
+			}
+			if got := h.lastState(); got != runtimev1alpha1.InstanceStateStopped {
+				t.Errorf("state %q, want Stopped", got)
 			}
 		})
 	}

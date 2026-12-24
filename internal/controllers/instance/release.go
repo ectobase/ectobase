@@ -72,8 +72,9 @@ func (r *Reconciler) live(ctx context.Context, key client.ObjectKey, uid types.U
 // good: the epoch's, those of the epochs below that are still on their way out,
 // and a migration target's above it. Each is guarded by its UID, and all were
 // listed before the apiserver showed the epoch released still, so the next
-// epoch's are never among them. The instances go first: a guest is to lose its
-// machine, not one volume after the other.
+// epoch's are never among them. In whatever order a cell sees them go, a guest
+// loses its machine, not one volume after the other: its host takes no disk
+// from a guest whose instance names it.
 func (r *Reconciler) release(ctx context.Context, m *computev1alpha1.Machine) error {
 	objs, err := r.realization(ctx, m)
 	if err != nil {
