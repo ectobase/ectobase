@@ -22,6 +22,9 @@ const (
 	ReasonProvisioning = "Provisioning"
 	// ReasonConflict: the backend holds a conflicting volume.
 	ReasonConflict = "Conflict"
+	// ReasonInUse: the Volume is being deleted, and the backend still has a
+	// holder of it, which the message names. The volumeprovider tries again.
+	ReasonInUse = "InUse"
 	// ReasonInvalid: the backend rejected a request as invalid or unsupported,
 	// the volumeprovider could not build one, or the class does not allow the
 	// Volume to grow.

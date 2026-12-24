@@ -452,6 +452,12 @@ healthy:
   outage of central or of a backend.
 - The volume plugin lost its state ([below](#a-plugin-that-lost-its-state)).
 
+A Volume that is being deleted has no grant left that could say this. If its
+backend still has a holder, the Volume stays, with `Ready=False/InUse` and the
+backend's message, and the volume provider tries again. No Machine can use the
+Volume any more, so core has no order that cuts the holder off: free it at the
+backend.
+
 A Machine that central has not placed yet shows an outage of the storage in
 `VolumesReady=False` instead, naming the volume and the VolumePool:
 

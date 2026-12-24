@@ -344,7 +344,8 @@ func (r *volumeReconciler) fail(ctx context.Context, vol *storagev1alpha1.Volume
 
 // delete deletes vol on the backend once no VolumeAttachment of it is left,
 // read past the cache, then drops the finalizer. ERI NotFound counts as
-// done; IN_USE is retried after the resync interval.
+// done; IN_USE is retried after the resync interval, and shown: no grant is left to
+// say who still has the volume.
 func (r *volumeReconciler) delete(ctx context.Context, vol *storagev1alpha1.Volume) (ctrl.Result, error) {
 	attached := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.reader.List(ctx, attached, client.InNamespace(vol.Namespace),
@@ -361,7 +362,8 @@ func (r *volumeReconciler) delete(ctx context.Context, vol *storagev1alpha1.Volu
 	}
 	if _, err := eriCall(ctx, r.callTimeout, r.volumes.DeleteVolume, del); ignoreERINotFound(err) != nil {
 		if InUse(err) {
-			return ctrl.Result{RequeueAfter: r.resync}, nil
+			return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+				notReady(storagev1alpha1.ReasonInUse, fmt.Sprintf("deleting volume: %v", err)))
 		}
 		return ctrl.Result{}, fmt.Errorf("deleting volume: %w", err)
 	}

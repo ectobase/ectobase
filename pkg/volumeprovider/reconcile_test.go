@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -414,7 +415,7 @@ func TestVolumeDeleteCountsNotFoundAsDone(t *testing.T) {
 	}
 }
 
-func TestVolumeDeleteRequeuesInUse(t *testing.T) {
+func TestVolumeDeleteShowsInUseAndTriesAgain(t *testing.T) {
 	vol := deletingVolume()
 	h := newHarness(t, vol)
 	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_DeleteVolume_FullMethodName, eristatus.InUse("still published to a"))
@@ -425,6 +426,10 @@ func TestVolumeDeleteRequeuesInUse(t *testing.T) {
 	}
 	if h.droppedFinalizer(vol) {
 		t.Fatal("the finalizer was dropped from a volume the backend still holds")
+	}
+	if phase, reason, message := h.lastVolumeStatus(t); phase != storagev1alpha1.VolumePhaseAvailable || reason != storagev1alpha1.ReasonInUse ||
+		!strings.Contains(message, "still published to a") {
+		t.Fatalf("status = %s, %s, %q; want Available, InUse and the backend's message", phase, reason, message)
 	}
 }
 
