@@ -43,6 +43,11 @@ type ReleaseFixture struct {
 	// Exclusions returns the names of the clients of volumeID that the backend
 	// keeps excluded. Required with Connect.
 	Exclusions func(t *testing.T, volumeID string) []string
+	// ExcludesCredentials: the backend excludes whatever uses the credential of a
+	// fenced holder, also clients that nobody saw. So a statement that names clients
+	// ends nothing: only a settled one with no_client_left does. Any other backend
+	// ends the exclusion of each client that a settled statement names.
+	ExcludesCredentials bool
 	// HoldExclusion makes the exclusion of volumeID's clients fail until the
 	// returned func runs, so that a Fence stops after it recorded the epoch. The
 	// rows on it are skipped without it, or without Connect: a backend that
@@ -683,6 +688,21 @@ func clientRows(t *testing.T, s releaseSuite) {
 		h := s.hold(t, vol, epoch, mode)
 		return h, f.Connect(t, h.binding, h.credential)
 	}
+	// letGo is the word of h's host that all its clients are gone, with their names.
+	letGo := func(t *testing.T, h held, clients ...string) []*corev1alpha1.SignedStatement {
+		t.Helper()
+		st := releaseOf(h.binding, flushed, clients...)
+		st.NoClientLeft = f.ExcludesCredentials
+		return []*corev1alpha1.SignedStatement{f.Sign(t, h.binding.GetCellUid(), st)}
+	}
+	// left is what stays excluded of the clients of one credential once a statement
+	// named all but those in rest.
+	left := func(clients []string, rest ...string) []string {
+		if f.ExcludesCredentials {
+			return clients
+		}
+		return rest
+	}
 	excluded := func(t *testing.T, vol string, want ...string) {
 		t.Helper()
 		if got := f.Exclusions(t, vol); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
@@ -719,7 +739,7 @@ func clientRows(t *testing.T, s releaseSuite) {
 		s.stays(t, source, "after the Unpublish of the target")
 	})
 
-	t.Run("a fenced client stays excluded until a statement names it", func(t *testing.T) {
+	t.Run("a fenced client stays excluded until a statement says that it is gone", func(t *testing.T) {
 		vol := s.newVolume(t)
 		h, first := connected(t, vol, 1, active)
 		second := f.Connect(t, h.binding, h.credential)
@@ -741,7 +761,10 @@ func clientRows(t *testing.T, s releaseSuite) {
 		settled := releaseOf(h.binding, unsure, first)
 		settled.Settled = true
 		expectOK(t, s.unpublishWith(t, h, []*corev1alpha1.SignedStatement{f.Sign(t, h.binding.GetCellUid(), settled)}), "Unpublish with UNSURE, settled, that names the first")
-		excluded(t, vol, second)
+		excluded(t, vol, left([]string{first, second}, second)...)
+		settled.Clients, settled.NoClientLeft = []string{first, second}, f.ExcludesCredentials
+		expectOK(t, s.unpublishWith(t, h, []*corev1alpha1.SignedStatement{f.Sign(t, h.binding.GetCellUid(), settled)}), "Unpublish with UNSURE, settled, and no client left")
+		excluded(t, vol)
 	})
 
 	t.Run("a statement ends nothing of another host's client", func(t *testing.T) {
@@ -759,10 +782,10 @@ func clientRows(t *testing.T, s releaseSuite) {
 		clientB := f.Connect(t, b.binding, b.credential)
 		s.fence(t, volA, 1)
 		s.fence(t, volB, 1)
-		expectOK(t, s.unpublishWith(t, a, s.hosts.says(t, a.binding, flushed, clientA, clientB)), "Unpublish with host A's statement that names host B's client")
+		expectOK(t, s.unpublishWith(t, a, letGo(t, a, clientA, clientB)), "Unpublish with host A's statement that names host B's client")
 		excluded(t, volA)
 		excluded(t, volB, clientB)
-		expectOK(t, s.unpublishWith(t, b, s.hosts.says(t, b.binding, flushed, clientB)), "Unpublish with host B's own statement")
+		expectOK(t, s.unpublishWith(t, b, letGo(t, b, clientB)), "Unpublish with host B's own statement")
 		excluded(t, volB)
 	})
 
@@ -772,8 +795,8 @@ func clientRows(t *testing.T, s releaseSuite) {
 		second := f.Connect(t, h.binding, h.credential)
 		s.fence(t, vol, 1)
 		s.ends(t, h, s.hosts.says(t, h.binding, flushed, first), true, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, "with FLUSHED that leaves out a client")
-		excluded(t, vol, second)
-		s.ends(t, h, s.hosts.says(t, h.binding, flushed, first, second), true, flushed, "with FLUSHED that names both")
+		excluded(t, vol, left([]string{first, second}, second)...)
+		s.ends(t, h, letGo(t, h, first, second), true, flushed, "with FLUSHED that names both")
 		excluded(t, vol)
 	})
 
@@ -833,9 +856,9 @@ func clientRows(t *testing.T, s releaseSuite) {
 		s.fence(t, vol, 2)
 		excluded(t, vol, oldClient, curClient)
 		// The old host names the newer holder's client: that is not its to say.
-		expectOK(t, s.unpublishWith(t, old, s.hosts.says(t, old.binding, flushed, oldClient, curClient)), "the late Unpublish of the old holder")
+		expectOK(t, s.unpublishWith(t, old, letGo(t, old, oldClient, curClient)), "the late Unpublish of the old holder")
 		excluded(t, vol, curClient)
-		expectOK(t, s.unpublishWith(t, cur, s.hosts.says(t, cur.binding, flushed, curClient)), "Unpublish of the newer holder")
+		expectOK(t, s.unpublishWith(t, cur, letGo(t, cur, curClient)), "Unpublish of the newer holder")
 		excluded(t, vol)
 	})
 }

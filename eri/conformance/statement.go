@@ -32,6 +32,10 @@ type StatementFixture struct {
 	// volatile write cache, fail until the returned func runs. The row is
 	// skipped without it.
 	FailFlush func(t *testing.T, attachmentID string) (works func())
+	// LoseFlush is FailFlush for a plugin that takes a failed flush for final, as
+	// with a volatile write cache: the next Unstage is UNSURE at once. The rows on a
+	// flush that failed before a restart or a cut take it instead of FailFlush.
+	LoseFlush func(t *testing.T, attachmentID string) (works func())
 	// HangFlush leaves every flush of a staged attachment's disk without an answer
 	// until the returned func runs. begun is closed when one is under way; nil if
 	// Unstage does not wait for it. The row is skipped without it.
@@ -62,9 +66,18 @@ func (s stagedRows) unstage(t *testing.T, req *volumepluginv1alpha1.StageRequest
 	return resp.GetStatement(), err
 }
 
-// says unstages req's attachment and returns its statement, verified, whose
-// outcome must be want.
+// says is said for a statement whose outcome must be want.
 func (s stagedRows) says(t *testing.T, req *volumepluginv1alpha1.StageRequest, want corev1alpha1.ReleaseOutcome, when string) *corev1alpha1.ReleaseStatement {
+	t.Helper()
+	st := s.said(t, req, when)
+	if st.GetOutcome() != want {
+		t.Fatalf("the statement of an Unstage %s says %v, want %v", when, st.GetOutcome(), want)
+	}
+	return st
+}
+
+// said unstages req's attachment and returns its statement, verified.
+func (s stagedRows) said(t *testing.T, req *volumepluginv1alpha1.StageRequest, when string) *corev1alpha1.ReleaseStatement {
 	t.Helper()
 	const revision = 7
 	signed, err := s.unstage(t, req, revision)
@@ -72,9 +85,6 @@ func (s stagedRows) says(t *testing.T, req *volumepluginv1alpha1.StageRequest, w
 	st, err := statement.Verify(signed, s.f.Roots, time.Now(), statement.Holder{VolumeID: req.GetVolumeId(), AttachmentID: req.GetAttachmentId(),
 		Epoch: req.GetEpoch(), BindingRevision: revision, HostName: s.f.Host.GetName(), HostUID: s.f.Host.GetUid(), Generation: s.f.Host.GetGeneration()})
 	expectOK(t, err, "verifying the statement of an Unstage "+when)
-	if st.GetOutcome() != want {
-		t.Fatalf("the statement of an Unstage %s says %v, want %v", when, st.GetOutcome(), want)
-	}
 	if st.GetBootId() == "" {
 		t.Fatalf("the statement of an Unstage %s names no boot id", when)
 	}

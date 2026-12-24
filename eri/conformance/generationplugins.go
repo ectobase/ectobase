@@ -107,21 +107,38 @@ func (s stagedRows) generationRows(t *testing.T) {
 			req := x.fresh(t)
 			keptCall(t, s.hold, req.GetAttachmentId(), func() error { return s.stage(t, req) }, func() { again(t) },
 				func() error { _, err := x.unstage(t, req, 7); return err })
-			x.says(t, req, neverStaged, "after the kept Stage")
+			// FLUSHED, with nothing to flush, from a plugin that had the Stage on
+			// record before it was kept.
+			if st := x.said(t, req, "after the kept Stage"); st.GetOutcome() != neverStaged && st.GetOutcome() != flushed {
+				t.Fatalf("the statement after a kept Stage, which gave nobody a device, says %v", st.GetOutcome())
+			}
 		})
 	}
 
-	t.Run("G18: a failed flush is never explained by a restart", func(t *testing.T) {
-		if s.f.FailFlush == nil {
-			t.Skip("StatementFixture.FailFlush is not set")
+	// failedFlush is an Unstage of req whose flush fails.
+	failedFlush := func(t *testing.T, x stagedRows, req *volumepluginv1alpha1.StageRequest) (works func()) {
+		t.Helper()
+		if s.f.LoseFlush != nil {
+			works = s.f.LoseFlush(t, req.GetAttachmentId())
+			t.Cleanup(works) // more than once is fine
+			x.because(t, req, noReason, "whose flush failed for good")
+			return works
 		}
-		x := s.under(unique("gen"))
-		req, other := x.freshStaged(t), x.freshStaged(t)
-		works := s.f.FailFlush(t, req.GetAttachmentId())
-		t.Cleanup(works) // more than once is fine
+		if s.f.FailFlush == nil {
+			t.Skip("neither StatementFixture.FailFlush nor LoseFlush is set")
+		}
+		works = s.f.FailFlush(t, req.GetAttachmentId())
+		t.Cleanup(works)
 		if _, err := x.unstage(t, req, 7); err == nil {
 			t.Fatal("Unstage whose flush fails is OK")
 		}
+		return works
+	}
+
+	t.Run("G18: a failed flush is never explained by a restart", func(t *testing.T) {
+		x := s.under(unique("gen"))
+		req, other := x.freshStaged(t), x.freshStaged(t)
+		works := failedFlush(t, x, req)
 		reboot(t)
 		works()
 		x.because(t, req, noReason, "after a failed flush and a reboot")
@@ -179,18 +196,13 @@ func (s stagedRows) generationRows(t *testing.T) {
 	})
 
 	t.Run("G23: a flush that failed before the cut is never explained by it", func(t *testing.T) {
-		if s.f.FailFlush == nil {
-			t.Skip("StatementFixture.FailFlush is not set")
-		}
 		x := s.under(unique("gen"))
 		req := x.freshStaged(t)
-		works := s.f.FailFlush(t, req.GetAttachmentId())
-		t.Cleanup(works) // more than once is fine
-		if _, err := x.unstage(t, req, 7); err == nil {
-			t.Fatal("Unstage whose flush fails is OK")
-		}
+		failedFlush(t, x, req)
 		restart(t)
-		cut(t, req, true)
+		if s.f.LoseFlush == nil { // else the disk is let go of already
+			cut(t, req, true)
+		}
 		x.because(t, req, noReason, "of a disk cut off after a failed flush")
 		if s.f.Reboot != nil {
 			s.f.Reboot(t)

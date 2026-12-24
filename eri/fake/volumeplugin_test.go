@@ -33,8 +33,21 @@ func TestVolumePluginConformance(t *testing.T) {
 // TestVolumePluginConformanceWithStatements runs the suite against a plugin of a
 // backend that needs its hosts' word.
 func TestVolumePluginConformanceWithStatements(t *testing.T) {
+	t.Run("a failed flush may be repeated", func(t *testing.T) { statementsConformance(t, false) })
+	t.Run("a failed flush is final", func(t *testing.T) { statementsConformance(t, true) })
+}
+
+func statementsConformance(t *testing.T, final bool) {
 	f, cas, backend := fake.NewVolumePlugin(), fake.NewCellCAs(), &cuttingBackend{}
 	f.Signer, f.Backend = cas.Signer("cell", "h"), backend
+	var loseFlush func(*testing.T, string) func()
+	if final {
+		loseFlush = func(_ *testing.T, id string) func() {
+			f.SetWriteCache(id, true)
+			f.FailFlush(id, true)
+			return func() { f.FailFlush(id, false) }
+		}
+	}
 	conformance.VolumePlugin(t, conformance.VolumePluginFixture{
 		Dial: dialer(fake.Serve(t, f.Register)),
 		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
@@ -52,6 +65,7 @@ func TestVolumePluginConformanceWithStatements(t *testing.T) {
 				f.FailFlush(id, true)
 				return func() { f.FailFlush(id, false) }
 			},
+			LoseFlush: loseFlush,
 			HangFlush: func(_ *testing.T, id string) (<-chan struct{}, func()) {
 				f.SetUnanswered(id, true)
 				return nil, func() { f.SetUnanswered(id, false) }
