@@ -110,6 +110,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.HostAllocationSpec{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostAllocationSpec(ref),
 		runtimev1alpha1.HostAllocationStatus{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_HostAllocationStatus(ref),
 		runtimev1alpha1.HostBinding{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_HostBinding(ref),
+		runtimev1alpha1.HostGeneration{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_HostGeneration(ref),
 		runtimev1alpha1.HostInventory{}.OpenAPIModelName():                 schema_ectobase_api_runtime_v1alpha1_HostInventory(ref),
 		runtimev1alpha1.HostList{}.OpenAPIModelName():                      schema_ectobase_api_runtime_v1alpha1_HostList(ref),
 		runtimev1alpha1.HostProviderStatus{}.OpenAPIModelName():            schema_ectobase_api_runtime_v1alpha1_HostProviderStatus(ref),
@@ -4399,6 +4400,36 @@ func schema_ectobase_api_runtime_v1alpha1_HostBinding(ref common.ReferenceCallba
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_HostGeneration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostGeneration is one stretch of a host's work.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is random, used once, and a label value.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"bootID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "BootID is the kernel's boot ID of the boot that the name is for.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name", "bootID"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_HostInventory(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -4892,6 +4923,19 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 				Description: "HostStatus is reported by the host's computelet (Ready, addresses) and the hostwatch (Lost, Drained).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"hostGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostGeneration names the present stretch of the host's work. The computelet writes it before it renews the host's Lease or does any work, by a compare-and-swap, and takes another one when the host restarted, or when this one has ended and it let go of everything under it. What is bound to the host is bound under one generation, and is never started under another.",
+							Ref:         ref(runtimev1alpha1.HostGeneration{}.OpenAPIModelName()),
+						},
+					},
+					"endedHostGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndedHostGeneration is a generation of the host that is over although the host may still have worked under it. If it is the present one, nothing may start on the host until it takes another. Only the hostwatch writes it, and only with the present generation's name.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"addresses": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -4995,7 +5039,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostInventory{}.OpenAPIModelName(), runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), runtimev1alpha1.VolumePlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.HostGeneration{}.OpenAPIModelName(), runtimev1alpha1.HostInventory{}.OpenAPIModelName(), runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), runtimev1alpha1.VolumePlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 

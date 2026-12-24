@@ -181,6 +181,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.HostAllocationStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostBinding"):
 		return &applyconfigurationsruntimev1alpha1.HostBindingApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostGeneration"):
+		return &applyconfigurationsruntimev1alpha1.HostGenerationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostInventory"):
 		return &applyconfigurationsruntimev1alpha1.HostInventoryApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("HostProviderStatus"):

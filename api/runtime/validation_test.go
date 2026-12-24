@@ -1147,3 +1147,47 @@ func TestHostName(t *testing.T) {
 		t.Errorf("hv-01 refused: %v", msgs)
 	}
 }
+
+// The rules of M5 contracts 13.17.9 that hold for every writer.
+func TestHostGenerationUpdate(t *testing.T) {
+	x, sameBoot, nextBoot := &HostGeneration{Name: "x", BootID: "1"}, &HostGeneration{Name: "y", BootID: "1"}, &HostGeneration{Name: "y", BootID: "2"}
+	tests := []struct {
+		name     string
+		old, cur HostStatus
+		wantErr  string
+	}{
+		{name: "the first", cur: HostStatus{HostGeneration: x}},
+		{name: "kept", old: HostStatus{HostGeneration: x}, cur: HostStatus{HostGeneration: x}},
+		{name: "another after a restart", old: HostStatus{HostGeneration: x}, cur: HostStatus{HostGeneration: nextBoot}},
+		{name: "another once it ended", old: HostStatus{HostGeneration: x, EndedHostGeneration: "x"}, cur: HostStatus{HostGeneration: sameBoot, EndedHostGeneration: "x"}},
+		{name: "the present one ends", old: HostStatus{HostGeneration: x}, cur: HostStatus{HostGeneration: x, EndedHostGeneration: "x"}},
+		{name: "the next one ends too", old: HostStatus{HostGeneration: sameBoot, EndedHostGeneration: "x"}, cur: HostStatus{HostGeneration: sameBoot, EndedHostGeneration: "y"}},
+
+		{name: "another in the same boot", old: HostStatus{HostGeneration: x}, cur: HostStatus{HostGeneration: sameBoot}, wantErr: "status.hostGeneration.name: Forbidden"},
+		{name: "another while an earlier one ended", old: HostStatus{HostGeneration: x, EndedHostGeneration: "w"}, cur: HostStatus{HostGeneration: sameBoot, EndedHostGeneration: "w"}, wantErr: "status.hostGeneration.name: Forbidden"},
+		{name: "kept over a restart", old: HostStatus{HostGeneration: x}, cur: HostStatus{HostGeneration: &HostGeneration{Name: "x", BootID: "2"}}, wantErr: "status.hostGeneration.bootID: Forbidden"},
+		{name: "back to the one that ended", old: HostStatus{HostGeneration: nextBoot, EndedHostGeneration: "x"}, cur: HostStatus{HostGeneration: &HostGeneration{Name: "x", BootID: "3"}, EndedHostGeneration: "x"}, wantErr: "status.hostGeneration.name: Forbidden"},
+		{name: "removed", old: HostStatus{HostGeneration: x}, wantErr: "status.hostGeneration: Forbidden"},
+		{name: "the end taken back", old: HostStatus{HostGeneration: x, EndedHostGeneration: "x"}, cur: HostStatus{HostGeneration: x}, wantErr: "status.endedHostGeneration: Forbidden"},
+		{name: "the end taken back with another one", old: HostStatus{HostGeneration: x, EndedHostGeneration: "x"}, cur: HostStatus{HostGeneration: sameBoot}, wantErr: "status.endedHostGeneration: Forbidden"},
+		{name: "one ends that is not the present one", old: HostStatus{HostGeneration: x}, cur: HostStatus{HostGeneration: x, EndedHostGeneration: "w"}, wantErr: "status.endedHostGeneration: Forbidden"},
+		{name: "one ends that begins in the same write", old: HostStatus{HostGeneration: x}, cur: HostStatus{HostGeneration: nextBoot, EndedHostGeneration: "y"}, wantErr: "status.endedHostGeneration: Forbidden"},
+		{name: "one ends on a host that has none", cur: HostStatus{EndedHostGeneration: "x"}, wantErr: "status.endedHostGeneration: Forbidden"},
+		{name: "no name", cur: HostStatus{HostGeneration: &HostGeneration{BootID: "1"}}, wantErr: "status.hostGeneration.name: Required"},
+		{name: "no label value", cur: HostStatus{HostGeneration: &HostGeneration{Name: "x/y", BootID: "1"}}, wantErr: "status.hostGeneration.name: Invalid"},
+		{name: "no boot", cur: HostStatus{HostGeneration: &HostGeneration{Name: "x"}}, wantErr: "status.hostGeneration.bootID: Required"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			old, cur := validHost(), validHost()
+			old.Status, cur.Status = tc.old, tc.cur
+			errs := cur.ValidateUpdate(context.Background(), old)
+			switch {
+			case tc.wantErr == "" && len(errs) > 0:
+				t.Errorf("refused: %v", errs)
+			case tc.wantErr != "" && (len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), tc.wantErr)):
+				t.Errorf("got %v, want one error: %s", errs, tc.wantErr)
+			}
+		})
+	}
+}

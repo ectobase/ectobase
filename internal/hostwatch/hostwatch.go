@@ -198,7 +198,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			decided = fresh
 		}
-		if err := r.setLost(ctx, host, decided, now, cfg); err != nil {
+		if landed, err := r.setLost(ctx, host, decided, now, cfg); err != nil || !landed {
 			return ctrl.Result{}, err
 		}
 	}
@@ -280,8 +280,8 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 }
 
 // setLost applies the Host's Lost condition, its lostAt, now, and the end of
-// its quarantine, guarded by its UID: a decision for an incarnation that is
-// gone never lands on its successor (Q5). lostAt outlives the condition, so the
+// its quarantine, at the version of the Host it was decided on (onHost). A write
+// refused for that is decided again: the change of the Host enqueues it. lostAt outlives the condition, so the
 // host scheduler keeps the host in quarantine after an operator cleared
 // Lost. The quarantine's end (quarantineUntil) is now plus the quarantine
 // cfg sets, but never earlier than an end stamped before: a cell admin
@@ -292,7 +292,7 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 // reconciled on its own. It publishes the decision markLost recorded on
 // lease: the cell admits it only while the Lease carries the marker for
 // the Host's incarnation (cell allocation and fencing design §4.21, §4.28).
-func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) error {
+func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) (landed bool, err error) {
 	expiry, _ := r.leases.Expiry(lease, now)
 	grace := cfg.HostGracePeriod.Duration
 	lost := metav1ac.Condition().
@@ -306,15 +306,24 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 	if prev := host.Status.QuarantineUntil; prev != nil && prev.After(until) {
 		until = prev.Time
 	}
-	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().WithConditions(lost).
+	obj := r.onHost(host).WithStatus(runtimeac.HostStatus().WithConditions(lost).
 		WithLostAt(metav1.NewTime(now)).WithQuarantineUntil(metav1.NewTime(until)))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) || otherIncarnation(err) {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("declaring host %s lost: %w", host.Name, err)
+		return false, fmt.Errorf("declaring host %s lost: %w", host.Name, err)
 	}
-	return nil
+	return true, nil
+}
+
+// onHost begins a write on host's status, which lands only on the version that was
+// read: neither on its successor, another incarnation (Q5), nor on a host that
+// came back meanwhile, or took another generation. A deposed leader's write may
+// be on its way for long (M5 contracts, 13.17.9; models/tla, HostLost,
+// blindHostWrites).
+func (r *Reconciler) onHost(host *runtimev1alpha1.Host) *runtimeac.HostApplyConfiguration {
+	return runtimeac.Host(host.Name).WithUID(host.UID).WithResourceVersion(host.ResourceVersion)
 }
 
 // requestRecovery applies RecoveryRequested=True/HostLost to every instance
@@ -603,7 +612,7 @@ func (r *Reconciler) setDrained(ctx context.Context, host *runtimev1alpha1.Host,
 	case prev == nil:
 		return nil
 	}
-	obj := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(status)
+	obj := r.onHost(host).WithStatus(status)
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(DrainFieldManager), client.ForceOwnership); err != nil &&
 		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 		return fmt.Errorf("reporting host %s drained: %w", host.Name, err)

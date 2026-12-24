@@ -15,6 +15,18 @@ import (
 //
 // HostStatus is reported by the host's computelet (Ready, addresses) and the hostwatch (Lost, Drained).
 type HostStatusApplyConfiguration struct {
+	// HostGeneration names the present stretch of the host's work. The
+	// computelet writes it before it renews the host's Lease or does any work,
+	// by a compare-and-swap, and takes another one when the host restarted, or
+	// when this one has ended and it let go of everything under it. What is
+	// bound to the host is bound under one generation, and is never started
+	// under another.
+	HostGeneration *HostGenerationApplyConfiguration `json:"hostGeneration,omitempty"`
+	// EndedHostGeneration is a generation of the host that is over although
+	// the host may still have worked under it. If it is the present one,
+	// nothing may start on the host until it takes another. Only the hostwatch
+	// writes it, and only with the present generation's name.
+	EndedHostGeneration *string `json:"endedHostGeneration,omitempty"`
 	// Addresses are the host's storage-network (underlay) addresses, each a
 	// plain IP, never a CIDR, written by its computelet on every heartbeat: its
 	// configured storage addresses, or else its global unicast addresses.
@@ -58,6 +70,22 @@ type HostStatusApplyConfiguration struct {
 // apply.
 func HostStatus() *HostStatusApplyConfiguration {
 	return &HostStatusApplyConfiguration{}
+}
+
+// WithHostGeneration sets the HostGeneration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostGeneration field is set to the value of the last call.
+func (b *HostStatusApplyConfiguration) WithHostGeneration(value *HostGenerationApplyConfiguration) *HostStatusApplyConfiguration {
+	b.HostGeneration = value
+	return b
+}
+
+// WithEndedHostGeneration sets the EndedHostGeneration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the EndedHostGeneration field is set to the value of the last call.
+func (b *HostStatusApplyConfiguration) WithEndedHostGeneration(value string) *HostStatusApplyConfiguration {
+	b.EndedHostGeneration = &value
+	return b
 }
 
 // WithAddresses adds the given value to the Addresses field in the declarative configuration

@@ -5,6 +5,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"slices"
 
@@ -42,8 +43,12 @@ func (o *Host) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and status update).
-func (o *Host) ValidateUpdate(_ context.Context, _ kruntime.Object) field.ErrorList {
-	return validateHost(o)
+func (o *Host) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
+	errs := validateHost(o)
+	if prev, ok := old.(*Host); ok {
+		errs = append(errs, validateHostGenerationUpdate(&o.Status, &prev.Status)...)
+	}
+	return errs
 }
 
 // validateHost requires positive cpu and memory, and nothing else, in
@@ -68,6 +73,7 @@ func validateHost(h *Host) field.ErrorList {
 			errs = append(errs, field.NotSupported(p.Key(string(name)), string(name), []string{string(corev1.ResourceCPU), string(corev1.ResourceMemory)}))
 		}
 	}
+	errs = append(errs, validateHostGeneration(&h.Status)...)
 	errs = append(errs, validateHostAddresses(h.Status.Addresses, field.NewPath("status", "addresses"))...)
 	errs = append(errs, validateNetworkPlugins(h.Status.NetworkPlugins, field.NewPath("status", "networkPlugins"))...)
 	errs = append(errs, validateVolumePlugins(h.Status.VolumePlugins, field.NewPath("status", "volumePlugins"))...)
@@ -171,6 +177,62 @@ func validateVolumePlugins(plugins []VolumePlugin, p *field.Path) field.ErrorLis
 				errs = append(errs, field.Required(p.Index(i).Child("ambiguousDrivers"), "another plugin supports driver "+d+" too"))
 			}
 		}
+	}
+	return errs
+}
+
+// validateHostGeneration checks the form of a host's generation, and of the one
+// that ended.
+func validateHostGeneration(s *HostStatus) field.ErrorList {
+	var errs field.ErrorList
+	p := field.NewPath("status")
+	if g := s.HostGeneration; g != nil {
+		errs = append(errs, validateGenerationName(g.Name, p.Child("hostGeneration", "name"))...)
+		if g.BootID == "" {
+			errs = append(errs, field.Required(p.Child("hostGeneration", "bootID"), "a generation is of one boot"))
+		}
+	}
+	if s.EndedHostGeneration != "" {
+		errs = append(errs, validateGenerationName(s.EndedHostGeneration, p.Child("endedHostGeneration"))...)
+	}
+	return errs
+}
+
+// validateGenerationName: a generation's name is a label value, and not empty.
+func validateGenerationName(name string, p *field.Path) field.ErrorList {
+	if name == "" {
+		return field.ErrorList{field.Required(p, "the host's generation")}
+	}
+	var errs field.ErrorList
+	for _, msg := range validation.IsValidLabelValue(name) {
+		errs = append(errs, field.Invalid(p, name, msg))
+	}
+	return errs
+}
+
+// validateHostGenerationUpdate holds for every writer (M5 contracts, 13.17.9). A
+// host has another generation only after a restart, or once the one before has
+// ended, and never none again. A generation ends while the host has it, and
+// that is never taken back. So the two writes exclude each other if they were
+// decided on the same version. That a name was used before cannot be seen here:
+// a provider refuses one that has ended.
+func validateHostGenerationUpdate(cur, old *HostStatus) field.ErrorList {
+	var errs field.ErrorList
+	p := field.NewPath("status")
+	g, was := cur.HostGeneration, old.HostGeneration
+	switch {
+	case was == nil:
+	case g == nil:
+		errs = append(errs, field.Forbidden(p.Child("hostGeneration"), "is replaced by another one, never removed"))
+	case g.Name == was.Name && g.BootID != was.BootID:
+		errs = append(errs, field.Forbidden(p.Child("hostGeneration", "bootID"), "another boot takes another generation"))
+	case g.Name != was.Name && g.BootID == was.BootID && old.EndedHostGeneration != was.Name:
+		errs = append(errs, field.Forbidden(p.Child("hostGeneration", "name"), fmt.Sprintf("generation %s has not ended, and the host did not restart", was.Name)))
+	case g.Name != was.Name && g.Name == old.EndedHostGeneration:
+		errs = append(errs, field.Forbidden(p.Child("hostGeneration", "name"), fmt.Sprintf("generation %s has ended", g.Name)))
+	}
+	if cur.EndedHostGeneration != old.EndedHostGeneration && (was == nil || g == nil || g.Name != was.Name || cur.EndedHostGeneration != g.Name) {
+		errs = append(errs, field.Forbidden(p.Child("endedHostGeneration"), "only the host's present generation ends, and it stays ended"))
 	}
 	return errs
 }

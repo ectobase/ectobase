@@ -21,6 +21,12 @@ type HostSpec struct {
 
 // HostStatus is reported by the host's computelet.
 type HostStatus struct {
+	// HostGeneration names the present stretch of the host's work, written by
+	// its computelet before any work.
+	HostGeneration *HostGeneration
+	// EndedHostGeneration is a generation of the host that is over although
+	// the host may still have worked under it, written by the hostwatch.
+	EndedHostGeneration string
 	// Addresses are the host's storage-network addresses, each a plain IP,
 	// never a CIDR, written by its computelet.
 	Addresses []string
@@ -46,6 +52,14 @@ type HostStatus struct {
 	// the evidence that clears an inventory quarantine of its record.
 	Inventory  *HostInventory
 	Conditions []metav1.Condition
+}
+
+// HostGeneration is one stretch of a host's work.
+type HostGeneration struct {
+	// Name is random, used once, and a label value.
+	Name string
+	// BootID is the kernel's boot ID of the boot that the name is for.
+	BootID string
 }
 
 // +genclient

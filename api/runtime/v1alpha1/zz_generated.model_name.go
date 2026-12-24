@@ -224,6 +224,11 @@ func (in HostBinding) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostGeneration) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.HostGeneration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HostInventory) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.HostInventory"
 }

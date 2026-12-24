@@ -13,6 +13,6 @@ import (
 )
 
 // SetLost is setLost, for the specs.
-func (r *Reconciler) SetLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) error {
+func (r *Reconciler) SetLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) (bool, error) {
 	return r.setLost(ctx, host, lease, now, cfg)
 }

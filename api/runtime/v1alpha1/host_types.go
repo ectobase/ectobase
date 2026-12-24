@@ -22,6 +22,20 @@ type HostSpec struct {
 
 // HostStatus is reported by the host's computelet (Ready, addresses) and the hostwatch (Lost, Drained).
 type HostStatus struct {
+	// HostGeneration names the present stretch of the host's work. The
+	// computelet writes it before it renews the host's Lease or does any work,
+	// by a compare-and-swap, and takes another one when the host restarted, or
+	// when this one has ended and it let go of everything under it. What is
+	// bound to the host is bound under one generation, and is never started
+	// under another.
+	// +optional
+	HostGeneration *HostGeneration `json:"hostGeneration,omitempty"`
+	// EndedHostGeneration is a generation of the host that is over although
+	// the host may still have worked under it. If it is the present one,
+	// nothing may start on the host until it takes another. Only the hostwatch
+	// writes it, and only with the present generation's name.
+	// +optional
+	EndedHostGeneration string `json:"endedHostGeneration,omitempty"`
 	// Addresses are the host's storage-network (underlay) addresses, each a
 	// plain IP, never a CIDR, written by its computelet on every heartbeat: its
 	// configured storage addresses, or else its global unicast addresses.
@@ -73,6 +87,14 @@ type HostStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// HostGeneration is one stretch of a host's work.
+type HostGeneration struct {
+	// Name is random, used once, and a label value.
+	Name string `json:"name"`
+	// BootID is the kernel's boot ID of the boot that the name is for.
+	BootID string `json:"bootID"`
 }
 
 // +genclient

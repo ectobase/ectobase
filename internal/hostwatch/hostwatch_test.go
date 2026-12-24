@@ -853,9 +853,32 @@ var _ = Describe("hostwatch", func() {
 
 		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
 		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}}
-		Expect(r.SetLost(ctx, old, lease, time.Now(), testenv.DefaultCellConfiguration())).To(Succeed(), "a conflict is no error: the Host is reconciled anew")
+		landed, err := r.SetLost(ctx, old, lease, time.Now(), testenv.DefaultCellConfiguration())
+		Expect(err).NotTo(HaveOccurred(), "a conflict is no error: the Host is reconciled anew")
+		Expect(landed).To(BeFalse())
 		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, fresh)).To(Succeed())
 		Expect(meta.FindStatusCondition(fresh.Status.Conditions, runtimev1alpha1.ConditionLost)).To(BeNil(), "the successor is not Lost")
+	})
+
+	// models/tla, HostLost, blindHostWrites: a deposed leader's write lands late.
+	It("never declares a host Lost that wrote its Host since the decision", func() {
+		h := newHost("late")
+		old := &runtimev1alpha1.Host{}
+		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, old)).To(Succeed())
+		back := old.DeepCopy()
+		back.Status.HostGeneration = &runtimev1alpha1.HostGeneration{Name: "y", BootID: "boot-2"}
+		Expect(pool.Status().Update(ctx, back)).To(Succeed())
+
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, Config: graceOf(grace)}
+		renew(h, 0, 40)
+		lease := &coordinationv1.Lease{}
+		leaseKey := client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}
+		Expect(pool.Get(ctx, leaseKey, lease)).To(Succeed())
+		lease.Annotations = map[string]string{runtimev1alpha1.AnnotationLost: hostlease.Marker(*lease.Spec.HolderIdentity, lease.ResourceVersion)}
+		Expect(pool.Update(ctx, lease)).To(Succeed(), "so that nothing but the version can refuse it")
+		landed, err := r.SetLost(ctx, old, lease, time.Now(), testenv.DefaultCellConfiguration())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(landed).To(BeFalse())
 	})
 
 	It("releases a deleted Host's copies by what the apiserver shows, not its cache", func() {
