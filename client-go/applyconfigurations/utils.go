@@ -67,6 +67,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineInterfaceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineMigrationStatus"):
 		return &computev1alpha1.MachineMigrationStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineRecoveryRecord"):
+		return &computev1alpha1.MachineRecoveryRecordApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineRelease"):
 		return &computev1alpha1.MachineReleaseApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineSpec"):

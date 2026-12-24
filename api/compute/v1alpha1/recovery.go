@@ -7,7 +7,8 @@ import "github.com/ectobase/ectobase/api/compute"
 
 const (
 	// ConditionRecovery reports, on a Machine, the lifecycle controller's
-	// recovery of its current epoch from a lost host or cell.
+	// recovery of its current epoch: from a lost host or cell, or from the end
+	// of its machine on a host that is alive.
 	ConditionRecovery = "Recovery"
 	// ReasonFencing: the epoch's Fence waits for its enforcers.
 	ReasonFencing = "Fencing"
@@ -17,9 +18,13 @@ const (
 	// ReasonAwaitingOperator: the recovery policy waits for the
 	// compute.ectobase.dev/recover annotation.
 	ReasonAwaitingOperator = "AwaitingOperator"
-	// ReasonAdvancing: the epoch is fenced and the Machine moved to the next.
+	// ReasonReleasing: the epoch has ended for good (status.release), and the
+	// Machine waits until its hosts let go of its volumes and interfaces.
+	ReasonReleasing = "Releasing"
+	// ReasonAdvancing: the epoch is fenced, or released, and the Machine moved
+	// to the next.
 	ReasonAdvancing = "Advancing"
-	// ReasonBackingOff: the epoch is fenced, but the Machine advanced moments
+	// ReasonBackingOff: the epoch has ended, but the Machine advanced moments
 	// ago and its new epochs keep getting lost: the controller waits out the
 	// Machine's advance backoff before it moves to the next epoch.
 	ReasonBackingOff = "BackingOff"

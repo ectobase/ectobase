@@ -33,6 +33,9 @@ type MachineStatusApplyConfiguration struct {
 	// the Machine, removes it. Until then a lost host still ends the epoch by a
 	// Fence.
 	Release *MachineReleaseApplyConfiguration `json:"release,omitempty"`
+	// LastRecovery is the Machine's last recovery, by which the next one backs
+	// off. A migration is none.
+	LastRecovery *MachineRecoveryRecordApplyConfiguration `json:"lastRecovery,omitempty"`
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and
@@ -101,6 +104,14 @@ func (b *MachineStatusApplyConfiguration) WithMigration(value *MachineMigrationS
 // If called multiple times, the Release field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithRelease(value *MachineReleaseApplyConfiguration) *MachineStatusApplyConfiguration {
 	b.Release = value
+	return b
+}
+
+// WithLastRecovery sets the LastRecovery field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LastRecovery field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithLastRecovery(value *MachineRecoveryRecordApplyConfiguration) *MachineStatusApplyConfiguration {
+	b.LastRecovery = value
 	return b
 }
 

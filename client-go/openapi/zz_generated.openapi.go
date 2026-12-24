@@ -49,6 +49,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineInterface{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_MachineInterface(ref),
 		v1alpha1.MachineList{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineList(ref),
 		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
+		v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineRecoveryRecord(ref),
 		v1alpha1.MachineRelease{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_MachineRelease(ref),
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
 		v1alpha1.MachineStatus{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineStatus(ref),
@@ -1616,6 +1617,34 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_MachineRecoveryRecord(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineRecoveryRecord is when a Machine was last recovered.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"endedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndedAt is when the epoch that was recovered ended: its Fence's creation, or its release.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"advancedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AdvancedAt is when the Machine moved to the next epoch.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"endedAt", "advancedAt"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_MachineRelease(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1780,6 +1809,12 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Ref:         ref(v1alpha1.MachineRelease{}.OpenAPIModelName()),
 						},
 					},
+					"lastRecovery": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LastRecovery is the Machine's last recovery, by which the next one backs off. A migration is none.",
+							Ref:         ref(v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1805,7 +1840,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

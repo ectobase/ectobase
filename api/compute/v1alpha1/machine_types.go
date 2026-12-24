@@ -255,6 +255,15 @@ type MachineRelease struct {
 	Since  metav1.Time          `json:"since"`
 }
 
+// MachineRecoveryRecord is when a Machine was last recovered.
+type MachineRecoveryRecord struct {
+	// EndedAt is when the epoch that was recovered ended: its Fence's
+	// creation, or its release.
+	EndedAt metav1.Time `json:"endedAt"`
+	// AdvancedAt is when the Machine moved to the next epoch.
+	AdvancedAt metav1.Time `json:"advancedAt"`
+}
+
 type MachineStatus struct {
 	// +optional
 	State MachineState `json:"state,omitempty" protobuf:"bytes,1,opt,name=state,casttype=MachineState"`
@@ -283,6 +292,10 @@ type MachineStatus struct {
 	// Fence.
 	// +optional
 	Release *MachineRelease `json:"release,omitempty"`
+	// LastRecovery is the Machine's last recovery, by which the next one backs
+	// off. A migration is none.
+	// +optional
+	LastRecovery *MachineRecoveryRecord `json:"lastRecovery,omitempty"`
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and

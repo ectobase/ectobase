@@ -224,6 +224,15 @@ type MachineRelease struct {
 	Since  metav1.Time
 }
 
+// MachineRecoveryRecord is when a Machine was last recovered.
+type MachineRecoveryRecord struct {
+	// EndedAt is when the epoch that was recovered ended: its Fence's
+	// creation, or its release.
+	EndedAt metav1.Time
+	// AdvancedAt is when the Machine moved to the next epoch.
+	AdvancedAt metav1.Time
+}
+
 type MachineStatus struct {
 	// State is the observed lifecycle state.
 	State MachineState
@@ -246,6 +255,9 @@ type MachineStatus struct {
 	// the Machine, removes it. Until then a lost host still ends the epoch by a
 	// Fence.
 	Release *MachineRelease
+	// LastRecovery is the Machine's last recovery, by which the next one backs
+	// off. A migration is none.
+	LastRecovery *MachineRecoveryRecord
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and
