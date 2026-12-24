@@ -22,7 +22,7 @@ func TestRefusals(t *testing.T) {
 	for _, c := range []struct {
 		err      error
 		reason   string // "": not a refusal of a cell's call
-		delegate string // of Delegate and a base grant's release
+		delegate string // of Delegate and a release
 		final    bool
 		over     bool
 	}{
@@ -36,6 +36,8 @@ func TestRefusals(t *testing.T) {
 		{err: status.Error(codes.Unimplemented, "x"), reason: runtimev1alpha1.ReasonDelegationUnsupported},
 		{err: cellconn.ErrUnsupported, reason: runtimev1alpha1.ReasonDelegationUnsupported},
 		{err: cellconn.ErrAddress, reason: runtimev1alpha1.ReasonInvalid},
+		{err: eristatus.ReleaseRequired("x"), delegate: runtimev1alpha1.ReasonReleaseRequired},
+		{err: eristatus.ReleaseUnsure("x"), delegate: runtimev1alpha1.ReasonReleaseUnsure},
 		{err: eristatus.Conflict("x"), delegate: runtimev1alpha1.ReasonConflict},
 		{err: status.Error(codes.InvalidArgument, "x"), delegate: runtimev1alpha1.ReasonInvalid},
 		{err: status.Error(codes.NotFound, "x"), delegate: runtimev1alpha1.ReasonProviderNotReady},

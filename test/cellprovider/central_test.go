@@ -322,6 +322,40 @@ var _ = Describe("central's base grants and full-range Fences", func() {
 		}).WithTimeout(settle).Should(Succeed())
 	})
 
+	It("waits with a base grant's release for the cell's last holder of the volume, and cuts off nobody", func() {
+		b := newBackends()
+		b.start(nil)
+		c := newCentral(b)
+		c.delegated()
+		cell := &corev1alpha1.DelegationRef{CellUid: siteA.uid, AssignmentUid: string(c.asg.UID)}
+		id := func(epoch int64) string { return fmt.Sprintf("%s.%d", c.disk.UID, epoch) }
+		publish := func(epoch int64) error {
+			_, err := b.rawVolumes.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id(epoch), VolumeId: c.volume, Epoch: epoch,
+				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: cell})
+			return err
+		}
+		Expect(publish(diskGen + 7)).To(Succeed())
+
+		c.remove()
+		held := func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(c.disk), c.disk)).To(Succeed())
+			g.Expect(c.disk.Finalizers).To(ContainElement(storagev1alpha1.FinalizerVolumeProvider))
+			g.Expect(conditionOf(c.disk, runtimev1alpha1.ConditionReady)).To(HaveField("Reason", runtimev1alpha1.ReasonReleaseRequired))
+			g.Expect(b.volumes.AttachmentIDs()).To(ContainElement(id(diskGen + 7)))
+			g.Expect(b.volumes.Delegation(c.volume).Ended).To(BeFalse())
+		}
+		Eventually(held).Should(Succeed())
+		Consistently(held).WithTimeout(settle).Should(Succeed())
+
+		By("the holder's release in the cell, which central learns by asking again")
+		_, err := b.rawVolumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id(diskGen + 7), VolumeId: c.volume, Epoch: diskGen + 7, Delegation: cell})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(c.letGo).Should(Succeed())
+		Expect(b.volumes.Delegation(c.volume).Ended).To(BeTrue())
+		Expect(b.calls.of("", "Fence")).To(BeEmpty(), "a delegation ends without a Fence")
+		Expect(eristatus.Reason(publish(diskGen + 8))).To(Equal(eristatus.ReasonDelegationEnded))
+	})
+
 	It("ends it in a namespace that is being deleted, with a grant made there and its volume gone", func() {
 		b := newBackends()
 		b.start(nil)

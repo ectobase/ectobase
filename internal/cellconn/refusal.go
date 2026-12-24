@@ -68,13 +68,19 @@ func Over(err error) bool {
 	return false
 }
 
-// DelegateRefusal is RefusalOf for central's calls on a base grant, its
-// Delegate and its release. Every answer of the backend is one, also those it
+// DelegateRefusal is RefusalOf for central's Delegate, and for the release of a
+// base grant or of a cell's. Every answer of the backend is one, also those it
 // gives for a reason of its own; without an answer, the call is repeated and
 // nothing is shown.
 func DelegateRefusal(err error) (Refusal, bool) {
 	if r, ok := RefusalOf(err); ok {
 		return r, true
+	}
+	switch eristatus.Reason(err) {
+	case eristatus.ReasonReleaseRequired:
+		return Refusal{Reason: runtimev1alpha1.ReasonReleaseRequired}, true
+	case eristatus.ReasonReleaseUnsure:
+		return Refusal{Reason: runtimev1alpha1.ReasonReleaseUnsure}, true
 	}
 	switch computelet.Classify(err) {
 	case computelet.Invalid:
