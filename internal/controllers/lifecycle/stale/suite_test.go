@@ -30,8 +30,10 @@ import (
 )
 
 // k8sClient is the operator; provider acts as network plugin evpn's
-// registered provider identity, which enforces its Fence entries.
-var k8sClient, provider client.Client
+// registered provider identity, which enforces its Fence entries. unlimited is
+// the operator too, without a limit on its request rate (nor has provider one),
+// for the specs that run many ends of an epoch.
+var k8sClient, provider, unlimited client.Client
 
 func TestStale(t *testing.T) {
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
@@ -44,7 +46,15 @@ var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 	var cfg *rest.Config
 	k8sClient, cfg = testenv.Start(testenv.Scheme())
-	provider = testenv.ProviderClient(testenv.RegisterNetworkPlugin(context.Background(), k8sClient, cfg, "evpn", testenv.TestProvider), testenv.Scheme())
+	fast := rest.CopyConfig(cfg)
+	fast.QPS = -1
+	var err error
+	unlimited, err = client.New(fast, client.Options{Scheme: testenv.Scheme()})
+	Expect(err).NotTo(HaveOccurred())
+	providerCfg := rest.CopyConfig(testenv.RegisterNetworkPlugin(context.Background(), k8sClient, cfg, "evpn", testenv.TestProvider))
+	providerCfg.QPS = -1
+	provider = testenv.ProviderClient(providerCfg, testenv.Scheme())
+	testenv.RegisterVolumePool(context.Background(), k8sClient, cfg, "vpool-crash", testenv.TestProvider)
 	testenv.CreateNetworkClass(context.Background(), k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingNotRequired)
 })
 
