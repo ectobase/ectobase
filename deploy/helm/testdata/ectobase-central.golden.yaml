@@ -666,7 +666,6 @@ spec:
             - "--metrics-bind-address=:8080"
             - "--migration-prepare-timeout=5m"
             - "--migration-timeout=30m"
-            - "--offline-stop-timeout=2m"
             - "--provider-lease-namespace=ectobase-system"
           ports:
             - name: probes

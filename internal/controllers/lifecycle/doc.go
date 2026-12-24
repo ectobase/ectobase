@@ -3,19 +3,23 @@
 
 // Package lifecycle implements the lifecycle controller (recovery spec §3–§5):
 //   - the Machine reconciler recovers a Machine whose current epoch has a
-//     trigger: it fences the epoch at the shared backends (a Fence), waits for
-//     the Fence to be Complete, advances Machine.status.epoch (backing off
-//     between the advances of one Machine), and releases the broker's hold on
-//     the fenced epoch's grants, before a deleted Machine goes too
+//     trigger. An epoch whose host cannot be asked, as it is lost or the
+//     operator gave up on it, is fenced at the shared backends (a Fence), and is
+//     over once the Fence is Complete; the broker's hold on its grants is then
+//     released. Any other is released (Machine.status.release): the instance
+//     controller deletes what it had, and it is over once its hosts let go of
+//     that. Then Machine.status.epoch advances (backing off between the
+//     recoveries of one Machine)
+//   - a deleted Machine's last epoch ends the same way before the Machine goes
 //   - the same Machine reconciler migrates a Machine asked to (migration
 //     spec): live, with a target instance, a hand-off of its endpoint and an
 //     epoch advance as the commit point, rolled back while that is not
-//     reached; or offline, by stopping and fencing the source, then
-//     advancing
+//     reached; or offline, by stopping the source and releasing its epoch
 package lifecycle
 
 // FieldManager is the server-side-apply field manager of the lifecycle
-// controller. It owns Machine.status.epoch (once initialised), the Recovery
+// controller. It owns Machine.status.epoch (once initialised),
+// status.release, status.lastRecovery, the Recovery
 // condition and the Machine's FinalizerRelease, a Fence's Complete
 // condition and FinalizerRelease. (A ComputeCell's Lost condition is the
 // CellReconciler's, internal/controllers/cell.)

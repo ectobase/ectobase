@@ -65,7 +65,7 @@ type Reconciler struct {
 	// Zero means lifecycle's defaults.
 	AdvanceBackoff, MaxAdvanceBackoff time.Duration
 	// StopTimeout is how long a drain waits for a VM to stop before it cuts
-	// it off anyway; zero means lifecycle.DefaultOfflineStopTimeout.
+	// it off anyway; zero means two minutes.
 	StopTimeout time.Duration
 }
 

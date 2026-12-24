@@ -377,7 +377,7 @@ var _ = Describe("a delegated Machine", func() {
 	})
 
 	Describe("a planned move", func() {
-		It("stops it first, then fences it, and goes on at the next range", func() {
+		It("stops it first, then releases it, and goes on at the next range", func() {
 			m, vol := machine()
 			active(1)
 			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
@@ -390,14 +390,14 @@ var _ = Describe("a delegated Machine", func() {
 			st := expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "live refused")
 			Expect(st.TargetEpoch).To(Equal(1 + w + 1))
 
+			holdGrant("web.e1.eth0")
 			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped))
-			Eventually(func(g Gomega) {
-				f := fenceOf(g, "web.e1")
-				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
-				g.Expect(f.Spec.DelegatedUpToEpoch).To(Equal(1 + w))
-				g.Expect(f.Spec.HostAddresses).To(BeEmpty())
-			}).Should(Succeed())
+			Expect(inPhase(1, runtimev1alpha1.DelegationPhaseRevoking).Status.Delegation.RevokeReason).To(BeEmpty(), "its cell and the backends let go of it")
+			expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "waiting for")
+			Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
+			letGrantGo("web.e1.eth0")
 			movedOn(m, vol, 1)
+			noFence(Default, "web.e1")
 			a := assignment(Default, 1+w+1)
 			Expect(a.Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff))
 			Expect(a.Spec.PreviousCellRef).To(Equal(&runtimev1alpha1.CellObjectReference{Name: to.Name, UID: to.UID}))

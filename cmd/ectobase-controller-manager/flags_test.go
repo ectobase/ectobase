@@ -51,7 +51,7 @@ func TestParseFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.migrationPrepareTimeout != lifecycle.DefaultMigrationPrepareTimeout || c.migrationTimeout != lifecycle.DefaultMigrationTimeout ||
-		c.offlineStopTimeout != lifecycle.DefaultOfflineStopTimeout || c.drainConcurrency != lifecycle.DefaultDrainConcurrency {
+		c.drainConcurrency != lifecycle.DefaultDrainConcurrency {
 		t.Errorf("migration defaults: %+v", c)
 	}
 	// The e2e timing (M2): authority 30 s, cell grace 90 s, 2 s of skew.
@@ -62,11 +62,11 @@ func TestParseFlags(t *testing.T) {
 	if c.maxClockSkew != 2*time.Second {
 		t.Errorf("max clock skew %v", c.maxClockSkew)
 	}
-	c, err = parseFlags([]string{"--migration-prepare-timeout=1m", "--migration-timeout=10m", "--offline-stop-timeout=30s", "--drain-concurrency=3"})
+	c, err = parseFlags([]string{"--migration-prepare-timeout=1m", "--migration-timeout=10m", "--drain-concurrency=3"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.migrationPrepareTimeout != time.Minute || c.migrationTimeout != 10*time.Minute || c.offlineStopTimeout != 30*time.Second || c.drainConcurrency != 3 {
+	if c.migrationPrepareTimeout != time.Minute || c.migrationTimeout != 10*time.Minute || c.drainConcurrency != 3 {
 		t.Errorf("migration flags: %+v", c)
 	}
 }
@@ -82,7 +82,6 @@ func TestParseFlagsRejects(t *testing.T) {
 		"no prepare timeout":                     {"--migration-prepare-timeout=0s"},
 		"no migration timeout":                   {"--migration-timeout=0s"},
 		"a migration shorter than its preparing": {"--migration-prepare-timeout=10m", "--migration-timeout=5m"},
-		"no stop timeout":                        {"--offline-stop-timeout=0s"},
 		"no drain concurrency":                   {"--drain-concurrency=0"},
 		"no cell health deadline":                {"--cell-health-deadline=0s"},
 		"no cell lease duration max":             {"--cell-lease-duration-max=0s"},
@@ -98,7 +97,7 @@ func TestParseFlagsRejects(t *testing.T) {
 
 func TestUsageNamesTheLifecycleFlags(t *testing.T) {
 	for _, flag := range []string{"--leader-elect", "--leader-election-namespace", "--cell-grace", "--provider-lease-namespace", "--advance-backoff", "--max-advance-backoff",
-		"--migration-prepare-timeout", "--migration-timeout", "--offline-stop-timeout", "--drain-concurrency", "--cell-health-deadline", "--cell-lease-duration-max", "--max-clock-skew"} {
+		"--migration-prepare-timeout", "--migration-timeout", "--drain-concurrency", "--cell-health-deadline", "--cell-lease-duration-max", "--max-clock-skew"} {
 		if !strings.Contains(usage, flag+"=") {
 			t.Errorf("the usage line does not name %s: %s", flag, usage)
 		}

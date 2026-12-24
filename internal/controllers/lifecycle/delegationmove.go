@@ -31,13 +31,13 @@ const delegatedHostRefusal = "the Machine is delegated to its cell, which picks 
 // moveDelegated handles a planned move of the delegated Machine m, whose
 // assignment is a: only the operator asks for one, and it is offline. The
 // machine is stopped first, by the assignment's power; once it reports that,
-// or its time is up, stopped is true, and the caller ends the delegation with
-// reason Migration. Until then the attempt can be given up, for one of
+// stopped is true, and the caller ends the delegation, which its cell then
+// releases. Until then, for as long as it takes, the attempt can be given up, for one of
 // OfflineRollbackCause's reasons or because recovery is why the epoch ends.
 //
 // handled is false when the pass goes on. recovery is why the epoch must end
 // otherwise, "" for nothing.
-func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, recovery runtimev1alpha1.FenceReason) (stopped bool, res ctrl.Result, handled bool, err error) {
+func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, recovery Ending) (stopped bool, res ctrl.Result, handled bool, err error) {
 	st := m.Status.Migration
 	if computev1alpha1.MigrationActive(st) {
 		switch {
@@ -56,14 +56,11 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 			res, err = r.startRollback(ctx, m, a, recovery, Cause{Message: why})
 			return false, res, true, err
 		}
-		now, deadline := r.now(), st.StartTime.Add(r.offlineStopTimeout())
-		if sourceStopped(a) || !now.Before(deadline) {
+		if sourceStopped(a) {
 			return true, ctrl.Result{}, false, nil
 		}
-		if res, err = r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
-			return false, res, true, err
-		}
-		return false, ctrl.Result{RequeueAfter: deadline.Sub(now)}, true, nil
+		res, err = r.moveMessage(ctx, m, StoppingMessage(st))
+		return false, res, true, err
 	}
 
 	req := Requested(m, nil) // a drain of its host is the cell's

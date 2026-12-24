@@ -13,7 +13,27 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
-// Action is what the lifecycle controller does about a trigger.
+// Ending is why an epoch has to end before its Machine does, "" for nothing.
+type Ending string
+
+// Three end it by a Fence: nobody can be asked to let go, or the operator does
+// not want to wait for it. The others end it by a release (status.release): its
+// machine is no more, on a host that is alive and lets go of what it had.
+const (
+	EndingManual         = Ending(runtimev1alpha1.FenceReasonManual)
+	EndingHostLost       = Ending(runtimev1alpha1.FenceReasonHostLost)
+	EndingCellLost       = Ending(runtimev1alpha1.FenceReasonCellLost)
+	EndingTerminated     = Ending(computev1alpha1.ReleaseReasonTerminated)
+	EndingBindingChanged = Ending(computev1alpha1.ReleaseReasonBindingChanged)
+	EndingMemoryDropped  = Ending(computev1alpha1.ReleaseReasonMemoryDropped)
+)
+
+// Releases reports whether e ends an epoch by a release.
+func (e Ending) Releases() bool {
+	return e == EndingTerminated || e == EndingBindingChanged || e == EndingMemoryDropped
+}
+
+// Action is what the lifecycle controller does about an epoch's Ending.
 type Action int
 
 const (
@@ -23,6 +43,9 @@ const (
 	FenceThenHold
 	// FenceThenAdvance fences the epoch, then advances the Machine to the next.
 	FenceThenAdvance
+	// ReleaseThenAdvance has the epoch's hosts let go of everything, then
+	// advances the Machine to the next.
+	ReleaseThenAdvance
 )
 
 func (a Action) String() string {
@@ -33,6 +56,8 @@ func (a Action) String() string {
 		return "FenceThenHold"
 	case FenceThenAdvance:
 		return "FenceThenAdvance"
+	case ReleaseThenAdvance:
+		return "ReleaseThenAdvance"
 	default:
 		return "Action(" + strconv.Itoa(int(a)) + ")"
 	}
@@ -42,9 +67,23 @@ func (a Action) String() string {
 // always fences and advances. A lost host or cell does what the policy says:
 // FenceAndRecover (also the empty policy) fences and advances, Wait fences
 // and holds, Manual only reports that it waits.
-func Decide(policy runtimev1alpha1.RecoveryPolicy, trigger runtimev1alpha1.FenceReason) Action {
-	if trigger == runtimev1alpha1.FenceReasonManual {
+//
+// A machine that ended on a host that is alive is released and started again
+// under FenceAndRecover. Under the two other policies nothing is done to it: its
+// disks stay where they are for the operator to look at. One that a migration
+// left without some of its memory starts from its volumes whatever the policy
+// says: it was to go on running, and nothing of it is left to look at.
+func Decide(policy runtimev1alpha1.RecoveryPolicy, why Ending) Action {
+	switch {
+	case why == EndingManual:
 		return FenceThenAdvance
+	case why == EndingMemoryDropped:
+		return ReleaseThenAdvance
+	case why.Releases():
+		if policy == runtimev1alpha1.RecoveryPolicyWait || policy == runtimev1alpha1.RecoveryPolicyManual {
+			return AwaitOperator
+		}
+		return ReleaseThenAdvance
 	}
 	switch policy {
 	case runtimev1alpha1.RecoveryPolicyWait:
@@ -71,51 +110,50 @@ func PolicyOf(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.RecoveryPol
 //  1. the annotation compute.ectobase.dev/recover naming N: Manual
 //  2. a Fence of N: its reason. A fenced epoch is cut off at the backends and
 //     must be left even if what triggered the Fence went away.
-//  3. inst's RecoveryRequested, which its cell sets when its host is lost
-//     (HostLost) or its machine terminated on a live host (Terminated):
-//     see RequestedReason
+//  3. inst's RecoveryRequested, by which its cell asks for the end of its
+//     epoch: see RequestedReason
 //  4. inst's cell being Lost: CellLost
-func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, cellLost bool) runtimev1alpha1.FenceReason {
+func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, cellLost bool) Ending {
 	switch {
 	case RecoveryAsked(m):
-		return runtimev1alpha1.FenceReasonManual
+		return EndingManual
 	case fence != nil:
-		return fence.Spec.Reason
+		return Ending(fence.Spec.Reason)
 	case inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
 		return RequestedReason(inst)
 	case cellLost:
-		return runtimev1alpha1.FenceReasonCellLost
+		return EndingCellLost
 	default:
 		return ""
 	}
 }
 
-// RequestedReason is the Fence reason inst's RecoveryRequested asks for:
-// Terminated when its computelet saw its machine terminate on a host that is
-// alive (ReasonTerminated), or gave up a received one before it ran
-// (ReasonMemoryDropped); BindingChanged when its computelet saw a host answer
-// another binding for an interface than the one bound at the epoch
-// (ReasonBindingChanged), handled as Terminated: a live host, fenced per
-// policy without its addresses; HostLost for the hostwatch's lost host and for
-// any other reason, as it was read before there were two.
-func RequestedReason(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.FenceReason {
+// RequestedReason is why inst's RecoveryRequested asks for the end of its epoch:
+// its computelet saw its machine terminate on a host that is alive
+// (Terminated), gave up a received one before it ran (MemoryDropped), or saw the
+// host answer another binding for an interface than the one bound at the epoch
+// (BindingChanged); HostLost for the hostwatch's lost host and for any other
+// reason, which says nothing of the host being alive.
+func RequestedReason(inst *runtimev1alpha1.MachineInstance) Ending {
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil {
 		switch c.Reason {
-		case runtimev1alpha1.ReasonTerminated, runtimev1alpha1.ReasonMemoryDropped:
-			return runtimev1alpha1.FenceReasonTerminated
+		case runtimev1alpha1.ReasonTerminated:
+			return EndingTerminated
+		case runtimev1alpha1.ReasonMemoryDropped:
+			return EndingMemoryDropped
 		case runtimev1alpha1.ReasonBindingChanged:
-			return runtimev1alpha1.FenceReasonBindingChanged
+			return EndingBindingChanged
 		}
 	}
-	return runtimev1alpha1.FenceReasonHostLost
+	return EndingHostLost
 }
 
 // HostLossRequested reports whether inst's cell asks for its recovery
-// because its host is lost: RecoveryRequested=True for any reason but
-// Terminated, which says the host is alive.
+// because its host is lost: RecoveryRequested=True for any reason that
+// does not say the host is alive (see RequestedReason).
 func HostLossRequested(inst *runtimev1alpha1.MachineInstance) bool {
 	return meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) &&
-		RequestedReason(inst) == runtimev1alpha1.FenceReasonHostLost
+		RequestedReason(inst) == EndingHostLost
 }
 
 // RecoveryAsked reports whether m's compute.ectobase.dev/recover annotation

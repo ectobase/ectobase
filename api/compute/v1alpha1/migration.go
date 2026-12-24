@@ -22,7 +22,8 @@ const (
 	ReasonSwitchingOver = "SwitchingOver"
 	// ReasonRollingBack: a live attempt releases its target.
 	ReasonRollingBack = "RollingBack"
-	// ReasonStopping: an offline attempt stops and fences the source.
+	// ReasonStopping: an offline attempt stops the source, and then waits until
+	// its host let go of it.
 	ReasonStopping = "Stopping"
 	// ReasonSucceeded (True): the Machine runs at the epoch it migrated to.
 	ReasonSucceeded = "Succeeded"

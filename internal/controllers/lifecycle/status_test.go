@@ -12,7 +12,11 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 )
+
+// fenced1 is an end of epoch 1.
+var fenced1 = Ended{Epoch: 1, How: "fenced (HostLost)"}
 
 func TestRecoveryStatus(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
@@ -21,7 +25,7 @@ func TestRecoveryStatus(t *testing.T) {
 	m.ResourceVersion = "7"
 	m.Status.Epoch = 1
 
-	got := RecoveryStatus(m, 2, Advancing(1), now)
+	got := RecoveryStatus(m, 2, AdvancingTo(fenced1, 2), now)
 	if got == nil {
 		t.Fatal("RecoveryStatus = nil, want the advance")
 	}
@@ -41,9 +45,9 @@ func TestRecoveryStatus(t *testing.T) {
 	shown.Status.Epoch = 2
 	shown.Status.Conditions = []metav1.Condition{{
 		Type: computev1alpha1.ConditionRecovery, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
-		Message: Advancing(1).Message, LastTransitionTime: earlier,
+		Message: AdvancingTo(fenced1, 2).Message, LastTransitionTime: earlier,
 	}}
-	if got := RecoveryStatus(shown, 2, Advancing(1), now); got != nil {
+	if got := RecoveryStatus(shown, 2, AdvancingTo(fenced1, 2), now); got != nil {
 		t.Fatalf("an unchanged status was written again: %+v", got)
 	}
 	got = RecoveryStatus(shown, 2, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonManual}}), now)
@@ -54,7 +58,7 @@ func TestRecoveryStatus(t *testing.T) {
 	if got == nil || *got.Status.Conditions[0].Status != metav1.ConditionTrue || !got.Status.Conditions[0].LastTransitionTime.Equal(&now) {
 		t.Fatalf("got %+v, want Recovered at now", got)
 	}
-	got = RecoveryStatus(shown, 3, Advancing(1), now)
+	got = RecoveryStatus(shown, 3, AdvancingTo(fenced1, 2), now)
 	if got == nil || *got.Status.Epoch != 3 {
 		t.Fatalf("got %+v, want the epoch written: the condition is unchanged, the epoch is not", got)
 	}
@@ -81,11 +85,11 @@ func TestRecoveryStatusStampsTheGeneration(t *testing.T) {
 }
 
 func TestAwaitingOperatorNamesThePolicy(t *testing.T) {
-	if c := AwaitingOperator(3, runtimev1alpha1.FenceReasonHostLost, true); !strings.Contains(c.Message, "is fenced") ||
+	if c := AwaitingOperator(3, EndingHostLost, runtimev1alpha1.RecoveryPolicyWait, true); !strings.Contains(c.Message, "is fenced") ||
 		!strings.Contains(c.Message, string(computev1alpha1.RecoveryPolicyWait)) {
 		t.Errorf("fenced: message %q, want the epoch fenced under the Wait policy", c.Message)
 	}
-	if c := AwaitingOperator(3, runtimev1alpha1.FenceReasonHostLost, false); !strings.Contains(c.Message, "is not recovered") ||
+	if c := AwaitingOperator(3, EndingHostLost, runtimev1alpha1.RecoveryPolicyManual, false); !strings.Contains(c.Message, "is not recovered") ||
 		!strings.Contains(c.Message, string(computev1alpha1.RecoveryPolicyManual)) {
 		t.Errorf("not fenced: message %q, want the epoch not recovered under the Manual policy", c.Message)
 	}
@@ -106,7 +110,7 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 	if c := Fencing(f); c.Reason != computev1alpha1.ReasonFencing || !strings.Contains(c.Message, "waiting for: evpn, volumepool/a") {
 		t.Fatalf("condition = %+v, want Fencing waiting for both", c)
 	}
-	if c := AwaitingOperator(3, runtimev1alpha1.FenceReasonHostLost, true); c.Reason != computev1alpha1.ReasonAwaitingOperator ||
+	if c := AwaitingOperator(3, EndingHostLost, runtimev1alpha1.RecoveryPolicyWait, true); c.Reason != computev1alpha1.ReasonAwaitingOperator ||
 		!strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=3") {
 		t.Fatalf("condition = %+v, want AwaitingOperator naming the annotation", c)
 	}
@@ -159,12 +163,12 @@ func TestFencingNamesTheMissingExclusion(t *testing.T) {
 
 func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonHostLost}}
-	if c := BackingOff(f, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 3); c.Reason != computev1alpha1.ReasonBackingOff {
+	if c := BackingOff(fencedBy(f), time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 3); c.Reason != computev1alpha1.ReasonBackingOff {
 		t.Errorf("BackingOff reason = %q, want %q", c.Reason, computev1alpha1.ReasonBackingOff)
 	}
 	// After burned attempts the advance skips their epochs: the message
 	// names the epoch the advance sets (NextEpoch), not the fenced one's next.
-	if c := BackingOff(f, time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 5); !strings.Contains(c.Message, "it moves to epoch 5 at") {
+	if c := BackingOff(fencedBy(f), time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 5); !strings.Contains(c.Message, "it moves to epoch 5 at") {
 		t.Errorf("BackingOff message = %q, want it to name epoch 5", c.Message)
 	}
 	if c := InstanceGone(f); c.Reason != computev1alpha1.ReasonInstanceGone {
@@ -173,24 +177,71 @@ func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
 }
 
 func TestAdvancingTo(t *testing.T) {
-	if got := AdvancingTo(2, 5).Message; got != "epoch 2 is fenced; the Machine moved to epoch 5" {
-		t.Errorf("AdvancingTo: %q", got)
+	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonHostLost}}
+	if got := AdvancingTo(fencedBy(f), 5).Message; got != "epoch 2 is fenced (HostLost); the Machine moved to epoch 5" {
+		t.Errorf("fenced: %q", got)
 	}
-	if Advancing(2) != AdvancingTo(2, 3) {
-		t.Error("Advancing moves to the next epoch")
+	rel := &computev1alpha1.MachineRelease{Epoch: 2, Reason: computev1alpha1.ReleaseReasonTerminated}
+	if got := AdvancingTo(releasedBy(rel), 3).Message; got != "epoch 2 is released (Terminated); the Machine moved to epoch 3" {
+		t.Errorf("released: %q", got)
+	}
+}
+
+// TestReleaseIsKeptUntilTheNextEpoch: every write of the lifecycle's own status
+// keeps the release of the epoch and the record of the last recovery, as an
+// apply without them would remove them; the one that takes the next epoch
+// removes the release.
+func TestReleaseIsKeptUntilTheNextEpoch(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
+	m := testMachine()
+	m.Status.Epoch = 2
+	last := &computev1alpha1.MachineRecoveryRecord{EndedAt: metav1.NewTime(now.Add(-time.Hour)), AdvancedAt: metav1.NewTime(now.Add(-time.Minute))}
+	m.Status.LastRecovery = last
+
+	got := ReleaseStatus(m, computev1alpha1.ReleaseReasonMigration, now).Status
+	if got.Release == nil || *got.Release.Epoch != 2 || *got.Release.Reason != computev1alpha1.ReleaseReasonMigration || !got.Release.Since.Equal(&now) {
+		t.Fatalf("release = %+v, want epoch 2 for Migration at now", got.Release)
+	}
+	if len(got.Conditions) != 0 {
+		t.Errorf("a move reports a recovery: %+v", got.Conditions)
+	}
+	if c := ReleaseStatus(m, computev1alpha1.ReleaseReasonTerminated, now).Status.Conditions; len(c) != 1 || *c[0].Reason != computev1alpha1.ReasonReleasing {
+		t.Errorf("conditions = %+v, want Recovery=False/Releasing", c)
+	}
+
+	m.Status.Release = &computev1alpha1.MachineRelease{Epoch: 2, Reason: computev1alpha1.ReleaseReasonTerminated, Since: now}
+	ended := releasedBy(m.Status.Release)
+	for name, tc := range map[string]struct {
+		got      *computeac.MachineApplyConfiguration
+		released bool
+		ended    metav1.Time
+	}{
+		"a condition":                    {RecoveryStatus(m, 2, Recovered(2), now), true, last.EndedAt},
+		"a migration's advance":          {EpochStatus(m, 3), false, last.EndedAt},
+		"a recovery's advance":           {RecoveredStatus(m, ended, 3, now), false, now},
+		"the epoch, written as it stays": {EpochStatus(m, 2), true, last.EndedAt},
+	} {
+		if released := tc.got.Status.Release != nil; released != tc.released {
+			t.Errorf("%s: release %v, want %v", name, released, tc.released)
+		}
+		if r := tc.got.Status.LastRecovery; r == nil || !r.EndedAt.Equal(&tc.ended) {
+			t.Errorf("%s: last recovery %+v, want the epoch's end at %s", name, r, tc.ended)
+		}
 	}
 }
 
 // TestAwaitingSourceAnswer: a recovery that waits for the operator while a
 // rollback waits for the source's answer says both, and names the remedy.
 func TestAwaitingSourceAnswer(t *testing.T) {
-	c := AwaitingSourceAnswer(1, runtimev1alpha1.FenceReasonHostLost, false)
+	source := &runtimev1alpha1.MachineInstance{}
+	source.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyManual}
+	c := AwaitingSourceAnswer(1, EndingHostLost, source)
 	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator ||
 		!strings.Contains(c.Message, "the recovery policy is Manual") || !strings.Contains(c.Message, "waits for the source") ||
 		!strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=1") {
 		t.Errorf("Manual policy: %+v", c)
 	}
-	if c := AwaitingSourceAnswer(1, runtimev1alpha1.FenceReasonCellLost, true); !strings.Contains(c.Message, "its instance is gone") {
+	if c := AwaitingSourceAnswer(1, EndingCellLost, nil); !strings.Contains(c.Message, "its instance is gone") {
 		t.Errorf("source gone: %+v", c)
 	}
 }

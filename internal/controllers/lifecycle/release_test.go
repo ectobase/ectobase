@@ -1,0 +1,236 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle_test
+
+import (
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// An epoch whose machine ended on a host that is alive is released: its host
+// lets go of what it had, and nothing is fenced (M5 contracts 13.8, 13.15).
+var _ = Describe("lifecycle controller: a machine that ended on a host that is alive", func() {
+	// terminated has the machine web.e<n> end on host(1), for reason.
+	terminated := func(name, reason string) { requestRecoveryFor(name, host(1), reason, hostAddress) }
+
+	DescribeTable("releases the epoch, says which host it waits for, and advances once that let go",
+		func(reason string, want computev1alpha1.MachineReleaseReason) {
+			m := newMachine("small")
+			holdGrant("web.e1.eth0")
+			terminated("web.e1", reason)
+			Eventually(func(g Gomega) {
+				g.Expect(releaseOf(g, m).Reason).To(Equal(want))
+				c := recoveryOf(g, m)
+				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonReleasing))
+				g.Expect(c.Message).To(ContainSubstring("waiting for host " + host(1) + " to let go of interface eth0"))
+			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				noFence(g, "web.e1")
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}).WithTimeout(2 * time.Second).Should(Succeed())
+
+			letGrantGo("web.e1.eth0")
+			Eventually(func(g Gomega) {
+				got := &computev1alpha1.Machine{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+				g.Expect(got.Status.Epoch).To(Equal(int64(2)))
+				g.Expect(got.Status.Release).To(BeNil(), "the next epoch is not released")
+				g.Expect(got.Status.LastRecovery).NotTo(BeNil())
+			}).Should(Succeed())
+			noFence(Default, "web.e1")
+			gone("web.e1", &runtimev1alpha1.MachineInstance{})
+			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+			runs("web.e2")
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		},
+		Entry("its machine terminated", runtimev1alpha1.ReasonTerminated, computev1alpha1.ReleaseReasonTerminated),
+		Entry("its host answered another binding", runtimev1alpha1.ReasonBindingChanged, computev1alpha1.ReleaseReasonBindingChanged),
+	)
+
+	It("backs off when the next epoch ends at once too", func() {
+		m := newMachine("small")
+		terminated("web.e1", runtimev1alpha1.ReasonTerminated)
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		terminated("web.e2", runtimev1alpha1.ReasonTerminated)
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonBackingOff))
+			g.Expect(c.Message).To(ContainSubstring("epoch 2 is released (Terminated)"))
+		}).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).Should(Succeed())
+	})
+
+	DescribeTable("does nothing to the epoch when its policy leaves it to the operator, whose order fences it",
+		func(class string) {
+			m := newMachine(class)
+			terminated("web.e1", runtimev1alpha1.ReasonTerminated)
+			Eventually(func(g Gomega) {
+				c := recoveryOf(g, m)
+				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+				g.Expect(c.Message).To(ContainSubstring("Terminated"))
+			}).Should(Succeed())
+			Consistently(func(g Gomega) {
+				noFence(g, "web.e1")
+				got := &computev1alpha1.Machine{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+				g.Expect(got.Status.Release).To(BeNil())
+			}).WithTimeout(2 * time.Second).Should(Succeed())
+			annotate(m, "1")
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
+				g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			}).Should(Succeed())
+		},
+		Entry("Wait", "careful"),
+		Entry("Manual", "manual"),
+	)
+
+	It("starts a Machine from its volumes that a live migration left without its memory, whatever its policy", func() {
+		m := newMachine("manual")
+		holdGrant("web.e1.eth0")
+		terminated("web.e1", runtimev1alpha1.ReasonMemoryDropped)
+		Eventually(func(g Gomega) {
+			g.Expect(releaseOf(g, m).Reason).To(Equal(computev1alpha1.ReleaseReasonMemoryDropped))
+			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("starts from its volumes, whatever its recovery policy is"))
+		}).Should(Succeed())
+		letGrantGo("web.e1.eth0")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+	})
+
+	It("fences the released epoch once its host is lost, whatever its policy, and advances", func() {
+		m := newMachine("manual")
+		holdGrant("web.e1.eth0")
+		terminated("web.e1", runtimev1alpha1.ReasonMemoryDropped)
+		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(f.Spec.HostAddresses).To(Equal([]string{hostAddress}))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+		gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
+	})
+
+	It("fences a released epoch on the operator's order, and so lets go of the grants being deleted", func() {
+		m := newMachine("small")
+		holdGrant("web.e1.eth0")
+		terminated("web.e1", runtimev1alpha1.ReasonTerminated)
+		Eventually(func(g Gomega) {
+			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
+		}).Should(Succeed())
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.Network).To(HaveValue(HaveField("Interfaces", ConsistOf("eth0"))))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+		gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
+	})
+})
+
+// The recover annotation is the one order for everything of a Machine that its
+// host does not let go of (M5 contracts 13.15.4).
+var _ = Describe("lifecycle controller: a grant whose host does not let go", func() {
+	It("is cut off by the recovery of the whole Machine, though it was taken from its spec", func() {
+		m := newMachineNamed("web", "small", func(m *computev1alpha1.Machine) {
+			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: "eth1", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}})
+		})
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth1"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
+		holdGrant("web.e1.eth1")
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			got.Spec.Interfaces = got.Spec.Interfaces[:1]
+			g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth1"), na)).To(Succeed())
+			g.Expect(na.DeletionTimestamp).NotTo(BeNil())
+		}).Should(Succeed())
+
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.Network).To(HaveValue(HaveField("Interfaces", ConsistOf("eth0", "eth1"))))
+		}).Should(Succeed())
+		gone("web.e1.eth1", &runtimev1alpha1.NetworkAttachment{})
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+	})
+
+	It("is cut off too when it is left of an epoch below: of a live migration's source", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://t", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+		holdGrant("web.e1.eth0")
+		source("web.e1", migrating("fake://t", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		runs("web.e2")
+		expectMigration(m, computev1alpha1.ReasonSucceeded, "")
+		Eventually(func(g Gomega) {
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
+			g.Expect(na.DeletionTimestamp).NotTo(BeNil())
+		}).Should(Succeed())
+
+		annotate(m, "2")
+		gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
+		gone("web.e1", &runtimev1alpha1.MachineInstance{})
+		Eventually(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e2"))).To(BeTrue())
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
+		}).Should(Succeed())
+	})
+})
+
+var _ = Describe("lifecycle controller: a deleted Machine", func() {
+	It("goes once its host let go, without a Fence", func() {
+		m := newMachine("small")
+		source("web.e1")
+		holdGrant("web.e1.eth0")
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(releaseOf(g, m).Reason).To(Equal(computev1alpha1.ReleaseReasonDeleted))
+			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("waiting for host " + host(1) + " to let go of interface eth0"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) { noFence(g, "web.e1"); epochOf(g, m) }).WithTimeout(2 * time.Second).Should(Succeed())
+		letGrantGo("web.e1.eth0")
+		gone("web", &computev1alpha1.Machine{})
+		gone("web.e1", &runtimev1alpha1.MachineInstance{})
+	})
+
+	DescribeTable("is fenced, whatever its policy, when its host never lets go",
+		func(act func(*computev1alpha1.Machine), reason runtimev1alpha1.FenceReason) {
+			m := newMachine("manual")
+			source("web.e1")
+			holdGrant("web.e1.eth0")
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
+			network.HoldFence(key("web.e1"))
+			act(m)
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(reason)) }).Should(Succeed())
+			network.ReleaseFence(key("web.e1"))
+			gone("web", &computev1alpha1.Machine{})
+			gone("web.e1", &runtimev1alpha1.MachineInstance{})
+			gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
+		},
+		Entry("the host is lost", func(*computev1alpha1.Machine) { requestRecovery("web.e1") }, runtimev1alpha1.FenceReasonHostLost),
+		Entry("the operator gives up on it", func(m *computev1alpha1.Machine) { annotate(m, "1") }, runtimev1alpha1.FenceReasonManual),
+	)
+})

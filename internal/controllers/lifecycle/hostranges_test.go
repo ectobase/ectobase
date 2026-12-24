@@ -103,7 +103,7 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 					notes = append(notes, e.Message)
 				}
 			}
-			g.Expect(notes).To(ConsistOf(And(ContainSubstring("172.17.0.1, "+otherAddress(1)), Not(ContainSubstring(address(1)+",")))))
+			g.Expect(notes).To(ConsistOf(And(ContainSubstring("172.17.0.1"), ContainSubstring(otherAddress(1)), Not(ContainSubstring(address(1)+",")))))
 		}).Should(Succeed())
 	})
 

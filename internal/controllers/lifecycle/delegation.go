@@ -105,12 +105,13 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 			return res, false, err
 		}
 		if stopped {
-			reason = runtimev1alpha1.FenceReasonMigration
+			// Its host is alive and lets go: nothing is fenced.
+			return r.writeRevoking(ctx, a, "")
 		}
 	}
 	switch {
-	case reason == runtimev1alpha1.FenceReasonCellLost && a.DeletionTimestamp.IsZero() && Decide(PolicyOf(a), reason) == AwaitOperator:
-		res, err := r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, reason, false))
+	case reason == EndingCellLost && a.DeletionTimestamp.IsZero() && Decide(PolicyOf(a), reason) == AwaitOperator:
+		res, err := r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, reason, PolicyOf(a), false))
 		return res, false, err
 	case reason != "":
 	case !a.DeletionTimestamp.IsZero():
@@ -131,11 +132,11 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
-	if reason == runtimev1alpha1.FenceReasonCellLost && !confirmed {
+	if reason == EndingCellLost && !confirmed {
 		// The cache's cell is Lost, the apiserver's is not any more.
 		return ctrl.Result{}, false, nil
 	}
-	return r.writeRevoking(ctx, a, reason)
+	return r.writeRevoking(ctx, a, runtimev1alpha1.FenceReason(reason))
 }
 
 // endReason is why a's delegation must be ended by a Fence, "" for nothing:
@@ -146,24 +147,23 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 // What the cell reports of its hosts, their loss and their drain, is the
 // cell's to act on. The class's recovery policy, which the cell applies to a
 // lost host, is central's for a lost cell, as for any Machine.
-func (r *Reconciler) endReason(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (reason runtimev1alpha1.FenceReason, late string, err error) {
+func (r *Reconciler) endReason(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (reason Ending, late string, err error) {
 	if RecoveryAsked(m) && a.Spec.Epoch == m.Status.Epoch {
-		return runtimev1alpha1.FenceReasonManual, "", nil
+		return EndingManual, "", nil
 	}
 	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
 	if err != nil && !errors.Is(err, errForeignFence) {
 		return "", "", err
 	}
 	if f != nil {
-		switch f.Spec.Reason {
-		case runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual, runtimev1alpha1.FenceReasonMigration:
-			return f.Spec.Reason, "", nil
+		if f.Spec.Reason == runtimev1alpha1.FenceReasonCellLost {
+			return EndingCellLost, "", nil
 		}
-		return runtimev1alpha1.FenceReasonManual, "", nil
+		return EndingManual, "", nil
 	}
 	lost, late, err := r.cellLost(ctx, a)
 	if lost {
-		reason = runtimev1alpha1.FenceReasonCellLost
+		reason = EndingCellLost
 	}
 	return reason, late, err
 }
@@ -193,6 +193,8 @@ type endState struct {
 	// not one that ends the delegation.
 	fence     *runtimev1alpha1.Fence
 	uncovered string
+	// waits names what the cell still has to let go of.
+	waits string
 	// again is when to look again without an event.
 	again ctrl.Result
 }
@@ -217,8 +219,10 @@ func (r *Reconciler) endDelegation(ctx context.Context, m *computev1alpha1.Machi
 			awaits = held
 		} else if err != nil {
 			return endState{}, err
-		} else if confirmed || reason != runtimev1alpha1.FenceReasonCellLost {
-			err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.RevokeReason = reason })
+		} else if confirmed || reason != EndingCellLost {
+			err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) {
+				d.RevokeReason = runtimev1alpha1.FenceReason(reason)
+			})
 			if stale(err) {
 				return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, nil
 			}
@@ -244,6 +248,11 @@ func (r *Reconciler) endByRelease(ctx context.Context, a *runtimev1alpha1.Machin
 		return end, err
 	case live.Status.Delegation.RevokeReason != "" || len(instance.RecordOf(live)) > 0:
 		// The grants' events bring the next step.
+		var held []string
+		for _, s := range instance.RecordOf(live) {
+			held = append(held, s.String())
+		}
+		end.waits = fmt.Sprintf("waiting for cell %s to let go of %s", cellName(live), strings.Join(held, ", "))
 		return end, nil
 	}
 	return r.writeRevoked(ctx, a, live)
@@ -320,8 +329,6 @@ func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alph
 	}
 	var cut HostCut
 	switch reason := a.Status.Delegation.RevokeReason; {
-	case reason == runtimev1alpha1.FenceReasonMigration:
-		// Its host is alive.
 	case confirmed:
 		cut, err = r.cellCut(ctx, a.Spec.CellRef)
 	case reason == runtimev1alpha1.FenceReasonManual:
@@ -498,16 +505,13 @@ func (r *Reconciler) showEnding(ctx context.Context, m *computev1alpha1.Machine,
 			Message: fmt.Sprintf("Fence %s does not end the delegation of epoch %d: %s", end.fence.Name, epoch, end.uncovered)}
 	case end.fence != nil:
 		c = Fencing(end.fence)
+	case end.waits != "":
+		c = metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonReleasing,
+			Message: fmt.Sprintf("the delegation of epoch %d has ended; %s", epoch, end.waits)}
 	default:
 		return again, nil
 	}
-	var res ctrl.Result
-	var err error
-	if st := m.Status.Migration; computev1alpha1.MigrationActive(st) && m.DeletionTimestamp.IsZero() {
-		res, err = r.moveMessage(ctx, m, c.Message)
-	} else {
-		res, err = r.setRecovery(ctx, m, epoch, c)
-	}
+	res, err := r.showEnd(ctx, m, c)
 	if err != nil || !res.IsZero() {
 		return res, err
 	}
@@ -575,28 +579,19 @@ func (r *Reconciler) nextDelegation(ctx context.Context, m *computev1alpha1.Mach
 	if reason == "" {
 		return r.advanceTo(ctx, m, next)
 	}
-	if reason == runtimev1alpha1.FenceReasonCellLost && !RecoveryAsked(m) {
-		if Decide(PolicyOf(a), reason) != FenceThenAdvance {
-			return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingOperator(m.Status.Epoch, reason, true))
-		}
-		f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
-		if err != nil && !errors.Is(err, errForeignFence) {
-			return ctrl.Result{}, err
-		}
-		if f != nil {
-			at, err := r.nextAdvance(ctx, m, a, f)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if wait := at.Sub(r.now()); wait > 0 {
-				if res, err := r.setRecovery(ctx, m, m.Status.Epoch, BackingOff(f, at, next)); err != nil || !res.IsZero() {
-					return res, err
-				}
-				return ctrl.Result{RequeueAfter: wait}, nil
-			}
-		}
+	lost := reason == runtimev1alpha1.FenceReasonCellLost && !RecoveryAsked(m)
+	if policy := PolicyOf(a); lost && Decide(policy, EndingCellLost) != FenceThenAdvance {
+		return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingOperator(m.Status.Epoch, EndingCellLost, policy, true))
 	}
-	return r.setRecovery(ctx, m, next, AdvancingTo(m.Status.Epoch, next))
+	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
+	if err != nil && !errors.Is(err, errForeignFence) {
+		return ctrl.Result{}, err
+	}
+	ended := Ended{Epoch: m.Status.Epoch, How: fmt.Sprintf("fenced (%s)", reason), At: metav1.NewTime(r.now()).Rfc3339Copy()}
+	if f != nil {
+		ended = fencedBy(f)
+	}
+	return r.recoverPast(ctx, m, ended, next, !lost)
 }
 
 // endAssignments ends the delegation of every assignment m still has, and

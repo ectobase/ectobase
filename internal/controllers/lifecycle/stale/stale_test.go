@@ -370,6 +370,13 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 			"a covered grant nobody deletes keeps the broker's hold")
 	})
 
+	// settle reconciles n times, as the events of what the passes write have it.
+	settle := func(n int) {
+		for range n {
+			reconcile()
+		}
+	}
+
 	It("holds a fenced Machine's deletion until the grants its Complete Fence covers are released", func() {
 		newInstance(nil)
 		newGrant()
@@ -383,29 +390,18 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 
 		By("deleting the Machine before the instance controller pruned epoch 1")
 		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
-		for range 3 {
-			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
-			Expect(err).NotTo(HaveOccurred())
-			if res.IsZero() {
-				break
-			}
-		}
+		settle(3)
+		Expect(live().Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "held while its instance is there")
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		settle(3)
 		err := k8sClient.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the fenced epoch's grant, which no dead pool releases, is still there: %v", err)
 		err = k8sClient.Get(ctx, key("web"), &computev1alpha1.Machine{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Machine goes once the release is done: %v", err)
+		err = k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.Fence{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "epoch 2 was fenced for the loss of epoch 1's host, which epoch 1's Fence cut off: %v", err)
 	})
 
-	// settle reconciles until a pass asks for nothing more, at most n times.
-	settle := func(n int) {
-		for range n {
-			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
-			Expect(err).NotTo(HaveOccurred())
-			if res.IsZero() {
-				return
-			}
-		}
-	}
 	// fencedUnderWait fences epoch 1 of web, which has the broker-held grant
 	// web.e1.eth0, under the Wait policy, and holds it for the operator.
 	fencedUnderWait := func() *runtimev1alpha1.NetworkAttachment {
@@ -519,7 +515,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 var _ = Describe("an offline migration under a stale cache", func() {
 	ctx := context.Background()
 
-	It("rolls back no offline attempt whose Fence the apiserver shows, though the cache does not", func() {
+	It("rolls back no offline attempt whose epoch the apiserver shows released, though the cache does not", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-stale-"}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, ns)
@@ -553,20 +549,22 @@ var _ = Describe("an offline migration under a stale cache", func() {
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
 
-		By("its Migration Fence of epoch 1, which the cache has not seen")
+		By("the release of epoch 1, which the cache has not seen")
 		live := &computev1alpha1.Machine{}
 		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
-		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(live, 1, runtimev1alpha1.FenceReasonMigration, lifecycle.HostCut{}, nil, nil))).To(Succeed())
 		reader := newStaleClient(k8sClient)
-		reader.HideFences()
+		reader.Freeze(live)
+		released := lifecycle.ReleaseStatus(live, computev1alpha1.ReleaseReasonMigration, metav1.Now())
+		Expect(k8sClient.Status().Apply(ctx, released, client.FieldOwner(lifecycle.FieldManager), client.ForceOwnership)).To(Succeed())
 		r := &lifecycle.Reconciler{Client: reader, APIReader: k8sClient}
 
 		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("web")})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "looked at again once the cache shows the Fence")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "looked at again once the cache shows the release")
 		Expect(k8sClient.Get(ctx, key("web"), live)).To(Succeed())
 		Expect(live.Status.Migration.Phase).To(Equal(computev1alpha1.MigrationPhaseStopping),
-			"a fenced offline attempt runs forward: rolling it back would give the fenced source its power back")
+			"a released offline attempt runs forward: rolling it back would give the source its power back")
+		Expect(live.Status.Release).NotTo(BeNil())
 	})
 })
 

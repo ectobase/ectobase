@@ -12,7 +12,6 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -26,7 +25,7 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 	}
 	stopped := func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped }
 
-	It("migrates offline: stops the source, fences it for Migration, advances and boots the new epoch fresh, then succeeds", func() {
+	It("migrates offline: stops the source, waits until its host let go, fences nothing, advances and boots the new epoch fresh, then succeeds", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
@@ -35,24 +34,27 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		Expect(st.OfflineReason).To(Equal("live refused: class offline does not allow Live"), "Auto went offline as the class refuses Live")
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
 
-		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-		Expect(inst.Status.HostAddresses).To(Equal([]string{hostAddress}), "the source shows its host's addresses")
-
-		By("reporting the source stopped")
+		By("reporting the source stopped, while its host still has the interface")
+		holdGrant("web.e1.eth0")
 		source("web.e1", stopped)
+		expectMigration(m, computev1alpha1.ReasonStopping, "waiting for host "+host(1)+" to let go of interface eth0")
+		Expect(releaseOf(Default, m)).To(And(HaveField("Epoch", int64(1)), HaveField("Reason", computev1alpha1.ReleaseReasonMigration)))
+		Consistently(func(g Gomega) {
+			noFence(g, "web.e1")
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		By("the host letting go")
+		letGrantGo("web.e1.eth0")
 		Eventually(func(g Gomega) {
-			f := fenceOf(g, "web.e1")
-			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
-			g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "a Migration Fence never fences its live host's addresses")
-			g.Expect(lifecycle.Complete(f)).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			_, st := migrationOf(g, m)
 			g.Expect(st.Phase).To(Equal(computev1alpha1.MigrationPhaseSwitchingOver))
 		}).Should(Succeed())
+		noFence(Default, "web.e1")
 		Eventually(power).WithArguments("web.e2").Should(Equal(runtimev1alpha1.PowerOn), "the new epoch boots with the Machine's own power")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound),
-			"the fenced source is pruned at the advance, before the new epoch runs: its host may be the only one with room")
+			"the source goes before the new epoch runs: its host may be the only one with room")
 
 		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		st = expectMigration(m, computev1alpha1.ReasonSucceeded, "offline (live refused: class offline does not allow Live): the Machine runs at epoch 2")
@@ -64,33 +66,43 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
-	It("fences a source that does not stop within the stop timeout anyway", func() {
+	It("waits for its source to stop without a limit, and can be taken back until then", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		annotateMigrate(m, "1", nil)
-		st := expectMigration(m, computev1alpha1.ReasonStopping, "")
-		Eventually(func(g Gomega) {
-			f := fenceOf(g, "web.e1")
-			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
-			g.Expect(f.CreationTimestamp.Time).To(BeTemporally(">=", st.StartTime.Add(stopTimeout-time.Second)))
-		}).WithTimeout(stopTimeout + 10*time.Second).Should(Succeed())
-		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
-	})
-
-	It("rolls an offline migration back before its Fence, giving the source its power back", func() {
-		m := newMachine("offline")
-		source("web.e1")
-		annotateMigrate(m, "1", nil)
-		expectMigration(m, computev1alpha1.ReasonStopping, "")
+		expectMigration(m, computev1alpha1.ReasonStopping, "waiting for the guest to shut down on host "+host(1))
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOff))
+		still := func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
+			g.Expect(got.Status.Release).To(BeNil())
+			noFence(g, "web.e1")
+		}
+		Consistently(still).WithTimeout(3 * time.Second).Should(Succeed())
 
 		annotateMigrate(m, "", nil)
 		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
 		Eventually(power).WithArguments("web.e1").Should(Equal(runtimev1alpha1.PowerOn))
-		Consistently(func(g Gomega) {
-			noFence(g, "web.e1")
-			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-		}).WithTimeout(stopTimeout + time.Second).Should(Succeed())
+		Consistently(still).WithTimeout(time.Second).Should(Succeed())
+	})
+
+	It("fences the released source whose host is lost before it let go, and goes on", func() {
+		m := newMachine("offline")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		expectMigration(m, computev1alpha1.ReasonStopping, "")
+		holdGrant("web.e1.eth0")
+		source("web.e1", stopped)
+		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "the attempt's target")
+		}).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
+		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
 	})
 
 	It("rolls an offline migration back at once when its cell hint names no cell", func() {
@@ -101,20 +113,19 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		annotateMigrate(m, "", nil)
 	})
 
-	It("runs forward once its Fence exists, though nothing asks for the migration any more", func() {
-		network.HoldFence(key("web.e1"))
-		DeferCleanup(network.ReleaseFence, key("web.e1"))
+	It("runs forward once released, though nothing asks for the migration any more", func() {
 		m := newMachine("offline")
 		source("web.e1")
+		holdGrant("web.e1.eth0")
 		annotateMigrate(m, "1", nil)
 		expectMigration(m, computev1alpha1.ReasonStopping, "")
 		source("web.e1", stopped)
-		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed())
-		expectMigration(m, computev1alpha1.ReasonStopping, "waiting for: evpn")
+		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
 
 		annotateMigrate(m, "", nil)
-		network.ReleaseFence(key("web.e1"))
+		letGrantGo("web.e1.eth0")
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
 	})
@@ -126,8 +137,7 @@ var _ = Describe("lifecycle controller: a stopped Machine", func() {
 		source("off.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped })
 		annotateMigrate(m, "1", nil)
 		Eventually(func(g Gomega) {
-			f := fenceOf(g, "off.e1")
-			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
+			noFence(g, "off.e1")
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 		// The new epoch's copy is created after the epoch advanced, by
@@ -142,24 +152,14 @@ var _ = Describe("lifecycle controller: a stopped Machine", func() {
 		Expect(st.LiveAttempts).To(BeZero())
 	})
 
-	It("migrates a Machine whose VM terminated offline under Auto at once, without waiting for it to stop", func() {
+	It("moves a Machine whose VM terminated offline under Auto at once, without a live attempt", func() {
 		m := newMachineNamed("dead", "small")
 		source("dead.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateTerminated })
 		annotateMigrate(m, "1", nil)
-		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "dead.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
-		}).WithTimeout(stopTimeout/2).Should(Succeed(), "a dead VM is stopped already: no live attempt, no stop timeout")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		noFence(Default, "dead.e1")
 		_, st := migrationOf(Default, m)
 		Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
 		Expect(st.LiveAttempts).To(BeZero())
-	})
-
-	It("fences an offline attempt's terminated source at once, without the stop timeout", func() {
-		m := newMachineNamed("gone", "offline")
-		source("gone.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateTerminated })
-		annotateMigrate(m, "1", nil)
-		Eventually(func(g Gomega) {
-			g.Expect(fenceOf(g, "gone.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
-		}).WithTimeout(stopTimeout / 2).Should(Succeed())
 	})
 })

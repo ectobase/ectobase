@@ -461,7 +461,7 @@ func TestFenceForABurnedTarget(t *testing.T) {
 }
 
 // TestCoversEpoch: the Fence of a Machine's epoch covers the grants of that
-// epoch and of the burned epochs above it, up to lastAttemptEpoch, but never
+// epoch, of those below it, and of the burned epochs above it, up to lastAttemptEpoch, but never
 // those of an attempt in progress that may still become the Machine's.
 func TestCoversEpoch(t *testing.T) {
 	at := func(st *computev1alpha1.MachineMigrationStatus) *computev1alpha1.Machine {
@@ -480,7 +480,7 @@ func TestCoversEpoch(t *testing.T) {
 		want  bool
 	}{
 		{"its own epoch", at(nil), 3, true},
-		{"an epoch below", at(nil), 2, false},
+		{"an epoch below, still on its way out", at(nil), 2, true},
 		{"an epoch above, never taken", at(nil), 4, false},
 		{"a burned epoch of an ended attempt", at(ended), 4, true},
 		{"above the last attempt", at(ended), 5, false},

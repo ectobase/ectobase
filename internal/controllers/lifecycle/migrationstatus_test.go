@@ -185,7 +185,7 @@ func TestEpochRange(t *testing.T) {
 		m.Status.Epoch, m.Status.DelegatedUpToEpoch = tc.epoch, tc.upTo
 		for writer, got := range map[string]*int64{
 			"EpochStatus":    EpochStatus(m, tc.next).Status.DelegatedUpToEpoch,
-			"RecoveryStatus": RecoveryStatus(m, tc.next, Advancing(tc.epoch), now).Status.DelegatedUpToEpoch,
+			"RecoveryStatus": RecoveryStatus(m, tc.next, AdvancingTo(fenced1, 2), now).Status.DelegatedUpToEpoch,
 		} {
 			if ptr.Deref(got, 0) != tc.want {
 				t.Errorf("%s: %s wrote %d, want %d", name, writer, ptr.Deref(got, 0), tc.want)

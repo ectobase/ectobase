@@ -425,7 +425,7 @@ func TestRollbackCause(t *testing.T) {
 	}{
 		{name: "nothing wrong", a: attempt(func(*LiveAttempt) {})},
 		{name: "the source is gone", a: attempt(func(a *LiveAttempt) { a.SourceGone = true }), want: "the source instance is gone"},
-		{name: "the source's host is lost", a: attempt(func(a *LiveAttempt) { a.SourceRecovery = runtimev1alpha1.FenceReasonHostLost }), want: "being recovered (HostLost)"},
+		{name: "the source's host is lost", a: attempt(func(a *LiveAttempt) { a.SourceRecovery = EndingHostLost }), want: "being recovered (HostLost)"},
 		{name: "the target's host is lost", a: attempt(func(a *LiveAttempt) { a.TargetLost = "the target's host host-2 is lost" }), want: "host-2 is lost"},
 		// The target refuses the attempt (MigrationTargetReady=False, B7.4b.13
 		// Step 3c): a rollback in every phase before the source's success,
@@ -493,7 +493,7 @@ func TestRollbackCause(t *testing.T) {
 		{
 			name: "the source gone outranks its epoch's recovery",
 			a: attempt(func(a *LiveAttempt) {
-				a.SourceGone, a.SourceRecovery = true, runtimev1alpha1.FenceReasonHostLost
+				a.SourceGone, a.SourceRecovery = true, EndingHostLost
 			}),
 			want: "the source instance is gone",
 		},
@@ -545,7 +545,7 @@ func TestRollbackCause(t *testing.T) {
 		{
 			name: "a finished transfer outranks every cause",
 			a: attempt(func(a *LiveAttempt) {
-				a.Requested, a.SourceRecovery, a.Now = false, runtimev1alpha1.FenceReasonHostLost, start.Add(time.Hour)
+				a.Requested, a.SourceRecovery, a.Now = false, EndingHostLost, start.Add(time.Hour)
 				a.Source = report("fake://t", runtimev1alpha1.InstanceMigrationSucceeded)
 			}),
 		},
@@ -586,11 +586,11 @@ func TestOfflineRollbackCause(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		requested bool
-		recovery  runtimev1alpha1.FenceReason
+		recovery  Ending
 		missing   string
 		want      string
 	}{
-		{requested: true, recovery: runtimev1alpha1.FenceReasonCellLost, want: "being recovered (CellLost)"},
+		{requested: true, recovery: EndingCellLost, want: "being recovered (CellLost)"},
 		{requested: false, want: "cancelled"},
 		{requested: true, missing: "cell-x", want: "the target cell cell-x does not exist"},
 	} {

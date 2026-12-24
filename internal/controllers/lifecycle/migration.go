@@ -364,7 +364,7 @@ type LiveAttempt struct {
 	// SourceGone: the source epoch's instance is gone.
 	SourceGone bool
 	// SourceRecovery is the source epoch's recovery trigger, "" if none.
-	SourceRecovery runtimev1alpha1.FenceReason
+	SourceRecovery Ending
 	// TargetLost says why the target is lost (see TargetLost), "" if it is not.
 	TargetLost string
 	// TargetRefused says why the target refuses the attempt (see
@@ -499,11 +499,11 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 	return Cause{}, false
 }
 
-// OfflineRollbackCause returns why an offline attempt that has no Fence yet
+// OfflineRollbackCause returns why an offline attempt that released nothing yet
 // rolls back (migration spec §3a), or false: the source epoch's recovery,
 // the trigger gone (cancel), or a cell hint, missingCell, naming no cell.
-// Once its Fence exists, an offline attempt runs forward.
-func OfflineRollbackCause(requested bool, sourceRecovery runtimev1alpha1.FenceReason, missingCell string) (string, bool) {
+// Once the epoch is released, an offline attempt runs forward.
+func OfflineRollbackCause(requested bool, sourceRecovery Ending, missingCell string) (string, bool) {
 	switch {
 	case sourceRecovery != "":
 		return fmt.Sprintf("the source epoch is being recovered (%s)", sourceRecovery), true

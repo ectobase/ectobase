@@ -45,7 +45,7 @@ func (b *builder) startCentral(context.Context) {
 	succeed(writeKubeconfig(b.config, "central", c.kubeconfig))
 	if b.fast() {
 		o := &c.options
-		o.AdvanceBackoff, o.MaxAdvanceBackoff, o.OfflineStopTimeout = 2*time.Second, 10*time.Second, 10*time.Second
+		o.AdvanceBackoff, o.MaxAdvanceBackoff = 2*time.Second, 10*time.Second
 		o.CellGrace, o.CellHealthDeadline = 4*time.Second, 10*time.Second
 		o.AssessmentDeadline = 15 * time.Second
 	}

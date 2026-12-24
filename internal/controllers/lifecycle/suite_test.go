@@ -32,6 +32,7 @@ import (
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
@@ -50,12 +51,10 @@ const (
 	// advances of one Machine.
 	advanceBackoff = 5 * time.Second
 	// The suite's migration timings: a live target has prepareTimeout to
-	// report its endpoint, a live attempt migrationTimeout to finish, an
-	// offline source stopTimeout to stop, and a rolled-back attempt waits
-	// retryDelay before the next.
+	// report its endpoint, a live attempt migrationTimeout to finish, and a
+	// rolled-back attempt waits retryDelay before the next.
 	prepareTimeout   = 6 * time.Second
 	migrationTimeout = 12 * time.Second
-	stopTimeout      = 5 * time.Second
 	retryDelay       = 3 * time.Second
 )
 
@@ -133,14 +132,13 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&lifecycle.Reconciler{
-		Client:             mgr.GetClient(),
-		AdvanceBackoff:     advanceBackoff,
-		MaxAdvanceBackoff:  4 * advanceBackoff,
-		PrepareTimeout:     prepareTimeout,
-		MigrationTimeout:   migrationTimeout,
-		OfflineStopTimeout: stopTimeout,
-		RetryDelay:         retryDelay,
-		DrainConcurrency:   1,
+		Client:            mgr.GetClient(),
+		AdvanceBackoff:    advanceBackoff,
+		MaxAdvanceBackoff: 4 * advanceBackoff,
+		PrepareTimeout:    prepareTimeout,
+		MigrationTimeout:  migrationTimeout,
+		RetryDelay:        retryDelay,
+		DrainConcurrency:  1,
 	}).SetupWithManager(mgr)).To(Succeed())
 	// The cells' heartbeats declare their cells Lost (plan A interim).
 	Expect((&cell.Reconciler{
@@ -335,6 +333,39 @@ func fenceOf(g Gomega, name string) *runtimev1alpha1.Fence {
 	f := &runtimev1alpha1.Fence{}
 	g.Expect(k8sClient.Get(ctx, key(name), f)).To(Succeed())
 	return f
+}
+
+// releaseOf returns m's release; it fails g while there is none.
+func releaseOf(g Gomega, m *computev1alpha1.Machine) *computev1alpha1.MachineRelease {
+	got := &computev1alpha1.Machine{}
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+	g.Expect(got.Status.Release).NotTo(BeNil())
+	return got.Status.Release
+}
+
+// holdGrant has the broker hold the central grant name, whose host therefore
+// has to let go of it: letGrantGo is that.
+func holdGrant(name string) {
+	GinkgoHelper()
+	grant := &runtimev1alpha1.NetworkAttachment{}
+	Expect(k8sClient.Get(ctx, key(name), grant)).To(Succeed())
+	holdAsBroker(grant)
+}
+
+func letGrantGo(name string) {
+	GinkgoHelper()
+	grant := &runtimev1alpha1.NetworkAttachment{}
+	Eventually(func(g Gomega) {
+		g.Expect(k8sClient.Get(ctx, key(name), grant)).To(Succeed())
+		g.Expect(grant.DeletionTimestamp).NotTo(BeNil(), "only a deleted grant is let go")
+	}).Should(Succeed())
+	Expect(applyutil.DropFinalizer(ctx, k8sClient, k8sClient, grant, runtimev1alpha1.FinalizerBroker)).To(Succeed())
+}
+
+// gone waits until obj, named name, is gone.
+func gone(name string, obj client.Object) {
+	GinkgoHelper()
+	Eventually(k8sClient.Get).WithArguments(ctx, key(name), obj).Should(Satisfy(apierrors.IsNotFound))
 }
 
 // noFence checks that there is no Fence name.

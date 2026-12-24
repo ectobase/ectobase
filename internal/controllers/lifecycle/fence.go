@@ -43,7 +43,7 @@ type HostCut struct {
 
 // FenceFor returns the Fence that cuts m's epoch off at the shared backends,
 // derived from that epoch's grants (recovery spec §2), and from those of the
-// burned epochs above it that are still shown (see CoversEpoch), which the
+// other epochs it covers that are still shown (see CoversEpoch), which the
 // caller lists along, so it never fences a subject beyond what those epochs
 // held; and from its host's addresses when that host is lost:
 //   - network: m's interfaces at those epochs, up to the highest of them
@@ -62,9 +62,7 @@ type HostCut struct {
 //     changed between epochs belongs to both
 //   - hostAddresses, hostExclusionRequired: cut, given when that host is lost as
 //     a whole: always for HostLost and CellLost, for Manual when createFence saw
-//     the loss. A Migration, Terminated or BindingChanged Fence never carries
-//     them, whatever it is given: it runs while the host is alive, and fencing
-//     the host's addresses would cut off healthy workloads on it.
+//     the loss.
 //
 // It is named after the epoch's instance, labelled with the Machine's UID,
 // name and the epoch, and owned (not controlled) by the Machine.
@@ -190,20 +188,21 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 
 // CoversEpoch reports whether the Fence of m's epoch covers the grants of
 // the machine epoch grantEpoch (terminated-recovery spec §2): the epoch's
-// own, and those of every epoch above it that a migration attempt took, up
+// own; those of the epochs below it, which are on their way out, and which no
+// other Fence may ever cut off; and those of every epoch above it that a
+// migration attempt took, up
 // to lastAttemptEpoch, which is never handed out again (NextEpoch). A burned
 // target that may still run the guest, a rolling-back target after its
 // hand-off above all, is cut off with the epoch. Only the target of an
 // attempt in progress that is not rolling back is left out: it may still
-// become the Machine's epoch, and an offline attempt's own Migration Fence
-// never fences its target.
+// become the Machine's epoch.
 func CoversEpoch(m *computev1alpha1.Machine, grantEpoch int64) bool {
 	epoch := m.Status.Epoch
-	if grantEpoch == epoch {
+	if grantEpoch <= epoch {
 		return true
 	}
 	st := m.Status.Migration
-	if grantEpoch < epoch || st == nil || grantEpoch > st.LastAttemptEpoch {
+	if st == nil || grantEpoch > st.LastAttemptEpoch {
 		return false
 	}
 	inPlay := computev1alpha1.MigrationActive(st) && st.Phase != computev1alpha1.MigrationPhaseRollingBack

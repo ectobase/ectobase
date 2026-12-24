@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
@@ -144,9 +143,13 @@ func stopBegan(x *runtimev1alpha1.MachineInstance, asked time.Time) time.Time {
 	return asked
 }
 
+// defaultStopTimeout is how long a drain waits for a VM to stop, unless
+// configured otherwise.
+const defaultStopTimeout = 2 * time.Minute
+
 func (r *Reconciler) stopTimeout() time.Duration {
 	if r.StopTimeout > 0 {
 		return r.StopTimeout
 	}
-	return lifecycle.DefaultOfflineStopTimeout
+	return defaultStopTimeout
 }

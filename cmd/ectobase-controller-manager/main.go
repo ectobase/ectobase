@@ -54,7 +54,6 @@ func main() {
 		MaxAdvanceBackoff:       c.maxAdvanceBackoff,
 		MigrationPrepareTimeout: c.migrationPrepareTimeout,
 		MigrationTimeout:        c.migrationTimeout,
-		OfflineStopTimeout:      c.offlineStopTimeout,
 		DrainConcurrency:        c.drainConcurrency,
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{

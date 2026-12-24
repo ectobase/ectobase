@@ -86,7 +86,6 @@ controllerManager:
     metrics-bind-address: ":8080"
     migration-prepare-timeout: 5m
     migration-timeout: 30m
-    offline-stop-timeout: 2m
     cell-grace: 5m                  # a cell's heartbeat Lease expired this long: it is Lost
     provider-lease-namespace: ectobase-system   # the central providers' Leases
   extraArgs: []

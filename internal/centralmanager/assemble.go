@@ -46,7 +46,7 @@ type Options struct {
 	// for RetryDelay.
 	AdvanceBackoff, MaxAdvanceBackoff         time.Duration
 	MigrationPrepareTimeout, MigrationTimeout time.Duration
-	OfflineStopTimeout, RetryDelay            time.Duration
+	RetryDelay                                time.Duration
 	DrainConcurrency                          int
 }
 
@@ -84,15 +84,14 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 		{"volume provider watch", (&scheduler.VolumeProviderReconciler{ProviderReconciler: scheduler.ProviderReconciler{Client: c, LeaseNamespace: leases}}).SetupWithManager},
 		{"volume scheduler", (&volumescheduler.Reconciler{Client: c}).SetupWithManager},
 		{"lifecycle controller", (&lifecycle.Reconciler{
-			Client:             c,
-			AdvanceBackoff:     o.AdvanceBackoff,
-			MaxAdvanceBackoff:  o.MaxAdvanceBackoff,
-			PrepareTimeout:     o.MigrationPrepareTimeout,
-			MigrationTimeout:   o.MigrationTimeout,
-			OfflineStopTimeout: o.OfflineStopTimeout,
-			RetryDelay:         o.RetryDelay,
-			DrainConcurrency:   o.DrainConcurrency,
-			LeaseNamespace:     leases,
+			Client:            c,
+			AdvanceBackoff:    o.AdvanceBackoff,
+			MaxAdvanceBackoff: o.MaxAdvanceBackoff,
+			PrepareTimeout:    o.MigrationPrepareTimeout,
+			MigrationTimeout:  o.MigrationTimeout,
+			RetryDelay:        o.RetryDelay,
+			DrainConcurrency:  o.DrainConcurrency,
+			LeaseNamespace:    leases,
 		}).SetupWithManager},
 		{"cell controller", (&cell.Reconciler{
 			Client:           c,

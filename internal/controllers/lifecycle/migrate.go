@@ -33,9 +33,6 @@ const (
 	// DefaultMigrationTimeout is how long a live attempt may take, unless
 	// configured otherwise (--migration-timeout).
 	DefaultMigrationTimeout = 30 * time.Minute
-	// DefaultOfflineStopTimeout is how long an offline attempt waits for its
-	// source to stop, unless configured otherwise (--offline-stop-timeout).
-	DefaultOfflineStopTimeout = 2 * time.Minute
 	// DefaultDrainConcurrency is how many Machines migrate away from one
 	// draining host at once, unless configured otherwise (--drain-concurrency).
 	DefaultDrainConcurrency = 1
@@ -54,7 +51,7 @@ const (
 // ("" if none), and whose Fence is fence (nil if none). handled is false when
 // recovery is to go on in this pass: nothing asks for a migration, or a
 // recovery holds it back.
-func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, trigger runtimev1alpha1.FenceReason) (ctrl.Result, bool, error) {
+func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, trigger Ending) (ctrl.Result, bool, error) {
 	st := m.Status.Migration
 	if computev1alpha1.MigrationActive(st) {
 		res, err := r.drive(ctx, m, inst, trigger)
@@ -135,7 +132,7 @@ func cellName(inst *runtimev1alpha1.MachineInstance) string {
 // drive drives m's attempt in progress, whose current epoch's instance is
 // inst: to its end once the switchover advanced the epoch, through its
 // rollback, or along its live or offline path.
-func (r *Reconciler) drive(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
+func (r *Reconciler) drive(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	switch {
 	case st.TargetEpoch == m.Status.Epoch:
@@ -158,7 +155,7 @@ func (r *Reconciler) drive(ctx context.Context, m *computev1alpha1.Machine, inst
 // a cause (see RollbackCause); otherwise wait for the target's endpoint,
 // hand it to the source and move to Migrating, and look again at the next
 // deadline.
-func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
+func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	target, err := r.currentInstance(ctx, m, st.TargetEpoch)
 	if err != nil {
@@ -295,70 +292,30 @@ func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine,
 	return r.advanceTo(ctx, m, next.TargetEpoch)
 }
 
-// driveOffline drives an offline attempt that has no Fence yet (migration
-// spec §3a): roll back for a cause (see OfflineRollbackCause); wait for the
-// source, which the instance controller powers off, to report Stopped, at
-// most the stop timeout; then fence it with reason Migration. From then on
-// offlineFenced drives it forward.
-func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
+// driveOffline drives an offline attempt that has released nothing yet
+// (migration spec §3a): roll back for a cause (see OfflineRollbackCause); wait
+// for the source, which the instance controller powers off, to report that its
+// guest stopped, for as long as that takes; then release the epoch. From then on
+// advanceReleased drives it forward. The release and a rollback are writes
+// guarded by the same resourceVersion, so only one of them lands.
+func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	missing, err := r.missingCell(ctx, st.TargetCell)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if why, ok := OfflineRollbackCause(StillRequested(m, source, st.Trigger), trigger, missing); ok {
-		// Only an attempt without a Fence rolls back, and the cache may not
-		// show the Fence an earlier pass made: rolling back a fenced attempt
-		// would give the fenced source its power back. The apiserver decides.
-		fenced, err := r.fencedPastCache(ctx, m)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if fenced {
-			ctrl.LoggerFrom(ctx).Info("the cache lags behind the offline migration's Fence; it runs forward")
-			return ctrl.Result{RequeueAfter: staleRetry}, nil
-		}
 		return r.startRollback(ctx, m, source, trigger, Cause{Message: why})
 	}
-	now := r.now()
-	deadline := st.StartTime.Add(r.offlineStopTimeout())
-	if (source == nil || !sourceStopped(source)) && now.Before(deadline) {
-		res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st)))
-		if err != nil || !res.IsZero() {
-			return res, err
-		}
-		return ctrl.Result{RequeueAfter: deadline.Sub(now)}, nil
+	if source == nil || !sourceStopped(source) {
+		// The source's report enqueues m. So does taking back the request.
+		return r.moveMessage(ctx, m, StoppingMessage(st))
 	}
-	// Stopped, or not in time: the Fence makes it safe either way.
-	if err := r.holdDeletion(ctx, m); errors.Is(err, errStaleMachine) {
-		return ctrl.Result{RequeueAfter: staleRetry}, nil
-	} else if err != nil {
-		return ctrl.Result{}, err
-	}
-	f, err := r.createFence(ctx, m, m.Status.Epoch, runtimev1alpha1.FenceReasonMigration)
-	if errors.Is(err, errForeignFence) {
-		return ctrl.Result{RequeueAfter: foreignRetry}, nil
-	}
-	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
-		next := *st
-		next.Message = fmt.Sprintf("not fencing epoch %d: %s", m.Status.Epoch, held.Error())
-		res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next)))
-		if err != nil || !res.IsZero() {
-			return res, err
-		}
-		return ctrl.Result{RequeueAfter: exclusionRetry}, nil
-	}
-	if err != nil || f == nil {
-		return ctrl.Result{}, err
-	}
-	next := *st
-	next.Message = fmt.Sprintf("fencing epoch %d", m.Status.Epoch)
-	return r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next)))
+	return r.release(ctx, m, computev1alpha1.ReleaseReasonMigration)
 }
 
 // fencedPastCache reports whether the apiserver shows a Fence under the name
-// of m's epoch's: any Fence there, even one the pass cannot tell is m's,
-// keeps an offline attempt from rolling back.
+// of m's epoch's, even one the pass cannot tell is m's.
 func (r *Reconciler) fencedPastCache(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
 	f := &runtimev1alpha1.Fence{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: FenceName(m, m.Status.Epoch)}, f); err != nil {
@@ -370,51 +327,11 @@ func (r *Reconciler) fencedPastCache(ctx context.Context, m *computev1alpha1.Mac
 	return true, nil
 }
 
-// offlineFenced drives forward the Fence f an offline migration made of m's
-// epoch, exactly as recovery does (migration spec §3a.3–4): Complete once
-// every enforcer reported Enforced, then SwitchingOver, then the advance to
-// the attempt's target epoch (NextEpoch, should the attempt be gone), the
-// Fence read past the cache first. A Fence that exists runs forward whatever
-// else happens: only before it may an offline attempt roll back.
-func (r *Reconciler) offlineFenced(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (ctrl.Result, error) {
-	st := m.Status.Migration
-	active := computev1alpha1.MigrationActive(st)
-	if !Complete(f) {
-		if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
-			if !active {
-				return ctrl.Result{}, nil // the Fence's events bring the next step
-			}
-			next := *st
-			next.Message = Fencing(f).Message
-			return r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next)))
-		}
-		return ctrl.Result{}, r.complete(ctx, f)
-	}
-	target := NextEpoch(m)
-	if active {
-		target = st.TargetEpoch
-		if st.Phase != computev1alpha1.MigrationPhaseSwitchingOver {
-			next := *st
-			next.Phase, next.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
-			if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
-				return res, err
-			}
-		}
-	}
-	if _, holds, err := r.fenceHolds(ctx, m, f); err != nil || !holds {
-		if err == nil {
-			ctrl.LoggerFrom(ctx).Info("waiting for the apiserver to show the fence Complete and enforced", "fence", f.Name)
-		}
-		return ctrl.Result{RequeueAfter: staleRetry}, err
-	}
-	return r.advanceTo(ctx, m, target)
-}
-
 // switchedOver ends an attempt whose switchover advanced m to its target
 // epoch, which inst realizes: Succeeded once inst runs as its power asks,
 // or at once should the new epoch need recovery, which alone applies after
 // the commit point (migration spec §3a, "Interplay with recovery").
-func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
+func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	switch {
 	case trigger != "":
@@ -428,7 +345,7 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 // startRollback moves m's attempt to RollingBack for cause, counting
 // it (liveAttempts, targetTimedOut) and recording a lost target in the same
 // write, then goes on with the rollback (see finishRollback).
-func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason, cause Cause) (ctrl.Result, error) {
+func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending, cause Cause) (ctrl.Result, error) {
 	next := *m.Status.Migration
 	next.Phase, next.Message = computev1alpha1.MigrationPhaseRollingBack, cause.Message
 	if next.OfflineReason != "" {
@@ -473,7 +390,7 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 //
 // An offline attempt has nothing at its target epoch; leaving Stopping gave
 // its source its power back.
-func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
+func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if st.Mode == computev1alpha1.MigrationModeLive && st.HandedOff != "" {
 		return r.awaitOutcome(ctx, m, source, trigger)
@@ -521,11 +438,13 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 //     annotation, should the source instance be gone or held: the message
 //     names it, see SourceCannotAnswer). That recovery first creates the
 //     Fence of the epoch while the target is kept, so it covers the target
-//     (see fenceBeforeEnd); once a Fence exists, nothing rolls forward. A
+//     (see fenceBeforeEnd); once a Fence exists, nothing rolls forward. One
+//     from a machine that ended on a host that is alive releases the epoch,
+//     and the target with it. A
 //     recovery that waits for the operator (a Manual policy, a source gone)
 //     leaves the rollback waiting too, the target kept, and reports
 //     AwaitingOperator (AwaitingSourceAnswer)
-func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger runtimev1alpha1.FenceReason) (ctrl.Result, error) {
+func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if source != nil {
 		if err := r.withdraw(ctx, source, st.HandedOff, st.AttemptID); err != nil {
@@ -570,8 +489,14 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 	if why := SourceCannotAnswer(source, m.Status.Epoch); why != "" {
 		c.Message += "; " + why
 	}
-	if trigger != "" && (trigger == runtimev1alpha1.FenceReasonManual || (source != nil && Decide(PolicyOf(source), trigger) != AwaitOperator)) {
-		if res, ok, err := r.fenceBeforeEnd(ctx, m, trigger); err != nil || !ok {
+	if trigger != "" && (trigger == EndingManual || (source != nil && Decide(PolicyOf(source), trigger) != AwaitOperator)) {
+		if trigger.Releases() {
+			// The target goes with the epoch, and must never become the
+			// Machine's: once this is written, no answer rolls forward.
+			if res, err := r.release(ctx, m, computev1alpha1.MachineReleaseReason(trigger)); err != nil || !res.IsZero() {
+				return res, err
+			}
+		} else if res, ok, err := r.fenceBeforeEnd(ctx, m, trigger); err != nil || !ok {
 			return res, err
 		}
 		return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
@@ -584,7 +509,7 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 	// gone, whose policy is unknown) leaves the rollback waiting too, the
 	// target kept: the source may have handed the Machine over, and only the
 	// operator, or the source's late answer, decides.
-	return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingSourceAnswer(m.Status.Epoch, trigger, source == nil))
+	return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingSourceAnswer(m.Status.Epoch, trigger, source))
 }
 
 // fenceBeforeEnd creates the Fence of m's epoch for trigger before a
@@ -597,13 +522,13 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 // epoch's instance that fences (Decide); otherwise the rollback keeps
 // waiting (see AwaitingSourceAnswer). ok reports whether the rollback may end
 // now; otherwise res says when to look again.
-func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Machine, trigger runtimev1alpha1.FenceReason) (res ctrl.Result, ok bool, err error) {
+func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Machine, trigger Ending) (res ctrl.Result, ok bool, err error) {
 	if err := r.holdDeletion(ctx, m); errors.Is(err, errStaleMachine) {
 		return ctrl.Result{RequeueAfter: staleRetry}, false, nil
 	} else if err != nil {
 		return ctrl.Result{}, false, err
 	}
-	f, err := r.createFence(ctx, m, m.Status.Epoch, trigger)
+	f, err := r.createFence(ctx, m, m.Status.Epoch, runtimev1alpha1.FenceReason(trigger))
 	var held *awaitingExclusion
 	switch {
 	case errors.Is(err, errForeignFence):
@@ -921,10 +846,6 @@ func (r *Reconciler) migrationTimeout() time.Duration {
 	return cmpOr(r.MigrationTimeout, DefaultMigrationTimeout)
 }
 
-func (r *Reconciler) offlineStopTimeout() time.Duration {
-	return cmpOr(r.OfflineStopTimeout, DefaultOfflineStopTimeout)
-}
-
 func (r *Reconciler) retryDelay() time.Duration {
 	return cmpOr(r.RetryDelay, DefaultMigrationRetryDelay)
 }
@@ -946,7 +867,7 @@ func cmpOr(d, def time.Duration) time.Duration {
 
 // sourceStopped reports whether an offline attempt's source reports its
 // machine stopped: Stopped, or Terminated, a VM that died and never runs
-// again on its host. Either is fenced at once, without the stop timeout.
+// again on its host.
 func sourceStopped(source *runtimev1alpha1.MachineInstance) bool {
 	return source.Status.State == runtimev1alpha1.InstanceStateStopped || source.Status.State == runtimev1alpha1.InstanceStateTerminated
 }

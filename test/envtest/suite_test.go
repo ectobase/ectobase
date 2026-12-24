@@ -96,13 +96,11 @@ const (
 
 // Migration timings: a live target may take prepareTimeout to report its
 // endpoint (a delivery, a binding and a boot on a fake host), a live attempt
-// liveTimeout, and an offline source offlineStopTimeout to stop; a
-// rolled-back attempt is retried retryDelay later while its trigger persists.
+// liveTimeout; a rolled-back attempt is retried retryDelay later while its trigger persists.
 const (
-	prepareTimeout     = 20 * time.Second
-	liveTimeout        = 90 * time.Second
-	offlineStopTimeout = 10 * time.Second
-	retryDelay         = 3 * time.Second
+	prepareTimeout = 20 * time.Second
+	liveTimeout    = 90 * time.Second
+	retryDelay     = 3 * time.Second
 )
 
 // assessmentDeadline is how long a provider's assessments may stand still
@@ -186,7 +184,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		MaxAdvanceBackoff:       10 * time.Second,
 		MigrationPrepareTimeout: prepareTimeout,
 		MigrationTimeout:        liveTimeout,
-		OfflineStopTimeout:      offlineStopTimeout,
 		RetryDelay:              retryDelay,
 	}
 	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Cache: centralmanager.CacheOptions(o)})

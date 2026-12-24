@@ -11,7 +11,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -60,19 +59,35 @@ func WaitsForExclusion(f *runtimev1alpha1.Fence) string {
 		f.Namespace, f.Name, named, confirmed)
 }
 
-// AwaitingOperator is the Recovery condition while the policy waits for the
-// operator's annotation: after fencing the epoch (Wait), or before anything
-// (Manual).
-func AwaitingOperator(epoch int64, trigger runtimev1alpha1.FenceReason, fenced bool) metav1.Condition {
-	policy, state := computev1alpha1.RecoveryPolicyManual, "is not recovered"
+// Releasing is the Recovery condition of an epoch that ended for good for
+// reason, while its hosts let go of what it had. waits says who still has to.
+func Releasing(epoch int64, reason computev1alpha1.MachineReleaseReason, waits string) metav1.Condition {
+	msg := fmt.Sprintf("epoch %d has ended (%s)", epoch, reason)
+	if reason == computev1alpha1.ReleaseReasonMemoryDropped {
+		msg += ": " + MemoryDroppedMessage
+	}
+	if waits != "" {
+		msg += "; " + waits
+	}
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonReleasing, Message: msg}
+}
+
+// MemoryDroppedMessage says why a Machine starts anew whatever its class says.
+const MemoryDroppedMessage = "a live migration's target lacks some of its guest's memory or writes, so the Machine starts from its volumes, whatever its recovery policy is"
+
+// AwaitingOperator is the Recovery condition while policy, the class's, leaves
+// the epoch to the operator's annotation: once it is fenced, or before
+// anything was done to it.
+func AwaitingOperator(epoch int64, why Ending, policy runtimev1alpha1.RecoveryPolicy, fenced bool) metav1.Condition {
+	state := "is not recovered"
 	if fenced {
-		policy, state = computev1alpha1.RecoveryPolicyWait, "is fenced"
+		state = "is fenced"
 	}
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
 		Message: fmt.Sprintf("epoch %d %s (%s); the recovery policy is %s: annotate %s=%d to recover",
-			epoch, state, trigger, policy, computev1alpha1.AnnotationRecover, epoch),
+			epoch, state, why, policy, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
 
@@ -101,27 +116,36 @@ func InstanceGone(f *runtimev1alpha1.Fence) metav1.Condition {
 	}
 }
 
-// Advancing is the Recovery condition once epoch is fenced and the Machine
-// moved to the next.
-func Advancing(epoch int64) metav1.Condition {
-	return AdvancingTo(epoch, epoch+1)
+// Ended is how an epoch ended: "fenced (HostLost)" or "released (Terminated)",
+// and since when.
+type Ended struct {
+	Epoch int64
+	How   string
+	At    metav1.Time
 }
 
-// AdvancingTo is the Recovery condition once epoch is fenced and the Machine
+func fencedBy(f *runtimev1alpha1.Fence) Ended {
+	return Ended{Epoch: f.Spec.Epoch, How: fmt.Sprintf("fenced (%s)", f.Spec.Reason), At: f.CreationTimestamp}
+}
+
+func releasedBy(rel *computev1alpha1.MachineRelease) Ended {
+	return Ended{Epoch: rel.Epoch, How: fmt.Sprintf("released (%s)", rel.Reason), At: rel.Since}
+}
+
+// AdvancingTo is the Recovery condition once an epoch ended and the Machine
 // moved to epoch to: the next one an attempt has not burned (see NextEpoch).
-func AdvancingTo(epoch, to int64) metav1.Condition {
+func AdvancingTo(e Ended, to int64) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
-		Message: fmt.Sprintf("epoch %d is fenced; the Machine moved to epoch %d", epoch, to)}
+		Message: fmt.Sprintf("epoch %d is %s; the Machine moved to epoch %d", e.Epoch, e.How, to)}
 }
 
-// BackingOff is the Recovery condition while the Machine, fenced by its
-// Complete Fence f, waits until next before it advances again (see
-// NextAdvance), to epoch to: the epoch the advance sets (see NextEpoch),
-// past any an attempt burned.
-func BackingOff(f *runtimev1alpha1.Fence, next time.Time, to int64) metav1.Condition {
+// BackingOff is the Recovery condition while the Machine, whose epoch ended,
+// waits until next before it advances again (see NextAdvance), to epoch to: the
+// epoch the advance sets (see NextEpoch), past any an attempt burned.
+func BackingOff(e Ended, next time.Time, to int64) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonBackingOff,
-		Message: fmt.Sprintf("epoch %d is fenced (%s); the Machine advanced moments ago and backs off: it moves to epoch %d at %s",
-			f.Spec.Epoch, f.Spec.Reason, to, next.UTC().Format(time.RFC3339))}
+		Message: fmt.Sprintf("epoch %d is %s; the Machine advanced moments ago and backs off: it moves to epoch %d at %s",
+			e.Epoch, e.How, to, next.UTC().Format(time.RFC3339))}
 }
 
 // Recovered is the Recovery condition once the Machine runs at epoch.
@@ -131,7 +155,7 @@ func Recovered(epoch int64) metav1.Condition {
 }
 
 // RecoveryStatus returns the Machine status the lifecycle controller owns,
-// whole: epoch with the end of its range (see epochRange), and the Recovery
+// whole: epoch with what goes with it (see ownStatus), and the Recovery
 // condition c, stamped with m's generation, its
 // lastTransitionTime kept while its status holds. The apply carries m's UID
 // and resourceVersion, so an epoch computed from a stale read never lands.
@@ -146,22 +170,55 @@ func RecoveryStatus(m *computev1alpha1.Machine, epoch int64, c metav1.Condition,
 			return nil
 		}
 	}
-	status := computeac.MachineStatus().
-		WithEpoch(epoch).
-		WithConditions(metav1ac.Condition().
-			WithType(c.Type).
-			WithStatus(c.Status).
-			WithReason(c.Reason).
-			WithMessage(c.Message).
-			WithObservedGeneration(c.ObservedGeneration).
-			WithLastTransitionTime(c.LastTransitionTime))
+	return guarded(m, ownStatus(m, epoch).WithConditions(conditionApply(c)))
+}
+
+// ownStatus is the Machine status FieldManager owns with epoch, but for the
+// Recovery condition: the end of the epoch's range (see epochRange), the
+// release of m's epoch while it is still that, and the last recovery. An apply
+// that left one out would remove it.
+func ownStatus(m *computev1alpha1.Machine, epoch int64) *computeac.MachineStatusApplyConfiguration {
+	status := computeac.MachineStatus().WithEpoch(epoch)
 	if upTo := epochRange(m, epoch); upTo != 0 {
 		status.WithDelegatedUpToEpoch(upTo)
 	}
+	if rel := m.Status.Release; rel != nil && rel.Epoch == epoch {
+		status.WithRelease(computeac.MachineRelease().WithEpoch(rel.Epoch).WithReason(rel.Reason).WithSince(rel.Since))
+	}
+	if last := m.Status.LastRecovery; last != nil {
+		status.WithLastRecovery(computeac.MachineRecoveryRecord().WithEndedAt(last.EndedAt).WithAdvancedAt(last.AdvancedAt))
+	}
+	return status
+}
+
+// guarded is the apply of status to the m that was read, and no other.
+func guarded(m *computev1alpha1.Machine, status *computeac.MachineStatusApplyConfiguration) *computeac.MachineApplyConfiguration {
 	return computeac.Machine(m.Name, m.Namespace).
 		WithUID(m.UID).
 		WithResourceVersion(m.ResourceVersion).
 		WithStatus(status)
+}
+
+// ReleaseStatus returns the Machine status FieldManager owns with the release of
+// m's epoch for reason. For a migration the Recovery condition stays as it is:
+// nothing is recovered. The apply carries m's UID and resourceVersion: whatever
+// was decided meanwhile, a rollback above all, comes first.
+func ReleaseStatus(m *computev1alpha1.Machine, reason computev1alpha1.MachineReleaseReason, now metav1.Time) *computeac.MachineApplyConfiguration {
+	released := m.DeepCopy()
+	released.Status.Release = &computev1alpha1.MachineRelease{Epoch: m.Status.Epoch, Reason: reason, Since: now.Rfc3339Copy()}
+	if reason == computev1alpha1.ReleaseReasonMigration {
+		return EpochStatus(released, m.Status.Epoch)
+	}
+	return RecoveryStatus(released, m.Status.Epoch, Releasing(m.Status.Epoch, reason, ""), now)
+}
+
+// RecoveredStatus returns the Machine status FieldManager owns with the advance
+// of m, whose epoch ended, to epoch: RecoveryStatus, with the record of this
+// recovery, by which the next one backs off.
+func RecoveredStatus(m *computev1alpha1.Machine, e Ended, epoch int64, now metav1.Time) *computeac.MachineApplyConfiguration {
+	advanced := m.DeepCopy()
+	advanced.Status.LastRecovery = &computev1alpha1.MachineRecoveryRecord{EndedAt: e.At, AdvancedAt: now.Rfc3339Copy()}
+	return RecoveryStatus(advanced, epoch, AdvancingTo(e, epoch), now)
 }
 
 // AwaitingSourceAnswer is the Recovery condition of an epoch whose recovery
@@ -171,9 +228,9 @@ func RecoveryStatus(m *computev1alpha1.Machine, epoch int64, c metav1.Condition,
 // source may have handed the Machine over. The operator's annotation fences
 // the epoch with the kept target and moves the Machine on; a late Succeeded
 // from the source rolls the migration forward instead.
-func AwaitingSourceAnswer(epoch int64, trigger runtimev1alpha1.FenceReason, sourceGone bool) metav1.Condition {
-	why := fmt.Sprintf("the recovery policy is %s", computev1alpha1.RecoveryPolicyManual)
-	if sourceGone {
+func AwaitingSourceAnswer(epoch int64, trigger Ending, source *runtimev1alpha1.MachineInstance) metav1.Condition {
+	why := fmt.Sprintf("the recovery policy is %s", PolicyOf(source))
+	if source == nil {
 		why = "its instance is gone, so its recovery policy is unknown"
 	}
 	return metav1.Condition{

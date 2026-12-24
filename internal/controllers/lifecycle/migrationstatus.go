@@ -50,6 +50,17 @@ func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condit
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: string(st.Phase), Message: msg}
 }
 
+// StoppingMessage says what the offline attempt st waits for before it releases
+// the epoch: the guest's own shutdown, which has no limit. Until then the
+// migration can be taken back.
+func StoppingMessage(st *computev1alpha1.MachineMigrationStatus) string {
+	msg := "waiting for the guest to shut down"
+	if st.SourceHost != "" {
+		msg += " on host " + st.SourceHost
+	}
+	return msg
+}
+
 // SourceCannotAnswer returns why the source of a rollback waiting for its
 // answer, source (nil if gone) at epoch, can give none, naming the recover
 // annotation that moves the Machine on, or "" while it can. A gone source
@@ -100,7 +111,7 @@ func MigrationQueued(host string, busy, limit int) metav1.Condition {
 // the Machine to epoch: it runs there, or, with recovering set, the epoch is
 // being recovered, which only recovery handles after the commit point. Its
 // message starts with the attempt's mode and, if Auto went Offline, why.
-func MigrationSucceeded(st *computev1alpha1.MachineMigrationStatus, epoch int64, recovering runtimev1alpha1.FenceReason) metav1.Condition {
+func MigrationSucceeded(st *computev1alpha1.MachineMigrationStatus, epoch int64, recovering Ending) metav1.Condition {
 	mode := strings.ToLower(string(st.Mode))
 	if st.OfflineReason != "" {
 		mode += " (" + st.OfflineReason + ")"
@@ -169,22 +180,16 @@ func sameCondition(a, b *metav1.Condition) bool {
 
 // EpochStatus returns the Machine status FieldManager owns with epoch: the
 // commit point of a migration (spec §3.7.2, §3a.4), and with it, in the same
-// write, the end of its range (see epochRange). It carries the Recovery
+// write, what goes with the epoch (see ownStatus). It carries the Recovery
 // condition exactly as m shows it, since FieldManager owns it too and a
 // migration changes nothing recovery reported. The apply carries m's UID and
 // resourceVersion.
 func EpochStatus(m *computev1alpha1.Machine, epoch int64) *computeac.MachineApplyConfiguration {
-	status := computeac.MachineStatus().WithEpoch(epoch)
-	if upTo := epochRange(m, epoch); upTo != 0 {
-		status.WithDelegatedUpToEpoch(upTo)
-	}
+	status := ownStatus(m, epoch)
 	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c != nil {
 		status.WithConditions(conditionApply(*c))
 	}
-	return computeac.Machine(m.Name, m.Namespace).
-		WithUID(m.UID).
-		WithResourceVersion(m.ResourceVersion).
-		WithStatus(status)
+	return guarded(m, status)
 }
 
 // migrationApply returns st as an apply configuration; its zero fields are

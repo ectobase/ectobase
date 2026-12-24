@@ -124,7 +124,7 @@ func (r *Reconciler) lost(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 	case x == nil:
 		return "", nil, nil // created again first; its grants then say BindingChanged
 	case meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
-		if reason := lifecycle.RequestedReason(x); reason != runtimev1alpha1.FenceReasonHostLost || host != nil {
+		if reason := requestedReason(x); reason != runtimev1alpha1.FenceReasonHostLost || host != nil {
 			return reason, host, nil
 		}
 	}
@@ -134,6 +134,23 @@ func (r *Reconciler) lost(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		}
 	}
 	return "", nil, nil
+}
+
+// requestedReason is the Fence reason x's RecoveryRequested asks for: the cell
+// fences every epoch it leaves, also one whose host is alive.
+func requestedReason(x *runtimev1alpha1.MachineInstance) runtimev1alpha1.FenceReason {
+	switch why := lifecycle.RequestedReason(x); why {
+	case lifecycle.EndingMemoryDropped:
+		return runtimev1alpha1.FenceReasonTerminated
+	default:
+		return runtimev1alpha1.FenceReason(why)
+	}
+}
+
+// decide is what the class's recovery policy says of an epoch that is lost, for
+// whatever reason.
+func decide(s *state) lifecycle.Action {
+	return lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost)
 }
 
 // useless are the reasons of a grant's Ready=False or Authorized=False after
@@ -182,7 +199,7 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 // what still runs there would be cut off for nothing. It lets go by itself
 // when hosts come back, or when an operator deletes those that do not.
 func (r *Reconciler) brake(ctx context.Context, s *state, reason runtimev1alpha1.FenceReason) (*metav1.Condition, error) {
-	if lifecycle.Decide(lifecycle.PolicyOf(s.asg), reason) == lifecycle.AwaitOperator {
+	if decide(s) == lifecycle.AwaitOperator {
 		return waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d is lost (%s), and the class's recovery policy is Manual", s.record().Epoch, reason), nil
 	}
 	hosts := &runtimev1alpha1.HostList{}
@@ -398,7 +415,7 @@ func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceE
 func (r *Reconciler) advance(ctx context.Context, s *state, f *runtimev1alpha1.Fence) (outcome, error) {
 	stay := func(why *metav1.Condition) (outcome, error) { return r.write(ctx, s, s.record().DeepCopy(), why) }
 	if f.Spec.Reason != runtimev1alpha1.FenceReasonMigration &&
-		lifecycle.Decide(lifecycle.PolicyOf(s.asg), f.Spec.Reason) != lifecycle.FenceThenAdvance {
+		decide(s) != lifecycle.FenceThenAdvance {
 		return stay(waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d (%s) is cut off, and the class's recovery policy leaves the next one to an operator", f.Spec.Epoch, f.Spec.Reason))
 	}
 	if s.phase() != runtimev1alpha1.DelegationPhaseActive {
