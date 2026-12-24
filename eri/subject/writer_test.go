@@ -378,3 +378,103 @@ func TestNetworkRecordPromotes(t *testing.T) {
 	must(t, rec.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: "target", Epoch: 2, Mode: targetMode}))
 	must(t, rec.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: "target", Epoch: 2}))
 }
+
+// TestCutOff: a holder whose generation has ended stands in nobody's way, and a
+// doubt about it does, until a Fence reaches it.
+func TestCutOff(t *testing.T) {
+	// call is volume.call after a load that says a is cut off.
+	call := func(v *volume, verb func(*subject.Record) error) error {
+		return v.call(func(r *subject.Record) error { r.CutOff("a"); r.CutOff("nobody"); return verb(r) })
+	}
+	authorize := func(epoch int64) func(*subject.Record) error {
+		return func(r *subject.Record) error {
+			return r.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "b", Epoch: epoch, Mode: activeMode, BindingRevision: 1})
+		}
+	}
+	doubt := func(r *subject.Record) error { r.Doubt("a", "h1"); return nil }
+	// beside is a volume whose a may write, and b is published above it.
+	beside := func(t *testing.T, mode corev1alpha1.GrantMode) *volume {
+		v := &volume{t: t}
+		must(t, v.publish("a", 1, activeMode))
+		must(t, v.authorize("a", 1))
+		must(t, v.publish("b", 2, mode))
+		return v
+	}
+
+	t.Run("AuthorizeHost", func(t *testing.T) {
+		v := beside(t, activeMode)
+		checkExpect(t, v.authorize("b", 2), reason(eristatus.ReasonReleaseRequired), "authorizing beside a holder")
+		checkExpect(t, call(v, authorize(2)), ok, "authorizing beside one that is cut off")
+		// Somebody wrote since: a doubt changes nothing for them.
+		must(t, call(v, doubt))
+		checkExpect(t, call(v, authorize(2)), ok, "authorizing again after a doubt that came too late")
+	})
+	t.Run("a doubt stays until a Fence", func(t *testing.T) {
+		v := beside(t, activeMode)
+		must(t, call(v, doubt))
+		checkExpect(t, call(v, authorize(2)), reason(eristatus.ReasonReleaseUnsure), "authorizing beside a doubt")
+		checkExpect(t, v.authorize("b", 2), reason(eristatus.ReasonReleaseUnsure), "authorizing beside a doubt about one that may still write")
+		must(t, v.call(func(r *subject.Record) error {
+			_, err := r.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: 1})
+			return err
+		}))
+		checkExpect(t, v.authorize("b", 2), ok, "authorizing once a Fence reached the doubt")
+	})
+	t.Run("Promote", func(t *testing.T) {
+		promote := func(r *subject.Record) error {
+			return r.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: "b", Epoch: 2})
+		}
+		v := beside(t, targetMode)
+		checkExpect(t, call(v, promote), ok, "promoting beside one that is cut off")
+		v = beside(t, targetMode)
+		must(t, call(v, doubt))
+		checkExpect(t, call(v, promote), reason(eristatus.ReasonReleaseUnsure), "promoting beside a doubt")
+	})
+	t.Run("Delegate and a cell's calls", func(t *testing.T) {
+		delegate := func(r *subject.Record) error {
+			return r.Delegate(&corev1alpha1.Delegation{AssignmentUid: "a1", CellUid: "c1", BaseEpoch: 10, UpToEpoch: 20, BaseAttachmentId: "g"})
+		}
+		held := func(t *testing.T) *volume {
+			v := &volume{t: t}
+			must(t, v.publish("a", 1, activeMode))
+			must(t, v.authorize("a", 1))
+			return v
+		}
+		v := held(t)
+		checkExpect(t, v.call(delegate), reason(eristatus.ReasonInUse), "delegating beside a holder")
+		checkExpect(t, call(v, delegate), ok, "delegating beside one that is cut off")
+		acquire := func(r *subject.Record) error { return r.Acquire(publish(11)) }
+		checkExpect(t, v.call(acquire), reason(eristatus.ReasonInUse), "a cell's acquire beside a holder")
+		checkExpect(t, call(v, acquire), ok, "a cell's acquire beside one that is cut off")
+		v = held(t)
+		must(t, call(v, doubt))
+		checkExpect(t, call(v, delegate), reason(eristatus.ReasonInUse), "delegating beside a doubt")
+	})
+	t.Run("the end of a delegation", func(t *testing.T) {
+		end := func(r *subject.Record) error {
+			_, err := r.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g", Epoch: 1, EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: "a1", UpToEpoch: 5}})
+			return err
+		}
+		v := beside(t, activeMode)
+		must(t, v.call(func(r *subject.Record) error {
+			_, err := r.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "b", Epoch: 2})
+			return err
+		}))
+		checkExpect(t, v.call(end), reason(eristatus.ReasonReleaseRequired), "ending beside a holder")
+		must(t, call(v, doubt))
+		checkExpect(t, call(v, end), reason(eristatus.ReasonReleaseUnsure), "ending beside a doubt")
+	})
+	t.Run("who needs no doubt", func(t *testing.T) {
+		v := beside(t, targetMode)
+		must(t, v.call(func(r *subject.Record) error {
+			r.Doubt("b", "h1") // never wrote
+			r.Doubt("nobody", "h1")
+			for id, h := range r.State().Holders {
+				if h.Doubt != "" {
+					t.Errorf("a doubt about %s is on record", id)
+				}
+			}
+			return nil
+		}))
+	})
+}

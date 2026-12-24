@@ -119,6 +119,8 @@ type holder struct {
 	// then promoted: its mode is now Active, but re-acquiring it with its
 	// original mode stays idempotent (ERI spec §7.4).
 	promoted bool
+	// doubt is HolderState.Doubt.
+	doubt string
 }
 
 type state struct {
@@ -136,6 +138,16 @@ type state struct {
 	delegation *DelegationState
 	// writers are the last two of a writer record (SubjectState.Writers).
 	writers []WriterState
+	// cutOff are the holders Record.CutOff named. It is not stored.
+	cutOff map[string]struct{}
+}
+
+// left reports whether holder id, at h, may still write, or may have lost a
+// write nobody accepted yet: it is neither released nor fenced, and not cut off
+// without a doubt.
+func (s *state) left(id string, h holder) bool {
+	_, cutOff := s.cutOff[id]
+	return h.epoch > s.fencedUpTo && (!cutOff || h.doubt != "")
 }
 
 // Tracker enforces the ERI epoch rules for many subjects of one tier. Create

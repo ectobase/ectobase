@@ -53,13 +53,16 @@ type HolderState struct {
 	// Promoted: acquired as a MIGRATION_TARGET and promoted since; Mode is
 	// Active.
 	Promoted bool `json:"promoted,omitempty"`
+	// Doubt is the host that let go of it and could not say whether every write
+	// arrived (Record.Doubt); empty for none.
+	Doubt string `json:"doubt,omitempty"`
 }
 
 // SubjectStateVersion is the newest SubjectState schema. Restore rejects a
 // higher version: it may carry state this code would drop. Version 2 added
-// Delegation, and version 3 Writers; a state is written as the lowest version
-// that has what is in it.
-const SubjectStateVersion = 3
+// Delegation, version 3 Writers, and version 4 a holder's Doubt; a state is
+// written as the lowest version that has what is in it.
+const SubjectStateVersion = 4
 
 // DelegationState is a subject's last delegation (core.Delegation). In a record
 // that only an EndedDelegation made, CellUID, BaseEpoch, BaseAttachmentID and
@@ -142,7 +145,7 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 	if len(s.holders) > 0 {
 		out.Holders = make(map[string]HolderState, len(s.holders))
 		for id, h := range s.holders {
-			out.Holders[id] = HolderState{Epoch: h.epoch, Mode: h.mode, Promoted: h.promoted}
+			out.Holders[id] = HolderState{Epoch: h.epoch, Mode: h.mode, Promoted: h.promoted, Doubt: h.doubt}
 		}
 	}
 	if s.delegation != nil {
@@ -152,19 +155,29 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 	if len(s.writers) > 0 {
 		out.Version, out.Writers = 3, slices.Clone(s.writers)
 	}
+	for _, h := range s.holders {
+		if h.doubt != "" {
+			out.Version = 4
+		}
+	}
 	return out, true
 }
 
 // Restore replaces subject's state with st, as Snapshot returned it. An
 // inconsistent st is an error and changes nothing. So is one with a
 // delegation: a Tracker does not know whose call it judges (LoadRecord does).
-// Nor does it note who may write.
+// Nor does it note who may write, or doubts it.
 func (t *Tracker) Restore(subject string, st SubjectState) error {
 	if st.Delegation != nil {
 		return fmt.Errorf("subject %s has a delegation, which only a Record judges", subject)
 	}
 	if len(st.Writers) > 0 {
 		return fmt.Errorf("subject %s has writers, which only a Record notes", subject)
+	}
+	for id, h := range st.Holders {
+		if h.Doubt != "" {
+			return fmt.Errorf("subject %s has a doubt about holder %s, which only a Record notes", subject, id)
+		}
 	}
 	return t.restore(subject, st)
 }
@@ -186,7 +199,7 @@ func (t *Tracker) restore(subject string, st SubjectState) error {
 		writers:         slices.Clone(st.Writers),
 	}
 	for id, h := range st.Holders {
-		s.holders[id] = holder{epoch: h.Epoch, mode: h.Mode, promoted: h.Promoted}
+		s.holders[id] = holder{epoch: h.Epoch, mode: h.Mode, promoted: h.Promoted, doubt: h.Doubt}
 	}
 	for _, id := range st.ReleasedIDs {
 		s.releasedIDs[id] = struct{}{}
@@ -232,6 +245,9 @@ func (st SubjectState) validate() error {
 		}
 		if h.Promoted && h.Mode != Active {
 			return fmt.Errorf("holder %s is promoted but still a MIGRATION_TARGET", id)
+		}
+		if h.Doubt != "" && (h.Mode != Active || st.Version < 4) {
+			return fmt.Errorf("a doubt about holder %s, a %v, in state version %d", id, h.Mode, st.Version)
 		}
 		// Acquire raises the active epoch to every ACTIVE holder's.
 		if h.Mode == Active && h.Epoch > st.Active {

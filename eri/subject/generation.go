@@ -1,0 +1,70 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package subject
+
+import (
+	"regexp"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+)
+
+// labelValue is a Kubernetes label value that is not empty.
+var labelValue = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
+
+// ValidateGeneration checks host as a backend that ends host generations takes it
+// (core.HostIncarnation): InvalidArgument without a name, a UID or a generation,
+// or with a generation that is no label value.
+func ValidateGeneration(host *corev1alpha1.HostIncarnation) error {
+	if host.GetName() == "" || host.GetUid() == "" {
+		return status.Error(codes.InvalidArgument, "the request names no host incarnation: a name and a UID")
+	}
+	if !labelValue.MatchString(host.GetGeneration()) {
+		return status.Errorf(codes.InvalidArgument, "the generation %q of host %s is not a label value of 1 to 63 characters", host.GetGeneration(), host.GetName())
+	}
+	return nil
+}
+
+// LostFence is a Fence that says which hosts are lost, of either runtime.
+type LostFence interface {
+	FenceRequest
+	GetLostHosts() []*corev1alpha1.HostIncarnation
+	GetCellLost() bool
+}
+
+// ValidateLost checks the hosts a Fence calls lost, for a backend that ends host
+// generations: InvalidArgument if one is not a full incarnation with a
+// generation, or if a cell says that a cell is lost.
+func ValidateLost(req LostFence) error {
+	if req.GetCellLost() && req.GetDelegation() != nil {
+		return status.Error(codes.InvalidArgument, "only central calls a cell lost: delegation and cell_lost are both set")
+	}
+	for _, h := range req.GetLostHosts() {
+		if err := ValidateGeneration(h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Lost reports whether req calls the host of a binding lost: cell and host are
+// what the backend has on record of it. The generation does not matter: the
+// record's is the one to end, whatever name req gives. cell is empty if the
+// backend does not know it.
+func Lost(req LostFence, cell string, host *corev1alpha1.HostIncarnation) bool {
+	if req.GetCellLost() {
+		return true
+	}
+	if ref := req.GetDelegation(); ref != nil && cell != "" && cell != ref.GetCellUid() {
+		return false
+	}
+	for _, h := range req.GetLostHosts() {
+		if h.GetUid() == host.GetUid() {
+			return true
+		}
+	}
+	return false
+}

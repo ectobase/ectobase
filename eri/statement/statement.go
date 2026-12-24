@@ -21,7 +21,9 @@
 //	st, err := statement.Judge(req.GetStatements(), roots, time.Now(), statement.Holder{...})
 //	if err != nil { return nil, err } // RELEASE_REQUIRED or RELEASE_UNSURE
 //
-// and in Unpublish of a holder it already fenced, Late.
+// and in Unpublish of a holder it already fenced, Late. A backend that ends host
+// generations (core.HostIncarnation) also sets Holder.Generation, and asks
+// Reason what a RELEASE_UNSURE rests on.
 package statement
 
 import (
@@ -119,9 +121,14 @@ type Holder struct {
 	Epoch, BindingRevision int64
 	// HostName and HostUID are the host incarnation it was authorized on.
 	HostName, HostUID string
+	// Generation is the host generation it was authorized under. Empty for a
+	// backend that does not end generations: then nothing is read from the
+	// statement's, nor from its unsure_reason.
+	Generation string
 	// Clients are the backend's names of every client it saw the attachment
 	// use. A statement that leaves one out does not end the holder, unless it
-	// covers it (HostClients).
+	// covers it (HostClients), or says UNSURE with a reason: the block on the
+	// generation is on all of them.
 	Clients []string
 	// HostClients are those of Clients that used the credential given to this
 	// host for this binding, and that the backend saw at one of the host's
@@ -173,20 +180,12 @@ func Verify(signed *corev1alpha1.SignedStatement, roots *x509.CertPool, now time
 // Judge finds the statement about want among signed. It returns it if the
 // holder is released by it. Otherwise the error is the ERI answer:
 // RELEASE_UNSURE if one is about want and says UNSURE, whatever else another
-// says, and RELEASE_REQUIRED if none is, saying what is wrong with each.
+// says, and RELEASE_REQUIRED if none is, saying what is wrong with each. A
+// backend that ends generations goes by Reason then.
 func Judge(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) (*corev1alpha1.ReleaseStatement, error) {
-	var found *corev1alpha1.ReleaseStatement
-	var wrong []error
-	for i, s := range signed {
-		st, err := Verify(s, roots, now, want)
-		if err != nil {
-			wrong = append(wrong, fmt.Errorf("statement %d: %w", i+1, err))
-			continue
-		}
-		if st.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE {
-			return nil, eristatus.ReleaseUnsure("host %s let go of attachment %s, but not every write is known to have arrived", want.HostName, want.AttachmentID)
-		}
-		found = st
+	found, unsure, wrong := verifyAll(signed, roots, now, want)
+	if len(unsure) > 0 {
+		return nil, eristatus.ReleaseUnsure("host %s let go of attachment %s, but not every write is known to have arrived", want.HostName, want.AttachmentID)
 	}
 	if found == nil {
 		why := errors.Join(wrong...)
@@ -196,6 +195,56 @@ func Judge(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now tim
 		return nil, eristatus.ReleaseRequired("attachment %s is held by host %s (%s), which did not release it: %v", want.AttachmentID, want.HostName, want.HostUID, why)
 	}
 	return found, nil
+}
+
+// verifyAll verifies signed: found is a statement about want that releases it, unsure
+// are those that say UNSURE, and wrong is what is wrong with the others.
+func verifyAll(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) (found *corev1alpha1.ReleaseStatement, unsure []*corev1alpha1.ReleaseStatement, wrong []error) {
+	for i, s := range signed {
+		st, err := Verify(s, roots, now, want)
+		if err != nil {
+			wrong = append(wrong, fmt.Errorf("statement %d: %w", i+1, err))
+			continue
+		}
+		if st.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE {
+			unsure = append(unsure, st)
+			continue
+		}
+		found = st
+	}
+	return found, unsure, wrong
+}
+
+// Reason is what a RELEASE_UNSURE of Judge rests on, for a backend that ends
+// generations (Holder.Generation). It releases the attachment for GENERATION_OVER
+// once it ended the generation, and for CUT_OFF if the generation has ended
+// already. Unspecified means that only a Fence ends the holder: a statement that
+// says UNSURE gives no reason, or is settled. Of several, one from after a restart
+// goes before one that says CUT_OFF.
+func Reason(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) corev1alpha1.UnsureReason {
+	why := corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
+	_, unsure, _ := verifyAll(signed, roots, now, want)
+	for _, st := range unsure {
+		switch r := reason(st, want); r {
+		case corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED:
+			return r
+		case corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER:
+			why = r
+		case corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF:
+			if why == corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED {
+				why = r
+			}
+		}
+	}
+	return why
+}
+
+// reason is why st says UNSURE, as far as a backend goes by it.
+func reason(st *corev1alpha1.ReleaseStatement, want Holder) corev1alpha1.UnsureReason {
+	if want.Generation == "" || st.GetSettled() {
+		return corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
+	}
+	return st.GetUnsureReason()
 }
 
 // Late is what signed say of want, a holder that a Fence already ended.
@@ -316,8 +365,14 @@ func validate(st *corev1alpha1.ReleaseStatement) error {
 	case slices.Contains(st.GetClients(), ""):
 		return errors.New("the release statement names a client without a name")
 	}
+	if why := st.GetUnsureReason(); why != corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED && st.GetOutcome() != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE {
+		return fmt.Errorf("the release statement says %v, and %v as why it is unsure", st.GetOutcome(), why)
+	}
 	switch outcome := st.GetOutcome(); outcome {
 	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE:
+		if _, known := corev1alpha1.UnsureReason_name[int32(st.GetUnsureReason())]; !known {
+			return fmt.Errorf("the release statement gives a reason this version does not know: %v", st.GetUnsureReason())
+		}
 		return nil
 	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED:
 		if !st.GetSettled() {
@@ -336,9 +391,10 @@ func about(st *corev1alpha1.ReleaseStatement, want Holder) error {
 	// Without settled, the plugin may have lost its record of a client whose
 	// device could be written.
 	covers := st.GetSettled() && st.GetNoClientLeft()
+	blocked := reason(st, want) != corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
 	var missing []string
 	for _, c := range want.Clients {
-		if slices.Contains(st.GetClients(), c) || covers && slices.Contains(want.HostClients, c) {
+		if blocked || slices.Contains(st.GetClients(), c) || covers && slices.Contains(want.HostClients, c) {
 			continue
 		}
 		missing = append(missing, c)
@@ -348,6 +404,8 @@ func about(st *corev1alpha1.ReleaseStatement, want Holder) error {
 		return fmt.Errorf("it is about attachment %s of volume %s at epoch %d", st.GetAttachmentId(), st.GetVolumeId(), st.GetEpoch())
 	case st.GetHost().GetName() != want.HostName || st.GetHost().GetUid() != want.HostUID:
 		return fmt.Errorf("it is of host %s (%s)", st.GetHost().GetName(), st.GetHost().GetUid())
+	case want.Generation != "" && st.GetHost().GetGeneration() != want.Generation:
+		return fmt.Errorf("it is of generation %q of host %s, not %q", st.GetHost().GetGeneration(), want.HostName, want.Generation)
 	case st.GetBindingRevision() != want.BindingRevision:
 		return fmt.Errorf("it is about binding revision %d, not %d", st.GetBindingRevision(), want.BindingRevision)
 	case len(missing) > 0:

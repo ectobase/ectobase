@@ -414,3 +414,76 @@ func TestDecodeRefuses(t *testing.T) {
 		}
 	}
 }
+
+// TestReason: what a backend that ends generations goes by, and that one that
+// does not reads nothing of it.
+func TestReason(t *testing.T) {
+	const (
+		none = corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
+		over = corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER
+		cut  = corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF
+	)
+	ca := newAuthority(t)
+	s := ca.signer(t, plugin("h1"))
+	say := func(generation string, why corev1alpha1.UnsureReason, change func(*corev1alpha1.ReleaseStatement)) *corev1alpha1.SignedStatement {
+		return sign(t, s, said(func(st *corev1alpha1.ReleaseStatement) {
+			st.Host.Generation, st.Outcome, st.Settled, st.UnsureReason = generation, unsure, false, why
+			if change != nil {
+				change(st)
+			}
+		}))
+	}
+	noClients := func(st *corev1alpha1.ReleaseStatement) { st.Clients = nil }
+	flushedToo := sign(t, s, said(func(st *corev1alpha1.ReleaseStatement) { st.Host.Generation = "x" }))
+	for name, c := range map[string]struct {
+		generation string
+		signed     []*corev1alpha1.SignedStatement
+		judged     string
+		want       corev1alpha1.UnsureReason
+	}{
+		"generation over":                    {"x", []*corev1alpha1.SignedStatement{say("x", over, nil)}, eristatus.ReasonReleaseUnsure, over},
+		"cut off":                            {"x", []*corev1alpha1.SignedStatement{say("x", cut, nil)}, eristatus.ReasonReleaseUnsure, cut},
+		"it need not name the clients":       {"x", []*corev1alpha1.SignedStatement{say("x", over, noClients)}, eristatus.ReasonReleaseUnsure, over},
+		"without a reason it has to":         {"x", []*corev1alpha1.SignedStatement{say("x", none, noClients)}, eristatus.ReasonReleaseRequired, none},
+		"no reason":                          {"x", []*corev1alpha1.SignedStatement{say("x", none, nil)}, eristatus.ReasonReleaseUnsure, none},
+		"no reason beside one":               {"x", []*corev1alpha1.SignedStatement{say("x", over, nil), say("x", none, nil)}, eristatus.ReasonReleaseUnsure, none},
+		"cut off, and restarted since":       {"x", []*corev1alpha1.SignedStatement{say("x", over, nil), say("x", cut, nil)}, eristatus.ReasonReleaseUnsure, over},
+		"FLUSHED does not outweigh a reason": {"x", []*corev1alpha1.SignedStatement{flushedToo, say("x", cut, nil)}, eristatus.ReasonReleaseUnsure, cut},
+		"settled":                            {"x", []*corev1alpha1.SignedStatement{say("x", over, func(st *corev1alpha1.ReleaseStatement) { st.Settled = true })}, eristatus.ReasonReleaseUnsure, none},
+		"another generation's":               {"x", []*corev1alpha1.SignedStatement{say("y", over, nil)}, eristatus.ReasonReleaseRequired, none},
+		"without a generation":               {"x", []*corev1alpha1.SignedStatement{say("", over, nil)}, eristatus.ReasonReleaseRequired, none},
+		"a backend that ends none":           {"", []*corev1alpha1.SignedStatement{say("y", over, nil)}, eristatus.ReasonReleaseUnsure, none},
+		"that one still wants the clients":   {"", []*corev1alpha1.SignedStatement{say("y", over, noClients)}, eristatus.ReasonReleaseRequired, none},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := holder()
+			want.Generation = c.generation
+			if _, err := statement.Judge(c.signed, ca.pool, now, want); eristatus.Reason(err) != c.judged {
+				t.Errorf("Judge: %v, want reason %q", err, c.judged)
+			}
+			if got := statement.Reason(c.signed, ca.pool, now, want); got != c.want {
+				t.Errorf("Reason = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestReasonOnlyWithUnsure: no plugin can sign a reason beside another outcome,
+// nor one nobody knows.
+func TestReasonOnlyWithUnsure(t *testing.T) {
+	s := newAuthority(t).signer(t, plugin("h1"))
+	for name, change := range map[string]func(*corev1alpha1.ReleaseStatement){
+		"FLUSHED": func(st *corev1alpha1.ReleaseStatement) {
+			st.UnsureReason = corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF
+		},
+		"NEVER_STAGED": func(st *corev1alpha1.ReleaseStatement) {
+			st.Outcome, st.Clients = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED, nil
+			st.UnsureReason = corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER
+		},
+		"an unknown reason": func(st *corev1alpha1.ReleaseStatement) { st.Outcome, st.UnsureReason = unsure, 9 },
+	} {
+		if _, err := s.Sign(said(change)); err == nil {
+			t.Errorf("signed a reason with %s", name)
+		}
+	}
+}
