@@ -5,6 +5,7 @@ package scheduler
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -347,5 +348,24 @@ func TestFeasibleOnlyOnPlaceableCells(t *testing.T) {
 	}
 	if msg := rejections.String(); !strings.Contains(msg, "2 take no placement") || !strings.Contains(msg, "; cell cell-a is not Registered") {
 		t.Fatalf("message %q", msg)
+	}
+}
+
+// TestAvoid: a cell to avoid is taken only if no other fits.
+func TestAvoid(t *testing.T) {
+	a, b, c := Candidate{Cell: ref("a"), Available: 9}, Candidate{Cell: ref("b"), Available: 1}, Candidate{Cell: ref("c"), Available: 3}
+	for _, tt := range []struct {
+		candidates []Candidate
+		avoid      []string
+		want       []Candidate
+	}{
+		{[]Candidate{a, b, c}, nil, []Candidate{a, b, c}},
+		{[]Candidate{a, b, c}, []string{"a", "gone"}, []Candidate{b, c}},
+		{[]Candidate{a, b}, []string{"b", "a"}, []Candidate{a, b}},
+		{nil, []string{"a"}, nil},
+	} {
+		if got := Avoid(tt.candidates, tt.avoid); !slices.Equal(got, tt.want) {
+			t.Errorf("Avoid(%v, %v) = %v, want %v", tt.candidates, tt.avoid, got, tt.want)
+		}
 	}
 }

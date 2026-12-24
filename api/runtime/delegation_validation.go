@@ -84,6 +84,7 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.why = "an execution stays in its assignment's cell"
 		f.when(inst.Spec.CellSelector != nil, spec.Child("cellSelector"))
 		f.when(inst.Spec.PreviousCellRef != nil, spec.Child("previousCellRef"))
+		f.when(len(inst.Spec.AvoidCells) > 0, spec.Child("avoidCells"))
 		if inst.Spec.CellRef == nil {
 			f.errs = append(f.errs, field.Required(spec.Child("cellRef"), "the assignment's cell"))
 		}

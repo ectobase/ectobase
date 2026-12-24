@@ -406,7 +406,7 @@ func TestRollbackCause(t *testing.T) {
 	attempt := func(mutate func(*LiveAttempt)) LiveAttempt {
 		a := LiveAttempt{
 			Phase: computev1alpha1.MigrationPhaseMigrating, Requested: true, Endpoint: "fake://t", AttemptID: "attempt-1",
-			Started: start, Now: start.Add(time.Minute), PrepareTimeout: 5 * time.Minute, MigrationTimeout: 30 * time.Minute,
+			Started: start, Now: start.Add(time.Minute), NoFitTimeout: 30 * time.Second, PrepareTimeout: 5 * time.Minute, MigrationTimeout: 30 * time.Minute,
 		}
 		mutate(&a)
 		return a
@@ -419,6 +419,17 @@ func TestRollbackCause(t *testing.T) {
 		return r
 	}
 	notDurable := func(r *runtimev1alpha1.InstanceMigrationStatus) { r.Durable = false }
+	// unplaced has waited for a place for that long, after earlier attempts of
+	// this source epoch had since before.
+	unplaced := func(waited, before time.Duration) LiveAttempt {
+		return attempt(func(a *LiveAttempt) {
+			a.Phase, a.Endpoint, a.TargetNoFit = computev1alpha1.MigrationPhasePreparing, "", "no host has room"
+			a.Now = start.Add(waited)
+			if before > 0 {
+				a.UnplacedSince = start.Add(-before)
+			}
+		})
+	}
 	for _, tt := range []struct {
 		name string
 		a    LiveAttempt
@@ -481,6 +492,31 @@ func TestRollbackCause(t *testing.T) {
 				a.TargetUnplaced = `no host in migration group "g1" supports live migration: h-b: its MachineRuntime does not support live migration`
 			}),
 			want: `no compatible target became Ready within 5m0s: no host in migration group "g1" supports live migration: h-b`, timedOut: true,
+		},
+		{
+			name: "nothing takes the target, within the time for that",
+			a:    unplaced(29*time.Second, 0),
+		},
+		{
+			name: "nothing takes the target",
+			a:    unplaced(30*time.Second, 0),
+			want: "no place for the target: no host has room",
+		},
+		{
+			name: "nothing takes the target, nor did it in the attempts of the last minutes",
+			a:    unplaced(30*time.Second, 4*time.Minute+29*time.Second),
+			want: "no place for the target: no host has room",
+		},
+		{
+			name: "nothing takes the target for as long as a prepare timeout, over several attempts",
+			a:    unplaced(30*time.Second, 4*time.Minute+30*time.Second),
+			want: "no place for the target: no host has room", timedOut: true,
+		},
+		{
+			name: "the target is prepared, whatever a scheduler said before",
+			a: attempt(func(a *LiveAttempt) {
+				a.Phase, a.TargetNoFit = computev1alpha1.MigrationPhasePreparing, "no host has room"
+			}),
 		},
 		{
 			name: "prepared, the hand-off pending",
@@ -557,7 +593,8 @@ func TestRollbackCause(t *testing.T) {
 		if s := tt.a.Source; s != nil && s.Phase == runtimev1alpha1.InstanceMigrationSucceeded && !tt.a.SourceSucceeded() {
 			t.Errorf("%s: the source's Succeeded is not seen", tt.name)
 		}
-		if ok != (tt.want != "") || !strings.Contains(got.Message, tt.want) || got.MigrateFailed != tt.failed || got.TargetTimedOut != tt.timedOut {
+		if ok != (tt.want != "") || !strings.Contains(got.Message, tt.want) || got.MigrateFailed != tt.failed || got.TargetTimedOut != tt.timedOut ||
+			got.Unplaced != strings.HasPrefix(tt.want, "no place") {
 			t.Errorf("%s: %+v, %v", tt.name, got, ok)
 		}
 	}
@@ -565,9 +602,17 @@ func TestRollbackCause(t *testing.T) {
 
 func TestDeadline(t *testing.T) {
 	start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	a := LiveAttempt{Phase: computev1alpha1.MigrationPhasePreparing, Started: start, PrepareTimeout: time.Minute, MigrationTimeout: time.Hour}
+	a := LiveAttempt{Phase: computev1alpha1.MigrationPhasePreparing, Started: start, Now: start, PrepareTimeout: time.Minute, MigrationTimeout: time.Hour}
 	if got := a.Deadline(); !got.Equal(start.Add(time.Minute)) {
 		t.Errorf("unprepared: %v", got)
+	}
+	a.NoFitTimeout = time.Second
+	if got := a.Deadline(); !got.Equal(start.Add(time.Second)) {
+		t.Errorf("unprepared, before the time for a place is over: %v", got)
+	}
+	a.Now = start.Add(time.Second)
+	if got := a.Deadline(); !got.Equal(start.Add(time.Minute)) {
+		t.Errorf("unprepared, after it: %v", got)
 	}
 	a.Endpoint = "fake://t"
 	if got := a.Deadline(); !got.Equal(start.Add(time.Hour)) {
@@ -845,5 +890,61 @@ func TestTargetUnplaced(t *testing.T) {
 		if got := TargetUnplaced(inst); got != "" {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// TestTargetNoFit: only a scheduler's word that nothing takes the target
+// counts, central's while it has no cell, its cell's from then on.
+func TestTargetNoFit(t *testing.T) {
+	cellA := &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}
+	target := func(cell *runtimev1alpha1.CellObjectReference, host, kind, reason string, status metav1.ConditionStatus) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{CellRef: cell}, Status: runtimev1alpha1.MachineInstanceStatus{Host: host,
+			Conditions: []metav1.Condition{{Type: kind, Status: status, Reason: reason, Message: "why"}}}}
+	}
+	scheduled, hostScheduled := runtimev1alpha1.ConditionScheduled, runtimev1alpha1.ConditionHostScheduled
+	for _, tt := range []struct {
+		name   string
+		target *runtimev1alpha1.MachineInstance
+		want   string
+	}{
+		{"no target", nil, ""},
+		{"nobody looked yet", &runtimev1alpha1.MachineInstance{}, ""},
+		{"no cell", target(nil, "", scheduled, runtimev1alpha1.ReasonUnschedulable, metav1.ConditionFalse), "why"},
+		{"no host", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonNoFit, metav1.ConditionFalse), "why"},
+		{"every host rejected it", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonRejected, metav1.ConditionFalse), "why"},
+		{"no host with its provider", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonProviderIneligible, metav1.ConditionFalse), "why"},
+		{"a cell without authority", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable, metav1.ConditionFalse), ""},
+		{"no cell at first, one now", target(cellA, "", scheduled, runtimev1alpha1.ReasonUnschedulable, metav1.ConditionFalse), ""},
+		{"placed", target(cellA, "", hostScheduled, runtimev1alpha1.ReasonHostScheduled, metav1.ConditionTrue), ""},
+		{"on its host", target(cellA, "host-2", hostScheduled, runtimev1alpha1.ReasonNoFit, metav1.ConditionFalse), ""},
+	} {
+		if got := TargetNoFit(tt.target); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestUnplaced: a Machine's attempts without a place avoid one cell after the
+// other, and start over with the first that had none again. That goes with
+// the epoch they started from.
+func TestUnplaced(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+	m := migratingMachine(nil)
+	for i, tt := range []struct {
+		cell string
+		want []string
+	}{
+		{"", nil}, {"cell-a", []string{"cell-a"}}, {"cell-b", []string{"cell-a", "cell-b"}}, {"cell-a", []string{"cell-a"}}, {"", []string{"cell-a"}},
+	} {
+		st := Start(m, Request{Mode: live}, live, "", "host-1", metav1.NewTime(now.Add(time.Duration(i)*time.Minute)))
+		st.Unplaced = Unplaced(st, tt.cell)
+		if !st.Unplaced.Since.Equal(&now) || !slices.Equal(st.Unplaced.AvoidCells, tt.want) {
+			t.Errorf("attempt %d, no place on %q: %+v, want %v since the first attempt", i, tt.cell, st.Unplaced, tt.want)
+		}
+		m.Status.Migration = End(st, now)
+	}
+	m.Status.Epoch++
+	if st := Start(m, Request{Mode: live}, live, "", "host-1", now); st.Unplaced != nil {
+		t.Errorf("carried over to another epoch: %+v", st.Unplaced)
 	}
 }

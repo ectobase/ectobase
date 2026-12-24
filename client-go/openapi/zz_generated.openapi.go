@@ -54,6 +54,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
 		v1alpha1.MachineStatus{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineStatus(ref),
 		v1alpha1.MachineVolume{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineVolume(ref),
+		v1alpha1.MigrationUnplaced{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MigrationUnplaced(ref),
 		v1alpha1.NetworkAttachmentSource{}.OpenAPIModelName():              schema_ectobase_api_compute_v1alpha1_NetworkAttachmentSource(ref),
 		v1alpha1.NetworkPluginAttribute{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_NetworkPluginAttribute(ref),
 		v1alpha1.TypedObjectReference{}.OpenAPIModelName():                 schema_ectobase_api_compute_v1alpha1_TypedObjectReference(ref),
@@ -1620,6 +1621,12 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 							Format:      "",
 						},
 					},
+					"unplaced": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Unplaced is set once a live attempt from sourceEpoch was given up because a scheduler found no place for its target. It goes once nothing asks for a migration any more.",
+							Ref:         ref(v1alpha1.MigrationUnplaced{}.OpenAPIModelName()),
+						},
+					},
 					"endTime": {
 						SchemaProps: spec.SchemaProps{
 							Description: "EndTime is when the latest attempt ended.",
@@ -1630,7 +1637,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 			},
 		},
 		Dependencies: []string{
-			metav1.Time{}.OpenAPIModelName()},
+			v1alpha1.MigrationUnplaced{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -1891,6 +1898,47 @@ func schema_ectobase_api_compute_v1alpha1_MachineVolume(ref common.ReferenceCall
 		},
 		Dependencies: []string{
 			v1alpha1.EmptyDiskSource{}.OpenAPIModelName(), v1alpha1.LocalObjectReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_compute_v1alpha1_MigrationUnplaced(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MigrationUnplaced is what the attempts of a Machine that found no place leave for the next one.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"since": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Since is when the first of them started.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"avoidCells": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "AvoidCells are the cells without a host for the Machine: the next attempt goes to another one if any fits. They start over with a cell that had none again.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"since"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -5749,6 +5797,25 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 						SchemaProps: spec.SchemaProps{
 							Description: "PreviousCellRef is the cell the previous epoch's instance was placed on, set by the instance controller when it expands the next epoch. The scheduler prefers it among the cells that fit.",
 							Ref:         ref(runtimev1alpha1.CellObjectReference{}.OpenAPIModelName()),
+						},
+					},
+					"avoidCells": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "AvoidCells are cells that had no host for the Machine in an earlier attempt to move it, by name: the scheduler takes one of them only if no other cell fits. It goes before previousCellRef.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
 						},
 					},
 					"hostRef": {

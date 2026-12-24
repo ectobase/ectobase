@@ -350,7 +350,7 @@ var _ = Describe("scheduler", func() {
 	// newRecovered creates, as the instance controller expands a Machine's
 	// next epoch, an instance of class "small" restricted to this spec's
 	// cells, with no grants, whose previous epoch ran on the cell previous.
-	newRecovered := func(name, previous string) {
+	newRecovered := func(name, previous string, avoid ...string) {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
@@ -361,6 +361,7 @@ var _ = Describe("scheduler", func() {
 				Class:           runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"test": ns.Name}},
 				PreviousCellRef: &runtimev1alpha1.CellObjectReference{Name: cellName(previous), UID: cellUIDs[previous]},
+				AvoidCells:      avoid,
 			},
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
@@ -371,6 +372,10 @@ var _ = Describe("scheduler", func() {
 		newCell("previous", nil, 2, 0)
 		newRecovered("web.e2", "previous")
 		Eventually(instanceCell).WithArguments("web.e2").Should(Equal(cellName("previous")))
+
+		By("placing it elsewhere when it is to avoid its previous cell")
+		newRecovered("avoid.e2", "previous", cellName("previous"))
+		Eventually(instanceCell).WithArguments("avoid.e2").Should(Equal(cellName("roomy")))
 
 		By("placing it elsewhere when its previous cell is full")
 		newCell("full", nil, 0, 0)

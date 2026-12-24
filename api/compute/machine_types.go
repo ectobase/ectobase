@@ -192,8 +192,23 @@ type MachineMigrationStatus struct {
 	// TargetTimedOut is set once a live attempt from SourceEpoch rolled back
 	// as no compatible target became Ready in time.
 	TargetTimedOut bool
+	// Unplaced is set once a live attempt from SourceEpoch was given up because a
+	// scheduler found no place for its target. It goes once nothing asks for a
+	// migration any more.
+	Unplaced *MigrationUnplaced
 	// EndTime is when the latest attempt ended.
 	EndTime *metav1.Time
+}
+
+// MigrationUnplaced is what the attempts of a Machine that found no place
+// leave for the next one.
+type MigrationUnplaced struct {
+	// Since is when the first of them started.
+	Since metav1.Time
+	// AvoidCells are the cells without a host for the Machine: the next
+	// attempt goes to another one if any fits. They start over with a cell that
+	// had none again.
+	AvoidCells []string
 }
 
 // MachineReleaseReason is why a Machine lets go of its current epoch without a

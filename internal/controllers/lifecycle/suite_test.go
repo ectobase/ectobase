@@ -52,9 +52,11 @@ const (
 	// advanceBackoff is the suite's shortest time between two automatic
 	// advances of one Machine.
 	advanceBackoff = 5 * time.Second
-	// The suite's migration timings: a live target has prepareTimeout to
+	// The suite's migration timings: a live target that nothing takes has
+	// noFitTimeout to find a place, any other prepareTimeout to
 	// report its endpoint, a live attempt migrationTimeout to finish, and a
 	// rolled-back attempt waits retryDelay before the next.
+	noFitTimeout     = time.Second
 	prepareTimeout   = 6 * time.Second
 	migrationTimeout = 12 * time.Second
 	retryDelay       = 3 * time.Second
@@ -139,6 +141,7 @@ var _ = BeforeSuite(func() {
 		Client:            mgr.GetClient(),
 		AdvanceBackoff:    advanceBackoff,
 		MaxAdvanceBackoff: 4 * advanceBackoff,
+		NoFitTimeout:      noFitTimeout,
 		PrepareTimeout:    prepareTimeout,
 		MigrationTimeout:  migrationTimeout,
 		RetryDelay:        retryDelay,

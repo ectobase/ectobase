@@ -1697,6 +1697,11 @@ func (in *MachineInstanceSpec) DeepCopyInto(out *MachineInstanceSpec) {
 		*out = new(CellObjectReference)
 		**out = **in
 	}
+	if in.AvoidCells != nil {
+		in, out := &in.AvoidCells, &out.AvoidCells
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.HostRef != nil {
 		in, out := &in.HostRef, &out.HostRef
 		*out = new(HostReference)

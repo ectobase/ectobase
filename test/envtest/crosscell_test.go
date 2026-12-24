@@ -134,12 +134,12 @@ var _ = Describe("migration across cells and offline", func() {
 		violation := migrationHolds(vol, m, goldenHosts)
 
 		annotateMigrate(m, 1, nil)
-		By("the live attempt finds no compatible host in time and rolls back")
+		By("the live attempt finds no compatible host and rolls back")
 		Eventually(func(g Gomega) {
 			c, st := migrationCondition(g, m)
 			g.Expect(st).NotTo(BeNil())
 			g.Expect(st.TargetTimedOut).To(BeTrue())
-			g.Expect(c.Message).To(ContainSubstring("no compatible target became Ready"))
+			g.Expect(c.Message).To(ContainSubstring("no place for the target"))
 		}).WithTimeout(migrationTimeout).Should(Succeed())
 		// A fresh read: the usable-disk monitor reads m while it runs.
 		after := &computev1alpha1.Machine{}

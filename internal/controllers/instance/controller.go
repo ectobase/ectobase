@@ -433,6 +433,7 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		opts.MigrationGroup = existing.Spec.MigrationGroup
 		opts.ReceiveAttemptID = receiveAttempt(existing)
 		opts.PreviousCell = existing.Spec.PreviousCellRef
+		opts.AvoidCells = existing.Spec.AvoidCells
 		if ref := existing.Spec.TargetHostRef; ref != nil {
 			opts.TargetHost = ref.Name
 		}
@@ -442,6 +443,9 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		st := m.Status.Migration
 		opts.MigrationGroup, opts.TargetHost = source.Status.HostMigrationGroup, st.TargetHost
 		opts.ReceiveAttemptID = st.AttemptID
+		if st.Unplaced != nil {
+			opts.AvoidCells = st.Unplaced.AvoidCells
+		}
 		hint, err := r.cellNamed(ctx, st.TargetCell)
 		if err != nil {
 			return nil, err

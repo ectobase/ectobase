@@ -154,6 +154,11 @@ func (in MachineVolume) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MigrationUnplaced) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MigrationUnplaced"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkAttachmentSource) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.NetworkAttachmentSource"
 }

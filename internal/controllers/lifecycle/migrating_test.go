@@ -500,6 +500,71 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		expectMigration(second, computev1alpha1.ReasonPreparing, "preparing epoch 2")
 	})
 
+	It("gives up a target that nothing takes soon, says why, avoids its cell, and lets the next Machine of the drain have its turn", func() {
+		a, b := newMachineNamed("a", "small"), newMachineNamed("b", "small")
+		for _, m := range []*computev1alpha1.Machine{a, b} {
+			source(m.Name+".e1", func(r *reflection) {
+				r.conditions = []*metav1ac.ConditionApplyConfiguration{condition(m.Name+".e1", runtimev1alpha1.ConditionMigrationRequested, runtimev1alpha1.ReasonDrain)}
+			})
+		}
+		preparing := func(g Gomega) *computev1alpha1.Machine {
+			for _, m := range []*computev1alpha1.Machine{a, b} {
+				if _, st := migrationOf(g, m); st != nil && st.Phase == computev1alpha1.MigrationPhasePreparing {
+					return m
+				}
+			}
+			return nil
+		}
+		var first *computev1alpha1.Machine
+		Eventually(func(g Gomega) { first = preparing(g); g.Expect(first).NotTo(BeNil()) }).Should(Succeed())
+		second := a
+		if first == a {
+			second = b
+		}
+
+		By("its cell's scheduler saying that no host has room")
+		noRoom := func(name, cell string) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+			place := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).
+				WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cell).WithUID(types.UID("uid-" + cell))))
+			Expect(k8sClient.Apply(ctx, place, client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+			reflectOnto(name, reflection{conditions: []*metav1ac.ConditionApplyConfiguration{
+				condition(name, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit).WithStatus(metav1.ConditionFalse).WithMessage("no host has room")}})
+		}
+		targetOf(first, 2)
+		noRoom(first.Name+".e2", "cell-a")
+		st := expectMigration(first, computev1alpha1.ReasonRolledBack, "no place for the target: no host has room")
+		Expect(st.EndTime.Sub(st.Unplaced.Since.Time)).To(BeNumerically("<", prepareTimeout))
+		Expect(st.Unplaced.AvoidCells).To(Equal([]string{"cell-a"}))
+		Expect(st.TargetTimedOut).To(BeFalse(), "an Auto attempt tries Live again before it goes offline")
+		Expect(epochOf(Default, first)).To(Equal(int64(1)))
+		Expect(k8sClient.Get(ctx, key(first.Name+".e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound))
+
+		By("the other Machine getting the slot")
+		expectMigration(second, computev1alpha1.ReasonPreparing, "preparing epoch 2")
+		Expect(targetOf(second, 2).Spec.AvoidCells).To(BeEmpty())
+		source(second.Name + ".e1")
+		expectMigration(second, computev1alpha1.ReasonRolledBack, "cancelled")
+
+		By("the first trying another cell")
+		Expect(targetOf(first, 3).Spec.AvoidCells).To(Equal([]string{"cell-a"}))
+		noRoom(first.Name+".e3", "cell-b")
+		Eventually(func(g Gomega) {
+			_, st := migrationOf(g, first)
+			g.Expect(st.LastAttemptEpoch).To(Equal(int64(3)))
+			g.Expect(st.Unplaced.AvoidCells).To(Equal([]string{"cell-a", "cell-b"}))
+		}).Should(Succeed())
+
+		By("forgetting it once its host no longer drains")
+		source(first.Name + ".e1")
+		Eventually(func(g Gomega) {
+			_, st := migrationOf(g, first)
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+			g.Expect(st.Unplaced).To(BeNil())
+		}).Should(Succeed())
+	})
+
 	It("tells draining hosts of one name in two cells apart", func() {
 		a, b := newMachineNamed("a", "small"), newMachineNamed("b", "small")
 		for name, cell := range map[string]string{"a.e1": "cell-a", "b.e1": "cell-b"} {

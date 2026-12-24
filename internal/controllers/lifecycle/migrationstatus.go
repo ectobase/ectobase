@@ -250,6 +250,9 @@ func migrationApply(st *computev1alpha1.MachineMigrationStatus) *computeac.Machi
 	if st.TargetTimedOut {
 		a.WithTargetTimedOut(true)
 	}
+	if u := st.Unplaced; u != nil {
+		a.WithUnplaced(computeac.MigrationUnplaced().WithSince(u.Since).WithAvoidCells(u.AvoidCells...))
+	}
 	if st.EndTime != nil {
 		a.WithEndTime(*st.EndTime)
 	}

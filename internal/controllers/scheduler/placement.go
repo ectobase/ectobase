@@ -9,6 +9,7 @@ package scheduler
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +37,9 @@ type Request struct {
 	// the cells that fit, it is preferred (by name and UID: a cell
 	// recreated under the name is another cell).
 	PreviousCell *runtimev1alpha1.CellObjectReference
+	// AvoidCells names cells taken only if no other fits, whatever
+	// PreviousCell is.
+	AvoidCells []string
 }
 
 // BuildRequest derives the placement request for inst, given each grant's
@@ -49,7 +53,7 @@ func BuildRequest(inst *runtimev1alpha1.MachineInstance, topologies [][]metav1.L
 		}
 		req.CellSelector = sel
 	}
-	req.PreviousCell = inst.Spec.PreviousCellRef
+	req.PreviousCell, req.AvoidCells = inst.Spec.PreviousCellRef, inst.Spec.AvoidCells
 	for i, terms := range topologies {
 		sels := []labels.Selector{}
 		for j := range terms {
@@ -216,6 +220,21 @@ func withinTopology(topologies [][]labels.Selector, set labels.Set) bool {
 		}
 	}
 	return true
+}
+
+// Avoid leaves the cells named avoid out of candidates, unless no other is
+// left.
+func Avoid(candidates []Candidate, avoid []string) []Candidate {
+	var others []Candidate
+	for _, c := range candidates {
+		if !slices.Contains(avoid, c.Cell.Name) {
+			others = append(others, c)
+		}
+	}
+	if len(others) == 0 {
+		return candidates
+	}
+	return others
 }
 
 // Choose picks the candidate with the most available capacity, which

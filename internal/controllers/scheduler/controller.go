@@ -166,6 +166,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	// A cell takes new instances only while it is placeable (plan A D-A14).
 	candidates, rejections := Feasible(request, cells.Items, placed, cell.Placeable)
+	candidates = Avoid(candidates, request.AvoidCells)
 	choice, ok := Prefer(candidates, request.PreviousCell)
 	if !ok {
 		choice, ok = Choose(candidates)

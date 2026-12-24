@@ -72,6 +72,10 @@ type MachineMigrationStatusApplyConfiguration struct {
 	// TargetTimedOut is set once a live attempt from sourceEpoch rolled back
 	// as no compatible target became Ready in time.
 	TargetTimedOut *bool `json:"targetTimedOut,omitempty"`
+	// Unplaced is set once a live attempt from sourceEpoch was given up because a
+	// scheduler found no place for its target. It goes once nothing asks for a
+	// migration any more.
+	Unplaced *MigrationUnplacedApplyConfiguration `json:"unplaced,omitempty"`
 	// EndTime is when the latest attempt ended.
 	EndTime *v1.Time `json:"endTime,omitempty"`
 }
@@ -223,6 +227,14 @@ func (b *MachineMigrationStatusApplyConfiguration) WithLiveAttempts(value int32)
 // If called multiple times, the TargetTimedOut field is set to the value of the last call.
 func (b *MachineMigrationStatusApplyConfiguration) WithTargetTimedOut(value bool) *MachineMigrationStatusApplyConfiguration {
 	b.TargetTimedOut = &value
+	return b
+}
+
+// WithUnplaced sets the Unplaced field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Unplaced field is set to the value of the last call.
+func (b *MachineMigrationStatusApplyConfiguration) WithUnplaced(value *MigrationUnplacedApplyConfiguration) *MachineMigrationStatusApplyConfiguration {
+	b.Unplaced = value
 	return b
 }
 

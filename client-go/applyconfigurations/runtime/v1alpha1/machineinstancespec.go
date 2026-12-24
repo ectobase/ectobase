@@ -33,6 +33,10 @@ type MachineInstanceSpecApplyConfiguration struct {
 	// on, set by the instance controller when it expands the next epoch. The
 	// scheduler prefers it among the cells that fit.
 	PreviousCellRef *CellObjectReferenceApplyConfiguration `json:"previousCellRef,omitempty"`
+	// AvoidCells are cells that had no host for the Machine in an earlier attempt
+	// to move it, by name: the scheduler takes one of them only if no other cell
+	// fits. It goes before previousCellRef.
+	AvoidCells []string `json:"avoidCells,omitempty"`
 	// HostRef is the host incarnation the host scheduler bound the instance
 	// to: the Host's name and UID. It is set only on a cell copy.
 	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
@@ -124,6 +128,16 @@ func (b *MachineInstanceSpecApplyConfiguration) WithCellRef(value *CellObjectRef
 // If called multiple times, the PreviousCellRef field is set to the value of the last call.
 func (b *MachineInstanceSpecApplyConfiguration) WithPreviousCellRef(value *CellObjectReferenceApplyConfiguration) *MachineInstanceSpecApplyConfiguration {
 	b.PreviousCellRef = value
+	return b
+}
+
+// WithAvoidCells adds the given value to the AvoidCells field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the AvoidCells field.
+func (b *MachineInstanceSpecApplyConfiguration) WithAvoidCells(values ...string) *MachineInstanceSpecApplyConfiguration {
+	for i := range values {
+		b.AvoidCells = append(b.AvoidCells, values[i])
+	}
 	return b
 }
 

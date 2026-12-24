@@ -77,6 +77,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineVolume"):
 		return &computev1alpha1.MachineVolumeApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MigrationUnplaced"):
+		return &computev1alpha1.MigrationUnplacedApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("NetworkAttachmentSource"):
 		return &computev1alpha1.NetworkAttachmentSourceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("NetworkPluginAttribute"):

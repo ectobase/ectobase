@@ -30,6 +30,10 @@ const (
 	// report its endpoint, unless configured otherwise
 	// (--migration-prepare-timeout).
 	DefaultMigrationPrepareTimeout = 5 * time.Minute
+	// DefaultMigrationNoFitTimeout is how long a live attempt waits for room once
+	// a scheduler said that nothing takes its target: short, as it holds a slot
+	// of its host's drain, and it is tried again.
+	DefaultMigrationNoFitTimeout = 30 * time.Second
 	// DefaultMigrationTimeout is how long a live attempt may take, unless
 	// configured otherwise (--migration-timeout).
 	DefaultMigrationTimeout = 30 * time.Minute
@@ -173,12 +177,17 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		TargetLost:       lost,
 		TargetRefused:    TargetRefusal(target),
 		TargetUnplaced:   TargetUnplaced(target),
+		TargetNoFit:      TargetNoFit(target),
 		Endpoint:         Endpoint(target),
 		AttemptID:        st.AttemptID,
 		Started:          st.StartTime.Time,
 		Now:              r.now(),
+		NoFitTimeout:     r.noFitTimeout(),
 		PrepareTimeout:   r.prepareTimeout(),
 		MigrationTimeout: r.migrationTimeout(),
+	}
+	if st.Unplaced != nil {
+		a.UnplacedSince = st.Unplaced.Since.Time
 	}
 	if source != nil {
 		a.Source = source.Status.Migration
@@ -195,6 +204,7 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		return r.switchOver(ctx, m, source.Status.Migration)
 	}
 	if cause, ok := RollbackCause(a); ok {
+		cause.Cell = cellName(target)
 		return r.startRollback(ctx, m, source, trigger, cause)
 	}
 	again := ctrl.Result{RequeueAfter: max(a.Deadline().Sub(a.Now), time.Second)}
@@ -343,8 +353,9 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 }
 
 // startRollback moves m's attempt to RollingBack for cause, counting
-// it (liveAttempts, targetTimedOut) and recording a lost target in the same
-// write, then goes on with the rollback (see finishRollback).
+// it (liveAttempts, targetTimedOut) and recording a lost target, or a cell
+// without a place, in the same write, then goes on with the rollback (see
+// finishRollback).
 func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending, cause Cause) (ctrl.Result, error) {
 	next := *m.Status.Migration
 	next.Phase, next.Message = computev1alpha1.MigrationPhaseRollingBack, cause.Message
@@ -358,6 +369,9 @@ func (r *Reconciler) startRollback(ctx context.Context, m *computev1alpha1.Machi
 	}
 	if cause.TargetTimedOut {
 		next.TargetTimedOut = true
+	}
+	if cause.Unplaced {
+		next.Unplaced = Unplaced(&next, cause.Cell)
 	}
 	if cause.TargetLost {
 		next.TargetLost = true
@@ -667,14 +681,22 @@ func (r *Reconciler) block(ctx context.Context, m *computev1alpha1.Machine, why 
 	return res, true, err
 }
 
-// clearWaiting takes a Blocked or Queued Migration condition back once
+// clearWaiting takes a Blocked or Queued Migration condition back, and what
+// attempts without a place left (status.migration.unplaced), once
 // nothing asks for a migration.
 func (r *Reconciler) clearWaiting(ctx context.Context, m *computev1alpha1.Machine) error {
 	c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration)
-	if c == nil || (c.Reason != computev1alpha1.ReasonBlocked && c.Reason != computev1alpha1.ReasonQueued) {
+	st := m.Status.Migration
+	if c != nil && (c.Reason == computev1alpha1.ReasonBlocked || c.Reason == computev1alpha1.ReasonQueued) {
+		c = nil
+	} else if st == nil || st.Unplaced == nil {
 		return nil
 	}
-	_, err := r.setMigration(ctx, m, m.Status.Migration, nil)
+	if st != nil {
+		st = st.DeepCopy()
+		st.Unplaced = nil
+	}
+	_, err := r.setMigration(ctx, m, st, c)
 	return err
 }
 
@@ -856,6 +878,12 @@ func (r *Reconciler) forgetDrain(uid types.UID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.drainStarts, uid)
+}
+
+// noFitTimeout is never longer than the prepare timeout, which ends the wait
+// in any case.
+func (r *Reconciler) noFitTimeout() time.Duration {
+	return min(cmpOr(r.NoFitTimeout, DefaultMigrationNoFitTimeout), r.prepareTimeout())
 }
 
 func (r *Reconciler) prepareTimeout() time.Duration {

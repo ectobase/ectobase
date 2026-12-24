@@ -84,6 +84,7 @@ func TestInstanceRoles(t *testing.T) {
 	group := mutation{"spec.migrationGroup", func(i *MachineInstance) { i.Spec.MigrationGroup = "g" }, "spec.migrationGroup: Forbidden"}
 	selector := mutation{"spec.cellSelector", func(i *MachineInstance) { i.Spec.CellSelector = &metav1.LabelSelector{} }, "spec.cellSelector: Forbidden"}
 	previous := mutation{"spec.previousCellRef", func(i *MachineInstance) { i.Spec.PreviousCellRef = cellA.DeepCopy() }, "spec.previousCellRef: Forbidden"}
+	avoid := mutation{"spec.avoidCells", func(i *MachineInstance) { i.Spec.AvoidCells = []string{"cell-b"} }, "spec.avoidCells: Forbidden"}
 	noCell := mutation{"no cell", func(i *MachineInstance) { i.Spec.CellRef = nil }, "spec.cellRef: Required"}
 	noRange := mutation{"no range", func(i *MachineInstance) { i.Spec.Delegation = nil }, "spec.delegation: Required"}
 	name := mutation{"another epoch's name", func(i *MachineInstance) { i.Name = "web.e8" }, "metadata.name: Invalid"}
@@ -97,11 +98,11 @@ func TestInstanceRoles(t *testing.T) {
 		valid func() *MachineInstance
 		cases []mutation
 	}{
-		{"Active", validUndelegated(RoleActive), []mutation{delegation, assignmentRef, phase, execution, allowed(hostRef), allowed(hostLabel), allowed(migration), allowed(selector), allowed(previous)}},
+		{"Active", validUndelegated(RoleActive), []mutation{delegation, assignmentRef, phase, execution, allowed(hostRef), allowed(hostLabel), allowed(migration), allowed(selector), allowed(previous), allowed(avoid)}},
 		{"no role", validUndelegated(""), []mutation{delegation, assignmentRef, phase, execution, allowed(hostRef)}},
 		{"MigrationTarget", validUndelegated(RoleMigrationTarget), []mutation{delegation, assignmentRef, phase, execution, allowed(group), allowed(targetHost)}},
 		{"Assignment", validAssignment, []mutation{
-			assignmentRef, hostRef, hostLabel, targetHost, migration, group, noRange, name, allowed(noCell), allowed(selector), allowed(previous),
+			assignmentRef, hostRef, hostLabel, targetHost, migration, group, noRange, name, allowed(noCell), allowed(selector), allowed(previous), allowed(avoid),
 			rangeEnd("a range one short", 1006), rangeEnd("a range one long", 1008), rangeEnd("an empty range", 7), rangeEnd("no end", 0),
 			{"an epoch without room", func(i *MachineInstance) {
 				i.Name, i.Spec.Epoch, i.Spec.Delegation.UpToEpoch = "web.e4294966296", math.MaxUint32-999, math.MaxUint32+1
@@ -128,7 +129,7 @@ func TestInstanceRoles(t *testing.T) {
 			{"an execution's host without a UID", func(i *MachineInstance) { i.Status.Execution.HostRef.UID = "" }, "status.execution.hostRef.uid: Required"},
 		}},
 		{"Execution", validExecution, []mutation{
-			delegation, phase, execution, targetHost, migration, group, selector, previous, noCell, name,
+			delegation, phase, execution, targetHost, migration, group, selector, previous, avoid, noCell, name,
 			{"unbound", func(i *MachineInstance) { i.Spec.HostRef, i.Labels = nil, nil }, ""},
 			{"no assignment", func(i *MachineInstance) { i.Spec.AssignmentRef = nil }, "spec.assignmentRef: Required"},
 			{"an assignment without a name", func(i *MachineInstance) { i.Spec.AssignmentRef.Name = "" }, "spec.assignmentRef.name: Required"},

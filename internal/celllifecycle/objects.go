@@ -58,7 +58,7 @@ func (s *state) execution() (*runtimev1alpha1.MachineInstance, error) {
 	spec := *s.asg.Spec.DeepCopy()
 	spec.Role, spec.Epoch = runtimev1alpha1.RoleExecution, s.record().Epoch
 	spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()}
-	spec.Delegation, spec.CellSelector, spec.PreviousCellRef = nil, nil, nil
+	spec.Delegation, spec.CellSelector, spec.PreviousCellRef, spec.AvoidCells = nil, nil, nil, nil
 	spec.Volumes, spec.Interfaces = nil, nil
 	for _, v := range s.asg.Spec.Volumes {
 		if v.AttachmentName != "" {

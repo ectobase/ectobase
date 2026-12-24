@@ -55,6 +55,9 @@ type InstanceOptions struct {
 	// PreviousCell is the cell the scheduler prefers, by name and UID: a
 	// migration's hint, or the cell of the epoch before.
 	PreviousCell *runtimev1alpha1.CellObjectReference
+	// AvoidCells are the cells the scheduler takes last (see
+	// MachineMigrationStatus.Unplaced).
+	AvoidCells []string
 	// MigrationGroup is, on a live target, the source host's migration group.
 	MigrationGroup string
 	// TargetHost is the host a migration's hint binds the instance to.
@@ -110,6 +113,7 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 	if c := opts.PreviousCell; c != nil {
 		spec.WithPreviousCellRef(runtimeac.CellObjectReference().WithName(c.Name).WithUID(c.UID))
 	}
+	spec.WithAvoidCells(opts.AvoidCells...)
 	if opts.MigrationGroup != "" {
 		spec.WithMigrationGroup(opts.MigrationGroup)
 	}

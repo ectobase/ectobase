@@ -26,6 +26,10 @@ type MachineInstanceSpec struct {
 	// PreviousCellRef is the cell the previous epoch's instance was placed
 	// on. The scheduler prefers it among the cells that fit.
 	PreviousCellRef *CellObjectReference
+	// AvoidCells are cells that had no host for the Machine in an earlier attempt
+	// to move it, by name: the scheduler takes one of them only if no other cell
+	// fits. It goes before PreviousCellRef.
+	AvoidCells []string
 	// HostRef is the host incarnation the host scheduler bound the instance
 	// to: the Host's name and UID. It is set only on a cell copy.
 	HostRef *HostReference

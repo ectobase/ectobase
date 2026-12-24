@@ -330,7 +330,7 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 		st.AttemptID = string(uuid.NewUUID())
 	}
 	if prev := m.Status.Migration; prev != nil && prev.SourceEpoch == m.Status.Epoch {
-		st.LiveAttempts, st.TargetTimedOut = prev.LiveAttempts, prev.TargetTimedOut
+		st.LiveAttempts, st.TargetTimedOut, st.Unplaced = prev.LiveAttempts, prev.TargetTimedOut, prev.Unplaced.DeepCopy()
 	}
 	return st
 }
@@ -343,6 +343,7 @@ func End(st *computev1alpha1.MachineMigrationStatus, now metav1.Time) *computev1
 		SourceEpoch:      st.SourceEpoch,
 		LiveAttempts:     st.LiveAttempts,
 		TargetTimedOut:   st.TargetTimedOut,
+		Unplaced:         st.Unplaced.DeepCopy(),
 		EndTime:          &now,
 	}
 }
@@ -353,8 +354,13 @@ type Cause struct {
 	// MigrateFailed counts the attempt in liveAttempts: Migrate reported
 	// Failed, or the attempt timed out while migrating.
 	MigrateFailed bool
-	// TargetTimedOut: no target became Ready within the prepare timeout.
+	// TargetTimedOut: no target became Ready within the prepare timeout, the
+	// attempts before that found no place for one included (see Unplaced).
 	TargetTimedOut bool
+	// Unplaced: a scheduler found no place for the target.
+	Unplaced bool
+	// Cell is the target's cell, "" while it has none.
+	Cell string
 	// TargetLost: the target's host or cell is lost, whichever cause the
 	// message names. The rollback releases its grants without the dead cell.
 	TargetLost bool
@@ -380,6 +386,12 @@ type LiveAttempt struct {
 	// TargetUnplaced), "" while it is placed or has none: a prepare timeout
 	// says why no target became Ready.
 	TargetUnplaced string
+	// TargetNoFit is why nothing takes the target, as a scheduler says it (see
+	// TargetNoFit), "" while none does.
+	TargetNoFit string
+	// UnplacedSince is when the first of the attempts that found no place
+	// started, zero without one before this.
+	UnplacedSince time.Time
 	// Endpoint is the endpoint the target reports now, "" until it is
 	// prepared (or once its report is gone).
 	Endpoint string
@@ -391,8 +403,8 @@ type LiveAttempt struct {
 	// Source is the migration the source reports, nil if none.
 	Source *runtimev1alpha1.InstanceMigrationStatus
 	// Started is the attempt's startTime, Now the time of the pass.
-	Started, Now                     time.Time
-	PrepareTimeout, MigrationTimeout time.Duration
+	Started, Now                                   time.Time
+	NoFitTimeout, PrepareTimeout, MigrationTimeout time.Duration
 }
 
 // SourceSucceeded reports whether the source reports its migration to a's
@@ -445,11 +457,15 @@ func (a LiveAttempt) preparing() bool {
 	return a.Phase == computev1alpha1.MigrationPhasePreparing && a.Endpoint == ""
 }
 
-// Deadline is when a's next timeout falls: the prepare timeout (or the
-// migration timeout, should it be shorter) while it waits for its target,
-// the migration timeout otherwise.
+// Deadline is when a's next timeout falls: while it waits for its target, the
+// one that ends the wait for a place, as long as that has not passed, then the
+// prepare timeout (or the migration timeout, should it be shorter); the
+// migration timeout otherwise.
 func (a LiveAttempt) Deadline() time.Time {
 	if a.preparing() {
+		if at := a.Started.Add(a.NoFitTimeout); a.NoFitTimeout < a.PrepareTimeout && a.Now.Before(at) {
+			return at
+		}
 		return a.Started.Add(min(a.PrepareTimeout, a.MigrationTimeout))
 	}
 	return a.Started.Add(a.MigrationTimeout)
@@ -459,8 +475,8 @@ func (a LiveAttempt) Deadline() time.Time {
 // while it goes on. In order: the source gone, the source epoch's recovery,
 // the target lost, the target refusing the attempt (TargetRefused: no
 // hand-off while it holds), the trigger gone (cancel), Migrate Failed or Cancelled
-// (only on positive evidence, see NeverHandedOver), the prepare timeout, the
-// migration timeout. A source that reports its
+// (only on positive evidence, see NeverHandedOver), no place for the target, the
+// prepare timeout, the migration timeout. A source that reports its
 // transfer Succeeded is never rolled back: the switchover follows.
 func RollbackCause(a LiveAttempt) (Cause, bool) {
 	if a.SourceSucceeded() {
@@ -490,6 +506,14 @@ func rollbackCause(a LiveAttempt) (Cause, bool) {
 		return Cause{Message: "Migrate was cancelled: " + a.Source.Message}, true
 	}
 	elapsed := a.Now.Sub(a.Started)
+	if a.preparing() && a.TargetNoFit != "" && elapsed >= a.NoFitTimeout {
+		since := a.UnplacedSince
+		if since.IsZero() {
+			since = a.Started
+		}
+		return Cause{Message: "no place for the target: " + a.TargetNoFit, Unplaced: true,
+			TargetTimedOut: a.Now.Sub(since) >= a.PrepareTimeout}, true
+	}
 	if a.preparing() && elapsed >= a.PrepareTimeout {
 		msg := fmt.Sprintf("no compatible target became Ready within %s", a.PrepareTimeout)
 		if a.TargetUnplaced != "" {
@@ -707,4 +731,40 @@ func TargetUnplaced(target *runtimev1alpha1.MachineInstance) string {
 		return ""
 	}
 	return c.Message
+}
+
+// TargetNoFit is why nothing takes the live target, or "": central's scheduler
+// found no cell for it, or its cell's scheduler no host. What only holds a
+// placement up, such as a cell without execution authority, is none.
+func TargetNoFit(target *runtimev1alpha1.MachineInstance) string {
+	if target == nil || target.Status.Host != "" {
+		return ""
+	}
+	kind, reasons := runtimev1alpha1.ConditionScheduled, []string{runtimev1alpha1.ReasonUnschedulable}
+	if target.Spec.CellRef != nil {
+		kind, reasons = runtimev1alpha1.ConditionHostScheduled,
+			[]string{runtimev1alpha1.ReasonNoFit, runtimev1alpha1.ReasonRejected, runtimev1alpha1.ReasonProviderIneligible}
+	}
+	c := meta.FindStatusCondition(target.Status.Conditions, kind)
+	if c == nil || c.Status != metav1.ConditionFalse || !slices.Contains(reasons, c.Reason) {
+		return ""
+	}
+	return c.Message
+}
+
+// Unplaced is what the attempt st, which found no place on cell ("" if on
+// none at all), leaves for the next one.
+func Unplaced(st *computev1alpha1.MachineMigrationStatus, cell string) *computev1alpha1.MigrationUnplaced {
+	u := st.Unplaced.DeepCopy()
+	if u == nil {
+		u = &computev1alpha1.MigrationUnplaced{Since: *st.StartTime}
+	}
+	switch {
+	case cell == "":
+	case slices.Contains(u.AvoidCells, cell):
+		u.AvoidCells = []string{cell} // no other cell fitted: each gets its turn again
+	default:
+		u.AvoidCells = append(u.AvoidCells, cell)
+	}
+	return u
 }

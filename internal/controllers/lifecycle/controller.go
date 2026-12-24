@@ -94,14 +94,16 @@ type Reconciler struct {
 	// runtimev1alpha1.DefaultProviderLeaseNamespace.
 	LeaseNamespace string
 
+	// NoFitTimeout is how long a live attempt waits for room once a scheduler
+	// said that nothing takes its target.
 	// PrepareTimeout is how long a live target may take to report its
 	// endpoint, and MigrationTimeout how long a live attempt may take
 	// (migration spec §3.8). RetryDelay is how long a rolled-back attempt waits
 	// before the next while its trigger persists. DrainConcurrency is how many
 	// Machines migrate away from one draining host at once. Zero means the
 	// Default* values.
-	PrepareTimeout, MigrationTimeout, RetryDelay time.Duration
-	DrainConcurrency                             int
+	NoFitTimeout, PrepareTimeout, MigrationTimeout, RetryDelay time.Duration
+	DrainConcurrency                                           int
 
 	// mu guards drainStarts: the drain attempts this controller started that
 	// its cache may not show yet, by Machine UID (see pendingDrains).
