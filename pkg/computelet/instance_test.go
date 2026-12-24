@@ -5,12 +5,17 @@ package computelet_test
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -2090,6 +2095,103 @@ var _ = Describe("instance reconciler", func() {
 			g.Expect(na.Status.Binding).To(BeNil())
 			g.Expect(h.machineCount()).To(BeZero())
 		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	// A measurement, not a check. ECTOBASE_CELL_MEASURE=1 runs it;
+	// ECTOBASE_CELL_MEASURE_FOR says how long the machines run, and
+	// ECTOBASE_CELL_MEASURE_AGED how many passes, 10 s apart, they ran before that.
+	It("measures what its journal keeps of machines that run and that nobody changes", func() {
+		if os.Getenv("ECTOBASE_CELL_MEASURE") == "" {
+			Skip("set ECTOBASE_CELL_MEASURE=1 to measure")
+		}
+		const vms = 4
+		runs, aged := time.Minute, 0
+		var err error
+		if v := os.Getenv("ECTOBASE_CELL_MEASURE_FOR"); v != "" {
+			runs, err = time.ParseDuration(v)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		if v := os.Getenv("ECTOBASE_CELL_MEASURE_AGED"); v != "" {
+			aged, err = strconv.Atoi(v)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		say := func(format string, args ...any) { _, _ = fmt.Fprintf(GinkgoWriter, "MEASURED "+format+"\n", args...) }
+
+		h, dir := newFakeHost(), GinkgoT().TempDir()
+		_, err = computelet.InitJournal(dir, "", "installer", "boot")
+		Expect(err).NotTo(HaveOccurred())
+		options := func(o *computelet.Options) {
+			o.JournalDir, o.ResyncInterval, o.LeaseDuration = dir, 200*time.Millisecond, computelet.DefaultLeaseDuration
+		}
+		stop := h.start(options)
+		for i := range vms {
+			newGrants(newInstance(fmt.Sprintf("web-%d", i), h.name), fakes.VolumeContext)
+		}
+		for i := range vms {
+			expectState(fmt.Sprintf("web-%d", i), runtimev1alpha1.InstanceStateRunning)
+		}
+		if aged > 0 {
+			stop()
+			entries, err := computelet.AgeJournal(dir, aged, computelet.DefaultResyncInterval)
+			Expect(err).NotTo(HaveOccurred())
+			say("aged by %d passes of each machine: %d entries", aged, entries)
+			h.start(options)
+		}
+
+		// The longest time between two renewals of the host's Lease.
+		renewed, watched, over := time.Duration(0), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(watched)
+			var last time.Time
+			for {
+				select {
+				case <-over:
+					return
+				case <-time.After(100 * time.Millisecond):
+				}
+				l := &coordinationv1.Lease{}
+				if pool.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, l) != nil || l.Spec.RenewTime == nil {
+					continue
+				}
+				if !last.IsZero() {
+					renewed = max(renewed, l.Spec.RenewTime.Sub(last), time.Since(l.Spec.RenewTime.Time))
+				}
+				last = l.Spec.RenewTime.Time
+			}
+		}()
+		report := func(at string) {
+			entries, kinds := computelet.OpenJournal(dir).Entries(), map[string]int{}
+			for _, e := range entries {
+				kind := string(e.Op)
+				if e.Open {
+					kind += " (open)"
+				}
+				kinds[kind]++
+			}
+			st, err := os.Stat(filepath.Join(dir, "journal"))
+			Expect(err).NotTo(HaveOccurred())
+			say("%s: %d entries, file %d bytes, %v", at, len(entries), st.Size(), kinds)
+		}
+		made := func() int { return h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName) }
+		report("at the start")
+		before, start := made(), time.Now()
+		for range 4 {
+			time.Sleep(runs / 4)
+			say("after %v: %d passes over %d machines", time.Since(start).Round(time.Second), made()-before, vms)
+		}
+		report("at the end")
+
+		start = time.Now()
+		Expect(pool.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web-0"}})).To(Succeed())
+		Eventually(func(g Gomega) {
+			err := pool.Get(ctx, key("web-0"), &runtimev1alpha1.MachineInstance{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		}).WithTimeout(8 * time.Minute).WithPolling(20 * time.Millisecond).Should(Succeed())
+		say("deleting one machine, until its copy is gone: %v", time.Since(start).Round(time.Millisecond))
+		report("after that")
+		close(over)
+		<-watched
+		say("the longest time between two renewals of the Lease: %v (one is due every %v)", renewed.Round(100*time.Millisecond), computelet.DefaultLeaseDuration/4)
 	})
 })
 
