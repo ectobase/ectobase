@@ -234,6 +234,16 @@ func (r *Reconciler) allocate(ctx context.Context, m *computev1alpha1.Machine, k
 		return VolumeGrant{}, volumeNotFound(key.Name), nil
 	}
 
+	// Read after the Volume, whose resourceVersion guards the write below: an epoch
+	// that m's next epoch took is either in the counter read above, and then m is
+	// past this one, or it changes the Volume. So a volume's epochs are in the
+	// order of its Machine's, also if this pass is of a deposed controller.
+	if ok, err := r.expandable(ctx, m); err != nil {
+		return VolumeGrant{}, nil, err
+	} else if !ok {
+		return VolumeGrant{}, nil, fmt.Errorf("volume %s: %w", key.Name, errEpochRace)
+	}
+
 	attached := &runtimev1alpha1.VolumeAttachmentList{}
 	if err := r.APIReader.List(ctx, attached, client.InNamespace(m.Namespace),
 		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: string(vol.UID)}); err != nil {

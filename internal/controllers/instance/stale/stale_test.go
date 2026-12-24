@@ -742,6 +742,25 @@ var _ = Describe("instance controller about to grant at an epoch that ends", fun
 		Expect(k8sClient.Get(ctx, key("web.e2.root"), next)).To(Succeed())
 		Expect(next.Spec.Epoch).To(Equal(int64(2)))
 	})
+
+	It("takes no volume epoch for a Machine epoch that is over, however late its pass goes on", func() {
+		settle()
+		Expect(heldAfter(&computev1alpha1.Machine{}, func() {
+			// What a new leader and the lifecycle controller do meanwhile.
+			status(1, true)
+			settle()
+			status(2, false)
+			settle()
+			settle()
+			Expect(grants()).To(And(HaveLen(2), HaveKey("web.e2.eth0"), HaveKey("web.e2.root")))
+		})).To(Succeed())
+		vol := &storagev1alpha1.Volume{}
+		Expect(k8sClient.Get(ctx, key("data"), vol)).To(Succeed())
+		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(2)), "epoch 2 of the Machine has the highest epoch of its volume")
+		Expect(grants()).NotTo(HaveKey("web.e1.root"))
+		settle()
+		Expect(grants()).To(And(HaveLen(2), HaveKey("web.e2.eth0"), HaveKey("web.e2.root")))
+	})
 })
 
 // watchless is a client.Client where a client.WithWatch is asked for.
