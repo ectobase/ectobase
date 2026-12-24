@@ -54,6 +54,12 @@ type NetworkPluginFixture struct {
 	// The binding an attachment was given must survive it. Optional: without
 	// it, the row checks a repeated Attach only.
 	Restart func(t *testing.T)
+	// Reboot reboots the host, with every device lost, and returns once the plugin
+	// serves again. The plugin keeps what it has on disk. The rows on it are skipped
+	// without it.
+	Reboot func(t *testing.T)
+	// HoldAttach is VolumePluginFixture.HoldStage, of an Attach.
+	HoldAttach func(t *testing.T, attachmentID string) (arrived <-chan struct{}, release func())
 }
 
 // NetworkPlugin checks a NetworkPlugin endpoint against ERI spec §3, as revised
@@ -176,6 +182,10 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 		_, err = attach(t, req)
 		expectOK(t, err, "Attach accepting only "+kindsString(req.GetAcceptedDeviceKinds()))
 	})
+
+	attachGenerationRows(t, f, client, func(t *testing.T) *networkpluginv1alpha1.AttachRequest {
+		return attachReq(newNetwork(t), unique("att"), 1, active)
+	}, attach)
 
 	info, err := identityv1alpha1.NewIdentityClient(connect(t, f.Dial, tm.call)).GetInfo(t.Context(), &identityv1alpha1.GetInfoRequest{})
 	expectOK(t, err, "GetInfo")

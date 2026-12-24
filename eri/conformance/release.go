@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -444,6 +445,11 @@ func statementRows(t *testing.T, s releaseSuite) {
 			expectRequired(t, s.unpublishWith(t, h, signed), "Unpublish with "+what)
 			s.stays(t, h, "after an Unpublish with "+what)
 		}
+		if advertises(t, s.f.Dial, newTiming(s.f.CallTimeout, 0, 0, 0), capability.GenerationFencing) {
+			another := about(func(st *corev1alpha1.ReleaseStatement) { st.Host.Generation = unique("gen") })
+			expectRequired(t, s.unpublishWith(t, h, []*corev1alpha1.SignedStatement{another}), "Unpublish with another generation's")
+			s.stays(t, h, "after an Unpublish with another generation's")
+		}
 		stale := about(func(st *corev1alpha1.ReleaseStatement) { st.Epoch-- })
 		expectOK(t, s.unpublishWith(t, h, append([]*corev1alpha1.SignedStatement{stale, {}}, s.hosts.says(t, h.binding, flushed)...)), "Unpublish with the right statement among others")
 		s.restart(t)
@@ -639,8 +645,12 @@ func statementRows(t *testing.T, s releaseSuite) {
 		expectRequired(t, err, "AuthorizeHost at revision 2 without a statement")
 		_, err = authorize(next, s.hosts.says(t, next, neverStaged))
 		expectRequired(t, err, "AuthorizeHost at revision 2 with the statement of its own host")
-		_, err = authorize(next, s.hosts.says(t, h.binding, unsure))
+		// On an attachment of its own: a backend may keep the doubt for good.
+		doubted := s.hold(t, s.newVolume(t), 1, active)
+		_, err = authorize(rebound(doubted.binding), s.hosts.says(t, doubted.binding, unsure))
 		expectReason(t, err, eristatus.ReasonReleaseUnsure, "AuthorizeHost at revision 2 with UNSURE")
+		s.stays(t, doubted, "after the rebind refused for UNSURE")
+		s.fence(t, doubted.binding.GetVolumeId(), 1)
 		s.stays(t, h, "after the refused rebind")
 
 		said := s.hosts.says(t, h.binding, flushed)

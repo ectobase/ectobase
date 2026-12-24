@@ -46,6 +46,9 @@ type NetworkRuntimeFixture struct {
 	// once it serves again; the suite dials again after it. Required of a
 	// backend that advertises delegation.
 	Restart func(t *testing.T)
+	// Generations are the moments and endpoints that the generation rows need of a
+	// backend that declares generation-fencing.
+	Generations GenerationFixture
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
@@ -57,7 +60,9 @@ type network struct {
 	subject  *corev1alpha1.NetworkSubject
 	context  []byte
 	bindings [2][]byte
-	hosts    [2]*corev1alpha1.HostTarget
+	// bound are the hosts it commits to outside the delegation rows.
+	bound [2]*corev1alpha1.HostIncarnation
+	hosts [2]*corev1alpha1.HostTarget
 }
 
 // commitReq commits attachment id at epoch in mode, with the binding of the
@@ -65,7 +70,7 @@ type network struct {
 func (n network) commitReq(id string, epoch int64, mode corev1alpha1.GrantMode) *networkruntimev1alpha1.CommitRequest {
 	return &networkruntimev1alpha1.CommitRequest{
 		AttachmentId: id, Subject: n.subject, Epoch: epoch, Mode: mode, Context: n.context,
-		Binding: n.bindings[epoch%2],
+		Binding: n.bindings[epoch%2], Host: n.bound[epoch%2],
 	}
 }
 
@@ -84,7 +89,7 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		return networkruntimev1alpha1.NewNetworkRuntimeClient(connect(t, f.Dial, tm.call))
 	}
 	newNetwork := func(t *testing.T) network {
-		n := network{subject: newNetworkSubject()}
+		n := network{subject: newNetworkSubject(), bound: [2]*corev1alpha1.HostIncarnation{testIncarnation(), testIncarnation()}}
 		n.context = f.NewContext(t, n.subject)
 		for i, binding := range []func(*testing.T, *corev1alpha1.NetworkSubject) []byte{f.TargetBinding, f.SourceBinding} {
 			if binding != nil {
@@ -166,4 +171,5 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 	})
 
 	networkDelegation{f: f, tm: tm, client: client, newNetwork: newNetwork}.rows(t)
+	generationRows(t, f.Generations, f.Dial, tm, f.Restart, networkGenerations(f, tm, newNetwork))
 }

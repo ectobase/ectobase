@@ -33,6 +33,10 @@ type VolumePluginFixture struct {
 	// Statements says how the plugin's release statements are verified. Unset,
 	// the plugin is one whose backend needs none, and Unstage must answer none.
 	Statements *StatementFixture
+	// HoldStage keeps the next Stage of an attachment, before it takes effect, as a
+	// plugin that queues its work may, also over a restart. arrived is closed once
+	// it is kept, and release lets it go on. The row on it is skipped without it.
+	HoldStage func(t *testing.T, attachmentID string) (arrived <-chan struct{}, release func())
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
@@ -152,7 +156,7 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 		})
 	}
 
-	stated := stagedRows{f: f.Statements, client: client,
+	stated := stagedRows{f: f.Statements, client: client, hold: f.HoldStage,
 		newStage: func(t *testing.T) *volumepluginv1alpha1.StageRequest {
 			return stageReq(t, newVolume(t), unique("att"), 3, active)
 		},

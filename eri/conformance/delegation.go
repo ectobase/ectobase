@@ -441,8 +441,10 @@ func testHost() *corev1alpha1.HostTarget {
 	return &corev1alpha1.HostTarget{Host: testIncarnation(), Addresses: []string{fmt.Sprintf("198.%d.%d.%d", 18+b[0]%2, b[1], b[2])}}
 }
 
+// testIncarnation is a host of a row's own, in a generation of its own: a backend
+// without eri.ectobase.dev/generation-fencing ignores that.
 func testIncarnation() *corev1alpha1.HostIncarnation {
-	return &corev1alpha1.HostIncarnation{Name: unique("host"), Uid: unique("host-uid")}
+	return &corev1alpha1.HostIncarnation{Name: unique("host"), Uid: unique("host-uid"), Generation: unique("gen")}
 }
 
 // expectServed checks that the backend serves h, or that an address fence cuts

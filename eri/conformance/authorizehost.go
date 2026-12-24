@@ -35,7 +35,7 @@ func authorizeReq(id, volumeID string, epoch int64, mode corev1alpha1.GrantMode,
 	}
 	return &volumeruntimev1alpha1.AuthorizeHostRequest{
 		AttachmentId: id, VolumeId: volumeID, Epoch: epoch, Mode: mode,
-		Host:      &corev1alpha1.HostIncarnation{Name: unique("host"), Uid: unique("host-uid")},
+		Host:      testIncarnation(),
 		Addresses: addresses, CellUid: "cell-uid", InstanceUid: "instance-" + id, MachineEpoch: 5, BindingRevision: 1,
 	}
 }
@@ -49,7 +49,7 @@ func promoteBound(a *volumeruntimev1alpha1.AuthorizeHostRequest) *volumeruntimev
 // rebound is a, bound again at the next revision to another host.
 func rebound(a *volumeruntimev1alpha1.AuthorizeHostRequest) *volumeruntimev1alpha1.AuthorizeHostRequest {
 	next := proto.CloneOf(a)
-	next.Host = &corev1alpha1.HostIncarnation{Name: unique("host"), Uid: unique("host-uid")}
+	next.Host = testIncarnation()
 	next.BindingRevision++
 	return next
 }
@@ -149,7 +149,7 @@ func authorizeRows(t *testing.T, s authorizeSuite) {
 		stale := proto.CloneOf(req)
 		stale.BindingRevision = 1
 		refused(t, stale, eristatus.ReasonStaleBindingRevision, "AuthorizeHost at revision 1, same host")
-		stale.Host = &corev1alpha1.HostIncarnation{Name: unique("host"), Uid: unique("host-uid")}
+		stale.Host = testIncarnation()
 		refused(t, stale, eristatus.ReasonStaleBindingRevision, "AuthorizeHost at revision 1, another host")
 		if again := authorize(t, req, "AuthorizeHost at revision 2 again"); !bytes.Equal(credential, again) {
 			t.Fatal("a stale request changed the credential")

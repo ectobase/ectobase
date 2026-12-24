@@ -40,6 +40,10 @@ func TestVolumePluginConformanceWithStatements(t *testing.T) {
 		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
 			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte("key-of-" + attachmentID)}
 		},
+		HoldStage: func(_ *testing.T, id string) (<-chan struct{}, func()) {
+			release := f.HoldCall("Stage", id)
+			return f.Holding("Stage", id), release
+		},
 		Statements: &conformance.StatementFixture{
 			Roots: cas.Roots("cell"), Host: &corev1alpha1.HostIncarnation{Name: "h", Uid: "u1"},
 			Restart: func(*testing.T) { f.Restart() },

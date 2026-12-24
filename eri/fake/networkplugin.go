@@ -136,6 +136,17 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
+		return nil, err
+	}
+	binding := f.Binding(req.GetAttachmentId())
+	if f.IssueIdentity != nil {
+		identity, err := f.IssueIdentity(req.GetHost().GetGeneration())
+		if err != nil {
+			return nil, err
+		}
+		binding = append(binding, "@"+identity...)
+	}
 	stored, exists := f.attachments[req.GetAttachmentId()]
 	if exists && !proto.Equal(stored.req.GetSubject(), req.GetSubject()) {
 		return nil, eristatus.Conflict("attachment %s already exists for another subject", req.GetAttachmentId())
@@ -150,17 +161,6 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 		return proto.CloneOf(stored.resp), nil
 	}
 
-	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
-		return nil, err
-	}
-	binding := f.Binding(req.GetAttachmentId())
-	if f.IssueIdentity != nil {
-		identity, err := f.IssueIdentity(req.GetHost().GetGeneration())
-		if err != nil {
-			return nil, err
-		}
-		binding = append(binding, "@"+identity...)
-	}
 	name := req.GetAttachmentId()
 	if len(name) > 8 {
 		name = name[:8]

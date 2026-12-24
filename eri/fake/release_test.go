@@ -5,6 +5,7 @@ package fake_test
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -32,6 +33,8 @@ type releaseWorld struct {
 	nodes   map[string]volumepluginv1alpha1.VolumePluginClient
 	// clients are all that ever connected, by volume.
 	clients map[string][]string
+	// generations are the hosts' present ones; none by default.
+	generations map[string]string
 }
 
 // attachment is a volume's attachment on a host.
@@ -40,6 +43,13 @@ type attachment struct {
 	epoch            int64
 	mode             corev1alpha1.GrantMode
 	revision         int64
+	generation       string
+}
+
+func (a attachment) incarnation() *corev1alpha1.HostIncarnation {
+	on := incarnation(a.host)
+	on.Generation = a.generation
+	return on
 }
 
 // onBothBackends runs test on a backend whose own revocation is final, and on
@@ -100,7 +110,7 @@ func (w *releaseWorld) publish(a attachment) error {
 
 func (a attachment) binding() *volumeruntimev1alpha1.AuthorizeHostRequest {
 	return &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode,
-		Host: incarnation(a.host), Addresses: []string{"192.0.2.1"}, CellUid: "cell", InstanceUid: a.id, MachineEpoch: a.epoch, BindingRevision: a.revision}
+		Host: a.incarnation(), Addresses: []string{"192.0.2.1"}, CellUid: "cell", InstanceUid: a.id, MachineEpoch: a.epoch, BindingRevision: a.revision}
 }
 
 func incarnation(host string) *corev1alpha1.HostIncarnation {
@@ -116,7 +126,7 @@ func (w *releaseWorld) authorize(a attachment, said ...*corev1alpha1.SignedState
 
 func (w *releaseWorld) stage(a attachment, credential []byte) error {
 	_, err := w.nodes[a.host].Stage(w.t.Context(), &volumepluginv1alpha1.StageRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch, Mode: a.mode,
-		Host: incarnation(a.host), Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: a.volume, Credential: credential}})
+		Host: a.incarnation(), Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: a.volume, Credential: credential}})
 	if c := w.plugins[a.host].Client(a.id); c != "" && !slices.Contains(w.clients[a.volume], c) {
 		w.clients[a.volume] = append(w.clients[a.volume], c)
 	}
@@ -127,7 +137,10 @@ func (w *releaseWorld) stage(a attachment, credential []byte) error {
 // then if it is an active one.
 func (w *releaseWorld) attach(volume, host string, epoch int64, mode corev1alpha1.GrantMode) attachment {
 	w.t.Helper()
-	a := attachment{id: volume + "-" + host, volume: volume, host: host, epoch: epoch, mode: mode, revision: 1}
+	a := attachment{id: volume + "-" + host, volume: volume, host: host, epoch: epoch, mode: mode, revision: 1, generation: w.generations[host]}
+	if a.generation != "" {
+		a.id += "-" + strconv.FormatInt(epoch, 10) // a host comes again
+	}
 	w.must("Publish", func() error { return w.publish(a) })
 	var credential []byte
 	w.must("AuthorizeHost", func() (err error) { credential, err = w.authorize(a); return err })
@@ -153,7 +166,7 @@ func (w *releaseWorld) volume(id string) {
 // unstage makes a's host let go, and returns its statement.
 func (w *releaseWorld) unstage(a attachment) (*corev1alpha1.SignedStatement, error) {
 	resp, err := w.nodes[a.host].Unstage(w.t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch,
-		Host: incarnation(a.host), BindingRevision: a.revision})
+		Host: a.incarnation(), BindingRevision: a.revision})
 	w.check()
 	return resp.GetStatement(), err
 }
@@ -181,7 +194,7 @@ func (w *releaseWorld) unpublish(a attachment, signed *corev1alpha1.SignedStatem
 
 func (w *releaseWorld) promote(a attachment) error {
 	_, err := w.runtime.Promote(w.t.Context(), &volumeruntimev1alpha1.PromoteRequest{AttachmentId: a.id, VolumeId: a.volume, Epoch: a.epoch,
-		Host: incarnation(a.host), BindingRevision: a.revision})
+		Host: a.incarnation(), BindingRevision: a.revision})
 	return err
 }
 

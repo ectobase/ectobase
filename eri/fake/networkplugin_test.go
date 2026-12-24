@@ -27,7 +27,12 @@ func TestNetworkPluginConformance(t *testing.T) {
 	conformance.NetworkPlugin(t, conformance.NetworkPluginFixture{
 		// The fake keeps its attachments across a "restart" as a provider
 		// persists them: a restart changes nothing it reports.
-		Restart:               func(*testing.T) { restarts++ },
+		Restart: func(*testing.T) { restarts++ },
+		Reboot:  func(*testing.T) { f.Reboot() },
+		HoldAttach: func(_ *testing.T, id string) (<-chan struct{}, func()) {
+			release := f.HoldCall("Attach", id)
+			return f.Holding("Attach", id), release
+		},
 		Dial:                  dialer(fake.Serve(t, f.Register)),
 		NewContext:            fakeNetworkContext,
 		UnsupportedDeviceKind: corev1alpha1.DeviceKind_DEVICE_KIND_VF,

@@ -41,6 +41,7 @@ type StatementFixture struct {
 
 type stagedRows struct {
 	f        *StatementFixture
+	hold     func(t *testing.T, attachmentID string) (arrived <-chan struct{}, release func())
 	client   func(t *testing.T) volumepluginv1alpha1.VolumePluginClient
 	newStage func(t *testing.T) *volumepluginv1alpha1.StageRequest
 	stage    func(t *testing.T, req *volumepluginv1alpha1.StageRequest) error
@@ -65,7 +66,7 @@ func (s stagedRows) says(t *testing.T, req *volumepluginv1alpha1.StageRequest, w
 	signed, err := s.unstage(t, req, revision)
 	expectOK(t, err, "Unstage "+when)
 	st, err := statement.Verify(signed, s.f.Roots, time.Now(), statement.Holder{VolumeID: req.GetVolumeId(), AttachmentID: req.GetAttachmentId(),
-		Epoch: req.GetEpoch(), BindingRevision: revision, HostName: s.f.Host.GetName(), HostUID: s.f.Host.GetUid()})
+		Epoch: req.GetEpoch(), BindingRevision: revision, HostName: s.f.Host.GetName(), HostUID: s.f.Host.GetUid(), Generation: s.f.Host.GetGeneration()})
 	expectOK(t, err, "verifying the statement of an Unstage "+when)
 	if st.GetOutcome() != want {
 		t.Fatalf("the statement of an Unstage %s says %v, want %v", when, st.GetOutcome(), want)
@@ -193,6 +194,8 @@ func (s stagedRows) rows(t *testing.T) {
 		s.says(t, readOnly, flushed, "of a read-only disk after a reboot")
 		s.says(t, never, neverStaged, "of an attachment never staged, after a reboot")
 	})
+
+	s.generationRows(t)
 
 	t.Run("no statement carries the connection's credential", func(t *testing.T) {
 		req := s.staged(t)

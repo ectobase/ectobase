@@ -155,6 +155,10 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	// The host may have gone down since the first look.
+	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
+		return nil, err
+	}
 	stored, exists := f.staged[req.GetAttachmentId()]
 	if exists && stored.req.GetVolumeId() != req.GetVolumeId() {
 		return nil, eristatus.Conflict("attachment %s already stages volume %s", req.GetAttachmentId(), stored.req.GetVolumeId())
@@ -170,10 +174,6 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 		return proto.CloneOf(stored.resp), nil
 	}
 
-	// The host may have gone down since the first look.
-	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
-		return nil, err
-	}
 	client := "client-" + rand.Text()
 	if f.Backend != nil {
 		if err := f.Backend.Connect(req.GetAttachmentId(), client, req.GetConnection().GetCredential()); err != nil {

@@ -46,7 +46,12 @@ func TestVolumeRuntimeConformanceNeedsStatements(t *testing.T) {
 	f, cas := fake.NewVolumeRuntime(), fake.NewCellCAs()
 	f.SetSourceSize(oversized, 2*conformance.DefaultVolumeSize)
 	f.NeedStatements(cas.Roots)
-	runVolumeRuntimeConformance(t, f, &conformance.ReleaseFixture{
+	runVolumeRuntimeConformance(t, f, releaseFixture(f, cas))
+}
+
+// releaseFixture speaks for the hosts of f, which needs statements signed by cas.
+func releaseFixture(f *fake.VolumeRuntime, cas *fake.CellCAs) *conformance.ReleaseFixture {
+	return &conformance.ReleaseFixture{
 		Sign: func(t *testing.T, cellUID string, st *corev1alpha1.ReleaseStatement) *corev1alpha1.SignedStatement {
 			t.Helper()
 			signed, err := cas.Signer(cellUID, st.GetHost().GetName()).Sign(st)
@@ -73,15 +78,16 @@ func TestVolumeRuntimeConformanceNeedsStatements(t *testing.T) {
 			f.HoldPromotion(id, true)
 			return func() { f.HoldPromotion(id, false) }
 		},
-	})
+	}
 }
 
 // oversized is the reference of a disk larger than a conformance volume.
 const oversized = "registry.example.com/disks/too-large:1"
 
 // runVolumeRuntimeConformance runs the VolumeRuntime suite against f, with
-// every source the fixture can name, and checks that it leaks nothing.
-func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime, release *conformance.ReleaseFixture) {
+// every source the fixture can name, and checks that it leaks nothing. with may
+// change the fixture.
+func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime, release *conformance.ReleaseFixture, with ...func(*conformance.VolumeRuntimeFixture)) {
 	t.Helper()
 	// Long enough for the rows that need an import still running to find
 	// it, short enough for the suite.
@@ -91,7 +97,7 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime, release *c
 	f.ShowAddressFences()
 	invalid := "registry.example.com/disks/backed:1"
 	f.FailImport(invalid, eristatus.ReasonSourceInvalid, "the disk has a backing file")
-	conformance.VolumeRuntime(t, conformance.VolumeRuntimeFixture{
+	fixture := conformance.VolumeRuntimeFixture{
 		Dial:             dialer(fake.Serve(t, f.Register)),
 		Source:           ociSource("registry.example.com/disks/small:1"),
 		OtherSource:      ociSource("registry.example.com/disks/other:1"),
@@ -114,7 +120,11 @@ func runVolumeRuntimeConformance(t *testing.T, f *fake.VolumeRuntime, release *c
 		Restart:      func(*testing.T) { f.Restart() },
 		Eventually:   5 * time.Second,
 		PollInterval: 20 * time.Millisecond,
-	})
+	}
+	for _, change := range with {
+		change(&fixture)
+	}
+	conformance.VolumeRuntime(t, fixture)
 	expectClean(t, f)
 }
 
