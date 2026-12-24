@@ -121,8 +121,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HandoffSignedClean` | quick | the signed handover, A → B → C → A, one volume behind a cache, no deadline; 2 of: partition, provider downtime, host reuse, remap, a migration that fails and is tried again; liveness, and no exclusion at any time | pass | 92,460 | 6 s |
 | `HandoffSigned` | quick | the same over two hops with every fault and the deadline Fence; 2 of the above, reboot, failed flush, loss of the paused target; liveness | pass | 2,595,054 | 3 min 24 s (beside other runs) |
 | `HandoffSignedTwoSmall` | quick | two volumes, one written through and one behind a cache, one hop, 1 fault | pass | 1,803,880 | 2 min 59 s (beside other runs) |
-| `HandoffSignedTwo` | full | the same with 2 faults, also provider downtime and remap | pass | 2,399,613 | 6 min 00 s (beside other runs; the model was smaller, not run since) |
-| `HandoffSignedAfterCommit` | full | the source lets go only after central's commit | pass | 345,112 | 27 s (the model was smaller, not run since) |
+| `HandoffSignedTwo` | full | the same with 2 faults, also provider downtime and remap | pass | 5,956,434 | 19 min 39 s (beside other runs) |
+| `HandoffSignedAfterCommit` | full | the source lets go only after central's commit | pass | 1,058,970 | 1 min 56 s (beside other runs) |
 | `HandoffSignedLie` | quick | a carrier reports a success that did not happen and asks to let go at any time | pass | 690,388 | 7 s |
 | `HandoffSignedDrop` | quick | a carrier drops every statement | pass | 446,330 | 33 s |
 | `HandoffSignedDrained` | quick | a runtime that writes through and drains its requests before the success, two hops, 2 of: partition, reboot, failed flush, cancel, loss of the paused target; liveness | pass | 137,452 | 11 s |
@@ -557,9 +557,7 @@ entry, and a verify that only reads the blocklist would then never pass.
 `WriterHandoff.tla` with `Handover = "signed"`, `AttachmentRelease.tla` and
 `HostRejoin.tla`. A statement ever signed may be shown at any time and again,
 and a request ever sent may arrive at any time and again; nobody but the plugin
-signs. The gate, the lost host and the deletion (contracts 13.15) were added
-later and have not been run: the state counts and times above of the
-`HandoffSigned*` configurations are from before that. `ReleaseRecord` has not been
+signs. `ReleaseRecord` has not been
 completed since a target that never got the right to write is released without its
 host's word (`NeverWrote`) and a `Promote` takes two steps (`Raise`). Before, it passed
 with 126,240,708 states. New
