@@ -7,6 +7,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -396,6 +397,42 @@ func TestATerminatedExecutionAsksForItsRecovery(t *testing.T) {
 		Mode: 1, State: machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED}
 	if !Terminated(boundInstance(anExecution), machine) {
 		t.Fatal("a terminated machine of an execution is not Terminated")
+	}
+}
+
+// TestATerminatedMachineStagesNothing: a machine that died with its host asks
+// for its recovery, although its volumes cannot be staged again: the dead
+// client may still hold them.
+func TestATerminatedMachineStagesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start func(*testing.T) *harness
+		id    string
+	}{
+		"an Active instance": {func(t *testing.T) *harness {
+			return newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
+		}, "ci-web"},
+		"an execution": {newExecution, "pool-web"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := tc.start(t)
+			h.reconcileOK(t)
+			stages := h.calls.count(stageMethod)
+			if stages == 0 || !h.machines.SetTerminated(tc.id, true) {
+				t.Fatalf("nothing runs: calls %v", h.calls.methods())
+			}
+			h.calls.failWith(stageMethod, status.Error(codes.Unavailable, "the image is locked by a dead client"))
+			now := time.Now()
+			h.r.now = func() time.Time { return now }
+			h.reconcileOK(t)
+			now = now.Add(time.Minute)
+			h.reconcileOK(t)
+			if c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested); c == nil || *c.Reason != runtimev1alpha1.ReasonTerminated {
+				t.Fatalf("RecoveryRequested %+v, want True/Terminated", c)
+			}
+			if n := h.calls.count(stageMethod); n != stages {
+				t.Fatalf("%d Stage calls for a machine that never runs again", n-stages)
+			}
+		})
 	}
 }
 

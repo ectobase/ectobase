@@ -319,7 +319,11 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 // A staged volume reaches the machine through its staged device (see
 // StagedVolumes). A source whose machine migrated away stages nothing (see
 // MigratedAway); its machine exists, and a repeated CreateMachine ignores
-// its volumes (ERI spec §7.6).
+// its volumes (ERI spec §7.6). Nor does one whose machine is TERMINATED: no
+// guest uses a device of it again, and a Stage that fails, as after a restart of
+// the host, would keep its recovery from being asked for (see watchTerminated).
+// Nor is it created again: were it gone since it was read, the new one would
+// have no staged volume.
 //
 // A plugin dropped while in use (spec §4.1): an interface of an Active
 // instance whose plugin the host no longer serves (see pluginFor), but that
@@ -392,9 +396,13 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
-	stages, keptVolumes, err := r.stageRequests(inst, vols, ref, existing, host)
-	if err != nil {
-		return nil, nil, err
+	var stages []volumeStage
+	var keptVolumes []string
+	dead := own && existing.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED
+	if !dead {
+		if stages, keptVolumes, err = r.stageRequests(inst, vols, ref, existing, host); err != nil {
+			return nil, nil, err
+		}
 	}
 	if len(keptVolumes) > 0 {
 		ctrl.LoggerFrom(ctx).Info("the machine keeps volumes whose plugin is out, or that no authorization covers now; nothing is staged for them", "volumes", keptVolumes)
@@ -479,7 +487,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	}
 
 	machine := existing
-	repeat := len(kept) == 0 && len(keptVolumes) == 0
+	repeat := !dead && len(kept) == 0 && len(keptVolumes) == 0
 	if repeat && own && isExecution(inst) {
 		// The machine may be gone since it was read, and a repeat would make
 		// it anew: without the evidence for that it is left as read.
