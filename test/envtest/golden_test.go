@@ -234,7 +234,7 @@ var _ = Describe("golden path", Ordered, func() {
 			c := unready(g)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForGrants), c.Message)
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForAuthorization), c.Message)
 			g.Expect(c.Message).To(And(HavePrefix("epoch 1: "), ContainSubstring("volume root")))
 		}).Should(Succeed())
 		storage.Backend.FailCall("AuthorizeHost", string(vol.UID), nil)
