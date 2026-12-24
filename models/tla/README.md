@@ -19,6 +19,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
 | `PlannedMove.tla` | a planned move that reserves first: the attempt, the reservation, the release and the lost target; live, offline and a guest that stands still; several Machines after one place; the same course by a cell inside a delegated range | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `PlannedMoveCells.tla` | the offline move of a delegated Machine to another cell: a reservation beside the loan, the end of the loan, the next loan and its first run in the reserved room; each cell cut off or lost at any step | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
+| `CellLive.tla` | the live move of a delegated Machine inside its cell: the cell's record and its range, the backend's record, calls that arrive late, the loss of either host and the end of the loan at any step | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
 | `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; the race between its return and the end of its generation; an entry for each attachment, made by the call that relies on it; the loss of the whole cell, a restored cell and a lost record of ended names; only an operator removes an entry | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 | `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
@@ -210,6 +211,11 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `PlannedMoveCellsNowhere` | quick | no other cell has room: the VM runs on | pass | 74 | < 1 s |
 | `PlannedMoveCellsReachElsewhere` | quick | reachability: the place is lost after the loan ended, and the next loan goes anywhere | fails: `NeverLentElsewhere` | 699 (to the violation) | < 1 s |
 | `PlannedMoveCellsReachCut` | quick | reachability: the new cell is cut off while the VM is down | fails: `NeverCutWhileDown` | 310 (to the violation) | < 1 s |
+| `CellLive` | quick | a cell moves a delegated Machine live inside its range: two attempts, two faults (host lost, transfer failed, taken back, loan revoked), and calls to the backend that arrive late | pass | 14,806 | 2 s |
+| `CellLiveClean` | quick | no fault: the VM is on another host and never started anew | pass | 35 | < 1 s |
+| `CellLiveReachSecond` | quick | reachability: the second attempt moves the guest, at the epoch after the first one's | fails: `NeverSecondTry` | 4,740 (to the violation) | < 1 s |
+| `CellLiveReachForward` | quick | reachability: the attempt is given up, but the guest had left already | fails: `NeverRollsForward` | 1,331 (to the violation) | < 1 s |
+| `CellLiveLarge` | full | four hosts, three attempts, three faults | pass | 720,473 | 40 s |
 | `DelegationReachLocal` | quick | reachability: a local move with central down (the invariant that denies it must fail; so for all five) | fails: `NeverMovedWithoutCentral` | 2,795 (to the violation) | 1 s |
 | `DelegationReachRevoke` | quick | reachability: central crashes with one of two backends revoked | fails: `NeverCrashedHalfRevoked` | 235 (to the violation) | 1 s |
 | `DelegationReachReplace` | quick | reachability: a replacement runs in the other cell | fails: `NeverReplacementRuns` | 6,808 (to the violation) | 2 s |
@@ -361,6 +367,11 @@ name the property; the table names the one the configuration checks.
 | `countsTwice`: the first run of the new loan needs room beside the reservation | section 10 | `PlannedMoveCells` | `RoomHolds` fails |
 | `leftBehind`: the reservation stays once the first run has its place | section 10 | `PlannedMoveCells` | liveness (`Settles`) fails |
 | `roomGoesFirst`: the reservation goes when the next loan is made | section 10 | `PlannedMoveCellsRoom` | liveness (`Runs`) fails: another Machine takes the room, and the VM stays down |
+| `grantsBeforeRecord`: the target gets its grants before the cell's record names its epoch | section 10, live inside a cell | `CellLive` | `RecordReaches` fails: a call may still arrive for an epoch that the cell doesn't know of |
+| `endsOnSilence`: a rollback ends without the word of the source's host | section 10 | `CellLive` | liveness (`Settles`) fails: the guest had left, and its target is gone |
+| `reusesEpoch`: the next attempt takes the epoch of the one that failed | section 10 | `CellLive` | liveness (`Settles`) fails: the backend refuses it for good |
+| `promotesOverHolder`: the target is promoted while the source still holds the disk | section 10 | `CellLive` | `OneWriter` fails |
+| `advancesUnsaid`: the cell switches over without the word that the guest left | section 10 | `CellLive` | `OneGuest` fails |
 | `dropByName`: "the entry's grant" is matched by name | rule 11 | `SubjectRecordCentral`, `SubjectRecordCell` | `HolderRecorded` fails |
 | `brokerOverwrites`: the broker writes the phase with the whole status it once read | rule 12 | `SubjectRecordCell` | `HolderRecorded` fails |
 | `oldRangeIsStale`: a cell's release or Fence below the base of its own active delegation is `STALE_EPOCH` | rule 13 | `CellAnswers` | `AnswerEndsIt` fails (D11) |
@@ -1348,6 +1359,16 @@ corrected wording.
 - Central gives an attempt up at once when the new cell cannot be reached and
   the loan has not ended. In code that may take until its timeout.
 
+**CellLive.tla**
+
+- One VM and one disk. A network differs in that its promotion does not wait for
+  the source's release, as the guest has left by then.
+- How the guest gets over is one step here (`Leave`): `Migration` has the detail.
+- The end of a source whose host does not let go is one step too (`EndSource`).
+  The volume provider makes that Fence once its deadline is over.
+- A cell restored from a backup is not here. For a target the same answers of
+  the backend hold as for any epoch of the range (`Delegation`).
+
 **HostLost.tla**
 
 - Time is abstracted: the hostwatch may propose Lost on any copy of the
@@ -1572,6 +1593,19 @@ Not built yet: the right column is the plan.
 | `GiveUp`, `RolledBack` | the rollback, only until the loan is ended |
 | `Fence` | the range of a lost cell is fenced |
 | `Deliver*`, `Drop*`, `Tell*` | the broker of a cell, in each direction |
+
+### CellLive.tla
+
+| Model action | Design (plan, section 10, "Live inside a cell") |
+|---|---|
+| `Reserve`, `DropHeld` | the execution of the next epoch, which only holds a place |
+| `Begin` | the cell's record names the target's epoch. From then on that is used up |
+| `Grant`, `Arrives` | the target's grants, and the provider's calls: Commit and AuthorizeHost as a migration target |
+| `Send`, `Leave`, `Stay`, `Say` | the source is handed the endpoint; its host's durable word on the attempt |
+| `SwitchOver`, `EndSource`, `Resume` | the record's epoch becomes the target's; the promotion, once the source let go; the guest goes on |
+| `Back`, `End` | the attempt is given up, and ends on the word that the guest stayed |
+| `Freeze`, `Fence`, `Advance` | the loss of the host that runs the VM, unchanged |
+| `Revoke`, `EndLoan` | central takes the loan back |
 
 ### HostLost.tla
 
