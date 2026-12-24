@@ -43,25 +43,26 @@ func grantedAsTarget() metav1.Condition {
 // grantFacts are what a VolumeAttachment's status says beyond its
 // publication: whether a live migration can hold it from two hosts (see
 // LiveMigration), why not, the epoch it was promoted at, its host's
-// authorization, and a base grant's Delegated condition, nil before the first
-// answer.
+// authorization, how the holder before it ended, and a base grant's Delegated
+// condition, nil before the first answer.
 type grantFacts struct {
 	liveMigration bool
 	refusal       runtimev1alpha1.LiveMigrationRefusal
 	promotedEpoch int64
 	authorization authorization
+	handover      *runtimev1alpha1.VolumeHandover
 	delegated     *metav1.Condition
 }
 
 // factsOf returns the facts va shows.
 func factsOf(va *runtimev1alpha1.VolumeAttachment) grantFacts {
 	return grantFacts{liveMigration: va.Status.LiveMigration, refusal: va.Status.LiveMigrationRefusal, promotedEpoch: va.Status.PromotedEpoch,
-		authorization: authorizationOf(va), delegated: meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionDelegated)}
+		handover: va.Status.Handover, authorization: authorizationOf(va), delegated: meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionDelegated)}
 }
 
 func (f grantFacts) equal(o grantFacts) bool {
 	return f.liveMigration == o.liveMigration && f.refusal == o.refusal && f.promotedEpoch == o.promotedEpoch && f.authorization.equal(o.authorization) &&
-		equality.Semantic.DeepEqual(f.delegated, o.delegated)
+		equality.Semantic.DeepEqual(f.handover, o.handover) && equality.Semantic.DeepEqual(f.delegated, o.delegated)
 }
 
 // PromoteOnConflict reports whether publishErr, from an ACTIVE Publish of
@@ -218,6 +219,9 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 	}
 	if facts.promotedEpoch > 0 {
 		status.WithPromotedEpoch(facts.promotedEpoch)
+	}
+	if h := facts.handover; h != nil {
+		status.WithHandover(runtimeac.VolumeHandover().WithSource(h.Source).WithComplete(h.Complete))
 	}
 	if a := facts.authorization.granted; a != nil {
 		status.WithAuthorization(runtimeac.VolumeAuthorization().

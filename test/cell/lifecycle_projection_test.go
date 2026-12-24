@@ -150,7 +150,7 @@ var _ = Describe("the execution of a delegated Machine follows its assignment", 
 		Expect(m.volumeGrants(ctx)).To(HaveLen(1))
 		m.unplug(ctx, "data")
 		withdrawn(ctx, l, m, "c-data.21")
-		unpublished, _ := m.volumes.Unpublished("c-data.21")
+		unpublished := m.volumes.Unpublished("c-data.21")
 		Expect(unpublished).To(BeTrue(), "the backend heard of the release")
 	})
 

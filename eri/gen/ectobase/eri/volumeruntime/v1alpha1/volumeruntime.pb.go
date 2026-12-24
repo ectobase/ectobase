@@ -904,16 +904,6 @@ type UnpublishRequest struct {
 	VolumeId     string                 `protobuf:"bytes,2,opt,name=volume_id,json=volumeId,proto3" json:"volume_id,omitempty"`
 	// epoch is the volume epoch (ERI spec §7.2).
 	Epoch int64 `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	// holder_released: the cell that held the attachment confirmed its
-	// teardown. Its host deleted the machine (or unplugged the disk) and
-	// its VolumePlugin answered Unstage, and the cell let the grant go after
-	// that. A backend may treat it as evidence that the attachment's clients
-	// no longer write, and release what it keeps only for them: the fence
-	// obligations of a writer handoff that made this attachment an old
-	// writer. Core never sets it when it let the grant go in the cell's
-	// place (a lost host or cell, a Fence): those releases stay an
-	// operator's, on evidence.
-	HolderReleased bool `protobuf:"varint,4,opt,name=holder_released,json=holderReleased,proto3" json:"holder_released,omitempty"`
 	// delegation is set on a cell's call only (core.Delegation).
 	Delegation *v1alpha1.DelegationRef `protobuf:"bytes,5,opt,name=delegation,proto3" json:"delegation,omitempty"`
 	// ends_delegation is set on central's release of a grant that was delegated,
@@ -978,13 +968,6 @@ func (x *UnpublishRequest) GetEpoch() int64 {
 		return x.Epoch
 	}
 	return 0
-}
-
-func (x *UnpublishRequest) GetHolderReleased() bool {
-	if x != nil {
-		return x.HolderReleased
-	}
-	return false
 }
 
 func (x *UnpublishRequest) GetDelegation() *v1alpha1.DelegationRef {
@@ -1818,19 +1801,18 @@ const file_ectobase_eri_volumeruntime_v1alpha1_volumeruntime_proto_rawDesc = "" 
 	"\x15AuthorizeHostResponse\x12#\n" +
 	"\n" +
 	"credential\x18\x01 \x01(\fB\x03\x80\x01\x01R\n" +
-	"credential\"\x81\x03\n" +
+	"credential\"\xef\x02\n" +
 	"\x10UnpublishRequest\x12#\n" +
 	"\rattachment_id\x18\x01 \x01(\tR\fattachmentId\x12\x1b\n" +
 	"\tvolume_id\x18\x02 \x01(\tR\bvolumeId\x12\x14\n" +
-	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12'\n" +
-	"\x0fholder_released\x18\x04 \x01(\bR\x0eholderReleased\x12I\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12I\n" +
 	"\n" +
 	"delegation\x18\x05 \x01(\v2).ectobase.eri.core.v1alpha1.DelegationRefR\n" +
 	"delegation\x12T\n" +
 	"\x0fends_delegation\x18\x06 \x01(\v2+.ectobase.eri.core.v1alpha1.EndedDelegationR\x0eendsDelegation\x12K\n" +
 	"\n" +
 	"statements\x18\a \x03(\v2+.ectobase.eri.core.v1alpha1.SignedStatementR\n" +
-	"statements\"q\n" +
+	"statementsJ\x04\b\x04\x10\x05R\x0fholder_released\"q\n" +
 	"\x11UnpublishResponse\x12\x16\n" +
 	"\x06fenced\x18\x01 \x01(\bR\x06fenced\x12D\n" +
 	"\aoutcome\x18\x02 \x01(\x0e2*.ectobase.eri.core.v1alpha1.ReleaseOutcomeR\aoutcome\"\x9f\x02\n" +

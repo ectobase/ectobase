@@ -35,6 +35,8 @@ const (
 	DefaultResyncInterval = 10 * time.Second
 	// DefaultCallTimeout bounds every ERI call.
 	DefaultCallTimeout = 30 * time.Second
+	// DefaultHandoverDeadline is Options.HandoverDeadline's default.
+	DefaultHandoverDeadline = 5 * time.Second
 	// DefaultLeaderElectionNamespace holds the leader-election Lease in central.
 	DefaultLeaderElectionNamespace = "ectobase-system"
 )
@@ -63,6 +65,11 @@ type Options struct {
 	ResyncInterval time.Duration
 	// CallTimeout bounds every ERI call. Default DefaultCallTimeout.
 	CallTimeout time.Duration
+	// HandoverDeadline is how long a live migration's target waits for the
+	// source's host to let go of the volume, from when the volumeprovider saw the
+	// migration committed. Then the source is fenced. The guest stands still
+	// meanwhile; no safety depends on it. Default DefaultHandoverDeadline.
+	HandoverDeadline time.Duration
 	// DisableLeaderElection turns off leader election, which is on by default:
 	// one volumeprovider is active per pool.
 	DisableLeaderElection bool
@@ -120,6 +127,12 @@ func (o *Options) complete() error {
 	}
 	if o.CallTimeout == 0 {
 		o.CallTimeout = DefaultCallTimeout
+	}
+	if o.HandoverDeadline < 0 {
+		return errors.New("volumeprovider options: HandoverDeadline must not be negative")
+	}
+	if o.HandoverDeadline == 0 {
+		o.HandoverDeadline = DefaultHandoverDeadline
 	}
 	if o.ResyncInterval <= 0 {
 		o.ResyncInterval = DefaultResyncInterval

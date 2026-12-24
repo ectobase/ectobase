@@ -17,6 +17,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
@@ -120,15 +121,30 @@ func TestUnpublishRequest(t *testing.T) {
 	if req.GetAttachmentId() != "va-uid" || req.GetVolumeId() != "v-uid" || req.GetEpoch() != 4 {
 		t.Fatalf("got %v, want the same ids and epoch as Publish", req)
 	}
-	if req.GetHolderReleased() {
-		t.Fatal("holder_released without the record")
+	if len(req.GetStatements()) != 0 {
+		t.Fatalf("statements %v of a grant that carries none", req.GetStatements())
 	}
-	for value, want := range map[string]bool{"true": true, "": false, "false": false} {
-		va := testGrant()
-		va.Annotations = map[string]string{runtimev1alpha1.AnnotationHolderReleased: value}
-		if req, err := UnpublishRequest(va); err != nil || req.GetHolderReleased() != want {
-			t.Fatalf("the record %q: holder_released %v, %v; want %v", value, req.GetHolderReleased(), err, want)
+
+	// Every statement goes, unread; one that is no statement counts as none.
+	encode := func(text string) string {
+		s, err := statement.Encode(&corev1alpha1.SignedStatement{Statement: []byte(text)})
+		if err != nil {
+			t.Fatal(err)
 		}
+		return s
+	}
+	said := testGrant()
+	said.Annotations = map[string]string{runtimev1alpha1.ReleaseStatementKey(1): encode("one"), runtimev1alpha1.ReleaseStatementKey(2): "?",
+		runtimev1alpha1.ReleaseStatementKey(3): encode("three"), "other": encode("other")}
+	if req, err = UnpublishRequest(said); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range req.GetStatements() {
+		got = append(got, string(s.GetStatement()))
+	}
+	if slices.Sort(got); !slices.Equal(got, []string{"one", "three"}) {
+		t.Fatalf("statements %v, want one and three", got)
 	}
 	va := testGrant()
 	delete(va.Labels, storagev1alpha1.LabelVolumeUID)

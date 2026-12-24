@@ -170,6 +170,8 @@ func newCentral(opts Options) (manager.Manager, error) {
 		callTimeout:   opts.CallTimeout,
 		eps:           eps,
 		volumes:       backend,
+
+		handoverDeadline: opts.HandoverDeadline,
 	}).SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the grant reconciler: %w", err)
 	}

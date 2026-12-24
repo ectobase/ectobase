@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -466,6 +467,38 @@ func TestGrantLiveMigrationNeedsTheWriterHandoff(t *testing.T) {
 				t.Fatalf("got %+v, want liveMigration removed with refusal %s", got, tc.why)
 			}
 		})
+	}
+}
+
+// TestCellAuthorizesOnlyAHeldGrant: in a cell the binding is recorded before the
+// host scheduler labels the grant. No host is authorized before it holds the
+// grant for that binding, as only then it says that it let go.
+func TestCellAuthorizesOnlyAHeldGrant(t *testing.T) {
+	va := placedGrant()
+	va.Status.HostBinding = targetBinding
+	h := newHarness(t, va, targetReport())
+	h.grants.inCell = true
+	va.Spec.StorageProviderRef = &runtimev1alpha1.StorageProviderReference{Name: h.grants.pool} // a cell has no VolumePool
+	calls := func() int { return h.calls.count(volumeruntimev1alpha1.VolumeRuntime_AuthorizeHost_FullMethodName) }
+	host := targetBinding.HostRef
+	label := func(name string, uid types.UID, finalizers ...string) {
+		va.Labels[runtimev1alpha1.LabelHost] = name
+		va.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)}
+		va.Finalizers = finalizers
+	}
+	for name, set := range map[string]func(){
+		"not labelled":                    func() {},
+		"labelled, not held":              func() { label(host.Name, host.UID) },
+		"held for an earlier incarnation": func() { label(host.Name, "earlier", runtimev1alpha1.FinalizerComputelet) },
+	} {
+		set()
+		if got, err := h.grants.authorize(t.Context(), va); err != nil || got.granted != nil || got.condition != nil || calls() != 0 {
+			t.Fatalf("%s: %+v, %v after %d calls, want nothing asked", name, got, err, calls())
+		}
+	}
+	label(host.Name, host.UID, runtimev1alpha1.FinalizerComputelet)
+	if got, err := h.grants.authorize(t.Context(), va); calls() != 1 {
+		t.Fatalf("held: %+v, %v after %d calls, want one", got.condition, err, calls())
 	}
 }
 

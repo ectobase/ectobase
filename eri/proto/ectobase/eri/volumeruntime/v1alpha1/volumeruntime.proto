@@ -323,16 +323,8 @@ message UnpublishRequest {
   string volume_id = 2;
   // epoch is the volume epoch (ERI spec §7.2).
   int64 epoch = 3;
-  // holder_released: the cell that held the attachment confirmed its
-  // teardown. Its host deleted the machine (or unplugged the disk) and
-  // its VolumePlugin answered Unstage, and the cell let the grant go after
-  // that. A backend may treat it as evidence that the attachment's clients
-  // no longer write, and release what it keeps only for them: the fence
-  // obligations of a writer handoff that made this attachment an old
-  // writer. Core never sets it when it let the grant go in the cell's
-  // place (a lost host or cell, a Fence): those releases stay an
-  // operator's, on evidence.
-  bool holder_released = 4;
+  reserved 4;
+  reserved "holder_released";
   // delegation is set on a cell's call only (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 5;
   // ends_delegation is set on central's release of a grant that was delegated,

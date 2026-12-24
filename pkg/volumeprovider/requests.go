@@ -14,6 +14,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
@@ -162,13 +163,21 @@ func PublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha
 	return &volumeruntimev1alpha1.PublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch, Mode: mode}, nil
 }
 
-// UnpublishRequest revokes what PublishRequest published, with the same ids
-// and epoch. holder_released is set iff va carries
-// AnnotationHolderReleased: its cell confirmed the grant's teardown, which
-// only the broker records, from the copy its computelet released after
-// Unstage, before the broker let the grant go. A grant whose hold central
-// dropped in the cell's place (a Fence, a lost target) carries it only if
-// the cell had confirmed already.
+// Statements are the release statements that va carries, of every host it was
+// bound to. The backend picks the one it needs. One that is no statement is left
+// out: it says nothing.
+func Statements(va *runtimev1alpha1.VolumeAttachment) []*corev1alpha1.SignedStatement {
+	var signed []*corev1alpha1.SignedStatement
+	for _, revision := range runtimev1alpha1.ReleaseStatements(va.Annotations) {
+		if s, err := statement.Decode(va.Annotations[runtimev1alpha1.ReleaseStatementKey(revision)]); err == nil {
+			signed = append(signed, s)
+		}
+	}
+	return signed
+}
+
+// UnpublishRequest releases what PublishRequest published, with the same ids
+// and epoch, and what the hosts said that va was bound to.
 //
 // The release of a base grant ends its delegation, also one the backend never
 // heard of.
@@ -177,8 +186,7 @@ func UnpublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alp
 	if err != nil {
 		return nil, err
 	}
-	req := &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch,
-		HolderReleased: va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true"}
+	req := &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch, Statements: Statements(va)}
 	if d := va.Spec.Delegation; d != nil {
 		req.EndsDelegation = &corev1alpha1.EndedDelegation{AssignmentUid: string(va.Spec.InstanceUID), UpToEpoch: d.UpToEpoch}
 	}
@@ -188,7 +196,8 @@ func UnpublishRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alp
 // AuthorizeHostRequest asks for va's publication to be permitted on the host
 // va's hostBinding names, whose storage-network addresses are addresses. The
 // ids, the epoch and the mode are its Publish's; the machine epoch is the
-// binding's, another counter than the volume epoch.
+// binding's, another counter than the volume epoch. It carries what the hosts of
+// earlier bindings said: the backend takes a new one only once the last let go.
 func AuthorizeHostRequest(va *runtimev1alpha1.VolumeAttachment, addresses []string) (*volumeruntimev1alpha1.AuthorizeHostRequest, error) {
 	pub, err := PublishRequest(va)
 	if err != nil {
@@ -210,6 +219,7 @@ func AuthorizeHostRequest(va *runtimev1alpha1.VolumeAttachment, addresses []stri
 		InstanceUid:     string(b.InstanceUID),
 		MachineEpoch:    b.MachineEpoch,
 		BindingRevision: b.Revision,
+		Statements:      Statements(va),
 	}, nil
 }
 

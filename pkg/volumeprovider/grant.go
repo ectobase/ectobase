@@ -47,6 +47,9 @@ type grantReconciler struct {
 	callTimeout   time.Duration
 	eps           *endpoints
 	volumes       volumeruntimev1alpha1.VolumeRuntimeClient
+	// handoverDeadline is Options.HandoverDeadline.
+	handoverDeadline time.Duration
+	handovers        handovers
 }
 
 // Reconcile drives one VolumeAttachment (spec §5):
@@ -78,6 +81,9 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	va := &runtimev1alpha1.VolumeAttachment{}
 	if err := r.Get(ctx, req.NamespacedName, va); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !va.DeletionTimestamp.IsZero() {
+		r.handovers.forget(va.UID)
 	}
 	if va.Labels[storagev1alpha1.LabelVolumePool] != r.pool || !r.ours(va) {
 		return ctrl.Result{}, nil
@@ -222,8 +228,14 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 	if !r.inCell && PromoteOnConflict(va, err) {
 		published, err = r.promote(ctx, va, pub, err, &facts)
 	}
+	if result, waiting := waits(ctx, err); waiting {
+		return result, r.setFacts(ctx, va, facts)
+	}
 	if err != nil {
 		return r.fail(ctx, va, err, facts)
+	}
+	if err := r.lateWord(ctx, va, &facts); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "asking how a fenced source let go")
 	}
 	grantContext, err := GrantContext(published.GetConnection())
 	if err != nil {
@@ -259,11 +271,12 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 	if err != nil {
 		return nil, err
 	}
-	_, err = eriCall(ctx, r.callTimeout, r.volumes.Promote, req)
-	if eristatus.Reason(err) == eristatus.ReasonReleaseRequired {
-		if err = r.releaseEarlier(ctx, va); err == nil {
-			_, err = eriCall(ctx, r.callTimeout, r.volumes.Promote, req)
-		}
+	err = r.handOver(ctx, va, facts, func() error {
+		_, err := eriCall(ctx, r.callTimeout, r.volumes.Promote, req)
+		return err
+	})
+	if w := (*waitingForRelease)(nil); errors.As(err, &w) {
+		return nil, err
 	}
 	if err != nil {
 		if o := computelet.Classify(err); (o == computelet.Superseded || o == computelet.Transient) && !VolumeLost(err) {
@@ -272,35 +285,12 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 		return nil, conflict
 	}
 	facts.promotedEpoch = va.Spec.Epoch
+	r.handovers.forget(va.UID)
 	published, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, pub)
 	if err != nil {
 		return nil, fmt.Errorf("publishing: %w", err)
 	}
 	return published, nil
-}
-
-// releaseEarlier releases the holders of va's volume from before va, by their
-// grants. Their Machine's guest runs on va's host, so nothing uses them.
-func (r *grantReconciler) releaseEarlier(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
-	grants := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.List(ctx, grants, client.InNamespace(va.Namespace),
-		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: va.Labels[storagev1alpha1.LabelVolumeUID]}); err != nil {
-		return fmt.Errorf("listing the grants of the volume: %w", err)
-	}
-	for i := range grants.Items {
-		earlier := &grants.Items[i]
-		if earlier.Spec.Epoch >= va.Spec.Epoch || !r.ours(earlier) || earlier.Spec.Delegation != nil {
-			continue
-		}
-		req, err := UnpublishRequest(earlier)
-		if err != nil {
-			return err
-		}
-		if _, err := eriCall(ctx, r.callTimeout, r.volumes.Unpublish, req); ignoreERINotFound(err) != nil {
-			return fmt.Errorf("releasing %s: %w", earlier.Name, err)
-		}
-	}
-	return nil
 }
 
 // LiveMigration reports whether a live migration may hold a Volume of class,
@@ -334,7 +324,7 @@ func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1
 			pool = p
 		}
 	}
-	facts := grantFacts{promotedEpoch: va.Status.PromotedEpoch, authorization: keptAuthorization(va)}
+	facts := grantFacts{promotedEpoch: va.Status.PromotedEpoch, handover: va.Status.Handover, authorization: keptAuthorization(va)}
 	class := &storagev1alpha1.VolumeClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -389,10 +379,8 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 		facts.authorization = refusal(va, runtimev1alpha1.ReasonIntegrityIncident, err.Error())
 	}
 	if incident || outcome == computelet.Transient {
-		if ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); ready != nil && !facts.equal(factsOf(va)) {
-			if serr := r.setStatus(ctx, va, phase, va.Status.Context, *ready, facts); serr != nil {
-				return ctrl.Result{}, errors.Join(err, serr)
-			}
+		if serr := r.setFacts(ctx, va, facts); serr != nil {
+			return ctrl.Result{}, errors.Join(err, serr)
 		}
 		if incident {
 			ctrl.LoggerFrom(ctx).Info("the provider refuses the volume under an integrity incident", "reason", err.Error())
@@ -410,11 +398,29 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	return result, r.setStatus(ctx, va, phase, va.Status.Context, notReady(outcome.Reason(), err.Error()), facts)
 }
 
+// setFacts writes facts if va shows others, and leaves the rest as it is.
+func (r *grantReconciler) setFacts(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts grantFacts) error {
+	ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
+	if ready == nil || facts.equal(factsOf(va)) {
+		return nil
+	}
+	phase := va.Status.Phase
+	if phase == "" {
+		phase = runtimev1alpha1.GrantPhaseConstrained
+	}
+	return r.setStatus(ctx, va, phase, va.Status.Context, *ready, facts)
+}
+
 // release unpublishes va with the ids and epoch it was published with, then
 // drops the finalizer. Cleanup verbs never fail on staleness, so a
 // superseded grant is released too; ERI NotFound counts as done. A grant
 // whose ids are missing had nothing published under them: it is logged and
 // let go.
+//
+// A backend that needs the word of va's host refuses while it is missing, or
+// UNSURE: Ready says so, with the host's name, and the grant and its Volume
+// wait. Nothing is fenced here, whatever time passes: that is an operator's, or
+// the loss of the host's (M5 contracts 13.8).
 //
 // A delegated Machine's grant goes only on an answer of the backend, whatever
 // is wrong with it: central takes its finalizer's absence for the end of the
@@ -438,6 +444,8 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 		return r.showRefusal(ctx, va, fmt.Errorf("unpublishing: %w", err))
 	case errors.Is(err, computelet.ErrInvalid):
 		ctrl.LoggerFrom(ctx).Info("releasing no publication: the attachment has no ids", "reason", err.Error())
+	case releaseMissing(err) || releaseUnsure(err):
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, notReady(RefusalReason(err), err.Error()), factsOf(va))
 	default:
 		return ctrl.Result{}, fmt.Errorf("unpublishing: %w", err)
 	}
@@ -464,7 +472,7 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 	}
 	meta.SetStatusCondition(&va.Status.Conditions, written)
 	va.Status.LiveMigration, va.Status.LiveMigrationRefusal, va.Status.PromotedEpoch = facts.liveMigration, facts.refusal, facts.promotedEpoch
-	va.Status.Authorization = facts.authorization.granted
+	va.Status.Authorization, va.Status.Handover = facts.authorization.granted, facts.handover
 	for typ, c := range map[string]*metav1.Condition{
 		runtimev1alpha1.ConditionAuthorized: facts.authorization.condition, runtimev1alpha1.ConditionDelegated: facts.delegated,
 	} {
@@ -482,10 +490,19 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 // VolumeClass maps to the grants of its Volumes, so their liveMigration
 // follows it without waiting for the resync. A cell has none of these kinds.
 func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// The end of a holder is what the grants after it wait for: its host's
+	// statement, or its grant's.
+	endToLater := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		if ended, ok := obj.(*runtimev1alpha1.VolumeAttachment); ok && (!ended.DeletionTimestamp.IsZero() || len(runtimev1alpha1.ReleaseStatements(ended.Annotations)) > 0) {
+			return r.laterGrants(ctx, ended)
+		}
+		return nil
+	})
 	if r.inCell {
 		return ctrl.NewControllerManagedBy(mgr).
 			Named("volumeprovider-grant").
 			For(&runtimev1alpha1.VolumeAttachment{}).
+			Watches(&runtimev1alpha1.VolumeAttachment{}, endToLater).
 			WithOptions(controller.Options{RateLimiter: cellconn.Backoff(r.resync)}).
 			Complete(r)
 	}
@@ -543,10 +560,27 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("volumeprovider-grant").
 		For(&runtimev1alpha1.VolumeAttachment{}).
+		Watches(&runtimev1alpha1.VolumeAttachment{}, endToLater).
 		Watches(&storagev1alpha1.Volume{}, volumeToGrants).
 		Watches(&storagev1alpha1.VolumeClass{}, classToGrants).
 		Watches(&storagev1alpha1.VolumePool{}, poolToGrants).
 		Complete(r)
+}
+
+// laterGrants are the grants of ended's volume with a later epoch.
+func (r *grantReconciler) laterGrants(ctx context.Context, ended *runtimev1alpha1.VolumeAttachment) []reconcile.Request {
+	grants := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, grants, client.InNamespace(ended.Namespace),
+		client.MatchingLabels{storagev1alpha1.LabelVolumeUID: ended.Labels[storagev1alpha1.LabelVolumeUID]}); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range grants.Items {
+		if g := &grants.Items[i]; g.Spec.Epoch > ended.Spec.Epoch {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(g)})
+		}
+	}
+	return reqs
 }
 
 // foreignFinalizers reports whether a finalizer other than the

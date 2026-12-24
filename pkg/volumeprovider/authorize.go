@@ -17,6 +17,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
@@ -87,6 +88,10 @@ func RefusalReason(err error) string {
 		return runtimev1alpha1.ReasonBindingRevisionConflict
 	case eristatus.ReasonPreviousBindingNotRevoked:
 		return runtimev1alpha1.ReasonPreviousBindingNotRevoked
+	case eristatus.ReasonReleaseRequired:
+		return runtimev1alpha1.ReasonReleaseRequired
+	case eristatus.ReasonReleaseUnsure:
+		return runtimev1alpha1.ReasonReleaseUnsure
 	}
 	switch o := computelet.Classify(err); o {
 	case computelet.Superseded, computelet.Conflict, computelet.Invalid:
@@ -117,10 +122,16 @@ func refusedForGood(va *runtimev1alpha1.VolumeAttachment) bool {
 // credential, a provider that restarted included, and a refusal is lifted
 // once its cause is gone. Without a definitive answer va keeps what it
 // shows for that binding, and the error is retried.
+//
+// In a cell the host has to hold the grant first, as only then it says that it
+// let go. In central the binding is recorded no earlier (the broker's volumeBinding).
 func (r *grantReconciler) authorize(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (authorization, error) {
 	kept := keptAuthorization(va)
 	if va.Status.HostBinding == nil || refusedForGood(va) {
 		return kept, nil
+	}
+	if r.inCell && !binding.HeldFor(va, va.Status.HostBinding.HostRef) {
+		return kept, nil // the label enqueues the grant
 	}
 	addresses, err := r.hostAddresses(ctx, va)
 	switch {

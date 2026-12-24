@@ -89,7 +89,7 @@ type VolumeRuntime struct {
 	wanting, heldExclusions map[string]bool
 	// outcomes is what the hosts said of the attachments that ended.
 	outcomes map[string]corev1alpha1.ReleaseOutcome
-	// unpublished are the Unpublish calls' holder_released, by attachment:
+	// unpublished says whether an Unpublish call carried a statement, by attachment:
 	// true once any call carried it.
 	unpublished map[string]bool
 	// roots is NeedStatements; nil without. clients are those that connected,
@@ -429,7 +429,7 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	}
 	for _, id := range gone {
 		f.lift(id, req.GetStatements())
-		f.unpublished[id] = f.unpublished[id] || req.GetHolderReleased()
+		f.unpublished[id] = f.unpublished[id] || len(req.GetStatements()) > 0
 		if vol, epoch, ok := f.live(id); ok && vol == volumeID {
 			delete(f.publications, id)
 			delete(f.authorizations, id)
@@ -757,11 +757,17 @@ func (f *VolumeRuntime) ShowAddressFences() {
 	f.fenced.shown = true
 }
 
-// Unpublished reports whether attachment id was unpublished, and whether
-// any of its Unpublish calls carried holder_released.
-func (f *VolumeRuntime) Unpublished(id string) (unpublished, holderReleased bool) {
+// Unpublished reports whether attachment id was unpublished.
+func (f *VolumeRuntime) Unpublished(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	holderReleased, unpublished = f.unpublished[id]
-	return unpublished, holderReleased
+	_, ok := f.unpublished[id]
+	return ok
+}
+
+// Stated reports whether an Unpublish of attachment id carried a statement.
+func (f *VolumeRuntime) Stated(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unpublished[id]
 }

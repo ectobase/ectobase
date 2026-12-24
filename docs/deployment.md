@@ -307,6 +307,14 @@ read again for every statement. When you replace a cell's CA, let the file hold
 both until every plugin has its new certificate. Without the CA, no volume on
 the cell's hosts is released, and each move waits.
 
+A live migration does not wait without end: its guest is paused. If the source's
+host has not let go of a volume within `--handover-deadline` of
+`ectobase-volumeprovider` (5s), or says that acknowledged writes may be missing,
+the provider fences the source's epochs and then connects the target. The
+deadline only sets how long the guest may stay paused; the target is never
+connected before the source is released or fenced. An offline move, which has no
+paused guest, waits and fences nothing.
+
 ### The cell's processes
 
 A cell runs three controller processes, each its own Deployment under its

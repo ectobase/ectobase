@@ -201,7 +201,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	}
 	h.grants = &grantReconciler{
 		Client: c, reader: c, pool: testPool, reachableFrom: metav1.LabelSelector{}, resync: DefaultResyncInterval,
-		callTimeout: DefaultCallTimeout, eps: eps, volumes: backend,
+		callTimeout: DefaultCallTimeout, handoverDeadline: DefaultHandoverDeadline, eps: eps, volumes: backend,
 	}
 	return h
 }
