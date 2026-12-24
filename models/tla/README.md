@@ -146,8 +146,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | pass | 668,544 | 2 min |
 | `HostRejoinThree` | full | three attachments, commands repeated; safety | pass | 19,093,826 | 4 min 27 s |
 | `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 19,093,826 | 4 min 22 s |
-| `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the end of the generation, the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 40,258 | 5 s |
-| `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 40,258 | 2 s |
+| `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the end of the generation (ordered, or because a provider refuses it), the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 176,912 | 22 s |
+| `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 176,912 | 2 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step,656 | 3 s |
 | `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 169,886 | 3 s |
 | `Delegation` | quick | two assignments, each delegated or undelegated, in either cell; every message delayed and repeated, partial delegation and partial revocation | pass | 147,521 | 6 s |
@@ -264,10 +264,10 @@ name the property; the table names the one the configuration checks.
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
-| `blindHostWrites`: the hostwatch writes Lost, its end or the clearing without the version of the Host it decided on | contracts 13.17 | `HostLost` | `LostSerialized` fails (a deposed leader declares a host lost that is back) |
+| `blindHostWrites`: the hostwatch writes Lost, its end or the clearing without the version of the Host it decided on | contracts 13.17 | `HostLost` | `EndedHasReason` fails (the late end of a deposed leader lands on a host that is back) |
 | `leaseFirst`: the marker goes from the Lease before Lost goes from the Host | contracts 13.17 | `HostLost` | `LostStaysLost` fails |
 | `completesReturned`: the next leader completes a declaration although the host returned from it | contracts 13.17 | `HostLost` | `LostSerialized` fails |
-| `clearsEnded`: Lost is cleared although the generation has ended | contracts 13.17 | `HostLost` | `EndedIsLost` fails |
+| `clearsEnded`: Lost is cleared although the generation has ended | contracts 13.17 | `HostLost` | `EndedHasReason` fails |
 | `resolveWithoutGuarantee`, `releaseWithoutGuarantee`: a repeat, or a detach, resolves the entry without the provider's promise | [af] §4.19 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails |
 | `noTombstone`: the provider promises safe retry and keeps no tombstone | identity.proto `safe-retry` | `MCJournalResolution` | `NoUnaccountedDevice` fails |
 | `rebootResolves`: the reboot alone settles an uncertain attach | contracts 13.17 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails (the plugin takes up a call that it kept on disk) |
@@ -705,7 +705,7 @@ fails over and may leave one write on its way.
 | `MarkedNeverRenewed` | a marked Lease is never renewed: its incarnation's sessions are never live again (B7.4b.17's deviation: a restarted session of the same incarnation is refused too) |
 | `LostStaysLost` | a Lost incarnation has not renewed since the Lease state Lost was decided on |
 | `DeadHostDeclaredLost` (liveness) | a host that stops renewing while it holds its incarnation's Lease is declared Lost or recreated, also across a failover between the marker and the Lost write |
-| `EndedIsLost` | only a lost host's generation ends, and Lost goes only once the host has another one |
+| `EndedHasReason` | a generation ends only while its host is lost or a provider refuses it, and Lost goes only once the host has another one |
 | `ReturnedComesBack` (liveness) | a host that asked to come back may renew again, or its generation ended |
 
 **Result.** With the marker (`HostLost`), every property holds. Without it
@@ -718,6 +718,10 @@ The host asks for it by echoing the marker of this very loss. So a leader that f
 marked Lease and no Lost can tell a declaration that it has to complete from a return
 that it has to complete. Every write of the hostwatch on the Host needs the version it
 decided on (`blindHostWrites`): today Lost is applied with the UID alone.
+
+A provider may have ended the generation without a word of the cell (`Refuse`: central fenced
+the whole cell, or the cell was restored). The hostwatch then writes the end also for a host
+that is not Lost, so there is one writer and one word that the host acts on.
 
 ### Delegation to a cell (`Delegation.tla`, `SubjectRecord.tla`, `CellAnswers.tla`)
 

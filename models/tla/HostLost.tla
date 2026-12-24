@@ -55,6 +55,7 @@ VARIABLES
     lost,       \* Host status: Lost=True
     lostRv,     \* status.lostLeaseResourceVersion of the admitted Lost
     over,       \* the Host says that its present generation has ended
+    refused,    \* a provider refuses its present generation as ended
     echo,       \* the marker the host echoes on its Host (its at; 0: none)
     stale,      \* of "cm" and "fly": decided on a version of the Host that is gone
     holder,     \* host Lease spec.holderIdentity: [u, s] (u = 0: no Lease yet)
@@ -67,7 +68,7 @@ VARIABLES
     crashes,    \* failovers left
     skew        \* history: a write of the hostwatch landed on what it must not
 
-hostobj == <<uid, lost, lostRv, over, echo>>
+hostobj == <<uid, lost, lostRv, over, refused, echo>>
 lease == <<holder, rv, marker, renewedAt>>
 vars == <<hostobj, stale, lease, dead, cm, fly, crashes, skew>>
 
@@ -76,7 +77,7 @@ Marked(u) == marker # NoMarker /\ marker.u = u
 Mut(x) == Mutation = x
 
 Init ==
-    /\ uid = 1 /\ lost = FALSE /\ lostRv = 0 /\ over = FALSE /\ echo = 0 /\ stale = {}
+    /\ uid = 1 /\ lost = FALSE /\ lostRv = 0 /\ over = FALSE /\ refused = FALSE /\ echo = 0 /\ stale = {}
     /\ holder = [u |-> 1, s |-> 1] /\ rv = 1
     /\ marker = NoMarker
     /\ renewedAt = [u \in UIDs |-> IF u = 1 THEN 1 ELSE 0]
@@ -102,10 +103,12 @@ Restart ==
     /\ UNCHANGED <<hostobj, stale, marker, dead, cm, fly, crashes, skew>>
 
 \* Its renewal is refused: it echoes the marker. If its generation has ended,
-\* it let go of everything first, and takes a new name in the same write.
+\* lost or not, it let go of everything first, and takes a new name in the same
+\* write.
 Return ==
-    /\ ~dead /\ Marked(uid) /\ rv < MaxRv /\ (echo # marker.at \/ over)
-    /\ echo' = marker.at /\ over' = FALSE /\ stale' = {"cm", "fly"}
+    /\ ~dead /\ rv < MaxRv /\ (over \/ (Marked(uid) /\ echo # marker.at))
+    /\ echo' = IF Marked(uid) THEN marker.at ELSE echo
+    /\ over' = FALSE /\ refused' = (refused /\ ~over) /\ stale' = {"cm", "fly"}
     /\ UNCHANGED <<uid, lost, lostRv, lease, dead, cm, fly, crashes, skew>>
 
 \* The computelet stops renewing for good (the host died or hangs).
@@ -117,7 +120,7 @@ Die ==
 \* A cell admin deletes and recreates the Host: a new object, never Lost.
 RecreateHost ==
     /\ Recreate /\ uid = 1
-    /\ uid' = 2 /\ lost' = FALSE /\ lostRv' = 0 /\ over' = FALSE /\ echo' = 0 /\ stale' = {"cm", "fly"}
+    /\ uid' = 2 /\ lost' = FALSE /\ lostRv' = 0 /\ over' = FALSE /\ refused' = FALSE /\ echo' = 0 /\ stale' = {"cm", "fly"}
     /\ dead' = FALSE
     /\ UNCHANGED <<lease, cm, fly, crashes, skew>>
 
@@ -173,9 +176,15 @@ AdmitRead ==
        ELSE cm' = Idle
     /\ UNCHANGED <<hostobj, stale, lease, dead, fly, crashes, skew>>
 
-\* Somebody ordered the end of a lost host's generation.
+\* A provider ended the generation without a word of this cell: central fenced the
+\* whole cell, or the cell was restored.
+Refuse ==
+    /\ ~refused /\ refused' = TRUE
+    /\ UNCHANGED <<uid, lost, lostRv, over, echo, stale, lease, dead, cm, fly, crashes, skew>>
+
+\* Somebody ordered the end of a lost host's generation, or a provider refuses it.
 DecideEnd ==
-    /\ cm.st = "idle" /\ lost /\ ~over
+    /\ cm.st = "idle" /\ (lost \/ refused) /\ ~over
     /\ cm' = [st |-> "ending", b |-> 0, u |-> uid]
     /\ stale' = stale \ {"cm"} /\ UNCHANGED <<hostobj, lease, dead, fly, crashes, skew>>
 \* The host returned from this loss, under a generation that has not ended.
@@ -199,7 +208,7 @@ Land(w, old) ==
             /\ IF rv = w.b THEN marker' = NoMarker /\ rv' = rv + 1 ELSE UNCHANGED <<marker, rv>>
        ELSE /\ UNCHANGED <<marker, rv>>
             /\ IF ~ok THEN UNCHANGED <<hostobj, stale, skew>>
-               ELSE /\ UNCHANGED <<uid, echo>> /\ stale' = {"cm", "fly"}
+               ELSE /\ UNCHANGED <<uid, refused, echo>> /\ stale' = {"cm", "fly"}
                     /\ lost' = (IF w.st = "admitted" THEN TRUE ELSE IF w.st = "clearing" THEN FALSE ELSE lost)
                     /\ lostRv' = IF w.st = "admitted" THEN w.b ELSE lostRv
                     /\ over' = (over \/ w.st = "ending")
@@ -224,7 +233,7 @@ Crash ==
 Next ==
     \/ Renew \/ Restart \/ Return \/ Die \/ RecreateHost \/ TakeOver
     \/ Observe \/ Mark \/ AdmitRead \/ Commit \/ Crash \/ LandLate
-    \/ DecideEnd \/ DecideClear \/ DecideDrop
+    \/ Refuse \/ DecideEnd \/ DecideClear \/ DecideDrop
 
 \* Orders to end a generation and to clear a loss compete: neither starves.
 Fairness ==
@@ -252,9 +261,9 @@ MarkedNeverRenewed == marker # NoMarker => renewedAt[marker.u] < marker.at
 \* A Lost incarnation has not renewed since the Lease state Lost was decided on.
 LostStaysLost == lost => renewedAt[uid] <= lostRv
 
-\* Only a lost host's generation ends, and Lost goes only once the host has
-\* another one.
-EndedIsLost == over => lost
+\* A generation ends only while its host is lost or a provider refuses it, and Lost
+\* goes only once the host has another one.
+EndedHasReason == over => lost \/ refused
 
 \* A host that stops renewing while holding its incarnation's Lease is
 \* declared Lost (or recreated), also across failovers between the marker
