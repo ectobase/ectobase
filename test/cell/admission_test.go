@@ -71,13 +71,12 @@ var _ = Describe("the hypervisor admission on a cell", func() {
 	It("refuses a host's change of a VolumeAttachment's context, authorization or status (§8.2)", func(ctx SpecContext) {
 		inst := bindInstance(ctx, ns, "web.e1", "a")
 		va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1.root",
-			Labels:      map[string]string{runtimev1alpha1.LabelHost: "a"},
-			Annotations: testenv.HostUIDAnnotation(inst),
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance",
 				Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}},
 			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
 				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
 		Expect(admin.Create(ctx, va)).To(Succeed())
+		Expect(testenv.LabelVolume(ctx, admin, va, *inst.Spec.HostRef)).To(Succeed())
 		va.Status.Context = []byte("ceph connection")
 		va.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: *inst.Spec.HostRef, Credential: []byte("ceph key")}
 		Expect(admin.Status().Update(ctx, va)).To(Succeed())
