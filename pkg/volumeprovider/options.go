@@ -25,6 +25,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/informer"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -173,7 +174,7 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		LeaderElectionID:              o.electionID(),
 		LeaderElectionNamespace:       o.LeaderElectionNamespace,
 		LeaderElectionReleaseOnCancel: true,
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+		Cache: cache.Options{NewInformer: informer.Of("central"), ByObject: map[client.Object]cache.ByObject{
 			&storagev1alpha1.Volume{}:           {Label: onPool},
 			&runtimev1alpha1.VolumeAttachment{}: {Label: onPool},
 			// The pool's reports, which central labels with it (design §4.26).

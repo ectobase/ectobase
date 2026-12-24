@@ -27,18 +27,19 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/election"
+	"github.com/ectobase/ectobase/internal/informer"
 )
 
 // ManagerOptions are the options of the manager of one cell's connection, on
-// the configuration cfg: no metrics address, which the managers of a process
-// would share, and the Leases in the cell's election namespace. electionID is
-// the name of the leader-election Lease, or "" for no election. byObject
-// selects what is cached, as the cell's API allows it.
+// the configuration cfg to the cell named cell: no metrics address, which the
+// managers of a process would share, and the Leases in the cell's election
+// namespace. electionID is the name of the leader-election Lease, or "" for no
+// election. byObject selects what is cached, as the cell's API allows it.
 //
 // A request that is not a watch times out within half the renew deadline, so
 // that a slow API costs a reconcile and never holds it, and a deposed leader's
 // write is not sent long after it lost the lead.
-func ManagerOptions(cfg *rest.Config, electionID string, byObject map[client.Object]cache.ByObject) (ctrl.Options, error) {
+func ManagerOptions(cfg *rest.Config, cell, electionID string, byObject map[client.Object]cache.ByObject) (ctrl.Options, error) {
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), runtimev1alpha1.AddToScheme(scheme)); err != nil {
 		return ctrl.Options{}, err
@@ -49,7 +50,7 @@ func ManagerOptions(cfg *rest.Config, electionID string, byObject map[client.Obj
 		Controller:              config.Controller{SkipNameValidation: ptr.To(true)},
 		RenewDeadline:           ptr.To(election.RenewDeadline),
 		GracefulShutdownTimeout: ptr.To(gracefulShutdown),
-		Cache:                   cache.Options{ByObject: byObject},
+		Cache:                   cache.Options{NewInformer: informer.Of("cell/" + cell), ByObject: byObject},
 		NewClient: func(cfg *rest.Config, options client.Options) (client.Client, error) {
 			cfg = rest.CopyConfig(cfg)
 			cfg.Timeout = election.RenewDeadline / 2

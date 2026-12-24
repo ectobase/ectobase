@@ -24,6 +24,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
+	"github.com/ectobase/ectobase/internal/informer"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
@@ -175,7 +176,7 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		LeaderElectionID:              o.electionID(),
 		LeaderElectionNamespace:       o.LeaderElectionNamespace,
 		LeaderElectionReleaseOnCancel: true,
-		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+		Cache: cache.Options{NewInformer: informer.Of("central"), ByObject: map[client.Object]cache.ByObject{
 			&runtimev1alpha1.NetworkAttachment{}: {Label: ofPlugin},
 			// The plugin's reports, which central labels with it (design §4.26).
 			&runtimev1alpha1.HostProviderStatus{}: {Label: ofPlugin},

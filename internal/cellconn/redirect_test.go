@@ -52,9 +52,12 @@ func TestNoRedirects(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				o, err := cellconn.ManagerOptions(cfg, "lead", nil)
+				o, err := cellconn.ManagerOptions(cfg, "a", "lead", nil)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if o.Cache.NewInformer == nil {
+					t.Error("the informers are client-go's, which may wait a minute after an outage")
 				}
 				mapper := apimeta.NewDefaultRESTMapper(nil)
 				mapper.Add(coordinationv1.SchemeGroupVersion.WithKind("Lease"), apimeta.RESTScopeNamespace)

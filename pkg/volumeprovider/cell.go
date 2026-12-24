@@ -37,7 +37,7 @@ func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *end
 	if opts.DisableLeaderElection {
 		electionID = ""
 	}
-	o, err := cellconn.ManagerOptions(cfg, electionID, map[client.Object]cache.ByObject{
+	o, err := cellconn.ManagerOptions(cfg, cell.Name, electionID, map[client.Object]cache.ByObject{
 		// The one list the cell allows.
 		&runtimev1alpha1.VolumeAttachment{}: {Label: labels.SelectorFromSet(labels.Set{storagev1alpha1.LabelVolumePool: opts.Pool})},
 	})

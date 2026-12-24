@@ -10,6 +10,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -43,6 +44,9 @@ func TestOptionsComplete(t *testing.T) {
 	}
 	if DefaultResyncInterval != 10*time.Second || DefaultCallTimeout != 30*time.Second {
 		t.Errorf("default resync %v, call timeout %v", DefaultResyncInterval, DefaultCallTimeout)
+	}
+	if o.managerOptions(runtime.NewScheme()).Cache.NewInformer == nil {
+		t.Error("the informers are client-go's, which may wait a minute after an outage")
 	}
 
 	for name, tc := range map[string]struct {

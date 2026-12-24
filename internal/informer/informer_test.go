@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package broker
+package informer
 
 import (
 	"context"
@@ -62,9 +62,9 @@ func (c *outage) Watch(o metav1.ListOptions) (watch.Interface, error) {
 	return c.WatchWithContext(context.Background(), o)
 }
 
-// TestCentralInformerComesBackSoon: however long central was away, the informer
+// TestInformerComesBackSoon: however long central was away, the informer
 // watches it again within 10 s, and asks at most about once in 5 s meanwhile.
-func TestCentralInformerComesBackSoon(t *testing.T) {
+func TestInformerComesBackSoon(t *testing.T) {
 	for name, err := range map[string]error{
 		"nobody listens":        syscall.ECONNREFUSED,
 		"the network is cut":    context.DeadlineExceeded,
@@ -76,7 +76,7 @@ func TestCentralInformerComesBackSoon(t *testing.T) {
 					central := &outage{err: err}
 					ctx, stop := context.WithCancel(t.Context())
 					defer stop()
-					informer := newCentralInformer(central, &runtimev1alpha1.MachineInstance{}, 0, toolscache.Indexers{})
+					informer := Of("central")(central, &runtimev1alpha1.MachineInstance{}, 0, toolscache.Indexers{})
 					// The default one waits by the wall clock, which is far ahead of the test's.
 					if err := informer.SetWatchErrorHandler(func(*toolscache.Reflector, error) {}); err != nil {
 						t.Fatal(err)
@@ -109,28 +109,28 @@ func TestCentralInformerComesBackSoon(t *testing.T) {
 	}
 }
 
-// TestCentralInformerHeedsAnswers: what central itself answers is not repeated at
+// TestInformerHeedsAnswers: what central itself answers is not repeated at
 // this pace, an overloaded central's "too many requests" least of all.
-func TestCentralInformerHeedsAnswers(t *testing.T) {
+func TestInformerHeedsAnswers(t *testing.T) {
 	for _, err := range []error{apierrors.NewTooManyRequests("busy", 1), apierrors.NewForbidden(runtimev1alpha1.Resource("machineinstances"), "", nil), apierrors.NewResourceExpired("old")} {
 		calls := 0
-		_, got := untilAnswered(t.Context(), func() (int, error) { calls++; return 0, err })
+		_, got := untilAnswered(t.Context(), "central", func() (int, error) { calls++; return 0, err })
 		if got != err || calls != 1 {
 			t.Errorf("%v after %d calls, want %v after one", got, calls, err)
 		}
 	}
 }
 
-// TestCentralsSilenceIsLogged: the first failure is logged at once and the return
+// TestSilenceIsLogged: the first failure is logged at once and the return
 // when it happens, and nothing between them.
-func TestCentralsSilenceIsLogged(t *testing.T) {
+func TestSilenceIsLogged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logged []string
 		start := time.Now()
 		ctx := ctrl.LoggerInto(t.Context(), funcr.New(func(_, args string) {
 			logged = append(logged, time.Since(start).Round(time.Second).String()+" "+args)
 		}, funcr.Options{}))
-		if _, err := untilAnswered(ctx, func() (int, error) {
+		if _, err := untilAnswered(ctx, "central", func() (int, error) {
 			if time.Since(start) < time.Minute {
 				return 0, syscall.ECONNREFUSED
 			}

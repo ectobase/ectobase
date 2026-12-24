@@ -19,6 +19,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/informer"
 )
 
 // CentralCacheOptions scopes the central cache to cell, by
@@ -28,7 +29,7 @@ import (
 // in full; the broker caches nothing else.
 func CentralCacheOptions(cell string) cache.Options {
 	onCell := labels.SelectorFromSet(labels.Set{runtimev1alpha1.LabelCell: cell})
-	return cache.Options{NewInformer: newCentralInformer, ByObject: map[client.Object]cache.ByObject{
+	return cache.Options{NewInformer: informer.Of("central"), ByObject: map[client.Object]cache.ByObject{
 		&computev1alpha1.ComputeCell{}:        {Field: fields.OneTermEqualSelector("metadata.name", cell)},
 		&runtimev1alpha1.MachineInstance{}:    {Label: onCell},
 		&runtimev1alpha1.NetworkAttachment{}:  {Label: onCell},

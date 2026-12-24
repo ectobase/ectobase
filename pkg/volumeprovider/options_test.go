@@ -48,6 +48,9 @@ func TestOptionsDefaults(t *testing.T) {
 	if mo.Controller.SkipNameValidation == nil || !*mo.Controller.SkipNameValidation {
 		t.Error("several volumeproviders per process need SkipNameValidation")
 	}
+	if mo.Cache.NewInformer == nil {
+		t.Error("the informers are client-go's, which may wait a minute after an outage")
+	}
 
 	o.DisableLeaderElection = true
 	if o.managerOptions(runtime.NewScheme()).LeaderElection {
