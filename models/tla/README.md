@@ -140,7 +140,7 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
 | `HostRejoinCopies` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; an operator may remove a block; every command ever sent to the backend may take effect again at any later step | pass | 668,544 | 12 s |
-| `HostRejoinCell` | quick | two attachments at two providers; central may fence the whole cell while its host works, and the cell may be restored once | pass | 2,051,886 | 24 s |
+| `HostRejoinCell` | quick | two attachments at two providers; central may fence the whole cell while its host works, and the cell may be restored once | pass | 2,055,888 | 24 s |
 | `HostRejoinLive` | quick | one attachment, and all of this together; liveness | pass | 35,928 | 4 s |
 | `HostRejoinLift` | quick | the design before: the host keeps its name, and its block is lifted at the rejoin | fails (R8) | 17,271 (to the violation) | < 1 s |
 | `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | pass | 668,544 | 2 min |
@@ -685,7 +685,8 @@ Trace (`fenceBeforeEnd`, `ReadyCanWrite`): the host is lost, a Fence is sent, th
 its loss is cleared, the block lands, and every disk of a host that works is gone. So
 either the generation ends (`End`) or the loss is cleared (`ClearLoss`), both as a
 conditional write on the same object, and no Fence of a lost host is made before `End`,
-whoever makes it. Two cases cannot keep to that: central fences a cell that it cannot
+whoever makes it. A lost host may also have taken another name after a reboot. Nobody
+ends the old one then, and the other name is enough for the Fence. Two cases cannot keep to that: central fences a cell that it cannot
 ask (`LoseCell`), and a restored cell forgot the write (`Restore`). There the refusal
 of the provider is the proof (`Refused`): the host lets go of everything, at every
 provider, and takes a new name. It costs one name and does not repeat, because nobody

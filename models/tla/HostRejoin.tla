@@ -127,13 +127,12 @@ End ==
 ClearLoss ==
     /\ st = "lost" /\ gen \notin over /\ gen \in cur /\ st' = "ready"
     /\ UNCHANGED <<gen, over, top, cur, n, of, rec, node, prov, backend, odd>>
-\* A Fence of a lost host, by the cell or by central: only after End, at any time
-\* after it. It covers all that is not of the generation the host works under, and
-\* the record says which generations those are.
+\* A Fence of a lost host, by the cell or by central, at any time once the generation is
+\* over: End, or the Host has another name. So it covers all that is not of the
+\* generation the host works under, and the record says which generations those are.
 Fence ==
     LET ends == gen \in over \/ (Mut("fenceBeforeEnd") /\ st = "lost")
         as == {a \in 1..n \ (settled \cup out) : of[a] # gen \/ ends} IN
-    /\ over # {} \/ ends
     /\ ~ as \subseteq fen /\ fen' = fen \cup as
     /\ Block(IF Mut("fenceByCaller") THEN {<<P(a), gen>> : a \in as} ELSE RecordOf(as))
     /\ UNCHANGED <<host, n, of, rec, node, settled, repl, blk, odd>>
