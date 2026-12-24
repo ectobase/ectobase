@@ -24,6 +24,8 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
@@ -68,6 +70,41 @@ func deleteInstances(ns string) {
 	})
 }
 
+// letGoOfDeleted stands in for the computelets of the suite's hosts, which none
+// of them runs: until the suite ends, it drops the finalizer the scheduler puts
+// on with a binding from every instance and volume grant copy being deleted. A
+// copy that is not deleted stays held until its spec lets go of it.
+func letGoOfDeleted() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			insts, vols := &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}
+			_ = pool.List(ctx, insts)
+			_ = pool.List(ctx, vols)
+			var held []client.Object
+			for i := range insts.Items {
+				held = append(held, &insts.Items[i])
+			}
+			for i := range vols.Items {
+				held = append(held, &vols.Items[i])
+			}
+			for _, obj := range held {
+				if !obj.GetDeletionTimestamp().IsZero() && binding.Holds(obj) {
+					// A failure is tried again with the next list.
+					_ = applyutil.DropFinalizer(ctx, pool, pool, obj, runtimev1alpha1.FinalizerComputelet)
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	DeferCleanup(func() { cancel(); <-done })
+}
+
 // probes is the address of the suite scheduler's health probes.
 var probes string
 
@@ -88,6 +125,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	// The suite runs no broker: the cell holds execution authority
 	// throughout, but where a spec takes it away.
 	cell.GrantAuthority(ctx)
+	letGoOfDeleted()
 
 	// The host scheduler runs as the cell scheduler (cell-controllers spec
 	// §5.1), assembled as cmd/ectobase-cell-scheduler assembles it: with its

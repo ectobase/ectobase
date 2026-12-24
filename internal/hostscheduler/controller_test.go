@@ -765,6 +765,16 @@ var _ = Describe("host scheduler", func() {
 			reconcile.Request{NamespacedName: key("ready")}))
 	})
 
+	// letGo drops the computelet's finalizer from the instance name, which the
+	// scheduler put on with its binding, as its host's computelet does once it
+	// released everything.
+	letGo := func(name string) {
+		GinkgoHelper()
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
+		Expect(applyutil.DropFinalizer(ctx, pool, pool, inst, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+	}
+
 	// rejectAs reports, as host's computelet would after its release, that host
 	// cannot fit the instance name: status.host and Ready=False/NoFit at the
 	// copy's current generation.
@@ -793,6 +803,7 @@ var _ = Describe("host scheduler", func() {
 
 		By("its computelet rejecting it, having released everything")
 		rejectAs(a, "web")
+		letGo("web")
 		Eventually(hostOf).WithArguments("web").Should(Equal(b))
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
@@ -809,6 +820,7 @@ var _ = Describe("host scheduler", func() {
 
 		By("b rejecting it too: no host is left, and it waits")
 		rejectAs(b, "web")
+		letGo("web")
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonRejected), "every host rejected it: the operator is told")
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
@@ -1047,11 +1059,12 @@ var _ = Describe("host scheduler", func() {
 				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
 		}
 		Expect(pool.Create(ctx, late)).To(Succeed())
-		Eventually(func() string {
+		Eventually(func(g Gomega) {
 			va := &runtimev1alpha1.VolumeAttachment{}
-			Expect(pool.Get(ctx, key(late.Name), va)).To(Succeed())
-			return va.Labels[runtimev1alpha1.LabelHost]
-		}).Should(Equal(h))
+			g.Expect(pool.Get(ctx, key(late.Name), va)).To(Succeed())
+			g.Expect(va.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h))
+			g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet), "held for its host in the same write")
+		}).Should(Succeed())
 
 		By("a copy that names the instance but is controlled by another UID")
 		stray := &runtimev1alpha1.NetworkAttachment{
@@ -1082,7 +1095,8 @@ var _ = Describe("host scheduler", func() {
 	hold := func(name string, on bool) {
 		Expect(holdOn(&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}}, on)).To(Succeed())
 	}
-	// reject reports, as host's computelet does, that it cannot fit name.
+	// reject reports, as host's computelet does, that it cannot fit name, and
+	// lets go of the instance.
 	reject := func(name, host string) {
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(pool.Get(ctx, key(name), inst)).To(Succeed())
@@ -1091,6 +1105,7 @@ var _ = Describe("host scheduler", func() {
 			WithMessage("no room").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
 		Expect(pool.Status().Apply(ctx, runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(status),
 			client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+		letGo(name)
 	}
 
 	It("never labels a grant copy for a binding a stale cache still shows (the binding invariant)", func() {
@@ -1113,6 +1128,41 @@ var _ = Describe("host scheduler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Consistently(labelOf).WithArguments(na.Name).WithTimeout(time.Second).Should(BeEmpty(),
 			"a label is set only while its owner is bound to that host")
+	})
+
+	It("lets go of a volume grant copy whose instance went while it was labelled, and of no other", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		inst := newInstance("web", "1", "1Gi")
+		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+		volume := func(name string) *runtimev1alpha1.VolumeAttachment {
+			va := &runtimev1alpha1.VolumeAttachment{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
+				}}},
+				Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
+					Volume: name, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+			}
+			Expect(pool.Create(ctx, va)).To(Succeed())
+			return va
+		}
+		held := func(va *runtimev1alpha1.VolumeAttachment) func(Gomega) bool {
+			return func(g Gomega) bool {
+				got := &runtimev1alpha1.VolumeAttachment{}
+				g.Expect(pool.Get(ctx, client.ObjectKeyFromObject(va), got)).To(Succeed())
+				return slices.Contains(got.Finalizers, runtimev1alpha1.FinalizerComputelet)
+			}
+		}
+		root := volume("root")
+		Eventually(held(root)).Should(BeTrue())
+		Consistently(held(root)).WithTimeout(time.Second).Should(BeTrue(), "its instance is there: only its host lets go of it")
+
+		By("the instance's host letting go of it, and the instance going, before the label's write lands")
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("web"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Eventually(held(root)).Should(BeFalse())
 	})
 
 	It("rebinds a rejected instance only once no hold remains on it or its grant copies (§4.4 Released)", func() {
@@ -1318,6 +1368,7 @@ var _ = Describe("host scheduler", func() {
 		By("the operator deleting the Host, and the hostwatch dropping the computelet's holds")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
 		hold(na.Name, false)
+		letGo("web")
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(Equal(h))
 		Expect(labelOf(na.Name)).To(Equal(h))
 	})

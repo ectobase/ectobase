@@ -582,9 +582,19 @@ func bindEntry(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machi
 // (added if missing), whose slot is added to the instance's entry
 // (GrowNICs); only then is it labelled, with its host-uid annotation, as
 // the scheduler labels a grant once its slot is held (G-label, design
-// §4.5). Any other grant copy is created as given (a volume grant needs no
-// slot). obj is updated from the answers.
+// §4.5). A VolumeAttachment labelled for a host needs no slot: it is created
+// unlabelled, and then labelled and held (LabelVolume). Any other grant copy is created as
+// given. obj is updated from the answers.
 func CreateGrant(ctx context.Context, c client.Client, obj client.Object) error {
+	if va, ok := obj.(*runtimev1alpha1.VolumeAttachment); ok && va.Labels[runtimev1alpha1.LabelHost] != "" {
+		host := runtimev1alpha1.HostReference{Name: va.Labels[runtimev1alpha1.LabelHost], UID: types.UID(va.Annotations[runtimev1alpha1.AnnotationHostUID])}
+		delete(va.Labels, runtimev1alpha1.LabelHost)
+		delete(va.Annotations, runtimev1alpha1.AnnotationHostUID)
+		if err := c.Create(ctx, va); err != nil {
+			return err
+		}
+		return LabelVolume(ctx, c, va, host)
+	}
 	na, ok := obj.(*runtimev1alpha1.NetworkAttachment)
 	host := ""
 	if ok {
@@ -622,6 +632,20 @@ func CreateGrant(ctx context.Context, c client.Client, obj client.Object) error 
 		}
 		return c.Update(ctx, na)
 	})
+}
+
+// LabelVolume labels the volume grant copy va for host and holds it for it with
+// the computelet's finalizer, in one write, as the host scheduler does once va's
+// instance is bound there. va is updated from the answer.
+func LabelVolume(ctx context.Context, c client.Client, va *runtimev1alpha1.VolumeAttachment, host runtimev1alpha1.HostReference) error {
+	label := runtimeac.VolumeAttachment(va.Name, va.Namespace).WithUID(va.UID).
+		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host.Name}).
+		WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(host.UID)}).
+		WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+	if err := c.Apply(ctx, label, client.FieldOwner("ectobase-host-binding"), client.ForceOwnership); err != nil {
+		return fmt.Errorf("labelling volume grant copy %s for host %s: %w", va.Name, host.Name, err)
+	}
+	return c.Get(ctx, client.ObjectKeyFromObject(va), va)
 }
 
 // Release removes inst's entry from host's record, as the scheduler's

@@ -125,9 +125,8 @@ var _ = Describe("hostwatch", func() {
 			},
 		}
 		Expect(testenv.CreateGrant(ctx, pool, na)).To(Succeed())
-		Expect(pool.Create(ctx, va)).To(Succeed())
+		Expect(testenv.CreateGrant(ctx, pool, va)).To(Succeed()) // held with its label
 		hold(na)
-		hold(va)
 		return na, va
 	}
 

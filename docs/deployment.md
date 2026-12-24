@@ -331,7 +331,9 @@ mounted at `/etc/ectobase/cell`:
 The cell's permission matrix and field ownership (spec §5.3, §5.4) give
 each identity only its own writes: the broker delivers copies unbound and
 never binds; only the cell scheduler binds (spec.hostRef, the host label,
-`HostScheduled`); only the cell controller manager declares a host Lost,
+`HostScheduled`). With the binding of an instance copy, and with the host label
+of a volume grant's copy, it puts on the computelet's finalizer: from then on
+the copy goes only once that host let go of it, also if it never took it. Only the cell controller manager declares a host Lost,
 asks for recovery with reason `HostLost` or migration with reason
 `Drain`, and releases the holds of a deleted Host's copies.
 

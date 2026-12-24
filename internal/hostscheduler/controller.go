@@ -34,6 +34,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/cellconfig"
@@ -106,8 +107,15 @@ const classifyWait = time.Second
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	inst := &runtimev1alpha1.MachineInstance{}
-	if err := r.Get(ctx, req.NamespacedName, inst); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+	err := r.Get(ctx, req.NamespacedName, inst)
+	if client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.letGoOrphans(ctx, req.NamespacedName, inst.UID); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err != nil { // gone
+		return ctrl.Result{}, nil
 	}
 	if !inst.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
@@ -739,6 +747,9 @@ func PluginUsageOf(records map[string]*runtimev1alpha1.HostAllocation) map[strin
 // replaces another one a stale read did not show: spec.hostRef changes only
 // from unset to a host (bind) and from a host to unset (unbind), never from
 // one host to another (the binding invariant, plan B, Deviations, Phase 4).
+// The same write holds inst for the host with the computelet's finalizer: a
+// bound instance ends only once its host let go, also of what it never took (see
+// hostLabel), and the host sees the grants through it.
 // The broker's spec apply never includes hostRef (InstanceReplica clears
 // it: central refuses one, and placement is this scheduler's alone), so the
 // two field managers never conflict over it.
@@ -747,6 +758,7 @@ func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInst
 		WithUID(inst.UID).
 		WithResourceVersion(inst.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host.Name}).
+		WithFinalizers(runtimev1alpha1.FinalizerComputelet).
 		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host.Name).WithUID(host.UID)))
 	if err := r.Apply(ctx, binding, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("binding instance to host %s (%s): %w", host.Name, host.UID, err)
@@ -792,7 +804,9 @@ func controlledBy(obj metav1.Object, uid types.UID) bool {
 
 // hostLabel is the binding controller's apply on grant g: the host label set
 // to host's name and the host-uid annotation to its UID, in one write,
-// guarded by g's UID.
+// guarded by g's UID. A volume grant is held for the host in the same write, with
+// the computelet's finalizer: its backend may wait for that host's word that it
+// let go, also if the host never staged it (M5 contracts, 13.13.4).
 func hostLabel(g client.Object, host runtimev1alpha1.HostReference) runtime.ApplyConfiguration {
 	labels := map[string]string{runtimev1alpha1.LabelHost: host.Name}
 	annotations := map[string]string{runtimev1alpha1.AnnotationHostUID: string(host.UID)}
@@ -800,7 +814,8 @@ func hostLabel(g client.Object, host runtimev1alpha1.HostReference) runtime.Appl
 	case *runtimev1alpha1.NetworkAttachment:
 		return runtimeac.NetworkAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels).WithAnnotations(annotations)
 	default:
-		return runtimeac.VolumeAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels).WithAnnotations(annotations)
+		return runtimeac.VolumeAttachment(g.GetName(), g.GetNamespace()).WithUID(g.GetUID()).WithLabels(labels).WithAnnotations(annotations).
+			WithFinalizers(runtimev1alpha1.FinalizerComputelet)
 	}
 }
 
@@ -851,6 +866,9 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 		if g.GetLabels()[runtimev1alpha1.LabelHost] == host.Name && g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(host.UID) {
 			continue
 		}
+		if _, ok := g.(*runtimev1alpha1.VolumeAttachment); ok && !g.GetDeletionTimestamp().IsZero() {
+			continue // it takes no finalizer any more, and so no host
+		}
 		if na, ok := g.(*runtimev1alpha1.NetworkAttachment); ok && !slots.Has(na.Name) {
 			// No NIC slot yet (G-label refuses it): growNICs first.
 			continue
@@ -861,6 +879,40 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 		if err := r.Apply(ctx, hostLabel(g, host), client.FieldOwner(BindingFieldManager), client.ForceOwnership); ignoreGone(err) != nil {
 			return fmt.Errorf("labelling grant copy %s with host %s (%s): %w", g.GetName(), host.Name, host.UID, err)
 		}
+	}
+	return nil
+}
+
+// letGoOrphans drops the hold from every volume grant copy of the instance name
+// that is held for a host although its owner, another than the instance current,
+// is gone. The label that puts the hold on may commit after that instance's host
+// released everything it saw and let the instance go (hostLabel): the host sees
+// the copy only through its instance, and never lets go of it.
+//
+// This says nothing to the backend: if a host was authorized for the copy, the
+// backend goes on waiting for that host's statement. A copy of a central grant
+// never was, as the broker records its binding only while the instance of a held
+// copy is bound (the broker's volumeBinding).
+func (r *Reconciler) letGoOrphans(ctx context.Context, name types.NamespacedName, current types.UID) error {
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, vols, client.InNamespace(name.Namespace)); err != nil {
+		return fmt.Errorf("listing volume attachment copies: %w", err)
+	}
+	for i := range vols.Items {
+		va := &vols.Items[i]
+		if va.Spec.InstanceName != name.Name || !binding.Holds(va) || controlledBy(va, current) {
+			continue
+		}
+		live := &runtimev1alpha1.MachineInstance{}
+		if err := r.reader().Get(ctx, name, live); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("reading the instance %s of volume grant copy %s: %w", name.Name, va.Name, err)
+		} else if err == nil && controlledBy(va, live.UID) {
+			continue // the cache is behind; its event brings the next pass
+		}
+		if err := applyutil.DropFinalizer(ctx, r.Client, r.reader(), va, runtimev1alpha1.FinalizerComputelet); err != nil {
+			return fmt.Errorf("letting go of volume grant copy %s, whose instance is gone: %w", va.Name, err)
+		}
+		logf.FromContext(ctx).Info("let go of a volume grant copy whose instance is gone", "grant", va.Name, "host", va.Labels[runtimev1alpha1.LabelHost])
 	}
 	return nil
 }
