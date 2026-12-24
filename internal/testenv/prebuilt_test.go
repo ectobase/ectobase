@@ -65,14 +65,18 @@ func TestCentral(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range []client.ObjectList{&corev1.NamespaceList{}, &computev1alpha1.MachineClassList{}} {
-		events, err := w.Watch(ctx, l)
-		if err != nil {
-			t.Fatal(err)
+	watch := func() {
+		t.Helper()
+		for _, l := range []client.ObjectList{&corev1.NamespaceList{}, &computev1alpha1.MachineClassList{}} {
+			events, err := w.Watch(ctx, l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-events.ResultChan()
+			t.Cleanup(events.Stop)
 		}
-		<-events.ResultChan()
-		defer events.Stop()
 	}
+	watch()
 	for range 2 {
 		start := time.Now()
 		do(c.Stop)
@@ -89,5 +93,15 @@ func TestCentral(t *testing.T) {
 		} else if got.UID != class.UID {
 			t.Error("it lost what it stored")
 		}
+	}
+
+	// The restarts ended the first watches.
+	watch()
+	start := time.Now()
+	if err := program.Cleanup(); err != nil {
+		t.Error(err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the cleanup took %s", took)
 	}
 }

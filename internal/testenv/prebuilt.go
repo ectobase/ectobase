@@ -5,6 +5,7 @@ package testenv
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"strconv"
@@ -90,7 +91,7 @@ func startPrebuilt(scheme *runtime.Scheme, apiServiceDir string) *Central {
 		// A machine that starts several simulators at once is slow.
 		HealthTimeout: time.Minute,
 	}
-	ginkgo.DeferCleanup(func() error { return c.server.Stop() })
+	ginkgo.DeferCleanup(c.stop)
 	c.startServer()
 	keepPort(c.options.Host, c.options.Port)
 	c.Client, err = client.New(c.Config, client.Options{Scheme: scheme})
@@ -112,9 +113,12 @@ func (c *Central) startServer() {
 // central stored. With shutdown-send-retry-after, kube-apiserver gives open
 // watches two seconds to end instead of a minute; the ectobase-apiserver has
 // no such flag, but kube-apiserver is its only client.
-func (c *Central) Stop() {
-	gomega.Expect(c.env.ControlPlane.GetAPIServer().Stop()).To(gomega.Succeed())
-	gomega.Expect(c.server.Stop()).To(gomega.Succeed())
+func (c *Central) Stop() { gomega.Expect(c.stop()).To(gomega.Succeed()) }
+
+// stop is Stop for a cleanup as well. The ectobase-apiserver would wait up to
+// a minute for its watches, which end with kube-apiserver: that one goes first.
+func (c *Central) stop() error {
+	return errors.Join(c.env.ControlPlane.GetAPIServer().Stop(), c.server.Stop())
 }
 
 // Restart starts what Stop stopped, with the same addresses, certificates
