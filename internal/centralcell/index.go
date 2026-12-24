@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/authentication/authenticatorfactory"
 	"k8s.io/apiserver/pkg/server/healthz"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -137,6 +138,21 @@ func fenceReadyz(t *fence.Table) healthz.HealthChecker {
 	return healthz.NamedCheck("central-cell-fence", func(*http.Request) error {
 		if t.Healthy() != nil {
 			return errors.New("the cells' authorization state is not ready")
+		}
+		return nil
+	})
+}
+
+// aggregatorReadyz follows the CA that kube-apiserver's aggregator is authenticated
+// with, which the server reads from the cluster only once it listens (the ConfigMap
+// extension-apiserver-authentication). Without it every caller is anonymous to this
+// replica, and is refused with 403 as if it had lost its rights.
+func aggregatorReadyz(aggregator *authenticatorfactory.RequestHeaderConfig) healthz.HealthChecker {
+	return healthz.NamedCheck("aggregator-ca", func(*http.Request) error {
+		if aggregator != nil {
+			if _, loaded := aggregator.CAContentProvider.VerifyOptions(); !loaded {
+				return errors.New("the CA that the aggregator is authenticated with is not loaded")
+			}
 		}
 		return nil
 	})

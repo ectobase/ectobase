@@ -58,7 +58,7 @@ func (s *Server) Configure(b *apiserver.Builder) *apiserver.Builder {
 			}
 			// /readyz follows the fence: an unready replica drops out of
 			// the Service, and refuses principals retryably meanwhile.
-			c.AddReadyzChecks(fenceReadyz(s.table))
+			c.AddReadyzChecks(fenceReadyz(s.table), aggregatorReadyz(c.Authentication.RequestHeaderConfig))
 			chain := c.BuildHandlerChainFunc
 			c.BuildHandlerChainFunc = func(h http.Handler, conf *genericapiserver.Config) http.Handler {
 				return chain(s.bound.WithConnectionClose(h), conf) // inside authentication: it needs the user

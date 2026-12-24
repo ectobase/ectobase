@@ -101,6 +101,8 @@ var _ = Describe("the central fence, one replica", func() {
 			s, _ := testenv.HTTPStatus(r.Config("probe", "u"), http.MethodGet, "/readyz")
 			return s
 		}, "30s").Should(Equal(http.StatusOK))
+		s, _ := testenv.HTTPStatus(r.Config("probe", "u", "system:masters"), http.MethodGet, "/readyz/aggregator-ca")
+		Expect(s).To(Equal(http.StatusOK), "ready only with the CA its callers are authenticated with")
 		_, err = watchGrants(ctx, a.On(r), a.Name, strconv.FormatUint(before, 10))
 		Expect(apierrors.IsResourceExpired(err) || apierrors.IsGone(err)).To(BeTrue(), "the restarted replica's history starts later: %v", err)
 		w, err = watchGrants(ctx, a.On(r), a.Name, "")
