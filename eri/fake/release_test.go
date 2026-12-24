@@ -54,7 +54,7 @@ func onBothBackends(t *testing.T, test func(t *testing.T, w *releaseWorld, needs
 				w.backend.NeedStatements(cas.Roots)
 			}
 			w.runtime = volumeruntimev1alpha1.NewVolumeRuntimeClient(fake.Serve(t, w.backend.Register))
-			for _, host := range []string{"a", "b"} {
+			for _, host := range []string{"a", "b", "c"} {
 				p := fake.NewVolumePlugin()
 				p.Backend = w.backend
 				if needs {
@@ -251,6 +251,31 @@ func (w *releaseWorld) migrating(volume string) (source, target attachment) {
 	w.t.Helper()
 	w.volume(volume)
 	return w.attach(volume, "a", 1, modeActive), w.attach(volume, "b", 2, modeTarget)
+}
+
+// TestReleaseLostTarget: the target's host is lost before the commit. The target
+// is released without a word of it, and its client, which goes on reading, never
+// writes, also once the next target is promoted.
+func TestReleaseLostTarget(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, _ bool) {
+		source, lost := w.migrating("vol")
+		w.must("Unpublish of the lost target", func() error { return w.unpublish(lost, nil) })
+		if !w.writes(source) || w.writes(lost) {
+			t.Fatalf("the source can write: %v, and the lost target: %v", w.writes(source), w.writes(lost))
+		}
+		if err := w.promote(lost); err == nil {
+			t.Fatal("the lost target is promoted after its release")
+		}
+		next := w.attach("vol", "c", 3, modeTarget)
+		if outcome := w.handover(source, next, w.letsGo(source), false, func() {}); outcome != "Released" {
+			t.Fatalf("the source of the next migration ended %q", outcome)
+		}
+		w.moved(source, next)
+		if w.writes(lost) {
+			t.Fatal("the lost target can write")
+		}
+		w.excluded("vol", 0)
+	})
 }
 
 func TestReleaseLostAnswers(t *testing.T) {

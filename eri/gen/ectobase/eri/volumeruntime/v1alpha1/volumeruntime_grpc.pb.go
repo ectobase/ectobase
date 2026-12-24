@@ -143,7 +143,8 @@ type VolumeRuntimeClient interface {
 	//     The record stands;
 	//   - a newer binding_revision: OK with a new credential, but only once
 	//     the host of the previous one let go (statements, judged as by
-	//     Unpublish) and its credential is revoked. Without the host's word
+	//     Unpublish; its exception for a target does not hold here) and its
+	//     credential is revoked. Without the host's word
 	//     RELEASE_REQUIRED or RELEASE_UNSURE, and nothing changes. While the
 	//     revocation is not done, PREVIOUS_BINDING_NOT_REVOKED: no credential
 	//     is issued, the backend goes on revoking, and the caller repeats the
@@ -153,6 +154,15 @@ type VolumeRuntimeClient interface {
 	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
 	// moves write authority. After Promote, ACTIVE at the same revision and
 	// host is the same authorization, with the same credential.
+	//
+	// What a reader may do. The credential of a MIGRATION_TARGET before its
+	// Promote, and of a read_only attachment, can change nothing of the volume
+	// for anybody else: no data, no size or other metadata, no lock or
+	// reservation, neither taken nor broken. That holds for the credential used
+	// directly, not only through the plugin: whoever has the host has it. The
+	// release of a target without its host's word (Unpublish) rests on this.
+	// The conformance suite cannot use a credential of a backend it does not
+	// know, so each provider proves this with a test of its own.
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
@@ -185,6 +195,17 @@ type VolumeRuntimeClient interface {
 	//     another attachment or a host-wide fence keeps stays. One that is not
 	//     settled ends nothing;
 	//   - never authorized on a host: OK;
+	//   - a MIGRATION_TARGET that was never given the right to write, and that
+	//     the backend never began to give it: OK, with any statement or none. A
+	//     lost target host cannot say anything, and a Fence of the target would
+	//     cut off its source. The backend first records durably that this
+	//     attachment and epoch are over, then deletes the credential, then
+	//     answers. A Promote that comes later is refused, and of one under way
+	//     and this call only one takes effect. A session that is still open may
+	//     go on reading: that harms nobody, as its credential can change
+	//     nothing (AuthorizeHost). A Promote that stopped after it began
+	//     to raise the credential leaves a right behind that nobody can rule out:
+	//     then the next two rules hold. One refused before that began nothing;
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
 	//   - otherwise nothing changes: RELEASE_UNSURE if the valid statement says
@@ -459,7 +480,8 @@ type VolumeRuntimeServer interface {
 	//     The record stands;
 	//   - a newer binding_revision: OK with a new credential, but only once
 	//     the host of the previous one let go (statements, judged as by
-	//     Unpublish) and its credential is revoked. Without the host's word
+	//     Unpublish; its exception for a target does not hold here) and its
+	//     credential is revoked. Without the host's word
 	//     RELEASE_REQUIRED or RELEASE_UNSURE, and nothing changes. While the
 	//     revocation is not done, PREVIOUS_BINDING_NOT_REVOKED: no credential
 	//     is issued, the backend goes on revoking, and the caller repeats the
@@ -469,6 +491,15 @@ type VolumeRuntimeServer interface {
 	// MIGRATION_TARGET, or the reverse, is MODE_CONFLICT. AuthorizeHost never
 	// moves write authority. After Promote, ACTIVE at the same revision and
 	// host is the same authorization, with the same credential.
+	//
+	// What a reader may do. The credential of a MIGRATION_TARGET before its
+	// Promote, and of a read_only attachment, can change nothing of the volume
+	// for anybody else: no data, no size or other metadata, no lock or
+	// reservation, neither taken nor broken. That holds for the credential used
+	// directly, not only through the plugin: whoever has the host has it. The
+	// release of a target without its host's word (Unpublish) rests on this.
+	// The conformance suite cannot use a credential of a backend it does not
+	// know, so each provider proves this with a test of its own.
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
@@ -501,6 +532,17 @@ type VolumeRuntimeServer interface {
 	//     another attachment or a host-wide fence keeps stays. One that is not
 	//     settled ends nothing;
 	//   - never authorized on a host: OK;
+	//   - a MIGRATION_TARGET that was never given the right to write, and that
+	//     the backend never began to give it: OK, with any statement or none. A
+	//     lost target host cannot say anything, and a Fence of the target would
+	//     cut off its source. The backend first records durably that this
+	//     attachment and epoch are over, then deletes the credential, then
+	//     answers. A Promote that comes later is refused, and of one under way
+	//     and this call only one takes effect. A session that is still open may
+	//     go on reading: that harms nobody, as its credential can change
+	//     nothing (AuthorizeHost). A Promote that stopped after it began
+	//     to raise the credential leaves a right behind that nobody can rule out:
+	//     then the next two rules hold. One refused before that began nothing;
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
 	//   - otherwise nothing changes: RELEASE_UNSURE if the valid statement says

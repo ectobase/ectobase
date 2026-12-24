@@ -551,7 +551,8 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 // whose target's host or cell is Lost, and whose source reported no success
 // for the endpoint it was handed, or was never handed one. The volumeprovider
 // then unpublishes the target's MIGRATION_TARGET holder, which the backend
-// tombstones. This is safe without a Fence of the target epoch, which would
+// tombstones. It needs no word of the lost host, as the target never got the right
+// to write (VolumeRuntime.Unpublish). This is safe without a Fence of the target epoch, which would
 // cut the Active source too (a Fence covers every epoch up to its own): the
 // target never received the Machine and was never promoted, the source is
 // Active, and the tombstone keeps the target's holder from ever coming back.

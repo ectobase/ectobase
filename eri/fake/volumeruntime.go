@@ -87,6 +87,9 @@ type VolumeRuntime struct {
 	// (HOST_ADDRESSES_REQUIRED), and heldExclusions the volumes HoldExclusion
 	// names.
 	wanting, heldExclusions map[string]bool
+	// heldPromotions are the attachments HoldPromotion names, and raising those
+	// a Promote began to give the right to write and did not finish.
+	heldPromotions, raising map[string]bool
 	// outcomes is what the hosts said of the attachments that ended.
 	outcomes map[string]corev1alpha1.ReleaseOutcome
 	// unpublished says whether an Unpublish call carried a statement, by attachment:
@@ -165,6 +168,8 @@ func NewVolumeRuntime() *VolumeRuntime {
 		unpublished:    map[string]bool{},
 		wanting:        map[string]bool{},
 		heldExclusions: map[string]bool{},
+		heldPromotions: map[string]bool{},
+		raising:        map[string]bool{},
 		outcomes:       map[string]corev1alpha1.ReleaseOutcome{},
 		sourceSizes:    map[string]int64{},
 		failures:       map[string]importFailure{},
@@ -389,7 +394,7 @@ func (f *VolumeRuntime) publish(req *volumeruntimev1alpha1.PublishRequest) (*vol
 // Unpublish revokes a publication and its credential, and with
 // ends_delegation every one of that delegation. A holder that is not fenced is
 // released by its host's word only, on a backend that needs it
-// (NeedStatements).
+// (NeedStatements), unless it is a target that never got the right to write.
 func (f *VolumeRuntime) Unpublish(_ context.Context, req *volumeruntimev1alpha1.UnpublishRequest) (*volumeruntimev1alpha1.UnpublishResponse, error) {
 	return serve(&f.backendFaults, "Unpublish", req.GetVolumeId(), func() (*volumeruntimev1alpha1.UnpublishResponse, error) { return f.unpublish(req) })
 }
@@ -408,7 +413,7 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	if err != nil {
 		return nil, err
 	}
-	ended := rec.Ended(req)
+	ended, neverWrote := rec.Ended(req), rec.NeverWrote(req.GetAttachmentId()) && !f.raising[req.GetAttachmentId()]
 	// Who may call comes first. Nothing is stored before the host's word.
 	gone, err := rec.Release(req)
 	if err != nil {
@@ -419,8 +424,11 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	}
 	if slices.Contains(gone, req.GetAttachmentId()) && req.GetEndsDelegation() == nil && !ended {
 		outcome, err := f.letGo(req.GetAttachmentId(), req.GetStatements())
-		if err != nil {
+		if err != nil && !neverWrote {
 			return nil, err
+		}
+		if neverWrote {
+			f.onlyRead(req.GetAttachmentId())
 		}
 		f.outcomes[req.GetAttachmentId()] = outcome
 		if auth := f.authorizations[req.GetAttachmentId()]; auth != nil {
@@ -499,6 +507,10 @@ func (f *VolumeRuntime) promote(req *volumeruntimev1alpha1.PromoteRequest) (*vol
 	if err := f.excludeFenced(volumeID); err != nil {
 		return nil, err
 	}
+	if f.heldPromotions[req.GetAttachmentId()] {
+		f.raising[req.GetAttachmentId()] = true
+		return nil, status.Errorf(codes.Unavailable, "the credential of attachment %s may be raised, and the promotion is not finished", req.GetAttachmentId())
+	}
 	return &volumeruntimev1alpha1.PromoteResponse{PreviousWriter: rec.PreviousWriter(epoch)}, f.records.store(volumeID, rec)
 }
 
@@ -576,6 +588,14 @@ func (f *VolumeRuntime) HoldExclusion(id string, hold bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.heldExclusions[id] = hold
+}
+
+// HoldPromotion makes every Promote of attachment id stop, until hold is false,
+// after it began to give it the right to write, as in a crash.
+func (f *VolumeRuntime) HoldPromotion(id string, hold bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.heldPromotions[id] = hold
 }
 
 func addressesRequired(req *volumeruntimev1alpha1.FenceRequest, why string) error {

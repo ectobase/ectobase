@@ -102,6 +102,8 @@ func LoadRecord(name string, st *SubjectState) (*Record, error) {
 // The record notes who was ever allowed to write, and how that ended: Authorize
 // of an active holder and Promote change it, Said adds the host's word, and
 // PreviousWriter answers it.
+// NeverWrote says of a migration target that it was not: its release needs
+// nobody's word.
 //
 // A network has no such rule: its Promote moves the address away from a
 // source that still holds it.
@@ -145,6 +147,20 @@ func (r *Record) wrote(id string, epoch, revision int64) {
 	}
 	s.writers = append(s.writers, next)
 	s.writers = s.writers[max(0, len(s.writers)-2):]
+}
+
+// NeverWrote reports whether attachment id is a holder that was never allowed to
+// write: a migration target without a Promote. A backend may release it without
+// its host's word (VolumeRuntime.Unpublish), if it did not begin to raise its
+// credential either: that it has to know itself, where it raises it before it
+// stores the Promote. Ask before Release, which forgets the holder.
+func (r *Record) NeverWrote(id string) bool {
+	s := r.t.lookup(r.name)
+	if s == nil {
+		return false
+	}
+	h, held := s.holders[id]
+	return held && h.mode == MigrationTarget
 }
 
 // Said notes what a valid statement about attachment id at a binding revision

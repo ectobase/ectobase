@@ -204,6 +204,7 @@ mutations=(
   "ReleaseRecord ReleaseRecordSmall OneWriter promoteUnchecked"
   "ReleaseRecord ReleaseRecordSmall WriterOnRecord endUnchecked"
   "ReleaseRecord ReleaseRecordSmall EndedStays endLeavesNoMark"
+  "ReleaseRecord ReleaseRecordSmall WriterOnRecord releaseRaised"
   "HostRejoin HostRejoin NoOldWriter rejoinOnIncarnation"
   "HostRejoin HostRejoin NoOldWriter ignoreFenceId"
   "HostRejoin HostRejoin NoOldWriter keepUsers"

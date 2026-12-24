@@ -33,6 +33,8 @@ type client struct {
 	volume, attachment string
 	credential         string
 	excluded           bool
+	// onlyReads: its attachment ended before it ever got the right to write.
+	onlyReads bool
 }
 
 // bound is an attachment's binding as a statement has to name it.
@@ -83,11 +85,11 @@ func (f *VolumeRuntime) CanWrite(name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := f.clients[name]
-	if c == nil || f.disconnected[name] || !f.serves(c) {
+	if c == nil || c.onlyReads || f.disconnected[name] || !f.serves(c) {
 		return false
 	}
 	h, held := f.records.state(c.volume).Holders[c.attachment]
-	return !held || h.Mode != subject.MigrationTarget
+	return !held || h.Mode != subject.MigrationTarget || f.raising[c.attachment]
 }
 
 // serves reports whether the backend still answers c.
@@ -99,6 +101,14 @@ func (f *VolumeRuntime) serves(c *client) bool {
 	h, held := st.Holders[c.attachment]
 	auth := f.authorizations[c.attachment]
 	return held && h.Epoch > st.FencedUpTo && auth != nil && c.credential == string(auth.credential)
+}
+
+// FencedUpTo returns the epoch up to which volume id was ever fenced, 0 if no
+// Fence of it took effect.
+func (f *VolumeRuntime) FencedUpTo(id string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.records.state(id).FencedUpTo
 }
 
 // Exclusions returns the clients of volume id the backend keeps excluded,
@@ -150,6 +160,14 @@ func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement)
 		delete(f.clients, name)
 	}
 	return outcome, nil
+}
+
+// onlyRead notes that the clients of attachment id, which ended as a target that
+// was never promoted, write nothing, whatever happens to the volume.
+func (f *VolumeRuntime) onlyRead(id string) {
+	for _, c := range f.clientsOf(func(c *client) bool { return c.attachment == id }) {
+		c.onlyReads = true
+	}
 }
 
 // exclude cuts off every client of attachment id, for good unless a statement

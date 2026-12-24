@@ -47,6 +47,11 @@ type ReleaseFixture struct {
 	// rows on it are skipped without it, or without Connect: a backend that
 	// records both in one step has no such moment.
 	HoldExclusion func(t *testing.T, volumeID string) (works func())
+	// HoldPromotion makes a Promote of the attachment stop, until the returned
+	// func runs, after the backend began to give it the right to write and before
+	// the Promote is on record. The row on it is skipped without it: a backend
+	// that does both in one step has no such moment.
+	HoldPromotion func(t *testing.T, attachmentID string) (works func())
 }
 
 // hosts are the suite's hosts: they remember where each attachment was
@@ -450,6 +455,108 @@ func statementRows(t *testing.T, s releaseSuite) {
 		expectOK(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, neverStaged)), "Unpublish")
 	})
 
+	// That such a target's credential changes nothing of the volume, no lock and
+	// no metadata either, is each provider's own to prove (AuthorizeHost).
+	t.Run("a target that never got the right to write needs nobody's word", func(t *testing.T) {
+		for what, said := range map[string]func(held) []*corev1alpha1.SignedStatement{
+			"no statement": func(held) []*corev1alpha1.SignedStatement { return nil },
+			"UNSURE":       func(h held) []*corev1alpha1.SignedStatement { return s.hosts.says(t, h.binding, unsure) },
+		} {
+			vol := s.newVolume(t)
+			source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+			// Refused, so it began nothing.
+			expectRequired(t, s.promote(t, dst), "Promote beside the source")
+			for range 2 {
+				expectOK(t, s.unpublishWith(t, dst, said(dst)), "Unpublish of the target with "+what)
+				s.restart(t)
+			}
+			if s.f.CredentialWorks != nil && len(dst.credential) > 0 && s.f.CredentialWorks(t, dst.binding.GetAttachmentId(), dst.credential) {
+				t.Fatalf("the target's credential works after an Unpublish with %s", what)
+			}
+			s.stays(t, source, "after the Unpublish of the target with "+what)
+
+			// Nothing brings it back, also once the source is out of the way.
+			next := s.hold(t, vol, 3, target)
+			expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
+			if err := s.promote(t, dst); err == nil {
+				t.Fatalf("Promote after the Unpublish with %s", what)
+			}
+			if _, err := s.client(t).AuthorizeHost(t.Context(), dst.binding); err == nil {
+				t.Fatalf("AuthorizeHost after the Unpublish with %s", what)
+			}
+			s.names(t, next, source, false, flushed, "of the next target")
+		}
+	})
+
+	t.Run("a promoted target needs its host's word", func(t *testing.T) {
+		vol := s.newVolume(t)
+		source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
+		expectOK(t, s.promote(t, dst), "Promote")
+		expectRequired(t, s.unpublishWith(t, dst, nil), "Unpublish of the promoted target")
+	})
+
+	t.Run("a target whose promotion began needs its host's word", func(t *testing.T) {
+		if s.f.Release.HoldPromotion == nil {
+			t.Skip("ReleaseFixture.HoldPromotion is not set")
+		}
+		for what, end := range map[string]func(t *testing.T, dst held, works func()){
+			"and ends by it": func(t *testing.T, dst held, _ func()) {
+				expectOK(t, s.unpublishWith(t, dst, s.hosts.says(t, dst.binding, flushed)), "Unpublish with the host's word")
+			},
+			"and ends by a Fence": func(t *testing.T, dst held, _ func()) {
+				s.fence(t, dst.binding.GetVolumeId(), dst.binding.GetEpoch())
+				expectOK(t, s.unpublishWith(t, dst, nil), "Unpublish of the fenced target")
+			},
+			"and may still be promoted": func(t *testing.T, dst held, works func()) {
+				works()
+				expectOK(t, s.promote(t, dst), "the repeated Promote")
+				expectRequired(t, s.unpublishWith(t, dst, nil), "Unpublish of the promoted target")
+			},
+		} {
+			t.Run(what, func(t *testing.T) {
+				vol := s.newVolume(t)
+				source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+				expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
+				works := s.f.Release.HoldPromotion(t, dst.binding.GetAttachmentId())
+				t.Cleanup(works)
+				if err := s.promote(t, dst); err == nil {
+					t.Fatal("Promote is OK although it was held")
+				}
+				for range 2 {
+					expectRequired(t, s.unpublishWith(t, dst, nil), "Unpublish of a target whose promotion began")
+					s.restart(t)
+				}
+				end(t, dst, works)
+			})
+		}
+	})
+
+	t.Run("a Promote and the Unpublish of its target never both succeed", func(t *testing.T) {
+		for range 20 {
+			vol := s.newVolume(t)
+			source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+			expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "Unpublish of the source")
+			client, raw := s.client(t), s.raw(t)
+			b := dst.binding
+			var promoted, ended error
+			var wg sync.WaitGroup
+			wg.Go(func() { _, promoted = client.Promote(t.Context(), promoteBound(b)) })
+			wg.Go(func() {
+				_, ended = raw.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: vol, Epoch: b.GetEpoch()})
+			})
+			wg.Wait()
+			if promoted == nil && ended == nil {
+				t.Fatal("the target is promoted, and released without its host's word")
+			}
+			if ended == nil {
+				if err := s.promote(t, dst); err == nil {
+					t.Fatal("Promote after the Unpublish that won")
+				}
+			}
+		}
+	})
+
 	t.Run("Unpublish says how the holder ended", func(t *testing.T) {
 		h := s.hold(t, s.newVolume(t), 1, active)
 		said := s.hosts.says(t, h.binding, flushed)
@@ -591,6 +698,15 @@ func clientRows(t *testing.T, s releaseSuite) {
 		expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed, sourceClient)), "Unpublish of the source")
 		expectOK(t, s.promote(t, dst), "Promote")
 		excluded(t, vol)
+	})
+
+	t.Run("the client of a lost target needs no exclusion", func(t *testing.T) {
+		vol := s.newVolume(t)
+		source := s.hold(t, vol, 1, active)
+		dst, _ := connected(t, vol, 2, target)
+		expectOK(t, s.unpublishWith(t, dst, nil), "Unpublish of the target")
+		excluded(t, vol)
+		s.stays(t, source, "after the Unpublish of the target")
 	})
 
 	t.Run("a fenced client stays excluded until a statement names it", func(t *testing.T) {

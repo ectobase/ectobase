@@ -69,6 +69,10 @@ func TestVolumeRuntimeConformanceNeedsStatements(t *testing.T) {
 			f.HoldExclusion(volumeID, true)
 			return func() { f.HoldExclusion(volumeID, false) }
 		},
+		HoldPromotion: func(_ *testing.T, id string) func() {
+			f.HoldPromotion(id, true)
+			return func() { f.HoldPromotion(id, false) }
+		},
 	})
 }
 

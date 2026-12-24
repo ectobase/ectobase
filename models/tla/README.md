@@ -248,6 +248,7 @@ name the property; the table names the one the configuration checks.
 | `authorizeUnchecked`, `promoteUnchecked`: an ACTIVE holder is authorized, or a target promoted, beside an earlier holder | contracts 13.12, 5; 13.5 | `ReleaseRecordSmall` | `OneWriter` fails |
 | `endUnchecked`: the release of a base grant ends its range over a holder in it | contracts 13.12, 4 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
 | `endLeavesNoMark`: the end of a range leaves no mark, so that a delayed `Publish` in it is taken | contracts 13.12, 4 | `ReleaseRecordSmall` | `EndedStays` fails |
+| `releaseRaised`: a target whose promotion began and stopped is released without its host's word | contracts 13.12, 1 | `ReleaseRecordSmall` | `WriterOnRecord` should fail (not run yet) |
 | `nextBeforeDone`: central makes the next epoch before the release is answered | design 3.1 | `Release` | `WaitsVisibly` fails |
 | `rejoinOnIncarnation`: a new incarnation alone lifts the host's Fence | design 4 | `HostRejoin` | `NoOldWriter` fails |
 | `ignoreFenceId`: a statement that answered an older Fence lifts the newer one | design 4 | `HostRejoin` | `NoOldWriter` fails |
@@ -544,8 +545,10 @@ entry, and a verify that only reads the blocklist would then never pass.
 `HostRejoin.tla`. A statement ever signed may be shown at any time and again,
 and a request ever sent may arrive at any time and again; nobody but the plugin
 signs. The gate, the lost host and the deletion (contracts 13.15) were added
-later and have not been run: the state counts and times above of the
-`HandoffSigned*` and `Release*` configurations are from before them. New
+later and have not been run, nor has `ReleaseRecord` since a target that never
+got the right to write is released without its host's word (`NeverWrote`) and a
+`Promote` takes two steps (`Raise`): the state counts and times above of the
+`HandoffSigned*` and `Release*` configurations are from before that. New
 properties:
 
 | Property | Meaning |
@@ -616,6 +619,11 @@ at any time, and the record alone decides. It needs all four rules of contracts
 record, the check at `AuthorizeHost` and `Promote` alike, and no end of a range
 over a holder. A Fence up to the target's epoch less one ends every holder below
 the target at once, also a superseded one.
+
+A target that was never promoted needs no word: its host may be lost, and a Fence
+of it would cut off its source. What counts is that the backend never **began** to
+give it the right to write. A `Promote` that stopped in between leaves a right
+that nobody can rule out, and then only its host or a Fence ends it.
 
 **R4. A failed flush is not repeated for a volume behind a cache.** The kernel
 reports a write-back error once; the next flush succeeds without the data. A
