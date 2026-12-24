@@ -344,8 +344,9 @@ enum ReleaseOutcome {
   // says so.
   RELEASE_OUTCOME_NEVER_STAGED = 2;
   // RELEASE_OUTCOME_UNSURE: the device is gone, but a flush failed or its
-  // outcome is not known. It is not a release: a write sent before may still
-  // reach the backend, and a write the guest was told is done may be lost.
+  // outcome is not known. It is not a release: a write the guest was told is
+  // done may be lost, and one sent before may still reach the backend unless
+  // the statement is settled.
   RELEASE_OUTCOME_UNSURE = 3;
 }
 
@@ -367,6 +368,12 @@ message ReleaseStatement {
   // clients are the backend's own names of the clients that are gone, opaque
   // to everybody but the backend and its plugin. Empty with NEVER_STAGED.
   repeated string clients = 8;
+  // settled: the backend answered every request the clients had sent, with
+  // success or an error, so that nothing of them can arrive any more. FLUSHED
+  // and NEVER_STAGED need it. With UNSURE it says that the clients need no
+  // exclusion any longer, and is still no release. The plugin sets it by what
+  // it saw before the device went, never because time passed.
+  bool settled = 9;
 }
 
 // SignedStatement is a ReleaseStatement with the signature of the host's

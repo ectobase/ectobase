@@ -49,12 +49,13 @@ type VolumePlugin struct {
 	// letGo is what the plugin records of each attachment it was asked to let
 	// go of, or that a reboot took away: it survives both.
 	letGo map[string]*lettingGo
-	// writeCache, inUse and failFlush are the attachments SetWriteCache, SetInUse and
-	// FailFlush name.
-	writeCache, inUse, failFlush map[string]bool
-	tracker                      *subject.Tracker
-	staged                       map[string]*volumeStage
-	released                     map[string]released
+	// writeCache, inUse, failFlush and unanswered are the attachments
+	// SetWriteCache, SetInUse, FailFlush and SetUnanswered name.
+	writeCache, inUse, failFlush, unanswered map[string]bool
+
+	tracker  *subject.Tracker
+	staged   map[string]*volumeStage
+	released map[string]released
 }
 
 type volumeStage struct {
@@ -82,6 +83,8 @@ type lettingGo struct {
 	clients []string
 	// unsure: writes the guest was told are done may be missing. It stays.
 	unsure bool
+	// unsettled: a request of the device was never answered. It stays.
+	unsettled bool
 }
 
 // NewVolumePlugin returns an empty fake VolumePlugin.
@@ -96,6 +99,7 @@ func NewVolumePlugin() *VolumePlugin {
 		writeCache: map[string]bool{},
 		inUse:      map[string]bool{},
 		failFlush:  map[string]bool{},
+		unanswered: map[string]bool{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName},
@@ -195,8 +199,9 @@ func (f *VolumePlugin) Promote(ctx context.Context, req *volumepluginv1alpha1.Pr
 }
 
 // Unstage lets go of an attachment for good, and says with Signer how it ended.
-// It is Unavailable while a guest uses the device, and while a disk without a
-// write cache cannot be flushed.
+// It is Unavailable while a guest uses the device, while a request of it is not
+// answered, and while a disk without a write cache cannot be flushed: the last
+// two only until the backend has cut the client off.
 func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.UnstageRequest) (*volumepluginv1alpha1.UnstageResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -215,19 +220,19 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 	if stage != nil {
 		excluded := f.Backend != nil && f.Backend.Excluded(stage.client)
 		failed := stage.writable && (f.failFlush[id] || excluded)
-		if failed && !f.writeCache[id] && !excluded {
-			return nil, status.Errorf(codes.Unavailable, "flushing attachment %s failed; its device stays", id)
+		if !excluded && (f.unanswered[id] || failed && !f.writeCache[id]) {
+			return nil, status.Errorf(codes.Unavailable, "attachment %s is not flushed; its device stays", id)
 		}
-		f.letGoOf(id, stage, failed)
+		f.letGoOf(id, stage, failed, stage.writable && f.unanswered[id])
 		f.released[id] = released{subject: volumeID, epoch: stage.req.GetEpoch()}
 	}
 	if f.Signer == nil || req.GetHost() == nil || req.GetBindingRevision() == 0 {
 		return &volumepluginv1alpha1.UnstageResponse{}, nil
 	}
 	st := &corev1alpha1.ReleaseStatement{VolumeId: volumeID, AttachmentId: id, Epoch: req.GetEpoch(), BindingRevision: req.GetBindingRevision(),
-		Host: req.GetHost(), BootId: f.boot, Outcome: corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED}
+		Host: req.GetHost(), BootId: f.boot, Outcome: corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED, Settled: true}
 	if rec := f.letGo[id]; rec != nil {
-		st.Clients, st.Outcome = rec.clients, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
+		st.Clients, st.Settled, st.Outcome = rec.clients, !rec.unsettled, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
 		if rec.unsure {
 			st.Outcome = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
 		}
@@ -240,7 +245,7 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 }
 
 // letGoOf ends attachment id's stage here and records how.
-func (f *VolumePlugin) letGoOf(id string, stage *volumeStage, unsure bool) {
+func (f *VolumePlugin) letGoOf(id string, stage *volumeStage, unsure, unsettled bool) {
 	delete(f.staged, id)
 	rec := f.letGo[id]
 	if rec == nil {
@@ -248,7 +253,7 @@ func (f *VolumePlugin) letGoOf(id string, stage *volumeStage, unsure bool) {
 		f.letGo[id] = rec
 	}
 	rec.clients = append(rec.clients, stage.client)
-	rec.unsure = rec.unsure || unsure
+	rec.unsure, rec.unsettled = rec.unsure || unsure, rec.unsettled || unsettled
 	if f.Backend != nil {
 		f.Backend.Disconnect(stage.client)
 	}
@@ -261,7 +266,7 @@ func (f *VolumePlugin) Reboot() {
 	defer f.mu.Unlock()
 	f.boot = rand.Text()
 	for id, stage := range f.staged {
-		f.letGoOf(id, stage, stage.writable)
+		f.letGoOf(id, stage, stage.writable, stage.writable)
 	}
 	clear(f.inUse)
 	f.Restart()
@@ -276,6 +281,10 @@ func (f *VolumePlugin) SetWriteCache(id string, cache bool) { f.set(f.writeCache
 
 // FailFlush makes every flush of attachment id fail, or work again.
 func (f *VolumePlugin) FailFlush(id string, fail bool) { f.set(f.failFlush, id, fail) }
+
+// SetUnanswered says whether the backend leaves a request of attachment id's
+// device without an answer.
+func (f *VolumePlugin) SetUnanswered(id string, hangs bool) { f.set(f.unanswered, id, hangs) }
 
 func (f *VolumePlugin) set(of map[string]bool, id string, v bool) {
 	f.mu.Lock()

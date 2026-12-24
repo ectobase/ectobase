@@ -89,6 +89,11 @@ func LoadRecord(name string, st *SubjectState) (*Record, error) {
 // that ends a delegation then answer RELEASE_REQUIRED and change nothing. Every
 // Release leaves a tombstone.
 //
+// Fenced is what the watermark says. The record does not know whether the
+// exclusion is in effect yet: a backend that stores the watermark first, and may
+// stop before the exclusion, itself refuses write access in between, also after
+// a restart (VolumeRuntime.Fence).
+//
 // Release takes the caller's word. The backend asks for the host's before it
 // (statement.Judge), unless Ended.
 //

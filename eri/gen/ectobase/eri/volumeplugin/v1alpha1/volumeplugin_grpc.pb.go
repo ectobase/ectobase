@@ -45,7 +45,9 @@ const (
 // itself, so Go code must not log a StageRequest as is.
 type VolumePluginClient interface {
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
-	// Promote switches a MIGRATION_TARGET staging to active.
+	// Promote switches a MIGRATION_TARGET staging to active. The plugin records
+	// it durably before the device takes a write: after a reboot it knows by that
+	// whether a guest could have written (Unstage).
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Unstage lets go of an attachment for good: this host never stages it
 	// again, also one it never staged. A plugin whose backend needs the host's
@@ -63,8 +65,13 @@ type VolumePluginClient interface {
 	// UNSURE. With a volatile cache one failed flush makes it UNSURE at once
 	// and for good, as a later one that succeeds says nothing of the writes lost.
 	//
+	// The statement is settled (ReleaseStatement) if the plugin saw every request
+	// of the device answered before the device went. If the backend cut the
+	// client off, requests may stay unanswered: UNSURE, not settled.
+	//
 	// What it records survives a reboot. An attachment that was staged and not
-	// flushed when the host went down is UNSURE, never NEVER_STAGED. One that no
+	// flushed when the host went down is UNSURE and not settled, never
+	// NEVER_STAGED. One that no
 	// guest could write to, read_only or a target never promoted, has nothing to
 	// flush: it is FLUSHED.
 	//
@@ -129,7 +136,9 @@ func (c *volumePluginClient) Unstage(ctx context.Context, in *UnstageRequest, op
 // itself, so Go code must not log a StageRequest as is.
 type VolumePluginServer interface {
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
-	// Promote switches a MIGRATION_TARGET staging to active.
+	// Promote switches a MIGRATION_TARGET staging to active. The plugin records
+	// it durably before the device takes a write: after a reboot it knows by that
+	// whether a guest could have written (Unstage).
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Unstage lets go of an attachment for good: this host never stages it
 	// again, also one it never staged. A plugin whose backend needs the host's
@@ -147,8 +156,13 @@ type VolumePluginServer interface {
 	// UNSURE. With a volatile cache one failed flush makes it UNSURE at once
 	// and for good, as a later one that succeeds says nothing of the writes lost.
 	//
+	// The statement is settled (ReleaseStatement) if the plugin saw every request
+	// of the device answered before the device went. If the backend cut the
+	// client off, requests may stay unanswered: UNSURE, not settled.
+	//
 	// What it records survives a reboot. An attachment that was staged and not
-	// flushed when the host went down is UNSURE, never NEVER_STAGED. One that no
+	// flushed when the host went down is UNSURE and not settled, never
+	// NEVER_STAGED. One that no
 	// guest could write to, read_only or a target never promoted, has nothing to
 	// flush: it is FLUSHED.
 	//

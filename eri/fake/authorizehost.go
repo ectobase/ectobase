@@ -13,6 +13,7 @@ import (
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 // hostAuthorization is an attachment's record: the newest binding
@@ -102,8 +103,13 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 		return nil, err
 	}
 
+	if mode == subject.Active {
+		if err := f.excludeFenced(req.GetVolumeId()); err != nil {
+			return nil, err
+		}
+	}
 	if newer {
-		if err := f.letGo(id, req.GetStatements()); err != nil {
+		if _, err := f.letGo(id, req.GetStatements()); err != nil {
 			return nil, err
 		}
 		next := &hostAuthorization{binding: proto.CloneOf(req)}

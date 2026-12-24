@@ -83,6 +83,12 @@ type VolumeRuntime struct {
 	// Fence that was OK covered: no later one has to exclude their hosts.
 	excludes bool
 	excluded map[string]bool
+	// wanting are the attachments whose Fence still needs their host excluded
+	// (HOST_ADDRESSES_REQUIRED), and heldExclusions the volumes HoldExclusion
+	// names.
+	wanting, heldExclusions map[string]bool
+	// outcomes is what the hosts said of the attachments that ended.
+	outcomes map[string]corev1alpha1.ReleaseOutcome
 	// unpublished are the Unpublish calls' holder_released, by attachment:
 	// true once any call carried it.
 	unpublished map[string]bool
@@ -156,9 +162,12 @@ func NewVolumeRuntime() *VolumeRuntime {
 		disconnected: map[string]bool{},
 		fencedOn:     map[string]*bound{},
 
-		unpublished: map[string]bool{},
-		sourceSizes: map[string]int64{},
-		failures:    map[string]importFailure{},
+		unpublished:    map[string]bool{},
+		wanting:        map[string]bool{},
+		heldExclusions: map[string]bool{},
+		outcomes:       map[string]corev1alpha1.ReleaseOutcome{},
+		sourceSizes:    map[string]int64{},
+		failures:       map[string]importFailure{},
 		Identity: Identity{
 			Provider: provider,
 			Services: []string{volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName},
@@ -405,10 +414,15 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	if err != nil {
 		return nil, err
 	}
+	if err := f.excludeFenced(volumeID, gone...); err != nil {
+		return nil, err
+	}
 	if slices.Contains(gone, req.GetAttachmentId()) && req.GetEndsDelegation() == nil && !ended {
-		if err := f.letGo(req.GetAttachmentId(), req.GetStatements()); err != nil {
+		outcome, err := f.letGo(req.GetAttachmentId(), req.GetStatements())
+		if err != nil {
 			return nil, err
 		}
+		f.outcomes[req.GetAttachmentId()] = outcome
 	}
 	if err := f.records.store(volumeID, rec); err != nil {
 		return nil, err
@@ -423,7 +437,7 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 			f.released[id] = released{subject: vol, epoch: epoch}
 		}
 	}
-	return &volumeruntimev1alpha1.UnpublishResponse{}, nil
+	return &volumeruntimev1alpha1.UnpublishResponse{Fenced: req.GetEpoch() <= rec.State().FencedUpTo, Outcome: f.outcomes[req.GetAttachmentId()]}, nil
 }
 
 // live returns the volume and epoch attachment id is published for.
@@ -475,6 +489,9 @@ func (f *VolumeRuntime) promote(req *volumeruntimev1alpha1.PromoteRequest) (*vol
 	if perr != nil {
 		return nil, perr
 	}
+	if err := f.excludeFenced(volumeID); err != nil {
+		return nil, err
+	}
 	return &volumeruntimev1alpha1.PromoteResponse{}, f.records.store(volumeID, rec)
 }
 
@@ -507,23 +524,51 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 		vol, epoch, ok := f.live(id)
 		return ok && vol == req.GetVolumeId() && epoch <= req.GetUpToEpoch()
 	}
-	if req.GetHostExclusionRequired() && !f.excludes {
-		if len(req.GetHostAddresses()) == 0 {
-			return nil, addressesRequired(req, "no address of the lost host is named")
+	missing := ""
+	for id, auth := range f.authorizations {
+		if !covered(id) {
+			continue
 		}
-		for id, auth := range f.authorizations {
-			if covered(id) && !f.excluded[id] && rec.State().Holders[id].Mode != subject.MigrationTarget && !cutOffAt(auth, f.fenced.stand(req.GetVolumeId())) {
-				return nil, addressesRequired(req, "no address given is that of the host of attachment "+id)
-			}
+		delete(f.wanting, id)
+		if req.GetHostExclusionRequired() && !f.excludes && !f.excluded[id] && rec.State().Holders[id].Mode != subject.MigrationTarget &&
+			!cutOffAt(auth, f.fenced.stand(req.GetVolumeId())) {
+			f.wanting[id], missing = true, id
 		}
 	}
+	switch {
+	case req.GetHostExclusionRequired() && !f.excludes && len(req.GetHostAddresses()) == 0:
+		return nil, addressesRequired(req, "no address of the lost host is named")
+	case missing != "":
+		return nil, addressesRequired(req, "no address given is that of the host of attachment "+missing)
+	}
+	return &volumeruntimev1alpha1.FenceResponse{}, f.excludeFenced(req.GetVolumeId())
+}
+
+// excludeFenced finishes the Fences of a volume whose watermark is on record: of
+// the attachments ids, or of all. While one cannot be finished nobody gets
+// write access: Unavailable.
+func (f *VolumeRuntime) excludeFenced(volumeID string, ids ...string) error {
+	upTo := f.records.state(volumeID).FencedUpTo
 	for id := range f.publications {
-		if covered(id) {
-			f.exclude(id)
-			f.excluded[id] = true
+		vol, epoch, _ := f.live(id)
+		if vol != volumeID || epoch > upTo || f.excluded[id] || len(ids) > 0 && !slices.Contains(ids, id) {
+			continue
 		}
+		if f.heldExclusions[volumeID] || f.wanting[id] {
+			return status.Errorf(codes.Unavailable, "volume %s is fenced up to epoch %d, but attachment %s is not excluded yet", volumeID, upTo, id)
+		}
+		f.exclude(id)
+		f.excluded[id] = true
 	}
-	return &volumeruntimev1alpha1.FenceResponse{}, nil
+	return nil
+}
+
+// HoldExclusion makes every exclusion of volume id's clients fail until hold is
+// false: a Fence then stops after its watermark, as in a crash.
+func (f *VolumeRuntime) HoldExclusion(id string, hold bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.heldExclusions[id] = hold
 }
 
 func addressesRequired(req *volumeruntimev1alpha1.FenceRequest, why string) error {

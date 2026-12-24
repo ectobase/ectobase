@@ -134,20 +134,22 @@ func (f *VolumeRuntime) binding(id string) *bound {
 
 // letGo checks that the host attachment id is authorized on let go of it, and
 // then forgets its clients. It changes nothing if it refuses.
-func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement) error {
-	b := f.binding(id)
+func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement) (corev1alpha1.ReleaseOutcome, error) {
+	b, outcome := f.binding(id), corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED
 	if b == nil {
-		return nil
+		return outcome, nil
 	}
 	if f.roots != nil {
-		if _, err := statement.Judge(signed, f.roots(b.cell), time.Now(), b.holder); err != nil {
-			return err
+		st, err := statement.Judge(signed, f.roots(b.cell), time.Now(), b.holder)
+		if err != nil {
+			return outcome, err
 		}
+		outcome = st.GetOutcome()
 	}
 	for _, name := range b.holder.Clients {
 		delete(f.clients, name)
 	}
-	return nil
+	return outcome, nil
 }
 
 // exclude cuts off every client of attachment id, for good unless a statement
@@ -161,25 +163,21 @@ func (f *VolumeRuntime) exclude(id string) {
 	}
 }
 
-// lift ends the exclusion of the clients that a statement about the fenced
-// attachment id names, and of no other. UNSURE will do: those clients are gone,
-// and what they wrote after the Fence was refused.
+// lift takes late statements about the fenced attachment id: it ends the
+// exclusion of the clients they say are gone, and keeps what they say of its
+// writes.
 func (f *VolumeRuntime) lift(id string, signed []*corev1alpha1.SignedStatement) {
 	b := f.fencedOn[id]
 	if b == nil {
 		return
 	}
-	want := b.holder
-	want.Clients = nil // it need not name all: the others stay
-	for _, s := range signed {
-		st, err := statement.Verify(s, f.roots(b.cell), time.Now(), want)
-		if err != nil {
-			continue
-		}
-		for _, name := range st.GetClients() {
-			if c := f.clients[name]; c != nil && c.attachment == id {
-				delete(f.clients, name)
-			}
+	outcome, gone := statement.Late(signed, f.roots(b.cell), time.Now(), b.holder)
+	if outcome != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED {
+		f.outcomes[id] = outcome
+	}
+	for _, name := range gone {
+		if c := f.clients[name]; c != nil && c.attachment == id {
+			delete(f.clients, name)
 		}
 	}
 }

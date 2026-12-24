@@ -41,6 +41,11 @@ type ReleaseFixture struct {
 	// Exclusions returns the names of the clients of volumeID that the backend
 	// keeps excluded. Required with Connect.
 	Exclusions func(t *testing.T, volumeID string) []string
+	// HoldExclusion makes the exclusion of volumeID's clients fail until the
+	// returned func runs, so that a Fence stops after it recorded the epoch. The
+	// rows on it are skipped without it, or without Connect: a backend that
+	// records both in one step has no such moment.
+	HoldExclusion func(t *testing.T, volumeID string) (works func())
 }
 
 // hosts are the suite's hosts: they remember where each attachment was
@@ -55,8 +60,8 @@ func newHosts(f *ReleaseFixture) *hosts {
 	return &hosts{f: f, bound: map[string]*volumeruntimev1alpha1.AuthorizeHostRequest{}}
 }
 
-// says is the statement of the host of binding b with outcome and clients;
-// none for a backend that needs none.
+// says is the statement of the host of binding b with outcome and clients; none
+// for a backend that needs none. UNSURE is not settled.
 func (h *hosts) says(t *testing.T, b *volumeruntimev1alpha1.AuthorizeHostRequest, outcome corev1alpha1.ReleaseOutcome, clients ...string) []*corev1alpha1.SignedStatement {
 	t.Helper()
 	if h.f == nil {
@@ -67,7 +72,8 @@ func (h *hosts) says(t *testing.T, b *volumeruntimev1alpha1.AuthorizeHostRequest
 
 func releaseOf(b *volumeruntimev1alpha1.AuthorizeHostRequest, outcome corev1alpha1.ReleaseOutcome, clients ...string) *corev1alpha1.ReleaseStatement {
 	return &corev1alpha1.ReleaseStatement{VolumeId: b.GetVolumeId(), AttachmentId: b.GetAttachmentId(), Epoch: b.GetEpoch(),
-		BindingRevision: b.GetBindingRevision(), Host: b.GetHost(), BootId: "conformance", Outcome: outcome, Clients: clients}
+		BindingRevision: b.GetBindingRevision(), Host: b.GetHost(), BootId: "conformance", Outcome: outcome, Clients: clients,
+		Settled: outcome != unsure}
 }
 
 // client is c for the rows about anything else than a release: an Unpublish
@@ -139,6 +145,17 @@ func (s releaseSuite) unpublishWith(t *testing.T, h held, signed []*corev1alpha1
 	b := h.binding
 	_, err := s.raw(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: b.GetVolumeId(), Epoch: b.GetEpoch(), Statements: signed})
 	return err
+}
+
+// ends unpublishes h with signed and checks how the backend says it ended.
+func (s releaseSuite) ends(t *testing.T, h held, signed []*corev1alpha1.SignedStatement, fenced bool, outcome corev1alpha1.ReleaseOutcome, when string) {
+	t.Helper()
+	b := h.binding
+	resp, err := s.raw(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: b.GetAttachmentId(), VolumeId: b.GetVolumeId(), Epoch: b.GetEpoch(), Statements: signed})
+	expectOK(t, err, "Unpublish "+when)
+	if resp.GetFenced() != fenced || resp.GetOutcome() != outcome {
+		t.Fatalf("Unpublish %s answers fenced %v and %v, want %v and %v", when, resp.GetFenced(), resp.GetOutcome(), fenced, outcome)
+	}
 }
 
 func (s releaseSuite) promote(t *testing.T, h held) error {
@@ -355,10 +372,36 @@ func statementRows(t *testing.T, s releaseSuite) {
 		expectOK(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, neverStaged)), "Unpublish")
 	})
 
+	t.Run("Unpublish says how the holder ended", func(t *testing.T) {
+		h := s.hold(t, s.newVolume(t), 1, active)
+		said := s.hosts.says(t, h.binding, flushed)
+		for range 2 {
+			s.ends(t, h, said, false, flushed, "with FLUSHED")
+			s.restart(t)
+		}
+
+		late := s.hold(t, s.newVolume(t), 1, active)
+		s.fence(t, late.binding.GetVolumeId(), 1)
+		s.ends(t, late, nil, true, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, "of a fenced holder")
+		s.restart(t)
+		// The host had flushed: its word only came after the Fence.
+		said = s.hosts.says(t, late.binding, flushed)
+		for range 2 {
+			s.ends(t, late, said, true, flushed, "with FLUSHED after the Fence")
+		}
+
+		lost := s.hold(t, s.newVolume(t), 1, active)
+		s.fence(t, lost.binding.GetVolumeId(), 1)
+		s.ends(t, lost, s.hosts.says(t, lost.binding, unsure), true, unsure, "with UNSURE after the Fence")
+	})
+
 	t.Run("UNSURE is RELEASE_UNSURE until a Fence", func(t *testing.T) {
 		h := s.hold(t, s.newVolume(t), 1, active)
 		doubt := s.hosts.says(t, h.binding, unsure)
-		for _, signed := range [][]*corev1alpha1.SignedStatement{doubt, append(s.hosts.says(t, h.binding, flushed), doubt...)} {
+		settled := releaseOf(h.binding, unsure)
+		settled.Settled = true
+		doubt = append(doubt, sign(t, h.binding.GetCellUid(), settled))
+		for _, signed := range [][]*corev1alpha1.SignedStatement{doubt, doubt[1:], append(s.hosts.says(t, h.binding, flushed), doubt...)} {
 			err := s.unpublishWith(t, h, signed)
 			expectReason(t, err, eristatus.ReasonReleaseUnsure, "Unpublish with UNSURE")
 			expectCode(t, err, codes.FailedPrecondition, "Unpublish with UNSURE")
@@ -453,15 +496,78 @@ func clientRows(t *testing.T, s releaseSuite) {
 		s.restart(t)
 		excluded(t, vol, first, second)
 
-		// After a Fence no flush succeeds: UNSURE says too that a client is gone.
 		stale := releaseOf(h.binding, flushed, first, second)
 		stale.BindingRevision++
 		expectOK(t, s.unpublishWith(t, h, []*corev1alpha1.SignedStatement{f.Sign(t, h.binding.GetCellUid(), stale)}), "Unpublish with a statement of another revision")
 		excluded(t, vol, first, second)
-		expectOK(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, unsure, first)), "Unpublish with UNSURE that names the first")
+		// A flush after the Fence fails: UNSURE. It ends an exclusion only if
+		// nothing the client sent is still under way.
+		expectOK(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, unsure, first, second)), "Unpublish with UNSURE, not settled")
+		excluded(t, vol, first, second)
+		s.restart(t)
+		settled := releaseOf(h.binding, unsure, first)
+		settled.Settled = true
+		expectOK(t, s.unpublishWith(t, h, []*corev1alpha1.SignedStatement{f.Sign(t, h.binding.GetCellUid(), settled)}), "Unpublish with UNSURE, settled, that names the first")
 		excluded(t, vol, second)
-		expectOK(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, flushed, first, second)), "Unpublish with a statement that names both")
+	})
+
+	t.Run("a late FLUSHED ends the exclusion of those it names, and vouches for the writes only if it names all", func(t *testing.T) {
+		vol := s.newVolume(t)
+		h, first := connected(t, vol, 1, active)
+		second := f.Connect(t, h.binding, h.credential)
+		s.fence(t, vol, 1)
+		s.ends(t, h, s.hosts.says(t, h.binding, flushed, first), true, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, "with FLUSHED that leaves out a client")
+		excluded(t, vol, second)
+		s.ends(t, h, s.hosts.says(t, h.binding, flushed, first, second), true, flushed, "with FLUSHED that names both")
 		excluded(t, vol)
+	})
+
+	t.Run("nobody writes while a Fence is recorded and not in effect", func(t *testing.T) {
+		if f.HoldExclusion == nil {
+			t.Skip("ReleaseFixture.HoldExclusion is not set")
+		}
+		// The next holder is a migration's target, or one of a later epoch.
+		for name, mode := range map[string]corev1alpha1.GrantMode{"Promote": target, "AuthorizeHost": active} {
+			t.Run(name, func(t *testing.T) {
+				vol := s.newVolume(t)
+				old, client := connected(t, vol, 1, active)
+				var takeOver func() error
+				if mode == target {
+					dst := s.hold(t, vol, 2, target)
+					takeOver = func() error { return s.promote(t, dst) }
+				} else {
+					pub := publishReq(unique("att"), vol, 2, active)
+					_, err := s.publish(t, pub)
+					expectOK(t, err, "Publish")
+					next := authorizeReq(pub.GetAttachmentId(), vol, 2, active, s.f.HostAddresses)
+					takeOver = func() error { _, err := s.client(t).AuthorizeHost(t.Context(), next); return err }
+				}
+				fence := func() error {
+					_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: 1, Reason: "conformance"})
+					return err
+				}
+				works := f.HoldExclusion(t, vol)
+				t.Cleanup(works) // more than once is fine
+				for range 2 {
+					if fence() == nil {
+						t.Fatal("Fence is OK before the exclusion is in effect")
+					}
+					if takeOver() == nil {
+						t.Fatalf("%s succeeded while the client of the fenced holder may write", name)
+					}
+					// The backend must not forget what it still owes.
+					_ = s.unpublishWith(t, old, nil)
+					s.restart(t)
+				}
+				works()
+				if takeOver() == nil {
+					excluded(t, vol, client)
+				}
+				expectOK(t, fence(), "the repeated Fence")
+				excluded(t, vol, client)
+				expectOK(t, takeOver(), name+" once the Fence is in effect")
+			})
+		}
 	})
 
 	t.Run("a late statement ends no newer exclusion", func(t *testing.T) {

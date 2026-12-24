@@ -65,6 +65,10 @@ func TestVolumeRuntimeConformanceNeedsStatements(t *testing.T) {
 			return name
 		},
 		Exclusions: func(_ *testing.T, volumeID string) []string { return f.Exclusions(volumeID) },
+		HoldExclusion: func(_ *testing.T, volumeID string) func() {
+			f.HoldExclusion(volumeID, true)
+			return func() { f.HoldExclusion(volumeID, false) }
+		},
 	})
 }
 

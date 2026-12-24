@@ -447,6 +447,53 @@ func TestReleaseStaleStatement(t *testing.T) {
 	})
 }
 
+// TestReleaseUnanswered: the source is fenced while one of its writes is still
+// without an answer. Its host may let go of the device, but the exclusion stays.
+func TestReleaseUnanswered(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		if !needs {
+			t.Skip("the backend keeps no exclusion")
+		}
+		source, target := w.migrating("vol")
+		w.plugins["a"].SetUnanswered(source.id, true)
+		if _, err := w.unstage(source); status.Code(err) != codes.Unavailable {
+			t.Fatalf("Unstage with a request on its way: %v", err)
+		}
+		if got := w.handover(source, target, nil, true, func() {}); got != "Fenced" {
+			t.Fatalf("the source ended %q", got)
+		}
+		signed := w.letsGo(source)
+		w.must("Unpublish", func() error { return w.unpublish(source, signed) })
+		w.excluded("vol", 1)
+		w.moved(source, target)
+	})
+}
+
+// TestReleaseFenceStops: the Fence of a handover stops between the epoch it
+// records and the exclusion. The target gets the volume only after that.
+func TestReleaseFenceStops(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		source, target := w.migrating("vol")
+		w.backend.HoldExclusion("vol", true)
+		for range 2 {
+			if err := w.fence("vol", 1); status.Code(err) != codes.Unavailable {
+				t.Fatalf("Fence = %v, want Unavailable", err)
+			}
+			w.check()
+			if err := w.promote(target); err == nil {
+				t.Fatal("Promote succeeded before the exclusion is in effect")
+			}
+			if needs && !w.writes(source) {
+				t.Fatal("the source is cut off: the test shows nothing")
+			}
+			w.backend.Restart()
+		}
+		w.backend.HoldExclusion("vol", false)
+		w.must("Promote, which finishes the Fence", func() error { return w.promote(target) })
+		w.moved(source, target)
+	})
+}
+
 // TestReleaseLateStatement: a statement that comes after the Fence ends the
 // exclusion, also one of a disk that could not be flushed any more.
 func TestReleaseLateStatement(t *testing.T) {

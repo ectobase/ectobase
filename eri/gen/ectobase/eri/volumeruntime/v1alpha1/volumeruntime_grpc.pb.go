@@ -176,8 +176,9 @@ type VolumeRuntimeClient interface {
 	// no delayed Publish brings it back, also on a volume the backend does not
 	// know. It cuts nobody off: a holder ends released, by its host's word, or
 	// fenced, by Fence. In this order:
-	//   - fenced already, or released already: OK. A valid statement, UNSURE too,
-	//     ends what the backend keeps against exactly the clients it names;
+	//   - fenced already, or released already: OK. A valid statement that is
+	//     settled, UNSURE too, ends what the backend keeps against exactly the
+	//     clients it names; one that is not settled ends nothing;
 	//   - never authorized on a host: OK;
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
@@ -191,6 +192,9 @@ type VolumeRuntimeClient interface {
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
 	// attachment of the cell is neither released nor fenced.
+	//
+	// A holder is fenced only once its exclusion is in effect (Fence). One whose
+	// Fence is not finished: the backend finishes it, or answers Unavailable.
 	Unpublish(ctx context.Context, in *UnpublishRequest, opts ...grpc.CallOption) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
 	// off: while an attachment at a lower epoch is neither released nor fenced
@@ -198,7 +202,15 @@ type VolumeRuntimeClient interface {
 	// previous holder (Unpublish) or fences it, and repeats the Promote: so
 	// RELEASE_REQUIRED is the last check, for a Promote nothing else refuses. It is
 	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
+	// While the Fence of an earlier attachment is not in effect it is Unavailable
+	// (Fence).
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
+	// Fence cuts off every attachment of a volume up to an epoch, for good. It is
+	// OK only once that is in effect: no write of theirs can follow. A backend
+	// that records the epoch first and may stop before the exclusion, by a
+	// crash or an error, gives nobody write access in between, also after a
+	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
+	// or answer Unavailable. The same Fence repeated finishes it too.
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// volume. It never lowers its fence watermark: an epoch once fenced stays
@@ -470,8 +482,9 @@ type VolumeRuntimeServer interface {
 	// no delayed Publish brings it back, also on a volume the backend does not
 	// know. It cuts nobody off: a holder ends released, by its host's word, or
 	// fenced, by Fence. In this order:
-	//   - fenced already, or released already: OK. A valid statement, UNSURE too,
-	//     ends what the backend keeps against exactly the clients it names;
+	//   - fenced already, or released already: OK. A valid statement that is
+	//     settled, UNSURE too, ends what the backend keeps against exactly the
+	//     clients it names; one that is not settled ends nothing;
 	//   - never authorized on a host: OK;
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
@@ -485,6 +498,9 @@ type VolumeRuntimeServer interface {
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
 	// attachment of the cell is neither released nor fenced.
+	//
+	// A holder is fenced only once its exclusion is in effect (Fence). One whose
+	// Fence is not finished: the backend finishes it, or answers Unavailable.
 	Unpublish(context.Context, *UnpublishRequest) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
 	// off: while an attachment at a lower epoch is neither released nor fenced
@@ -492,7 +508,15 @@ type VolumeRuntimeServer interface {
 	// previous holder (Unpublish) or fences it, and repeats the Promote: so
 	// RELEASE_REQUIRED is the last check, for a Promote nothing else refuses. It is
 	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
+	// While the Fence of an earlier attachment is not in effect it is Unavailable
+	// (Fence).
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
+	// Fence cuts off every attachment of a volume up to an epoch, for good. It is
+	// OK only once that is in effect: no write of theirs can follow. A backend
+	// that records the epoch first and may stop before the exclusion, by a
+	// crash or an error, gives nobody write access in between, also after a
+	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
+	// or answer Unavailable. The same Fence repeated finishes it too.
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// volume. It never lowers its fence watermark: an epoch once fenced stays

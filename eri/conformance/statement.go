@@ -32,6 +32,11 @@ type StatementFixture struct {
 	// volatile write cache, fail until the returned func runs. The row is
 	// skipped without it.
 	FailFlush func(t *testing.T, attachmentID string) (works func())
+	// CutOff makes the backend cut off the client of a staged attachment, as a
+	// Fence does, so that its flush fails. With answered false the backend also
+	// leaves a request of the device without an answer. The row is skipped
+	// without it.
+	CutOff func(t *testing.T, attachmentID string, answered bool)
 }
 
 type stagedRows struct {
@@ -99,7 +104,7 @@ func (s stagedRows) rows(t *testing.T) {
 	}
 	same := func(t *testing.T, a, b *corev1alpha1.ReleaseStatement, when string) {
 		t.Helper()
-		if a.GetOutcome() != b.GetOutcome() || !slices.Equal(a.GetClients(), b.GetClients()) {
+		if a.GetOutcome() != b.GetOutcome() || a.GetSettled() != b.GetSettled() || !slices.Equal(a.GetClients(), b.GetClients()) {
 			t.Fatalf("Unstage %s says %v, before %v", when, b, a)
 		}
 	}
@@ -150,6 +155,24 @@ func (s stagedRows) rows(t *testing.T) {
 		s.says(t, req, flushed, "once the flush works")
 	})
 
+	t.Run("a disk the backend cut off is UNSURE, and settled only if every request was answered", func(t *testing.T) {
+		if s.f.CutOff == nil {
+			t.Skip("StatementFixture.CutOff is not set")
+		}
+		for _, answered := range []bool{true, false} {
+			req := s.staged(t)
+			s.f.CutOff(t, req.GetAttachmentId(), answered)
+			first := s.says(t, req, unsure, "of a disk the backend cut off")
+			if first.GetSettled() != answered {
+				t.Fatalf("every request answered: %v; the statement says settled %v", answered, first.GetSettled())
+			}
+			if s.f.Restart != nil {
+				s.f.Restart(t)
+			}
+			same(t, first, s.says(t, req, unsure, "again"), "again")
+		}
+	})
+
 	t.Run("an attachment that a reboot took away is UNSURE for good", func(t *testing.T) {
 		if s.f.Reboot == nil {
 			t.Skip("StatementFixture.Reboot is not set")
@@ -160,6 +183,9 @@ func (s stagedRows) rows(t *testing.T) {
 		never := s.newStage(t)
 		s.f.Reboot(t)
 		first := s.says(t, req, unsure, "after a reboot")
+		if first.GetSettled() {
+			t.Fatal("the statement of a disk that a reboot took away is settled: nobody saw its requests answered")
+		}
 		if len(first.GetClients()) == 0 {
 			t.Fatal("the statement names no client of a disk that was staged before the reboot")
 		}

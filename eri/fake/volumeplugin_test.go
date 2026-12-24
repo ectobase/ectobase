@@ -5,6 +5,7 @@ package fake_test
 
 import (
 	"slices"
+	"sync"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -32,8 +33,8 @@ func TestVolumePluginConformance(t *testing.T) {
 // TestVolumePluginConformanceWithStatements runs the suite against a plugin of a
 // backend that needs its hosts' word.
 func TestVolumePluginConformanceWithStatements(t *testing.T) {
-	f, cas := fake.NewVolumePlugin(), fake.NewCellCAs()
-	f.Signer = cas.Signer("cell", "h")
+	f, cas, backend := fake.NewVolumePlugin(), fake.NewCellCAs(), &cuttingBackend{}
+	f.Signer, f.Backend = cas.Signer("cell", "h"), backend
 	conformance.VolumePlugin(t, conformance.VolumePluginFixture{
 		Dial: dialer(fake.Serve(t, f.Register)),
 		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
@@ -47,9 +48,45 @@ func TestVolumePluginConformanceWithStatements(t *testing.T) {
 				f.FailFlush(id, true)
 				return func() { f.FailFlush(id, false) }
 			},
+			CutOff: func(_ *testing.T, id string, answered bool) {
+				backend.cutOff(id)
+				f.SetUnanswered(id, !answered)
+			},
 		},
 	})
 	expectClean(t, f)
+}
+
+// cuttingBackend takes every client, and cuts off those of the attachments
+// cutOff names.
+type cuttingBackend struct {
+	mu       sync.Mutex
+	of       map[string]string // attachment by client
+	excluded map[string]bool   // attachments
+}
+
+func (b *cuttingBackend) Connect(id, client string, _ []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.of == nil {
+		b.of, b.excluded = map[string]string{}, map[string]bool{}
+	}
+	b.of[client] = id
+	return nil
+}
+
+func (b *cuttingBackend) Disconnect(string) {}
+
+func (b *cuttingBackend) Excluded(client string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.excluded[b.of[client]]
+}
+
+func (b *cuttingBackend) cutOff(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.excluded[id] = true
 }
 
 func TestVolumePluginFakeDevice(t *testing.T) {

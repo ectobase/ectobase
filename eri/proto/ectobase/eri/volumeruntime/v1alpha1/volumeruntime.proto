@@ -144,8 +144,9 @@ service VolumeRuntime {
   // no delayed Publish brings it back, also on a volume the backend does not
   // know. It cuts nobody off: a holder ends released, by its host's word, or
   // fenced, by Fence. In this order:
-  //   - fenced already, or released already: OK. A valid statement, UNSURE too,
-  //     ends what the backend keeps against exactly the clients it names;
+  //   - fenced already, or released already: OK. A valid statement that is
+  //     settled, UNSURE too, ends what the backend keeps against exactly the
+  //     clients it names; one that is not settled ends nothing;
   //   - never authorized on a host: OK;
   //   - a valid statement of the host it was last authorized on, with outcome
   //     FLUSHED or NEVER_STAGED: OK;
@@ -159,6 +160,9 @@ service VolumeRuntime {
   //
   // With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
   // attachment of the cell is neither released nor fenced.
+  //
+  // A holder is fenced only once its exclusion is in effect (Fence). One whose
+  // Fence is not finished: the backend finishes it, or answers Unavailable.
   rpc Unpublish(UnpublishRequest) returns (UnpublishResponse);
   // Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
   // off: while an attachment at a lower epoch is neither released nor fenced
@@ -166,7 +170,15 @@ service VolumeRuntime {
   // previous holder (Unpublish) or fences it, and repeats the Promote: so
   // RELEASE_REQUIRED is the last check, for a Promote nothing else refuses. It is
   // HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
+  // While the Fence of an earlier attachment is not in effect it is Unavailable
+  // (Fence).
   rpc Promote(PromoteRequest) returns (PromoteResponse);
+  // Fence cuts off every attachment of a volume up to an epoch, for good. It is
+  // OK only once that is in effect: no write of theirs can follow. A backend
+  // that records the epoch first and may stop before the exclusion, by a
+  // crash or an error, gives nobody write access in between, also after a
+  // restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
+  // or answer Unavailable. The same Fence repeated finishes it too.
   rpc Fence(FenceRequest) returns (FenceResponse);
   // Unfence ends the address fences (FenceRequest.host_addresses) set for the
   // volume. It never lowers its fence watermark: an epoch once fenced stays
@@ -331,7 +343,17 @@ message UnpublishRequest {
   // record, as the caller may not know which that is.
   repeated ectobase.eri.core.v1alpha1.SignedStatement statements = 7;
 }
-message UnpublishResponse {}
+message UnpublishResponse {
+  // fenced: a Fence reached the attachment's epoch, before its release or since.
+  bool fenced = 1;
+  // outcome is what the attachment's host said, by a valid statement in the
+  // request that names every client on record; unspecified without one.
+  // FLUSHED or NEVER_STAGED: every write its guest was told of is in the volume,
+  // so that a live migration's memory matches it, also if fenced. A repeated
+  // call answers the same, or unspecified (a statement whose certificate
+  // expired since).
+  ectobase.eri.core.v1alpha1.ReleaseOutcome outcome = 2;
+}
 
 message PromoteRequest {
   string attachment_id = 1;

@@ -17,6 +17,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func holder() statement.Holder {
 
 func said(change func(*corev1alpha1.ReleaseStatement)) *corev1alpha1.ReleaseStatement {
 	st := &corev1alpha1.ReleaseStatement{VolumeId: "v", AttachmentId: "a", Epoch: 7, BindingRevision: 2,
-		Host: &corev1alpha1.HostIncarnation{Name: "h1", Uid: "u1"}, BootId: "b", Outcome: flushed, Clients: []string{"c0", "c1"}}
+		Host: &corev1alpha1.HostIncarnation{Name: "h1", Uid: "u1"}, BootId: "b", Outcome: flushed, Clients: []string{"c0", "c1"}, Settled: true}
 	if change != nil {
 		change(st)
 	}
@@ -216,6 +217,11 @@ func TestVerifyRefuses(t *testing.T) {
 			der, _, _ := ca.issue(t, plugin("h1"), key)
 			return forge(t, key, der, said(func(s *corev1alpha1.ReleaseStatement) { s.Outcome = 0 }))
 		}(), "has outcome"},
+		"flushed, not settled": {func() *corev1alpha1.SignedStatement {
+			key := newKey(t)
+			der, _, _ := ca.issue(t, plugin("h1"), key)
+			return forge(t, key, der, said(func(s *corev1alpha1.ReleaseStatement) { s.Settled = false }))
+		}(), "not that every request was answered"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, err := statement.Verify(c.signed, ca.pool, now, holder())
@@ -273,6 +279,42 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+// TestLate: of a fenced holder, the outcome takes a statement that names every
+// client, and the end of an exclusion a settled one.
+func TestLate(t *testing.T) {
+	ca := newAuthority(t)
+	s := ca.signer(t, plugin("h1"))
+	say := func(change func(*corev1alpha1.ReleaseStatement)) *corev1alpha1.SignedStatement {
+		return sign(t, s, said(change))
+	}
+	mine := say(nil)
+	partial := say(func(s *corev1alpha1.ReleaseStatement) { s.Clients = []string{"c0"} })
+	doubt := say(func(s *corev1alpha1.ReleaseStatement) { s.Outcome, s.Settled = unsure, false })
+	settled := say(func(s *corev1alpha1.ReleaseStatement) { s.Outcome = unsure })
+	earlier := say(func(s *corev1alpha1.ReleaseStatement) { s.BindingRevision = 1 })
+	for name, c := range map[string]struct {
+		signed  []*corev1alpha1.SignedStatement
+		outcome corev1alpha1.ReleaseOutcome
+		gone    []string
+	}{
+		"none":                   {nil, 0, nil},
+		"flushed":                {[]*corev1alpha1.SignedStatement{mine, mine}, flushed, []string{"c0", "c1"}},
+		"flushed, one left out":  {[]*corev1alpha1.SignedStatement{partial}, 0, []string{"c0"}},
+		"another revision's":     {[]*corev1alpha1.SignedStatement{earlier, {}}, 0, nil},
+		"unsure":                 {[]*corev1alpha1.SignedStatement{doubt}, unsure, nil},
+		"unsure, settled":        {[]*corev1alpha1.SignedStatement{settled}, unsure, []string{"c0", "c1"}},
+		"unsure once, before":    {[]*corev1alpha1.SignedStatement{doubt, mine}, unsure, []string{"c0", "c1"}},
+		"unsure once, afterward": {[]*corev1alpha1.SignedStatement{mine, doubt}, unsure, []string{"c0", "c1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outcome, gone := statement.Late(c.signed, ca.pool, now, holder())
+			if outcome != c.outcome || !slices.Equal(gone, c.gone) {
+				t.Fatalf("Late = %v, %q; want %v, %q", outcome, gone, c.outcome, c.gone)
+			}
+		})
+	}
+}
+
 func TestSignerRefuses(t *testing.T) {
 	ca := newAuthority(t)
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -296,6 +338,8 @@ func TestSignerRefuses(t *testing.T) {
 		"no revision":                func(s *corev1alpha1.ReleaseStatement) { s.BindingRevision = 0 },
 		"no host":                    func(s *corev1alpha1.ReleaseStatement) { s.Host = nil },
 		"no outcome":                 func(s *corev1alpha1.ReleaseStatement) { s.Outcome = 0 },
+		"flushed, not settled":       func(s *corev1alpha1.ReleaseStatement) { s.Settled = false },
+		"never staged, not settled":  func(s *corev1alpha1.ReleaseStatement) { s.Outcome, s.Clients, s.Settled = neverStaged, nil, false },
 		"an outcome nobody knows":    func(s *corev1alpha1.ReleaseStatement) { s.Outcome = 9 },
 		"never staged, with clients": func(s *corev1alpha1.ReleaseStatement) { s.Outcome = neverStaged },
 		"a client without a name":    func(s *corev1alpha1.ReleaseStatement) { s.Clients = []string{""} },

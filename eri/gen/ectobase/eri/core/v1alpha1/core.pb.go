@@ -150,8 +150,9 @@ const (
 	// says so.
 	ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED ReleaseOutcome = 2
 	// RELEASE_OUTCOME_UNSURE: the device is gone, but a flush failed or its
-	// outcome is not known. It is not a release: a write sent before may still
-	// reach the backend, and a write the guest was told is done may be lost.
+	// outcome is not known. It is not a release: a write the guest was told is
+	// done may be lost, and one sent before may still reach the backend unless
+	// the statement is settled.
 	ReleaseOutcome_RELEASE_OUTCOME_UNSURE ReleaseOutcome = 3
 )
 
@@ -1534,7 +1535,13 @@ type ReleaseStatement struct {
 	Outcome ReleaseOutcome `protobuf:"varint,7,opt,name=outcome,proto3,enum=ectobase.eri.core.v1alpha1.ReleaseOutcome" json:"outcome,omitempty"`
 	// clients are the backend's own names of the clients that are gone, opaque
 	// to everybody but the backend and its plugin. Empty with NEVER_STAGED.
-	Clients       []string `protobuf:"bytes,8,rep,name=clients,proto3" json:"clients,omitempty"`
+	Clients []string `protobuf:"bytes,8,rep,name=clients,proto3" json:"clients,omitempty"`
+	// settled: the backend answered every request the clients had sent, with
+	// success or an error, so that nothing of them can arrive any more. FLUSHED
+	// and NEVER_STAGED need it. With UNSURE it says that the clients need no
+	// exclusion any longer, and is still no release. The plugin sets it by what
+	// it saw before the device went, never because time passed.
+	Settled       bool `protobuf:"varint,9,opt,name=settled,proto3" json:"settled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1623,6 +1630,13 @@ func (x *ReleaseStatement) GetClients() []string {
 		return x.Clients
 	}
 	return nil
+}
+
+func (x *ReleaseStatement) GetSettled() bool {
+	if x != nil {
+		return x.Settled
+	}
+	return false
 }
 
 // SignedStatement is a ReleaseStatement with the signature of the host's
@@ -1786,7 +1800,7 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12/\n" +
 	"\x13exclusion_guarantee\x18\x05 \x01(\bR\x12exclusionGuarantee\x126\n" +
 	"\x17fence_integrity_healthy\x18\x06 \x01(\bR\x15fenceIntegrityHealthy\x12J\n" +
-	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\"\xcf\x02\n" +
+	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\"\xe9\x02\n" +
 	"\x10ReleaseStatement\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12#\n" +
 	"\rattachment_id\x18\x02 \x01(\tR\fattachmentId\x12\x14\n" +
@@ -1795,7 +1809,8 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\x04host\x18\x05 \x01(\v2+.ectobase.eri.core.v1alpha1.HostIncarnationR\x04host\x12\x17\n" +
 	"\aboot_id\x18\x06 \x01(\tR\x06bootId\x12D\n" +
 	"\aoutcome\x18\a \x01(\x0e2*.ectobase.eri.core.v1alpha1.ReleaseOutcomeR\aoutcome\x12\x18\n" +
-	"\aclients\x18\b \x03(\tR\aclients\"z\n" +
+	"\aclients\x18\b \x03(\tR\aclients\x12\x18\n" +
+	"\asettled\x18\t \x01(\bR\asettled\"z\n" +
 	"\x0fSignedStatement\x12\x1c\n" +
 	"\tstatement\x18\x01 \x01(\fR\tstatement\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12+\n" +

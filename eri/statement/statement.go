@@ -20,6 +20,8 @@
 //
 //	st, err := statement.Judge(req.GetStatements(), roots, time.Now(), statement.Holder{...})
 //	if err != nil { return nil, err } // RELEASE_REQUIRED or RELEASE_UNSURE
+//
+// and in Unpublish of a holder it already fenced, Late.
 package statement
 
 import (
@@ -188,6 +190,31 @@ func Judge(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now tim
 	return found, nil
 }
 
+// Late is what signed say of want, a holder that a Fence already ended.
+//
+// outcome is the word of the statements that name every client of want: UNSURE
+// if one says so, unspecified if there is none. gone are the clients that need
+// no exclusion any longer, sorted: those that settled statements name, also one
+// that leaves out others.
+func Late(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time.Time, want Holder) (outcome corev1alpha1.ReleaseOutcome, gone []string) {
+	some := want
+	some.Clients = nil
+	for _, s := range signed {
+		st, err := Verify(s, roots, now, some)
+		if err != nil {
+			continue
+		}
+		if st.GetSettled() {
+			gone = append(gone, st.GetClients()...)
+		}
+		if outcome != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE && about(st, want) == nil {
+			outcome = st.GetOutcome()
+		}
+	}
+	slices.Sort(gone)
+	return outcome, slices.Compact(gone)
+}
+
 // Encode returns signed as text, for an annotation.
 func Encode(signed *corev1alpha1.SignedStatement) (string, error) {
 	raw, err := proto.Marshal(signed)
@@ -273,11 +300,14 @@ func validate(st *corev1alpha1.ReleaseStatement) error {
 	case slices.Contains(st.GetClients(), ""):
 		return errors.New("the release statement names a client without a name")
 	}
-	switch st.GetOutcome() {
-	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE:
+	switch outcome := st.GetOutcome(); outcome {
+	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE:
 		return nil
-	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED:
-		if len(st.GetClients()) > 0 {
+	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED:
+		if !st.GetSettled() {
+			return fmt.Errorf("the release statement says %v, but not that every request was answered", outcome)
+		}
+		if outcome == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED && len(st.GetClients()) > 0 {
 			return errors.New("the release statement names clients of an attachment that was never staged")
 		}
 		return nil
