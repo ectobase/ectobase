@@ -334,6 +334,11 @@ type heartbeat struct {
 	// was checked: kept on the Lease while this session's journal is not
 	// verified, since only a cell admin removes it (design §4.19).
 	leaseJournal string
+	// settledAt is when settle last tried.
+	settledAt time.Time
+	// pending is the name that was journaled for the host, but not seen on its Host
+	// yet, and held what keeps it from another name (see ensureGeneration).
+	pending, held string
 
 	// runtime is the socket of Options.MachineRuntime.
 	runtime *pluginSocket
@@ -446,6 +451,14 @@ func (h *heartbeat) beat(ctx context.Context) error {
 		log.Error(err, "keeping the host's last detected addresses")
 	}
 	plugins := h.checkPlugins(ctx, caps, checkErr)
+	// The journal says which name the host works under, whatever its Host shows.
+	if err := h.checkJournal(ctx); err != nil {
+		log.Error(err, "verifying the operation journal against the host Lease")
+		if !h.journalChecked {
+			h.eps.notReady()
+			return nil
+		}
+	}
 	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins); err != nil {
 		h.eps.notReady()
 		if errors.Is(err, ErrHostReplaced) {
@@ -464,14 +477,16 @@ func (h *heartbeat) beat(ctx context.Context) error {
 	if checkErr == nil {
 		h.eps.setRuntime(caps)
 	}
-	if err := h.checkJournal(ctx); err != nil {
-		log.Error(err, "verifying the operation journal against the host Lease")
-	}
 	if usableErr != nil {
 		log.Info("the host's ERI endpoints are not usable", "reason", usableErr.Error())
 		return nil
 	}
-	if err := h.renew(ctx); err != nil {
+	renewErr := h.renew(ctx)
+	// A host that is Lost has to settle too: only then does it let go of everything.
+	if err := h.settle(ctx); err != nil {
+		log.Error(err, "settling what only the journal knows of")
+	}
+	if err := renewErr; err != nil {
 		if hostlease.RefusedLost(err) {
 			log.Info("the host was declared lost while its Lease was not renewed: saying that it has returned", "reason", err.Error())
 			if err := h.learnLoss(ctx); err != nil {
@@ -668,6 +683,13 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 	}
 	if err := h.ensureGeneration(ctx, host); err != nil {
 		return err
+	}
+	if ready.Status == metav1.ConditionTrue && h.eps.Ended() {
+		ready.Status, ready.Reason = metav1.ConditionFalse, runtimev1alpha1.ReasonHostGenerationEnded
+		ready.Message = fmt.Sprintf("generation %s of the host has ended: nothing new starts here until the host has let go of everything it got under it", h.eps.Generation())
+		if h.held != "" {
+			ready.Message += ". It still has " + h.held
+		}
 	}
 	if ready.Status != h.readyStatus {
 		h.readyStatus, h.readySince = ready.Status, metav1.Now()

@@ -345,6 +345,16 @@ func (c *sessionConn) outcome(ctx context.Context, conn grpc.ClientConnInterface
 		}
 		return JournalFailed, msg + "; the machine is not on"
 	}
+	if status.Code(err) == codes.NotFound {
+		switch op {
+		case JournalDeleteMachine:
+			// It bars the id, at every MachineRuntime (machine.proto, DeleteMachine).
+			return JournalCompleted, answeredNotFound
+		case JournalDetach, JournalUnstage:
+			// A plugin that lost its state answers this too: no release (EndSafe).
+			return JournalFailed, answeredNotFound
+		}
+	}
 	// An attach answered with an error stays open (possibly attached) until
 	// its key is released; a release answered with an error leaves it open.
 	return JournalFailed, msg

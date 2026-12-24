@@ -32,8 +32,10 @@ type HostStatus struct {
 	HostGeneration *HostGeneration `json:"hostGeneration,omitempty"`
 	// EndedHostGeneration is a generation of the host that is over although
 	// the host may still have worked under it. If it is the present one,
-	// nothing may start on the host until it takes another. Only the hostwatch
-	// writes it, and only with the present generation's name.
+	// nothing may start on the host until it takes another. The hostwatch
+	// writes it, or the host itself if it does not work under the name shown
+	// (after a restore of the cell), and only with the present generation's name.
+	// It never says that the host is cut off.
 	// +optional
 	EndedHostGeneration string `json:"endedHostGeneration,omitempty"`
 	// ReturnedFrom is the loss that the host has returned from: the lost marker

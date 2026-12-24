@@ -170,12 +170,16 @@ type JournalKey struct {
 
 // JournalEntry is one recorded call.
 type JournalEntry struct {
-	ID      uint64       `json:"id"`
-	Session string       `json:"session"`
-	HostUID string       `json:"hostUID,omitempty"`
-	Op      JournalOp    `json:"op"`
-	Key     JournalKey   `json:"key"`
-	State   JournalState `json:"state"`
+	ID      uint64 `json:"id"`
+	Session string `json:"session"`
+	HostUID string `json:"hostUID,omitempty"`
+	// Boot is the host's boot that the call was made in, "" if that is not known. A
+	// call ends with the process that took it, so one of an earlier boot is on its
+	// way no more (M5 contracts, 13.17.13).
+	Boot  string       `json:"boot,omitempty"`
+	Op    JournalOp    `json:"op"`
+	Key   JournalKey   `json:"key"`
+	State JournalState `json:"state"`
 	// Open: an attach that counts as possibly attached until a Done release
 	// of its key.
 	Open    bool       `json:"open,omitempty"`
@@ -274,11 +278,19 @@ const (
 	// eri.ectobase.dev/safe-retry: its effect is established, and a delayed
 	// copy of the call never undoes a later release (EndSafe).
 	resolvedRetried = "retried"
-	// resolvedReleased: a release of the attachment's identity was Done at
-	// an endpoint that lists the attach in eri.ectobase.dev/safe-retry: the
-	// attachment is gone, and a delayed copy of the attach is refused.
+	// resolvedReleased: a release of the attachment's identity was Done, at
+	// an endpoint that lists the attach in eri.ectobase.dev/safe-retry or in a
+	// later boot than the attach's: the attachment is gone, and a delayed copy
+	// of the attach is refused, or there is none.
 	resolvedReleased = "released"
+	// resolvedDeleted: DeleteMachine of the call's machine was answered, OK or
+	// NotFound: no call about it has an effect any more, however late, at any
+	// MachineRuntime (machine.proto, DeleteMachine).
+	resolvedDeleted = "deleted"
 )
+
+// answeredNotFound is the message of a release answered NotFound.
+const answeredNotFound = "NotFound"
 
 // The audit record kinds.
 const (
@@ -315,6 +327,15 @@ type journalLine struct {
 	// Runtime is the machine runtime that has machines from here on, "" for
 	// none (see Journal.HoldRuntime).
 	Runtime *string `json:"runtime,omitempty"`
+	// HostGeneration is the name that the host works under from here on (see
+	// Journal.TakeGeneration).
+	HostGeneration *journalHostGeneration `json:"hostGeneration,omitempty"`
+}
+
+// journalHostGeneration is a name of the host, and the boot it was taken in.
+type journalHostGeneration struct {
+	Name   string `json:"name"`
+	BootID string `json:"bootID"`
 }
 
 // journalMarker is `journal init`'s marker.
@@ -417,6 +438,8 @@ type Journal struct {
 	// hostUID is the incarnation this session serves, recorded with each
 	// intent.
 	hostUID string
+	// boot is the host's present boot, recorded with each intent.
+	boot string
 
 	mu       sync.Mutex
 	disk     error // why the journal on disk was not loaded; nil once it was
@@ -430,10 +453,12 @@ type Journal struct {
 	next     uint64
 	// runtime is the provider name of the machine runtime that has machines, or
 	// may have, "" for none. made counts what may have given it one.
-	runtime  string
-	made     uint64
-	appended int
-	f        *os.File
+	runtime string
+	made    uint64
+	// generation is the last name that the host took, nil for none.
+	generation *journalHostGeneration
+	appended   int
+	f          *os.File
 	// size is how many bytes of the file hold complete records: where the
 	// next append goes. A torn tail beyond it (an append a crash or a
 	// failed write cut short) is truncated before anything is appended.
@@ -464,7 +489,7 @@ func OpenJournal(dir string) *Journal {
 // not shared yet.
 func (j *Journal) reload() {
 	j.entries, j.audits, j.next, j.found, j.marker, j.id, j.gen = map[uint64]*JournalEntry{}, nil, 1, false, nil, "", 0
-	j.size, j.broken, j.runtime = 0, nil, ""
+	j.size, j.broken, j.runtime, j.generation = 0, nil, "", nil
 	j.disk = j.load()
 }
 
@@ -476,6 +501,13 @@ func (j *Journal) SetHostUID(uid string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.hostUID = uid
+}
+
+// SetBoot is the host's present boot, which the calls are recorded with.
+func (j *Journal) SetBoot(id string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.boot = id
 }
 
 // load reads the journal file, or the init marker without one.
@@ -518,6 +550,8 @@ func (j *Journal) load() error {
 			j.audits = append(j.audits, *l.Audit)
 		case l.Runtime != nil:
 			j.runtime = *l.Runtime
+		case l.HostGeneration != nil:
+			j.generation = l.HostGeneration
 		default:
 			return journalErr(ReasonJournalUnreadable, "the journal's line %d is empty", i+1)
 		}
@@ -718,7 +752,7 @@ func (j *Journal) begin(op JournalOp, key JournalKey, promised string) (uint64, 
 	if err := j.usable(); err != nil {
 		return 0, err
 	}
-	e := &JournalEntry{ID: j.next, Session: j.session, HostUID: j.hostUID, Op: op, Key: key, State: JournalPending,
+	e := &JournalEntry{ID: j.next, Session: j.session, HostUID: j.hostUID, Boot: j.boot, Op: op, Key: key, State: JournalPending,
 		Open: attaches(op), BegunAt: j.now(), Promised: promised}
 	if err := j.append(journalLine{Entry: e}); err != nil {
 		return 0, err
@@ -758,9 +792,16 @@ func (j *Journal) End(id uint64, state JournalState, message string) error {
 // when it does not (safe: an uncertain entry made under the same
 // provider's promise, see promisedBy):
 //   - a release that is Done closes every open entry of its key (released);
-//     it resolves an uncertain one only when safe, and only of the
-//     attachment identity it names: otherwise a delayed copy of the attach
-//     may still set it up, and the entry stays open and unresolved;
+//     it resolves an uncertain one only when safe or, at a plugin, when the
+//     attach is of another boot, and only of the attachment identity it names:
+//     otherwise a delayed copy of the attach may still set it up, and the entry
+//     stays open and unresolved;
+//   - a plugin's release answered NotFound is no release. The plugin may have lost
+//     what it knew, while the host still has the device. It closes only an attach
+//     of another boot: the restart of the host took the device, whatever the
+//     plugin remembers;
+//   - a DeleteMachine that is Done closes and resolves every call about the
+//     machine that has ended, whoever answers it (see deletedBy);
 //   - an attach, create or power-on Completed and safe resolves every
 //     uncertain entry of the same op and key (retriable): its effect is
 //     established, and no delayed copy undoes a later release. A call that
@@ -779,9 +820,11 @@ func (j *Journal) EndSafe(id uint64, state JournalState, message string, provide
 	upd := *e
 	upd.State, upd.Message, upd.EndedAt = state, message, &now
 	changed := []*JournalEntry{&upd}
-	if state == JournalCompleted {
+	_, release := opens[e.Op]
+	absent := release && state == JournalFailed && message == answeredNotFound
+	if state == JournalCompleted || absent {
 		for _, oid := range slices.Sorted(maps.Keys(j.entries)) {
-			if o := j.entries[oid]; oid != id {
+			if o := j.entries[oid]; oid != id && (!absent || otherBoot(o, e)) {
 				if c := resolvedBy(o, e, provider); c != nil {
 					changed = append(changed, c)
 				}
@@ -961,6 +1004,95 @@ func (j *Journal) Made() uint64 {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.made
+}
+
+// TakeGeneration records name, durably, as the one the host works under in its
+// present boot. The computelet does so before it writes the name on the Host. After
+// a restore of the cell the Host shows an older name, and this record tells the host
+// that it does not work under that one (M5 contracts, 13.17.9).
+func (j *Journal) TakeGeneration(name string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.usable(); err != nil {
+		return err
+	}
+	g := &journalHostGeneration{Name: name, BootID: j.boot}
+	if err := j.append(journalLine{HostGeneration: g}); err != nil {
+		return err
+	}
+	j.generation = g
+	return nil
+}
+
+// HostGeneration is the last name that the host took in its present boot, "" if it
+// took none. known is false while the journal cannot be used: it says nothing then.
+func (j *Journal) HostGeneration() (name string, known bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.usable() != nil {
+		return "", false
+	}
+	if j.generation == nil || j.generation.BootID != j.boot {
+		return "", true
+	}
+	return j.generation.Name, true
+}
+
+// earlierBoot says whether e was made in a boot before the present one: nothing of
+// it runs or is on its way any more. The caller holds j.mu.
+func (j *Journal) earlierBoot(e *JournalEntry) bool {
+	return e.Boot != "" && j.boot != "" && e.Boot != j.boot
+}
+
+// machinesToSettle names, by ERI id, the machines that a call of this journal may
+// still make or change, as its outcome is not known.
+//
+// A completion that waits to be repeated is one too: nobody repeats it any more.
+func (j *Journal) machinesToSettle() map[string]*machinev1alpha1.MachineRef {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := map[string]*machinev1alpha1.MachineRef{}
+	for _, e := range j.entries {
+		if open := e.unresolved() || e.State == JournalCompletionPending && e.Resolved == ""; open && e.Key.Machine != "" {
+			out[e.Key.Machine] = &machinev1alpha1.MachineRef{Id: e.Key.Machine, MachineId: e.Key.MachineUID, Epoch: e.Key.Epoch}
+		}
+	}
+	return out
+}
+
+// attachmentsToSettle are the plugin attachments of an earlier boot that were not
+// released since, one per key.
+func (j *Journal) attachmentsToSettle() []JournalEntry {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	seen := map[JournalKey]bool{}
+	return j.select_(func(e *JournalEntry) bool {
+		if !e.Open || e.Key.Kind == "" || !j.earlierBoot(e) || seen[e.Key] {
+			return false
+		}
+		seen[e.Key] = true
+		return true
+	})
+}
+
+// heldNow is what this journal says the host may still have of its present boot:
+// open attachments, and machines that a call may still make. An entry of a boot that
+// is not known counts as the present one's.
+func (j *Journal) heldNow() (attachments, machines []JournalEntry) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	seen := map[JournalKey]bool{}
+	attachments = j.select_(func(e *JournalEntry) bool {
+		if !e.Open || e.Key.Kind == "" || j.earlierBoot(e) || seen[e.Key] {
+			return false
+		}
+		seen[e.Key] = true
+		return true
+	})
+	machines = j.select_(func(e *JournalEntry) bool {
+		return makesMachine(e.Op) && !j.earlierBoot(e) && (e.State == JournalPending || e.unresolved())
+	})
+	return attachments, machines
 }
 
 // makesMachine: op gives the machine runtime a machine it did not have.
@@ -1223,6 +1355,9 @@ func (j *Journal) rewrite() error {
 	}
 	if j.runtime != "" {
 		lines = append(lines, journalLine{Runtime: &j.runtime})
+	}
+	if j.generation != nil {
+		lines = append(lines, journalLine{HostGeneration: j.generation})
 	}
 	for _, id := range slices.Sorted(maps.Keys(j.entries)) {
 		lines = append(lines, journalLine{Entry: j.entries[id]})
@@ -1519,7 +1654,7 @@ func (j *Journal) BeginCompletion(op JournalOp, key JournalKey, completion bool,
 	if err := j.usable(); err != nil {
 		return 0, err
 	}
-	e := &JournalEntry{ID: j.next, Session: j.session, HostUID: j.hostUID, Op: op, Key: key, State: JournalPending,
+	e := &JournalEntry{ID: j.next, Session: j.session, HostUID: j.hostUID, Boot: j.boot, Op: op, Key: key, State: JournalPending,
 		BegunAt: j.now(), Completion: completion, Message: why}
 	if err := j.append(journalLine{Entry: e}); err != nil {
 		return 0, err
@@ -1639,7 +1774,7 @@ func (j *Journal) record(e *JournalEntry) error {
 		return err
 	}
 	now := j.now()
-	e.ID, e.Session, e.HostUID, e.BegunAt, e.EndedAt = j.next, j.session, j.hostUID, now, &now
+	e.ID, e.Session, e.HostUID, e.Boot, e.BegunAt, e.EndedAt = j.next, j.session, j.hostUID, j.boot, now, &now
 	if err := j.append(journalLine{Entry: e}); err != nil {
 		return err
 	}
@@ -1661,13 +1796,16 @@ func attemptCall(e *JournalEntry) bool {
 // promises safe retry of its operation now (a release: of the attach it
 // releases), "" for none.
 func resolvedBy(o, e *JournalEntry, provider string) *JournalEntry {
+	if e.Op == JournalDeleteMachine {
+		return deletedBy(o, e)
+	}
 	if attach, ok := opens[e.Op]; ok {
 		if o.Op != attach || !releasedBy(o.Key, e.Key) || (!o.Open && !o.unresolved()) {
 			return nil
 		}
 		c := *o
 		if c.unresolved() {
-			if !promisedBy(o, provider) || o.Key.Attachment == "" || o.Key.Attachment != e.Key.Attachment {
+			if !otherBoot(o, e) && !promisedBy(o, provider) || o.Key.Attachment == "" || o.Key.Attachment != e.Key.Attachment {
 				// A delayed copy of the attach may still set it up.
 				return nil
 			}
@@ -1681,6 +1819,29 @@ func resolvedBy(o, e *JournalEntry, provider string) *JournalEntry {
 	}
 	c := *o
 	c.Resolved = resolvedRetried
+	return &c
+}
+
+// otherBoot says whether the plugin's attach o was made in another boot than e.
+func otherBoot(o, e *JournalEntry) bool {
+	return o.Key.Kind != "" && o.Boot != "" && e.Boot != "" && o.Boot != e.Boot
+}
+
+// deletedBy is o as the Completed DeleteMachine e changes it: closed and resolved,
+// if it is a call about e's machine, of whatever epoch or boot. One that is still
+// Pending is left alone, as the rule is for calls that have ended at the caller: a
+// client may send one that runs to the runtime's next process, which knows of no
+// deletion.
+func deletedBy(o, e *JournalEntry) *JournalEntry {
+	pending := o.State == JournalCompletionPending && o.Resolved == ""
+	if o.Key.Kind != "" || o.Key.Machine != e.Key.Machine || o.State == JournalPending || (!o.Open && !o.unresolved() && !pending) {
+		return nil
+	}
+	c := *o
+	c.Open = false
+	if o.unresolved() || pending {
+		c.Resolved = resolvedDeleted
+	}
 	return &c
 }
 
@@ -1718,6 +1879,9 @@ func releasedBy(o, r JournalKey) bool {
 // endpoint promising safe retry would resolve an uncertain entry
 // (EndSafe): the caller then asks the endpoint whether it promises it.
 func (j *Journal) Resolvable(id uint64, op JournalOp, key JournalKey) bool {
+	if op == JournalDeleteMachine {
+		return false // it resolves without a promise
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	probe := &JournalEntry{Op: op, Key: key}

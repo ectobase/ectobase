@@ -14,7 +14,9 @@ import (
 	"sync"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +28,8 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
@@ -432,7 +436,13 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Expect(d.admin.Get(ctx, client.ObjectKey{Name: h2.name}, host)).To(Succeed())
 		Expect(host.Status.HostGeneration.Name).To(Equal(h2.ref.Generation))
 		Expect(host.Status.EndedHostGeneration).To(Equal(h2.ref.Generation))
-		Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		Eventually(func(g Gomega) {
+			g.Expect(d.admin.Get(ctx, client.ObjectKey{Name: h2.name}, host)).To(Succeed())
+			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostGenerationEnded), c.Message)
+			g.Expect(c.Message).To(ContainSubstring("c-disk.9"))
+		}).WithTimeout(30 * time.Second).Should(Succeed())
 
 		By("it can")
 		h2.volumes.SetInUse("c-disk.9", false)
@@ -513,6 +523,111 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Entry("a revocation before the reservation", "/hostallocations/", false, "is not Active"),
 		Entry("a revocation before the binding", "/machineinstances/", false, "is not Active"),
 	)
+})
+
+// The cell was restored: it shows an older name of the host, and knows nothing of what
+// runs there. No provider refuses the older name, and no hostwatch runs: the host itself
+// says that the name is over (M5 contracts, 13.17.9).
+var _ = Describe("a host in a cell that was restored", func() {
+	It("takes nothing under the older name shown, until it let go of what the cell does not know", func(ctx SpecContext) {
+		cc := testenv.StartCell()
+		s := testenv.RunCellScheduler(cc, testenv.CellScheme(), testenv.CellProcessOptions{})
+		DeferCleanup(func() { s.Stop() })
+		adm := cellAdmin(cc)
+		h := newExecutionHost(cc, "x-restored", "10.251.0.3")
+		h.start(ctx, adm)
+		h.Stop()
+
+		By("a guest and a disk of a newer execution, as the host's journal has them")
+		boot, err := computelet.BootID()
+		Expect(err).NotTo(HaveOccurred())
+		lease := &coordinationv1.Lease{}
+		Expect(adm.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+		journal := computelet.OpenJournal(h.opts.JournalDir)
+		journal.SetBoot(boot)
+		Expect(journal.Verify(lease.Annotations[computelet.AnnotationJournal])).To(Succeed())
+		session := computelet.NewSession(journal)
+		_, err = machinev1alpha1.NewMachineRuntimeClient(session.Conn(fake.Serve(GinkgoT(), h.rt.Register), "")).CreateMachine(ctx, &machinev1alpha1.CreateMachineRequest{
+			Ref: &machinev1alpha1.MachineRef{Id: "newer", MachineId: "m-newer", Epoch: 9}, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+			Spec: &machinev1alpha1.MachineSpec{Power: machinev1alpha1.Power_POWER_ON}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = volumepluginv1alpha1.NewVolumePluginClient(session.Conn(fake.Serve(GinkgoT(), h.volumes.Register), h.volumes.Provider)).Stage(ctx, &volumepluginv1alpha1.StageRequest{
+			AttachmentId: "newer-disk", VolumeId: "v-newer", Epoch: 9, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+			Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "v-newer"}, Host: &corev1alpha1.HostIncarnation{Name: h.name, Uid: string(h.ref.UID), Generation: h.ref.Generation}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(journal.Close()).To(Succeed())
+
+		host := &runtimev1alpha1.Host{}
+		shown := func() *runtimev1alpha1.HostStatus {
+			GinkgoHelper()
+			Expect(adm.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			return &host.Status
+		}
+		shown().HostGeneration = &runtimev1alpha1.HostGeneration{Name: "of-the-backup", BootID: "an-earlier-boot"}
+		Expect(adm.Status().Update(ctx, host)).To(Succeed())
+		h.reports(ctx, adm)
+
+		By("another host saying that the name is over, and this one saying so of another name")
+		mark := func(by, address, name string) error {
+			shown().EndedHostGeneration = name
+			return clientFor(cc.HostConfig(by, net.ParseIP(address))).Status().Update(ctx, host)
+		}
+		Expect(mark("x-other", "10.251.0.4", "of-the-backup")).To(Satisfy(apierrors.IsForbidden))
+		Expect(mark(h.name, "10.251.0.3", h.ref.Generation)).To(MatchError(ContainSubstring("only the host's present generation ends")))
+		Expect(shown().EndedHostGeneration).To(BeEmpty())
+
+		By("the host saying so of the name shown, and what it still has")
+		h.run()
+		Eventually(func(g Gomega) {
+			s := shown()
+			g.Expect(s.EndedHostGeneration).To(Equal("of-the-backup"))
+			c := meta.FindStatusCondition(s.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostGenerationEnded), c.Message)
+			g.Expect(c.Message).To(And(ContainSubstring("nothing new starts here"), ContainSubstring("newer"), ContainSubstring("newer-disk")))
+		}).WithTimeout(time.Minute).Should(Succeed())
+
+		By("a Machine that wants to go there")
+		d := deliverToScheduler(ctx, cc)
+		d.accepted(ctx)
+		Expect(d.advance(ctx, d.manager, 1)).To(Succeed())
+		x := d.execution(1)
+		Expect(d.manager.Create(ctx, x)).To(Succeed())
+		v, n := d.grants(1, x)
+		Expect(d.manager.Create(ctx, v)).To(Succeed())
+		Expect(d.manager.Create(ctx, n)).To(Succeed())
+		Expect(writeStatus(ctx, d, d.pool, v, ready[*runtimev1alpha1.VolumeAttachment])).To(Succeed())
+		Expect(writeStatus(ctx, d, d.evpn, n, ready[*runtimev1alpha1.NetworkAttachment])).To(Succeed())
+		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit)
+		Consistently(func(g Gomega) {
+			g.Expect(adm.Get(ctx, client.ObjectKeyFromObject(x), x)).To(Succeed())
+			g.Expect(x.Spec.HostRef).To(BeNil())
+			g.Expect(shown().HostGeneration.Name).To(Equal("of-the-backup"))
+		}).WithTimeout(4 * time.Second).Should(Succeed())
+		Expect(h.machines(ctx)).To(ConsistOf("newer"), "a newer execution does not die because the cell was restored")
+		for _, call := range []string{"DeleteMachine ", "Detach ", "Unstage "} {
+			Expect(h.Calls()).NotTo(ContainElement(HavePrefix(call)))
+		}
+
+		By("the operator shutting it down, and restarting the host")
+		h.Stop()
+		_, err = h.rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: &machinev1alpha1.MachineRef{Id: "newer", MachineId: "m-newer", Epoch: 9}})
+		Expect(err).NotTo(HaveOccurred())
+		h.opts.BootID = "after-the-restart"
+		h.run()
+		Eventually(func(g Gomega) {
+			s := shown()
+			g.Expect(s.HostGeneration.BootID).To(Equal("after-the-restart"))
+			g.Expect(s.HostGeneration.Name).NotTo(BeElementOf("of-the-backup", h.ref.Generation))
+			g.Expect(meta.IsStatusConditionTrue(s.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+		}).WithTimeout(time.Minute).Should(Succeed())
+		h.ref, err = testenv.HostRef(ctx, adm, h.name)
+		Expect(err).NotTo(HaveOccurred())
+		h.reports(ctx, adm)
+		d.boundTo(ctx, x, h.ref)
+
+		By("what only the journal still knew of was released once more")
+		Eventually(h.volumes.AttachmentIDs).WithTimeout(30 * time.Second).ShouldNot(ContainElement("newer-disk"))
+	})
 })
 
 // schedulerErrors counts the failed passes of the host schedulers this process ran.

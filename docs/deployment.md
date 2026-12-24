@@ -282,9 +282,9 @@ a Lost with another reason than `LeaseExpired` stay until whoever set them
 takes them back.
 
 A returned host whose Lost stays still has something of the ended
-generation. Its computelet logs what (`takes another one once it let go of
-everything`). A machine or an attachment that no instance explains is one
-that you have to end yourself.
+generation. Its `Ready=False/GenerationEnded` names what. A machine or an
+attachment that no instance explains is one that you have to end yourself
+([what to do](operations.md#a-host-whose-generation-has-ended)).
 
 A host declared Lost has the end of its quarantine stamped
 (`status.quarantineUntil`, lostAt plus the quarantine then in force); it

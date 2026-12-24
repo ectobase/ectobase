@@ -74,6 +74,7 @@ func New(opts Options) (*Computelet, error) {
 	// §4.19): journaled before it is made, refused once the session ends.
 	journal := OpenJournal(opts.JournalDir)
 	journal.fault = opts.JournalFault
+	journal.SetBoot(opts.BootID)
 	session := NewSession(journal)
 	runtime := runtimeSocket(opts.MachineRuntime)
 	machineConn := session.runtimeConn(runtime)

@@ -272,6 +272,30 @@ To resolve an entry the computelet cannot:
 A foreign machine is removed by its operator through the runtime, never by
 the cell; the next inventory no longer lists it.
 
+### A host whose generation has ended
+
+A host works under a name, its generation (`status.hostGeneration`), and takes
+another one whenever it restarts. When that name has ended
+(`status.endedHostGeneration`), nothing new starts on the host until it has
+let go of everything and taken a new one, which it does by itself. Meanwhile
+it reports `Ready=False/GenerationEnded`, and the message names the machines,
+the attachments and the calls of unknown outcome that it still has.
+
+It stays so if one of them is in no instance of the cell. That happens after a
+restore of the cell's etcd: the Host then shows an older name than the host
+works under, the host itself marks that name as ended, and what it runs may be
+a newer execution than the restored cell knows. Nothing ends it by itself. Shut
+down the machines that the message names, through the runtime, and restart the
+host: it takes a new name at once, and releases the attachments that its journal
+still has from before. If you cannot restart it, resolve the entries as above.
+
+If the host died after the backup was made, under a name that the restored cell
+does not have, a recovery of its Machines cannot end that name. The Fence then
+waits for your confirmation (`HOST_ADDRESSES_REQUIRED` for volumes,
+[below](#a-recovery-that-waits-for-the-network) for networks); its message
+names the host and the generation. [Confirm it](#confirming-that-a-lost-host-is-off)
+only once the host is powered off.
+
 ## A volume that is not authorized
 
 A bound instance that stays `Ready=False/WaitingForAuthorization` waits for
@@ -630,7 +654,9 @@ mandatory, before anything else of the cell runs again:
    fresh inventory. The scheduler places nothing until its first sweep
    has classified every host.
 3. **Reconcile.** Unexplained bindings become `MissingReservation`
-   (repair them as above), unexplained machines `ForeignMachines`.
+   (repair them as above), unexplained machines `ForeignMachines`. A host
+   that works under a newer name than the restored one says so by
+   [ending the restored name](#a-host-whose-generation-has-ended).
 4. **Resolve** with the host's operator wherever the evidence is
    incomplete: an unavailable runtime, an incomplete inventory, unresolved
    operations (`ectobase-computelet journal resolve`).

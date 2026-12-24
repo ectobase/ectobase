@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -47,6 +48,9 @@ func BootID() (string, error) {
 	return id, nil
 }
 
+// ownEndManager is the field manager of the mark that a host sets on its own name.
+const ownEndManager = generationManager + "-end"
+
 // ensureGeneration gives the host a generation of the present boot that has not
 // ended, unless its Host, as the last apply answered it, shows one, and says which
 // loss the host has returned from, if one is new (see learnLoss). Both go in one
@@ -56,6 +60,16 @@ func BootID() (string, error) {
 // After a restart of the host nothing runs any more, and it takes the next name at
 // once. If its generation was ended while it runs, its machines and attachments are
 // still there. It keeps the name, and stays lost, until all are let go (see holding).
+//
+// Every name is in the journal before it is on the Host. So if the Host shows another
+// one than the journal's last of this boot, the host does not work under it: the cell
+// was restored, or the Host replaced. The shown name then counts as ended, and the
+// host itself marks it, as nobody else knows. It lets go of everything and takes a
+// new one. A crash between the two writes looks the same, but nothing was started
+// under the journaled name yet, so the host has nothing new to let go of.
+//
+// A journal that cannot be used says nothing of the names. Then the Host's is taken as
+// it is, and the host marks none.
 func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostApplyConfiguration) error {
 	if host.UID == nil || host.ResourceVersion == nil {
 		return errors.New("the apiserver's answer does not say which Host it is of")
@@ -64,30 +78,66 @@ func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostAp
 	if host.Status != nil {
 		shown = *host.Status
 	}
-	name := string(uuid.NewUUID())
+	present, here := "", false // the name shown, and whether it is of this boot
+	if g := shown.HostGeneration; g != nil && g.Name != nil {
+		present, here = *g.Name, ptr.Deref(g.BootID, "") == h.opts.BootID
+	}
+	if present == h.pending {
+		h.pending = ""
+	}
+	marked := present != "" && ptr.Deref(shown.EndedHostGeneration, "") == present
+	// That a name has ended stays so, also if the cell forgot it.
+	ended := marked || present != "" && h.eps.Ended() && h.eps.Generation() == present
+	last, known := h.journal.HostGeneration()
+	if known && last == "" && here {
+		// Of before this journal. If it cannot be written, the next beat tries again.
+		if err := h.journal.TakeGeneration(present); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "recording the host's generation", "host", h.opts.HostName, "generation", present)
+		}
+		last = present
+	}
+	other := last != "" && last != present && (last != h.pending || here && !ended)
 	returnedFrom := cmp.Or(h.loss, ptr.Deref(shown.ReturnedFrom, ""))
-	if g := shown.HostGeneration; g != nil && g.Name != nil && ptr.Deref(g.BootID, "") == h.opts.BootID {
-		ended := ptr.Deref(shown.EndedHostGeneration, "") == *g.Name
-		h.eps.setGeneration(*g.Name, ended)
-		if ended {
-			// No pass runs now, and none that begins later starts anything under
-			// the old name: each knows that it has ended.
-			if !h.eps.pass.TryLock() {
-				return nil // the next beat looks again
-			}
-			defer h.eps.pass.Unlock()
-			if held := h.holding(ctx); held != "" {
-				ctrl.LoggerFrom(ctx).Info("the host's generation has ended, and it takes another one once it let go of everything",
-					"host", h.opts.HostName, "generation", *g.Name, "still has", held)
-				return nil
-			}
-		} else {
-			if returnedFrom == ptr.Deref(shown.ReturnedFrom, "") {
-				return nil
-			}
-			name = *g.Name
+	h.held = ""
+	if here && !ended && !other {
+		h.eps.setGeneration(present, false)
+		if returnedFrom == ptr.Deref(shown.ReturnedFrom, "") {
+			return nil
+		}
+		return h.writeGeneration(ctx, host, present, returnedFrom)
+	}
+	if here || other {
+		h.eps.setGeneration(cmp.Or(present, last), true)
+		if known && present != "" && !marked {
+			return h.endOwn(ctx, host, present, last)
+		}
+		// No pass runs now, and none that begins later starts anything under the old
+		// name: each knows that it has ended.
+		if !h.eps.pass.TryLock() {
+			h.held = "a pass that runs"
+			return nil // the next beat looks again
+		}
+		defer h.eps.pass.Unlock()
+		if h.held = h.holding(ctx); h.held != "" {
+			ctrl.LoggerFrom(ctx).Info("the host's generation has ended, and it takes another one once it let go of everything",
+				"host", h.opts.HostName, "generation", h.eps.Generation(), "still has", h.held)
+			return nil
 		}
 	}
+	if h.pending == "" {
+		h.pending = string(uuid.NewUUID())
+	}
+	if known && last != h.pending {
+		if err := h.journal.TakeGeneration(h.pending); err != nil {
+			return fmt.Errorf("recording the host's next generation: %w", err)
+		}
+	}
+	return h.writeGeneration(ctx, host, h.pending, returnedFrom)
+}
+
+// writeGeneration writes name, of the present boot, and returnedFrom on the version of
+// the Host that host is.
+func (h *heartbeat) writeGeneration(ctx context.Context, host *runtimeac.HostApplyConfiguration, name, returnedFrom string) error {
 	status := runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName(name).WithBootID(h.opts.BootID))
 	if returnedFrom != "" {
 		status.WithReturnedFrom(returnedFrom)
@@ -97,14 +147,34 @@ func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostAp
 		return fmt.Errorf("writing the host's generation: %w", err)
 	}
 	ctrl.LoggerFrom(ctx).Info("the host works under its generation", "host", h.opts.HostName, "generation", name, "bootID", h.opts.BootID, "returned from", returnedFrom)
+	h.pending = ""
 	h.eps.setGeneration(name, false)
 	return nil
 }
 
+// endOwn marks present, the name that the Host shows, as ended, on the version of the
+// Host that host is. last is the one the host works under.
+//
+// The host may say so itself, because "ended" never counts as "cut off": it only
+// starts the letting go. Whoever wants a disk or an interface of the host still needs
+// the host's word, or a Complete Fence.
+func (h *heartbeat) endOwn(ctx context.Context, host *runtimeac.HostApplyConfiguration, present, last string) error {
+	h.held = "what is not known yet"
+	next := runtimeac.Host(h.opts.HostName).WithUID(*host.UID).WithResourceVersion(*host.ResourceVersion).
+		WithStatus(runtimeac.HostStatus().WithEndedHostGeneration(present))
+	if err := h.client.Status().Apply(ctx, next, client.FieldOwner(ownEndManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("marking the host's generation %s as ended: %w", present, err)
+	}
+	ctrl.LoggerFrom(ctx).Info("the Host shows a generation that the host does not work under, as after a restore of the cell: marked it as ended",
+		"host", h.opts.HostName, "generation", present, "works under", last)
+	return nil
+}
+
 // holding says what the host still has of the generation that ended while it runs,
-// "" if nothing: machines its runtime lists, and attachments that the journal holds
-// open. A machine or attachment that no instance explains counts too. The
-// computelet ends neither: an operator does.
+// "" if nothing: machines its runtime lists, attachments that the journal holds open,
+// and machines that a call without an answer may still make. A machine or attachment
+// that no instance explains counts too. The computelet ends neither: a restored cell
+// does not know a newer execution that runs here. An operator does.
 //
 // A runtime that does not answer, or a journal that is not verified yet, is no
 // failure of the beat: the host counts as one that still has something. The beat goes
@@ -120,12 +190,34 @@ func (h *heartbeat) holding(ctx context.Context) string {
 	if err != nil {
 		return "what is not known, as listing its machines failed: " + err.Error()
 	}
-	machines, attachments := len(resp.GetMachines()), len(h.journal.OpenAttachments())
-	if machines+attachments == 0 {
-		return ""
+	var machines, attached, made []string
+	for _, m := range resp.GetMachines() {
+		machines = append(machines, m.GetRef().GetId())
 	}
-	return fmt.Sprintf("%d machines, %d attachments", machines, attachments)
+	attachments, calls := h.journal.heldNow()
+	for _, e := range attachments {
+		attached = append(attached, e.Key.describe())
+	}
+	for _, e := range calls {
+		if !slices.Contains(machines, e.Key.Machine) {
+			made = append(made, e.Key.Machine)
+		}
+	}
+	var held []string
+	for _, k := range []struct {
+		what  string
+		names []string
+	}{{"machines", machines}, {"attachments", attached}, {"machines that a call without an answer may still make", made}} {
+		if n := len(k.names); n > 0 {
+			slices.Sort(k.names)
+			held = append(held, fmt.Sprintf("%d %s (%s)", n, k.what, strings.Join(k.names[:min(n, maxNamed)], "; ")))
+		}
+	}
+	return strings.Join(held, ", ")
 }
+
+// maxNamed is how many of each kind holding names.
+const maxNamed = 5
 
 // errGenerationUnknown: what the computelet knows of the host's generation is older
 // than the binding it looks at.

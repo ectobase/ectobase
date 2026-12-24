@@ -85,7 +85,7 @@ func TestAGenerationTakenWithoutAnAnswerIsNotOver(t *testing.T) {
 		},
 	}).Build()
 	h := newHarness(t, boundInstance(), boundGrant(withFinalizer))
-	beat := &heartbeat{client: c, eps: h.r.eps, opts: Options{HostName: testHost, BootID: "boot-2"}}
+	beat := &heartbeat{client: c, eps: h.r.eps, journal: h.r.journal, opts: Options{HostName: testHost, BootID: "boot-2"}}
 	restored := runtimeac.Host(testHost).WithUID(types.UID(testHostUID)).WithResourceVersion("1").
 		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName("w").WithBootID("boot-1")))
 	if err := beat.ensureGeneration(t.Context(), restored); err == nil || taken == "" {

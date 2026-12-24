@@ -74,6 +74,9 @@ const (
 	// ReasonEndpointsUnavailable: one of a host's ERI endpoints failed its
 	// probe or contract check.
 	ReasonEndpointsUnavailable = "EndpointsUnavailable"
+	// ReasonHostGenerationEnded: a host's present generation has ended. Nothing new
+	// starts on the host until it has let go of everything, and has another one.
+	ReasonHostGenerationEnded = "GenerationEnded"
 	// ReasonVolumeDetachFailed: a volume removed from the instance could not be
 	// hot-unplugged from its machine yet. Its grant copy, and with it the
 	// Volume, stays held until it is.

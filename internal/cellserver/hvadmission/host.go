@@ -31,8 +31,12 @@ import (
 // status the Ready, NetworkPluginsReady and VolumePluginsReady conditions, the
 // host's generation, the loss it has returned from, the storage addresses its certificate names (see
 // storageAddresses) and the network and volume plugins.
-// spec.drain, Lost, Drained, lostAt, endedHostGeneration and everything else are
-// protected.
+// It may also mark its own present generation as ended (validation refuses any other,
+// and to take that back). "Ended" never counts as "cut off": it only starts the
+// letting go, and whoever wants a disk or an interface of the host still needs the
+// host's word, or a Complete Fence. After a restore of the cell only the host knows
+// that it does not work under the name shown.
+// spec.drain, Lost, Drained, lostAt and everything else are protected.
 func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, cur *runtimeapi.Host) error {
 	if cur.Name != host {
 		return fmt.Errorf("host %s writes only its own Host", host)
@@ -60,9 +64,10 @@ func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, 
 		if err := p.inventory(ctx, old, cur); err != nil {
 			return err
 		}
-		// What another generation may follow on holds for every writer
-		// (validation). The host never says that one has ended.
+		// What another generation may follow on, and which one may end, holds for
+		// every writer (validation).
 		want.Status.HostGeneration = cur.Status.HostGeneration
+		want.Status.EndedHostGeneration = cur.Status.EndedHostGeneration
 		want.Status.ReturnedFrom = cur.Status.ReturnedFrom
 		want.Status.Addresses = cur.Status.Addresses
 		want.Status.NetworkPlugins = cur.Status.NetworkPlugins
@@ -72,11 +77,11 @@ func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, 
 			runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionVolumePluginsReady,
 			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines)
 		if !fieldallow.SameAfter(want, cur) {
-			return errors.New("a host reports only its Ready, NetworkPluginsReady, VolumePluginsReady, InventoryComplete and ForeignMachines conditions, generation, returnedFrom, addresses, network and volume plugins and inventory")
+			return errors.New("a host reports only its Ready, NetworkPluginsReady, VolumePluginsReady, InventoryComplete and ForeignMachines conditions, generation, its end, returnedFrom, addresses, network and volume plugins and inventory")
 		}
 		return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionVolumePluginsReady,
 			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines),
-			fieldallow.Path("status", "hostGeneration"), fieldallow.Path("status", "returnedFrom"), fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins"), fieldallow.Path("status", "volumePlugins"), fieldallow.Path("status", "inventory")))
+			fieldallow.Path("status", "hostGeneration"), fieldallow.Path("status", "endedHostGeneration"), fieldallow.Path("status", "returnedFrom"), fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins"), fieldallow.Path("status", "volumePlugins"), fieldallow.Path("status", "inventory")))
 	default:
 		return fmt.Errorf("hosts write no hosts/%s", a.GetSubresource())
 	}
