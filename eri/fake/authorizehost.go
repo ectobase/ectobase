@@ -218,7 +218,7 @@ func (f *VolumeRuntime) Authorization(id string) *volumeruntimev1alpha1.Authoriz
 func (f *VolumeRuntime) CheckCredential(id string, credential []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if rec := f.authorizations[id]; rec != nil && len(credential) > 0 && !f.generations.Blocked(rec.binding.GetHost().GetGeneration()) &&
+	if rec := f.authorizations[id]; rec != nil && len(credential) > 0 && !f.generations.Blocked(rec.binding.GetHost().GetGeneration(), id) &&
 		(string(credential) == string(rec.credential) || string(credential) == string(rec.previous)) {
 		return nil
 	}

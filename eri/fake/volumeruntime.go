@@ -330,16 +330,17 @@ func (f *VolumeRuntime) delegate(req *volumeruntimev1alpha1.DelegateRequest) (*v
 	return &volumeruntimev1alpha1.DelegateResponse{}, f.records.store(req.GetVolumeId(), rec)
 }
 
-// load returns the record of volume id, with the holders that are cut off because
-// their generation ended, here or at another endpoint of the backend. The caller
-// holds f.mu.
+// load returns the record of volume id, for a call that may let somebody else write
+// or forget a holder: those whose generation ended, here or at another endpoint of the
+// backend, are cut off first. One that cannot be is a holder still. The caller holds
+// f.mu.
 func (f *VolumeRuntime) load(id string) (*subject.Record, error) {
 	rec, err := f.records.load(id)
 	if err != nil {
 		return nil, err
 	}
 	for att, auth := range f.authorizations {
-		if auth.binding.GetVolumeId() == id && f.generations.cutOff(auth.binding.GetHost().GetGeneration()) {
+		if auth.binding.GetVolumeId() == id && f.generations.cutOff(auth.binding.GetHost().GetGeneration(), att) {
 			rec.CutOff(att)
 		}
 	}
@@ -431,7 +432,13 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	if _, ok := f.volumes[volumeID]; !ok && delegated {
 		return nil, status.Errorf(codes.NotFound, "volume %s not found", volumeID)
 	}
-	rec, err := f.load(volumeID)
+	// The release of one attachment relies on the end of its generation only if its host
+	// says so (unsure). A clean one needs no block.
+	load := f.records.load
+	if req.GetEndsDelegation() != nil {
+		load = f.load
+	}
+	rec, err := load(volumeID)
 	if err != nil {
 		return nil, err
 	}
@@ -587,7 +594,8 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 		couldWrite := rec.State().Holders[id].Mode != subject.MigrationTarget || f.generations != nil && f.raising[id]
 		mayWrite := couldWrite && !f.excluded[id]
 		switch {
-		case f.generations.cutOff(host.GetGeneration()):
+		case f.generations.isEnded(host.GetGeneration()):
+			// excludeFenced blocks it.
 		case mayWrite && f.generations != nil && subject.Lost(req, auth.binding.GetCellUid(), host):
 			// Nobody writes before the end is in effect, also after a crash.
 			f.wanting[id], ends[host.GetGeneration()] = true, true
@@ -624,7 +632,10 @@ func (f *VolumeRuntime) excludeFenced(volumeID string, ids ...string) error {
 		if vol != volumeID || epoch > upTo || f.excluded[id] || len(ids) > 0 && !slices.Contains(ids, id) {
 			continue
 		}
-		if auth := f.authorizations[id]; auth != nil && f.generations.cutOff(auth.binding.GetHost().GetGeneration()) {
+		if auth := f.authorizations[id]; auth != nil && f.generations.isEnded(auth.binding.GetHost().GetGeneration()) {
+			if err := f.generations.block(auth.binding.GetHost().GetGeneration(), id); err != nil {
+				return err
+			}
 			if b := f.binding(id); f.roots != nil && b != nil {
 				f.fencedOn[id] = b
 			}

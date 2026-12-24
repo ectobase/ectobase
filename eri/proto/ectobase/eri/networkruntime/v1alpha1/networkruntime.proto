@@ -47,7 +47,10 @@ service NetworkRuntime {
   // generation that such an attachment was active under, if lost_hosts names exactly
   // the host and the generation on record, or cell_lost is set and it was not cut
   // off already, and if it was not withdrawn (core.HostIncarnation). So a repeated
-  // Fence that now names the host ends the generation, whatever the first one did.
+  // Fence that now names the host ends the generation, whatever the first one did. The
+  // end alone promises nothing for the host's other subjects: each is cut off by the
+  // call that relies on it there. A provider may cut off more at once, but no caller
+  // may count on it.
   rpc Fence(FenceRequest) returns (FenceResponse);
   // Unfence ends the address fences (FenceRequest.host_addresses) set for the
   // subject. It never lowers its fence watermark: an epoch once fenced stays
@@ -154,9 +157,8 @@ message FenceResponse {
   // none of them is the address it was committed at, say, or the host is on record
   // under another generation, which it then names. An attachment that an earlier
   // Fence cut off, on a host that lost_hosts does not name at all, is no miss: that
-  // host was alive then. Empty when they did, and
-  // for a request without them. The subject is fenced either way, and the
-  // answer is OK: whether the recovery goes on without the cut is core's
+  // host was alive then. Empty when they did, and for a request without them. The
+  // subject is fenced either way, and the answer is OK: whether the recovery goes on without the cut is core's
   // decision, not the provider's. A NetworkRuntime that declares
   // eri.ectobase.dev/address-fencing or eri.ectobase.dev/generation-fencing never
   // answers OK with it empty when it knows that the request missed the host, and

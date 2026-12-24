@@ -1302,7 +1302,9 @@ type FenceRequest struct {
 	// HOST_ADDRESSES_REQUIRED. It first does everything else, durably: the
 	// watermark, the end of the delegation, the holders it knows and the
 	// addresses it was given. Repeated without the field, after an operator
-	// confirmed the exclusion, the same call is OK.
+	// confirmed the exclusion, the same call is OK. It changes nothing at a backend
+	// that can always cut off the clients of each attachment by itself, because each
+	// attachment has an address of its own there, say.
 	HostExclusionRequired bool `protobuf:"varint,7,opt,name=host_exclusion_required,json=hostExclusionRequired,proto3" json:"host_exclusion_required,omitempty"`
 	// lost_hosts are hosts that are lost as a whole, each with a generation that is
 	// over: the caller names one only once it knows that. Each has a name, a UID

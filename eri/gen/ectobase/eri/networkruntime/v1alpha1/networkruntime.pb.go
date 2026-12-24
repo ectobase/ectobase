@@ -612,9 +612,8 @@ type FenceResponse struct {
 	// none of them is the address it was committed at, say, or the host is on record
 	// under another generation, which it then names. An attachment that an earlier
 	// Fence cut off, on a host that lost_hosts does not name at all, is no miss: that
-	// host was alive then. Empty when they did, and
-	// for a request without them. The subject is fenced either way, and the
-	// answer is OK: whether the recovery goes on without the cut is core's
+	// host was alive then. Empty when they did, and for a request without them. The
+	// subject is fenced either way, and the answer is OK: whether the recovery goes on without the cut is core's
 	// decision, not the provider's. A NetworkRuntime that declares
 	// eri.ectobase.dev/address-fencing or eri.ectobase.dev/generation-fencing never
 	// answers OK with it empty when it knows that the request missed the host, and

@@ -146,7 +146,7 @@ func (f *NetworkRuntime) load(subj string) (*subject.Record, error) {
 		return nil, err
 	}
 	for id, c := range f.commits {
-		if s, _, _ := f.live(id); s == subj && f.generations.cutOff(c.GetHost().GetGeneration()) {
+		if s, _, _ := f.live(id); s == subj && f.generations.cutOff(c.GetHost().GetGeneration(), id) {
 			rec.CutOff(id)
 		}
 	}
@@ -369,13 +369,14 @@ func (f *NetworkRuntime) fence(req *networkruntimev1alpha1.FenceRequest) (*netwo
 	return resp, nil
 }
 
-// endLost ends the generations of the lost hosts that attachments of subj up to
-// the Fence's epoch were active on, also if the attachment was cut off before.
-// missed says which host the request calls lost under another generation than the
-// one on record, or not at all. A host it does not name at all is no miss once the
-// attachment was cut off: the host was alive then. The caller holds f.mu.
+// endLost cuts off the attachments of subj up to the Fence's epoch, and ends the
+// generations of the lost hosts that they were active on, also if the attachment was
+// cut off before. missed says which host the request calls lost under another
+// generation than the one on record, or not at all. A host it does not name at all is
+// no miss once the attachment was cut off: the host was alive then. The caller holds
+// f.mu.
 func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkruntimev1alpha1.FenceRequest) (missed string, err error) {
-	ends, cut := map[string]bool{}, []string{}
+	ends, blocks, cut := map[string]bool{}, map[string]string{}, []string{}
 	for id, c := range f.commits {
 		if s, epoch, _ := f.live(id); s != subj || epoch > req.GetUpToEpoch() {
 			continue
@@ -383,9 +384,10 @@ func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkr
 		host, cell := c.GetHost(), c.GetDelegation().GetCellUid()
 		active := rec.State().Holders[id].Mode != subject.MigrationTarget
 		switch {
-		case f.generations.cutOff(host.GetGeneration()):
+		case f.generations.isEnded(host.GetGeneration()):
+			blocks[id] = host.GetGeneration()
 		case active && (subject.Named(req, cell, host) || !f.cut[id] && subject.Lost(req, cell, host)):
-			ends[host.GetGeneration()] = true
+			ends[host.GetGeneration()], blocks[id] = true, host.GetGeneration()
 		case active && !req.GetCellLost() && (subject.Renamed(req, cell, host) || !f.cut[id] && len(req.GetLostHosts()) > 0):
 			missed = fmt.Sprintf("attachment %s is on host %s in generation %s, which the request does not call lost", id, host.GetName(), host.GetGeneration())
 			continue
@@ -394,6 +396,11 @@ func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkr
 	}
 	for _, generation := range slices.Sorted(maps.Keys(ends)) {
 		if err := f.generations.end(generation); err != nil {
+			return "", err
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(blocks)) {
+		if err := f.generations.block(blocks[id], id); err != nil {
 			return "", err
 		}
 	}

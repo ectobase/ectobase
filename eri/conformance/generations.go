@@ -44,11 +44,13 @@ type GenerationFixture struct {
 	// StopEnding makes every end of a generation stop at a moment, as in a crash,
 	// until the returned func runs. nil from a backend that has no such moment.
 	StopEnding func(t *testing.T, before EndingStep) (works func())
-	// Unblock removes the backend's block of a generation, as an operator would.
-	Unblock func(t *testing.T, generation string)
-	// Blocked reports whether the backend blocks a generation now, asked of the
-	// backend itself. Without it the rows go by the provider's word.
-	Blocked func(t *testing.T, generation string) bool
+	// Unblock removes the backend's block of what an attachment got under a
+	// generation, as an operator would.
+	Unblock func(t *testing.T, generation, attachmentID string)
+	// Blocked reports whether the backend blocks now what an attachment got under a
+	// generation that has ended, asked of the backend itself. Without it, and without
+	// Writes, the rows go by the provider's word.
+	Blocked func(t *testing.T, generation, attachmentID string) bool
 	// Writes reports whether a write of a client that ReleaseFixture.Connect
 	// connected takes effect now.
 	Writes func(t *testing.T, client string) bool
@@ -67,6 +69,8 @@ type generationEndpoint struct {
 // generationSubject is one volume or network interface. Its attachment ids follow
 // from the epoch.
 type generationSubject struct {
+	// attachment is the id of the attachment at an epoch.
+	attachment func(h boundTo) string
 	// take gives the attachment at an epoch access on a host: Publish and
 	// AuthorizeHost, or Commit.
 	take func(t *testing.T, h boundTo) error
@@ -125,8 +129,8 @@ type generationSuite struct {
 	generationEndpoint
 }
 
-// ended checks that the backend says of host's generation whether it has ended,
-// and blocks it if so.
+// ended checks that the backend says of host's generation whether it has ended. That
+// says of no attachment that it is cut off (out).
 func (s generationSuite) ended(t *testing.T, host *corev1alpha1.HostIncarnation, want bool, when string) {
 	t.Helper()
 	got, err := s.assess(t, "", host)
@@ -134,8 +138,14 @@ func (s generationSuite) ended(t *testing.T, host *corev1alpha1.HostIncarnation,
 	if got.GetGenerationEnded() != want {
 		t.Fatalf("AssessHosts %s says generation_ended %v of %s, want %v", when, got.GetGenerationEnded(), host.GetGeneration(), want)
 	}
-	if s.f.Blocked != nil && s.f.Blocked(t, host.GetGeneration()) != want {
-		t.Fatalf("the backend blocks generation %s %s: %v, want %v", host.GetGeneration(), when, !want, want)
+}
+
+// out checks that the backend cuts off what sub's attachment h got, whose generation
+// has ended: a call that relied on it was OK.
+func (s generationSuite) out(t *testing.T, sub generationSubject, h boundTo, when string) {
+	t.Helper()
+	if s.f.Blocked != nil && !s.f.Blocked(t, h.host.GetGeneration(), sub.attachment(h)) {
+		t.Fatalf("the backend does not block the old attachment at epoch %d %s", h.epoch, when)
 	}
 }
 
@@ -164,6 +174,7 @@ func (s generationSuite) lose(t *testing.T, host *corev1alpha1.HostIncarnation) 
 	t.Helper()
 	sub := s.on(t, host)
 	expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{host}, required: true}), "Fence of a lost host")
+	s.out(t, sub, boundTo{epoch: 1, host: host}, "after its Fence")
 	return sub
 }
 
@@ -270,6 +281,7 @@ func (s generationSuite) endingRows(t *testing.T) {
 		s.lose(t, x)
 		s.restart(t)
 		expectOK(t, left.take(t, boundTo{epoch: 2, host: testIncarnation()}), "the next holder")
+		s.out(t, left, boundTo{epoch: 1, host: x}, "once the next holder has access")
 
 		delegated := s.on(t, testIncarnation())
 		d := newDelegation(delegatedBase, delegatedEnd)
@@ -282,6 +294,7 @@ func (s generationSuite) endingRows(t *testing.T) {
 		delegated = s.on(t, over)
 		s.lose(t, over)
 		expectOK(t, delegated.delegate(t, d), "Delegate beside a holder of an ended generation")
+		s.out(t, delegated, boundTo{epoch: 1, host: over}, "once the volume or interface is delegated")
 	})
 }
 
@@ -453,6 +466,7 @@ func (s generationSuite) crashRows(t *testing.T) {
 			s.refused(t, x, "after the repeated Fence")
 			expectOK(t, sub.take(t, boundTo{epoch: 2, host: testIncarnation()}), "the next holder")
 			expectOK(t, beside.take(t, boundTo{epoch: 2, host: testIncarnation()}), "the next holder of the other subject")
+			s.out(t, beside, boundTo{epoch: 1, host: x}, "once the next holder of the other subject has access")
 		})
 	}
 
@@ -461,8 +475,7 @@ func (s generationSuite) crashRows(t *testing.T) {
 			t.Skip("GenerationFixture.Unblock is not set")
 		}
 		x := testIncarnation()
-		s.lose(t, x)
-		s.f.Unblock(t, x.GetGeneration())
+		s.f.Unblock(t, x.GetGeneration(), s.lose(t, x).attachment(boundTo{epoch: 1, host: x}))
 		for _, when := range []string{"without its block", "without its block, after a restart"} {
 			got, err := s.assess(t, "", x)
 			expectOK(t, err, "AssessHosts "+when)
@@ -552,6 +565,7 @@ func networkGenerations(f NetworkRuntimeFixture, tm timing, newNetwork func(t *t
 					return nil
 				})
 				return generationSubject{
+					attachment: func(b boundTo) string { return attachmentOf(prefix, b) },
 					take: func(t *testing.T, b boundTo) error {
 						req := n.commitReq(attachmentOf(prefix, b), b.epoch, b.grantMode())
 						req.Host, taken[req.GetAttachmentId()] = b.host, b.epoch
@@ -680,7 +694,8 @@ func (g *volumeGenerations) on(_ *testing.T, dial Dialer) generationEndpoint {
 			t.Helper()
 			v := g.newVolume(t, dial)
 			return generationSubject{
-				take: func(t *testing.T, b boundTo) error { t.Helper(); return v.take(t, b) },
+				attachment: func(b boundTo) string { return attachmentOf(v.prefix, b) },
+				take:       func(t *testing.T, b boundTo) error { t.Helper(); return v.take(t, b) },
 				promote: func(t *testing.T, b boundTo) error {
 					_, err := g.client(t, dial).Promote(t.Context(), promoteBound(v.bindings[attachmentOf(v.prefix, b)]))
 					return err

@@ -28,8 +28,8 @@ func generationFixture(g *fake.Generations, shared, separate conformance.Dialer)
 			g.StopEnding(fake.EndingStep(before))
 			return func() { g.StopEnding(0) }
 		},
-		Unblock: func(_ *testing.T, generation string) { g.Unblock(generation) },
-		Blocked: func(_ *testing.T, generation string) bool { return g.Blocked(generation) },
+		Unblock: func(_ *testing.T, generation, id string) { g.Unblock(generation, id) },
+		Blocked: func(_ *testing.T, generation, id string) bool { return g.Blocked(generation, id) },
 	}
 }
 
@@ -116,7 +116,8 @@ func (w *releaseWorld) endsExcluded(a attachment, signed *corev1alpha1.SignedSta
 
 // TestLostHostComesBackByItself: a host is cut off while it is alive, lets go of
 // everything with the plugin's own statements, and works again under a new name.
-// Nobody but the Fence of one volume was needed.
+// Nobody but the Fence of one volume was needed. Its other volume it writes to until it
+// lets go of it: the end of its generation alone cuts off nobody.
 func TestLostHostComesBackByItself(t *testing.T) {
 	for name, reboots := range map[string]bool{"without a reboot": false, "after a reboot": true} {
 		t.Run(name, func(t *testing.T) {
@@ -125,15 +126,20 @@ func TestLostHostComesBackByItself(t *testing.T) {
 				w.volume("v2")
 				one, two := w.attach("v1", "a", 1, modeActive), w.attach("v2", "a", 1, modeActive)
 				w.fenceLost(one)
-				if w.writes(one) || w.writes(two) {
-					t.Fatal("a client of the lost host still writes")
+				if w.writes(one) || !w.writes(two) {
+					t.Fatalf("clients of the lost host write: %v of the fenced volume, %v of the other; want the other alone", w.writes(one), w.writes(two))
 				}
 				w.attach("v1", "b", 2, modeActive)
 				if reboots {
 					w.plugins["a"].Reboot()
+					w.endsExcluded(two, w.letsGo(two))
+				} else {
+					w.must("Unpublish after a clean flush", func() error { return w.unpublish(two, w.letsGo(two)) })
 				}
 				w.letsGo(one)
-				w.endsExcluded(two, w.letsGo(two))
+				if w.writes(two) || g.Blocked("a1", two.id) != reboots {
+					t.Fatalf("the released client writes: %v; it is blocked: %v, want %v", w.writes(two), g.Blocked("a1", two.id), reboots)
+				}
 				w.generations["a"] = "a2"
 				w.attach("v2", "a", 2, modeActive)
 				if got := g.Ended(); !slices.Equal(got, []string{"a1"}) {
@@ -161,6 +167,8 @@ func TestFailedFlushOutlivesTheGeneration(t *testing.T) {
 				w.fenceLost(one)
 				if reboots {
 					w.plugins["a"].Reboot()
+				} else {
+					w.plugins["a"].SetWriteCache(two.id, true) // or the device stays
 				}
 				if err := w.unpublish(two, w.letsGo(two)); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure {
 					t.Fatalf("Unpublish: %v, want %s", err, eristatus.ReasonReleaseUnsure)

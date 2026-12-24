@@ -169,8 +169,10 @@ type VolumeRuntimeClient interface {
 	// that the provider has ended before every other check but the delegation's:
 	// GENERATION_ENDED, and nothing changes. It records the generation in the same
 	// write as the binding. A holder at a lower epoch whose binding is of an ended
-	// generation is cut off, and stands in nobody's way, whether or not its host
-	// ever said anything (core.HostIncarnation).
+	// generation is cut off by the call that finds it, and then stands in nobody's
+	// way, whether or not its host ever said anything (core.HostIncarnation). Until
+	// that block is in effect: RELEASE_REQUIRED or Unavailable. The same holds for
+	// Promote, Publish and Delegate.
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
@@ -221,10 +223,12 @@ type VolumeRuntimeClient interface {
 	//     FLUSHED or NEVER_STAGED: OK;
 	//   - from a backend that declares eri.ectobase.dev/generation-fencing: a
 	//     valid statement that says UNSURE with an unsure_reason, settled or not.
-	//     GENERATION_OVER: the backend ends the generation, unless it has already,
-	//     and answers OK. CUT_OFF: OK if the provider has ended the generation; if
-	//     not, the next rule holds, and the backend excludes nobody. Such an
-	//     attachment is excluded (UnpublishResponse), not flushed;
+	//     GENERATION_OVER: the backend ends the generation, unless it has already.
+	//     CUT_OFF: only if the provider has ended the generation; if not, the next
+	//     rule holds, and the backend excludes nobody. Then it cuts off the
+	//     attachment's clients, as the binding is forgotten after this, and answers OK
+	//     (core.HostIncarnation). Such an attachment is excluded (UnpublishResponse),
+	//     not flushed;
 	//   - otherwise the attachment stays: RELEASE_UNSURE if the valid statement
 	//     says UNSURE, else RELEASE_REQUIRED (FailedPrecondition). The caller gets
 	//     the statement, or calls Fence.
@@ -242,12 +246,14 @@ type VolumeRuntimeClient interface {
 	// host, attachment, epoch and revision on record, and it names every client
 	// the backend recorded, or covers it by no_client_left (ReleaseStatement). With
 	// generation-fencing it is of the generation on record too, and with an
-	// unsure_reason it need not name the clients: the block is on all of them. A
+	// unsure_reason it need not name the clients: the block is on all clients of the
+	// attachment. A
 	// backend whose own revocation is final, and in effect as a Fence is, needs no
 	// statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
-	// attachment of the cell is neither released nor fenced.
+	// attachment of the cell is neither released nor fenced. One of an ended generation
+	// is cut off first, as it is forgotten too.
 	//
 	// A holder is fenced only once its exclusion is in effect (Fence). One whose
 	// Fence is not finished: the backend finishes it, or answers Unavailable.
@@ -285,16 +291,18 @@ type VolumeRuntimeClient interface {
 	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
 	// or answer Unavailable. The same Fence repeated finishes it too.
 	//
-	// A backend that declares eri.ectobase.dev/generation-fencing cuts off, for
-	// every attachment up to the epoch that could write and is neither released nor
-	// cut off already (but a host that lost_hosts names exactly is ended also if the
-	// attachment was cut off: that its own clients are out says nothing of the host):
-	//   - one that lost_hosts names with exactly the host and the generation the
-	//     backend has on record for it, and with cell_lost every one: its generation,
-	//     which the backend ends (core.HostIncarnation);
-	//   - any other: the attachment's own clients only. The host is alive, and its
-	//     other attachments go on. So is one that the caller names under another
-	//     generation than the record: it may have come back since.
+	// A backend that declares eri.ectobase.dev/generation-fencing cuts off the clients
+	// of every attachment up to the epoch that could write and is neither released nor
+	// cut off already, whatever the request says of its host. Besides, it ends the
+	// generation (core.HostIncarnation) of
+	//   - an attachment that lost_hosts names with exactly the host and the generation
+	//     the backend has on record for it, also if an earlier Fence cut the attachment
+	//     off: that its own clients are out says nothing of the host;
+	//   - with cell_lost every one that was not cut off already.
+	// No other: the host is alive, and its other attachments go on. So is one that the
+	// caller names under another generation than the record: it may have come back
+	// since. Clients of an ended generation on other volumes may write until a call
+	// relies on its end for theirs.
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// volume. It never lowers its fence watermark: an epoch once fenced stays
@@ -559,8 +567,10 @@ type VolumeRuntimeServer interface {
 	// that the provider has ended before every other check but the delegation's:
 	// GENERATION_ENDED, and nothing changes. It records the generation in the same
 	// write as the binding. A holder at a lower epoch whose binding is of an ended
-	// generation is cut off, and stands in nobody's way, whether or not its host
-	// ever said anything (core.HostIncarnation).
+	// generation is cut off by the call that finds it, and then stands in nobody's
+	// way, whether or not its host ever said anything (core.HostIncarnation). Until
+	// that block is in effect: RELEASE_REQUIRED or Unavailable. The same holds for
+	// Promote, Publish and Delegate.
 	//
 	// Checks. It is also refused with STALE_EPOCH or FENCED (epoch),
 	// IN_USE (a cell's call, as for Publish),
@@ -611,10 +621,12 @@ type VolumeRuntimeServer interface {
 	//     FLUSHED or NEVER_STAGED: OK;
 	//   - from a backend that declares eri.ectobase.dev/generation-fencing: a
 	//     valid statement that says UNSURE with an unsure_reason, settled or not.
-	//     GENERATION_OVER: the backend ends the generation, unless it has already,
-	//     and answers OK. CUT_OFF: OK if the provider has ended the generation; if
-	//     not, the next rule holds, and the backend excludes nobody. Such an
-	//     attachment is excluded (UnpublishResponse), not flushed;
+	//     GENERATION_OVER: the backend ends the generation, unless it has already.
+	//     CUT_OFF: only if the provider has ended the generation; if not, the next
+	//     rule holds, and the backend excludes nobody. Then it cuts off the
+	//     attachment's clients, as the binding is forgotten after this, and answers OK
+	//     (core.HostIncarnation). Such an attachment is excluded (UnpublishResponse),
+	//     not flushed;
 	//   - otherwise the attachment stays: RELEASE_UNSURE if the valid statement
 	//     says UNSURE, else RELEASE_REQUIRED (FailedPrecondition). The caller gets
 	//     the statement, or calls Fence.
@@ -632,12 +644,14 @@ type VolumeRuntimeServer interface {
 	// host, attachment, epoch and revision on record, and it names every client
 	// the backend recorded, or covers it by no_client_left (ReleaseStatement). With
 	// generation-fencing it is of the generation on record too, and with an
-	// unsure_reason it need not name the clients: the block is on all of them. A
+	// unsure_reason it need not name the clients: the block is on all clients of the
+	// attachment. A
 	// backend whose own revocation is final, and in effect as a Fence is, needs no
 	// statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
-	// attachment of the cell is neither released nor fenced.
+	// attachment of the cell is neither released nor fenced. One of an ended generation
+	// is cut off first, as it is forgotten too.
 	//
 	// A holder is fenced only once its exclusion is in effect (Fence). One whose
 	// Fence is not finished: the backend finishes it, or answers Unavailable.
@@ -675,16 +689,18 @@ type VolumeRuntimeServer interface {
 	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
 	// or answer Unavailable. The same Fence repeated finishes it too.
 	//
-	// A backend that declares eri.ectobase.dev/generation-fencing cuts off, for
-	// every attachment up to the epoch that could write and is neither released nor
-	// cut off already (but a host that lost_hosts names exactly is ended also if the
-	// attachment was cut off: that its own clients are out says nothing of the host):
-	//   - one that lost_hosts names with exactly the host and the generation the
-	//     backend has on record for it, and with cell_lost every one: its generation,
-	//     which the backend ends (core.HostIncarnation);
-	//   - any other: the attachment's own clients only. The host is alive, and its
-	//     other attachments go on. So is one that the caller names under another
-	//     generation than the record: it may have come back since.
+	// A backend that declares eri.ectobase.dev/generation-fencing cuts off the clients
+	// of every attachment up to the epoch that could write and is neither released nor
+	// cut off already, whatever the request says of its host. Besides, it ends the
+	// generation (core.HostIncarnation) of
+	//   - an attachment that lost_hosts names with exactly the host and the generation
+	//     the backend has on record for it, also if an earlier Fence cut the attachment
+	//     off: that its own clients are out says nothing of the host;
+	//   - with cell_lost every one that was not cut off already.
+	// No other: the host is alive, and its other attachments go on. So is one that the
+	// caller names under another generation than the record: it may have come back
+	// since. Clients of an ended generation on other volumes may write until a call
+	// relies on its end for theirs.
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// volume. It never lowers its fence watermark: an epoch once fenced stays

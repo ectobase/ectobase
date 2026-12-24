@@ -96,7 +96,7 @@ func (f *VolumeRuntime) CanWrite(name string) bool {
 
 // serves reports whether the backend still answers c.
 func (f *VolumeRuntime) serves(c *client) bool {
-	if f.generations.Blocked(c.generation) {
+	if f.generations.Blocked(c.generation, c.attachment) {
 		return false
 	}
 	if f.roots != nil {
@@ -176,8 +176,8 @@ func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement,
 }
 
 // unsure judges a statement about b that says UNSURE for a reason, where refusal
-// is the answer of a backend that takes none. Its clients stay on record: the
-// block of the generation is on them.
+// is the answer of a backend that takes none. The attachment is forgotten after it, so
+// it is blocked first. Its clients stay on record: the block is on them.
 func (f *VolumeRuntime) unsure(b *bound, why corev1alpha1.UnsureReason, refusal error) (corev1alpha1.ReleaseOutcome, bool, error) {
 	const none, unsure = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
 	switch why {
@@ -185,23 +185,31 @@ func (f *VolumeRuntime) unsure(b *bound, why corev1alpha1.UnsureReason, refusal 
 		if err := f.generations.end(b.holder.Generation); err != nil {
 			return none, false, err
 		}
-		return unsure, true, nil
 	case corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF:
-		if f.generations.cutOff(b.holder.Generation) {
-			return unsure, true, nil
+		if !f.generations.isEnded(b.holder.Generation) {
+			return none, false, refusal
+		}
+	default:
+		if err := f.doubt(b); err != nil {
+			return none, false, err
 		}
 		return none, false, refusal
 	}
+	if err := f.generations.block(b.holder.Generation, b.holder.AttachmentID); err != nil {
+		return none, false, err
+	}
+	return unsure, true, nil
+}
+
+// doubt notes that b's host cannot say whether every write arrived.
+func (f *VolumeRuntime) doubt(b *bound) error {
 	// The record as it was before the refused call.
 	rec, err := f.records.load(b.holder.VolumeID)
 	if err != nil {
-		return none, false, err
+		return err
 	}
 	rec.Doubt(b.holder.AttachmentID, b.holder.HostName)
-	if err := f.records.store(b.holder.VolumeID, rec); err != nil {
-		return none, false, err
-	}
-	return none, false, refusal
+	return f.records.store(b.holder.VolumeID, rec)
 }
 
 // onlyRead notes that the clients of attachment id, which ended as a target that

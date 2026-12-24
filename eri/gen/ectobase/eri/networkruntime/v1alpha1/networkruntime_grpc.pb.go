@@ -75,7 +75,10 @@ type NetworkRuntimeClient interface {
 	// generation that such an attachment was active under, if lost_hosts names exactly
 	// the host and the generation on record, or cell_lost is set and it was not cut
 	// off already, and if it was not withdrawn (core.HostIncarnation). So a repeated
-	// Fence that now names the host ends the generation, whatever the first one did.
+	// Fence that now names the host ends the generation, whatever the first one did. The
+	// end alone promises nothing for the host's other subjects: each is cut off by the
+	// call that relies on it there. A provider may cut off more at once, but no caller
+	// may count on it.
 	Fence(ctx context.Context, in *FenceRequest, opts ...grpc.CallOption) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// subject. It never lowers its fence watermark: an epoch once fenced stays
@@ -210,7 +213,10 @@ type NetworkRuntimeServer interface {
 	// generation that such an attachment was active under, if lost_hosts names exactly
 	// the host and the generation on record, or cell_lost is set and it was not cut
 	// off already, and if it was not withdrawn (core.HostIncarnation). So a repeated
-	// Fence that now names the host ends the generation, whatever the first one did.
+	// Fence that now names the host ends the generation, whatever the first one did. The
+	// end alone promises nothing for the host's other subjects: each is cut off by the
+	// call that relies on it there. A provider may cut off more at once, but no caller
+	// may count on it.
 	Fence(context.Context, *FenceRequest) (*FenceResponse, error)
 	// Unfence ends the address fences (FenceRequest.host_addresses) set for the
 	// subject. It never lowers its fence watermark: an epoch once fenced stays

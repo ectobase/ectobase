@@ -222,39 +222,42 @@ func (g *volumeGenerations) rows(t *testing.T) {
 			theirs.excluded(t, b, theirs.says(t, b, cutOff, true), "with CUT_OFF at the other endpoint")
 		})
 
-		t.Run("no client of an ended generation writes, and those of the next do", func(t *testing.T) {
+		connect := func(t *testing.T, v *generationVolume, b boundTo) string {
+			t.Helper()
+			req := v.bindings[attachmentOf(v.prefix, b)]
+			resp, err := g.client(t, v.dial).AuthorizeHost(t.Context(), req)
+			expectOK(t, err, "AuthorizeHost")
+			return g.f.Release.Connect(t, req, resp.GetCredential())
+		}
+		g.reliesRows(t, s, held, connect)
+
+		t.Run("no client of an ended generation writes beside the next holder", func(t *testing.T) {
 			if g.f.Release.Connect == nil || s.f.Writes == nil {
 				t.Skip("ReleaseFixture.Connect or GenerationFixture.Writes is not set")
-			}
-			connect := func(v *generationVolume, b boundTo) string {
-				t.Helper()
-				req := v.bindings[attachmentOf(v.prefix, b)]
-				resp, err := g.client(t, v.dial).AuthorizeHost(t.Context(), req)
-				expectOK(t, err, "AuthorizeHost")
-				return g.f.Release.Connect(t, req, resp.GetCredential())
 			}
 			x := testIncarnation()
 			v, b := held(t, g.f.Dial, x)
 			other, ob := held(t, g.f.Dial, x)
-			old := []string{connect(v, b), connect(other, ob)}
+			old := []string{connect(t, v, b), connect(t, other, ob)}
 			for _, name := range old {
 				if !s.f.Writes(t, name) {
 					t.Fatalf("client %s cannot write while its generation works", name)
 				}
 			}
 			expectOK(t, v.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{x}, required: true}), "Fence of the lost host")
-			for _, name := range old {
-				if s.f.Writes(t, name) {
-					t.Fatalf("client %s of the ended generation still writes", name)
+			// The other volume's client may write on: nobody relied on its end yet.
+			for i, w := range []*generationVolume{v, other} {
+				if i == 0 && s.f.Writes(t, old[i]) {
+					t.Fatalf("client %s of the fenced volume still writes", old[i])
 				}
-			}
-			after := next(restarted(x))
-			expectOK(t, v.take(t, after), "the next writer on the same host")
-			if name := connect(v, after); !s.f.Writes(t, name) {
-				t.Fatalf("client %s of the next generation cannot write", name)
-			}
-			if s.f.Writes(t, old[0]) {
-				t.Fatal("the old client writes beside the new one")
+				after := next(restarted(x))
+				expectOK(t, w.take(t, after), "the next writer on the same host")
+				if name := connect(t, w, after); !s.f.Writes(t, name) {
+					t.Fatalf("client %s of the next generation cannot write", name)
+				}
+				if s.f.Writes(t, old[i]) {
+					t.Fatal("the old client writes beside the new one")
+				}
 			}
 		})
 	})

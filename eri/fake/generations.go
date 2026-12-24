@@ -18,23 +18,28 @@ import (
 )
 
 // Generations is what one backend has on record of the host generations it ended
-// (core.HostIncarnation), and its blocks. A fake runtime takes it with
-// FenceByGeneration. Fakes that take the same one share a backend, as several
+// (core.HostIncarnation), and its blocks: one for each attachment, made when a call
+// relies on the end for that attachment's volume or network interface. A fake runtime
+// takes it with FenceByGeneration. Fakes that take the same one share a backend, as several
 // VolumePools of one Ceph cluster do; fakes with one each share nothing. It
 // survives every Restart. It is safe for concurrent use.
 type Generations struct {
 	mu sync.Mutex
-	// ended are the names on record, and done those whose block was seen in effect
-	// once. Neither is ever taken back.
-	ended, done map[string]bool
-	// blocked are the names the backend blocks now.
-	blocked map[string]bool
+	// ended are the names on record, and done the attachments whose block was seen in
+	// effect once. Neither is ever taken back.
+	ended map[string]bool
+	done  map[blockKey]bool
+	// blocked are the attachments the backend blocks now.
+	blocked map[blockKey]bool
 	stop    EndingStep
 	// identities are the hosts' identities, by generation (Identity).
 	identities map[string]string
 }
 
-// EndingStep is a moment of the end of a generation.
+// blockKey is an attachment by what it has under one generation.
+type blockKey struct{ generation, attachment string }
+
+// EndingStep is a moment of the end of a generation, or of a block that rests on it.
 type EndingStep int
 
 // The moments StopEnding stops at, in their order.
@@ -46,27 +51,36 @@ const (
 
 // NewGenerations returns the record of a backend that ended no generation yet.
 func NewGenerations() *Generations {
-	return &Generations{ended: map[string]bool{}, done: map[string]bool{}, blocked: map[string]bool{}, identities: map[string]string{}}
+	return &Generations{ended: map[string]bool{}, done: map[blockKey]bool{}, blocked: map[blockKey]bool{}, identities: map[string]string{}}
 }
 
-// end ends a generation, or finishes that. It is nil only once the backend blocks
-// it.
+// end puts a generation on record as ended. That cuts off nobody.
 func (g *Generations) end(generation string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, step := range []struct {
-		before EndingStep
-		do     func()
-	}{
-		{BeforeRecord, func() { g.ended[generation] = true }},
-		{BeforeBlock, func() { g.blocked[generation] = true }},
-		{BeforeReadBack, func() { g.done[generation] = true }},
-	} {
-		if g.stop == step.before {
-			return status.Errorf(codes.Unavailable, "the end of generation %s is not finished", generation)
-		}
-		step.do()
+	if g.stop == BeforeRecord && !g.ended[generation] {
+		return status.Errorf(codes.Unavailable, "the end of generation %s is not on record", generation)
 	}
+	g.ended[generation] = true
+	return nil
+}
+
+// block cuts off what attachment got under generation, or finishes that. It is nil
+// only once that is in effect.
+func (g *Generations) block(generation, attachment string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := blockKey{generation, attachment}
+	if g.done[key] {
+		return nil
+	}
+	if g.stop != BeforeBlock {
+		g.blocked[key] = true
+	}
+	if g.stop == BeforeBlock || g.stop == BeforeReadBack {
+		return status.Errorf(codes.Unavailable, "attachment %s is not cut off yet", attachment)
+	}
+	g.done[key] = true
 	return nil
 }
 
@@ -80,26 +94,21 @@ func (g *Generations) isEnded(generation string) bool {
 	return g.ended[generation]
 }
 
-// cutOff reports whether every binding of a generation counts as cut off. It
-// finishes an end that some endpoint began.
-func (g *Generations) cutOff(generation string) bool {
-	if !g.isEnded(generation) {
-		return false
-	}
-	g.mu.Lock()
-	done := g.done[generation]
-	g.mu.Unlock()
-	return done || g.end(generation) == nil
+// cutOff reports whether attachment counts as cut off because its generation has
+// ended. It makes the block for that first, so the caller relies on it.
+func (g *Generations) cutOff(generation, attachment string) bool {
+	return g.isEnded(generation) && g.block(generation, attachment) == nil
 }
 
-// Blocked reports whether the backend blocks a generation now.
-func (g *Generations) Blocked(generation string) bool {
+// Blocked reports whether the backend blocks now what attachment got under
+// generation.
+func (g *Generations) Blocked(generation, attachment string) bool {
 	if g == nil {
 		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.blocked[generation]
+	return g.blocked[blockKey{generation, attachment}]
 }
 
 // Ended returns the generations on record as ended, sorted.
@@ -109,16 +118,16 @@ func (g *Generations) Ended() []string {
 	return slices.Sorted(maps.Keys(g.ended))
 }
 
-// Unblock is an operator who removes the backend's block of a generation. The
+// Unblock is an operator who removes the backend's block of an attachment. The
 // record stays.
-func (g *Generations) Unblock(generation string) {
+func (g *Generations) Unblock(generation, attachment string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.blocked, generation)
+	delete(g.blocked, blockKey{generation, attachment})
 }
 
-// StopEnding makes every end of a generation stop at a moment, as in a crash,
-// until StopEnding(0).
+// StopEnding makes every end of a generation, and every block that rests on one,
+// stop at a moment, as in a crash, until StopEnding(0).
 func (g *Generations) StopEnding(at EndingStep) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -140,13 +149,14 @@ func (g *Generations) Identity(generation string) (string, error) {
 	return g.identities[generation], nil
 }
 
-// Accepts reports whether the network takes traffic of a host by its identity.
+// Accepts reports whether the network takes traffic of a host by its identity. An
+// identity is the generation's, so this network cuts off more than it has to.
 func (g *Generations) Accepts(identity string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for generation, i := range g.identities {
 		if i == identity {
-			return !g.blocked[generation]
+			return !g.ended[generation]
 		}
 	}
 	return false
@@ -169,7 +179,9 @@ func (g *Generations) assess(hosts []*corev1alpha1.HostReadiness) {
 }
 
 // FenceByGeneration makes the fake a provider that ends the generations of lost
-// hosts (eri.ectobase.dev/generation-fencing) on the backend whose record g is.
+// hosts (eri.ectobase.dev/generation-fencing) on the backend whose record g is. The
+// end of one cuts off nobody by itself: clients on other volumes write on until a
+// call relies on the end for theirs.
 // It then ignores host addresses. By default a fake ignores generations. Call it
 // before the fake serves.
 func (f *VolumeRuntime) FenceByGeneration(g *Generations) {

@@ -301,20 +301,25 @@ message HostIncarnation {
   // one again: it is over.
   //
   // A runtime that declares eri.ectobase.dev/generation-fencing ends a
-  // generation: it blocks everything that got access under it, for good. A block
-  // takes effect in a whole backend, so the record of ended generations is the
-  // backend's: every endpoint that shares the backend shares it, reads it before
-  // it grants and writes it before it blocks. In this contract "the provider has
-  // ended a generation" means that it is on that record, whichever endpoint
-  // wrote it. Two backends share nothing.
+  // generation: it puts it on record as ended, for good. The record is the whole
+  // backend's: every endpoint that shares the backend shares it, and reads it
+  // before it grants. In this contract "the provider has ended a generation" means
+  // that it is on that record, whichever endpoint wrote it. Two backends share
+  // nothing. Nothing in the ERI takes it back.
   //
-  // The steps, in this order: the generation is on the record, durably, and is
-  // refused from then on; then the block; then the backend is asked whether the
-  // block is in effect; only then is the call OK that wanted it. A call that
-  // finds one of the steps missing does it. Nothing in the ERI takes it back, and
-  // the record stays also if an operator removes the block. From then on every
-  // binding of the generation counts as cut off, at every endpoint of the
-  // backend, also one whose grant is gone.
+  // The promise is: nobody gets a volume, or a network interface, before the
+  // clients of the generation on it are shown to be out. The end alone cuts off
+  // nobody: until somebody relies on it for another volume, a client of the
+  // generation there may write on. No caller may count on more.
+  //
+  // So a call that relies on the end for a volume cuts off that attachment's
+  // clients before it is OK: the generation is on the record, durably, and refused
+  // from then on; then the block of the attachment; then the backend is asked
+  // whether that block is in effect; only then the call goes on. One that finds a
+  // step missing does it. Every call relies on it that lets somebody else use the
+  // volume, or that forgets the binding, without the clean release of its host: at
+  // every endpoint of the backend, also for a binding whose grant is gone. The record
+  // stays also if an operator removes a block.
   //
   // Such a runtime refuses a new use of an ended generation (AuthorizeHost,
   // Commit, the volume's Promote) with FailedPrecondition and reason
@@ -364,7 +369,8 @@ message HostReadiness {
   repeated ProviderIncident incidents = 7;
   // generation_ended: the provider has ended the generation it was asked about
   // (HostTarget.host). False for a name it does not know, and from a provider
-  // without eri.ectobase.dev/generation-fencing.
+  // without eri.ectobase.dev/generation-fencing. True does not say that all its
+  // clients are cut off (HostIncarnation).
   bool generation_ended = 8;
 }
 
