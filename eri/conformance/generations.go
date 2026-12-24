@@ -531,10 +531,16 @@ func withoutGenerationFencing(t *testing.T, e generationEndpoint) {
 		}
 		s.on(t, x)
 		expectOK(t, beside.take(t, boundTo{epoch: 1, host: x}), "another holder on the host")
-		expectOK(t, beside.take(t, boundTo{epoch: 1, host: restarted(x)}), "the same holder, named with another generation")
-		bare := testIncarnation()
-		bare.Generation = ""
-		s.on(t, bare)
+		// Core never asks for this: another generation comes with another binding. A backend
+		// that ignores the generation knows the holder, and one that keeps the host as it is
+		// named has another binding.
+		if err := beside.take(t, boundTo{epoch: 1, host: restarted(x)}); err != nil {
+			reason := eristatus.ReasonBindingRevisionConflict
+			if !s.writer {
+				reason = eristatus.ReasonConflict
+			}
+			expectRefused(t, err, reason, "the same holder, named with another generation")
+		}
 	})
 }
 

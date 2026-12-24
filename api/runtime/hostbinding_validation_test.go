@@ -54,6 +54,8 @@ func TestHostBinding(t *testing.T) {
 		{name: "another machine epoch at the revision", old: binding(2, "host-1"), cur: spoiled(func(b *HostBinding) { b.MachineEpoch = 6 }), wantErr: "status.hostBinding: Forbidden"},
 		{name: "no revision", cur: spoiled(func(b *HostBinding) { b.Revision = 0 }), wantErr: "status.hostBinding.revision: Invalid value"},
 		{name: "no host UID", cur: spoiled(func(b *HostBinding) { b.HostRef.UID = "" }), wantErr: "status.hostBinding.hostRef.uid: Required value"},
+		// So no call to a runtime names a host without one.
+		{name: "no host generation", cur: spoiled(func(b *HostBinding) { b.HostRef.Generation = "" }), wantErr: "status.hostBinding.hostRef.generation: Required value"},
 		{name: "no host", cur: spoiled(func(b *HostBinding) { b.HostRef.Name = "" }), wantErr: "status.hostBinding.hostRef.name"},
 		{name: "another instance", cur: spoiled(func(b *HostBinding) { b.InstanceUID = "i2" }), wantErr: "status.hostBinding.instanceUID: Invalid value"},
 		{name: "no machine epoch", cur: spoiled(func(b *HostBinding) { b.MachineEpoch = 0 }), wantErr: "status.hostBinding.machineEpoch: Invalid value"},

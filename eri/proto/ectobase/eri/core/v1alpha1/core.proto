@@ -296,8 +296,9 @@ message HostIncarnation {
   // generation names one stretch of the host's work: a random name, used once,
   // that the host took before it did anything under it. It is a label value of 1
   // to 63 characters, and opaque. A request carries the generation of the
-  // binding it is about, never simply the host's present one. After an unclean
-  // restart a host takes another generation, and nothing starts under the old
+  // binding it is about, never simply the host's present one. Core always
+  // names one, so every runtime may refuse a host without (InvalidArgument). After an
+  // unclean restart a host takes another generation, and nothing starts under the old
   // one again: it is over.
   //
   // A runtime that declares eri.ectobase.dev/generation-fencing ends a
