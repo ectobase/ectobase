@@ -195,8 +195,13 @@ type MigrationPhase int32
 const (
 	MigrationPhase_MIGRATION_PHASE_UNSPECIFIED MigrationPhase = 0
 	MigrationPhase_MIGRATION_PHASE_RUNNING     MigrationPhase = 1
-	MigrationPhase_MIGRATION_PHASE_SUCCEEDED   MigrationPhase = 2
-	MigrationPhase_MIGRATION_PHASE_FAILED      MigrationPhase = 3
+	// MIGRATION_PHASE_SUCCEEDED: the machine's state was handed over to the
+	// target, and the source has no request to a volume outstanding that the
+	// guest, on the target, still waits for: nobody would answer it there. A
+	// runtime that cannot get its outstanding requests answered fails the
+	// migration, before the state is handed over.
+	MigrationPhase_MIGRATION_PHASE_SUCCEEDED MigrationPhase = 2
+	MigrationPhase_MIGRATION_PHASE_FAILED    MigrationPhase = 3
 	// MIGRATION_PHASE_CANCELLED: CancelMigration stopped the migration, or
 	// cancelled its attempt before it started (a tombstone). The source runs
 	// on, and the attempt never transfers the machine.
@@ -865,12 +870,9 @@ type Machine struct {
 	// durable_writes: the guest is told that a write is done only once the
 	// volume's backend has it, on every volume of the machine, since the machine
 	// started. The runtime says so of the machine as it runs, by how it opened
-	// the disks. It also says that the source of a migration that SUCCEEDED has
-	// no request outstanding that the guest, on the target, still waits for. If
-	// the backend cuts such a machine's host off after its memory was sent to
-	// another host, the volumes still match that memory, and the guest goes on.
-	// False, or a runtime that does not know: a write the guest was told is done
-	// may be lost.
+	// the disks. If the backend cuts such a machine's host off after its memory
+	// was sent to another host, the volumes still match that memory. False, or a
+	// runtime that does not know: a write the guest was told is done may be lost.
 	DurableWrites bool `protobuf:"varint,10,opt,name=durable_writes,json=durableWrites,proto3" json:"durable_writes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

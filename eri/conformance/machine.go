@@ -77,6 +77,12 @@ type MachineFixture struct {
 	// (MachineRuntime.CancelMigration). Optional: without it, the row that
 	// checks that is skipped.
 	Restart func(t *testing.T)
+	// HoldRequest, when set, leaves a request of the guest of Source's
+	// machine id to a volume without an answer (hold), or lets it be
+	// answered: its backend stops answering, and answers again. NewSpec's
+	// machines then need a writable volume. Optional: without it, the row
+	// that checks that such a migration fails is skipped.
+	HoldRequest func(t *testing.T, id string, hold bool)
 	// LoseExecution, when set, ends the VMM of Target's machine id, as one
 	// that dies does: its execution state is lost. Optional: without it, the
 	// rows that check EXECUTION_STATE_LOST are skipped.
@@ -431,6 +437,39 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		default:
 			t.Fatalf("after CancelMigration the migration is %v (%s), want CANCELLED, or SUCCEEDED if it finished first", st.GetPhase(), st.GetMessage())
 		}
+	})
+
+	t.Run("a migration with a request that is not answered fails, and the source keeps running", func(t *testing.T) {
+		if s.f.HoldRequest == nil {
+			t.Skip("the fixture has no HoldRequest")
+		}
+		m, attempt := s.prepared(t), unique("attempt")
+		id := m.src.GetRef().GetId()
+		s.f.HoldRequest(t, id, true)
+		held := true
+		t.Cleanup(func() {
+			if held {
+				s.f.HoldRequest(t, id, false)
+			}
+		})
+		_, err := s.migrate(t, m.source, attemptReq(m, attempt))
+		expectOK(t, err, "Migrate")
+		if st := s.waitMigration(t, m.source, m.src); st.GetPhase() != phaseFailed || st.GetTransferStarted() {
+			t.Fatalf("with a request outstanding the migration ended %v (%s), transfer started %v; want FAILED before the transfer started",
+				st.GetPhase(), st.GetMessage(), st.GetTransferStarted())
+		}
+		s.f.HoldRequest(t, id, false)
+		held = false
+		s.eventuallyMachine(t, m.source, m.src, "the source after the failed migration", running)
+
+		// The failed transfer may have torn down the target's receiver.
+		m.attempt = unique("attempt")
+		prep, err := m.target.PrepareMigration(t.Context(), &machinev1alpha1.PrepareMigrationRequest{Ref: m.dst.GetRef(), AttemptId: m.attempt})
+		expectOK(t, err, "PrepareMigration again after FAILED")
+		m.endpoint = prep.GetEndpoint()
+		_, err = s.migrate(t, m.source, attemptReq(m, m.attempt))
+		expectOK(t, err, "Migrate once the request is answered")
+		s.finishMigration(t, m)
 	})
 
 	t.Run("Migrate after a terminal phase starts a new migration", func(t *testing.T) {

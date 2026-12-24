@@ -636,8 +636,9 @@ id of the newest Fence, the kernel's list and the deleted users carry the proof;
 Trace (`HandoffSignedUndrained`, `NoLostRequest`): `Issue`, `Freeze`, `Success`,
 `Land`: the memory that was sent waits for an answer that only the source got.
 The guest hangs, although the source let go and the volume is complete. So the
-volumes cannot repair it, with a Fence or without; the runtime must drain its
-requests before it reports the success.
+volumes cannot repair it, with a Fence or without. The ERI asks it of every
+runtime: `MIGRATION_PHASE_SUCCEEDED` says that no request is outstanding
+(contracts 13.15.8).
 
 **R8. A removal of an entry can take effect after a newer Fence.** `osd blocklist
 rm` names an address and nothing else: no condition, version or id. Trace

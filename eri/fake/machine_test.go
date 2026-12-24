@@ -38,9 +38,10 @@ func TestMachineRuntimeConformance(t *testing.T) {
 func TestMachineRuntimeConformanceUnlinked(t *testing.T) {
 	source, target := fake.NewMachineRuntime(), fake.NewMachineRuntime()
 	conformance.MachineRuntime(t, conformance.MachineFixture{
-		Source:  dialer(fake.Serve(t, source.Register)),
-		Target:  dialer(fake.Serve(t, target.Register)),
-		Restart: func(*testing.T) { source.Restart() },
+		Source:      dialer(fake.Serve(t, source.Register)),
+		Target:      dialer(fake.Serve(t, target.Register)),
+		Restart:     func(*testing.T) { source.Restart() },
+		HoldRequest: holdRequest(source),
 		LoseExecution: func(t *testing.T, id string) {
 			if !target.SetTerminated(id, true) {
 				t.Fatalf("the target host has no machine %s", id)
@@ -48,6 +49,15 @@ func TestMachineRuntimeConformanceUnlinked(t *testing.T) {
 		},
 	})
 	expectClean(t, source, target)
+}
+
+// holdRequest is a fixture's HoldRequest on source.
+func holdRequest(source *fake.MachineRuntime) func(*testing.T, string, bool) {
+	return func(t *testing.T, id string, hold bool) {
+		if !source.HoldRequest(id, hold) {
+			t.Fatalf("the source host has no machine %s", id)
+		}
+	}
 }
 
 // linked returns two fakes on one MigrationLink.
@@ -70,6 +80,7 @@ func pausedFixture(t *testing.T, source, target *fake.MachineRuntime, f conforma
 	f.Target = dialer(fake.Serve(t, target.Register))
 	f.Restart = func(*testing.T) { source.Restart() }
 	f.RestartTarget = func(*testing.T) { target.Restart() }
+	f.HoldRequest = holdRequest(source)
 	f.LoseExecution = func(t *testing.T, id string) {
 		if !target.SetTerminated(id, true) {
 			t.Fatalf("the target host has no machine %s", id)

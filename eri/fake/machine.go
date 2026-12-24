@@ -207,6 +207,10 @@ type machineEntry struct {
 	// VM died (SetTerminated).
 	terminated bool
 
+	// undrained: a request of the guest to a volume gets no answer
+	// (HoldRequest).
+	undrained bool
+
 	// link is the fake's MigrationLink when the machine was created.
 	link *MigrationLink
 	// resumed: a Promote resumed the received guest, resumes times (paused
@@ -280,6 +284,9 @@ func (e *machineEntry) refresh(now time.Time) {
 	}
 	for _, a := range e.attempts {
 		was := a.running()
+		if was && e.undrained && a.outcome == MigrationSucceeds && !now.Before(a.settle) {
+			a.outcome, a.undrained = MigrationFails, true
+		}
 		if was && a.linked && e.link.heldAck(a, now) {
 			continue
 		}
@@ -308,6 +315,8 @@ type migrationAttempt struct {
 	// receives it (MigrationLink). refused: a target on the link does not
 	// receive it, so it fails before it started.
 	linked, refused bool
+	// undrained: it failed because a request of the guest got no answer.
+	undrained bool
 }
 
 // running reports whether a's transfer has not ended: RUNNING, or
@@ -338,6 +347,9 @@ func (a *migrationAttempt) refresh(now time.Time) bool {
 			st.Phase, st.Message = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED, "the fake's migration hook failed the migration"
 			if a.refused {
 				st.Message = "the target does not receive attempt " + st.GetAttemptId()
+			}
+			if a.undrained {
+				st.Message = "a request of the guest to a volume is still outstanding"
 			}
 		case MigrationFailsAfterTransfer:
 			st.Phase, st.Message, st.TransferStarted = machinev1alpha1.MigrationPhase_MIGRATION_PHASE_FAILED,
@@ -1105,6 +1117,20 @@ func (f *MachineRuntime) SetTerminated(id string, terminated bool) bool {
 		e.observed = e.power
 	}
 	return true
+}
+
+// HoldRequest leaves a request of the guest of machine id to a volume without
+// an answer (hold), or answers it: while it is held, no migration of the
+// machine succeeds. It reports whether the fake has the machine. It is safe
+// while the fake serves.
+func (f *MachineRuntime) HoldRequest(id string, hold bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.machines[id]
+	if ok {
+		e.undrained = hold
+	}
+	return ok
 }
 
 // SetDurableWrites says whether the fake reports durable_writes of its
