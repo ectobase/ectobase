@@ -30,7 +30,7 @@
 (*                                                                         *)
 (* Handover = "signed" (M5 plan 10.20; the retirement design 3.2): the     *)
 (* source lets go and its host's plugin signs that it did. Its steps:      *)
-(* Freeze, Success, then per volume Refuse (durable, first), Flush, Unmap, *)
+(* Freeze, Success, then per volume Refuse (first), Flush, Unmap,          *)
 (* Sign; the provider's TakeStatement stands in for Intent .. Revoke, and  *)
 (* no blocklist entry is made. Every plugin step reads only durable state  *)
 (* and the kernel's, so a restart between two steps changes nothing; a     *)
@@ -53,7 +53,8 @@ CONSTANTS
     Order,        \* when the source may let go: "afterFreeze", "afterSuccess", "afterCommit"
     Durable,      \* the volumes whose acknowledged writes are at the OSDs (README)
     Drained,      \* the volumes whose runtime has no request on its way when the migration succeeds
-    Refusal,      \* the plugin's "never staged again": "durable", or "run" (a reboot clears it)
+    Refusal,      \* what refuses to stage an attachment after a reboot of its host, where its plugin
+                  \* knows nothing of it any more: "name", its generation's, or "nothing"
     Mutation      \* "none", or one check dropped (README, mutations)
 
 FaultSet == {"partition", "providerDown", "oobRemove", "reboot", "reuse", "remap",
@@ -67,7 +68,7 @@ MutationSet == {"none", "signWithoutRefusal", "acceptOtherEpoch", "acceptOtherVo
 ASSUME NHops \in 1..3 /\ FaultKinds \subseteq FaultSet
 ASSUME FenceMode \in {"evidence", "expiry", "renew"} /\ Mutation \in MutationSet
 ASSUME Handover \in {"fence", "signed"} /\ Order \in {"afterFreeze", "afterSuccess", "afterCommit"}
-ASSUME Durable \subseteq Volumes /\ Drained \subseteq Volumes /\ Refusal \in {"durable", "run"}
+ASSUME Durable \subseteq Volumes /\ Drained \subseteq Volumes /\ Refusal \in {"name", "nothing"}
 S == Handover = "signed"
 
 Hops == 0..NHops
@@ -425,7 +426,7 @@ MayLetGo(j) ==
     \/ j = cur /\ "lie" \in FaultKinds
     \/ j = cur /\ Nx \in Hops /\ ((g[j] = "halted" /\ Order = "afterFreeze")
                                  \/ (g[j] = "frozen" /\ (owner = Nx \/ Order # "afterCommit")))
-\* The refusal comes first and is durable: from here there is no way back.
+\* The refusal comes first: from here there is no way back.
 Refuse(j, v) ==
     /\ S /\ MayLetGo(j) /\ ~ref[j][v] /\ Mutation # "signWithoutRefusal"
     /\ ref' = [ref EXCEPT ![j][v] = TRUE]
@@ -462,10 +463,12 @@ Unmap(j, v) ==
                THEN [lock EXCEPT ![v] = NoLock] ELSE lock
     /\ UNCHANGED <<cur, g, owner, net, rm, infl, caps, mi, bl, blq, obl, auth, hs, old,
                    part, inc, down, stale, budget, sig>>
-\* The statement, for what the kernel's list shows is gone (also after a reboot).
+\* The statement, for what the kernel's list shows is gone. After a reboot it is
+\* "unsure", whatever was said before.
+Says(j, v) == [k |-> j, v |-> v, fl |-> IF fl[j][v] = "ok" THEN "ok" ELSE "unsure"]
 Sign(j, v) ==
-    /\ Refused(j, v) /\ m[j][v] = "none" /\ ~rm[j][v] /\ ~\E s \in stm : s.k = j /\ s.v = v
-    /\ stm' = stm \cup {[k |-> j, v |-> v, fl |-> IF fl[j][v] = "ok" THEN "ok" ELSE "unsure"]}
+    /\ Refused(j, v) /\ m[j][v] = "none" /\ ~rm[j][v] /\ Says(j, v) \notin stm
+    /\ stm' = stm \cup {Says(j, v)}
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
                    part, inc, down, stale, budget, ref, fl, dirty, con, dl, lost, dec>>
 
@@ -536,7 +539,8 @@ ProviderUp ==
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
                    part, inc, stale, budget, sig>>
 
-\* A host with no live guest reboots: its clients are gone (evidence).
+\* A host with no live guest reboots: its clients are gone (evidence). Signed: its
+\* plugin forgets how each flush went and that it refused to stage the attachment.
 Reboot(h) ==
     /\ Fault("reboot")
     /\ \A k \in Hops : HostOf(k) = h => g[k] \in {"none", "frozen"}
@@ -544,10 +548,12 @@ Reboot(h) ==
     /\ rm' = [k \in Hops |-> IF HostOf(k) = h THEN [v \in Volumes |-> FALSE] ELSE rm[k]]
     \* signed: what the client had already sent may still land
     /\ infl' = [k \in Hops |-> IF HostOf(k) = h /\ ~S THEN [v \in Volumes |-> FALSE] ELSE infl[k]]
-    /\ ref' = [k \in Hops |-> IF HostOf(k) = h /\ Refusal = "run"
-                              THEN [v \in Volumes |-> FALSE] ELSE ref[k]]
+    /\ ref' = [k \in Hops |-> IF HostOf(k) = h /\ g[k] = "frozen"
+                              THEN [v \in Volumes |-> S /\ Refusal = "name"] ELSE ref[k]]
+    /\ fl' = [k \in Hops |-> IF S /\ HostOf(k) = h /\ g[k] = "frozen"
+                             THEN [v \in Volumes |-> "unsure"] ELSE fl[k]]
     /\ UNCHANGED <<cur, g, owner, net, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, stm, fl, dirty, con, dl, lost, dec>>
+                   part, inc, down, stale, stm, dirty, con, dl, lost, dec>>
 
 \* The same host reused with a new incarnation, without a reboot: its old
 \* clients live on.

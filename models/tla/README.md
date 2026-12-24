@@ -128,12 +128,13 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HandoffSignedDrained` | quick | a runtime that writes through and drains its requests before the success, two hops, 2 of: partition, reboot, failed flush, cancel, loss of the paused target; liveness | pass | 137,452 | 11 s |
 | `HandoffSignedUndrained` | quick | a runtime that reports the success while a request is on its way | fails (R9) | 116 (to the violation) | < 1 s |
 | `HandoffSignedEarly` | quick | the source lets go after the freeze, before the success | fails (R1) | 261 (to the violation) | < 1 s |
-| `HandoffSignedRunRefusal` | quick | the plugin's refusal is on `/run` | fails (R2) | 481 (to the violation) | < 1 s |
+| `HandoffSignedForgets` | quick | after a reboot nothing refuses to stage what the plugin forgot | fails (R2) | 481 (to the violation) | < 1 s |
 | `HandoffSignedReachMixed`, `HandoffSignedReachCold` | quick | reachability: the guest goes on after one release and one Fence; the cold start is needed | fails (as it must) | 82,316; 817 | 1 s |
 | `Release` | quick | detach and offline moves over three epochs, cancelled and withdrawn; liveness, no exclusion | pass | 834 | < 1 s |
-| `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 24,615 | 1 s |
-| `ReleaseHostLost` | quick | the same with a host that is lost before or in the middle of a move, its guest perhaps running; it comes back later | pass | 25,387 | 2 s |
-| `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass | 4,630 | < 1 s |
+| `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 74,297 | 6 s |
+| `ReleaseHostLost` | quick | the same with a host that is lost before or in the middle of a move, its guest perhaps running; it comes back later | pass | 76,146 | 6 s |
+| `ReleaseAlone` | quick | the same without a failed flush and without an operator: hosts reboot or are lost, and every wait ends by itself | pass | 21,368 | 2 s |
+| `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass | 13,556 | 2 s |
 | `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
 | `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
 | `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | not run in full: 503,664,494 distinct states without a violation, stopped by a full disk | 39,328,467 were left in the queue | 3 h 2 min |
@@ -239,6 +240,7 @@ name the property; the table names the one the configuration checks.
 | `anyIsComplete`: the gate resumes the memory if one volume is complete, not every one | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails |
 | `unknownIsComplete`: a last writer that is not the source counts as complete | contracts 13.15 | `HandoffSignedTwoSmall` | `NoLostAck` fails |
 | `durableExcusesUnknown`: a runtime that writes through excuses a last writer that is not the source | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails |
+| `stageByOldName`: a plugin stages an attachment of an earlier boot, which it forgot | contracts 13.17 | `ReleaseFaults` | `OnlyHolderWrites` fails |
 | `lostWithoutFence`: a release or a deletion on a lost host ends without a Fence | contracts 13.14 | `ReleaseHostLost`, `ReleaseDelete` | `OnlyHolderWrites` fails |
 | `retryFlush`: a failed flush is repeated and the second answer believed | R4 | `HandoffSigned` | `NoLostAck` fails |
 | `releaseBlocks`: the release blocklists the client it released (today's `Unpublish`) | plan 10.20 | `HandoffSignedClean`, `Release` | `ZeroExclusions` fails |
@@ -618,17 +620,21 @@ which is in the model at any time.
 `Unmap`, `Cancel`: the migration fails, the
 source's guest goes on, and its disk is taken away under it.
 
-**R2. The plugin's refusal must survive a reboot.** Trace
-(`HandoffSignedRunRefusal`, `OnlyAuthorizedWriter`): `… Success`, `Commit`,
-`Refuse`, `Flush`, `Unmap`, `Reboot`, `Remap`: the refusal was on `/run`, and a
+**R2. After a reboot the attachment's name must refuse it.** A plugin forgets with a
+reboot what it refused to stage. Trace
+(`HandoffSignedForgets`, `OnlyAuthorizedWriter`): `… Success`, `Commit`,
+`Refuse`, `Flush`, `Unmap`, `Reboot`, `Remap`: nothing refuses any more, and a
 late Stage maps the image again, before or after the statement is signed. krbd's exclusive lock still keeps the target from writing beside
 it, so there are never two writers (`WriterAuthority` holds), but the statement
 was not final: the old host has the image and its lock back, `BreakLock` finds
 an unexpected holder, and the handover hangs. Deleting the old user before the
 grant does not close it (tried once, not kept): the Stage can come before the
-deletion. A backend without such a lock would have two writers. The
-record that an attachment was mapped and not yet flushed must survive as well:
-without it the plugin would sign "never staged" (`rebootSignsClean`).
+deletion. A backend without such a lock would have two writers. So the generation
+in the binding names its boot, and the plugin stages nothing of another one
+(`stageByOldName`). For the same reason it needs no record of what was mapped
+before the reboot: of such an attachment it says "unsure" whatever happened, never
+"flushed" or "never staged" (`rebootSignsClean`). The provider cuts off what that
+boot had, so nobody has to fence it (`ReleaseAlone`).
 
 **R3. An `Unpublish` that overtakes its `Publish` must store a tombstone**, also
 on a volume without a record. Trace (`ReleaseOvertaken`, `DoneIsFinal`): `Want`,

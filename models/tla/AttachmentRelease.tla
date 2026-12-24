@@ -28,7 +28,7 @@ FaultSet == {"flushFail", "reboot", "cancel", "withdraw", "hostLost",
              "operator", "mute",  \* switches: an operator may fence; the source never answers
              "delete"}            \* and: the Machine is deleted in the end, on whatever host it is
 MutationSet == {"none", "noTombstone", "trustCarrier", "acceptOtherEpoch", "acceptUnsure",
-                "signWithoutRefusal", "signBesideStage", "letGoInUse", "rebootSignsClean",
+                "signWithoutRefusal", "signBesideStage", "letGoInUse", "rebootSignsClean", "stageByOldName",
                 "nextBeforeDone", "liftWithoutSign", "releaseBlocks", "lostWithoutFence"}
 ASSUME E \in 1..4 /\ FaultKinds \subseteq FaultSet /\ Mutation \in MutationSet
 ASSUME Unknown \in {"tombstone", "ignored"}
@@ -43,23 +43,24 @@ VARIABLES
     done,   \* the epochs whose Unpublish was answered as done
     bl, op, \* blocklisted epochs; epochs fenced by an operator or for a lost host
     node,   \* per epoch, on its host: "none" | "staging" | "rw"
-    ref,    \* per epoch: its plugin refuses to stage it (durable)
+    boot,   \* the epochs whose host rebooted since: their generation is over
+    ref,    \* per epoch: its plugin refuses to stage it (durable, until a reboot)
     fl,     \* per epoch: "no" | "ok" | "unsure"
     infl,   \* per epoch: a write on its way to the OSDs
-    stm,    \* the statements ever signed: [e, fl]
+    stm,    \* the statements ever signed: [e, fl]; fl "over": the generation is over
     runs,   \* the epochs a guest runs on: more than one only beside a fenced one
     stale,  \* a write landed that the record did not allow
     budget
-vars == <<ep, want, sent, p, done, bl, op, node, ref, fl, infl, stm, runs, stale, budget>>
+vars == <<ep, want, sent, p, done, bl, op, node, boot, ref, fl, infl, stm, runs, stale, budget>>
 prov == <<p, done, bl, op>>
-host == <<node, ref, fl, infl, stm, runs, stale>>
+host == <<node, boot, ref, fl, infl, stm, runs, stale>>
 cent == <<ep, want, sent>>
 
 Init ==
     /\ ep = 1 /\ want = [e \in Epochs |-> "none"] /\ sent = {}
     /\ p = [known |-> FALSE, act |-> 0, hold |-> FALSE, tomb |-> {}, users |-> {}, ever |-> {}]
     /\ done = {} /\ bl = {} /\ op = {}
-    /\ node = [e \in Epochs |-> "none"] /\ ref = [e \in Epochs |-> FALSE]
+    /\ node = [e \in Epochs |-> "none"] /\ boot = {} /\ ref = [e \in Epochs |-> FALSE]
     /\ fl = [e \in Epochs |-> "no"] /\ infl = [e \in Epochs |-> FALSE]
     /\ stm = {} /\ runs = {} /\ stale = FALSE /\ budget = Faults
 
@@ -113,14 +114,16 @@ Authorize(e) ==
 Released(e) ==
     \/ e \notin p.ever \/ Mut("trustCarrier")
     \/ \E s \in stm : (s.e = e \/ Mut("acceptOtherEpoch")) /\ (s.fl = "ok" \/ Mut("acceptUnsure"))
+\* Or the statement that the generation is over: its client is excluded first.
+Over(e) == [e |-> e, fl |-> "over"] \in stm
 Unpublish(e) ==
     /\ <<"unpublish", e>> \in sent /\ e \notin done
-    /\ Holds(e) => Released(e)
+    /\ Holds(e) => Released(e) \/ Over(e)
     /\ done' = done \cup {e}
     /\ p' = IF ~p.known /\ Unknown = "ignored" THEN p
             ELSE [p EXCEPT !.known = TRUE, !.hold = @ /\ p.act # e, !.users = @ \ {e},
                            !.tomb = IF Mut("noTombstone") THEN @ ELSE @ \cup {e}]
-    /\ bl' = IF Mut("releaseBlocks") /\ Holds(e) THEN bl \cup {e} ELSE bl
+    /\ bl' = IF Holds(e) /\ (Mut("releaseBlocks") \/ ~Released(e)) THEN bl \cup {e} ELSE bl
     /\ UNCHANGED <<cent, op, host, budget>>
 \* The host of an epoch is lost, with its guest perhaps still running, before or
 \* in the middle of the release, or of the deletion: central fences the epoch and
@@ -150,29 +153,29 @@ Lift(e) ==
 (* The host of an epoch: its plugin and its guest.                          *)
 \* The map logs in with the user's key; from then on its ticket is enough.
 StageBegin(e) ==
-    /\ <<"stage", e>> \in sent /\ node[e] = "none" /\ ~ref[e] /\ fl[e] = "no" /\ e \in p.users
+    /\ <<"stage", e>> \in sent /\ (e \notin boot \/ Mut("stageByOldName")) /\ node[e] = "none" /\ ~ref[e] /\ fl[e] = "no" /\ e \in p.users
     /\ node' = [node EXCEPT ![e] = "staging"]
-    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, runs, stale, budget>>
+    /\ UNCHANGED <<cent, prov, boot, ref, fl, infl, stm, runs, stale, budget>>
 StageEnd(e) ==
     /\ node[e] = "staging"
     /\ node' = [node EXCEPT ![e] = "rw"]
-    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, runs, stale, budget>>
+    /\ UNCHANGED <<cent, prov, boot, ref, fl, infl, stm, runs, stale, budget>>
 Start ==
     /\ ep \notin runs /\ runs \subseteq op /\ want[ep] = "wanted" /\ node[ep] = "rw" /\ ~ref[ep] /\ fl[ep] = "no"
     /\ runs' = runs \cup {ep}
-    /\ UNCHANGED <<cent, prov, node, ref, fl, infl, stm, stale, budget>>
+    /\ UNCHANGED <<cent, prov, node, boot, ref, fl, infl, stm, stale, budget>>
 Stop(e) ==
     /\ e \in runs /\ want[e] = "leaving"
     /\ runs' = runs \ {e}
-    /\ UNCHANGED <<cent, prov, node, ref, fl, infl, stm, stale, budget>>
+    /\ UNCHANGED <<cent, prov, node, boot, ref, fl, infl, stm, stale, budget>>
 Write(e) ==
     /\ e \in runs /\ ~infl[e] /\ node[e] = "rw"
     /\ infl' = [infl EXCEPT ![e] = TRUE]
-    /\ UNCHANGED <<cent, prov, node, ref, fl, stm, runs, stale, budget>>
+    /\ UNCHANGED <<cent, prov, node, boot, ref, fl, stm, runs, stale, budget>>
 Land(e) ==
     /\ infl[e]
     /\ infl' = [infl EXCEPT ![e] = FALSE] /\ stale' = (stale \/ (e \notin bl /\ ~Holds(e)))
-    /\ UNCHANGED <<cent, prov, node, ref, fl, stm, runs, budget>>
+    /\ UNCHANGED <<cent, prov, node, boot, ref, fl, stm, runs, budget>>
 
 \* The point of no return of the attachment. Not while the guest runs on it
 \* (a late request of a cancelled move), nor beside a stage in progress.
@@ -181,7 +184,7 @@ Refuse(e) ==
     /\ e \notin runs \/ Mut("letGoInUse")
     /\ node[e] # "staging" \/ Mut("signBesideStage")
     /\ ref' = [ref EXCEPT ![e] = TRUE]
-    /\ UNCHANGED <<cent, prov, node, fl, infl, stm, runs, stale, budget>>
+    /\ UNCHANGED <<cent, prov, node, boot, fl, infl, stm, runs, stale, budget>>
 Refused(e) == ref[e] \/ (Mut("signWithoutRefusal") /\ <<"letgo", e>> \in sent /\ e \notin runs)
 Flush(e) ==
     /\ Refused(e) /\ node[e] = "rw" /\ fl[e] = "no"
@@ -189,29 +192,33 @@ Flush(e) ==
           /\ UNCHANGED budget
        \/ /\ e \in bl /\ fl' = [fl EXCEPT ![e] = "unsure"] /\ UNCHANGED <<infl, budget>>
        \/ /\ Fault("flushFail") /\ fl' = [fl EXCEPT ![e] = "unsure"] /\ UNCHANGED infl
-    /\ UNCHANGED <<cent, prov, node, ref, stm, runs, stale>>
+    /\ UNCHANGED <<cent, prov, node, boot, ref, stm, runs, stale>>
 Unmap(e) ==
     /\ Refused(e) /\ node[e] = "rw" /\ fl[e] # "no"
     /\ node' = [node EXCEPT ![e] = "none"]
-    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, runs, stale, budget>>
-\* Never staged (fl "no" and nothing mapped) is as good as flushed.
+    /\ UNCHANGED <<cent, prov, boot, ref, fl, infl, stm, runs, stale, budget>>
+\* Never staged (fl "no" and nothing mapped) is as good as flushed, but only in the
+\* boot of the attachment's generation: a later one knows nothing of it.
+Says(e) == [e |-> e, fl |-> IF e \in boot /\ ~Mut("rebootSignsClean") THEN "over"
+                            ELSE IF fl[e] = "unsure" THEN "unsure" ELSE "ok"]
 Sign(e) ==
     /\ Refused(e) /\ (node[e] = "none" \/ (Mut("signBesideStage") /\ node[e] = "staging"))
-    /\ ~\E s \in stm : s.e = e
-    /\ stm' = stm \cup {[e |-> e, fl |-> IF fl[e] = "unsure" THEN "unsure" ELSE "ok"]}
-    /\ UNCHANGED <<cent, prov, node, ref, fl, infl, runs, stale, budget>>
-\* The host reboots. What was mapped and not flushed is remembered as such
-\* (the plugin's record is not on /run); what was sent may still land. The
+    /\ Says(e) \notin stm
+    /\ stm' = stm \cup {Says(e)}
+    /\ UNCHANGED <<cent, prov, node, boot, ref, fl, infl, runs, stale, budget>>
+\* The host reboots, at any step. Its plugin forgets all of the attachment, also that
+\* it refused it and how the flush went; what was sent may still land. The name of
+\* the generation has the boot in it, so nothing is staged under it again. The
 \* attachment does not outlive it: the Machine goes on with a new epoch.
 Reboot(e) ==
-    /\ Fault("reboot") /\ MayEnd(e) /\ node[e] # "none"
+    /\ Fault("reboot") /\ MayEnd(e) /\ want[e] # "none" /\ e \notin boot
+    /\ boot' = boot \cup {e}
     /\ node' = [node EXCEPT ![e] = "none"] /\ runs' = runs \ {e}
-    /\ fl' = [fl EXCEPT ![e] = IF @ = "ok" \/ node[e] = "staging" THEN @
-                               ELSE IF Mut("rebootSignsClean") THEN "no" ELSE "unsure"]
-    /\ UNCHANGED <<cent, prov, ref, infl, stm, stale>>
+    /\ ref' = [ref EXCEPT ![e] = FALSE] /\ fl' = [fl EXCEPT ![e] = "no"]
+    /\ UNCHANGED <<cent, prov, infl, stm, stale>>
 \* A crash ends the attachment too: the Machine starts on a new epoch.
 LeaveAfterReboot ==
-    /\ MayEnd(ep) /\ want[ep] = "wanted" /\ node[ep] = "none" /\ fl[ep] # "no"
+    /\ MayEnd(ep) /\ want[ep] = "wanted" /\ node[ep] = "none" /\ (fl[ep] # "no" \/ ep \in boot)
     /\ want' = [want EXCEPT ![ep] = "leaving"]
     /\ sent' = sent \cup {<<"letgo", ep>>, <<"unpublish", ep>>}
     /\ UNCHANGED <<ep, prov, host, budget>>
@@ -245,7 +252,7 @@ GuestHasDisk == \A e \in runs \ op : node[e] = "rw" /\ Holds(e) /\ e \notin bl
 \* A move that waits stays visible: the old epoch is still central's and held.
 WaitsVisibly == \A e \in Epochs : (want[e] = "leaving" /\ e \notin done) => ep = e
 ZeroExclusions == bl = {}
-ZeroUnlessOperator == bl \subseteq op
+ZeroUnlessOperator == bl \subseteq op \cup boot
 \* Every move ends and the guest runs on the last epoch, nothing left behind.
 Ends == <>[](runs = {E} /\ bl = {} /\ p.users = {E} /\ \A e \in 1..(E - 1) : node[e] = "none")
 \* The source never answers: the move can be taken back, and the guest runs again.
