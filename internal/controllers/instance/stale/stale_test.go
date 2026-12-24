@@ -311,8 +311,13 @@ var _ = Describe("instance controller under a stale cache", func() {
 		old := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), old)).To(Succeed())
 
-		By("deleting the instance while its grants stay (no garbage collector runs here)")
+		By("forcing the instance away while its grants stay: without its finalizer, as an operator can")
 		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key("web.e1"), old)).To(Succeed())
+		Expect(old.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerGrants), "it stays until its grants are gone")
+		forced := client.MergeFrom(old.DeepCopy())
+		old.Finalizers = nil
+		Expect(k8sClient.Patch(ctx, old, forced)).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		r := &instance.Reconciler{Client: k8sClient, APIReader: k8sClient}
 		for range 2 {
