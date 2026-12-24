@@ -276,6 +276,13 @@ const (
 	// done may be missing (RELEASE_UNSURE). Nothing lifts it but a Fence: an
 	// operator decides. Also a reason of Ready=False.
 	ReasonReleaseUnsure = "ReleaseUnsure"
+	// ReasonGenerationEnded: the provider has ended the generation of the host
+	// that the grant is bound to (GENERATION_ENDED). Under that name the host never
+	// gets the volume or the interface: only another binding does. Also a reason of
+	// Ready=False. The Machine shows it on VolumesAuthorized or NetworkReady. Nobody
+	// takes the next epoch for it alone, as that would be refused too while the host
+	// has the name: the provider's report has the host marked, which ends the instance.
+	ReasonGenerationEnded = "GenerationEnded"
 )
 
 // ConditionDelegated reports, on every grant of an assignment, whether its

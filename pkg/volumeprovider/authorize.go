@@ -92,6 +92,8 @@ func RefusalReason(err error) string {
 		return runtimev1alpha1.ReasonReleaseRequired
 	case eristatus.ReasonReleaseUnsure:
 		return runtimev1alpha1.ReasonReleaseUnsure
+	case eristatus.ReasonGenerationEnded:
+		return runtimev1alpha1.ReasonGenerationEnded
 	}
 	switch o := computelet.Classify(err); o {
 	case computelet.Superseded, computelet.Conflict, computelet.Invalid:
@@ -109,7 +111,8 @@ func refusedForGood(va *runtimev1alpha1.VolumeAttachment) bool {
 		return false
 	}
 	switch c.Reason {
-	case runtimev1alpha1.ReasonStaleHostIncarnation, runtimev1alpha1.ReasonStaleBindingRevision, runtimev1alpha1.ReasonBindingRevisionConflict:
+	case runtimev1alpha1.ReasonStaleHostIncarnation, runtimev1alpha1.ReasonStaleBindingRevision, runtimev1alpha1.ReasonBindingRevisionConflict,
+		runtimev1alpha1.ReasonGenerationEnded:
 		return true
 	default:
 		return false

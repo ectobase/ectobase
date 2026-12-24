@@ -192,6 +192,32 @@ var _ = Describe("grants", func() {
 		Expect(routeOf(b, "web")()).To(HaveField("AttachmentID", "newer"))
 	})
 
+	It("shows that the backend ended the generation of the grant's host", func() {
+		b := newBackend()
+		b.network.FenceByGeneration(fake.NewGenerations())
+		ns := newNamespace()
+		By("the host is lost at another interface")
+		lost := &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "host-1-uid", Generation: "x"}
+		_, err := b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
+			AttachmentId: "other", Subject: subject("db"), Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-1"), Host: lost,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = b.raw.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: subject("db"), UpToEpoch: 1, Reason: "HostLost", LostHosts: []*corev1alpha1.HostIncarnation{lost}})
+		Expect(err).NotTo(HaveOccurred())
+
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		bind(na, "vtep-1")
+		Eventually(func(g Gomega) {
+			c := readyOf(g, na)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonGenerationEnded))
+			g.Expect(c.Message).To(ContainSubstring("host-1"))
+		}).Should(Succeed())
+		Expect(na.Status.CommittedEpoch).To(BeZero())
+	})
+
 	It("reconciles nothing while the endpoint fails its check", func() {
 		b := newBackend()
 		ns := newNamespace()

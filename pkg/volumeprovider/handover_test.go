@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -39,11 +40,14 @@ type handover struct {
 	key    ctrl.Request
 	signer *statement.Signer
 	clock  time.Time
+	// generation is what the source's host says its own is: "" for a backend that
+	// takes none.
+	generation string
 }
 
 const sourceClient = "client-of-h1"
 
-func newHandover(t *testing.T) *handover {
+func newHandover(t *testing.T, setUp ...func(*fake.VolumeRuntime)) *handover {
 	t.Helper()
 	vol := placedVolume()
 	vol.Status.Phase = storagev1alpha1.VolumePhaseAvailable
@@ -52,7 +56,7 @@ func newHandover(t *testing.T) *handover {
 	source := sourceGrant()
 	source.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
 	source.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
-	source.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}, InstanceUID: "test-instance-uid", MachineEpoch: 4}
+	source.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x-of-h1"}, InstanceUID: "test-instance-uid", MachineEpoch: 4}
 	target := placedGrant()
 	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
 	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget
@@ -64,6 +68,9 @@ func newHandover(t *testing.T) *handover {
 		key: ctrl.Request{NamespacedName: client.ObjectKeyFromObject(target)}}
 	cas := fake.NewCellCAs()
 	h.backend.NeedStatements(cas.Roots)
+	for _, set := range setUp {
+		set(h.backend)
+	}
 	h.signer = cas.Signer("cell-a-uid", "h1")
 	h.grants.handovers.now = func() time.Time { return h.clock }
 	ctx := t.Context()
@@ -90,6 +97,14 @@ func newHandover(t *testing.T) *handover {
 	return h
 }
 
+// newHandoverByGeneration is newHandover on a backend that ends generations.
+func newHandoverByGeneration(t *testing.T) *handover {
+	t.Helper()
+	h := newHandover(t, func(b *fake.VolumeRuntime) { b.FenceByGeneration(fake.NewGenerations()) })
+	h.generation = "x-of-h1"
+	return h
+}
+
 func (h *handover) pass(t *testing.T) ctrl.Result {
 	t.Helper()
 	result, err := h.grants.Reconcile(t.Context(), h.key)
@@ -102,8 +117,13 @@ func (h *handover) pass(t *testing.T) ctrl.Result {
 // say is the source host's statement on the source's grant.
 func (h *handover) say(t *testing.T, outcome corev1alpha1.ReleaseOutcome) {
 	t.Helper()
+	h.sayWhy(t, outcome, corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED)
+}
+
+func (h *handover) sayWhy(t *testing.T, outcome corev1alpha1.ReleaseOutcome, why corev1alpha1.UnsureReason) {
+	t.Helper()
 	signed, err := h.signer.Sign(&corev1alpha1.ReleaseStatement{AttachmentId: "va-1", VolumeId: "v-uid", Epoch: 1, BindingRevision: 1,
-		Host: &corev1alpha1.HostIncarnation{Name: "h1", Uid: "h1-uid"}, Outcome: outcome, Clients: []string{sourceClient}, Settled: true})
+		Host: &corev1alpha1.HostIncarnation{Name: "h1", Uid: "h1-uid", Generation: h.generation}, Outcome: outcome, UnsureReason: why, Clients: []string{sourceClient}, Settled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,6 +595,77 @@ func TestHandoverOfAnOldHolder(t *testing.T) {
 	prev.AttachmentId, prev.Epoch = "va-3", 3
 	if !complete() {
 		t.Fatal("not complete on the source's word")
+	}
+}
+
+// endGeneration has the backend end a generation of the host h1 or h2, by the Fence of
+// another volume that the host held.
+func (h *handover) endGeneration(t *testing.T, host, generation string) {
+	t.Helper()
+	ctx, id := t.Context(), "other-"+host
+	lost := &corev1alpha1.HostIncarnation{Name: host, Uid: host + "-uid", Generation: generation}
+	_, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: 1})
+	if err == nil {
+		_, err = h.backend.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: "va-" + id, VolumeId: id, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
+	}
+	if err == nil {
+		_, err = h.backend.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "va-" + id, VolumeId: id, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+			Host: lost, CellUid: "cell-a-uid", BindingRevision: 1, InstanceUid: "i-" + id, MachineEpoch: 1})
+	}
+	if err == nil {
+		_, err = h.backend.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: id, UpToEpoch: 1, Reason: "HostLost", LostHosts: []*corev1alpha1.HostIncarnation{lost}, HostExclusionRequired: true})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHandoverFromAnEndedGenerationIsNotComplete: the source was cut off with its host's
+// generation. The target may write, without a Fence, but nothing vouches for the
+// source's last writes: also not a host that lets go, and says that its generation is
+// over.
+func TestHandoverFromAnEndedGenerationIsNotComplete(t *testing.T) {
+	for name, says := range map[string]bool{"no word": false, "its host lets go": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHandoverByGeneration(t)
+			h.endGeneration(t, "h1", "x-of-h1")
+			if says {
+				h.sayWhy(t, unsure, corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER)
+				source, err := UnpublishRequest(h.source(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp, err := h.backend.Unpublish(t.Context(), source); err != nil || !resp.GetExcluded() || resp.GetOutcome() != unsure {
+					t.Fatalf("Unpublish answers %v, %v; want it excluded, and unsure", resp, err)
+				}
+			}
+			h.pass(t)
+			h.wantPromoted(t, runtimev1alpha1.HandoverReleased, false)
+			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName); n != 0 {
+				t.Fatalf("%d fences of a source that is cut off", n)
+			}
+		})
+	}
+}
+
+// TestTargetOfAnEndedGenerationIsNotPromoted: the grant shows it, and is asked about
+// again without backoff.
+func TestTargetOfAnEndedGenerationIsNotPromoted(t *testing.T) {
+	h := newHandoverByGeneration(t)
+	h.say(t, flushed)
+	h.endGeneration(t, "h2", "x")
+	if result := h.pass(t); result.RequeueAfter != DefaultResyncInterval {
+		t.Fatalf("looked at again after %v, want %v", result.RequeueAfter, DefaultResyncInterval)
+	}
+	got := h.lastGrantStatus()
+	if got.Status.PromotedEpoch != nil {
+		t.Fatalf("promoted on a host whose generation is over: %+v", got.Status)
+	}
+	for _, typ := range []string{runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionAuthorized} {
+		i := slices.IndexFunc(got.Status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool { return *c.Type == typ })
+		if i < 0 || *got.Status.Conditions[i].Status != metav1.ConditionFalse || *got.Status.Conditions[i].Reason != runtimev1alpha1.ReasonGenerationEnded {
+			t.Fatalf("%s: %+v, want False/GenerationEnded", typ, got.Status.Conditions)
+		}
 	}
 }
 

@@ -125,7 +125,8 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 // binding on Authorized, and of all else on Ready. Behind it is an execution that
 // was created again, or a cell that was restored from a backup and forgot what it
 // had started. Another holder at an earlier epoch (InUse) is none of them: see
-// inUse.
+// inUse. Nor is GenerationEnded: the next epoch would get the same answer while the
+// host has that name, and the hostwatch ends every instance under it.
 var useless = []string{runtimev1alpha1.ReasonConflict, runtimev1alpha1.ReasonBindingConflict, runtimev1alpha1.ReasonBindingRevisionConflict,
 	runtimev1alpha1.ReasonStaleBindingRevision, runtimev1alpha1.ReasonSuperseded}
 

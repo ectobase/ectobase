@@ -37,6 +37,10 @@ func TestNetworkReady(t *testing.T) {
 	noProvider := runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth2", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "ghost.test", UID: "plugin-uid"}},
 		Status: runtimev1alpha1.NetworkAttachmentStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderAvailable,
 			Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: "no networkprovider serves plugin ghost.test"}}}}
+	c = NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth0", runtimev1alpha1.ReasonGenerationEnded), grant("eth1", runtimev1alpha1.ReasonBindingConflict)})
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonGenerationEnded || !strings.Contains(c.Message, "interface eth0") {
+		t.Errorf("an ended generation: %+v", c)
+	}
 	c = NetworkReady([]runtimev1alpha1.NetworkAttachment{grant("eth1", runtimev1alpha1.ReasonBindingConflict), noProvider})
 	if c == nil || c.Reason != computev1alpha1.ReasonNoProvider || !strings.Contains(c.Message, "interface eth2: no networkprovider serves plugin ghost.test") {
 		t.Errorf("NoProvider wins over BindingConflict: %+v", c)

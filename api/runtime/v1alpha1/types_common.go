@@ -371,7 +371,8 @@ const (
 type HandoverEnd string
 
 const (
-	// HandoverReleased: its host let go of the volume.
+	// HandoverReleased: its host let go of the volume, or the end of that host's
+	// generation cut it off, which says nothing of what it wrote (Complete).
 	HandoverReleased HandoverEnd = "Released"
 	// HandoverFenced: the storage backend cut it off.
 	HandoverFenced HandoverEnd = "Fenced"

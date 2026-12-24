@@ -390,6 +390,10 @@ func (r *grantReconciler) fail(ctx context.Context, va *runtimev1alpha1.VolumeAt
 	if VolumeLost(err) {
 		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(ReasonVolumeLost, err.Error()), facts)
 	}
+	if eristatus.Reason(err) == eristatus.ReasonGenerationEnded {
+		facts.authorization = refusal(va, runtimev1alpha1.ReasonGenerationEnded, err.Error()) // only a bound grant is promoted
+		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, va, phase, va.Status.Context, notReady(runtimev1alpha1.ReasonGenerationEnded, err.Error()), facts)
+	}
 	outcome := computelet.Classify(err)
 	incident := eristatus.Reason(err) == eristatus.ReasonIntegrityIncident
 	if incident && va.Status.HostBinding != nil {
