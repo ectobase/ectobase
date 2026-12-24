@@ -97,9 +97,16 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 		go func() {
 			defer GinkgoRecover()
 			for {
-				lease := coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-					WithHolderIdentity(testenv.HostLeaseHolder(rctx, c, host)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-				_ = c.Apply(rctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)
+				holder, err := testenv.ReadHostLeaseHolder(rctx, c, host)
+				if err == nil {
+					err = c.Apply(rctx, coordinationv1ac.Lease(host, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+						WithHolderIdentity(holder).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now()))),
+						client.FieldOwner("test-computelet"), client.ForceOwnership)
+				}
+				if rctx.Err() != nil {
+					return // the call was cut off with the specs
+				}
+				Expect(err).NotTo(HaveOccurred(), "renewing the Lease of %s", host)
 				select {
 				case <-rctx.Done():
 					return

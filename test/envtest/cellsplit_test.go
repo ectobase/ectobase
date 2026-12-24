@@ -205,11 +205,16 @@ func startSplitCell(ctx context.Context, failoverCell string, hostNames []string
 		defer GinkgoRecover()
 		for {
 			for _, name := range hostNames {
-				lease := coordinationv1ac.Lease(name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
-					WithHolderIdentity(testenv.HostLeaseHolder(rctx, admin, name)).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now())))
-				if err := admin.Apply(rctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership); err != nil && rctx.Err() == nil {
-					GinkgoWriter.Printf("renewing %s: %v\n", name, err)
+				holder, err := testenv.ReadHostLeaseHolder(rctx, admin, name)
+				if err == nil {
+					err = admin.Apply(rctx, coordinationv1ac.Lease(name, runtimev1alpha1.DefaultHostLeaseNamespace).WithSpec(coordinationv1ac.LeaseSpec().
+						WithHolderIdentity(holder).WithLeaseDurationSeconds(40).WithRenewTime(metav1.NewMicroTime(time.Now()))),
+						client.FieldOwner("test-computelet"), client.ForceOwnership)
 				}
+				if rctx.Err() != nil {
+					return // the call was cut off with the specs
+				}
+				Expect(err).NotTo(HaveOccurred(), "renewing the Lease of %s", name)
 			}
 			select {
 			case <-rctx.Done():

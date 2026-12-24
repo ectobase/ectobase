@@ -280,7 +280,17 @@ const testSession = "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"
 // fencing design §4.21): <hostUID>/<session>. A host without a Host gets
 // an incarnation no Host has.
 func HostLeaseHolder(ctx context.Context, c client.Reader, host string) string {
-	uid, err := HostUID(ctx, c, host)
+	holder, err := ReadHostLeaseHolder(ctx, c, host)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	return hostlease.Holder(uid, testSession)
+	return holder
+}
+
+// ReadHostLeaseHolder is HostLeaseHolder for a goroutine that renews Leases until
+// ctx is done: whether an error counts is its caller's to say.
+func ReadHostLeaseHolder(ctx context.Context, c client.Reader, host string) (string, error) {
+	uid, err := HostUID(ctx, c, host)
+	if err != nil {
+		return "", err
+	}
+	return hostlease.Holder(uid, testSession), nil
 }
