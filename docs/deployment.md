@@ -307,6 +307,19 @@ read again for every statement. When you replace a cell's CA, let the file hold
 both until every plugin has its new certificate. Without the CA, no volume on
 the cell's hosts is released, and each move waits.
 
+A plugin that signs statements keeps on its host what it staged, and vouches for
+nothing it does not find there. A lost state looks like that of a new host, so a
+person or an installer has to say once that the host is new; until then the
+plugin stages nothing. For Ceph:
+
+```sh
+ectobase-ceph-volumeplugin state init
+```
+
+Run it as a step of the host's installation (a lab's setup included), and never
+in what starts the plugin: that would say it again after a loss. For a host that
+lost its state, follow the provider's operations guide first.
+
 A live migration does not wait without end: its guest is paused. If the source's
 host has not let go of a volume within `--handover-deadline` of
 `ectobase-volumeprovider` (5s), or says that acknowledged writes may be missing,
