@@ -6,6 +6,7 @@ package stale_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -695,6 +696,52 @@ var _ = Describe("instance controller about to grant at an epoch that ends", fun
 		Entry("a network grant", "web.e1.eth0"),
 		Entry("a volume grant", "web.e1.root"),
 	)
+
+	// heldAfter runs a pass that is held right after its first read of an object
+	// like kind past the cache, while during goes on.
+	heldAfter := func(kind client.Object, during func()) error {
+		GinkgoHelper()
+		held := false
+		reader := interceptor.NewClient(watchless{k8sClient}, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				err := c.Get(ctx, key, obj, opts...)
+				if reflect.TypeOf(obj) == reflect.TypeOf(kind) && !held {
+					held = true
+					during()
+				}
+				return err
+			},
+		})
+		_, err := (&instance.Reconciler{Client: k8sClient, APIReader: reader}).Reconcile(ctx, request())
+		Expect(held).To(BeTrue(), "the pass read no %T", kind)
+		return err
+	}
+
+	It("still makes the grants of a pass that read no Fence before there was one, and they go with the epoch", func() {
+		var f *runtimev1alpha1.Fence
+		Expect(heldAfter(&runtimev1alpha1.Fence{}, func() {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			f = lifecycle.FenceFor(m, 1, runtimev1alpha1.FenceReasonManual, lifecycle.HostCut{}, nil, nil)
+			Expect(k8sClient.Create(ctx, f)).To(Succeed())
+		})).To(Succeed())
+		late := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e1.root"), late)).To(Succeed())
+		Expect(late.Spec.Epoch).To(Equal(int64(1)))
+		Expect(lifecycle.Covers(f, late)).To(BeFalse())
+		Expect(grants()).To(And(HaveLen(2), HaveKey("web.e1.eth0")))
+
+		By("a second pass, which reads the Fence")
+		settle()
+		Expect(grants()).To(HaveLen(2))
+
+		By("the next epoch: its volume epoch is the higher one, and what came late goes")
+		status(2, false)
+		settle()
+		Expect(grants()).To(And(HaveLen(2), HaveKey("web.e2.eth0"), HaveKey("web.e2.root")))
+		next := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, key("web.e2.root"), next)).To(Succeed())
+		Expect(next.Spec.Epoch).To(Equal(int64(2)))
+	})
 })
 
 // watchless is a client.Client where a client.WithWatch is asked for.

@@ -335,6 +335,7 @@ var _ = Describe("instance controller and migration", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 
 		fence(m, 1)
+		awaitFenced(ctx, m, 1)
 		Eventually(func(g Gomega) {
 			got := &computev1alpha1.Machine{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())

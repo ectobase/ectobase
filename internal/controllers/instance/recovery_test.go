@@ -278,7 +278,7 @@ var _ = Describe("instance controller and a recovery", func() {
 		Expect(e3.Spec.Class).To(Equal(e1.Spec.Class))
 	})
 
-	It("grants nothing new at an epoch once it is fenced, and grants it at the next", func() {
+	It("grants nothing new at an epoch once it has read its Fence, and grants it at the next", func() {
 		m := newMachine("small", []string{"eth0"}, "late")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 		Eventually(func(g Gomega) {
@@ -290,6 +290,7 @@ var _ = Describe("instance controller and a recovery", func() {
 		}).Should(Succeed())
 
 		fence(m.UID, 1)
+		awaitFenced(ctx, m, 1)
 		By("the volume becoming available, and an interface added, after the Fence was derived")
 		newVolume("late")
 		Eventually(func(g Gomega) {

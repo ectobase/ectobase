@@ -5,10 +5,13 @@ package instance_test
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -19,6 +22,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -27,6 +31,41 @@ import (
 )
 
 var k8sClient client.Client
+
+// fences is what the controller read of Fences.
+var fences = &fenceReader{read: map[client.ObjectKey]int{}}
+
+// fenceReader counts the reads that found a Fence.
+type fenceReader struct {
+	client.Reader
+
+	mu   sync.Mutex
+	read map[client.ObjectKey]int
+}
+
+func (r *fenceReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if _, ok := obj.(*runtimev1alpha1.Fence); ok && err == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.read[key]++
+	}
+	return err
+}
+
+// awaitFenced waits until a pass of m read the Fence of epoch, which is there. One
+// that read none before may still make grants; with one worker it is over then.
+func awaitFenced(ctx context.Context, m *computev1alpha1.Machine, epoch int64) {
+	GinkgoHelper()
+	key := client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, epoch)}
+	// A Fence starts no pass.
+	Expect(k8sClient.Patch(ctx, m.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"test.ectobase.dev/fenced":"true"}}}`)))).To(Succeed())
+	Eventually(func() int {
+		fences.mu.Lock()
+		defer fences.mu.Unlock()
+		return fences.read[key]
+	}).Should(BeNumerically(">", 0), "no pass read the Fence %s", key)
+}
 
 func TestInstanceController(t *testing.T) {
 	SetDefaultEventuallyPollingInterval(100 * time.Millisecond)
@@ -48,7 +87,8 @@ var _ = BeforeSuite(func() {
 		Metrics: metricsserver.Options{BindAddress: "0"},
 	})
 	Expect(err).NotTo(HaveOccurred())
-	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
+	fences.Reader = mgr.GetAPIReader()
+	Expect((&instance.Reconciler{Client: mgr.GetClient(), APIReader: fences}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
 

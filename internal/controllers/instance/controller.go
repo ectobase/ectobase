@@ -137,10 +137,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: epochRetry}, err
 	}
 
-	// Once the lifecycle controller fenced this epoch, nothing new is granted
-	// at it: a grant created after the Fence was derived (one that waited on
-	// its Volume, say) would not be cut off by it. The epoch's next is. Its
-	// status is frozen, but for an earlier epoch's state and host, which an
+	// A pass that reads the lifecycle controller's Fence of this epoch grants
+	// nothing new at it: the Fence would not cut it off. The epoch's next does.
+	// That keeps such grants few, and is no guarantee: a pass that read no Fence
+	// just before there was one still makes its grants. Nobody writes beside
+	// them, and they end, as is enforced elsewhere:
+	//   - the next epoch's hosts may write to a volume only once every grant at a
+	//     lower volume epoch is released or fenced, and a network takes no lower
+	//     epoch after a higher one (the ERI's AuthorizeHost and Commit)
+	//   - they go with the epoch (pruneEpochs), and the Fence of a later one
+	//     covers what is left of them (lifecycle.CoversEpoch)
+	//
+	// The status is frozen, but for an earlier epoch's state and host, which an
 	// epoch fenced right after the advance would otherwise keep showing.
 	if fenced, err := r.fenced(ctx, m, epoch); err != nil {
 		return ctrl.Result{}, err
