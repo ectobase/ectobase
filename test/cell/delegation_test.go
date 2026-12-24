@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -112,12 +113,15 @@ func controllerRef(inst *runtimev1alpha1.MachineInstance) []metav1.OwnerReferenc
 	return []metav1.OwnerReference{{APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true)}}
 }
 
-// writeStatus changes obj's status as c, on the object as it is now.
+// writeStatus changes obj's status as c, on the object as it is now, also if a computelet
+// or a controller writes it in between.
 func writeStatus[T client.Object](ctx context.Context, d *delegated, c client.Client, obj T, change func(T)) error {
 	GinkgoHelper()
-	Expect(d.admin.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
-	change(obj)
-	return c.Status().Update(ctx, obj)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		Expect(d.admin.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		change(obj)
+		return c.Status().Update(ctx, obj)
+	})
 }
 
 func ready[T client.Object](obj T) {

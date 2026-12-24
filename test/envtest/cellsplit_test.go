@@ -542,11 +542,11 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	leaderOpts.KeepLeadOnStop = true
 	leaderOpts.Config = cellEnv.SchedulerConfig()
 	leaderOpts.Config.Wrap(leaderGate.wrap)
-	// The follower's binds of a are held too, until the
-	// deposed leader's bind was answered: a is then still unwritten, its
-	// resourceVersion matches, the Host is there, and only the fencing token
-	// can refuse the late bind.
-	followerGate := newGate(writeTo("a"))
+	// The follower's writes of a are held too, until the deposed leader's bind was
+	// answered: its bind, and the NoFit it may write first, while it does not know the
+	// host yet. a is then still unwritten, its resourceVersion matches, the Host is
+	// there, and only the fencing token can refuse the late bind.
+	followerGate := newGate(writeToAny("a"))
 	cleanups = append(cleanups, followerGate.release)
 	followerOpts.Config = cellEnv.SchedulerConfig()
 	followerOpts.Config.Wrap(followerGate.wrap)
@@ -569,7 +569,7 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 	leaseHeld.Store(true)
 	Eventually(func() string { return electionHolder(ctx, admin) }).ShouldNot(BeElementOf(leaderHolder, ""), "the follower leads")
 	Eventually(leader.Exited()).Should(BeClosed(), "the deposed leader exits")
-	Eventually(followerGate.holding.Load).WithTimeout(30*time.Second).Should(BeNumerically(">=", 1), "the follower binds a: its write is held")
+	Eventually(followerGate.holding.Load).WithTimeout(30*time.Second).Should(BeNumerically(">=", 1), "the follower takes a up: its write is held")
 
 	By("the gate opens: the deposed leader's held bind of a arrives")
 	leaderGate.release()
@@ -578,7 +578,7 @@ func failover(ctx context.Context, admin client.WithWatch, cellEnv *testenv.Cell
 		Expect(answer).To(MatchRegexp(`^\S+ \S+ 403 .*stale fencing token: the election Lease is held by`),
 			"the deposed leader's late bind is refused for its fencing token")
 	}
-	By("the follower's held bind of a goes on")
+	By("the follower's held write of a goes on")
 	followerGate.release()
 	Eventually(hostOf("a")).WithTimeout(30*time.Second).Should(Equal(free), "the follower binds a to the free slot")
 
