@@ -107,6 +107,14 @@ func (o *VolumeAttachment) SpecChanged(old kruntime.Object) bool {
 	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
 }
 
+// SpecChanged opts NetworkAttachment into generation tracking, so its Ready
+// condition's observedGeneration tells which spec it was computed for: a grant found
+// Invalid is held at that spec only (networkprovider.HeldGrant).
+func (o *NetworkAttachment) SpecChanged(old kruntime.Object) bool {
+	p, ok := old.(*NetworkAttachment)
+	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
+}
+
 // SpecChanged opts Fence into generation tracking, so an enforcer's entry tells which
 // spec it acted on.
 func (o *Fence) SpecChanged(old kruntime.Object) bool {

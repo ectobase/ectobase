@@ -192,6 +192,35 @@ var _ = Describe("grants", func() {
 		Expect(routeOf(b, "web")()).To(HaveField("AttachmentID", "newer"))
 	})
 
+	It("holds a grant that the backend found invalid until its spec changes, and then commits it", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		na := b.newGrant(ns, "web", 1, active, true)
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+		b.calls.failWith(commitCall, status.Error(codes.InvalidArgument, "no such interface"))
+		bind(na, "vtep-1")
+		Eventually(func(g Gomega) {
+			c := readyOf(g, na)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonInvalid))
+		}).Should(Succeed())
+
+		b.calls.failWith(commitCall, nil)
+		n := b.calls.count(commitCall)
+		Consistently(func() int { return b.calls.count(commitCall) }).WithTimeout(3*time.Second).Should(Equal(n), "what is asked for did not change")
+
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
+			na.Spec.Interface = "eth1"
+			g.Expect(central.Update(ctx, na)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(g, na).Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(na.Status.CommittedEpoch).To(Equal(int64(1)))
+		}).Should(Succeed())
+	})
+
 	It("shows that the backend ended the generation of the grant's host", func() {
 		b := newBackend()
 		b.network.FenceByGeneration(fake.NewGenerations())

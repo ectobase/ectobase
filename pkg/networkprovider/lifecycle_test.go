@@ -8,6 +8,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -83,11 +84,16 @@ var _ = Describe("switch-over and release", func() {
 		_, tgt := migrating(b, ns)
 		b.calls.failWith(commitCall, eristatus.Conflict("held as a target"))
 		b.calls.failWith(promoteCall, eristatus.StaleEpoch("superseded"))
+		before := tgt.Generation
 
 		setMode(tgt, active)
 		Eventually(func() int { return b.calls.count(promoteCall) }).Should(BeNumerically(">=", 1))
 		Consistently(func(g Gomega) {
-			c := readyOf(g, tgt)
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(tgt), tgt)).To(Succeed())
+			g.Expect(tgt.Generation).To(BeNumerically(">", before))
+			c := meta.FindStatusCondition(tgt.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.ObservedGeneration).To(Equal(before), "nothing is written")
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonMigrationTarget), "nothing is written")
 			g.Expect(tgt.Status.PromotedEpoch).To(BeZero())
