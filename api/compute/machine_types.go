@@ -82,6 +82,9 @@ const (
 	MachineStateRunning    MachineState = "Running"
 	MachineStateStopped    MachineState = "Stopped"
 	MachineStateTerminated MachineState = "Terminated"
+	// MachineStatePaused: its guest exists and stands still since a live
+	// migration failed. Its host gets it to run again.
+	MachineStatePaused MachineState = "Paused"
 )
 
 // MigrationMode is how a Machine moves to another host.

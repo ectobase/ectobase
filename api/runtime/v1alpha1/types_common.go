@@ -366,6 +366,9 @@ const (
 	InstanceStateRunning    InstanceState = "Running"
 	InstanceStateStopped    InstanceState = "Stopped"
 	InstanceStateTerminated InstanceState = "Terminated"
+	// InstanceStatePaused: its guest exists and stands still since a live
+	// migration from its host failed. The host gets it to run again.
+	InstanceStatePaused InstanceState = "Paused"
 )
 
 // DeviceKind is a kind of network device: the ERI DeviceKind's name

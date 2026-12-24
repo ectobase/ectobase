@@ -109,8 +109,9 @@ type MachineRuntimeClient interface {
 	// or the terminal phase it ended in) and starts nothing; a Migrate of an
 	// attempt CancelMigration cancelled (its tombstone) is FAILED_PRECONDITION
 	// with reason CANCELLED. While an attempt runs, a Migrate of another one is
-	// CONFLICT; once it ended, another may start. A Migrate without attempt_id
-	// is INVALID_ARGUMENT.
+	// CONFLICT; once it ended, another may start, but not while the machine is
+	// MACHINE_STATE_PAUSED: that is FAILED_PRECONDITION. A Migrate without
+	// attempt_id is INVALID_ARGUMENT.
 	Migrate(ctx context.Context, in *MigrateRequest, opts ...grpc.CallOption) (*MigrateResponse, error)
 	// CancelMigration names an attempt (attempt_id and target_endpoint, both
 	// required). It is idempotent and returns the attempt's established
@@ -118,8 +119,8 @@ type MachineRuntimeClient interface {
 	// SUCCEEDED once the transfer won, or FAILED. For an attempt the provider
 	// has no record of, it persists a cancellation tombstone before answering
 	// CANCELLED; a later Migrate of that attempt is refused. A CANCELLED answer
-	// means the attempt never transferred the machine and never will: the
-	// source keeps running. Cancellation and the start of a transfer
+	// means the attempt never transferred the machine and never will: it stays
+	// the source's (see MIGRATION_PHASE_CANCELLED). Cancellation and the start of a transfer
 	// serialize in the provider: an acknowledged CANCELLED never coexists with
 	// a started transfer of the attempt.
 	//
@@ -397,8 +398,9 @@ type MachineRuntimeServer interface {
 	// or the terminal phase it ended in) and starts nothing; a Migrate of an
 	// attempt CancelMigration cancelled (its tombstone) is FAILED_PRECONDITION
 	// with reason CANCELLED. While an attempt runs, a Migrate of another one is
-	// CONFLICT; once it ended, another may start. A Migrate without attempt_id
-	// is INVALID_ARGUMENT.
+	// CONFLICT; once it ended, another may start, but not while the machine is
+	// MACHINE_STATE_PAUSED: that is FAILED_PRECONDITION. A Migrate without
+	// attempt_id is INVALID_ARGUMENT.
 	Migrate(context.Context, *MigrateRequest) (*MigrateResponse, error)
 	// CancelMigration names an attempt (attempt_id and target_endpoint, both
 	// required). It is idempotent and returns the attempt's established
@@ -406,8 +408,8 @@ type MachineRuntimeServer interface {
 	// SUCCEEDED once the transfer won, or FAILED. For an attempt the provider
 	// has no record of, it persists a cancellation tombstone before answering
 	// CANCELLED; a later Migrate of that attempt is refused. A CANCELLED answer
-	// means the attempt never transferred the machine and never will: the
-	// source keeps running. Cancellation and the start of a transfer
+	// means the attempt never transferred the machine and never will: it stays
+	// the source's (see MIGRATION_PHASE_CANCELLED). Cancellation and the start of a transfer
 	// serialize in the provider: an acknowledged CANCELLED never coexists with
 	// a started transfer of the attempt.
 	//

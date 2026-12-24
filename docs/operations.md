@@ -338,6 +338,23 @@ The Machine then goes on by itself. A Volume created during the outage is
 placed on no pool until one is Ready: its own `Scheduled=False` says so, and
 the Machine can name no pool.
 
+## A Machine that is Paused
+
+A live migration that fails can leave the guest standing still on its host. The
+usual cause is storage that does not answer: the runtime cannot finish the
+guest's outstanding writes, fails the migration, and cannot let the guest go on.
+The Machine then shows state `Paused`, and its instance `Ready=False` with reason
+`Paused` and the runtime's message. It keeps its host, its volumes and its
+memory.
+
+The host gets the guest to run again once the storage answers. Nothing else
+happens by itself: no recovery, no fencing, and no new migration, also not for a
+drain, whose Machine shows `Migration=Blocked` meanwhile. Look at the storage
+first. If you cannot wait, set `spec.power: Off`, or move the Machine with the
+annotations `compute.ectobase.dev/migrate-mode: Offline` and
+`compute.ectobase.dev/migrate`. Both power the guest off, and lose what is only
+in its memory.
+
 ## A recovery that waits for the network
 
 A lost host's Machine whose interface requires host fencing recovers only

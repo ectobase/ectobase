@@ -90,6 +90,9 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 		// The instance, and its host's reflection, enqueue the Machine.
 		return ctrl.Result{}, true, nil
 	}
+	if inst.Status.State == runtimev1alpha1.InstanceStatePaused && req.Mode != computev1alpha1.MigrationModeOffline {
+		return r.block(ctx, m, PausedMessage)
+	}
 	refusal, err := r.liveRefusal(ctx, m, inst)
 	if err != nil {
 		return ctrl.Result{}, true, err

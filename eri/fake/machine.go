@@ -210,6 +210,9 @@ type machineEntry struct {
 	// undrained: a request of the guest to a volume gets no answer
 	// (HoldRequest).
 	undrained bool
+	// paused: a migration failed for that request, and the guest stands still
+	// until it is answered.
+	paused bool
 
 	// link is the fake's MigrationLink when the machine was created.
 	link *MigrationLink
@@ -282,10 +285,13 @@ func (e *machineEntry) refresh(now time.Time) {
 	if e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && e.observed != e.power && !now.Before(e.settle) {
 		e.observed = e.power
 	}
+	if !e.undrained || e.power != machinev1alpha1.Power_POWER_ON {
+		e.paused = false
+	}
 	for _, a := range e.attempts {
 		was := a.running()
 		if was && e.undrained && a.outcome == MigrationSucceeds && !now.Before(a.settle) {
-			a.outcome, a.undrained = MigrationFails, true
+			a.outcome, a.undrained, e.paused = MigrationFails, true, true
 		}
 		if was && a.linked && e.link.heldAck(a, now) {
 			continue
@@ -387,6 +393,8 @@ func (f *MachineRuntime) snapshot(e *machineEntry, now time.Time) *machinev1alph
 		m.ExecutionState = machinev1alpha1.ExecutionState_EXECUTION_STATE_LOST
 	case e.mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET:
 		m.State = machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION
+	case e.observed == machinev1alpha1.Power_POWER_ON && e.paused:
+		m.State = machinev1alpha1.MachineState_MACHINE_STATE_PAUSED
 	case e.observed == machinev1alpha1.Power_POWER_ON:
 		m.State = machinev1alpha1.MachineState_MACHINE_STATE_RUNNING
 	case e.observed == machinev1alpha1.Power_POWER_OFF:
@@ -831,6 +839,9 @@ func (f *MachineRuntime) migrate(req *machinev1alpha1.MigrateRequest) (*machinev
 		// As a real host answers for a machine that does not run.
 		return nil, eristatus.Unsupported("machine %s is TERMINATED: there is no guest to migrate", req.GetRef().GetId())
 	}
+	if e.paused {
+		return nil, status.Errorf(codes.FailedPrecondition, "machine %s is PAUSED: a request of its guest is still outstanding", req.GetRef().GetId())
+	}
 	if latest := e.attempts[e.latest]; latest != nil {
 		if latest.running() {
 			return nil, eristatus.Conflict("machine %s is already migrating (attempt %s)", req.GetRef().GetId(), e.latest)
@@ -1121,7 +1132,8 @@ func (f *MachineRuntime) SetTerminated(id string, terminated bool) bool {
 
 // HoldRequest leaves a request of the guest of machine id to a volume without
 // an answer (hold), or answers it: while it is held, no migration of the
-// machine succeeds. It reports whether the fake has the machine. It is safe
+// machine succeeds, and one that failed for it leaves the machine PAUSED until
+// it is answered, or the machine powered off. It reports whether the fake has the machine. It is safe
 // while the fake serves.
 func (f *MachineRuntime) HoldRequest(id string, hold bool) bool {
 	f.mu.Lock()

@@ -212,6 +212,10 @@ func LiveRefusal(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstan
 // StoppedMessage is why a stopped Machine is Blocked when Live is asked for.
 const StoppedMessage = "the machine is stopped; live migration needs a running machine"
 
+// PausedMessage is why nothing but Offline, asked for by the operator, starts
+// for a Machine whose guest stands still.
+const PausedMessage = "the machine's guest stands still since a live migration failed: it can migrate again once its host got it to run; migrate-mode Offline powers it off and moves it"
+
 // Stopped reports whether m, whose current epoch's instance is inst, is
 // stopped (terminated-recovery spec §4): the Machine or its instance is
 // powered off, or the instance reports Stopped, or Terminated (its VM died:

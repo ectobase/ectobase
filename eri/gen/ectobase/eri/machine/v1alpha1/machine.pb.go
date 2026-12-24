@@ -83,9 +83,16 @@ const (
 	MachineState_MACHINE_STATE_STOPPED            MachineState = 3
 	MachineState_MACHINE_STATE_AWAITING_MIGRATION MachineState = 4
 	MachineState_MACHINE_STATE_TERMINATED         MachineState = 5
-	// MACHINE_STATE_PAUSED: guest state exists and does not execute: a
-	// received migration target (see MigrationReceive). STOPPED has no guest
-	// state, and a power-on boots it; a PAUSED target resumes only on Promote.
+	// MACHINE_STATE_PAUSED: guest state exists and does not execute. STOPPED has
+	// no guest state, and a power-on boots it. It is one of two:
+	//   - a received migration target (mode MIGRATION_TARGET, see
+	//     MigrationReceive), which resumes only on Promote;
+	//   - the source of a migration that ended FAILED or CANCELLED (mode ACTIVE,
+	//     power POWER_ON), whose guest the runtime could not let go on yet, as
+	//     when a volume's backend does not answer. The runtime itself gets it to
+	//     run again, once that is possible; no call is needed for it, and the
+	//     message of its MigrationStatus says what it waits for. UpdatePower and
+	//     DeleteMachine work as on a running machine.
 	MachineState_MACHINE_STATE_PAUSED MachineState = 6
 )
 
@@ -201,10 +208,15 @@ const (
 	// runtime that cannot get its outstanding requests answered fails the
 	// migration, before the state is handed over.
 	MigrationPhase_MIGRATION_PHASE_SUCCEEDED MigrationPhase = 2
-	MigrationPhase_MIGRATION_PHASE_FAILED    MigrationPhase = 3
+	// MIGRATION_PHASE_FAILED: the attempt is over. Unless transfer_started is
+	// set, the machine was not handed over and never will be by it: it stays the
+	// source's. That does not say that its guest runs: its MachineState does (see
+	// MACHINE_STATE_PAUSED).
+	MigrationPhase_MIGRATION_PHASE_FAILED MigrationPhase = 3
 	// MIGRATION_PHASE_CANCELLED: CancelMigration stopped the migration, or
-	// cancelled its attempt before it started (a tombstone). The source runs
-	// on, and the attempt never transfers the machine.
+	// cancelled its attempt before it started (a tombstone). The attempt is over,
+	// and never hands the machine over: it stays the source's. As for FAILED,
+	// only its MachineState says whether its guest runs.
 	MigrationPhase_MIGRATION_PHASE_CANCELLED MigrationPhase = 4
 	// MIGRATION_PHASE_CANCEL_REQUESTED: CancelMigration asked a running
 	// transfer to stop, and it has not stopped yet. It ends CANCELLED, or
@@ -773,8 +785,9 @@ type MigrationStatus struct {
 	// transfer_started: the transfer may have handed the machine over (its
 	// final state may have reached the target). A FAILED migration with
 	// transfer_started false guarantees that the machine was not handed over
-	// and runs on at the source; with it true, the phase alone does not tell
-	// where the machine runs.
+	// and is still the source's; with it true, the phase alone does not tell
+	// whose it is. A migration that fails because the guest's outstanding
+	// requests are not answered fails before the transfer started.
 	TransferStarted bool `protobuf:"varint,4,opt,name=transfer_started,json=transferStarted,proto3" json:"transfer_started,omitempty"`
 	// attempt_id is the attempt the status is of.
 	AttemptId     string `protobuf:"bytes,5,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`

@@ -316,7 +316,9 @@ func Power(p runtimev1alpha1.Power) machinev1alpha1.Power {
 }
 
 // State maps an observed ERI machine state to the instance's state. A state
-// the computelet does not act on yet (UNSPECIFIED, AWAITING_MIGRATION) is Pending.
+// the computelet does not act on yet (UNSPECIFIED, AWAITING_MIGRATION, a
+// received target's PAUSED) is Pending. A source's PAUSED is told apart by
+// StandsStill.
 func State(s machinev1alpha1.MachineState) runtimev1alpha1.InstanceState {
 	switch s {
 	case machinev1alpha1.MachineState_MACHINE_STATE_RUNNING:

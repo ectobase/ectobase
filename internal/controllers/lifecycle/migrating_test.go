@@ -395,6 +395,25 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}).Should(Succeed())
 	})
 
+	It("starts nothing by itself for a guest that a failed migration left standing still, and moves it offline if the operator asks", func() {
+		m := newMachineNamed("still", "small")
+		source("still.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStatePaused })
+		annotateMigrate(m, "1", nil)
+		expectMigration(m, computev1alpha1.ReasonBlocked, lifecycle.PausedMessage)
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
+		Consistently(func(g Gomega) {
+			c, st := migrationOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonBlocked))
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: "Offline"})
+		Eventually(func(g Gomega) {
+			_, st := migrationOf(g, m)
+			g.Expect(st).NotTo(BeNil())
+			g.Expect(st.Mode).To(Equal(computev1alpha1.MigrationModeOffline))
+		}).Should(Succeed())
+	})
+
 	It("reports Blocked: a class that never migrates, Live asked of a grant that cannot go live, Live asked of a stopped Machine; and clears it once nothing asks", func() {
 		pinned := newMachineNamed("pin", "pinned")
 		source("pin.e1")

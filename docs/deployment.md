@@ -1075,7 +1075,9 @@ guest without running it: the received target reports
 after the network and storage promotions, and after the allocation check
 above passed on the target's current incarnation. The computelet never
 sends `UpdatePower` to a received target; the runtime refuses it with
-`PROMOTION_REQUIRED`.
+`PROMOTION_REQUIRED`. A source can be `MACHINE_STATE_PAUSED` too, after a
+migration that failed: see
+[A Machine that is Paused](operations.md#a-machine-that-is-paused).
 
 The Cloud Hypervisor provider does not advertise paused receive yet: it
 is part of its live-migration qualification, and live migration is off in

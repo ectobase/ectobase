@@ -44,6 +44,9 @@ const (
 	// ReasonPending: the machine has not reached its desired power state yet,
 	// or the grant waits to be placed.
 	ReasonPending = "Pending"
+	// ReasonPaused: the machine's guest stands still since a live migration
+	// from its host failed, until its host gets it to run again.
+	ReasonPaused = "Paused"
 	// ReasonWaitingForGrants: a grant copy the instance names is missing, not
 	// Ready, or of another epoch.
 	ReasonWaitingForGrants = "WaitingForGrants"

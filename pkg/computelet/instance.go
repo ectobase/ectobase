@@ -257,6 +257,28 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 		return res, r.setMigration(ctx, inst, report, Promoted(inst))
 	}
+	if NeverHandedOver(report) && !settled(inst.Status.Migration, report.AttemptID) {
+		// The attempt may have ended since the machine was read.
+		ref, err := MachineRef(inst)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		now, err := r.existingMachine(ctx, ref)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if now != nil {
+			machine = now
+		}
+	}
+	still := StandsStill(machine)
+	if still {
+		// Before the report that the migration failed: central starts no other
+		// attempt for a guest that stands still.
+		if err := r.setStatus(ctx, inst, runtimev1alpha1.InstanceStatePaused, pausedReady(machine)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if err := r.setMigration(ctx, inst, report, Promoted(inst)); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -273,6 +295,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	if Migrating(inst) {
 		again = min(again, r.migrationPoll)
+	}
+	if still {
+		return ctrl.Result{RequeueAfter: again}, nil
 	}
 	return ctrl.Result{RequeueAfter: again}, r.setStatus(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
 }

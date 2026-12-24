@@ -813,6 +813,11 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	if ExecutionLost(observed) {
 		return r.barPromote(machineKey, ReasonExecutionStateLost, fmt.Sprintf("its host reports the machine %v, receive %v", observed.GetState(), observed.GetReceive().GetState()))
 	}
+	if StandsStill(observed) {
+		// The host holds it as its own, so it was promoted here, and a later
+		// migration away failed: there is nothing left to promote.
+		return r.setMigration(ctx, inst, inst.Status.Migration, true)
+	}
 	a, err := r.readAllocation(ctx, inst)
 	if err != nil {
 		return err

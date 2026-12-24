@@ -439,7 +439,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		}
 	})
 
-	t.Run("a migration with a request that is not answered fails, and the source keeps running", func(t *testing.T) {
+	t.Run("a migration with a request that is not answered fails, and the machine stays the source's", func(t *testing.T) {
 		if s.f.HoldRequest == nil {
 			t.Skip("the fixture has no HoldRequest")
 		}
@@ -458,6 +458,10 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 			t.Fatalf("with a request outstanding the migration ended %v (%s), transfer started %v; want FAILED before the transfer started",
 				st.GetPhase(), st.GetMessage(), st.GetTransferStarted())
 		}
+		if s.sourceAfterFailure(t, m).GetState() == machinev1alpha1.MachineState_MACHINE_STATE_PAUSED {
+			_, err := m.source.Migrate(t.Context(), attemptReq(m, unique("attempt")))
+			expectCode(t, err, codes.FailedPrecondition, "Migrate of a PAUSED source")
+		}
 		s.f.HoldRequest(t, id, false)
 		held = false
 		s.eventuallyMachine(t, m.source, m.src, "the source after the failed migration", running)
@@ -470,6 +474,30 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		_, err = s.migrate(t, m.source, attemptReq(m, m.attempt))
 		expectOK(t, err, "Migrate once the request is answered")
 		s.finishMigration(t, m)
+	})
+
+	t.Run("a source that a failed migration left PAUSED is powered off and deleted as a running one", func(t *testing.T) {
+		if s.f.HoldRequest == nil {
+			t.Skip("the fixture has no HoldRequest")
+		}
+		m := s.prepared(t)
+		id := m.src.GetRef().GetId()
+		s.f.HoldRequest(t, id, true)
+		_, err := s.migrate(t, m.source, attemptReq(m, unique("attempt")))
+		expectOK(t, err, "Migrate")
+		s.waitMigration(t, m.source, m.src)
+		if got := s.sourceAfterFailure(t, m); got.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_PAUSED {
+			s.f.HoldRequest(t, id, false)
+			t.Skipf("the source is %v: its guest goes on without the answer", got.GetState())
+		}
+		_, err = m.source.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: m.src.GetRef(), Power: machinev1alpha1.Power_POWER_OFF})
+		expectOK(t, err, "UpdatePower of a PAUSED source")
+		s.eventuallyMachine(t, m.source, m.src, "the PAUSED source powered off", stopped)
+		s.f.HoldRequest(t, id, false)
+		_, err = m.source.DeleteMachine(t.Context(), &machinev1alpha1.DeleteMachineRequest{Ref: m.src.GetRef()})
+		expectOK(t, err, "DeleteMachine")
+		_, err = m.source.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: id})
+		expectCode(t, err, codes.NotFound, "GetMachine after DeleteMachine")
 	})
 
 	t.Run("Migrate after a terminal phase starts a new migration", func(t *testing.T) {
@@ -633,6 +661,29 @@ func (s *machineSuite) eventuallyMachine(t *testing.T, c machinev1alpha1.Machine
 		}
 		return cond(got.GetMachine())
 	})
+}
+
+// sourceAfterFailure is m's source once its migration failed: an ACTIVE machine
+// that is powered on, whose guest runs or stands still (PAUSED), and that is no
+// received target.
+func (s *machineSuite) sourceAfterFailure(t *testing.T, m *machineMigration) *machinev1alpha1.Machine {
+	t.Helper()
+	var last *machinev1alpha1.Machine
+	s.eventuallyMachine(t, m.source, m.src, "the source of a failed migration", func(got *machinev1alpha1.Machine) error {
+		last = got
+		switch got.GetReceive().GetState() {
+		case receivedPaused, machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_PROMOTING:
+			return fmt.Errorf("its receive is %v: it is no target", got.GetReceive().GetState())
+		}
+		if got.GetMode() != active {
+			return fmt.Errorf("its mode is %v, want %v", got.GetMode(), active)
+		}
+		if got.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_PAUSED && got.GetPower() == machinev1alpha1.Power_POWER_ON {
+			return nil
+		}
+		return running(got)
+	})
+	return last
 }
 
 // detachEventually detaches iface and vol from the machine ref names and

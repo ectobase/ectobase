@@ -150,10 +150,10 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		errs = append(errs, validateHostRef(*ref, status.Child("hostRef"))...)
 	}
 	switch inst.Status.State {
-	case "", InstanceStatePending, InstanceStateRunning, InstanceStateStopped, InstanceStateTerminated:
+	case "", InstanceStatePending, InstanceStateRunning, InstanceStateStopped, InstanceStateTerminated, InstanceStatePaused:
 	default:
 		errs = append(errs, field.NotSupported(status.Child("state"), inst.Status.State,
-			[]InstanceState{InstanceStatePending, InstanceStateRunning, InstanceStateStopped, InstanceStateTerminated}))
+			[]InstanceState{InstanceStatePending, InstanceStateRunning, InstanceStateStopped, InstanceStateTerminated, InstanceStatePaused}))
 	}
 	if ref := inst.Spec.TargetHostRef; ref != nil {
 		errs = append(errs, validateHostName(ref.Name, spec.Child("targetHostRef", "name"))...)

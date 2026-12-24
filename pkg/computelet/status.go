@@ -14,6 +14,8 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
 // ReadyFor is an instance's Ready condition for a machine observed in state:
@@ -29,6 +31,29 @@ func ReadyFor(power runtimev1alpha1.Power, state runtimev1alpha1.InstanceState) 
 	}
 	return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse,
 		Reason: runtimev1alpha1.ReasonPending, Message: fmt.Sprintf("machine is %s, want %s", state, want)}
+}
+
+// StandsStill reports whether m is a machine of its own host whose guest exists
+// and does not run: the source of a migration that failed (ERI
+// MACHINE_STATE_PAUSED). It is no received target, which is PAUSED too: nothing
+// promotes it, and its host gets it to run again.
+func StandsStill(m *machinev1alpha1.Machine) bool {
+	switch m.GetReceive().GetState() {
+	case machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_RECEIVED_PAUSED,
+		machinev1alpha1.MigrationReceiveState_MIGRATION_RECEIVE_STATE_PROMOTING:
+		return false
+	}
+	return m.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_PAUSED && m.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE
+}
+
+// pausedReady is the Ready condition of an instance whose machine StandsStill,
+// with what the runtime says of the migration that left it so.
+func pausedReady(m *machinev1alpha1.Machine) metav1.Condition {
+	msg := "the machine's guest stands still since a live migration failed; its host gets it to run again when it can"
+	if why := m.GetMigration().GetMessage(); why != "" {
+		msg += ": " + why
+	}
+	return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPaused, Message: msg}
 }
 
 // HostReady is a Host's Ready condition after an endpoint check that returned err.
