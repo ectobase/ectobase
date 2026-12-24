@@ -446,6 +446,50 @@ func TestHandoverOfAnUnknownHolder(t *testing.T) {
 	})
 }
 
+// TestHandoverOfAnOldHolder: the backend names a holder of the same Machine that
+// is older than the source. That it flushed, long ago, says nothing of what the
+// source wrote. A target of a migration that was called off is no source.
+func TestHandoverOfAnOldHolder(t *testing.T) {
+	h := newHandover(t)
+	calledOff := h.target(t)
+	calledOff.Spec.Mode = runtimev1alpha1.GrantModeMigrationTarget
+	if err := h.grants.Update(t.Context(), calledOff); err != nil {
+		t.Fatal(err)
+	}
+	target := placedGrant()
+	target.Name, target.UID, target.Spec.Epoch = "web.e4.root", "va-4", 4
+	target.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
+	prev := &volumeruntimev1alpha1.PreviousWriter{AttachmentId: "va-1", Epoch: 1, Outcome: flushed}
+	complete := func() bool {
+		ended, err := h.grants.endedAs(t.Context(), target, prev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ended.Complete
+	}
+	if !complete() {
+		t.Fatal("web.e2.root, which was never promoted, counts as the source")
+	}
+	source := h.source(t)
+	source.ResourceVersion = ""
+	source.Name, source.UID, source.Spec.Epoch = "web.e3.root", "va-3", 3
+	bound := source.Status.HostBinding
+	if err := h.grants.Create(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	source.Status.HostBinding = bound
+	if err := h.grants.Status().Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	if complete() {
+		t.Fatal("complete on the word of a holder from before the source")
+	}
+	prev.AttachmentId, prev.Epoch = "va-3", 3
+	if !complete() {
+		t.Fatal("not complete on the source's word")
+	}
+}
+
 // TestHandoverRepeatsAFence: a Fence without an answer is not taken for done,
 // and the next process repeats it.
 func TestHandoverRepeatsAFence(t *testing.T) {

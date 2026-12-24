@@ -166,9 +166,12 @@ func (r *grantReconciler) promotedUnsaid(ctx context.Context, va *runtimev1alpha
 }
 
 // endedAs is what va says of the writer before it, prev in the backend's answer
-// to its Promote. The volume is complete only if that is the migration's source,
-// a grant of the same Machine, and its host vouched for every write: any other
-// may have written what the guest does not know of.
+// to its Promote. The volume is complete only if that is the migration's source
+// and its host vouched for every write. The source is the Machine's latest
+// earlier grant that was Active and bound to a host. Any other holder may have
+// written what the guest does not know of, and an older one of the same Machine
+// says nothing of what the source wrote. A target that was never promoted, of a
+// migration that was called off, is no writer.
 func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, prev *volumeruntimev1alpha1.PreviousWriter) (*runtimev1alpha1.VolumeHandover, error) {
 	ended := &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased}
 	if prev.GetFenced() {
@@ -184,10 +187,18 @@ func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.Volum
 		return nil, err
 	}
 	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
-	ended.Complete = machine != "" && slices.ContainsFunc(earlier, func(g *runtimev1alpha1.VolumeAttachment) bool {
-		id, _, epoch, err := grantIDs(g)
-		return err == nil && id == prev.GetAttachmentId() && epoch == prev.GetEpoch() && g.Labels[runtimev1alpha1.LabelMachineUID] == machine
-	})
+	var source *runtimev1alpha1.VolumeAttachment
+	for _, g := range earlier {
+		if g.Labels[runtimev1alpha1.LabelMachineUID] == machine && g.Spec.Mode == runtimev1alpha1.GrantModeActive &&
+			g.Status.HostBinding != nil && (source == nil || g.Spec.Epoch > source.Spec.Epoch) {
+			source = g
+		}
+	}
+	if machine == "" || source == nil {
+		return ended, nil
+	}
+	id, _, epoch, err := grantIDs(source)
+	ended.Complete = err == nil && id == prev.GetAttachmentId() && epoch == prev.GetEpoch()
 	return ended, nil
 }
 
