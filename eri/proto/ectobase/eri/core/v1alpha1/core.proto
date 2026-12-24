@@ -307,8 +307,10 @@ message HostIncarnation {
   // that it is on that record, whichever endpoint wrote it. Two backends share
   // nothing. Nothing in the ERI takes it back.
   //
-  // The promise is: nobody gets a volume, or a network interface, before the
-  // clients of the generation on it are shown to be out. The end alone cuts off
+  // The promise is: nobody gets a volume before the clients of the generation on
+  // it are shown to be out, nor a network interface before the backend has
+  // withdrawn the generation's attachment to it, for good (NetworkRuntime.Fence
+  // says what that means at the hosts). The end alone cuts off
   // nobody: until somebody relies on it for another volume, a client of the
   // generation there may write on. No caller may count on more.
   //

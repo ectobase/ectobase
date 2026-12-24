@@ -107,8 +107,8 @@ type GetInfoResponse struct {
 	//   eri.ectobase.dev/generation-fencing: on a VolumeRuntime or
 	//     NetworkRuntime, "true" when it ends the generation of a lost host
 	//     (core.HostIncarnation): it records the generation of every binding,
-	//     refuses one the provider has ended, lets nobody have what a client of it
-	//     may still use, and implements
+	//     refuses one the provider has ended, gives nobody a volume or a network
+	//     interface before the promise there is kept, and implements
 	//     FenceRequest.lost_hosts and cell_lost, HostReadiness.generation_ended,
 	//     and on a VolumeRuntime unsure_reason and UnpublishResponse.excluded. It
 	//     then ignores host_addresses, so it does not declare address-fencing. All

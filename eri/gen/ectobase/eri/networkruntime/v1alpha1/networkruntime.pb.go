@@ -618,8 +618,11 @@ type FenceResponse struct {
 	// eri.ectobase.dev/address-fencing or eri.ectobase.dev/generation-fencing never
 	// answers OK with it empty when it knows that the request missed the host, and
 	// answers a repeated Fence the same. One that declares neither leaves it empty.
-	// It is no error: a
-	// fence that did not take effect, or not yet, fails the call.
+	// It is no error: a fence that is not durable, or that the backend has not put
+	// into effect at its own authority, fails the call. OK does not say that every
+	// host has applied it: a host that follows the backend drops the fenced
+	// attachments' traffic as soon as it has, and one that is cut off from the
+	// backend keeps its last state until it is back. A provider documents this.
 	HostNotCutOff string `protobuf:"bytes,1,opt,name=host_not_cut_off,json=hostNotCutOff,proto3" json:"host_not_cut_off,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

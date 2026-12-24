@@ -42,7 +42,8 @@ service NetworkRuntime {
   rpc Commit(CommitRequest) returns (CommitResponse);
   rpc Withdraw(WithdrawRequest) returns (WithdrawResponse);
   rpc Promote(PromoteRequest) returns (PromoteResponse);
-  // Fence cuts off every attachment of a subject up to an epoch, for good. A
+  // Fence cuts off every attachment of a subject up to an epoch, for good: the
+  // backend withdraws them (FenceResponse says what OK means at the hosts). A
   // provider that declares eri.ectobase.dev/generation-fencing also ends the
   // generation that such an attachment was active under, if lost_hosts names exactly
   // the host and the generation on record, or cell_lost is set and it was not cut
@@ -163,8 +164,11 @@ message FenceResponse {
   // eri.ectobase.dev/address-fencing or eri.ectobase.dev/generation-fencing never
   // answers OK with it empty when it knows that the request missed the host, and
   // answers a repeated Fence the same. One that declares neither leaves it empty.
-  // It is no error: a
-  // fence that did not take effect, or not yet, fails the call.
+  // It is no error: a fence that is not durable, or that the backend has not put
+  // into effect at its own authority, fails the call. OK does not say that every
+  // host has applied it: a host that follows the backend drops the fenced
+  // attachments' traffic as soon as it has, and one that is cut off from the
+  // backend keeps its last state until it is back. A provider documents this.
   string host_not_cut_off = 1;
 }
 

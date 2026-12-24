@@ -70,7 +70,8 @@ type NetworkRuntimeClient interface {
 	Commit(ctx context.Context, in *CommitRequest, opts ...grpc.CallOption) (*CommitResponse, error)
 	Withdraw(ctx context.Context, in *WithdrawRequest, opts ...grpc.CallOption) (*WithdrawResponse, error)
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
-	// Fence cuts off every attachment of a subject up to an epoch, for good. A
+	// Fence cuts off every attachment of a subject up to an epoch, for good: the
+	// backend withdraws them (FenceResponse says what OK means at the hosts). A
 	// provider that declares eri.ectobase.dev/generation-fencing also ends the
 	// generation that such an attachment was active under, if lost_hosts names exactly
 	// the host and the generation on record, or cell_lost is set and it was not cut
@@ -208,7 +209,8 @@ type NetworkRuntimeServer interface {
 	Commit(context.Context, *CommitRequest) (*CommitResponse, error)
 	Withdraw(context.Context, *WithdrawRequest) (*WithdrawResponse, error)
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
-	// Fence cuts off every attachment of a subject up to an epoch, for good. A
+	// Fence cuts off every attachment of a subject up to an epoch, for good: the
+	// backend withdraws them (FenceResponse says what OK means at the hosts). A
 	// provider that declares eri.ectobase.dev/generation-fencing also ends the
 	// generation that such an attachment was active under, if lost_hosts names exactly
 	// the host and the generation on record, or cell_lost is set and it was not cut
