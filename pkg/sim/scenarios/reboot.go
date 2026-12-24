@@ -27,7 +27,7 @@ import (
 )
 
 var hostReboot = withLoss("host-reboot",
-	"A host reboots with VMs on it, and its volume plugin knows nothing of them any more. Each VM's disk is blocked for what ran before the reboot, and only then the VM starts afresh from it: on the same host, on another one, or another VM gets the disk. Nobody has to help, nothing is fenced, and the VMs of other hosts run on.",
+	"A host reboots with VMs on it, and its volume plugin knows nothing of them any more. Each VM's disk is blocked for what ran before the reboot, and only then the VM starts afresh from it: on the same host, on another one, or another VM gets the disk. One that was off during the reboot starts when it is powered on. Nobody has to help, nothing is fenced, and the VMs of other hosts run on.",
 	func(ctx context.Context, w *world) error {
 		small, err := w.alwaysRecovers(ctx)
 		if err != nil {
@@ -170,7 +170,31 @@ var hostReboot = withLoss("host-reboot",
 		if err := w.blockedFirst(ctx, grants, m, m.Status.Epoch, false, 3); err != nil {
 			return err
 		}
-		return w.remove(ctx, m)
+		if err := w.remove(ctx, m); err != nil {
+			return err
+		}
+
+		// A Machine is off while its host reboots. Powered on, it starts like any other.
+		if err := w.power(ctx, heir, computev1alpha1.PowerOff); err != nil {
+			return err
+		}
+		if err := w.reaches(ctx, heir, computev1alpha1.MachineStateStopped, 1); err != nil {
+			return err
+		}
+		_, last, err = w.cellOf(ctx, heir)
+		if err != nil {
+			return err
+		}
+		if err := last.Reboot(ctx); err != nil {
+			return err
+		}
+		if err := w.power(ctx, heir, computev1alpha1.PowerOn); err != nil {
+			return err
+		}
+		if err := w.runs(ctx, heir, 2); err != nil {
+			return fmt.Errorf("it was off while the host %s rebooted, and was powered on then:\n%w", last.Name(), err)
+		}
+		return w.blockedFirst(ctx, grants, heir, 1, true, 4)
 	}, TwoHosts)
 
 // grants are the volume grants of the scenario in central, and when the instances
