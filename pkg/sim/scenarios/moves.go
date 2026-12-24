@@ -7,7 +7,6 @@ package scenarios
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -180,22 +179,23 @@ func (w *world) migrate(ctx context.Context, m *computev1alpha1.Machine, mode co
 // move moves m, whose volume has its name, offline to c, by making that the only cell
 // its selector allows. It checks that m's grants came along and that nothing stayed behind.
 func (w *world) move(ctx context.Context, m *computev1alpha1.Machine, c *cell) error {
+	return w.moveTo(ctx, m, c, computev1alpha1.MigrationModeOffline)
+}
+
+// moveTo is move in mode.
+func (w *world) moveTo(ctx context.Context, m *computev1alpha1.Machine, c *cell, mode computev1alpha1.MigrationMode) error {
 	from, _, err := w.cellOf(ctx, m)
 	if err != nil {
 		return err
 	}
 	old := copyName(m.Name, m.Status.Epoch)
-	selector, err := json.Marshal(map[string]any{"spec": map[string]any{"cellSelector": w.machine("", []*cell{c}).Spec.CellSelector}})
-	if err != nil {
+	if err := w.allow(ctx, m, c); err != nil {
 		return err
 	}
-	if err := w.central.Patch(ctx, m, client.RawPatch(mergePatch, selector)); err != nil {
+	if err := w.migrate(ctx, m, mode); err != nil {
 		return err
 	}
-	if err := w.migrate(ctx, m, computev1alpha1.MigrationModeOffline); err != nil {
-		return err
-	}
-	if err := w.moved(ctx, m, m.Status.Epoch+1, computev1alpha1.MigrationModeOffline, ""); err != nil {
+	if err := w.moved(ctx, m, m.Status.Epoch+1, mode, ""); err != nil {
 		return fmt.Errorf("an operator asked for a move, and the selector allows %s only:\n%w", c.Name(), err)
 	}
 	if now, _, err := w.cellOf(ctx, m); err != nil {
@@ -211,20 +211,40 @@ func (w *world) move(ctx context.Context, m *computev1alpha1.Machine, c *cell) e
 	return w.nothingOf(ctx, old, from)
 }
 
-// nothingOf waits until nothing is left of the epoch old that a Machine left, neither
-// in central nor in the cell from.
-func (w *world) nothingOf(ctx context.Context, old string, from *cell) error {
-	return w.await(ctx, "nothing is left of the epoch "+old+" that the Machine left", func() error {
+// nothingOf waits until nothing is left of the copy name of a Machine, one that it left
+// or one that only held a place for it: neither in central nor in cells, nor room on a
+// host.
+func (w *world) nothingOf(ctx context.Context, name string, cells ...*cell) error {
+	look := []string{w.inCentral("get machineinstances,volumeattachments,networkattachments -o yaml")}
+	apis := map[string]client.Client{"central": w.central}
+	for _, c := range cells {
+		apis[c.Name()] = c.api
+		look = append(look, w.in(c, "get hostallocations -o yaml"))
+	}
+	return w.await(ctx, "nothing is left of "+name+", and no host holds room for it", func() error {
 		var left []error
-		for where, api := range map[string]client.Client{"central": w.central, from.Name(): from.api} {
-			for name, o := range map[string]client.Object{old: &runtimev1alpha1.MachineInstance{}, old + "." + volumeName: &runtimev1alpha1.VolumeAttachment{}, old + "." + interfaceName: &runtimev1alpha1.NetworkAttachment{}} {
-				if err := isGone(ctx, api, w.key(name), o); err != nil {
+		for where, api := range apis {
+			for object, o := range map[string]client.Object{name: &runtimev1alpha1.MachineInstance{}, name + "." + volumeName: &runtimev1alpha1.VolumeAttachment{}, name + "." + interfaceName: &runtimev1alpha1.NetworkAttachment{}} {
+				if err := isGone(ctx, api, w.key(object), o); err != nil {
 					left = append(left, fmt.Errorf("%s: %w", where, err))
 				}
 			}
 		}
+		for _, c := range cells {
+			records := &runtimev1alpha1.HostAllocationList{}
+			if err := c.api.List(ctx, records); err != nil {
+				return err
+			}
+			for _, r := range records.Items {
+				for _, e := range r.Spec.Entries {
+					if e.Instance.Namespace == w.ns && e.Instance.Name == name {
+						left = append(left, fmt.Errorf("%s: the HostAllocation %s still holds room for it", c.Name(), r.Name))
+					}
+				}
+			}
+		}
 		return errors.Join(left...)
-	}, w.inCentral("get machineinstances,volumeattachments,networkattachments -o yaml"))
+	}, look...)
 }
 
 // moved waits until a migration brought m to epoch in mode, and says so. why is part of
@@ -335,4 +355,11 @@ func (a *attempts) offlineOneByOne(w *world) error {
 			fmt.Errorf("live ones of %v; the drain moved %d, up to %d at once", a.live, len(a.moved), a.most), 0, "the lifecycle controller of central")
 	}
 	return nil
+}
+
+// allow makes cells the only ones that m's selector allows. Nothing moves by that alone.
+func (w *world) allow(ctx context.Context, m *computev1alpha1.Machine, cells ...*cell) error {
+	base := m.DeepCopy()
+	m.Spec.CellSelector = w.machine("", cells).Spec.CellSelector
+	return w.central.Patch(ctx, m, client.MergeFrom(base))
 }
