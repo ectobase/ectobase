@@ -865,9 +865,12 @@ type Machine struct {
 	// durable_writes: the guest is told that a write is done only once the
 	// volume's backend has it, on every volume of the machine, since the machine
 	// started. The runtime says so of the machine as it runs, by how it opened
-	// the disks. If the backend cuts such a machine's host off after its memory
-	// was sent to another host, the volumes still match that memory. False, or a
-	// runtime that does not know: a write the guest was told is done may be lost.
+	// the disks. It also says that the source of a migration that SUCCEEDED has
+	// no request outstanding that the guest, on the target, still waits for. If
+	// the backend cuts such a machine's host off after its memory was sent to
+	// another host, the volumes still match that memory, and the guest goes on.
+	// False, or a runtime that does not know: a write the guest was told is done
+	// may be lost.
 	DurableWrites bool `protobuf:"varint,10,opt,name=durable_writes,json=durableWrites,proto3" json:"durable_writes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
