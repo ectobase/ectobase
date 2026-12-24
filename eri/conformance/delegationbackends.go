@@ -384,6 +384,7 @@ func (n network) delegatedCommit(g grantCall) *networkruntimev1alpha1.CommitRequ
 func (s networkDelegation) rows(t *testing.T) {
 	var subject network
 	fencing := advertises(t, s.f.Dial, s.tm, capability.AddressFencing)
+	addressed := fencing || advertises(t, s.f.Dial, s.tm, capability.SubjectFencing)
 	suite := delegationSuite{
 		dial: s.f.Dial, tm: s.tm, acquireVerb: "Commit", releaseVerb: "Withdraw", maxEpoch: s.f.MaxEpoch, restart: s.f.Restart, noAddressFences: !fencing,
 		newSubject: func(t *testing.T) func(*testing.T) delegable {
@@ -394,7 +395,7 @@ func (s networkDelegation) rows(t *testing.T) {
 				if s.f.BindingAt != nil {
 					n.bindings[i] = s.f.BindingAt(t, n.subject, n.hosts[i].GetAddresses()[0])
 				}
-				if !fencing {
+				if !addressed {
 					// Core gives addresses to no other backend.
 					n.hosts[i].Addresses = nil
 				}
@@ -551,8 +552,8 @@ func (s networkDelegation) rows(t *testing.T) {
 
 		t.Run("a cell's Commit with the binding of another cell's host is CONFLICT", func(t *testing.T) {
 			switch {
-			case s.f.BindingAt != nil && fencing:
-			case fencing && len(s.newNetwork(t).bindings[0]) > 0:
+			case s.f.BindingAt != nil && addressed:
+			case addressed && len(s.newNetwork(t).bindings[0]) > 0:
 				t.Fatalf("the backend advertises %s and has bindings, so the fixture's BindingAt is required", capability.Delegation)
 			default:
 				t.Skip("the backend's bindings are empty, or it is given no address to hold them against")

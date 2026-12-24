@@ -71,6 +71,24 @@ func TestNetworkRuntimeConformanceWithoutAddressFencing(t *testing.T) {
 	expectClean(t, f)
 }
 
+// TestNetworkRuntimeConformanceWithSubjectFencing: a provider whose Fence needs
+// no host to be named, and which holds a cell's binding against its hosts'
+// addresses all the same.
+func TestNetworkRuntimeConformanceWithSubjectFencing(t *testing.T) {
+	f := fake.NewNetworkRuntime()
+	f.FenceBySubject()
+	f.ReadBindings(func(binding []byte) string {
+		address, _ := strings.CutPrefix(string(binding), "at/")
+		return address
+	})
+	conformance.NetworkRuntime(t, conformance.NetworkRuntimeFixture{Dial: dialer(fake.Serve(t, f.Register)), NewContext: fakeNetworkContext,
+		BindingAt: func(_ *testing.T, _ *corev1alpha1.NetworkSubject, address string) []byte {
+			return []byte("at/" + address)
+		},
+		Restart: func(*testing.T) { f.Restart() }})
+	expectClean(t, f)
+}
+
 func TestNetworkRuntimeFakePreferred(t *testing.T) {
 	f := fake.NewNetworkRuntime()
 	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))

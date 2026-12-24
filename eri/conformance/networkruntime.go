@@ -40,11 +40,11 @@ type NetworkRuntimeFixture struct {
 	// in place of SourceBinding and TargetBinding, on hosts assessed with those
 	// addresses, and check that a cell's Commit with another host's binding is
 	// refused. Required of a backend that advertises delegation and
-	// address-fencing, unless its bindings are empty.
+	// address-fencing or subject-fencing, unless its bindings are empty.
 	BindingAt func(t *testing.T, subject *corev1alpha1.NetworkSubject, address string) []byte
 	// Restart restarts the backend's process on the same storage and returns
 	// once it serves again; the suite dials again after it. Required of a
-	// backend that advertises delegation.
+	// backend that advertises delegation or subject-fencing.
 	Restart func(t *testing.T)
 	// Generations are the moments and endpoints that the generation rows need of a
 	// backend that declares generation-fencing.
@@ -170,6 +170,58 @@ func NetworkRuntime(t *testing.T, f NetworkRuntimeFixture) {
 		},
 	})
 
+	subjectFencingRow(t, f, tm, client, newNetwork, commit)
 	networkDelegation{f: f, tm: tm, client: client, newNetwork: newNetwork}.rows(t)
 	generationRows(t, f.Generations, f.Dial, tm, f.Restart, networkGenerations(f, tm, newNetwork))
+}
+
+// subjectFencingRow checks a backend that declares subject-fencing: a Fence that
+// names no host cuts off the active holder and a live migration's target, for
+// good, and nothing else on their hosts. What the hosts then do with the traffic
+// the suite cannot see: that is the provider's to test.
+func subjectFencingRow(t *testing.T, f NetworkRuntimeFixture, tm timing, client func(t *testing.T) networkruntimev1alpha1.NetworkRuntimeClient,
+	newNetwork func(t *testing.T) network, commit func(t *testing.T, req *networkruntimev1alpha1.CommitRequest) error) {
+	t.Run("a Fence that names no host cuts off the subject's holders for good, and nobody beside them", func(t *testing.T) {
+		if !advertises(t, f.Dial, tm, capability.SubjectFencing) {
+			t.Skipf("the NetworkRuntime does not advertise %s", capability.SubjectFencing)
+		}
+		if f.Restart == nil {
+			t.Fatalf("the endpoint reports %s, so the fixture's Restart is required", capability.SubjectFencing)
+		}
+		n, beside := newNetwork(t), newNetwork(t)
+		beside.bound = n.bound
+		source, to := n.commitReq(unique("att"), 1, active), n.commitReq(unique("att"), 2, target)
+		other := beside.commitReq(unique("att"), 1, active)
+		for _, req := range []*networkruntimev1alpha1.CommitRequest{source, to, other} {
+			expectOK(t, commit(t, req), "Commit")
+		}
+		fence := func(when string) {
+			t.Helper()
+			resp, err := client(t).Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: n.subject, UpToEpoch: 2, Reason: "HostLost"})
+			expectOK(t, err, "Fence "+when)
+			if why := resp.GetHostNotCutOff(); why != "" {
+				t.Fatalf("Fence %s, without a host: host_not_cut_off is %q, want none", when, why)
+			}
+		}
+		out := func(when string) {
+			t.Helper()
+			for what, req := range map[string]*networkruntimev1alpha1.CommitRequest{
+				"the active holder's late Commit": source, "the target's late Commit": to, "another Commit at a fenced epoch": n.commitReq(unique("att"), 2, active),
+			} {
+				expectReason(t, commit(t, req), eristatus.ReasonFenced, what+" "+when)
+			}
+			_, err := client(t).Promote(t.Context(), &networkruntimev1alpha1.PromoteRequest{AttachmentId: to.GetAttachmentId(), Subject: n.subject, Epoch: 2})
+			expectReason(t, err, eristatus.ReasonFenced, "the target's Promote "+when)
+			expectOK(t, commit(t, other), "the Commit of another subject on the same host "+when)
+		}
+		fence("up to the target's epoch")
+		out("after the Fence")
+		f.Restart(t)
+		out("after a restart")
+		next := n.commitReq(unique("att"), 3, active)
+		expectOK(t, commit(t, next), "the next holder's Commit")
+		fence("again")
+		out("beside the next holder")
+		expectOK(t, commit(t, next), "the next holder's Commit again")
+	})
 }

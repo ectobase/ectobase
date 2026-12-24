@@ -82,6 +82,11 @@ const (
 	// its storage-network addresses, and assesses hosts by them. Any other
 	// value, or none, is false.
 	AddressFencing = "eri.ectobase.dev/address-fencing"
+	// SubjectFencing is "true" when OK to a NetworkRuntime's Fence says that no
+	// attachment of the subject up to the epoch has a way into the network any
+	// more, on whatever host it is, without a host being named. Any other value,
+	// or none, is false.
+	SubjectFencing = "eri.ectobase.dev/subject-fencing"
 	// VolumeDrivers lists, comma-separated, the VolumeConnection drivers an
 	// endpoint publishes (a VolumeRuntime) or consumes (a VolumePlugin, a
 	// MachineRuntime), e.g. "ceph-rbd".

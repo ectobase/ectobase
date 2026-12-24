@@ -66,6 +66,16 @@ message GetInfoResponse {
   //     then ignores host_addresses, so it does not declare address-fencing. All
   //     endpoints of one backend declare the same. Any other value, or no key, is
   //     false: the provider ignores all of these fields and a generation.
+  //   eri.ectobase.dev/subject-fencing: on a NetworkRuntime, "true" when its
+  //     Fence needs no host to be named: after OK no attachment of the subject
+  //     up to up_to_epoch has a way into the network any more, for good, on
+  //     whatever host it is. Two things are excepted: a host that does not follow
+  //     the backend keeps its last state until it is back
+  //     (FenceResponse), and guests on the old holder's own host
+  //     may reach it there until it is detached. host_addresses, lost_hosts and
+  //     cell_lost mean nothing to it, unless it also declares the capability they
+  //     belong to. It gets the hosts' addresses (core.HostTarget.addresses), to
+  //     hold a Commit's binding against. Any other value, or no key, is false.
   //   eri.ectobase.dev/delegation: on a VolumeRuntime or NetworkRuntime,
   //     "true" when it implements Delegate and every rule of
   //     core.Delegation. A VolumeRuntime that declares it also promises that

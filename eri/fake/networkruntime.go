@@ -410,6 +410,14 @@ func (f *NetworkRuntime) endLost(subj string, rec *subject.Record, req *networkr
 	return missed, nil
 }
 
+// FenceBySubject makes the fake a provider whose Fence cuts off a subject's old
+// holders wherever they are (eri.ectobase.dev/subject-fencing): it needs no host
+// to be named, and declares no address fencing. Call it before the fake serves.
+func (f *NetworkRuntime) FenceBySubject() {
+	f.SetCapability(capability.SubjectFencing, "true")
+	f.SetCapability(capability.AddressFencing, "")
+}
+
 // MissHost makes every Fence of subj that carries host addresses answer that
 // they did not cut its host off, for reason (FenceResponse host_not_cut_off),
 // as a backend does that knows the host at another address; it fences subj
