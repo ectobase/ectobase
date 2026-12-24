@@ -328,7 +328,7 @@ var _ = Describe("a delegated Machine", func() {
 			Expect(a.Status.Delegation).To(BeNil())
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 			Expect(m.Status.DelegatedUpToEpoch).To(BeZero())
-			Expect(m.Finalizers).To(BeEmpty())
+			Expect(m.Finalizers).To(ConsistOf(instance.FinalizerRelease))
 			Expect(meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionDelegationReady)).To(BeNil())
 		})
 	})

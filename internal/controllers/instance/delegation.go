@@ -16,12 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 )
@@ -62,15 +60,8 @@ func (r *Reconciler) startDelegated(ctx context.Context, m *computev1alpha1.Mach
 		res, err := r.applyStatus(ctx, projectStatus(m, nil, nil, nil, nil, metav1.Now(), refused))
 		return sooner(res, ineligibleRetry), false, err
 	}
-	if !controllerutil.ContainsFinalizer(m, FinalizerRelease) {
-		obj := computeac.Machine(m.Name, m.Namespace).WithUID(m.UID).WithResourceVersion(m.ResourceVersion).WithFinalizers(FinalizerRelease)
-		if err := r.Apply(ctx, obj, client.FieldOwner(EpochFieldManager), client.ForceOwnership); err != nil {
-			return ctrl.Result{RequeueAfter: epochRetry}, false, ignoreStale(err)
-		}
-		controllerutil.AddFinalizer(m, FinalizerRelease)
-		if obj.ResourceVersion != nil {
-			m.ResourceVersion = *obj.ResourceVersion
-		}
+	if held, err := r.hold(ctx, m); err != nil || !held {
+		return ctrl.Result{RequeueAfter: epochRetry}, false, err
 	}
 	upTo, err := runtimev1alpha1.DelegatedRangeEnd(epoch, runtimev1alpha1.MaxDelegatedMachineEpoch)
 	if err != nil {

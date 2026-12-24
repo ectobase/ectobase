@@ -72,12 +72,15 @@ type Reconciler struct {
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if err := r.letInstancesGo(ctx, req.NamespacedName); err != nil {
+		return ctrl.Result{}, err
+	}
 	m := &computev1alpha1.Machine{}
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !m.DeletionTimestamp.IsZero() {
-		// Owner-reference garbage collection removes the realization.
+	if !m.DeletionTimestamp.IsZero() && !EpochReleased(m) {
+		// The lifecycle controller releases its epoch, or ends its delegation.
 		return ctrl.Result{}, nil
 	}
 
@@ -108,6 +111,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			if res, started, err := r.startDelegated(ctx, m); err != nil || !started {
 				return res, err
 			}
+		} else if held, err := r.hold(ctx, m); err != nil || !held {
+			return ctrl.Result{RequeueAfter: epochRetry}, err
 		} else if err := r.initEpoch(ctx, m, epoch, 0); err != nil {
 			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 				// A stale read of the Machine, or a Machine gone: look again.
@@ -119,6 +124,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	if Delegated(m) {
 		return r.delegated(ctx, m)
+	}
+	if EpochReleased(m) {
+		var current *runtimev1alpha1.MachineInstance
+		if found {
+			current = existing
+		}
+		return r.gone(ctx, m, current)
+	}
+	if held, err := r.hold(ctx, m); err != nil || !held {
+		return ctrl.Result{RequeueAfter: epochRetry}, err
 	}
 
 	// Once the lifecycle controller fenced this epoch, nothing new is granted
@@ -137,6 +152,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			current = existing
 		}
 		return r.applyStatus(ctx, ProjectFenced(m, current))
+	}
+	if found && !existing.DeletionTimestamp.IsZero() {
+		// Somebody deleted it. It is made anew once it is gone, with its grants.
+		return r.applyStatus(ctx, ProjectFenced(m, existing))
+	}
+	if ok, err := r.expandable(ctx, m); err != nil {
+		return ctrl.Result{}, err
+	} else if !ok {
+		return ctrl.Result{RequeueAfter: epochRetry}, nil // the cache catches up
 	}
 
 	opts, err := r.activeOptions(ctx, m, epoch, existing, found)
@@ -271,7 +295,7 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 	if err != nil {
 		return machineVolumes{}, nil, err
 	}
-	inst := ExpandInstanceWith(m, epoch, class, opts)
+	inst := ExpandInstanceWith(m, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerGrants)
 	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return machineVolumes{}, nil, fmt.Errorf("applying machine instance %s: %w", *inst.Name, err)
 	}
@@ -393,6 +417,9 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 	if found && !ownedBy(existing, m.UID) {
 		ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", existing.Name)
 		return &ctrl.Result{RequeueAfter: foreignRetry}, nil
+	}
+	if found && !existing.DeletionTimestamp.IsZero() {
+		return nil, nil // see Reconcile
 	}
 	opts := InstanceOptions{Role: runtimev1alpha1.RoleMigrationTarget}
 	switch {
@@ -842,40 +869,17 @@ func (r *Reconciler) cellNamed(ctx context.Context, name string) (*runtimev1alph
 // Grants stay held by their finalizers until each holder let go.
 func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
 	keepOlder, target := KeepsOlderEpochs(m), KeptTarget(m)
-	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
-	var objs []client.Object
-	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.List(ctx, nets, client.InNamespace(m.Namespace), ofMachine); err != nil {
-		return fmt.Errorf("listing network attachments: %w", err)
-	}
-	for i := range nets.Items {
-		objs = append(objs, &nets.Items[i])
-	}
-	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.List(ctx, vols, client.InNamespace(m.Namespace), ofMachine); err != nil {
-		return fmt.Errorf("listing volume attachments: %w", err)
-	}
-	for i := range vols.Items {
-		objs = append(objs, &vols.Items[i])
-	}
-	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.List(ctx, instances, client.InNamespace(m.Namespace), ofMachine); err != nil {
-		return fmt.Errorf("listing instances: %w", err)
-	}
-	for i := range instances.Items {
-		objs = append(objs, &instances.Items[i])
+	objs, err := r.realization(ctx, m)
+	if err != nil {
+		return err
 	}
 	for _, obj := range objs {
 		e, ok := epochLabel(obj)
-		if !ok || !obj.GetDeletionTimestamp().IsZero() {
+		if stale := ok && ((e < epoch && !keepOlder) || (e > epoch && e != target && burned(m, e))); !stale {
 			continue
 		}
-		if stale := (e < epoch && !keepOlder) || (e > epoch && e != target && burned(m, e)); !stale {
-			continue
-		}
-		uid := obj.GetUID()
-		if err := r.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-			return fmt.Errorf("pruning %s of another epoch: %w", obj.GetName(), err)
+		if err := r.deleteOnce(ctx, obj); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -291,9 +291,7 @@ var _ = Describe("instance controller", func() {
 		oldUID := m.UID
 
 		By("deleting the Machine; envtest has no garbage collector, so its instance stays")
-		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
-		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{}).
-			Should(Satisfy(apierrors.IsNotFound))
+		deleteMachine(ctx, m)
 
 		By("re-creating a Machine with the same name")
 		m2 := &computev1alpha1.Machine{
@@ -446,9 +444,7 @@ var _ = Describe("instance controller", func() {
 		Expect(k8sClient.Update(ctx, held)).To(Succeed())
 
 		By("deleting the holder and, as envtest runs no garbage collector, its attachment")
-		Expect(k8sClient.Delete(ctx, winner)).To(Succeed())
-		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(winner), &computev1alpha1.Machine{}).
-			Should(Satisfy(apierrors.IsNotFound))
+		deleteMachine(ctx, winner)
 		Expect(k8sClient.Delete(ctx, held)).To(Succeed())
 
 		By("keeping the other off the Volume until the holder's attachment is gone")

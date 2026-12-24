@@ -8,13 +8,16 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -48,3 +51,20 @@ var _ = BeforeSuite(func() {
 	Expect((&instance.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)).To(Succeed())
 	testenv.RunManager(mgr)
 })
+
+// deleteMachine deletes m and, as the lifecycle controller does once what m had
+// is released, lets it go. It returns once m is gone.
+func deleteMachine(ctx context.Context, m *computev1alpha1.Machine) {
+	GinkgoHelper()
+	Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+	Eventually(func(g Gomega) {
+		got := &computev1alpha1.Machine{}
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)
+		if err == nil && controllerutil.RemoveFinalizer(got, instance.FinalizerRelease) {
+			err = client.IgnoreNotFound(k8sClient.Update(ctx, got))
+			g.Expect(err).NotTo(HaveOccurred())
+			err = k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)
+		}
+		g.Expect(err).To(Satisfy(apierrors.IsNotFound))
+	}).Should(Succeed())
+}
