@@ -17,6 +17,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls | M5 plan 10.20; the attachment retirement design 3.1 |
+| `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
 | `HostRejoin.tla` | a lost host comes back and its storage Fence is lifted on a signed statement | M5 plan 10.20; the attachment retirement design 4 |
 
 ## Running
@@ -131,6 +132,9 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 23,385 | 1 s |
 | `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
 | `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
+| `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs) |
+| `ReleaseRecordSmall` | quick | the same with two epochs | pass | 250,951 | 1 s |
+| `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 836,802 | 3 s |
 | `HostRejoin` | quick | two attachments, two fences (the second at any step of the rejoin), one reboot; a removal takes effect late, one sender never heard of again; rule `ended`; liveness | pass | 56,386 | 2 s |
 | `HostRejoinThree` | quick | three attachments, three fences, two such senders (both names may be spoilt); safety | pass | 2,271,030 | 6 s |
 | `HostRejoinClients` | quick | the first with rule `clients`; removals take effect late and repeatedly; liveness | pass | 14,881 | 1 s |
@@ -231,6 +235,11 @@ name the property; the table names the one the configuration checks.
 | `signBesideStage`: the plugin signs while a Stage of the attachment is in progress | R5 | `Release`, `HostRejoin` | `OnlyHolderWrites`, `NoOldWriter` fail |
 | `letGoInUse`: a late request to let go is obeyed while the guest runs on the attachment | R6 | `Release` | `GuestHasDisk` fails |
 | `rebootSignsClean`: after a reboot an attachment that was mapped is reported as never staged | R2 | `ReleaseFaults` | `OnlyHolderWrites` fails |
+| `rebindUnchecked`, `rebindAnyRevision`, `rebindUnsure`: a newer binding revision is authorized without a statement, on one about another revision, or on one that says "unsure" | contracts 13.12, 1 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
+| `forgetSuperseded`: a later `Publish` drops the holder it superseded from the record | contracts 13.12, 5 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
+| `authorizeUnchecked`, `promoteUnchecked`: an ACTIVE holder is authorized, or a target promoted, beside an earlier holder | contracts 13.12, 5; 13.5 | `ReleaseRecordSmall` | `OneWriter` fails |
+| `endUnchecked`: the release of a base grant ends its range over a holder in it | contracts 13.12, 4 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
+| `endLeavesNoMark`: the end of a range leaves no mark, so that a delayed `Publish` in it is taken | contracts 13.12, 4 | `ReleaseRecordSmall` | `EndedStays` fails |
 | `nextBeforeDone`: central makes the next epoch before the release is answered | design 3.1 | `Release` | `WaitsVisibly` fails |
 | `rejoinOnIncarnation`: a new incarnation alone lifts the host's Fence | design 4 | `HostRejoin` | `NoOldWriter` fails |
 | `ignoreFenceId`: a statement that answered an older Fence lifts the newer one | design 4 | `HostRejoin` | `NoOldWriter` fails |
@@ -535,6 +544,7 @@ signs. New properties:
 | `ZeroUnlessDeadline`, `ZeroUnlessOperator` | an exclusion names a client whose deadline passed, or whom an operator fenced |
 | `Completes`, `Ends`, `Returns`, `Resumes`, `Rejoins` (liveness) | a move ends with nothing left behind; one that is stuck can be taken back; the guest goes on although no statement arrives; the host gets back to ready |
 | `OnlyHolderWrites`, `DoneIsFinal`, `GuestHasDisk`, `WaitsVisibly` | the only client that can write is the recorded holder; an answered `Unpublish` stays true; a running guest has its disk; a waiting move keeps its old epoch |
+| `OneWriter`, `WriterOnRecord`, `EndedStays` (`ReleaseRecord`) | whatever the callers do, one client at most can write, and it is the one of the epoch and revision on record; what ended stays ended |
 | `NoOldWriter`, `ReadyCanWrite`, `IssuedUnfenced` | no client from before a Fence writes beside its replacement; a ready host has no entry left or on its way |
 
 **The order.** The source lets go as soon as its migration **success** is final;
@@ -566,6 +576,14 @@ without it the plugin would sign "never staged" (`rebootSignsClean`).
 on a volume without a record. Trace (`ReleaseOvertaken`, `DoneIsFinal`): `Want`,
 `Leave` (withdrawn), `Unpublish` answered as done with nothing stored,
 `Publish`: a holder nobody releases.
+
+`AttachmentRelease` has the callers of a planned move, which neither supersede
+nor rebind. `ReleaseRecord` trusts no caller: every call of the backend may come
+at any time, and the record alone decides. It needs all four rules of contracts
+13.12: a statement for a newer revision, a superseded holder that stays on
+record, the check at `AuthorizeHost` and `Promote` alike, and no end of a range
+over a holder. A Fence up to the target's epoch less one ends every holder below
+the target at once, also a superseded one.
 
 **R4. A failed flush is not repeated for a volume behind a cache.** The kernel
 reports a write-back error once; the next flush succeeds without the data. A
