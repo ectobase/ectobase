@@ -35,9 +35,11 @@
 (* no blocklist entry is made. Every plugin step reads only durable state  *)
 (* and the kernel's, so a restart between two steps changes nothing; a     *)
 (* restart during the flush leaves its outcome "unsure". No statement by   *)
-(* the deadline (any time after the commit): Intent .. Grant, a Fence. The *)
-(* guest's memory resumes only if every acknowledged write is at the OSDs; *)
-(* otherwise ColdStart boots from the disk, as after a crash.              *)
+(* the deadline (any time after the commit): Intent .. Grant, a Fence.     *)
+(* The gate on the target's host (Decide; contracts 13.7, 13.15) decides   *)
+(* once, before any plugin's Promote, and records it first: the memory     *)
+(* resumes only if every acknowledged write is at the OSDs; otherwise      *)
+(* ColdStart boots from the disk, as after a crash.                        *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -50,20 +52,22 @@ CONSTANTS
     Handover,     \* "fence" ([af] 4.24), "signed" (M5 plan 10.20: the source lets go and signs)
     Order,        \* when the source may let go: "afterFreeze", "afterSuccess", "afterCommit"
     Durable,      \* the volumes whose acknowledged writes are at the OSDs (README)
+    Drained,      \* the volumes whose runtime has no request on its way when the migration succeeds
     Refusal,      \* the plugin's "never staged again": "durable", or "run" (a reboot clears it)
     Mutation      \* "none", or one check dropped (README, mutations)
 
 FaultSet == {"partition", "providerDown", "oobRemove", "reboot", "reuse", "remap",
-             "flushFail", "cancel", "targetLoss", "lie",
+             "flushFail", "cancel", "targetLoss", "lie", "unknown",
              "deadline", "drop"}  \* these two are switches, not counted in Faults
 MutationSet == {"none", "signWithoutRefusal", "acceptOtherEpoch", "acceptOtherVolume",
                 "trustCarrier", "acceptUnsure", "resumeUnsure", "retryFlush", "releaseBlocks",
+                "unknownIsComplete", "anyIsComplete",
                 "grantBeforeCommit", "liftOnAnySign", "stageReadWrite", "skipVerify", "noRevoke", "breakAnyLock",
                 "partialResume", "incarnationIsEvidence", "hostWideBlocklist"}
 ASSUME NHops \in 1..3 /\ FaultKinds \subseteq FaultSet
 ASSUME FenceMode \in {"evidence", "expiry", "renew"} /\ Mutation \in MutationSet
 ASSUME Handover \in {"fence", "signed"} /\ Order \in {"afterFreeze", "afterSuccess", "afterCommit"}
-ASSUME Durable \subseteq Volumes /\ Refusal \in {"durable", "run"}
+ASSUME Durable \subseteq Volumes /\ Drained \subseteq Volumes /\ Refusal \in {"durable", "run"}
 S == Handover = "signed"
 
 Hops == 0..NHops
@@ -97,12 +101,17 @@ VARIABLES
     ref,     \* per hop, volume: its plugin refuses to stage it again
     fl,      \* per hop, volume: the source's flush: "no" | "ok" | "unsure"
     dirty,   \* per volume: a write acknowledged to the guest is not at the OSDs
-    con,     \* per volume: the provider knows that the source flushed
+    con,     \* per volume: how the source ended, as the provider answers the Promote:
+             \* "flushed", "unknown" (the last writer was not the source), or "no"
+    gate,    \* per hop: what its host decided and recorded: "none" | "memory" | "disk"
+    pend,    \* per volume: the guest's memory waits for a request only the source had
+    hung,    \* a guest's memory went on that waits for such a request
     dl,      \* the <<volume, hop>> fenced because the deadline passed
     lost,    \* a guest's memory went on without a write that was acknowledged to it
     budget
 
-sig == <<stm, ref, fl, dirty, con, dl, lost>>
+dec == <<gate, pend, hung>>
+sig == <<stm, ref, fl, dirty, con, dl, lost, dec>>
 vars == <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
           part, inc, down, stale, budget, sig>>
 
@@ -123,7 +132,8 @@ Init ==
     /\ stm = {} /\ dl = {} /\ lost = FALSE
     /\ ref = [k \in Hops |-> [v \in Volumes |-> FALSE]]
     /\ fl = [k \in Hops |-> [v \in Volumes |-> "no"]]
-    /\ dirty = [v \in Volumes |-> FALSE] /\ con = [v \in Volumes |-> FALSE]
+    /\ dirty = [v \in Volumes |-> FALSE] /\ con = [v \in Volumes |-> "no"]
+    /\ gate = [k \in Hops |-> "none"] /\ pend = [v \in Volumes |-> FALSE] /\ hung = FALSE
 
 Fault(f) == f \in FaultKinds /\ budget > 0 /\ budget' = budget - 1
 Nx == cur + 1
@@ -163,9 +173,11 @@ Freeze ==
                    part, inc, down, stale, budget, sig>>
 Success ==
     /\ S /\ Nx \in Hops /\ g[Nx] = "awaiting" /\ g[cur] = "halted"
+    /\ \A v \in Drained : ~infl[cur][v]
     /\ g' = [g EXCEPT ![cur] = "frozen", ![Nx] = "paused"]
+    /\ pend' = [v \in Volumes |-> infl[cur][v]]
     /\ UNCHANGED <<cur, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, budget, sig>>
+                   part, inc, down, stale, budget, stm, ref, fl, dirty, con, dl, lost, gate, hung>>
 Cancel ==
     /\ S /\ Fault("cancel") /\ g[cur] = "halted"
     /\ g' = [g EXCEPT ![cur] = "running"]
@@ -199,7 +211,7 @@ Intent(v) ==
     /\ hs' = [hs EXCEPT ![v] = "intent"] /\ old' = [old EXCEPT ![v] = auth[v]]
     /\ dl' = IF S THEN dl \cup {<<v, auth[v]>>} ELSE dl
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth,
-                   part, inc, down, stale, budget, stm, ref, fl, dirty, con, lost>>
+                   part, inc, down, stale, budget, stm, ref, fl, dirty, con, lost, dec>>
 
 \* Signed: what the provider checks of a statement somebody shows it.
 Shown(v) ==
@@ -213,16 +225,26 @@ TakeStatement(v) ==
     /\ S /\ Nx \in Hops /\ hs[v] = "idle" /\ ~down /\ Shown(v)
     /\ owner = Nx \/ Mutation = "grantBeforeCommit"
     /\ hs' = [hs EXCEPT ![v] = "revoked"] /\ old' = [old EXCEPT ![v] = auth[v]]
-    /\ auth' = [auth EXCEPT ![v] = None] /\ con' = [con EXCEPT ![v] = TRUE]
+    /\ auth' = [auth EXCEPT ![v] = None] /\ con' = [con EXCEPT ![v] = "flushed"]
     /\ blq' = IF Mutation = "releaseBlocks" THEN [blq EXCEPT ![v] = @ \cup {auth[v]}] ELSE blq
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, obl, lock,
-                   part, inc, down, stale, budget, stm, ref, fl, dirty, dl, lost>>
-\* A statement that comes after the Fence began still says that the flush succeeded.
+                   part, inc, down, stale, budget, stm, ref, fl, dirty, dl, lost, dec>>
+\* A statement that comes after the Fence began still says that the flush
+\* succeeded, up to the answer of the Promote (Grant): that answer is written
+\* once, and what comes later changes nothing.
+Handing(v) == hs[v] \in {"intent", "adding", "excluded", "revoked", "lockfree"}
 Learn(v) ==
-    /\ S /\ hs[v] # "idle" /\ ~down /\ ~con[v] /\ [k |-> old[v], v |-> v, fl |-> "ok"] \in stm
-    /\ con' = [con EXCEPT ![v] = TRUE]
+    /\ S /\ Handing(v) /\ ~down /\ con[v] = "no" /\ [k |-> old[v], v |-> v, fl |-> "ok"] \in stm
+    /\ con' = [con EXCEPT ![v] = "flushed"]
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, budget, stm, ref, fl, dirty, dl, lost>>
+                   part, inc, down, stale, budget, stm, ref, fl, dirty, dl, lost, dec>>
+\* The provider names as the last writer one that is not the source, or none:
+\* what it says of that one says nothing of the source.
+NotTheSource(v) ==
+    /\ S /\ Handing(v) /\ con[v] # "unknown" /\ Fault("unknown")
+    /\ con' = [con EXCEPT ![v] = "unknown"]
+    /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
+                   part, inc, down, stale, stm, ref, fl, dirty, dl, lost, dec>>
 LateRevoke(j, v) ==
     /\ S /\ ~down /\ j # auth[v] /\ caps[j][v] # "none" /\ \E s \in stm : s.k = j /\ s.v = v
     /\ caps' = [caps EXCEPT ![j][v] = "none"]
@@ -298,9 +320,12 @@ Grant(v) ==
                    part, inc, down, stale, budget, sig>>
 
 \* VolumePlugin.Promote (node): map rw -o exclusive (needs rw caps and a free
-\* lock), swap the dm table onto it; the read-only map goes.
+\* lock), swap the dm table onto it; the read-only map goes. Signed: behind the
+\* gate. (After a decision for the disk, or a TargetLoss, these are the maps of
+\* the recovery's epoch.)
 NodePromote(v) ==
     /\ hs[v] = "granted" /\ caps[Nx][v] = "rw" /\ lock[v] = NoLock /\ ~part[HostOf(Nx)]
+    /\ S => (gate[Nx] # "none" \/ g[Nx] = "dead")
     /\ m' = [m EXCEPT ![Nx][v] = "rw"] /\ lock' = [lock EXCEPT ![v] = [k |-> Nx, r |-> 0]]
     /\ hs' = [hs EXCEPT ![v] = "active"]
     /\ UNCHANGED <<cur, g, owner, net, rm, infl, caps, mi, bl, blq, obl, auth, old,
@@ -314,32 +339,48 @@ NetPromote ==
 
 \* The volume's disk has every write acknowledged to the guest: its runtime
 \* writes through to the OSDs, or the source stated a flush that succeeded.
-Settled(v) == v \in Durable \/ con[v]
+Settled(v) == v \in Durable \/ con[v] = "flushed" \/ (Mutation = "unknownIsComplete" /\ con[v] = "unknown")
+\* The gate of the target's host: every volume's Promote is answered, and no
+\* plugin has promoted. One write to the host's journal; all that follows reads
+\* it from there, so a restart in between changes nothing.
+Decide ==
+    /\ S /\ Nx \in Hops /\ g[Nx] = "paused" /\ gate[Nx] = "none" /\ owner = Nx
+    /\ \A v \in Volumes : hs[v] = "granted"
+    /\ gate' = [gate EXCEPT ![Nx] =
+           IF \/ \A v \in Volumes : Settled(v)
+              \/ Mutation = "anyIsComplete" /\ \E v \in Volumes : Settled(v)
+              \/ Mutation = "resumeUnsure"
+           THEN "memory" ELSE "disk"]
+    /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
+                   part, inc, down, stale, budget, stm, ref, fl, dirty, con, dl, lost, pend, hung>>
 
 \* Milestone 4: MachineRuntime.Promote, only after every volume and the network.
 RuntimePromote ==
     /\ Nx \in Hops /\ owner = Nx /\ g[Nx] = "paused" /\ net = Nx
     /\ IF Mutation = "partialResume" THEN \E v \in Volumes : hs[v] = "active"
                                      ELSE \A v \in Volumes : hs[v] = "active"
-    /\ S => (\A v \in Volumes : Settled(v)) \/ Mutation = "resumeUnsure"
+    /\ S => gate[Nx] = "memory"
     /\ g' = [g EXCEPT ![Nx] = "running"] /\ cur' = Nx
     /\ hs' = [v \in Volumes |-> "idle"]
     /\ lost' = (lost \/ \E v \in Volumes : dirty[v])
-    /\ dirty' = [v \in Volumes |-> FALSE] /\ con' = [v \in Volumes |-> FALSE]
+    /\ hung' = (hung \/ \E v \in Volumes : pend[v])
+    /\ dirty' = [v \in Volumes |-> FALSE] /\ con' = [v \in Volumes |-> "no"]
+    /\ pend' = [v \in Volumes |-> FALSE]
     /\ UNCHANGED <<owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, old,
-                   part, inc, down, stale, budget, stm, ref, fl, dl>>
+                   part, inc, down, stale, budget, stm, ref, fl, dl, gate>>
 
 \* The way out: central's recovery ends the paused guest, if there is one,
 \* and boots the Machine from its disks, as after a crash. No memory goes on
 \* that relies on a write the disk does not have.
 ColdStart ==
     /\ S /\ Nx \in Hops /\ owner = Nx /\ net = Nx /\ \A v \in Volumes : hs[v] = "active"
-    /\ g[Nx] = "dead" \/ (g[Nx] = "paused" /\ \E v \in Volumes : ~Settled(v))
+    /\ g[Nx] = "dead" \/ (g[Nx] = "paused" /\ gate[Nx] = "disk")
     /\ g' = [g EXCEPT ![Nx] = "running"] /\ cur' = Nx
     /\ hs' = [v \in Volumes |-> "idle"]
-    /\ dirty' = [v \in Volumes |-> FALSE] /\ con' = [v \in Volumes |-> FALSE]
+    /\ dirty' = [v \in Volumes |-> FALSE] /\ con' = [v \in Volumes |-> "no"]
+    /\ pend' = [v \in Volumes |-> FALSE]
     /\ UNCHANGED <<owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, old,
-                   part, inc, down, stale, budget, stm, ref, fl, dl, lost>>
+                   part, inc, down, stale, budget, stm, ref, fl, dl, lost, gate, hung>>
 
 -----------------------------------------------------------------------------
 (* Writes, retirement and fence release.                                    *)
@@ -370,7 +411,7 @@ CacheAck(v) ==
     /\ S /\ v \notin Durable /\ g[cur] = "running" /\ m[cur][v] = "rw" /\ fl[cur][v] = "no" /\ ~dirty[v]
     /\ dirty' = [dirty EXCEPT ![v] = TRUE]
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, budget, stm, ref, fl, con, dl, lost>>
+                   part, inc, down, stale, budget, stm, ref, fl, con, dl, lost, dec>>
 
 \* When the source's plugin is asked to let go. A lying carrier asks any time.
 MayLetGo(j) ==
@@ -383,7 +424,7 @@ Refuse(j, v) ==
     /\ S /\ MayLetGo(j) /\ ~ref[j][v] /\ Mutation # "signWithoutRefusal"
     /\ ref' = [ref EXCEPT ![j][v] = TRUE]
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, budget, stm, fl, dirty, con, dl, lost>>
+                   part, inc, down, stale, budget, stm, fl, dirty, con, dl, lost, dec>>
 Refused(j, v) == S /\ (ref[j][v] \/ (Mutation = "signWithoutRefusal" /\ MayLetGo(j)))
 \* Suspend the dm device (waits for what is in flight) and flush. A flush
 \* that failed is not repeated: the kernel reports a write-back error once,
@@ -396,7 +437,7 @@ Flush(j, v) ==
     /\ stale' = (stale \/ (infl[j][v] /\ auth[v] # j))
     /\ dirty' = IF j = cur /\ fl[j][v] = "no" THEN [dirty EXCEPT ![v] = FALSE] ELSE dirty
     /\ UNCHANGED <<cur, g, owner, net, m, rm, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, budget, stm, ref, con, dl, lost>>
+                   part, inc, down, budget, stm, ref, con, dl, lost, dec>>
 \* It failed, or the plugin restarted before it recorded the outcome. A cut-off
 \* client waits (krbd has no time limit of its own); a blocklisted one fails.
 FlushFails(j, v) ==
@@ -405,7 +446,7 @@ FlushFails(j, v) ==
        \/ Fault("flushFail")
     /\ fl' = [fl EXCEPT ![j][v] = "unsure"]
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, stm, ref, dirty, con, dl, lost>>
+                   part, inc, down, stale, stm, ref, dirty, con, dl, lost, dec>>
 \* The dm error table, then the unmap (forced after an unsure flush). It gives
 \* the lock back if it can. A write already sent (infl) may still land.
 Unmap(j, v) ==
@@ -420,7 +461,7 @@ Sign(j, v) ==
     /\ Refused(j, v) /\ m[j][v] = "none" /\ ~rm[j][v] /\ ~\E s \in stm : s.k = j /\ s.v = v
     /\ stm' = stm \cup {[k |-> j, v |-> v, fl |-> IF fl[j][v] = "ok" THEN "ok" ELSE "unsure"]}
     /\ UNCHANGED <<cur, g, owner, net, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, budget, ref, fl, dirty, con, dl, lost>>
+                   part, inc, down, stale, budget, ref, fl, dirty, con, dl, lost, dec>>
 
 \* Source retire: dm error table, then unmap (in-flight writes are aborted):
 \* the evidence that the client can no longer write.
@@ -500,7 +541,7 @@ Reboot(h) ==
     /\ ref' = [k \in Hops |-> IF HostOf(k) = h /\ Refusal = "run"
                               THEN [v \in Volumes |-> FALSE] ELSE ref[k]]
     /\ UNCHANGED <<cur, g, owner, net, caps, mi, bl, blq, obl, lock, auth, hs, old,
-                   part, inc, down, stale, stm, fl, dirty, con, dl, lost>>
+                   part, inc, down, stale, stm, fl, dirty, con, dl, lost, dec>>
 
 \* The same host reused with a new incarnation, without a reboot: its old
 \* clients live on.
@@ -522,12 +563,12 @@ Remap(j, v) ==
 -----------------------------------------------------------------------------
 Next ==
     \/ Stage \/ SourceSuccess \/ Commit \/ NetPromote \/ RuntimePromote
-    \/ Freeze \/ Success \/ Cancel \/ TargetLoss \/ LieCommit \/ ColdStart
+    \/ Freeze \/ Success \/ Cancel \/ TargetLoss \/ LieCommit \/ Decide \/ ColdStart
     \/ ProviderDown \/ ProviderUp
     \/ \E h \in Hosts : Partition(h) \/ Heal(h) \/ Reboot(h) \/ Reuse(h)
     \/ \E v \in Volumes :
          \/ Intent(v) \/ BlAdd(v) \/ Verify(v) \/ Revoke(v) \/ BreakLock(v) \/ Grant(v)
-         \/ NodePromote(v) \/ TakeStatement(v) \/ Learn(v) \/ CacheAck(v)
+         \/ NodePromote(v) \/ TakeStatement(v) \/ Learn(v) \/ NotTheSource(v) \/ CacheAck(v)
          \/ \E j \in Hops : BlApply(v, j) \/ Release(v, j) \/ Reestablish(v, j) \/ Expire(v, j)
                             \/ OobRemove(v, j) \/ Retire(j, v) \/ Remap(j, v)
                             \/ Issue(j, v) \/ Land(j, v) \/ RemapWrite(j, v)
@@ -537,7 +578,7 @@ Next ==
 Fairness ==
     /\ WF_vars(Stage) /\ WF_vars(SourceSuccess) /\ WF_vars(Commit) /\ WF_vars(NetPromote)
     /\ WF_vars(RuntimePromote) /\ WF_vars(ProviderUp)
-    /\ WF_vars(Freeze) /\ WF_vars(Success) /\ WF_vars(ColdStart)
+    /\ WF_vars(Freeze) /\ WF_vars(Success) /\ WF_vars(Decide) /\ WF_vars(ColdStart)
     /\ \A h \in Hosts : WF_vars(Heal(h))
     /\ \A v \in Volumes :
          /\ WF_vars(Intent(v)) /\ WF_vars(BlAdd(v)) /\ WF_vars(Verify(v)) /\ WF_vars(Revoke(v))
@@ -595,6 +636,8 @@ Completes == <>Clean
 
 \* Signed. No guest's memory goes on without a write acknowledged to it.
 NoLostAck == ~lost
+\* No guest's memory goes on that waits for a request which only the source had.
+NoLostRequest == ~hung
 \* An exclusion exists only for a volume whose deadline passed ...
 ZeroUnlessDeadline ==
     \A v \in Volumes : \A j \in bl[v] \cup blq[v] \cup obl[v] : <<v, j>> \in dl

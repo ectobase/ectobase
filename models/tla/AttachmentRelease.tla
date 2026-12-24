@@ -1,7 +1,8 @@
 ------------------------- MODULE AttachmentRelease -------------------------
 (***************************************************************************)
 (* The planned end of an attachment without a Fence (M5 plan 10.20; the    *)
-(* retirement design 3.1): detach, delete and offline move of one volume.  *)
+(* retirement design 3.1): detach, delete and offline move of one volume,  *)
+(* and what a host that is lost in the middle of one changes.              *)
 (* Central gives the volume epoch after epoch to a Machine. The source's   *)
 (* node plugin refuses the attachment for good, flushes, unmaps and signs; *)
 (* the provider's Unpublish takes the statement, and in one write drops    *)
@@ -23,11 +24,12 @@ CONSTANTS
     Unknown,     \* Unpublish of a volume without a record: "tombstone" (the fix), "ignored" (today)
     Mutation
 
-FaultSet == {"flushFail", "reboot", "cancel", "withdraw",
-             "operator", "mute"}  \* switches: an operator may fence; the source never answers
+FaultSet == {"flushFail", "reboot", "cancel", "withdraw", "hostLost",
+             "operator", "mute",  \* switches: an operator may fence; the source never answers
+             "delete"}            \* and: the Machine is deleted in the end, on whatever host it is
 MutationSet == {"none", "noTombstone", "trustCarrier", "acceptOtherEpoch", "acceptUnsure",
                 "signWithoutRefusal", "signBesideStage", "letGoInUse", "rebootSignsClean",
-                "nextBeforeDone", "liftWithoutSign", "releaseBlocks"}
+                "nextBeforeDone", "liftWithoutSign", "releaseBlocks", "lostWithoutFence"}
 ASSUME E \in 1..4 /\ FaultKinds \subseteq FaultSet /\ Mutation \in MutationSet
 ASSUME Unknown \in {"tombstone", "ignored"}
 Mut(x) == Mutation = x
@@ -39,18 +41,18 @@ VARIABLES
     sent,   \* the requests ever sent: <<call, epoch>>
     p,      \* the provider's record: [known, act, hold, tomb, users, ever]
     done,   \* the epochs whose Unpublish was answered as done
-    bl, op, \* blocklisted epochs; epochs an operator fenced
+    bl, op, \* blocklisted epochs; epochs fenced by an operator or for a lost host
     node,   \* per epoch, on its host: "none" | "staging" | "rw"
     ref,    \* per epoch: its plugin refuses to stage it (durable)
     fl,     \* per epoch: "no" | "ok" | "unsure"
     infl,   \* per epoch: a write on its way to the OSDs
     stm,    \* the statements ever signed: [e, fl]
-    run,    \* the epoch the guest runs on, or 0
+    runs,   \* the epochs a guest runs on: more than one only beside a fenced one
     stale,  \* a write landed that the record did not allow
     budget
-vars == <<ep, want, sent, p, done, bl, op, node, ref, fl, infl, stm, run, stale, budget>>
+vars == <<ep, want, sent, p, done, bl, op, node, ref, fl, infl, stm, runs, stale, budget>>
 prov == <<p, done, bl, op>>
-host == <<node, ref, fl, infl, stm, run, stale>>
+host == <<node, ref, fl, infl, stm, runs, stale>>
 cent == <<ep, want, sent>>
 
 Init ==
@@ -59,10 +61,13 @@ Init ==
     /\ done = {} /\ bl = {} /\ op = {}
     /\ node = [e \in Epochs |-> "none"] /\ ref = [e \in Epochs |-> FALSE]
     /\ fl = [e \in Epochs |-> "no"] /\ infl = [e \in Epochs |-> FALSE]
-    /\ stm = {} /\ run = 0 /\ stale = FALSE /\ budget = Faults
+    /\ stm = {} /\ runs = {} /\ stale = FALSE /\ budget = Faults
 
 Fault(f) == f \in FaultKinds /\ budget > 0 /\ budget' = budget - 1
 Holds(e) == p.hold /\ p.act = e
+Deletes == "delete" \in FaultKinds
+\* An epoch that may end: another one follows, or the Machine is deleted.
+MayEnd(e) == e < E \/ Deletes
 
 -----------------------------------------------------------------------------
 (* Central.                                                                 *)
@@ -74,8 +79,8 @@ Want ==
 \* A detach or an offline move; before the guest ever ran only as a withdrawal.
 \* A refusal that a cancelled move left behind forces it.
 Leave ==
-    /\ ep < E /\ want[ep] = "wanted"
-    /\ \/ run = ep /\ UNCHANGED budget
+    /\ MayEnd(ep) /\ want[ep] = "wanted"
+    /\ \/ ep \in runs /\ UNCHANGED budget
        \/ ref[ep] /\ UNCHANGED budget
        \/ Fault("withdraw")
     /\ "mute" \in FaultKinds => budget > 0
@@ -117,6 +122,18 @@ Unpublish(e) ==
                            !.tomb = IF Mut("noTombstone") THEN @ ELSE @ \cup {e}]
     /\ bl' = IF Mut("releaseBlocks") /\ Holds(e) THEN bl \cup {e} ELSE bl
     /\ UNCHANGED <<cent, op, host, budget>>
+\* The host of an epoch is lost, with its guest perhaps still running, before or
+\* in the middle of the release, or of the deletion: central fences the epoch and
+\* asks nothing more of the host. That goes before the release, which waits for a
+\* word that may never come. Back again, the host is asked to let go, as ever.
+Lost(e) ==
+    /\ e = ep /\ MayEnd(e) /\ want[e] \in {"wanted", "leaving"} /\ e \notin done /\ Fault("hostLost")
+    /\ want' = [want EXCEPT ![e] = "leaving"]
+    /\ sent' = sent \cup {<<"letgo", e>>, <<"unpublish", e>>}
+    /\ bl' = IF Mut("lostWithoutFence") THEN bl ELSE bl \cup {e}
+    /\ op' = op \cup {e} /\ done' = done \cup {e}
+    /\ p' = [p EXCEPT !.known = TRUE, !.hold = @ /\ p.act # e, !.users = @ \ {e}]
+    /\ UNCHANGED <<ep, host>>
 \* An operator fences a source that does not let go: excluded, verified.
 Fence(e) ==
     /\ "operator" \in FaultKinds /\ want[e] = "leaving" /\ e \notin done /\ Holds(e)
@@ -135,83 +152,84 @@ Lift(e) ==
 StageBegin(e) ==
     /\ <<"stage", e>> \in sent /\ node[e] = "none" /\ ~ref[e] /\ fl[e] = "no" /\ e \in p.users
     /\ node' = [node EXCEPT ![e] = "staging"]
-    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, run, stale, budget>>
+    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, runs, stale, budget>>
 StageEnd(e) ==
     /\ node[e] = "staging"
     /\ node' = [node EXCEPT ![e] = "rw"]
-    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, run, stale, budget>>
+    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, runs, stale, budget>>
 Start ==
-    /\ run = 0 /\ want[ep] = "wanted" /\ node[ep] = "rw" /\ ~ref[ep] /\ fl[ep] = "no"
-    /\ run' = ep
+    /\ ep \notin runs /\ runs \subseteq op /\ want[ep] = "wanted" /\ node[ep] = "rw" /\ ~ref[ep] /\ fl[ep] = "no"
+    /\ runs' = runs \cup {ep}
     /\ UNCHANGED <<cent, prov, node, ref, fl, infl, stm, stale, budget>>
-Stop ==
-    /\ run # 0 /\ want[run] = "leaving"
-    /\ run' = 0
+Stop(e) ==
+    /\ e \in runs /\ want[e] = "leaving"
+    /\ runs' = runs \ {e}
     /\ UNCHANGED <<cent, prov, node, ref, fl, infl, stm, stale, budget>>
-Write ==
-    /\ run # 0 /\ ~infl[run] /\ node[run] = "rw"
-    /\ infl' = [infl EXCEPT ![run] = TRUE]
-    /\ UNCHANGED <<cent, prov, node, ref, fl, stm, run, stale, budget>>
+Write(e) ==
+    /\ e \in runs /\ ~infl[e] /\ node[e] = "rw"
+    /\ infl' = [infl EXCEPT ![e] = TRUE]
+    /\ UNCHANGED <<cent, prov, node, ref, fl, stm, runs, stale, budget>>
 Land(e) ==
     /\ infl[e]
     /\ infl' = [infl EXCEPT ![e] = FALSE] /\ stale' = (stale \/ (e \notin bl /\ ~Holds(e)))
-    /\ UNCHANGED <<cent, prov, node, ref, fl, stm, run, budget>>
+    /\ UNCHANGED <<cent, prov, node, ref, fl, stm, runs, budget>>
 
 \* The point of no return of the attachment. Not while the guest runs on it
 \* (a late request of a cancelled move), nor beside a stage in progress.
 Refuse(e) ==
     /\ <<"letgo", e>> \in sent /\ ~ref[e] /\ "mute" \notin FaultKinds /\ ~Mut("signWithoutRefusal")
-    /\ run # e \/ Mut("letGoInUse")
+    /\ e \notin runs \/ Mut("letGoInUse")
     /\ node[e] # "staging" \/ Mut("signBesideStage")
     /\ ref' = [ref EXCEPT ![e] = TRUE]
-    /\ UNCHANGED <<cent, prov, node, fl, infl, stm, run, stale, budget>>
-Refused(e) == ref[e] \/ (Mut("signWithoutRefusal") /\ <<"letgo", e>> \in sent /\ run # e)
+    /\ UNCHANGED <<cent, prov, node, fl, infl, stm, runs, stale, budget>>
+Refused(e) == ref[e] \/ (Mut("signWithoutRefusal") /\ <<"letgo", e>> \in sent /\ e \notin runs)
 Flush(e) ==
     /\ Refused(e) /\ node[e] = "rw" /\ fl[e] = "no"
     /\ \/ /\ e \notin bl /\ fl' = [fl EXCEPT ![e] = "ok"] /\ infl' = [infl EXCEPT ![e] = FALSE]
           /\ UNCHANGED budget
        \/ /\ e \in bl /\ fl' = [fl EXCEPT ![e] = "unsure"] /\ UNCHANGED <<infl, budget>>
        \/ /\ Fault("flushFail") /\ fl' = [fl EXCEPT ![e] = "unsure"] /\ UNCHANGED infl
-    /\ UNCHANGED <<cent, prov, node, ref, stm, run, stale>>
+    /\ UNCHANGED <<cent, prov, node, ref, stm, runs, stale>>
 Unmap(e) ==
     /\ Refused(e) /\ node[e] = "rw" /\ fl[e] # "no"
     /\ node' = [node EXCEPT ![e] = "none"]
-    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, run, stale, budget>>
+    /\ UNCHANGED <<cent, prov, ref, fl, infl, stm, runs, stale, budget>>
 \* Never staged (fl "no" and nothing mapped) is as good as flushed.
 Sign(e) ==
     /\ Refused(e) /\ (node[e] = "none" \/ (Mut("signBesideStage") /\ node[e] = "staging"))
     /\ ~\E s \in stm : s.e = e
     /\ stm' = stm \cup {[e |-> e, fl |-> IF fl[e] = "unsure" THEN "unsure" ELSE "ok"]}
-    /\ UNCHANGED <<cent, prov, node, ref, fl, infl, run, stale, budget>>
+    /\ UNCHANGED <<cent, prov, node, ref, fl, infl, runs, stale, budget>>
 \* The host reboots. What was mapped and not flushed is remembered as such
 \* (the plugin's record is not on /run); what was sent may still land. The
 \* attachment does not outlive it: the Machine goes on with a new epoch.
 Reboot(e) ==
-    /\ Fault("reboot") /\ e < E /\ node[e] # "none"
-    /\ node' = [node EXCEPT ![e] = "none"] /\ run' = IF run = e THEN 0 ELSE run
+    /\ Fault("reboot") /\ MayEnd(e) /\ node[e] # "none"
+    /\ node' = [node EXCEPT ![e] = "none"] /\ runs' = runs \ {e}
     /\ fl' = [fl EXCEPT ![e] = IF @ = "ok" \/ node[e] = "staging" THEN @
                                ELSE IF Mut("rebootSignsClean") THEN "no" ELSE "unsure"]
     /\ UNCHANGED <<cent, prov, ref, infl, stm, stale>>
 \* A crash ends the attachment too: the Machine starts on a new epoch.
 LeaveAfterReboot ==
-    /\ ep < E /\ want[ep] = "wanted" /\ node[ep] = "none" /\ fl[ep] # "no"
+    /\ MayEnd(ep) /\ want[ep] = "wanted" /\ node[ep] = "none" /\ fl[ep] # "no"
     /\ want' = [want EXCEPT ![ep] = "leaving"]
     /\ sent' = sent \cup {<<"letgo", ep>>, <<"unpublish", ep>>}
     /\ UNCHANGED <<ep, prov, host, budget>>
 
 Next ==
-    \/ Want \/ Leave \/ Cancel \/ Next1 \/ Start \/ Stop \/ Write \/ LeaveAfterReboot
+    \/ Want \/ Leave \/ Cancel \/ Next1 \/ Start \/ LeaveAfterReboot
     \/ \E e \in Epochs :
-         \/ Publish(e) \/ Authorize(e) \/ Unpublish(e) \/ Fence(e) \/ Lift(e)
+         \/ Publish(e) \/ Authorize(e) \/ Unpublish(e) \/ Fence(e) \/ Lift(e) \/ Lost(e)
+         \/ Stop(e) \/ Write(e)
          \/ StageBegin(e) \/ StageEnd(e) \/ Land(e)
          \/ Refuse(e) \/ Flush(e) \/ Unmap(e) \/ Sign(e) \/ Reboot(e)
 Fairness ==
-    /\ WF_vars(Want) /\ WF_vars(Leave) /\ WF_vars(Next1) /\ WF_vars(Start) /\ WF_vars(Stop)
+    /\ WF_vars(Want) /\ WF_vars(Leave) /\ WF_vars(Next1) /\ WF_vars(Start)
     /\ WF_vars(LeaveAfterReboot) /\ WF_vars("mute" \in FaultKinds /\ Cancel)
     /\ \A e \in Epochs :
          /\ WF_vars(Publish(e)) /\ WF_vars(Authorize(e)) /\ WF_vars(Unpublish(e)) /\ WF_vars(Fence(e))
          /\ WF_vars(Lift(e)) /\ WF_vars(StageBegin(e)) /\ WF_vars(StageEnd(e)) /\ WF_vars(Land(e))
-         /\ WF_vars(Refuse(e)) /\ WF_vars(Flush(e)) /\ WF_vars(Unmap(e)) /\ WF_vars(Sign(e))
+         /\ WF_vars(Stop(e)) /\ WF_vars(Refuse(e)) /\ WF_vars(Flush(e)) /\ WF_vars(Unmap(e)) /\ WF_vars(Sign(e))
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ Fairness
 
@@ -222,14 +240,16 @@ OnlyHolderWrites == \A e \in Writers : Holds(e)
 NoStaleWrite == ~stale
 \* An Unpublish that was answered stays true: nothing late brings the epoch back.
 DoneIsFinal == \A e \in done : ~Holds(e) /\ e \notin p.users
-\* (An operator who fences a source fences its guest, too.)
-GuestHasDisk == (run # 0 /\ run \notin op) => node[run] = "rw" /\ Holds(run) /\ run \notin bl
+\* (A Fence of a source fences its guest, too.)
+GuestHasDisk == \A e \in runs \ op : node[e] = "rw" /\ Holds(e) /\ e \notin bl
 \* A move that waits stays visible: the old epoch is still central's and held.
 WaitsVisibly == \A e \in Epochs : (want[e] = "leaving" /\ e \notin done) => ep = e
 ZeroExclusions == bl = {}
 ZeroUnlessOperator == bl \subseteq op
 \* Every move ends and the guest runs on the last epoch, nothing left behind.
-Ends == <>[](run = E /\ bl = {} /\ p.users = {E} /\ \A e \in 1..(E - 1) : node[e] = "none")
+Ends == <>[](runs = {E} /\ bl = {} /\ p.users = {E} /\ \A e \in 1..(E - 1) : node[e] = "none")
 \* The source never answers: the move can be taken back, and the guest runs again.
-Returns == <>[](run = 1)
+Returns == <>[](runs = {1})
+\* The deletion ends too, and leaves nothing: no holder, user, mapping or entry.
+Deleted == <>[](E \in done /\ runs = {} /\ bl = {} /\ ~p.hold /\ p.users = {} /\ \A e \in Epochs : node[e] = "none")
 =============================================================================

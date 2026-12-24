@@ -16,7 +16,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
-| `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls | M5 plan 10.20; the attachment retirement design 3.1 |
+| `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
 | `HostRejoin.tla` | a lost host comes back and its storage Fence is lifted on a signed statement | M5 plan 10.20; the attachment retirement design 4 |
 
@@ -125,11 +125,15 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HandoffSignedAfterCommit` | full | the source lets go only after central's commit | pass | 345,112 | 27 s |
 | `HandoffSignedLie` | quick | a carrier reports a success that did not happen and asks to let go at any time | pass | 346,299 | 3 s |
 | `HandoffSignedDrop` | quick | a carrier drops every statement | pass | 142,097 | 11 s |
+| `HandoffSignedDrained` | quick | a runtime that writes through and drains its requests before the success, two hops, 2 of: partition, reboot, failed flush, cancel, loss of the paused target; liveness | pass (expected) | not run | |
+| `HandoffSignedUndrained` | quick | a runtime that reports the success while a request is on its way | fails (R9; expected) | not run | |
 | `HandoffSignedEarly` | quick | the source lets go after the freeze, before the success | fails (R1) | 155 (to the violation) | < 1 s |
 | `HandoffSignedRunRefusal` | quick | the plugin's refusal is on `/run` | fails (R2) | 396 (to the violation) | < 1 s |
 | `HandoffSignedReachMixed`, `HandoffSignedReachCold` | quick | reachability: the guest goes on after one release and one Fence; the cold start is needed | fails (as it must) | 33,167; 489 | < 1 s |
 | `Release` | quick | detach and offline moves over three epochs, cancelled and withdrawn; liveness, no exclusion | pass | 834 | < 1 s |
 | `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 23,385 | 1 s |
+| `ReleaseHostLost` | quick | the same with a host that is lost before or in the middle of a move, its guest perhaps running; it comes back later | pass (expected) | not run | |
+| `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass (expected) | not run | |
 | `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
 | `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
 | `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs) |
@@ -226,6 +230,9 @@ name the property; the table names the one the configuration checks.
 | `trustCarrier`: a carrier's word counts without a statement | design 1.3 | `HandoffSignedClean`, `Release` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail |
 | `acceptUnsure`: a statement after a failed flush counts as a release | plan 10.20 | `HandoffSigned`, `ReleaseFaults` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail (a write already sent lands beside the new writer) |
 | `resumeUnsure`: the target resumes the guest's memory after an uncertain flush | plan 10.20 | `HandoffSigned` | `NoLostAck` fails |
+| `anyIsComplete`: the gate resumes the memory if one volume is complete, not every one | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
+| `unknownIsComplete`: a last writer that is not the source counts as complete | contracts 13.15 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
+| `lostWithoutFence`: a release or a deletion on a lost host ends without a Fence | contracts 13.14 | `ReleaseHostLost`, `ReleaseDelete` | `OnlyHolderWrites` fails (expected, not run) |
 | `retryFlush`: a failed flush is repeated and the second answer believed | R4 | `HandoffSigned` | `NoLostAck` fails |
 | `releaseBlocks`: the release blocklists the client it released (today's `Unpublish`) | plan 10.20 | `HandoffSignedClean`, `Release` | `ZeroExclusions` fails |
 | `grantBeforeCommit`: the target is granted on the statement, without central's commit | [af] §4.24 | `HandoffSignedClean` | `MilestoneOrder` fails |
@@ -535,14 +542,18 @@ entry, and a verify that only reads the blocklist would then never pass.
 `WriterHandoff.tla` with `Handover = "signed"`, `AttachmentRelease.tla` and
 `HostRejoin.tla`. A statement ever signed may be shown at any time and again,
 and a request ever sent may arrive at any time and again; nobody but the plugin
-signs. New properties:
+signs. The gate, the lost host and the deletion (contracts 13.15) were added
+later and have not been run: the state counts and times above of the
+`HandoffSigned*` and `Release*` configurations are from before them. New
+properties:
 
 | Property | Meaning |
 |---|---|
 | `NoLostAck` | no guest's memory goes on without a write that was acknowledged to it |
+| `NoLostRequest` | no guest's memory goes on that waits for a request which only the source had |
 | `ZeroExclusions` | in a planned move that succeeds no blocklist entry or obligation exists, not even for a moment |
 | `ZeroUnlessDeadline`, `ZeroUnlessOperator` | an exclusion names a client whose deadline passed, or whom an operator fenced |
-| `Completes`, `Ends`, `Returns`, `Resumes`, `Rejoins` (liveness) | a move ends with nothing left behind; one that is stuck can be taken back; the guest goes on although no statement arrives; the host gets back to ready |
+| `Completes`, `Ends`, `Deleted`, `Returns`, `Resumes`, `Rejoins` (liveness) | a move ends with nothing left behind; one that is stuck can be taken back; the guest goes on although no statement arrives; the host gets back to ready |
 | `OnlyHolderWrites`, `DoneIsFinal`, `GuestHasDisk`, `WaitsVisibly` | the only client that can write is the recorded holder; an answered `Unpublish` stays true; a running guest has its disk; a waiting move keeps its old epoch |
 | `OneWriter`, `WriterOnRecord`, `EndedStays` (`ReleaseRecord`) | whatever the callers do, one client at most can write, and it is the one of the epoch and revision on record; what ended stays ended |
 | `NoOldWriter`, `ReadyCanWrite`, `IssuedUnfenced` | no client from before a Fence writes beside its replacement; a ready host has no entry left or on its way |
@@ -554,6 +565,25 @@ From the success on the source never runs again (`Migration.tla`,
 the commit, the guest's memory is lost in either order; the Machine boots from
 its disks on a new epoch (`TargetLoss`, `ColdStart`). The old attachment never
 comes back. Grant still waits for the commit.
+
+**The gate.** The target's host decides once whether the guest's memory goes on
+(`Decide`; contracts 13.7, 13.15), after the provider answered the Promote of
+every volume and before any plugin promotes, and writes the decision to its
+journal first. It rests on facts that no longer change: how the last writer
+ended, as the answer of the Promote says (`con`, written once at `Grant`), and
+the runtime's word that it writes through (`Durable`). One volume that is
+neither released by the source nor written through is enough for the disks. A
+last writer that is not the source vouches for nothing (`NotTheSource`,
+`unknownIsComplete`).
+
+**A lost host ends a release or a deletion by a Fence.** `Lost` may come at any
+point before the release is answered, and takes its place; the host is asked to
+let go when it is back, and its statement lifts the entry. Central's point of no
+return (`Machine.status.release`) is no guard here: the model lets a move be
+taken back until the release is answered, and asks the host to let go before the
+guest has stopped, which is more than central does. A stale cache that expands
+the epoch once more after that point is a late `publish`, `authorize` or `stage`,
+which is in the model at any time.
 
 **R1. Letting go before the success is wrong.** Trace (`HandoffSignedEarly`,
 `ExecutionAuthorized`): `Stage`, `Freeze`, `Refuse`, `Flush`,
@@ -601,6 +631,13 @@ the guest cannot start on that attachment, and central makes a new epoch.
 **R7. Incarnation and boot in the rejoin's statement are defense in depth.** The
 id of the newest Fence, the kernel's list and the deleted users carry the proof;
 `HostRejoin` passes without comparing the other two.
+
+**R9. A migration may succeed only when the source has no request on its way.**
+Trace (`HandoffSignedUndrained`, `NoLostRequest`): `Issue`, `Freeze`, `Success`,
+`Land`: the memory that was sent waits for an answer that only the source got.
+The guest hangs, although the source let go and the volume is complete. So the
+volumes cannot repair it, with a Fence or without; the runtime must drain its
+requests before it reports the success.
 
 **R8. A removal of an entry can take effect after a newer Fence.** `osd blocklist
 rm` names an address and nothing else: no condition, version or id. Trace
@@ -1047,7 +1084,10 @@ corrected wording.
   stops the vCPUs, then drains every request in flight (30 s, else the
   migration fails and the source goes on), and the target takes the queues up
   at the used index. So at the success nothing is acknowledged and not stored,
-  and nothing is in flight. The model is weaker: a write may still be on its way.
+  and nothing is in flight. The model is weaker: a write may still be on its way,
+  except for the volumes in `Drained`. The storage properties do not rest on it.
+- The host's journal is one write (`gate`), and nothing is decided anew; that a
+  restarted computelet reads it is for the code's tests.
 - A cell that lies about `Durable` harms its own guest's data, never another
   writer.
 - After an unsure flush the entry is lifted only when no write of the unmapped
@@ -1228,7 +1268,9 @@ or central's Reserve/Commit (Stage 3).
 Signed (`Handover = "signed"`): `Freeze`, `Success`, `Cancel` are the runtime's
 migration; `Refuse`, `Flush`, `Unmap`, `Sign` the node plugin's Unstage;
 `TakeStatement` the provider's Release; `LateRevoke` the deletion of the user;
-`Intent` the deadline's Fence; `ColdStart` central's recovery.
+`Intent` the deadline's Fence; `Learn`, `NotTheSource` and `Grant` the
+`previous_writer` of the Promote's answer; `Decide` the gate in the target's
+computelet; `ColdStart` central's recovery.
 
 ### AttachmentRelease.tla, HostRejoin.tla
 
@@ -1237,6 +1279,7 @@ migration; `Refuse`, `Flush`, `Unmap`, `Sign` the node plugin's Unstage;
 | `Publish`, `Authorize`, `Unpublish`, `Fence`, `Lift` | the provider's calls on `subject.Record` (`Acquire`, `Use`, `Release` with a tombstone) |
 | `StageBegin`, `StageEnd`, `Refuse`, `Flush`, `Unmap`, `Sign` | the node plugin's Stage and Unstage, 1.3 |
 | `Want`, `Leave`, `Cancel`, `Next1` | central's lifecycle, 3.1 |
+| `Lost` (`AttachmentRelease`) | the lost host's Fence of an epoch, also one that is being released or deleted |
 | `Lose`, `Apply`, `Replace` | the lost host's Fence and its recovery, 4 |
 | `Return`, `Tell`, `Clean`, `Sign`, `Lift` | the clean rejoin, 4 |
 | `Remove`, `Stall`, `Answer`, `Ready` | the removal of entries (Ceph provider, `entries.go`, `removeReleased`) |
