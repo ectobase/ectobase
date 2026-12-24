@@ -310,6 +310,38 @@ ends this wait:
   plugin of the volume or interface. To give up on it, order the recovery of the
   Machine's current epoch (below), also for a Machine that is being deleted.
 
+### A delegated Machine that waits in its cell
+
+A delegated Machine ends its epochs in its cell by the same rules: a host that is
+alive lets go itself, and only a lost one is cut off. Its assignment says what it
+waits for in `LocalRecovery=False` (the reasons are in
+[deployment.md](deployment.md)). Three of them can stay:
+
+- **`Stopping`**: the guest on a drained host does not stop. Shut it down from
+  inside, or end the drain: until the epoch is released, that powers the VM on
+  again.
+- **`Releasing`**: the host does not let go. Look at its computelet and at the
+  plugin of the volume or interface that the message names.
+- **`InUse`**: a backend has an earlier holder on record that the cell does not
+  know, or whose host does not answer. This can follow a restore of the cell's
+  etcd: a restored record may lag behind what the cell had done. The backend
+  refuses the new holder until the old one is gone, so there are never two
+  writers.
+
+If it does not end, order the recovery of the Machine's epoch in central
+(`compute.ectobase.dev/recover=<epoch>`, the message names the number). It cuts
+off everything the cell was given for the Machine, and central starts it with a
+new range.
+
+A move that central orders waits for the guest as well. A `Stopped` counts for it
+only if the host reported it after it was told to power off: a guest that ended by
+itself before can still be started again.
+
+Deleting only the central VolumeAttachment of a running delegated Machine does
+not unplug the disk, as the cell cannot tell that from the start of a whole
+deletion. Take the volume out of the Machine instead, or power the Machine off:
+the host then lets the grant go.
+
 ### A Machine whose power off had to be forced
 
 While the guest still runs, powering the Machine on again takes the power off
@@ -317,6 +349,12 @@ back. If neither the guest nor the storage answers, the runtime ends the machine
 process: the Machine shows `Pending` until that is certain, then `Terminated`, and
 stays off. That machine does not start again, so the next power-on releases its
 epoch and starts the Machine at the next one, whatever the recovery policy is.
+
+There is one gap. If you power the Machine on while central still shows it
+`Running` and the runtime is already ending the process, central sees a machine
+that terminated although it was to be on, and cannot know that a power off had
+asked for it. The class's recovery policy then decides: under `Manual` or `Wait`,
+order the recovery of the epoch.
 
 ### Deleting a Machine
 
@@ -424,6 +462,10 @@ gets it with the next power cycle; until then the instance is
 offline. At power on every volume the Machine names is plugged before the guest
 starts. One whose grant is not Ready holds the start back, and the instance
 names it (`WaitingForGrants`).
+
+The Machine shows what its instance waits for in `InstanceReady=False`, with the
+instance's reason, and the epoch it speaks of at the start of the message. The
+condition is absent while the instance is Ready.
 
 ## A Machine that is Paused
 

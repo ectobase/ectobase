@@ -359,24 +359,39 @@ controller manager writes the cell's record beside it
 grants and the cell's Fences. The scheduler places executions, never an
 assignment. A provider answers for the grants and the Fence entries of its
 own pool or plugin. The order of these steps is checked for every writer, a
-cell admin included: an epoch follows only the Complete Fence of the one
-before.
+cell admin included: an epoch follows only once the one before was released and
+nothing of it is left, or once its Fence is Complete.
 
-When a delegated Machine's host is Lost, its VM terminates for good or its
-binding changed, the cell recovers it, also while central is away: the
-storage and network backends cut the old epoch off, and the next execution
-starts at the next epoch. This guarantees that only one execution can write
-the volumes and has the network. It does not guarantee that only one VM
-runs: a lost host may run the old one until somebody reaches it. While a
-recovery waits, the assignment in the cell says why in the condition
-`LocalRecovery=False`:
+The cell takes a delegated Machine to its next epoch by itself, also while
+central is away. How the old epoch ends depends on its host alone:
+
+- **The host is alive** (the VM terminated for good, a backend answered with
+  another binding or a later epoch, or the host is drained): the cell releases
+  the epoch. It deletes the execution and its grants, and the next execution
+  starts once the host let go of all of it. Nothing is cut off, and no time ends
+  the wait. The release is final from the moment `status.execution.release` is
+  set on the copy.
+- **The host is Lost**, also while it still has to let go of a released epoch:
+  the storage and network backends cut the old epoch off (the cell's Fence, whose
+  only reason is `HostLost`), and the next execution starts then.
+
+This guarantees that only one execution can write the volumes and has the
+network. It does not guarantee that only one VM runs: a lost host may run the old
+one until somebody reaches it. While the Machine waits, the assignment says why
+in the condition `LocalRecovery=False`, in the cell and in central:
 
 | Reason | What it waits for |
 |---|---|
 | `HostsLost` | more than one host, and more than half of the cell's, are Lost. It goes on when hosts come back, or when an operator deletes the Hosts that will not |
 | `AwaitingOperator` | the class's recovery policy leaves the Machine to an operator |
+| `Stopping` | the guest, on a host that is drained, has not stopped yet |
+| `Releasing` | the host has not let go yet of what the message names |
+| `InUse` | a backend still has an earlier holder of the volume or interface, which neither let go nor was cut off |
 | `WaitingForFence` | the enforcers in the message have not cut the old epoch off yet |
 | `WaitingForGrants` | a volume or interface the Machine had is not Ready in the cell |
+
+What to do about `Stopping`, `Releasing` and `InUse` is in
+[A delegated Machine that waits in its cell](operations.md#a-delegated-machine-that-waits-in-its-cell).
 
 A cell without room is not among them: the next execution exists and waits
 for a host like any other. An assignment has 1000 epochs. From 900 on it
@@ -385,11 +400,11 @@ Machine: a move by central gives it a new range.
 
 A drain of a host (`spec.drain`) moves its delegated Machines inside the
 cell, one by one and whatever their recovery policy says: the VM is powered
-off, gets two minutes to stop, and its epoch is then cut off and left like a
-lost one. The next VM stops once the one before runs elsewhere, so a cell
-without room keeps the rest running where they are. Until the epoch is cut
-off, ending the drain powers the VM on again. A host drained for good shows
-`Drained=True`.
+off, and its epoch is released once the host reports that the guest has stopped.
+A guest may take as long as it needs, and nothing is cut off. The next VM stops
+once the one before runs elsewhere, so a cell without room keeps the rest running
+where they are. Until the epoch is released, ending the drain powers the VM on
+again. A host drained for good shows `Drained=True`.
 
 When a volume or an interface is taken from such a Machine, or the Machine
 from the cell, the broker keeps the copy of its grant until the assignment
@@ -1247,6 +1262,7 @@ serves no new grant.
 | the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
 | `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why |
 | `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers |
+| `InstanceReady=False` | the machine is placed and has not reached what it should do; the reason is the instance's (`WaitingForGrants`, or one of a refused call, below), and the message begins with the epoch it is of |
 
 `ProviderUnavailable` shows only on a grant that is not Ready yet. The grants
 of a running or placed Machine are not touched by an outage.
