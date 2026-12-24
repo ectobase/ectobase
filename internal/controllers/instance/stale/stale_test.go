@@ -5,6 +5,7 @@ package stale_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -13,8 +14,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -382,6 +387,173 @@ var _ = Describe("instance controller under a stale cache", func() {
 		Expect(na.DeletionTimestamp).To(BeNil())
 	})
 })
+
+// A pass that read the Machine live, before its epoch was released, may be about
+// to create a grant of that epoch while the release and the advance go on.
+var _ = Describe("instance controller about to grant at an epoch that ends", func() {
+	ctx := context.Background()
+	var ns *corev1.Namespace
+	var m *computev1alpha1.Machine
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+	request := func() ctrl.Request { return ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)} }
+
+	// status is the lifecycle controller's part: the epoch, and its release.
+	status := func(epoch int64, released bool) {
+		GinkgoHelper()
+		s := computeac.MachineStatus().WithEpoch(epoch)
+		if released {
+			s.WithRelease(computeac.MachineRelease().WithEpoch(epoch).WithReason(computev1alpha1.ReleaseReasonTerminated).WithSince(metav1.Now().Rfc3339Copy()))
+		}
+		Expect(k8sClient.Status().Apply(ctx, computeac.Machine(m.Name, ns.Name).WithUID(m.UID).WithStatus(s),
+			client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+	}
+	settle := func() {
+		GinkgoHelper()
+		_, err := (&instance.Reconciler{Client: k8sClient, APIReader: k8sClient}).Reconcile(ctx, request())
+		Expect(err).NotTo(HaveOccurred())
+	}
+	// grants are the UIDs of the Machine's grants that are not being deleted, by name.
+	grants := func() map[string]types.UID {
+		GinkgoHelper()
+		uids := map[string]types.UID{}
+		nets, vols := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.VolumeAttachmentList{}
+		Expect(k8sClient.List(ctx, nets, client.InNamespace(ns.Name))).To(Succeed())
+		Expect(k8sClient.List(ctx, vols, client.InNamespace(ns.Name))).To(Succeed())
+		for _, na := range nets.Items {
+			if na.DeletionTimestamp.IsZero() {
+				uids[na.Name] = na.UID
+			}
+		}
+		for _, va := range vols.Items {
+			if va.DeletionTimestamp.IsZero() {
+				uids[va.Name] = va.UID
+			}
+		}
+		return uids
+	}
+	// nameOf is the object an apply configuration names.
+	nameOf := func(obj runtime.ApplyConfiguration) string {
+		switch o := obj.(type) {
+		case *runtimeac.NetworkAttachmentApplyConfiguration:
+			return *o.Name
+		case *runtimeac.VolumeAttachmentApplyConfiguration:
+			return *o.Name
+		}
+		return ""
+	}
+	// pass runs one pass from the Machine as it is now, and calls before ahead of
+	// its create of the grant late.
+	pass := func(late string, before func()) error {
+		current := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), current)).To(Succeed())
+		reader := newStaleClient(k8sClient)
+		reader.Freeze(current)
+		reached := false
+		c := interceptor.NewClient(watchless{reader}, interceptor.Funcs{
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if nameOf(obj) == late && !reached {
+					reached = true
+					before()
+				}
+				return c.Apply(ctx, obj, opts...)
+			},
+		})
+		_, err := (&instance.Reconciler{Client: c, APIReader: k8sClient}).Reconcile(ctx, request())
+		Expect(reached).To(BeTrue(), "the pass applied no %s", late)
+		return err
+	}
+	// kept copies the grant name, to be created again by hand.
+	kept := func(name string) client.Object {
+		GinkgoHelper()
+		var obj client.Object = &runtimev1alpha1.NetworkAttachment{}
+		if strings.HasSuffix(name, ".root") {
+			obj = &runtimev1alpha1.VolumeAttachment{}
+		}
+		Expect(k8sClient.Get(ctx, key(name), obj)).To(Succeed())
+		obj.SetUID("")
+		obj.SetResourceVersion("")
+		obj.SetManagedFields(nil)
+		return obj
+	}
+
+	BeforeEach(func() {
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "instance-late-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, ns)
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "small"},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}}}))).To(Succeed())
+		Expect(k8sClient.Create(ctx, &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "data"},
+			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}})).To(Succeed())
+		m = &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
+			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
+			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}},
+			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "data"}}},
+		}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+	})
+
+	DescribeTable("gets its create refused once the epoch's instance is being deleted, and changes nothing of the next epoch",
+		func(late string) {
+			var next map[string]types.UID
+			err := pass(late, func() {
+				status(1, true)
+				settle()
+				Expect(grants()).To(BeEmpty())
+				status(2, false)
+				settle()
+				next = grants()
+			})
+			Expect(apierrors.IsForbidden(err)).To(BeTrue(), "expected Forbidden, got %v", err)
+			settle()
+			Expect(next).To(And(HaveLen(2), HaveKey("web.e2.eth0"), HaveKey("web.e2.root")))
+			Expect(grants()).To(Equal(next))
+		},
+		Entry("a network grant", "web.e1.eth0"),
+		Entry("a volume grant", "web.e1.root"),
+	)
+
+	// The apiserver checked the instance before its deletion, and wrote the grant
+	// after it.
+	DescribeTable("has the grant deleted that still got in, and nothing of the next epoch",
+		func(late string) {
+			settle()
+			again := kept(late)
+			status(1, true)
+			// The next epoch is there while web.e1 is not yet being deleted: only so
+			// does the late grant get past the admission.
+			for name := range grants() {
+				Expect(k8sClient.Delete(ctx, kept(name))).To(Succeed())
+			}
+			status(2, false)
+			c := interceptor.NewClient(watchless{k8sClient}, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if obj.GetName() == "web.e1" && again.GetUID() == "" {
+						Expect(grants()).To(HaveKey("web.e2.root"))
+						Expect(k8sClient.Create(ctx, again)).To(Succeed())
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			_, err := (&instance.Reconciler{Client: c, APIReader: k8sClient}).Reconcile(ctx, request())
+			Expect(err).NotTo(HaveOccurred())
+			next := grants()
+			Expect(next).To(And(HaveLen(3), HaveKeyWithValue(late, again.GetUID())))
+
+			settle()
+			delete(next, late)
+			Expect(grants()).To(Equal(next))
+		},
+		Entry("a network grant", "web.e1.eth0"),
+		Entry("a volume grant", "web.e1.root"),
+	)
+})
+
+// watchless is a client.Client where a client.WithWatch is asked for.
+type watchless struct{ client.Client }
+
+func (watchless) Watch(context.Context, client.ObjectList, ...client.ListOption) (watch.Interface, error) {
+	return nil, errors.New("no watch in this suite")
+}
 
 var _ = Describe("instance controller initialising the epoch from a stale read", func() {
 	ctx := context.Background()

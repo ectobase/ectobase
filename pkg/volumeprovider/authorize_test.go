@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -245,6 +246,34 @@ var _ = Describe("a grant's host authorization", func() {
 		Eventually(func() int { return b.calls.count(publish) }).Should(BeNumerically(">", publishes+2))
 		Expect(authorizedOf(Default, va)).To(beAuthorized(metav1.ConditionTrue, runtimev1alpha1.ReasonAuthorized))
 		Expect(va.ResourceVersion).To(Equal(rv))
+	})
+
+	// A pass of the instance controller from before a release may create a grant
+	// of the epoch that ended after the next epoch's is served.
+	It("stays with the next epoch's grant when one of the epoch before comes late, which gets none and goes without a Fence", func() {
+		published()
+		h1 := b.newHost("h1")
+		bind(va, 1, h1)
+		credential := authorizedOn(1, h1)
+
+		vol := &storagev1alpha1.Volume{}
+		Expect(central.Get(ctx, client.ObjectKey{Namespace: va.Namespace, Name: va.Spec.VolumeRef.Name}, vol)).To(Succeed())
+		late := newGrant(vol, "web.e0.root", 2, true)
+		bind(late, 1, b.newHost("h0"))
+		Eventually(func(g Gomega) { g.Expect(readyOf(g, late).Reason).To(Equal(runtimev1alpha1.ReasonSuperseded)) }).Should(Succeed())
+		Consistently(func(g Gomega) {
+			authorizedOf(g, late)
+			g.Expect(late.Status.Authorization).To(BeNil())
+			g.Expect(b.volumes.Usable(string(late.UID))).To(BeFalse())
+			g.Expect(b.volumes.Usable(string(va.UID))).To(BeTrue())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		Expect(central.Delete(ctx, late)).To(Succeed())
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(late), &runtimev1alpha1.VolumeAttachment{}).
+			Should(Satisfy(apierrors.IsNotFound))
+		Expect(authorizedOn(1, h1)).To(Equal(credential))
+		Expect(b.volumes.CheckCredential(string(va.UID), []byte(credential))).To(Succeed())
+		Expect(b.calls.fencedVolumes()).To(BeEmpty())
 	})
 
 	It("goes with a grant that is superseded", func() {
