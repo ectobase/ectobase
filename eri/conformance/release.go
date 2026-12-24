@@ -461,6 +461,8 @@ func statementRows(t *testing.T, s releaseSuite) {
 		expectOK(t, s.unpublishWith(t, h, nil), "the repeated Unpublish of a released attachment, without a statement")
 	})
 
+	restartedHostRows(t, s)
+
 	t.Run("a host that never staged releases too", func(t *testing.T) {
 		h := s.hold(t, s.newVolume(t), 1, active)
 		expectOK(t, s.unpublishWith(t, h, s.hosts.says(t, h.binding, neverStaged)), "Unpublish")

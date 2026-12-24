@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -24,9 +25,10 @@ import (
 // client it fenced.
 //
 // After NeedStatements a client that connected once goes on writing whatever
-// happens to its credential, until the backend excludes it by its name. Only
-// Fence does that, and the exclusion stays until a statement says that the
-// client is gone.
+// happens to its credential, until the backend excludes it by its name. A Fence
+// does that, and the exclusion stays until a statement says that the client is
+// gone. The release of an attachment whose host restarted does it too, and nobody
+// can say of that client any more that it is gone.
 
 // client is a client of an attachment that connected to the backend.
 type client struct {
@@ -148,9 +150,9 @@ func (f *VolumeRuntime) binding(id string) *bound {
 }
 
 // letGo checks that the host attachment id is authorized on let go of it, and
-// then forgets its clients. over says that it ends without that, as the
-// generation of its host has ended. If it refuses, it changes nothing but this:
-// with mayEnd it ends the generation, and notes a doubt.
+// then forgets its clients. over says that it ends without that, as they are cut
+// off. If it refuses, it changes nothing but this: with mayEnd it ends the
+// generation, and notes a doubt.
 func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement, mayEnd bool) (outcome corev1alpha1.ReleaseOutcome, over bool, err error) {
 	b := f.binding(id)
 	if b == nil {
@@ -161,7 +163,7 @@ func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement,
 			return outcome, false, eristatus.ReleaseUnsure("host %s let go of attachment %s without knowing whether every write arrived: only a Fence ends it", host, id)
 		}
 		st, err := statement.Judge(signed, f.roots(b.cell), time.Now(), b.holder)
-		if eristatus.Reason(err) == eristatus.ReasonReleaseUnsure && f.generations != nil && mayEnd {
+		if eristatus.Reason(err) == eristatus.ReasonReleaseUnsure && mayEnd {
 			return f.unsure(b, statement.Reason(signed, f.roots(b.cell), time.Now(), b.holder), err)
 		}
 		if err != nil {
@@ -180,6 +182,16 @@ func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement,
 // it is blocked first. Its clients stay on record: the block is on them.
 func (f *VolumeRuntime) unsure(b *bound, why corev1alpha1.UnsureReason, refusal error) (corev1alpha1.ReleaseOutcome, bool, error) {
 	const none, unsure = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+	if f.generations == nil {
+		if why != corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER {
+			return none, false, refusal
+		}
+		if f.heldExclusions[b.holder.VolumeID] {
+			return none, false, status.Errorf(codes.Unavailable, "attachment %s is not cut off yet", b.holder.AttachmentID)
+		}
+		f.cutOff(b.holder.AttachmentID)
+		return unsure, true, nil
+	}
 	switch why {
 	case corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER:
 		if err := f.generations.end(b.holder.Generation); err != nil {
@@ -225,11 +237,17 @@ func (f *VolumeRuntime) onlyRead(id string) {
 func (f *VolumeRuntime) exclude(id string) {
 	if b := f.binding(id); f.roots != nil && b != nil {
 		f.fencedOn[id] = b
-		for _, c := range f.clientsOf(func(c *client) bool { return c.attachment == id }) {
-			if !c.excluded {
-				c.excluded = true
-				f.exclusions++
-			}
+		f.cutOff(id)
+	}
+}
+
+// cutOff excludes the clients that attachment id has now. One that connects later, with
+// a newer binding's credential, is not among them.
+func (f *VolumeRuntime) cutOff(id string) {
+	for _, c := range f.clientsOf(func(c *client) bool { return c.attachment == id }) {
+		if !c.excluded {
+			c.excluded = true
+			f.exclusions++
 		}
 	}
 }

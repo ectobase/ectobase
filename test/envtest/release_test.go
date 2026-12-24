@@ -210,9 +210,8 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 
 	// Its word would be false: it says NEVER_STAGED of a volume that it staged. Nothing
 	// is released by it, and both ways out work: the operator's recovery, and a restart
-	// of the host, after which it says that the host's generation is over, and names no
-	// client. A storage that ends no generations takes no such word, and still waits for
-	// the operator.
+	// of the host, after which it says that the host's generation is over, and the storage
+	// cuts off the client that it can name no more. Nobody has to help then.
 	//
 	// It is the last one here: the plugins it gives the hosts end with it.
 	It("does not take the word of a plugin that lost its state", func() {
@@ -268,24 +267,16 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 			}
 			if restartFirst {
 				restart()
-				Consistently(waits).WithTimeout(3 * time.Second).Should(Succeed())
-				Eventually(func(g Gomega) {
-					va, err := grantOf(m, 1)
-					g.Expect(err).NotTo(HaveOccurred())
-					g.Expect(meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady).Reason).To(Equal(runtimev1alpha1.ReasonReleaseRequired))
-					g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-					g.Expect(meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery).Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
-				}).WithTimeout(recoveryTimeout).Should(Succeed())
+			} else {
+				By("the operator ordering the recovery")
+				Eventually(func() error {
+					if err := central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+						return err
+					}
+					metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
+					return central.Update(ctx, m)
+				}).Should(Succeed())
 			}
-
-			By("the operator ordering the recovery")
-			Eventually(func() error {
-				if err := central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
-					return err
-				}
-				metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
-				return central.Update(ctx, m)
-			}).Should(Succeed())
 			goes(m, 1)
 			Expect(backend.Exclusions(string(vol.UID))).To(HaveLen(1), "nobody knows that the client is gone")
 			if !restartFirst {

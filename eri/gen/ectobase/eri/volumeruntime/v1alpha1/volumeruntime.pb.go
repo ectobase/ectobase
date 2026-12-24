@@ -1003,8 +1003,8 @@ type UnpublishResponse struct {
 	// call answers the same, or unspecified (a statement whose certificate
 	// expired since).
 	Outcome v1alpha1.ReleaseOutcome `protobuf:"varint,2,opt,name=outcome,proto3,enum=ectobase.eri.core.v1alpha1.ReleaseOutcome" json:"outcome,omitempty"`
-	// excluded: the attachment ended because the generation of its host was ended,
-	// not by a clean release (unsure_reason). It is no flush: outcome stays UNSURE,
+	// excluded: the attachment ended because the backend cut its clients off for an
+	// unsure_reason, not by a clean release. It is no flush: outcome stays UNSURE,
 	// and no memory of a live migration goes on from it. A repeated call answers
 	// the same. False if a Fence ended the attachment.
 	Excluded      bool `protobuf:"varint,3,opt,name=excluded,proto3" json:"excluded,omitempty"`

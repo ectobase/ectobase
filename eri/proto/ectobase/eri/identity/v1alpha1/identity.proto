@@ -56,10 +56,11 @@ message GetInfoResponse {
   //     refuses one the provider has ended, gives nobody a volume or a network
   //     interface before the promise there is kept, and implements
   //     FenceRequest.lost_hosts and cell_lost, HostReadiness.generation_ended,
-  //     and on a VolumeRuntime unsure_reason and UnpublishResponse.excluded. A
-  //     VolumeRuntime then ignores FenceRequest.host_addresses. All endpoints of
-  //     one backend declare the same. Any other value, or no key, is false: the
-  //     provider ignores all of these fields and a generation.
+  //     and on a VolumeRuntime the unsure_reason CUT_OFF. A VolumeRuntime then
+  //     ignores FenceRequest.host_addresses. All endpoints of one backend declare
+  //     the same. Any other value, or no key, is false: the provider ignores all of
+  //     these fields and a generation. GENERATION_OVER is not one of them: every
+  //     VolumeRuntime that needs statements acts on it (VolumeRuntime.Unpublish).
   //   eri.ectobase.dev/subject-fencing: on a NetworkRuntime, "true" when its
   //     Fence needs no host to be named: after OK no attachment of the subject
   //     up to up_to_epoch has a way into the network any more, for good, on

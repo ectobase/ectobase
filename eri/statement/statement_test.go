@@ -415,8 +415,8 @@ func TestDecodeRefuses(t *testing.T) {
 	}
 }
 
-// TestReason: what a backend that ends generations goes by, and that one that
-// does not reads nothing of it.
+// TestReason: what a backend goes by. One that does not end generations takes the word
+// that the host restarted, and no other reason.
 func TestReason(t *testing.T) {
 	const (
 		none = corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
@@ -452,8 +452,10 @@ func TestReason(t *testing.T) {
 		"settled":                            {"x", []*corev1alpha1.SignedStatement{say("x", over, func(st *corev1alpha1.ReleaseStatement) { st.Settled = true })}, eristatus.ReasonReleaseUnsure, over},
 		"another generation's":               {"x", []*corev1alpha1.SignedStatement{say("y", over, nil)}, eristatus.ReasonReleaseRequired, none},
 		"without a generation":               {"x", []*corev1alpha1.SignedStatement{say("", over, nil)}, eristatus.ReasonReleaseRequired, none},
-		"a backend that ends none":           {"", []*corev1alpha1.SignedStatement{say("y", over, nil)}, eristatus.ReasonReleaseUnsure, none},
-		"that one still wants the clients":   {"", []*corev1alpha1.SignedStatement{say("y", over, noClients)}, eristatus.ReasonReleaseRequired, none},
+		"a backend that ends none":           {"", []*corev1alpha1.SignedStatement{say("y", over, nil)}, eristatus.ReasonReleaseUnsure, over},
+		"it wants no clients either":         {"", []*corev1alpha1.SignedStatement{say("y", over, noClients)}, eristatus.ReasonReleaseUnsure, over},
+		"it knows nothing of a cut":          {"", []*corev1alpha1.SignedStatement{say("y", cut, nil)}, eristatus.ReasonReleaseUnsure, none},
+		"and wants the clients there":        {"", []*corev1alpha1.SignedStatement{say("y", cut, noClients)}, eristatus.ReasonReleaseRequired, none},
 	} {
 		t.Run(name, func(t *testing.T) {
 			want := holder()

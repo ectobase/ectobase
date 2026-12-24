@@ -123,12 +123,12 @@ type Holder struct {
 	HostName, HostUID string
 	// Generation is the host generation it was authorized under. Empty for a
 	// backend that does not end generations: then nothing is read from the
-	// statement's, nor from its unsure_reason.
+	// statement's, and CUT_OFF is no reason.
 	Generation string
 	// Clients are the backend's names of every client it saw the attachment
 	// use. A statement that leaves one out does not end the holder, unless it
-	// covers it (HostClients), or says UNSURE with a reason: the block on the
-	// generation is on all of them.
+	// covers it (HostClients), or says UNSURE with a reason: the backend's block is
+	// on all of them.
 	Clients []string
 	// HostClients are those of Clients that used the credential given to this
 	// host for this binding, and that the backend saw at one of the host's
@@ -215,9 +215,9 @@ func verifyAll(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now
 	return found, unsure, wrong
 }
 
-// Reason is what a RELEASE_UNSURE of Judge rests on, for a backend that ends
-// generations (Holder.Generation). It releases the attachment for GENERATION_OVER
-// once it ended the generation, and for CUT_OFF if the generation has ended
+// Reason is what a RELEASE_UNSURE of Judge rests on. For GENERATION_OVER every backend
+// releases the attachment once it cut its clients off. CUT_OFF is only for one that
+// ends generations (Holder.Generation), if the generation has ended
 // already. Unspecified means that only a Fence ends the holder: a statement that
 // says UNSURE gives no reason. Whether it is settled does not matter. Of several,
 // one from after a restart goes before one that says CUT_OFF.
@@ -241,7 +241,7 @@ func Reason(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now ti
 
 // reason is why st says UNSURE, as far as a backend goes by it.
 func reason(st *corev1alpha1.ReleaseStatement, want Holder) corev1alpha1.UnsureReason {
-	if want.Generation == "" {
+	if want.Generation == "" && st.GetUnsureReason() == corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF {
 		return corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
 	}
 	return st.GetUnsureReason()
