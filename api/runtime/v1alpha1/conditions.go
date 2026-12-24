@@ -255,6 +255,15 @@ const (
 	// not revoked, or its sessions are not excluded, yet
 	// (PREVIOUS_BINDING_NOT_REVOKED); it is tried again.
 	ReasonPreviousBindingNotRevoked = "PreviousBindingNotRevoked"
+	// ReasonReleaseRequired: a host that had the volume before has not let go
+	// of it yet (RELEASE_REQUIRED); the message says which. It goes once that
+	// host's release statement came, or its holder is fenced. Also a reason of
+	// Ready=False, of a grant being deleted.
+	ReasonReleaseRequired = "ReleaseRequired"
+	// ReasonReleaseUnsure: that host let go, but writes its guest was told are
+	// done may be missing (RELEASE_UNSURE). Nothing lifts it but a Fence: an
+	// operator decides. Also a reason of Ready=False.
+	ReasonReleaseUnsure = "ReleaseUnsure"
 )
 
 // ConditionDelegated reports, on every grant of an assignment, whether its

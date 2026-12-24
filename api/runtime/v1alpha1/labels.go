@@ -30,10 +30,25 @@ const (
 // to another holder while the cell may still use it.
 //
 // It also holds each volume grant copy the broker delivers, once it is
-// being deleted, until the broker carried what its holder confirmed
-// (AnnotationHolderReleased) to the central grant and let that go: the
-// copy's last word outlives the computelet's finalizer.
+// being deleted, until the broker carried what its host said
+// (AnnotationReleaseStatement) to the central grant and let that go: the
+// host's last word outlives the computelet's finalizer.
 const FinalizerBroker = "runtime.ectobase.dev/broker"
+
+// AnnotationReleaseStatement, with a binding revision (ReleaseStatementKey),
+// carries what the host of that binding of a volume grant said when it let go
+// of the volume: a signed ERI release statement, as text (eri/statement). Only
+// the storage backend judges it. Whoever carries it does not: it is signed, so
+// they cannot forge it, only leave it out, and then the grant waits.
+//
+// On a cell volume grant copy the host's computelet writes it, once per
+// revision, with what its VolumePlugin answered to Unstage; the host never
+// stages the grant at that revision again. The broker carries it to the central
+// grant, and the volume provider hands every one to the backend with Unpublish
+// and AuthorizeHost. None is written if the backend needs no statement, or if
+// the host is lost. One below the revision the provider has authorized is of no
+// use any more, and is removed.
+const AnnotationReleaseStatement = "runtime.ectobase.dev/release-statement."
 
 // AnnotationHolderReleased ("true") records that the cell that held a
 // volume grant confirmed its teardown (live-migration plan, LM5).

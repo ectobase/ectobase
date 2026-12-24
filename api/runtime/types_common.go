@@ -290,6 +290,25 @@ const (
 	GrantPhaseReady GrantPhase = "Ready"
 )
 
+// HandoverEnd is how a live migration's source ended as a volume's holder.
+type HandoverEnd string
+
+const (
+	// HandoverReleased: its host let go of the volume.
+	HandoverReleased HandoverEnd = "Released"
+	// HandoverFenced: the storage backend cut it off.
+	HandoverFenced HandoverEnd = "Fenced"
+)
+
+// VolumeHandover is how a live migration's source gave a volume up.
+type VolumeHandover struct {
+	Source HandoverEnd
+	// Complete: the source's host said that every write its guest was told is
+	// done is in the volume, so that the guest's memory matches it. It may
+	// have said so after a Fence.
+	Complete bool
+}
+
 // LiveMigrationRefusal is why a volume grant cannot be held from two hosts
 // by a live migration (VolumeAttachmentStatus.LiveMigrationRefusal).
 type LiveMigrationRefusal string

@@ -69,9 +69,16 @@ type VolumeAttachmentStatus struct {
 	// from a migration target to active.
 	// +optional
 	PromotedEpoch int64 `json:"promotedEpoch,omitempty"`
+	// Handover is how the holder before this one ended, when the provider
+	// promoted the grant from a live migration's target. It is written before
+	// the promotion, and absent if the provider did not have to end it.
+	// +optional
+	Handover *VolumeHandover `json:"handover,omitempty"`
 	// HostBinding is the host the cell committed the grant to, written by
-	// the cell's broker on the central grant only. It is never removed, only
-	// replaced by a higher revision, so that no revision is used twice.
+	// the cell's broker on the central grant, and delivered to the cell copy,
+	// so that the host knows which binding it lets go of. It is never
+	// removed, only replaced by a higher revision, so that no revision is used
+	// twice.
 	// +optional
 	HostBinding *HostBinding `json:"hostBinding,omitempty"`
 	// Authorization is the provider's permission for the current

@@ -59,9 +59,15 @@ type VolumeAttachmentStatus struct {
 	// PromotedEpoch is the epoch at which the provider promoted the grant
 	// from a migration target to active.
 	PromotedEpoch int64
+	// Handover is how the holder before this one ended, when the provider
+	// promoted the grant from a live migration's target. It is written before
+	// the promotion, and absent if the provider did not have to end it.
+	Handover *VolumeHandover
 	// HostBinding is the host the cell committed the grant to, written by
-	// the cell's broker on the central grant only. It is never removed, only
-	// replaced by a higher revision, so that no revision is used twice.
+	// the cell's broker on the central grant, and delivered to the cell copy,
+	// so that the host knows which binding it lets go of. It is never
+	// removed, only replaced by a higher revision, so that no revision is used
+	// twice.
 	HostBinding *HostBinding
 	// Authorization is the provider's permission for the current
 	// hostBinding, written by the volumeprovider on the central grant only

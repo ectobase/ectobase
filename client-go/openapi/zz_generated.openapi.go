@@ -154,6 +154,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.VolumeAttachmentSpec{}.OpenAPIModelName():          schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentSpec(ref),
 		runtimev1alpha1.VolumeAttachmentStatus{}.OpenAPIModelName():        schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref),
 		runtimev1alpha1.VolumeAuthorization{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_VolumeAuthorization(ref),
+		runtimev1alpha1.VolumeHandover{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_VolumeHandover(ref),
 		runtimev1alpha1.VolumePlugin{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_VolumePlugin(ref),
 		storagev1alpha1.LocalObjectReference{}.OpenAPIModelName():          schema_ectobase_api_storage_v1alpha1_LocalObjectReference(ref),
 		storagev1alpha1.OCIImageSource{}.OpenAPIModelName():                schema_ectobase_api_storage_v1alpha1_OCIImageSource(ref),
@@ -6784,9 +6785,15 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 							Format:      "int64",
 						},
 					},
+					"handover": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Handover is how the holder before this one ended, when the provider promoted the grant from a live migration's target. It is written before the promotion, and absent if the provider did not have to end it.",
+							Ref:         ref(runtimev1alpha1.VolumeHandover{}.OpenAPIModelName()),
+						},
+					},
 					"hostBinding": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostBinding is the host the cell committed the grant to, written by the cell's broker on the central grant only. It is never removed, only replaced by a higher revision, so that no revision is used twice.",
+							Description: "HostBinding is the host the cell committed the grant to, written by the cell's broker on the central grant, and delivered to the cell copy, so that the host knows which binding it lets go of. It is never removed, only replaced by a higher revision, so that no revision is used twice.",
 							Ref:         ref(runtimev1alpha1.HostBinding{}.OpenAPIModelName()),
 						},
 					},
@@ -6821,7 +6828,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostBinding{}.OpenAPIModelName(), runtimev1alpha1.VolumeAuthorization{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+			runtimev1alpha1.HostBinding{}.OpenAPIModelName(), runtimev1alpha1.VolumeAuthorization{}.OpenAPIModelName(), runtimev1alpha1.VolumeHandover{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
 	}
 }
 
@@ -6860,6 +6867,35 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAuthorization(ref common.Referen
 		},
 		Dependencies: []string{
 			runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_VolumeHandover(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "VolumeHandover is how a live migration's source gave a volume up.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"source": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"complete": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Complete: the source's host said that every write its guest was told is done is in the volume, so that the guest's memory matches it. It may have said so after a Fence.",
+							Default:     false,
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"source", "complete"},
+			},
+		},
 	}
 }
 

@@ -13,7 +13,7 @@ func TestAuthorizedReasonsAreNotTheHandoffs(t *testing.T) {
 		t.Fatal("Authorized and Ready are one condition")
 	}
 	for _, r := range []string{ReasonAuthorized, ReasonHostNotAuthorized, ReasonStaleHostIncarnation, ReasonProviderNotReady, ReasonIntegrityIncident,
-		ReasonStaleBindingRevision, ReasonBindingRevisionConflict, ReasonPreviousBindingNotRevoked, ReasonSuperseded, ReasonConflict, ReasonInvalid} {
+		ReasonStaleBindingRevision, ReasonBindingRevisionConflict, ReasonPreviousBindingNotRevoked, ReasonReleaseRequired, ReasonReleaseUnsure, ReasonSuperseded, ReasonConflict, ReasonInvalid} {
 		if r == ReasonReady || r == ReasonMigrationTarget {
 			t.Errorf("reason %q is one the handoff reads", r)
 		}

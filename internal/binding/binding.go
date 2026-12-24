@@ -110,3 +110,11 @@ func rejected(host, reporter string, conditions []metav1.Condition) bool {
 func Holds(obj metav1.Object) bool {
 	return slices.Contains(obj.GetFinalizers(), runtimev1alpha1.FinalizerComputelet)
 }
+
+// HeldFor reports whether the grant copy obj is host's: labelled for that
+// incarnation, with the computelet's finalizer. Such a copy does not go before
+// its host let go of it.
+func HeldFor(obj metav1.Object, host runtimev1alpha1.HostReference) bool {
+	return Holds(obj) && obj.GetLabels()[runtimev1alpha1.LabelHost] == host.Name &&
+		obj.GetAnnotations()[runtimev1alpha1.AnnotationHostUID] == string(host.UID)
+}

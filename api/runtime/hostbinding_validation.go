@@ -50,10 +50,10 @@ func validateHostBindingUpdate(cur, old *HostBinding) field.ErrorList {
 }
 
 // validateAuthorization checks a volume grant's status.authorization:
-// complete, and of a revision the grant's hostBinding reached. A cell copy
-// carries no hostBinding; while it is labelled for a host, which is what
-// shows it to that host, it carries no other host's authorization: neither
-// the label nor the authorization is written until the other is gone.
+// complete, and of a revision the grant's hostBinding reached. While a cell copy
+// is labelled for a host, which is what shows it to that host, it carries no
+// other host's authorization: neither the label nor the authorization is written
+// until the other is gone.
 func validateAuthorization(o *VolumeAttachment) field.ErrorList {
 	a, b := o.Status.Authorization, o.Status.HostBinding
 	if a == nil {
@@ -77,8 +77,8 @@ func validateAuthorization(o *VolumeAttachment) field.ErrorList {
 // validateAuthorizationUpdate: an authorization is written only for the
 // hostBinding the same object shows, so a delayed answer for an earlier
 // binding never lands on a newer one. One written before stays valid to
-// keep, or to remove, when the hostBinding moves on. A cell copy, which
-// shows no hostBinding, never goes back to an earlier revision's.
+// keep, or to remove, when the hostBinding moves on. Without a hostBinding it
+// never goes back to an earlier revision's.
 func validateAuthorizationUpdate(cur, old *VolumeAuthorization, b *HostBinding) field.ErrorList {
 	p := field.NewPath("status", "authorization")
 	switch {

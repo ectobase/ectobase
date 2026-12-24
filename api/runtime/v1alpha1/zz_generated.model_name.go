@@ -454,6 +454,11 @@ func (in VolumeAuthorization) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VolumeHandover) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.VolumeHandover"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in VolumePlugin) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.VolumePlugin"
 }

@@ -257,6 +257,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.VolumeAttachmentStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeAuthorization"):
 		return &applyconfigurationsruntimev1alpha1.VolumeAuthorizationApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumeHandover"):
+		return &applyconfigurationsruntimev1alpha1.VolumeHandoverApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("VolumePlugin"):
 		return &applyconfigurationsruntimev1alpha1.VolumePluginApplyConfiguration{}
 

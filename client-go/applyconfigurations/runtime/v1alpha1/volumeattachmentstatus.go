@@ -36,9 +36,15 @@ type VolumeAttachmentStatusApplyConfiguration struct {
 	// PromotedEpoch is the epoch at which the provider promoted the grant
 	// from a migration target to active.
 	PromotedEpoch *int64 `json:"promotedEpoch,omitempty"`
+	// Handover is how the holder before this one ended, when the provider
+	// promoted the grant from a live migration's target. It is written before
+	// the promotion, and absent if the provider did not have to end it.
+	Handover *VolumeHandoverApplyConfiguration `json:"handover,omitempty"`
 	// HostBinding is the host the cell committed the grant to, written by
-	// the cell's broker on the central grant only. It is never removed, only
-	// replaced by a higher revision, so that no revision is used twice.
+	// the cell's broker on the central grant, and delivered to the cell copy,
+	// so that the host knows which binding it lets go of. It is never
+	// removed, only replaced by a higher revision, so that no revision is used
+	// twice.
 	HostBinding *HostBindingApplyConfiguration `json:"hostBinding,omitempty"`
 	// Authorization is the provider's permission for the current
 	// hostBinding, written by the volumeprovider on the central grant only
@@ -109,6 +115,14 @@ func (b *VolumeAttachmentStatusApplyConfiguration) WithLiveMigrationRefusal(valu
 // If called multiple times, the PromotedEpoch field is set to the value of the last call.
 func (b *VolumeAttachmentStatusApplyConfiguration) WithPromotedEpoch(value int64) *VolumeAttachmentStatusApplyConfiguration {
 	b.PromotedEpoch = &value
+	return b
+}
+
+// WithHandover sets the Handover field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Handover field is set to the value of the last call.
+func (b *VolumeAttachmentStatusApplyConfiguration) WithHandover(value *VolumeHandoverApplyConfiguration) *VolumeAttachmentStatusApplyConfiguration {
+	b.Handover = value
 	return b
 }
 
