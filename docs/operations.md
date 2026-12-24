@@ -310,6 +310,14 @@ ends this wait:
   plugin of the volume or interface. To give up on it, order the recovery of the
   Machine's current epoch (below), also for a Machine that is being deleted.
 
+### A Machine whose power off had to be forced
+
+While the guest still runs, powering the Machine on again takes the power off
+back. If neither the guest nor the storage answers, the runtime ends the machine's
+process: the Machine shows `Pending` until that is certain, then `Terminated`, and
+stays off. That machine does not start again, so the next power-on releases its
+epoch and starts the Machine at the next one, whatever the recovery policy is.
+
 ### Deleting a Machine
 
 The volumes outlive the Machine, so its guest is shut down first, as for an

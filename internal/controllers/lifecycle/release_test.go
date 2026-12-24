@@ -60,6 +60,82 @@ var _ = Describe("lifecycle controller: a machine that ended on a host that is a
 		Entry("its host answered another binding", runtimev1alpha1.ReasonBindingChanged, computev1alpha1.ReleaseReasonBindingChanged),
 	)
 
+	// The runtime kills a VMM whose guest or storage does not answer a power off,
+	// and does not start the machine again.
+	It("starts a Machine at the next epoch, whatever its policy, that is powered on after its power off had it killed", func() {
+		m := newMachine("manual")
+		source("web.e1")
+		power := func(p computev1alpha1.Power) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				got := &computev1alpha1.Machine{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+				got.Spec.Power = p
+				g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+			}).Should(Succeed())
+		}
+		staysOff := func() {
+			GinkgoHelper()
+			Consistently(func(g Gomega) {
+				inst := &runtimev1alpha1.MachineInstance{}
+				g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+				g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOff))
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}).WithTimeout(2 * time.Second).Should(Succeed())
+		}
+		power(computev1alpha1.PowerOff)
+		toldToStop("web.e1")
+
+		By("powering it on again while its host only says Pending: the machine may be about to end")
+		source("web.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStatePending })
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.State).To(Equal(computev1alpha1.MachineStatePending))
+		}).Should(Succeed())
+		power(computev1alpha1.PowerOn)
+		staysOff()
+
+		By("the stop ending with the machine killed")
+		holdGrant("web.e1.eth0")
+		source("web.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateTerminated })
+		Eventually(func(g Gomega) {
+			g.Expect(releaseOf(g, m).Reason).To(Equal(computev1alpha1.ReleaseReasonTerminated))
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonReleasing))
+		}).Should(Succeed())
+		letGrantGo("web.e1.eth0")
+		Eventually(func(g Gomega) {
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), inst)).To(Succeed())
+			g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOn))
+		}).Should(Succeed())
+		noFence(Default, "web.e1")
+	})
+
+	It("powers a Machine that stopped on again on its host, at the same epoch", func() {
+		m := newMachine("small")
+		source("web.e1")
+		power := func(p computev1alpha1.Power) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				got := &computev1alpha1.Machine{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+				got.Spec.Power = p
+				g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
+			}).Should(Succeed())
+		}
+		power(computev1alpha1.PowerOff)
+		stops("web.e1")
+		power(computev1alpha1.PowerOn)
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOn))
+		}).Should(Succeed())
+		Expect(epochOf(Default, m)).To(Equal(int64(1)))
+	})
+
 	It("backs off when the next epoch ends at once too", func() {
 		m := newMachine("small")
 		terminated("web.e1", runtimev1alpha1.ReasonTerminated)
@@ -347,6 +423,21 @@ var _ = Describe("lifecycle controller: a deleted Machine", func() {
 			Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
 		}),
 	)
+
+	It("waits while its host only says Pending, and goes once the machine was killed", func() {
+		m := newMachine("manual")
+		source("web.e1")
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		toldToStop("web.e1")
+		source("web.e1", func(r *reflection) {
+			r.state = runtimev1alpha1.InstanceStatePending
+			r.conditions = append(r.conditions, readyNow("web.e1").WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonPending))
+		})
+		notReleased(m)
+		source("web.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStateTerminated })
+		gone("web", &computev1alpha1.Machine{})
+		noFence(Default, "web.e1")
+	})
 
 	It("goes at once when nothing was ever started for it", func() {
 		m := newMachine("small")

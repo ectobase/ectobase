@@ -116,6 +116,8 @@ type Reconciler struct {
 //     Complete Fence, is held (FinalizerRelease) until that is done (see
 //     releaseFence). A Fence whose Machine is gone, or is an earlier
 //     incarnation, is released as one of a Machine being deleted.
+//     Before the policy: release an epoch whose machine terminated while it was
+//     off, once the Machine is to be on again (see instance.StartsAnew)
 //  2. without a trigger: report Recovered once epoch N runs, or
 //     AwaitingOperator while it is placed on a cell after that was Lost, or
 //     while hosts of its cell rejected it for want of room and none takes it
@@ -210,6 +212,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	trigger := Trigger(m, inst, fence, cellLost)
 	if res, handled, err := r.migrate(ctx, m, inst, fence, trigger); handled || err != nil {
 		return res, err
+	}
+	if (trigger == "" && late == "" || trigger == EndingTerminated) && instance.StartsAnew(m, inst) {
+		return r.release(ctx, m, computev1alpha1.ReleaseReasonTerminated)
 	}
 	if trigger == "" {
 		if late != "" {

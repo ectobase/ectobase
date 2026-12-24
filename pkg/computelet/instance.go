@@ -976,6 +976,19 @@ func (r *instanceReconciler) migratedAway(ctx context.Context, inst *runtimev1al
 	return MigratedAway(inst, got.GetMachine()), nil
 }
 
+// sayTransient returns err, a transient error of a pass for inst, having shown
+// it on inst if its host answered UNAVAILABLE and its guest does not run: the
+// answer may say what the start waits for, as requests from before that the
+// storage has not answered, and nothing else shows it. A guest that runs is left
+// Ready: a plugin or a runtime that restarts does it no harm.
+func (r *instanceReconciler) sayTransient(ctx context.Context, inst *runtimev1alpha1.MachineInstance, err error) error {
+	if s := inst.Status.State; status.Code(err) != codes.Unavailable || s == runtimev1alpha1.InstanceStateRunning || s == runtimev1alpha1.InstanceStatePaused {
+		return err
+	}
+	return errors.Join(err, r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
+		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonPending, Message: err.Error()}))
+}
+
 // waitForGrants reports Ready=False/WaitingForGrants, for the grant of what.
 // Grant copy changes re-enqueue the instance.
 func (r *instanceReconciler) waitForGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, what string) error {
@@ -1022,7 +1035,7 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 	}
 	outcome := Classify(err)
 	if outcome == Transient {
-		return ctrl.Result{}, err // backoff; conditions stay as they are
+		return ctrl.Result{}, r.sayTransient(ctx, inst, err) // backoff
 	}
 	if outcome == NoFit && errors.Is(err, errCreateMachine) {
 		absent, gerr := r.machineAbsent(ctx, inst)

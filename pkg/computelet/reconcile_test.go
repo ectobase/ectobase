@@ -928,6 +928,37 @@ func (c *answerLost) AttachVolume(ctx context.Context, req *machinev1alpha1.Atta
 	return got, err
 }
 
+// What the host says a start waits for is shown on the instance, and only there:
+// a guest that runs stays Ready while a call fails.
+func TestAStartThatHasToWaitSaysWhy(t *testing.T) {
+	busy := status.Error(codes.Unavailable, "disk data has 4 requests outstanding from before, which its storage has not answered")
+	for _, method := range []string{createMachine, updatePower, machinev1alpha1.MachineRuntime_AttachVolume_FullMethodName} {
+		h := newHarness(t, boundInstance(withVolumes("root", "data")), boundGrant(withFinalizer), volumeGrant("root", connected), volumeGrant("data", connected))
+		if method != createMachine {
+			h.running(t, "root")
+			h.power(t, machinev1alpha1.Power_POWER_OFF)
+		}
+		h.calls.failWith(method, busy)
+		if _, err := h.reconcile(t); status.Code(err) != codes.Unavailable {
+			t.Errorf("%s: reconcile: %v, want it retried", method, err)
+		}
+		if h.readyReason() != runtimev1alpha1.ReasonPending || !strings.Contains(h.readyMessage(), "disk data has 4 requests outstanding") {
+			t.Errorf("%s: Ready %s %q", method, h.readyReason(), h.readyMessage())
+		}
+	}
+
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
+	h.running(t, "root")
+	h.reconcileOK(t)
+	h.calls.failWith(createMachine, busy)
+	if _, err := h.reconcile(t); status.Code(err) != codes.Unavailable {
+		t.Errorf("reconcile: %v, want it retried", err)
+	}
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonReady {
+		t.Errorf("a running guest: Ready %s %q", got, h.readyMessage())
+	}
+}
+
 // A machine that cannot be read keeps nothing from being let go that does not
 // depend on it, and its instance does not say anew what nobody saw.
 func TestAnUnreadableMachineDoesNotKeepARemovedInterface(t *testing.T) {

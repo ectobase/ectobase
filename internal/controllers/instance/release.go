@@ -84,6 +84,25 @@ func GuestStopped(inst *runtimev1alpha1.MachineInstance) bool {
 	return false
 }
 
+// staysOff reports whether inst, which is off, is not powered on again for now.
+// While its guest still runs, a power-on takes the stop back. But a guest whose
+// machine was killed (Terminated), as neither it nor its storage answered, does
+// not start again: the Machine goes on at its next epoch (see StartsAnew). And
+// one that is neither (Pending) may be on its way there: until its host says
+// which, it stays off.
+func staysOff(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst.Spec.Power == runtimev1alpha1.PowerOff &&
+		(inst.Status.State == runtimev1alpha1.InstanceStatePending || inst.Status.State == runtimev1alpha1.InstanceStateTerminated)
+}
+
+// StartsAnew reports whether m is to be on while its machine, inst's, was
+// powered off and terminated. The user asked for that end, and now for a start:
+// whatever the class's recovery policy is, it is no failure to look at.
+func StartsAnew(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
+	return m.Spec.Power != computev1alpha1.PowerOff && inst != nil && inst.Spec.Power == runtimev1alpha1.PowerOff &&
+		inst.Status.State == runtimev1alpha1.InstanceStateTerminated
+}
+
 // Stops reports whether the guest of m, which is being deleted, is to stop
 // before its epoch ends. inst is the epoch's instance, nil if there is none.
 // Nothing stops, and nothing is waited for:

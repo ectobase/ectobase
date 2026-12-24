@@ -706,17 +706,20 @@ var _ = Describe("instance reconciler", func() {
 		Entry("Detach", networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName),
 	)
 
-	It("retries a transient error with backoff, leaving the status as it is", func() {
+	It("retries a transient error with backoff, and says what the start waits for", func() {
 		h := newFakeHost()
 		h.calls.failWith(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName, unavailable)
 		h.start()
 		inst := newInstance("web", h.name)
 		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
 		newGrants(inst, fakes.VolumeContext)
-		// The message names the grant it waits for, so it is settled only when
-		// all are there.
-		Eventually(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName) }).Should(BeNumerically(">=", 1))
-		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
+		Eventually(func(g Gomega) {
+			c := ready(g, "web")
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonPending))
+			g.Expect(c.Message).To(ContainSubstring("creating machine"))
+			g.Expect(c.Message).To(ContainSubstring(status.Convert(unavailable).Message()))
+		}).Should(Succeed())
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 		before := inst.Status.DeepCopy()
 

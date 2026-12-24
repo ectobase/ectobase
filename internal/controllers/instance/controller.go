@@ -373,12 +373,14 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 // first expansion decided (the cell to prefer, the hint host, a former live
 // target's migration group) is kept; at its first expansion the cell is the
 // epoch below's, or an offline migration's hint, which moved the Machine to
-// it. Its power is Off while an offline migration stops it. A live target gets
+// it. Its power is Off while an offline migration stops it, and while a
+// stop is not over (see staysOff). A live target gets
 // what its source's host said of the guest's writes in the write that turns it
 // Active (see durableWrites).
 func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
 	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: OfflinePowerOff(m)}
 	if found {
+		opts.PowerOff = opts.PowerOff || staysOff(existing)
 		opts.PreviousCell = existing.Spec.PreviousCellRef
 		if ref := existing.Spec.TargetHostRef; ref != nil {
 			opts.TargetHost = ref.Name
