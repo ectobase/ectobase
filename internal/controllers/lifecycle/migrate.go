@@ -307,7 +307,7 @@ func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machin
 	if why, ok := OfflineRollbackCause(StillRequested(m, source, st.Trigger), trigger, missing); ok {
 		return r.startRollback(ctx, m, source, trigger, Cause{Message: why})
 	}
-	if source == nil || !sourceStopped(source) {
+	if source == nil || !instance.GuestStopped(source) {
 		// The source's report enqueues m. So does taking back the request.
 		return r.moveMessage(ctx, m, StoppingMessage(st))
 	}
@@ -864,11 +864,4 @@ func cmpOr(d, def time.Duration) time.Duration {
 		return d
 	}
 	return def
-}
-
-// sourceStopped reports whether an offline attempt's source reports its
-// machine stopped: Stopped, or Terminated, a VM that died and never runs
-// again on its host.
-func sourceStopped(source *runtimev1alpha1.MachineInstance) bool {
-	return source.Status.State == runtimev1alpha1.InstanceStateStopped || source.Status.State == runtimev1alpha1.InstanceStateTerminated
 }

@@ -1031,8 +1031,8 @@ func (r *Reconciler) holdDeletion(ctx context.Context, m *computev1alpha1.Machin
 }
 
 // finalize ends the epoch of m, which is being deleted, and lets m go once
-// nothing is left that its hosts hold: it releases the epoch, unless it is
-// released already, and waits as for any other release (see released), so a
+// nothing is left that its hosts hold: it waits for the guest to stop (see
+// stopping), releases the epoch, unless it is released already, and waits as for any other release (see released), so a
 // Machine deleted while its host is lost has it fenced, by the loss or by the
 // operator's annotation, whatever its class says. Then it waits until nothing
 // its Complete Fences cover still holds the broker's finalizer, and lets the
@@ -1093,6 +1093,9 @@ func (r *Reconciler) endLast(ctx context.Context, m *computev1alpha1.Machine) (b
 		return true, ctrl.Result{}, nil
 	}
 	if !instance.EpochReleased(m) {
+		if res, stopping, err := r.stopping(ctx, m); stopping || err != nil {
+			return false, res, err
+		}
 		// The release's own event brings the next step.
 		res, err := r.release(ctx, m, computev1alpha1.ReleaseReasonDeleted)
 		return false, res, err
@@ -1106,6 +1109,28 @@ func (r *Reconciler) endLast(ctx context.Context, m *computev1alpha1.Machine) (b
 	}
 	_, over, res, err := r.released(ctx, m, fence)
 	return over, res, err
+}
+
+// stopping reports whether m, which is being deleted, waits for its guest to
+// stop (see instance.Stops), and shows that on m. The volumes outlive m, so a
+// guest gets to write what it holds in memory. It is the wait of an offline
+// migration, but one that a loss ends: once the host or the cell is lost, the
+// epoch is fenced already, or the operator orders the recovery, nobody stops the
+// guest, and the release has the epoch cut off (see lossOf).
+func (r *Reconciler) stopping(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, bool, error) {
+	inst, err := r.currentInstance(ctx, m, m.Status.Epoch)
+	if err != nil || !instance.Stops(m, inst) || RecoveryAsked(m) || HostLossRequested(inst) {
+		return ctrl.Result{}, false, err
+	}
+	if fence, err := r.fenceOf(ctx, m, m.Status.Epoch); fence != nil || (err != nil && !errors.Is(err, errForeignFence)) {
+		return ctrl.Result{}, false, err
+	}
+	if lost, _, err := r.cellLost(ctx, inst); err != nil || lost {
+		return ctrl.Result{}, false, err
+	}
+	// The instance's report enqueues m.
+	res, err := r.setRecovery(ctx, m, m.Status.Epoch, Stopping(m.Status.Epoch, inst.Status.Host))
+	return res, true, err
 }
 
 // dropBrokerHold drops the broker's finalizer from a grant being deleted,

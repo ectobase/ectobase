@@ -80,8 +80,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !m.DeletionTimestamp.IsZero() && !EpochReleased(m) {
-		// The lifecycle controller releases its epoch, or ends its delegation.
-		return ctrl.Result{}, nil
+		// The lifecycle controller releases its epoch, once its guest has
+		// stopped, or ends its delegation.
+		return ctrl.Result{}, r.stop(ctx, m)
 	}
 
 	epoch := m.Status.Epoch

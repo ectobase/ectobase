@@ -8,6 +8,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -273,11 +274,93 @@ var _ = Describe("lifecycle controller: the hosts a Fence cuts off", func() {
 })
 
 var _ = Describe("lifecycle controller: a deleted Machine", func() {
+	// notReleased checks for a while that m waits for its guest to stop.
+	notReleased := func(m *computev1alpha1.Machine) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonStopping))
+			g.Expect(c.Message).To(ContainSubstring("stopping its guest on host " + host(1)))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Release).To(BeNil())
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.DeletionTimestamp).To(BeNil())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	}
+
+	It("lets its guest stop before its epoch ends, and does not take an earlier stop for that", func() {
+		m := newMachine("small")
+		source("web.e1")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		before := inst.Spec
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		toldToStop("web.e1")
+		notReleased(m)
+		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+		before.Power = runtimev1alpha1.PowerOff
+		Expect(inst.Spec).To(Equal(before), "nothing else of the instance changes")
+
+		By("a stop reported at an earlier generation")
+		source("web.e1", func(r *reflection) {
+			r.state = runtimev1alpha1.InstanceStateStopped
+			r.conditions = append(r.conditions, readyNow("web.e1").WithObservedGeneration(inst.Generation-1))
+		})
+		notReleased(m)
+
+		By("the stop itself")
+		stops("web.e1")
+		gone("web", &computev1alpha1.Machine{})
+		gone("web.e1", &runtimev1alpha1.MachineInstance{})
+		noFence(Default, "web.e1")
+	})
+
+	DescribeTable("does not wait for a guest that nobody stops",
+		func(why func(m *computev1alpha1.Machine)) {
+			m := newMachine("small")
+			source("web.e1")
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			notReleased(m)
+			why(m)
+			gone("web", &computev1alpha1.Machine{})
+			gone("web.e1", &runtimev1alpha1.MachineInstance{})
+		},
+		Entry("its host is lost", func(*computev1alpha1.Machine) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			source("web.e1", func(r *reflection) {
+				r.conditions = append(r.conditions, metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
+					WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("test").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
+			})
+		}),
+		Entry("the operator gives up on its host", func(m *computev1alpha1.Machine) { annotate(m, "1") }),
+		Entry("its host had the epoch refused", func(*computev1alpha1.Machine) {
+			source("web.e1", func(r *reflection) {
+				r.conditions = append(r.conditions, readyNow("web.e1").WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonSuperseded))
+			})
+		}),
+		Entry("its instance is deleted too", func(*computev1alpha1.Machine) {
+			Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		}),
+	)
+
+	It("goes at once when nothing was ever started for it", func() {
+		m := newMachine("small")
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		gone("web", &computev1alpha1.Machine{})
+		noFence(Default, "web.e1")
+	})
+
 	It("goes once its host let go, without a Fence", func() {
 		m := newMachine("small")
 		source("web.e1")
 		holdGrant("web.e1.eth0")
 		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		stops("web.e1")
 		Eventually(func(g Gomega) {
 			g.Expect(releaseOf(g, m).Reason).To(Equal(computev1alpha1.ReleaseReasonDeleted))
 			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("waiting for host " + host(1) + " to let go of interface eth0"))
@@ -294,6 +377,7 @@ var _ = Describe("lifecycle controller: a deleted Machine", func() {
 			source("web.e1")
 			holdGrant("web.e1.eth0")
 			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			stops("web.e1")
 			Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
 			network.HoldFence(key("web.e1"))
 			act(m)

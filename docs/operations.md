@@ -310,6 +310,30 @@ ends this wait:
   plugin of the volume or interface. To give up on it, order the recovery of the
   Machine's current epoch (below), also for a Machine that is being deleted.
 
+### Deleting a Machine
+
+The volumes outlive the Machine, so its guest is shut down first, as for an
+offline move: its power is turned off, and the epoch ends once its host says that
+the guest has stopped. `Recovery=False/Stopping` says so meanwhile. A guest that
+does not react to the power button costs the runtime's graceful timeout, 60
+seconds by default, and is then ended. Nothing is waited for when the guest is
+off already or was never started, when its host or cell is lost, or when you order
+the recovery of the epoch (`compute.ectobase.dev/recover`), which is also the way
+out if the host does not answer.
+
+The guest still ends at once, and loses what it has not written to its volumes,
+when:
+
+- **the Machine is deleted while it migrates live**, until the migration ended or
+  was rolled back. During one, the hosts decide between them where the guest runs,
+  and a power off from outside would have to wait for that. Wait for the end of
+  the migration, or cancel it (remove its annotations) and wait for
+  `Migration=RolledBack`, and delete the Machine then;
+- **its MachineInstance is deleted**: by hand, with the namespace, or by a
+  deletion of the Machine with `--cascade=foreground`, for which the garbage
+  collector deletes the instance first. Delete the Machines, without that option,
+  and wait until they are gone before you delete a namespace.
+
 A Machine whose guest's memory a live migration dropped (`Releasing`, reason
 `MemoryDropped` in the message) starts again from its volumes under every
 recovery policy, as nothing else can continue it. The Warning event

@@ -624,12 +624,14 @@ func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.
 		return fmt.Errorf("%w: %w", errMachineUnread, err)
 	}
 	if machine == nil {
-		if s := inst.Status.State; s != runtimev1alpha1.InstanceStateRunning && s != runtimev1alpha1.InstanceStatePaused {
-			return nil
-		}
 		state := runtimev1alpha1.InstanceStatePending
-		if inst.Spec.Power == runtimev1alpha1.PowerOff {
+		switch s := inst.Status.State; {
+		case s == "" || s == runtimev1alpha1.InstanceStateTerminated:
+			return nil
+		case inst.Spec.Power == runtimev1alpha1.PowerOff:
 			state = runtimev1alpha1.InstanceStateStopped
+		case s != runtimev1alpha1.InstanceStateRunning && s != runtimev1alpha1.InstanceStatePaused:
+			return nil
 		}
 		return r.setState(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
 	}
@@ -647,9 +649,6 @@ func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.
 	if StandsStill(machine) {
 		state, ready = runtimev1alpha1.InstanceStatePaused, pausedReady(machine)
 	}
-	if state == inst.Status.State {
-		return nil
-	}
 	return r.setState(ctx, inst, state, ready)
 }
 
@@ -657,8 +656,15 @@ func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.
 // it in this pass.
 var errMachineUnread = errors.New("reading the machine")
 
-// setState is setStatus, and has inst show the state for the rest of the pass.
+// setState is setStatus for a state that inst does not show yet, and has inst
+// show it for the rest of the pass. That a machine is stopped is said anew at
+// every generation: central ends an epoch by it, which a stop before the last
+// power-on does not permit.
 func (r *instanceReconciler) setState(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady); state == inst.Status.State &&
+		(state != runtimev1alpha1.InstanceStateStopped || c != nil && c.ObservedGeneration == inst.Generation) {
+		return nil
+	}
 	if err := r.setStatus(ctx, inst, state, ready); err != nil {
 		return err
 	}

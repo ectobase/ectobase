@@ -124,3 +124,10 @@ func (r *Reconciler) showExecution(ctx context.Context, m *computev1alpha1.Machi
 	m.Status.ExecutionEpoch = epoch
 	return nil
 }
+
+// sourceStopped reports whether an assignment's cell reports its machine
+// stopped: Stopped, or Terminated, a VM that died and never runs again on its
+// host.
+func sourceStopped(source *runtimev1alpha1.MachineInstance) bool {
+	return source.Status.State == runtimev1alpha1.InstanceStateStopped || source.Status.State == runtimev1alpha1.InstanceStateTerminated
+}

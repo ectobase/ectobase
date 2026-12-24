@@ -107,6 +107,8 @@ type ending struct {
 	// from the start, without release) giveUp says that they never will.
 	stuck  bool
 	giveUp func(w *world)
+	// deaf has web's guest not stop when it is told to, and giveUp say so then.
+	deaf bool
 	// release is the reason of the release, "" for an end without one, and
 	// fence that of the epoch's Fence, "" for none.
 	release computev1alpha1.MachineReleaseReason
@@ -186,6 +188,10 @@ func (w *world) report(ctx context.Context, inst *runtimev1alpha1.MachineInstanc
 	host := fmt.Sprintf("host-%d", inst.Spec.Epoch)
 	status := runtimeac.MachineInstanceStatus().WithState(state).WithHost(host).
 		WithHostRef(runtimeac.HostReference().WithName(host).WithUID("uid-1"))
+	if state == runtimev1alpha1.InstanceStateStopped {
+		status.WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
+			WithReason(runtimev1alpha1.ReasonReady).WithMessage("machine is Stopped").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
+	}
 	if recovery != "" {
 		status.WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
 			WithReason(recovery).WithMessage("reported by the test").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
@@ -209,7 +215,12 @@ func (w *world) play(ctx context.Context) {
 	GinkgoHelper()
 	insts := w.instances(ctx)
 	if inst := insts[1]; inst != nil && inst.Spec.Power == runtimev1alpha1.PowerOff && inst.Status.State == runtimev1alpha1.InstanceStateRunning {
-		w.report(ctx, inst, runtimev1alpha1.InstanceStateStopped, "")
+		if !w.e.deaf {
+			w.report(ctx, inst, runtimev1alpha1.InstanceStateStopped, "")
+		} else if !w.gaveUp {
+			w.gaveUp = true
+			w.e.giveUp(w)
+		}
 	}
 	if inst := insts[2]; inst != nil && inst.Status.State != runtimev1alpha1.InstanceStateRunning {
 		w.report(ctx, inst, runtimev1alpha1.InstanceStateRunning, "")
@@ -456,6 +467,11 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 			release: computev1alpha1.ReleaseReasonMigration, fence: runtimev1alpha1.FenceReasonHostLost}),
 		Entry("a deletion whose host is lost", ending{class: "crash-manual", deleted: true,
 			start: remove, stuck: true, giveUp: hostLost,
+			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonHostLost}),
+		Entry("a deletion whose host is lost before the guest stopped", ending{class: "crash-manual", deleted: true, deaf: true, stuck: true,
+			start: remove, giveUp: func(w *world) {
+				w.report(ctx, w.instances(ctx)[1], runtimev1alpha1.InstanceStateRunning, runtimev1alpha1.ReasonHostLost)
+			},
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonHostLost}),
 		Entry("a deletion the operator cuts short", ending{class: "crash-recover", deleted: true,
 			start: remove, stuck: true, giveUp: recoverIt,

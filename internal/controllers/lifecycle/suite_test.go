@@ -191,6 +191,16 @@ func placeOn(name string, cc *computev1alpha1.ComputeCell) {
 		client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
 }
 
+// placeAtHome commits the central instance name to atHome, unless it is in a cell.
+func placeAtHome(name string) {
+	GinkgoHelper()
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	if inst.Spec.CellRef == nil {
+		placeOn(name, atHome())
+	}
+}
+
 // atHome is the cell of the current spec's instances that it places on none,
 // with hostRange: a host's addresses are its cell's to fence, and an instance
 // without a cell has none.
@@ -242,11 +252,11 @@ func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfigura
 	if status.Host != nil && *status.Host != "" && status.HostRef == nil {
 		status.WithHostRef(runtimeac.HostReference().WithName(*status.Host).WithUID(types.UID("uid-" + *status.Host)))
 	}
+	if len(status.HostAddresses) > 0 {
+		placeAtHome(name)
+	}
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-	if len(status.HostAddresses) > 0 && inst.Spec.CellRef == nil {
-		placeOn(name, atHome())
-	}
 	obj := runtimeac.MachineInstance(name, ns.Name).WithUID(inst.UID).WithStatus(status)
 	Expect(k8sClient.Status().Apply(ctx, obj, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
 }
@@ -285,6 +295,34 @@ func requestRecoveryFor(name, host, reason string, addrs ...string) {
 // runs reports the central instance name Running on host(2).
 func runs(name string) {
 	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(2)).WithState(runtimev1alpha1.InstanceStateRunning))
+}
+
+// readyNow is Ready=True at the present generation of the central instance name,
+// as a computelet reports a state that it sees now.
+func readyNow(name string) *metav1ac.ConditionApplyConfiguration {
+	GinkgoHelper()
+	inst := &runtimev1alpha1.MachineInstance{}
+	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+	return metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
+		WithReason(runtimev1alpha1.ReasonReady).WithMessage("test").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())
+}
+
+// toldToStop waits until the central instance name is to be off.
+func toldToStop(name string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+		g.Expect(inst.Spec.Power).To(Equal(runtimev1alpha1.PowerOff))
+	}).Should(Succeed())
+}
+
+// stops has the guest of the central instance name, on host(1), stop once it is
+// told to.
+func stops(name string) {
+	GinkgoHelper()
+	toldToStop(name)
+	source(name, func(r *reflection) { r.state = runtimev1alpha1.InstanceStateStopped })
 }
 
 // holdAsBroker puts the broker's finalizer on the central grant obj, as the

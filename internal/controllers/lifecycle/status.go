@@ -72,6 +72,18 @@ func Releasing(epoch int64, reason computev1alpha1.MachineReleaseReason, waits s
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonReleasing, Message: msg}
 }
 
+// Stopping is the Recovery condition of a Machine that is being deleted while
+// the guest of its epoch, on host, is still to stop.
+func Stopping(epoch int64, host string) metav1.Condition {
+	where := ""
+	if host != "" {
+		where = " on host " + host
+	}
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonStopping,
+		Message: fmt.Sprintf("the Machine is being deleted: stopping its guest%s, which its host ends if it does not shut down in time. If the host does not answer, annotate %s=%d to cut it off",
+			where, computev1alpha1.AnnotationRecover, epoch)}
+}
+
 // MemoryDroppedMessage says why a Machine starts anew whatever its class says.
 const MemoryDroppedMessage = "a live migration's target lacks some of its guest's memory or writes, so the Machine starts from its volumes, whatever its recovery policy is"
 

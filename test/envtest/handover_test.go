@@ -107,46 +107,6 @@ var _ = Describe("Volume handover", func() {
 		return uids, err
 	}
 
-	// watch checks invariant at every poll, every 20ms, until the spec ends,
-	// and returns a func that reports the first violation, if any.
-	watch := func(invariant func() error) func() error {
-		var (
-			mu    sync.Mutex
-			first error
-		)
-		wctx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer GinkgoRecover()
-			defer close(done)
-			tick := time.NewTicker(20 * time.Millisecond)
-			defer tick.Stop()
-			for {
-				select {
-				case <-wctx.Done():
-					return
-				case <-tick.C:
-				}
-				if err := invariant(); err != nil {
-					mu.Lock()
-					if first == nil {
-						first = err
-					}
-					mu.Unlock()
-				}
-			}
-		}()
-		DeferCleanup(func() {
-			cancel()
-			<-done
-		})
-		return func() error {
-			mu.Lock()
-			defer mu.Unlock()
-			return first
-		}
-	}
-
 	// singleWriter is the invariant: at most one machine has vol's disk plugged,
 	// not counting one on a lost host whose client the backend has excluded.
 	singleWriter := func(vol *storagev1alpha1.Volume) func() error {
@@ -246,7 +206,7 @@ var _ = Describe("Volume handover", func() {
 		Eventually(holders).WithArguments(vol).Should(Equal([]string{string(a.UID)}))
 		b := newMachine("b", vol.Name)
 		expectInUse(b)
-		violation := watch(singleWriter(vol))
+		violation := watchInvariant(singleWriter(vol))
 
 		By("removing the Volume from the running Machine")
 		Eventually(func(g Gomega) {
@@ -391,7 +351,7 @@ var _ = Describe("Volume handover", func() {
 
 	It("hands a Volume over only once the deleted holder's host has deleted its machine", func() {
 		vol, a, b, hostA, _ := handedOver()
-		violation := watch(func() error {
+		violation := watchInvariant(func() error {
 			if err := singleWriter(vol)(); err != nil {
 				return err
 			}
@@ -440,7 +400,7 @@ var _ = Describe("Volume handover", func() {
 	It("hands the Volume of a deleted Machine whose host is lost over only once that host is fenced", func() {
 		vol, a, b, hostA, clientA := handedOver()
 		fenced := false // only the watch uses it
-		violation := watch(func() error {
+		violation := watchInvariant(func() error {
 			if err := singleWriter(vol)(); err != nil {
 				return err
 			}
@@ -500,7 +460,7 @@ var _ = Describe("Volume handover", func() {
 		By("the lost host coming back, which lets go of what a had")
 		returning := true
 		var mu sync.Mutex
-		disturbed := watch(func() error {
+		disturbed := watchInvariant(func() error {
 			mu.Lock()
 			defer mu.Unlock()
 			if !returning {
@@ -527,3 +487,43 @@ var _ = Describe("Volume handover", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 })
+
+// watchInvariant checks invariant at every poll, every 20ms, until the spec ends,
+// and returns a func that reports the first violation, if any.
+func watchInvariant(invariant func() error) func() error {
+	var (
+		mu    sync.Mutex
+		first error
+	)
+	wctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer GinkgoRecover()
+		defer close(done)
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case <-tick.C:
+			}
+			if err := invariant(); err != nil {
+				mu.Lock()
+				if first == nil {
+					first = err
+				}
+				mu.Unlock()
+			}
+		}
+	}()
+	DeferCleanup(func() {
+		cancel()
+		<-done
+	})
+	return func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		return first
+	}
+}

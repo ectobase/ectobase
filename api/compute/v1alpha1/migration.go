@@ -23,7 +23,8 @@ const (
 	// ReasonRollingBack: a live attempt releases its target.
 	ReasonRollingBack = "RollingBack"
 	// ReasonStopping: an offline attempt stops the source, and then waits until
-	// its host let go of it.
+	// its host let go of it. In Recovery, the Machine is being deleted, and its
+	// guest is to stop before its epoch ends.
 	ReasonStopping = "Stopping"
 	// ReasonSucceeded (True): the Machine runs at the epoch it migrated to.
 	ReasonSucceeded = "Succeeded"

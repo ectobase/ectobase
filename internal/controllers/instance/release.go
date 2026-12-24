@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -66,6 +67,61 @@ func (r *Reconciler) live(ctx context.Context, key client.ObjectKey, uid types.U
 		return nil, nil
 	}
 	return m, nil
+}
+
+// GuestStopped reports whether inst's cell says that its guest has stopped and
+// does not start again: its VM died, or it is off as inst asks for. The word
+// counts only at inst's generation; at an earlier one it may be about the time
+// before a power-on.
+func GuestStopped(inst *runtimev1alpha1.MachineInstance) bool {
+	switch inst.Status.State {
+	case runtimev1alpha1.InstanceStateTerminated:
+		return true
+	case runtimev1alpha1.InstanceStateStopped:
+		c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+		return inst.Spec.Power == runtimev1alpha1.PowerOff && c != nil && c.ObservedGeneration == inst.Generation
+	}
+	return false
+}
+
+// Stops reports whether the guest of m, which is being deleted, is to stop
+// before its epoch ends. inst is the epoch's instance, nil if there is none.
+// Nothing stops, and nothing is waited for:
+//   - without a machine: none was ever reported, or somebody deleted the
+//     instance itself, whose host then ends the machine at once;
+//   - once the guest has stopped;
+//   - when inst's host calls the machine no more: it rejected the instance, or
+//     had its epoch refused;
+//   - while a live migration is in progress, which has the say about the
+//     machine's power on its hosts.
+func Stops(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
+	if inst == nil || !inst.DeletionTimestamp.IsZero() || inst.Status.State == "" || GuestStopped(inst) {
+		return false
+	}
+	if st := m.Status.Migration; computev1alpha1.MigrationActive(st) && st.Mode != computev1alpha1.MigrationModeOffline {
+		return false
+	}
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+	return c == nil || c.Reason != runtimev1alpha1.ReasonSuperseded && c.Reason != runtimev1alpha1.ReasonNoFit
+}
+
+// stop powers off the instance of m, which is being deleted, if its guest is to
+// stop first. Nothing else of the instance changes any more.
+func (r *Reconciler) stop(ctx context.Context, m *computev1alpha1.Machine) error {
+	if m.Status.Epoch == 0 || Delegated(m) {
+		return nil
+	}
+	inst := &runtimev1alpha1.MachineInstance{}
+	found, err := r.lookup(ctx, inst, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, m.Status.Epoch)})
+	if err != nil || !found || !ownedBy(inst, m.UID) || !Stops(m, inst) || inst.Spec.Power == runtimev1alpha1.PowerOff {
+		return err
+	}
+	patch := fmt.Appendf(nil, `{"metadata":{"uid":%q},"spec":{"power":%q}}`, inst.UID, runtimev1alpha1.PowerOff)
+	if err := r.Patch(ctx, inst, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)); err != nil &&
+		!apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		return fmt.Errorf("powering off instance %s of a deleted Machine: %w", inst.Name, err)
+	}
+	return nil
 }
 
 // release deletes every instance and grant of m, whose epoch has ended for
