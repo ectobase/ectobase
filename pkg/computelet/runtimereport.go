@@ -46,7 +46,7 @@ func (h *heartbeat) applyRuntimeReport(ctx context.Context, ready metav1.Conditi
 	}
 	name := runtimev1alpha1.HostProviderStatusName(h.cellUID, h.hostUID, runtimev1alpha1.ProviderMachineRuntime, h.hostUID)
 	spec := runtimeac.HostProviderStatus(name).WithSpec(runtimeac.HostProviderStatusSpec().
-		WithHostRef(runtimeac.HostReference().WithName(h.opts.HostName).WithUID(h.hostUID)).
+		WithHostRef(runtimeac.HostReference().WithName(h.opts.HostName).WithUID(h.hostUID).WithGeneration(h.eps.Generation())).
 		WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderMachineRuntime).WithName(runtimev1alpha1.MachineRuntimeProvider).WithUID(h.hostUID)))
 	if err := h.client.Apply(ctx, spec, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return fmt.Errorf("applying the machine runtime's report: %w", err)

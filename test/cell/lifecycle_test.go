@@ -71,7 +71,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		asg := m.assignment(ctx)
 		Expect(asg.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 		want := record(1)
-		want.HostRef = &runtimev1alpha1.HostReference{Name: h.name, UID: h.uid}
+		want.HostRef = &runtimev1alpha1.HostReference{Name: h.name, UID: h.uid, Generation: testenv.GenerationOf(h.uid)}
 		Expect(asg.Status.Execution).To(Equal(want))
 		Expect(meta.IsStatusConditionTrue(asg.Status.Conditions, runtimev1alpha1.ConditionLocalEpochsAvailable)).To(BeTrue())
 		Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.8"))

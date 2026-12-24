@@ -222,7 +222,7 @@ func TestDeliverPhase(t *testing.T) {
 func TestAssignmentStatus(t *testing.T) {
 	now := metav1.NewTime(time.Unix(1000, 0))
 	host := func(n string) *runtimev1alpha1.HostReference {
-		return &runtimev1alpha1.HostReference{Name: n, UID: types.UID("u-" + n)}
+		return &runtimev1alpha1.HostReference{Name: n, UID: types.UID("u-" + n), Generation: "x"}
 	}
 	cond := func(typ string, status metav1.ConditionStatus, generation int64) metav1.Condition {
 		return metav1.Condition{Type: typ, Status: status, Reason: "R", ObservedGeneration: generation, LastTransitionTime: now}

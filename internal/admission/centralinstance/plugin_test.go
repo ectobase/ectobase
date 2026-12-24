@@ -19,7 +19,7 @@ func TestPlugin(t *testing.T) {
 	unbound := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1"},
 		Spec: runtimeapi.MachineInstanceSpec{TargetHostRef: &runtimeapi.LocalObjectReference{Name: "host-9"}}}
 	bound := unbound.DeepCopy()
-	bound.Spec.HostRef = &runtimeapi.HostReference{Name: "host-1", UID: "host-uid"}
+	bound.Spec.HostRef = &runtimeapi.HostReference{Name: "host-1", UID: "host-uid", Generation: "x"}
 	for _, tt := range []struct {
 		name string
 		op   admission.Operation

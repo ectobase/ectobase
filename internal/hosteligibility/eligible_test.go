@@ -4,6 +4,7 @@
 package hosteligibility_test
 
 import (
+	"cmp"
 	"slices"
 	"testing"
 	"time"
@@ -42,6 +43,12 @@ func TestEligible(t *testing.T) {
 		{"not ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionFalse), lease, live, false, nil},
 		{"no Ready condition", &runtimev1alpha1.Host{}, lease, live, false, nil},
 		{"draining", ready(&runtimev1alpha1.Host{Spec: runtimev1alpha1.HostSpec{Drain: true}}, metav1.ConditionTrue), lease, live, false, nil},
+		{"its generation is over, and it took no other yet", ready(&runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
+			EndedHostGeneration: "x"}}, metav1.ConditionTrue), lease, live, false, nil},
+		{"it is under another than the ended one", ready(&runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
+			EndedHostGeneration: "w"}}, metav1.ConditionTrue), lease, live, true, nil},
+		{"no generation", ready(&runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
+			HostGeneration: &runtimev1alpha1.HostGeneration{}}}, metav1.ConditionTrue), lease, live, false, nil},
 		{"lost", func() *runtimev1alpha1.Host {
 			h := ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue)
 			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: "x"})
@@ -71,6 +78,7 @@ func TestEligible(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.host.UID = "hu"
+			tc.host.Status.HostGeneration = cmp.Or(tc.host.Status.HostGeneration, &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"})
 			if got := hosteligibility.Eligible(tc.host, tc.lease, tc.rec, tc.live, now, cfg); got != tc.want {
 				t.Fatalf("got %v", got)
 			}
@@ -114,6 +122,7 @@ func TestQuarantineNeverShortens(t *testing.T) {
 	}
 	// Declared lost an hour ago under a 3h quarantine: stamped until 2h from now.
 	stamped := runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
+		HostGeneration:  &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"},
 		LostAt:          &metav1.Time{Time: now.Add(-time.Hour)},
 		QuarantineUntil: &metav1.Time{Time: now.Add(2 * time.Hour)},
 	}}

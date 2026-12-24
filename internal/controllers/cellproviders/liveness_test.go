@@ -71,7 +71,7 @@ func newWorld(t *testing.T) *world {
 			w.must(w.c.Create(t.Context(), &runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{Name: w.report(p, host), Labels: p.labels(), Generation: 1},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
-					HostRef:     runtimev1alpha1.HostReference{Name: host, UID: types.UID(host)},
+					HostRef:     runtimev1alpha1.HostReference{Name: host, UID: types.UID(host), Generation: "x"},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: p.Kind, Name: p.Name, UID: types.UID("uid-" + p.Name)},
 				},
 			}))

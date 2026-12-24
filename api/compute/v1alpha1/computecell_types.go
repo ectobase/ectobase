@@ -107,6 +107,9 @@ type CellHost struct {
 	// +optional
 	// +listType=atomic
 	Addresses []string `json:"addresses,omitempty"`
+	// Generation is the host's present one, "" before its computelet took one.
+	// +optional
+	Generation string `json:"generation,omitempty"`
 }
 
 // CellProvider is one provider that applies to a cell.

@@ -67,7 +67,7 @@ var _ = Describe("instance reconciler", func() {
 				Power:      runtimev1alpha1.PowerOn,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small", Resources: resources("1", "1Gi")},
 				CellRef:    &runtimev1alpha1.CellObjectReference{Name: testCell, UID: "cell-uid"},
-				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
+				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid", Generation: "x"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 				Volumes: []runtimev1alpha1.InstanceVolume{
 					{Name: "root", AttachmentName: name + ".root"},

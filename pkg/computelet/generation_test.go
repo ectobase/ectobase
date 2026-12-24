@@ -1,0 +1,101 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package computelet
+
+import (
+	"strings"
+	"testing"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+)
+
+// earlier binds the instance under generation w, while the host of these tests
+// works under x.
+func earlier(i *runtimev1alpha1.MachineInstance) { i.Spec.HostRef.Generation = "w" }
+
+// stateApplied is the last state that the reconciler applied.
+func (h *harness) stateApplied() runtimev1alpha1.InstanceState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var state runtimev1alpha1.InstanceState
+	for _, obj := range h.applied {
+		if inst, ok := obj.(*runtimeac.MachineInstanceApplyConfiguration); ok && inst.Status != nil && inst.Status.State != nil {
+			state = *inst.Status.State
+		}
+	}
+	return state
+}
+
+// TestAnInstanceOfAnotherGenerationIsTerminated: the host starts nothing of it,
+// whatever it should be, and says that it ended, at once. One that is powered
+// off lost nothing (M5 contracts, 13.17).
+func TestAnInstanceOfAnotherGenerationIsTerminated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		power  runtimev1alpha1.Power
+		state  runtimev1alpha1.InstanceState
+		asks   bool
+		exists bool
+	}{
+		"the host restarted":                 {runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateTerminated, true, false},
+		"the host restarted, and it was off": {runtimev1alpha1.PowerOff, runtimev1alpha1.InstanceStateStopped, false, false},
+		"the runtime still has its machine":  {runtimev1alpha1.PowerOn, runtimev1alpha1.InstanceStateTerminated, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(earlier, withVolumes("root"), func(i *runtimev1alpha1.MachineInstance) { i.Spec.Power = tc.power }),
+				boundGrant(withFinalizer), volumeGrant("root", connected))
+			if tc.exists {
+				h.running(t, "root")
+			}
+			h.reconcileOK(t)
+			h.expectCalls(t, map[string]int{attachMethod: 0, stageMethod: 0, createMachine: 0, updatePower: 0})
+			if got := h.stateApplied(); got != tc.state {
+				t.Fatalf("state %s, want %s", got, tc.state)
+			}
+			c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested)
+			if asks := c != nil && *c.Reason == runtimev1alpha1.ReasonTerminated && strings.Contains(*c.Message, "works under generation x"); asks != tc.asks {
+				t.Fatalf("RecoveryRequested %+v, want one: %t", c, tc.asks)
+			}
+		})
+	}
+}
+
+// TestLettingGoNamesTheGenerationOfTheBinding, which the providers gave it
+// under, not the host's present one.
+func TestLettingGoNamesTheGenerationOfTheBinding(t *testing.T) {
+	inst, root := boundInstance(deleting, earlier, withVolumes("root")), volumeGrant("root", connected)
+	h := newHarness(t, inst, root)
+	h.apiserver(t, inst, boundGrant(withFinalizer), root)
+	h.running(t, "root")
+	h.staged(t, inst, root)
+	h.reconcileOK(t)
+	if got := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest).GetHost().GetGeneration(); got != "w" {
+		t.Errorf("Unstage names generation %q, want w", got)
+	}
+	if applied, held := h.volumeFinalizerApplied("web.root"); !applied || held {
+		t.Errorf("web.root was not let go")
+	}
+}
+
+// TestNothingIsAcquiredUnderAnEndedGeneration: the check before every acquiring
+// call reads the Host afresh, so it holds also while the computelet itself still
+// takes the generation for its own.
+func TestNothingIsAcquiredUnderAnEndedGeneration(t *testing.T) {
+	for name, view := range map[string]func(*runtimev1alpha1.Host){
+		"another one":   func(h *runtimev1alpha1.Host) { h.Status.HostGeneration.Name = "y" },
+		"the ended one": func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = "x" },
+		"none":          func(h *runtimev1alpha1.Host) { h.Status.HostGeneration = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
+			h.hostView = view
+			h.reconcileOK(t)
+			h.expectCalls(t, map[string]int{attachMethod: 0, stageMethod: 0, createMachine: 0})
+			if got := h.readyReason(); got != runtimev1alpha1.ReasonAllocationMissing {
+				t.Fatalf("Ready reason %s (%s)", got, h.readyMessage())
+			}
+		})
+	}
+}

@@ -203,11 +203,11 @@ func (d *delegated) run(ctx context.Context, k int64) (*runtimev1alpha1.MachineI
 // bind has the scheduler bind x, reserved before, to host.
 func (d *delegated) bind(ctx context.Context, x *runtimev1alpha1.MachineInstance, host string) error {
 	GinkgoHelper()
-	uid, err := testenv.HostUID(ctx, d.admin, host)
+	ref, err := testenv.HostRef(ctx, d.admin, host)
 	Expect(err).NotTo(HaveOccurred())
 	return d.scheduler.Apply(ctx, runtimeac.MachineInstance(x.Name, d.ns).WithUID(x.UID).WithResourceVersion(x.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid))),
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(ref.UID).WithGeneration(ref.Generation))),
 		client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
 }
 
@@ -311,15 +311,14 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		Expect(d.bind(ctx, x, h)).To(Succeed())
 
 		By("the hostBinding: the execution's own binding, at the next revision")
-		uid, err := testenv.HostUID(ctx, admin, h)
+		host, err := testenv.HostRef(ctx, admin, h)
 		Expect(err).NotTo(HaveOccurred())
-		host := runtimev1alpha1.HostReference{Name: h, UID: uid}
 		binding := func(revision int64, host runtimev1alpha1.HostReference) func(*runtimev1alpha1.VolumeAttachment) {
 			return func(g *runtimev1alpha1.VolumeAttachment) {
 				g.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: revision, HostRef: host, InstanceUID: x.UID, MachineEpoch: 6}
 			}
 		}
-		refused(writeStatus(ctx, d, d.manager, v, binding(1, runtimev1alpha1.HostReference{Name: "other", UID: "u"})), "the execution's own binding")
+		refused(writeStatus(ctx, d, d.manager, v, binding(1, runtimev1alpha1.HostReference{Name: "other", UID: "u", Generation: "x"})), "the execution's own binding")
 		refused(writeStatus(ctx, d, d.pool, v, binding(1, host)), "never its hostBinding")
 		Expect(writeStatus(ctx, d, d.manager, v, binding(1, host))).To(Succeed())
 
@@ -328,7 +327,7 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		refused(d.manager.Create(ctx, d.fence(1)), "is not frozen")
 
 		By("the freeze, with the execution's own host")
-		refused(d.freeze(ctx, d.manager, runtimev1alpha1.HostReference{Name: h, UID: "u"}), "the execution's own spec.hostRef")
+		refused(d.freeze(ctx, d.manager, runtimev1alpha1.HostReference{Name: h, UID: "u", Generation: "x"}), "the execution's own spec.hostRef")
 		Expect(d.freeze(ctx, d.manager, host)).To(Succeed())
 		again, _ := d.grants(1, x)
 		again.Name = "web.e6.disk"
@@ -391,7 +390,7 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		x, _, _ := d.run(ctx, 1)
 		Expect(testenv.Reserve(ctx, admin, x, h)).To(Succeed())
 		Expect(d.bind(ctx, x, h)).To(Succeed())
-		Expect(d.freeze(ctx, d.manager, runtimev1alpha1.HostReference{Name: h, UID: hostObj.UID})).To(Succeed())
+		Expect(d.freeze(ctx, d.manager, runtimev1alpha1.HostReference{Name: h, UID: hostObj.UID, Generation: testenv.GenerationOf(hostObj.UID)})).To(Succeed())
 
 		By("while the host is not Lost")
 		refused(d.manager.Create(ctx, d.fence(1, "10.9.0.1", "10.9.0.2")), "spec.hostAddresses")
@@ -438,9 +437,8 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		x, v, n := d.run(ctx, 1)
 		Expect(testenv.Reserve(ctx, admin, x, h)).To(Succeed())
 		Expect(d.bind(ctx, x, h)).To(Succeed())
-		uid, err := testenv.HostUID(ctx, admin, h)
+		host, err := testenv.HostRef(ctx, admin, h)
 		Expect(err).NotTo(HaveOccurred())
-		host := runtimev1alpha1.HostReference{Name: h, UID: uid}
 		computelet := clientFor(cell.HostConfig(h))
 		everyone := map[string]client.Client{"broker": d.broker, "scheduler": d.scheduler, "ssd": d.pool, "evpn": d.evpn, "computelet": computelet}
 
@@ -527,12 +525,12 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		gone(x)
 		Expect(testenv.Reserve(ctx, admin, x, h)).To(Succeed())
 		Expect(d.bind(ctx, x, h)).To(Succeed())
-		uid, err := testenv.HostUID(ctx, admin, h)
+		ref, err := testenv.HostRef(ctx, admin, h)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(testenv.LabelVolume(ctx, d.scheduler, v, runtimev1alpha1.HostReference{Name: h, UID: uid})).To(Succeed())
+		Expect(testenv.LabelVolume(ctx, d.scheduler, v, ref)).To(Succeed())
 		Expect(d.scheduler.Get(ctx, client.ObjectKeyFromObject(n), n)).To(Succeed())
 		n.Labels[runtimev1alpha1.LabelHost] = h
-		n.SetAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)})
+		n.SetAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(ref.UID)})
 		Expect(d.scheduler.Update(ctx, n)).To(Succeed())
 		for _, g := range []client.Object{v, n} {
 			Expect(computelet.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
@@ -701,7 +699,7 @@ var _ = Describe("a late write of a deposed controller manager", Ordered, func()
 	})
 
 	It("adds no subject to, and does not raise, an epoch its successor froze", func(ctx SpecContext) {
-		host := runtimev1alpha1.HostReference{Name: "h", UID: "h-uid"}
+		host := runtimev1alpha1.HostReference{Name: "h", UID: "h-uid", Generation: "x"}
 		d := deliverDelegated(ctx, cc)
 		d.accepted(ctx)
 		Expect(writeStatus(ctx, d, d.manager, d.asg, func(i *runtimev1alpha1.MachineInstance) {

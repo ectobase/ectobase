@@ -89,7 +89,7 @@ var _ = Describe("hostwatch", func() {
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
+				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid", Generation: "x"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 			},
 		}

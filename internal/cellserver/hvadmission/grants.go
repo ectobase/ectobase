@@ -131,7 +131,7 @@ func hostStatements(host string, old, cur *runtimeapi.VolumeAttachment) ([]strin
 	switch {
 	case len(added)+len(removed) > 0 && !binding.Holds(old):
 		return nil, fmt.Errorf("a host says that it let go only of a grant copy it holds (finalizer %s)", runtimev1alpha1.FinalizerComputelet)
-	case len(added) > 1 || len(added) == 1 && (b == nil || b.HostRef.Name != host || b.HostRef != grantHost(old) || added[0] != runtimev1alpha1.ReleaseStatementKey(b.Revision)):
+	case len(added) > 1 || len(added) == 1 && (b == nil || b.HostRef.Name != host || !b.HostRef.SameHost(grantHost(old)) || added[0] != runtimev1alpha1.ReleaseStatementKey(b.Revision)):
 		return nil, errors.New("a host says that it let go only of its own binding (status.hostBinding)")
 	case b != nil && b.HostRef.Name == host && old.Annotations[runtimev1alpha1.ReleaseStatementKey(b.Revision)] != "" && binding.Holds(cur) && !binding.Holds(old):
 		return nil, errors.New("a host takes no grant copy again that it let go of")

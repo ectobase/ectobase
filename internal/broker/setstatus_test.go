@@ -93,7 +93,7 @@ func TestSetStatusOfACopyWhoseHostIsGone(t *testing.T) {
 	central.Status.HostCapabilities = []string{runtimev1alpha1.HostCapabilityLiveMigration}
 	central.Status.HostMigrationGroup, central.Status.HostDraining = "g1", true
 	central.Status.HostAddresses = []string{"10.0.0.1", "fd00::1"}
-	copied.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "host-uid"}
+	copied.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "host-uid", Generation: "x"}
 
 	var applied []*runtimeac.MachineInstanceApplyConfiguration
 	centralClient := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(central.DeepCopy()).

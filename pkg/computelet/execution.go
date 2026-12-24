@@ -75,7 +75,7 @@ func (r *instanceReconciler) authorizeStart(ctx context.Context, op gatedOp, ins
 		return &gateRefusal{Reason: runtimev1alpha1.ReasonWaitingForAuthorization, Waits: true,
 			Message: fmt.Sprintf("%s is not made: ", op) + fmt.Sprintf(format, args...)}
 	}
-	host := &corev1alpha1.HostIncarnation{Name: r.host, Uid: string(current)}
+	host := &corev1alpha1.HostIncarnation{Name: r.host, Uid: string(current), Generation: inst.Spec.HostRef.Generation}
 	persistent := 0
 	for _, v := range inst.Spec.Volumes {
 		if v.AttachmentName == "" {

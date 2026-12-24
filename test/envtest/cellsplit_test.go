@@ -231,7 +231,7 @@ func startSplitCell(ctx context.Context, failoverCell string, hostNames []string
 
 	By("a filler instance bound to " + hostNames[1] + ": the cell has exactly one free slot, on " + hostNames[0])
 	filler := failoverInstance("failover-filler", "filler", failoverCell)
-	filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid"}
+	filler.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostNames[1], UID: "host-uid", Generation: "x"}
 	filler.Labels[runtimev1alpha1.LabelHost] = hostNames[1]
 	Expect(testenv.CreateBound(ctx, admin, filler)).To(Succeed())
 	return cellEnv, admin

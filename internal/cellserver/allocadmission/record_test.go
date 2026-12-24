@@ -116,7 +116,7 @@ func testHost() *runtimeapi.Host {
 		ObjectMeta: metav1.ObjectMeta{Name: "h1", UID: "hu1", ResourceVersion: "100"},
 		Spec: runtimeapi.HostSpec{Resources: corev1.ResourceList{
 			corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
-		Status: runtimeapi.HostStatus{NetworkPlugins: []runtimeapi.NetworkPlugin{{Name: "evpn", Capacity: 2, Ready: true}, {Name: "sriov", Unlimited: true, Ready: true}, {Name: "out", Capacity: 9}}},
+		Status: runtimeapi.HostStatus{HostGeneration: &runtimeapi.HostGeneration{Name: "x", BootID: "boot-1"}, NetworkPlugins: []runtimeapi.NetworkPlugin{{Name: "evpn", Capacity: 2, Ready: true}, {Name: "sriov", Unlimited: true, Ready: true}, {Name: "out", Capacity: 9}}},
 	}
 }
 
@@ -159,7 +159,7 @@ func boundInstance(n, host string, uid types.UID) *runtimeapi.MachineInstance {
 			Interfaces: []runtimeapi.InstanceInterface{{Name: "eth0", AttachmentName: "web" + n + ".e1.eth0"}}},
 	}
 	if host != "" {
-		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: uid}
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: uid, Generation: "x"}
 		i.Labels[runtimeapi.LabelHost] = host
 	}
 	return i

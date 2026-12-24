@@ -31,13 +31,14 @@ import (
 // host has, and may yet: it stays held.
 var errBindingPending = errors.New("the grant copy does not show its binding to this host yet")
 
-// boundHere is the revision of va's binding to host, as the copy shows it, or 0.
+// boundHere is the revision of va's binding to host, of whatever generation, as
+// the copy shows it, or 0.
 func boundHere(va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostIncarnation) int64 {
 	here := runtimev1alpha1.HostReference{Name: host.GetName(), UID: types.UID(host.GetUid())}
-	if b := va.Status.HostBinding; b != nil && b.HostRef == here {
+	if b := va.Status.HostBinding; b != nil && b.HostRef.SameHost(here) {
 		return b.Revision
 	}
-	if a := va.Status.Authorization; a != nil && a.HostRef == here {
+	if a := va.Status.Authorization; a != nil && a.HostRef.SameHost(here) {
 		return a.BindingRevision
 	}
 	return 0
@@ -202,7 +203,7 @@ func (r *instanceReconciler) letGoMigrated(ctx context.Context, inst *runtimev1a
 		}
 		if host == nil {
 			var err error
-			if host, err = r.incarnation(ctx); err != nil {
+			if host, err = r.incarnation(ctx, inst.Spec.HostRef.Generation); err != nil {
 				return err
 			}
 		}

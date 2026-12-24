@@ -252,7 +252,7 @@ func TestVolumeGrantReleaseStatements(t *testing.T) {
 		g := volGrant(owner)
 		g.Finalizers = []string{fin}
 		g.Annotations = map[string]string{runtimev1alpha1.AnnotationHostUID: "host-uid"}
-		ref := runtimeapi.HostReference{Name: "a", UID: "host-uid"}
+		ref := runtimeapi.HostReference{Name: "a", UID: "host-uid", Generation: "x"}
 		g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: ref, Revision: 2}
 		g.Status.Authorization = &runtimeapi.VolumeAuthorization{HostRef: ref, BindingRevision: 2}
 		for _, rev := range statements {
@@ -262,7 +262,7 @@ func TestVolumeGrantReleaseStatements(t *testing.T) {
 	}
 	unheld := func(g *runtimeapi.VolumeAttachment) *runtimeapi.VolumeAttachment { g.Finalizers = nil; return g }
 	of := func(g *runtimeapi.VolumeAttachment, host, uid string) *runtimeapi.VolumeAttachment {
-		g.Status.HostBinding.HostRef = runtimeapi.HostReference{Name: host, UID: types.UID(uid)}
+		g.Status.HostBinding.HostRef = runtimeapi.HostReference{Name: host, UID: types.UID(uid), Generation: "x"}
 		return g
 	}
 	say := func(rev int64, text string) func(*runtimeapi.VolumeAttachment) {

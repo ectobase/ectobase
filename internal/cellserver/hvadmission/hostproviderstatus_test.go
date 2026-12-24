@@ -22,7 +22,7 @@ func runtimeReport(host string, uid types.UID) *runtimeapi.HostProviderStatus {
 	return &runtimeapi.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName("cell-uid", uid, runtimeapi.ProviderMachineRuntime, uid)},
 		Spec: runtimeapi.HostProviderStatusSpec{
-			HostRef:     runtimeapi.HostReference{Name: host, UID: uid},
+			HostRef:     runtimeapi.HostReference{Name: host, UID: uid, Generation: "x"},
 			ProviderRef: runtimeapi.ProviderReference{Kind: runtimeapi.ProviderMachineRuntime, Name: "ch", UID: uid},
 		},
 		Status: runtimeapi.HostProviderStatusStatus{ObservedHostUID: uid},

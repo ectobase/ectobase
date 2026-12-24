@@ -822,7 +822,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 		volumePromotes = append(volumePromotes, volumePromote{name: v.Name, via: p, req: req})
 	}
 	// Every host-scoped request names this host's incarnation.
-	host, err := r.incarnation(ctx)
+	host, err := r.incarnation(ctx, inst.Spec.HostRef.Generation)
 	if err != nil {
 		return err
 	}

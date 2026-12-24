@@ -63,7 +63,7 @@ var _ = Describe("the report reflector", func() {
 		report := &runtimev1alpha1.HostProviderStatus{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runtimev1alpha1.LabelCell: servedCell}},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
-				HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host},
+				HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host, Generation: "x"},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: poolObj.Name, UID: poolObj.UID},
 			},
 		}
@@ -220,7 +220,7 @@ var _ = Describe("the report reflector", func() {
 		runtimeReport := &runtimev1alpha1.HostProviderStatus{
 			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, runtimev1alpha1.ProviderMachineRuntime, host)},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
-				HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host},
+				HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host, Generation: "x"},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: "fake", UID: host},
 			},
 		}

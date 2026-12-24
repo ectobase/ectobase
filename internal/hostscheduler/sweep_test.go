@@ -36,7 +36,7 @@ func sweepInstance(name string, mutate ...func(*runtimev1alpha1.MachineInstance)
 		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: name, UID: types.UID("m-" + name)}, Epoch: 1,
 			Class:      runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
-			HostRef:    &runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}},
+			HostRef:    &runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}},
 	}
 	for _, m := range mutate {
 		m(&inst)

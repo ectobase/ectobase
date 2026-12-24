@@ -187,7 +187,7 @@ func validMachineInstance() *MachineInstance {
 			Role:       RoleActive,
 			Power:      PowerOn,
 			Class:      InstanceClass{Name: "small"},
-			HostRef:    &HostReference{Name: "host-1", UID: "h-uid"},
+			HostRef:    &HostReference{Name: "host-1", UID: "h-uid", Generation: "x"},
 		},
 		Status: MachineInstanceStatus{Host: "host-1", State: InstanceStateRunning},
 	}
@@ -315,7 +315,7 @@ func TestValidateMachineInstance(t *testing.T) {
 				i.Status.HostCapabilities = []string{HostCapabilityLiveMigration}
 				i.Status.HostMigrationGroup = "rack-a"
 				i.Status.HostDraining = true
-				i.Status.HostRef = &HostReference{Name: "host-1", UID: "h1"}
+				i.Status.HostRef = &HostReference{Name: "host-1", UID: "h1", Generation: "x"}
 				i.Status.HostAddresses = []string{"10.0.0.1", "fd00:10::1"}
 			},
 		},

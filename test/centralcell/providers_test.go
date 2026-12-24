@@ -77,7 +77,7 @@ var _ = Describe("central provider reports", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", types.UID(host), runtimev1alpha1.ProviderVolumePool, "pool-uid"),
 					Labels: map[string]string{runtimev1alpha1.LabelCell: cell}},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
-					HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: types.UID(host)},
+					HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: types.UID(host), Generation: "x"},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph", UID: "pool-uid"},
 				},
 			}

@@ -250,7 +250,7 @@ func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine
 // a host is bound to it, and one with addresses of its host is in a cell.
 func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
 	if status.Host != nil && *status.Host != "" && status.HostRef == nil {
-		status.WithHostRef(runtimeac.HostReference().WithName(*status.Host).WithUID(types.UID("uid-" + *status.Host)))
+		status.WithHostRef(runtimeac.HostReference().WithName(*status.Host).WithUID(types.UID("uid-" + *status.Host)).WithGeneration("x"))
 	}
 	if len(status.HostAddresses) > 0 {
 		placeAtHome(name)

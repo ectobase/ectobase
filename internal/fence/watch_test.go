@@ -407,7 +407,7 @@ func TestSendAfterStopSendsNothing(t *testing.T) {
 func instance(name string, uid types.UID, host string) *runtimeapi.MachineInstance {
 	i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, UID: uid}}
 	if host != "" {
-		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: "host-uid"}
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: "host-uid", Generation: "x"}
 	}
 	return i
 }

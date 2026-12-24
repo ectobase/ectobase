@@ -226,7 +226,7 @@ func GrantStatus(va *runtimev1alpha1.VolumeAttachment, phase runtimev1alpha1.Gra
 	if a := facts.authorization.granted; a != nil {
 		status.WithAuthorization(runtimeac.VolumeAuthorization().
 			WithBindingRevision(a.BindingRevision).
-			WithHostRef(runtimeac.HostReference().WithName(a.HostRef.Name).WithUID(a.HostRef.UID)).
+			WithHostRef(runtimeac.HostReference().WithName(a.HostRef.Name).WithUID(a.HostRef.UID).WithGeneration(a.HostRef.Generation)).
 			WithCredential(a.Credential...))
 	}
 	for _, c := range []*metav1.Condition{facts.authorization.condition, facts.delegated} {

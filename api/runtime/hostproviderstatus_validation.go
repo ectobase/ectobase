@@ -60,12 +60,14 @@ func (o *HostProviderStatus) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update): spec.hostRef and spec.providerRef are immutable.
+// status update): spec.hostRef, but for the host's generation, and
+// spec.providerRef are immutable. A new generation is a new spec, so that the
+// last assessment is out of date.
 func (o *HostProviderStatus) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateHostProviderStatus(o)
 	if prev, ok := old.(*HostProviderStatus); ok {
 		spec := field.NewPath("spec")
-		if o.Spec.HostRef != prev.Spec.HostRef {
+		if !o.Spec.HostRef.SameHost(prev.Spec.HostRef) {
 			errs = append(errs, field.Forbidden(spec.Child("hostRef"), "is immutable: a new Host incarnation gets a new report"))
 		}
 		if o.Spec.ProviderRef != prev.Spec.ProviderRef {
@@ -90,6 +92,7 @@ func validateHostProviderStatus(o *HostProviderStatus) field.ErrorList {
 	host, provider := spec.Child("hostRef"), spec.Child("providerRef")
 	errs = append(errs, validateHostName(o.Spec.HostRef.Name, host.Child("name"))...)
 	errs = append(errs, validateNameUID(o.Spec.HostRef.UID, host.Child("uid"), "the Host incarnation")...)
+	errs = append(errs, validateGenerationName(o.Spec.HostRef.Generation, host.Child("generation"))...)
 	if !slices.Contains(ProviderKinds, o.Spec.ProviderRef.Kind) {
 		errs = append(errs, field.NotSupported(provider.Child("kind"), o.Spec.ProviderRef.Kind, ProviderKinds))
 	}

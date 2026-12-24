@@ -183,7 +183,7 @@ func hostRefOf(i *runtimeapi.MachineInstance) runtimeapi.HostReference {
 }
 
 // grantHost is the Host incarnation a grant copy's host label and host-uid
-// annotation name.
+// annotation name, without a generation: that is its instance's.
 func grantHost(g metav1.Object) runtimeapi.HostReference {
 	return runtimeapi.HostReference{Name: g.GetLabels()[runtimev1alpha1.LabelHost],
 		UID: types.UID(g.GetAnnotations()[runtimev1alpha1.AnnotationHostUID])}

@@ -31,7 +31,7 @@ func report(host string) *runtimev1alpha1.HostProviderStatus {
 	return &runtimev1alpha1.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: host + ".volumepool.pool-a", Labels: map[string]string{"p": "a"}, Generation: 1},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{
-			HostRef:     runtimev1alpha1.HostReference{Name: "h-" + host, UID: types.UID(host)},
+			HostRef:     runtimev1alpha1.HostReference{Name: "h-" + host, UID: types.UID(host), Generation: "x"},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: "pool-a"}},
 	}
 }

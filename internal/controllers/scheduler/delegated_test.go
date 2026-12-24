@@ -30,7 +30,7 @@ func TestCentralPlacesNoMoreBesideADelegatedMachine(t *testing.T) {
 			i.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "central-web"}
 		}
 		if host != "" {
-			i.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"}
+			i.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid", Generation: "x"}
 		}
 		return i
 	}

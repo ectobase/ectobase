@@ -44,10 +44,19 @@ type MachineReference struct {
 // HostReference names a Host incarnation: its name and the UID it had when
 // the cell scheduler bound to it. A Host recreated under the same name is
 // another incarnation (cell allocation and fencing design §4.14).
+//
+// Generation is the host's generation (Host status.hostGeneration.name) that the
+// binding is of: what was given for the binding is over with it, also while the
+// Host lives on under another one. It never changes in a binding.
 type HostReference struct {
-	Name string    `json:"name"`
-	UID  types.UID `json:"uid"`
+	Name       string    `json:"name"`
+	UID        types.UID `json:"uid"`
+	Generation string    `json:"generation"`
 }
+
+// SameHost reports whether both name one Host incarnation, of whatever
+// generations.
+func (r HostReference) SameHost(o HostReference) bool { return r.Name == o.Name && r.UID == o.UID }
 
 // StorageProviderReference names the VolumePool serving a volume grant, by
 // name and UID: a pool recreated under the name is another provider.

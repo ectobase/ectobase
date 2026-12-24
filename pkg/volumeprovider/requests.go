@@ -213,7 +213,7 @@ func AuthorizeHostRequest(va *runtimev1alpha1.VolumeAttachment, addresses []stri
 		Epoch:           pub.GetEpoch(),
 		Mode:            pub.GetMode(),
 		ReadOnly:        pub.GetReadOnly(),
-		Host:            &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)},
+		Host:            &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID), Generation: b.HostRef.Generation},
 		Addresses:       addresses,
 		CellUid:         string(va.Spec.CellRef.UID),
 		InstanceUid:     string(b.InstanceUID),
@@ -301,5 +301,5 @@ func PromoteRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alpha
 		return nil, fmt.Errorf("%w: volume attachment %s is bound to no host", computelet.ErrInvalid, va.Name)
 	}
 	return &volumeruntimev1alpha1.PromoteRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch,
-		Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, BindingRevision: b.Revision}, nil
+		Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID), Generation: b.HostRef.Generation}, BindingRevision: b.Revision}, nil
 }

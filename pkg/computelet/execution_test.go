@@ -40,7 +40,7 @@ func anExecution(inst *runtimev1alpha1.MachineInstance) {
 
 // itsBinding is what the cell records of the execution's binding to testHost.
 func itsBinding(revision int64) *runtimev1alpha1.HostBinding {
-	return &runtimev1alpha1.HostBinding{Revision: revision, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID},
+	return &runtimev1alpha1.HostBinding{Revision: revision, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: "x"},
 		InstanceUID: "pool-web", MachineEpoch: 6}
 }
 
@@ -61,7 +61,7 @@ func itsVolume(va *runtimev1alpha1.VolumeAttachment) {
 	va.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "ci-web", GrantUID: types.UID("g-" + va.Spec.Volume)}
 	va.Status.HostBinding = itsBinding(2)
 	va.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 2,
-		HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID}, Credential: []byte("credential-of-web-" + va.Spec.Volume)}
+		HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: "x"}, Credential: []byte("credential-of-web-" + va.Spec.Volume)}
 }
 
 // newExecution is a harness with the execution and its grants, in a cell
@@ -372,7 +372,7 @@ func TestAnExecutionsGrantIsNotLetGoPastItsBinding(t *testing.T) {
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	host := &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID}
+	host := &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: "x"}
 	unbound := func(va *runtimev1alpha1.VolumeAttachment) { va.Status.HostBinding, va.Status.Authorization = nil, nil }
 	for _, bindsFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "bound meanwhile", false: "let go first"}[bindsFirst], func(t *testing.T) {

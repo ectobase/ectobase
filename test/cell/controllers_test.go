@@ -70,7 +70,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 		Expect(scheduler.Apply(ctx, runtimeac.MachineInstance(name, ns).WithUID(inst.UID).WithResourceVersion(inst.ResourceVersion).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(h.UID))),
+			WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(h.UID).WithGeneration(testenv.GenerationOf(h.UID)))),
 			client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)).To(Succeed())
 		Expect(scheduler.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns).WithUID(na.UID).
 			WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
@@ -102,7 +102,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 			Labels: map[string]string{runtimev1alpha1.LabelHost: h}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web"}, Epoch: 1,
 				Role: runtimev1alpha1.RoleActive, Class: runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef: &runtimev1alpha1.HostReference{Name: h, UID: "host-uid"}}}
+				HostRef: &runtimev1alpha1.HostReference{Name: h, UID: "host-uid", Generation: "x"}}}
 		err := broker.Create(ctx, bound, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler))
 		Expect(refusedByAdmission(err)).To(BeTrue(), "a bound copy: %v", err)
 		Expect(err.Error()).To(ContainSubstring("unbound"))
@@ -179,7 +179,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 			}
 			return scheduler.Apply(ctx, runtimeac.MachineInstance(inst.Name, ns).WithUID(inst.UID).
 				WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-				WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid))),
+				WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid).WithGeneration(testenv.GenerationOf(uid)))),
 				client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
 		}
 		for _, host := range []string{"h-" + uuidShort(), lost} {

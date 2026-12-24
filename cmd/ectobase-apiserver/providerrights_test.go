@@ -145,7 +145,7 @@ var _ = Describe("provider rights", func() {
 			r := &runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, kind, of.GetUID()), Labels: map[string]string{label: of.GetName()}},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
-					HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: host},
+					HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: host, Generation: "x"},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: of.GetName(), UID: of.GetUID()},
 				},
 			}

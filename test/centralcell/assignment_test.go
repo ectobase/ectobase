@@ -132,7 +132,7 @@ var _ = Describe("the cell assignment", func() {
 		instB := placed(ctx, b, uniq("web"))
 		vb := volumeGrant(ctx, instB, uniq("va"))
 		const secret = "cephx-key-of-b"
-		vb.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid"}, InstanceUID: instB.UID, MachineEpoch: 1}
+		vb.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}, InstanceUID: instB.UID, MachineEpoch: 1}
 		vb.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: vb.Status.HostBinding.HostRef, Credential: []byte(secret)}
 		meta.SetStatusCondition(&vb.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Published"})
 		Expect(central.Status().Update(ctx, vb)).To(Succeed())
@@ -190,7 +190,7 @@ var _ = Describe("the cell assignment", func() {
 		record := func(c *cellFixture, revision int64, host string, uid types.UID) error {
 			return c.C.Status().Apply(ctx, runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithStatus(
 				runtimeac.VolumeAttachmentStatus().WithHostBinding(runtimeac.HostBinding().WithRevision(revision).
-					WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid)).WithInstanceUID(inst.UID).WithMachineEpoch(1))),
+					WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid).WithGeneration("x")).WithInstanceUID(inst.UID).WithMachineEpoch(1))),
 				client.FieldOwner(broker.FieldManager), client.ForceOwnership)
 		}
 		own := func(c *cellFixture, host string) types.UID { return types.UID(host + "-of-" + c.Name) }
@@ -203,7 +203,7 @@ var _ = Describe("the cell assignment", func() {
 				return
 			}
 			Expect(got.Status.HostBinding.Revision).To(Equal(revision))
-			Expect(got.Status.HostBinding.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: host, UID: own(a, host)}))
+			Expect(got.Status.HostBinding.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: host, UID: own(a, host), Generation: "x"}))
 		}
 
 		By("another cell's principal, and a host the cell does not list")
@@ -227,10 +227,10 @@ var _ = Describe("the cell assignment", func() {
 
 		By("the authorization is the provider's alone")
 		err := a.C.Status().Apply(ctx, runtimeac.VolumeAttachment(g.Name, g.Namespace).WithUID(g.UID).WithStatus(runtimeac.VolumeAttachmentStatus().
-			WithHostBinding(runtimeac.HostBinding().WithRevision(2).WithHostRef(runtimeac.HostReference().WithName("h2").WithUID(own(a, "h2"))).
+			WithHostBinding(runtimeac.HostBinding().WithRevision(2).WithHostRef(runtimeac.HostReference().WithName("h2").WithUID(own(a, "h2")).WithGeneration("x")).
 				WithInstanceUID(inst.UID).WithMachineEpoch(1)).
 			WithAuthorization(runtimeac.VolumeAuthorization().WithBindingRevision(2).WithCredential([]byte("forged-credential")...).
-				WithHostRef(runtimeac.HostReference().WithName("h2").WithUID(own(a, "h2"))))),
+				WithHostRef(runtimeac.HostReference().WithName("h2").WithUID(own(a, "h2")).WithGeneration("x")))),
 			client.FieldOwner(broker.FieldManager), client.ForceOwnership)
 		Expect(refused(err)).To(BeTrue(), "a cell's own authorization: %v", err)
 	})

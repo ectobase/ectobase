@@ -17,7 +17,7 @@ import (
 
 var (
 	cellA     = &CellObjectReference{Name: "cell-a", UID: "c1"}
-	hostOne   = HostReference{Name: "host-1", UID: "h1"}
+	hostOne   = HostReference{Name: "host-1", UID: "h1", Generation: "x"}
 	machineIn = MachineReference{Name: "web", UID: "m-uid"}
 )
 

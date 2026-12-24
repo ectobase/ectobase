@@ -37,7 +37,8 @@ import (
 type hostOpt func(*runtimev1alpha1.Host)
 
 func host(name string, opts ...hostOpt) runtimev1alpha1.Host {
-	h := runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: map[string]string{}}}
+	h := runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name), Labels: map[string]string{}},
+		Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"}}}
 	for _, o := range opts {
 		o(&h)
 	}
@@ -690,7 +691,7 @@ func TestLeaseOfAnotherIncarnation(t *testing.T) {
 }
 
 // TestReportNamesItsIncarnations (design §4.26): the report carries the
-// cell's Host incarnations, sorted by name, with their storage-network
+// cell's Host incarnations, sorted by name, with their generation and storage-network
 // addresses, and a changed incarnation is written at once.
 func TestReportNamesItsIncarnations(t *testing.T) {
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
@@ -699,12 +700,12 @@ func TestReportNamesItsIncarnations(t *testing.T) {
 	h1.Status.Addresses = []string{"192.0.2.1"}
 	live := func(*coordinationv1.Lease) bool { return true }
 	r := broker.Report([]runtimev1alpha1.Host{h2, h1}, map[string]*coordinationv1.Lease{}, nil, live, now, nil, true, allLive)
-	want := []computev1alpha1.CellHost{{Name: "h1", UID: "u1", Addresses: []string{"192.0.2.1"}}, {Name: "h2", UID: "u2"}}
+	want := []computev1alpha1.CellHost{{Name: "h1", UID: "u1", Generation: "x", Addresses: []string{"192.0.2.1"}}, {Name: "h2", UID: "u2", Generation: "x"}}
 	if !reflect.DeepEqual(r.Incarnations, want) {
 		t.Fatalf("incarnations %+v, want %+v", r.Incarnations, want)
 	}
 	replaced := r
-	replaced.Incarnations = []computev1alpha1.CellHost{{Name: "h1", UID: "u1-again"}, {Name: "h2", UID: "u2"}}
+	replaced.Incarnations = []computev1alpha1.CellHost{{Name: "h1", UID: "u1-again", Generation: "x"}, {Name: "h2", UID: "u2", Generation: "x"}}
 	c := broker.Cadence{Interval: time.Hour, Cell: "cell-a"}
 	if !c.Due(r, replaced, broker.DefaultHealthMinSpacing) {
 		t.Fatal("a host replaced is a meaningful change")

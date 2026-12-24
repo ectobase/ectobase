@@ -30,7 +30,7 @@ func TestBroker(t *testing.T) {
 		// Creates: unbound instance copies, grant copies without the host label.
 		{"create an unbound instance copy", create(broker, inst), true},
 		{"create with spec.hostRef", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {
-			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "host-uid"}
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "host-uid", Generation: "x"}
 		})), false},
 		{"create with the host label", create(broker, with(inst, func(i *runtimeapi.MachineInstance) { i.Labels[runtimev1alpha1.LabelHost] = "a" })), false},
 		{"create with the rejected-hosts annotation", create(broker, with(inst, func(i *runtimeapi.MachineInstance) {
@@ -112,7 +112,7 @@ func TestBroker(t *testing.T) {
 			g.Status.Context = []byte("rotated")
 		}), volGrant("a")), true},
 		{"a VolumeAttachment's status.hostBinding, which central shows", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
-			g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a"}, Revision: 1}
+			g.Status.HostBinding = &runtimeapi.HostBinding{HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}, Revision: 1}
 		}), volGrant("a")), true},
 		{"a VolumeAttachment's status.handover and promotedEpoch, which central shows", update(broker, "status", with(volGrant("a"), func(g *runtimeapi.VolumeAttachment) {
 			g.Status.Handover, g.Status.PromotedEpoch = &runtimeapi.VolumeHandover{Source: runtimeapi.HandoverReleased}, 1

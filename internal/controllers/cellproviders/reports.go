@@ -32,12 +32,15 @@ const ReportFieldManager = "ectobase-provider-reports"
 // HostProviderStatusName, with the UID of the ComputeCell as central has it, labelled with the cell's name, by which the cell
 // reads them, and with the provider (a pool's
 // storage.ectobase.dev/volume-pool, a plugin's runtime.ectobase.dev/provider),
-// by which the provider selects them, with the host's addresses. A cell's broker creates nothing in
+// by which the provider selects them, with the host's generation and addresses. A cell's broker creates nothing in
 // central: central makes its reports, from its own ComputeCell only, so a
 // cell names no other cell's host or provider.
 func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStatus {
 	var out []runtimev1alpha1.HostProviderStatus
 	for _, h := range cc.Status.Hosts {
+		if h.Generation == "" {
+			continue // nothing runs there before its computelet took one
+		}
 		for _, p := range cc.Status.Providers {
 			kind := runtimev1alpha1.ProviderKind(p.Kind)
 			labels := map[string]string{runtimev1alpha1.LabelCell: cc.Name}
@@ -53,7 +56,7 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 					Labels: labels,
 				},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
-					HostRef:     runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID},
+					HostRef:     runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: h.Generation},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: p.Name, UID: p.UID},
 					Addresses:   slices.Clone(h.Addresses),
 				},
@@ -64,7 +67,7 @@ func Reports(cc *computev1alpha1.ComputeCell) []runtimev1alpha1.HostProviderStat
 }
 
 // ReportReconciler keeps each cell's central reports: it creates the
-// missing ones, keeps their addresses, and deletes those of a host
+// missing ones, keeps their host's generation and addresses, and deletes those of a host
 // incarnation or provider the cell no longer lists. It never writes a
 // report's status, which is its provider's, nor its livenessEpoch, which is
 // the LivenessReconciler's.
@@ -99,8 +102,8 @@ func (r *ReportReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			if err := r.Create(ctx, w, client.FieldOwner(ReportFieldManager)); client.IgnoreAlreadyExists(err) != nil {
 				return ctrl.Result{}, fmt.Errorf("creating report %s: %w", w.Name, err)
 			}
-		case !equality.Semantic.DeepEqual(cur.Spec.Addresses, w.Spec.Addresses):
-			cur.Spec.Addresses = w.Spec.Addresses
+		case cur.Spec.HostRef != w.Spec.HostRef || !equality.Semantic.DeepEqual(cur.Spec.Addresses, w.Spec.Addresses):
+			cur.Spec.HostRef, cur.Spec.Addresses = w.Spec.HostRef, w.Spec.Addresses
 			if err := r.Update(ctx, cur, client.FieldOwner(ReportFieldManager)); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("updating report %s: %w", w.Name, err)
 			}

@@ -17,7 +17,7 @@ import (
 func validReport() *HostProviderStatus {
 	r := &HostProviderStatus{
 		Spec: HostProviderStatusSpec{
-			HostRef:     HostReference{Name: "host-1", UID: "u-1"},
+			HostRef:     HostReference{Name: "host-1", UID: "u-1", Generation: "x"},
 			ProviderRef: ProviderReference{Kind: ProviderVolumePool, Name: "ceph-a", UID: "pool-uid"},
 			Addresses:   []string{"192.0.2.1", "2001:db8::1"},
 		},

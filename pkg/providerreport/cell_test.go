@@ -87,7 +87,7 @@ func cellReporter(t *testing.T, held func() bool, reports ...client.Object) (*Re
 
 func copyOf(provider, host, uid string, addresses ...string) *runtimev1alpha1.HostProviderStatus {
 	return &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: provider + "." + host + "." + uid, UID: types.UID(provider + host + uid)},
-		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: host, UID: types.UID(host + "-uid")},
+		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: host, UID: types.UID(host + "-uid"), Generation: "x"},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: provider, UID: types.UID(uid)}, Addresses: addresses}}
 }
 

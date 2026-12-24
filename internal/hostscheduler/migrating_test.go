@@ -80,7 +80,7 @@ var _ = Describe("host scheduler and migration", func() {
 		}
 		if host != "" {
 			inst.Labels[runtimev1alpha1.LabelHost] = host
-			inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"}
+			inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: "host-uid", Generation: "x"}
 		}
 		if mutate != nil {
 			mutate(inst)

@@ -158,7 +158,7 @@ func instance() *runtimeapi.MachineInstance {
 // bound is instance() bound to h by the cell scheduler.
 func bound(h string) *runtimeapi.MachineInstance {
 	i := instance()
-	i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: types.UID("h-" + h)}
+	i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: types.UID("h-" + h), Generation: "x"}
 	i.Labels[runtimev1alpha1.LabelHost] = h
 	return i
 }

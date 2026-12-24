@@ -18,6 +18,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostlease"
+	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
 // EnsureInstance returns the UID of the instance namespace/name on central,
@@ -67,18 +68,18 @@ func EnsureInstance(ctx context.Context, c client.Client, namespace, name string
 // later, takes its slot by a NIC grow (CreateGrant). A Host that does not
 // exist is bound to without a reservation, for the cell to judge.
 func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
-	uid, err := HostUID(ctx, c, host)
+	ref, err := HostRef(ctx, c, host)
 	if err != nil {
 		return err
 	}
-	if absent(uid) {
-		return bindUnreserved(ctx, c, inst, host, uid)
+	if absent(ref.UID) {
+		return bindUnreserved(ctx, c, inst, ref)
 	}
 	later, err := withoutUngranted(ctx, c, inst)
 	if err != nil {
 		return err
 	}
-	if err := reserveAndBind(ctx, c, inst, host, uid, func(i *runtimev1alpha1.MachineInstance) {
+	if err := reserveAndBind(ctx, c, inst, ref, func(i *runtimev1alpha1.MachineInstance) {
 		i.Spec.Interfaces = append(i.Spec.Interfaces, later...)
 	}); err != nil {
 		return err
@@ -86,24 +87,24 @@ func Bind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineIns
 	return confirm(ctx, c, inst, host)
 }
 
-// reserveAndBind reserves inst on host (Reserve) and binds it to {host, uid}
+// reserveAndBind reserves inst on ref's host (Reserve) and binds it to ref
 // at the reserved revision, with bind's further changes, again from the
 // reservation while another writer changed inst in between (its revision
 // moved past the reservation's).
-func reserveAndBind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string, uid types.UID,
+func reserveAndBind(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, ref runtimev1alpha1.HostReference,
 	bind func(*runtimev1alpha1.MachineInstance)) error {
 	return retry(ctx, func(ctx context.Context) error {
-		if err := Reserve(ctx, c, inst, host); err != nil {
-			return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, host, err)
+		if err := Reserve(ctx, c, inst, ref.Name); err != nil {
+			return fmt.Errorf("reserving instance %s/%s on host %s: %w", inst.Namespace, inst.Name, ref.Name, err)
 		}
 		if inst.Labels == nil {
 			inst.Labels = map[string]string{}
 		}
-		inst.Labels[runtimev1alpha1.LabelHost] = host
-		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
+		inst.Labels[runtimev1alpha1.LabelHost] = ref.Name
+		inst.Spec.HostRef = &ref
 		bind(inst)
 		if err := c.Update(ctx, inst); err != nil {
-			return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+			return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, ref.Name, err)
 		}
 		return nil
 	})
@@ -113,16 +114,20 @@ func reserveAndBind(ctx context.Context, c client.Client, inst *runtimev1alpha1.
 // exist.
 func absent(uid types.UID) bool { return strings.HasPrefix(string(uid), "absent-") }
 
-// bindUnreserved applies inst's binding to {host, uid} with no reservation.
-func bindUnreserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string, uid types.UID) error {
+// bindUnreserved applies inst's binding to ref with no reservation.
+func bindUnreserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, ref runtimev1alpha1.HostReference) error {
 	apply := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
-		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid)))
+		WithLabels(map[string]string{runtimev1alpha1.LabelHost: ref.Name}).
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(hostRef(ref)))
 	if err := c.Apply(ctx, apply, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership); err != nil {
-		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, ref.Name, err)
 	}
 	return c.Get(ctx, client.ObjectKeyFromObject(inst), inst)
+}
+
+func hostRef(r runtimev1alpha1.HostReference) *runtimeac.HostReferenceApplyConfiguration {
+	return runtimeac.HostReference().WithName(r.Name).WithUID(r.UID).WithGeneration(r.Generation)
 }
 
 // withoutUngranted takes the interfaces whose grant copies do not exist out
@@ -171,7 +176,7 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 	if host == "" {
 		return c.Create(ctx, inst, opts...)
 	}
-	uid, err := HostUID(ctx, c, host)
+	ref, err := HostRef(ctx, c, host)
 	if err != nil {
 		return err
 	}
@@ -179,7 +184,7 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 	cellLabel, labelled := inst.Labels[runtimev1alpha1.LabelCell]
 	interfaces := inst.Spec.Interfaces
 	inst.Spec.HostRef, inst.Spec.CellRef = nil, nil
-	if !absent(uid) {
+	if !absent(ref.UID) {
 		inst.Spec.Interfaces = nil
 	}
 	delete(inst.Labels, runtimev1alpha1.LabelHost)
@@ -194,22 +199,40 @@ func CreateBound(ctx context.Context, c client.Client, inst *runtimev1alpha1.Mac
 		i.Spec.CellRef = cell
 		i.Spec.Interfaces = interfaces
 	}
-	if absent(uid) {
+	if absent(ref.UID) {
 		if inst.Labels == nil {
 			inst.Labels = map[string]string{}
 		}
-		inst.Labels[runtimev1alpha1.LabelHost] = host
-		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
+		inst.Labels[runtimev1alpha1.LabelHost] = ref.Name
+		inst.Spec.HostRef = &ref
 		bind(inst)
 		if err := c.Update(ctx, inst); err != nil {
-			return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
+			return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, ref.Name, err)
 		}
 		return nil
 	}
-	if err := reserveAndBind(ctx, c, inst, host, uid, bind); err != nil {
+	if err := reserveAndBind(ctx, c, inst, ref, bind); err != nil {
 		return err
 	}
 	return confirm(ctx, c, inst, host)
+}
+
+// HostRef is what a binding to host names now: the Host's current incarnation, or
+// one no Host has (HostUID), and its generation, which it gets if it has none
+// (TakeGeneration).
+func HostRef(ctx context.Context, c client.Client, host string) (runtimev1alpha1.HostReference, error) {
+	if err := TakeGeneration(ctx, c, host); err != nil {
+		return runtimev1alpha1.HostReference{}, err
+	}
+	h := &runtimev1alpha1.Host{}
+	switch err := c.Get(ctx, client.ObjectKey{Name: host}, h); {
+	case apierrors.IsNotFound(err):
+		uid := types.UID("absent-" + host)
+		return runtimev1alpha1.HostReference{Name: host, UID: uid, Generation: GenerationOf(uid)}, nil
+	case err != nil:
+		return runtimev1alpha1.HostReference{}, fmt.Errorf("reading host %s: %w", host, err)
+	}
+	return runtimev1alpha1.HostReference{Name: host, UID: h.UID, Generation: h.Status.HostGeneration.Name}, nil
 }
 
 // HostUID is the UID of the current incarnation of Host host as c reads
@@ -303,7 +326,8 @@ func ReadHostLeaseHolder(ctx context.Context, c client.Client, host string) (str
 func GenerationOf(uid types.UID) string { return "g-" + string(uid) }
 
 // TakeGeneration gives Host host a generation, as its computelet does before it
-// renews the Lease, unless it has one or there is no Host.
+// renews the Lease, unless it has one or there is no Host. It is of this kernel's
+// boot, so that a computelet that starts later keeps it.
 func TakeGeneration(ctx context.Context, c client.Client, host string) error {
 	h := &runtimev1alpha1.Host{}
 	switch err := c.Get(ctx, client.ObjectKey{Name: host}, h); {
@@ -312,7 +336,11 @@ func TakeGeneration(ctx context.Context, c client.Client, host string) error {
 	case err != nil:
 		return err
 	}
+	bootID, err := computelet.BootID()
+	if err != nil {
+		return err
+	}
 	return c.Status().Apply(ctx, runtimeac.Host(host).WithUID(h.UID).WithStatus(runtimeac.HostStatus().
-		WithHostGeneration(runtimeac.HostGeneration().WithName(GenerationOf(h.UID)).WithBootID("boot-1"))),
+		WithHostGeneration(runtimeac.HostGeneration().WithName(GenerationOf(h.UID)).WithBootID(bootID))),
 		client.FieldOwner(FieldManagerComputelet+"-generation"), client.ForceOwnership)
 }

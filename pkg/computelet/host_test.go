@@ -132,7 +132,7 @@ var _ = Describe("host registration", func() {
 		Eventually(func(g Gomega) {
 			r := &runtimev1alpha1.HostProviderStatus{}
 			g.Expect(pool.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host.UID, runtimev1alpha1.ProviderMachineRuntime, host.UID)}, r)).To(Succeed())
-			g.Expect(r.Spec.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: h.name, UID: host.UID}))
+			g.Expect(r.Spec.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: h.name, UID: host.UID, Generation: host.Status.HostGeneration.Name}))
 			g.Expect(r.Status.ObservedHostUID).To(Equal(host.UID))
 			g.Expect(r.Status.ObservedGeneration).To(Equal(r.Generation))
 			g.Expect(r.Status.ExclusionGuarantee).To(Equal(runtimev1alpha1.ExclusionNotProvided))

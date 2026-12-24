@@ -75,9 +75,9 @@ func (h *executionHost) start(ctx context.Context, c client.Client) {
 		g.Expect(c.Get(ctx, client.ObjectKey{Name: h.name}, rec)).To(Succeed())
 		g.Expect(rec.Spec.Quarantine).To(BeNil())
 	}).WithTimeout(time.Minute).Should(Succeed())
-	uid, err := testenv.HostUID(ctx, c, h.name)
+	ref, err := testenv.HostRef(ctx, c, h.name)
 	Expect(err).NotTo(HaveOccurred())
-	h.ref = runtimev1alpha1.HostReference{Name: h.name, UID: uid}
+	h.ref = ref
 	Expect(testenv.ReportReady(ctx, c, h.name, evpn)).To(Succeed())
 	Expect(testenv.SetReport(ctx, c, h.name, runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ssd", UID: "pool-uid"}, nil)).To(Succeed())
 }
@@ -268,7 +268,7 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Expect(d.manager.Create(ctx, n)).To(Succeed())
 		Expect(disks.publish(ctx, d, v)).To(Succeed())
 		d.connected(ctx, v, n)
-		other := &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: "x-other", UID: "other-uid"}, Credential: []byte("other")}
+		other := &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: "x-other", UID: "other-uid", Generation: "x"}, Credential: []byte("other")}
 		own := &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: h1.ref, Credential: []byte("own")}
 		refused := func(when string) {
 			GinkgoHelper()

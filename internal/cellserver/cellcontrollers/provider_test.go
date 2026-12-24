@@ -25,7 +25,7 @@ func TestProviderGrants(t *testing.T) {
 	}
 	volFinalizer, netFinalizer := storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerNetworkProvider
 	vaGone, naGone := with(va, deleting), with(na, deleting)
-	hostBinding := &runtimeapi.HostBinding{Revision: 1, HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a"}, InstanceUID: "x2", MachineEpoch: 2}
+	hostBinding := &runtimeapi.HostBinding{Revision: 1, HostRef: runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}, InstanceUID: "x2", MachineEpoch: 2}
 	check(t, testPlugin(nil), []row{
 		{"the pool's provider reports a grant", update(poolProvider, "status", with(va, ready), va), true},
 		{"it owns the status it reports", update(poolProvider, "status", with(va, func(g *runtimeapi.VolumeAttachment) {

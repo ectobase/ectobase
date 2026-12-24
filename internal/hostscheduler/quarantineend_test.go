@@ -29,7 +29,7 @@ func TestLostHostQuarantineIsNeverShort(t *testing.T) {
 		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h", UID: "new"}}
 		old := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "old", Labels: map[string]string{runtimev1alpha1.LabelHost: h.Name}},
-			Spec:       runtimev1alpha1.MachineInstanceSpec{HostRef: &runtimev1alpha1.HostReference{Name: h.Name, UID: types.UID("old")}},
+			Spec:       runtimev1alpha1.MachineInstanceSpec{HostRef: &runtimev1alpha1.HostReference{Name: h.Name, UID: types.UID("old"), Generation: "x"}},
 		}
 		c := fake.NewClientBuilder().WithScheme(testenv.CellScheme()).WithObjects(h, old).Build()
 		r := &hostscheduler.AllocationReconciler{Client: c, Now: func() time.Time { return now },

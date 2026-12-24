@@ -102,7 +102,7 @@ func validateFrozenWhileBound(cur, prev *MachineInstance) field.ErrorList {
 		}
 	}
 	if cur.Spec.HostRef != nil && prev.Spec.HostRef != nil && *cur.Spec.HostRef != *prev.Spec.HostRef {
-		errs = append(errs, field.Forbidden(spec.Child("hostRef"), "a bound instance is unbound, never moved to another host or incarnation"))
+		errs = append(errs, field.Forbidden(spec.Child("hostRef"), "a bound instance is unbound, never moved to another host, incarnation or generation"))
 	}
 	return errs
 }
@@ -127,12 +127,7 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		errs = append(errs, field.NotSupported(spec.Child("power"), inst.Spec.Power, []Power{PowerOn, PowerOff}))
 	}
 	if ref := inst.Spec.HostRef; ref != nil {
-		errs = append(errs, validateHostName(ref.Name, spec.Child("hostRef", "name"))...)
-		if ref.UID == "" {
-			// A binding names the Host incarnation (cell allocation and
-			// fencing design §4.14).
-			errs = append(errs, field.Required(spec.Child("hostRef", "uid"), "a binding names the Host's UID"))
-		}
+		errs = append(errs, validateHostRef(*ref, spec.Child("hostRef"))...)
 	}
 	if r := inst.Spec.Class.Recovery; r != nil {
 		switch r.Policy {

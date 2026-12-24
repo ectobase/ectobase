@@ -47,7 +47,8 @@ func host(name string, capacity corev1.ResourceList) runtimev1alpha1.Host {
 	return runtimev1alpha1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name, UID: apitypes.UID("hu-" + name), Labels: map[string]string{}},
 		Spec:       runtimev1alpha1.HostSpec{Resources: capacity},
-		Status:     runtimev1alpha1.HostStatus{Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test"}}},
+		Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"},
+			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test"}}},
 	}
 }
 
@@ -61,7 +62,7 @@ func instance(name, class string, resources corev1.ResourceList, hostName string
 		},
 	}
 	if hostName != "" {
-		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName, UID: "host-uid"}
+		inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hostName, UID: "host-uid", Generation: "x"}
 	}
 	return inst
 }
@@ -293,7 +294,7 @@ func TestBindable(t *testing.T) {
 		}), false},
 		{"a volume grant being deleted", nil, na(ready, 1), va(ready, "web", deleting), false},
 		{"already bound", func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "host-uid"}
+			i.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "host-uid", Generation: "x"}
 		}, na(ready, 1), va(ready, "web"), false},
 		{"a migration target", func(i *runtimev1alpha1.MachineInstance) {
 			i.Spec.Role = runtimev1alpha1.RoleMigrationTarget

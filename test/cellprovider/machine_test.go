@@ -106,7 +106,7 @@ func (s *site) lose(h *runtimev1alpha1.Host) {
 func (s *site) report(h *runtimev1alpha1.Host, kind runtimev1alpha1.ProviderKind, name string, uid types.UID, addresses ...string) *runtimev1alpha1.HostProviderStatus {
 	GinkgoHelper()
 	r := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(types.UID(s.uid), h.UID, kind, uid)},
-		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID},
+		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: testenv.GenerationOf(h.UID)},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid}, Addresses: addresses}}
 	Expect(s.broker.Create(ctx, r)).To(Succeed())
 	return r
@@ -345,7 +345,7 @@ func (e *execution) fence() *runtimev1alpha1.Fence {
 		lastSeen++
 		h = e.s.host(fmt.Sprintf("%s200.%d", e.s.prefix, lastSeen))
 		writeStatus(e.s, e.s.manager, e.asg, func(a *runtimev1alpha1.MachineInstance) {
-			a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}
+			a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: testenv.GenerationOf(h.UID)}
 		})
 		Expect(e.s.manager.Delete(ctx, e.inst)).To(Succeed())
 	}
@@ -353,7 +353,7 @@ func (e *execution) fence() *runtimev1alpha1.Fence {
 		e.s.lose(h)
 	}
 	writeStatus(e.s, e.s.manager, e.asg, func(a *runtimev1alpha1.MachineInstance) {
-		a.Status.Execution.FenceReason, a.Status.Execution.HostRef = runtimev1alpha1.FenceReasonHostLost, &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}
+		a.Status.Execution.FenceReason, a.Status.Execution.HostRef = runtimev1alpha1.FenceReasonHostLost, &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: testenv.GenerationOf(h.UID)}
 	})
 	r := e.record(e.k)
 	f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: e.inst.Name, Labels: e.labels(machGen + e.k), OwnerReferences: ownedBy(e.asg),
@@ -445,7 +445,7 @@ func (e *execution) bindInterface(h *runtimev1alpha1.Host) {
 }
 
 func (e *execution) binding(h *runtimev1alpha1.Host) *runtimev1alpha1.HostBinding {
-	return &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, InstanceUID: e.inst.UID, MachineEpoch: machGen + e.k}
+	return &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: testenv.GenerationOf(h.UID)}, InstanceUID: e.inst.UID, MachineEpoch: machGen + e.k}
 }
 
 // place has the cell reserve and bind e on h.
@@ -456,6 +456,6 @@ func (e *execution) place(h *runtimev1alpha1.Host) {
 	Expect(testenv.Reserve(ctx, e.s.admin, e.inst, h.Name)).To(Succeed())
 	Expect(e.s.scheduler.Apply(ctx, runtimeac.MachineInstance(e.inst.Name, e.ns).WithUID(e.inst.UID).WithResourceVersion(e.inst.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelHost: h.Name}).
-		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(h.Name).WithUID(h.UID))),
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(h.Name).WithUID(h.UID).WithGeneration(testenv.GenerationOf(h.UID)))),
 		client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)).To(Succeed())
 }

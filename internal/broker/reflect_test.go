@@ -277,7 +277,7 @@ func TestCentralStatusReflectsTheMigrationReportAndHostFacts(t *testing.T) {
 		cond(runtimev1alpha1.ConditionPromoted, metav1.ConditionTrue, runtimev1alpha1.ReasonPromoted, 5, later))
 	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: "fake://t", Phase: runtimev1alpha1.InstanceMigrationSucceeded, DurableWrites: true}
 	facts := &HostFacts{Capabilities: []string{runtimev1alpha1.HostCapabilityLiveMigration}, MigrationGroup: "g1", Draining: true, Addresses: []string{"10.0.0.1", "fd00::1"},
-		Ref: &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1"}}
+		Ref: &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1", Generation: "x"}}
 
 	got := CentralStatusWith(central, copied, facts, later)
 	if got == nil {
@@ -340,7 +340,7 @@ func TestCentralStatusKeepsTheLastHostFactsWhileUnknown(t *testing.T) {
 	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
 	central.Status.HostCapabilities, central.Status.HostMigrationGroup = []string{runtimev1alpha1.HostCapabilityLiveMigration}, "g1"
 	central.Status.HostAddresses = []string{"10.0.0.1"}
-	central.Status.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1"}
+	central.Status.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1", Generation: "x"}
 	if got := CentralStatusWith(central, copied, nil, later); got != nil {
 		t.Fatalf("unknown facts keep central's reflection: %+v", got)
 	}

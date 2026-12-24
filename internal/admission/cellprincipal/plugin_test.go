@@ -234,7 +234,7 @@ func TestMachineInstance(t *testing.T) {
 		{"migration", "status", func(i *runtimeapi.MachineInstance) { i.Status.Migration = &runtimeapi.InstanceMigrationStatus{} }, true},
 		{"host facts", "status", func(i *runtimeapi.MachineInstance) {
 			i.Status.HostCapabilities, i.Status.HostMigrationGroup, i.Status.HostDraining, i.Status.HostAddresses = []string{"x"}, "g", true, []string{"10.0.0.1"}
-			i.Status.HostRef = &runtimeapi.HostReference{Name: "h", UID: "h-uid"}
+			i.Status.HostRef = &runtimeapi.HostReference{Name: "h", UID: "h-uid", Generation: "x"}
 		}, true},
 		{"Ready", "status", func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
 		{"Delivered", "status", cond(runtimev1alpha1.ConditionDelivered), true},
@@ -305,7 +305,7 @@ func TestAssignment(t *testing.T) {
 		admit bool
 	}{
 		{"its first execution", assignment, func(i *runtimeapi.MachineInstance) {
-			i.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 6, HostRef: &runtimeapi.HostReference{Name: "h1", UID: "u1"}}
+			i.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 6, HostRef: &runtimeapi.HostReference{Name: "h1", UID: "u1", Generation: "x"}}
 		}, true},
 		{"the next", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Epoch = 8 }, true},
 		{"why the cell froze it", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost }, false},
@@ -429,7 +429,7 @@ func TestGrants(t *testing.T) {
 func TestHostBinding(t *testing.T) {
 	p := plugin(valid)
 	at := func(revision int64, host, uid string) *runtimeapi.HostBinding {
-		return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: host, UID: types.UID(uid)}, InstanceUID: "i1", MachineEpoch: 1}
+		return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: host, UID: types.UID(uid), Generation: "x"}, InstanceUID: "i1", MachineEpoch: 1}
 	}
 	for _, tc := range []struct {
 		name     string
@@ -463,7 +463,7 @@ func TestHostBinding(t *testing.T) {
 	authorized := func(credential string) *runtimeapi.VolumeAttachment {
 		return &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "va"}, Status: runtimeapi.VolumeAttachmentStatus{
 			HostBinding:   at(1, "h1", "u1"),
-			Authorization: &runtimeapi.VolumeAuthorization{BindingRevision: 1, HostRef: runtimeapi.HostReference{Name: "h1", UID: "u1"}, Credential: []byte(credential)}}}
+			Authorization: &runtimeapi.VolumeAuthorization{BindingRevision: 1, HostRef: runtimeapi.HostReference{Name: "h1", UID: "u1", Generation: "x"}, Credential: []byte(credential)}}}
 	}
 	if err := validate(p, attrs(cellA, "status", authorized("mine"), authorized("theirs"))); err == nil {
 		t.Error("a cell writes an authorization")

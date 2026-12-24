@@ -45,8 +45,10 @@ const endpointMachineRuntime = "MachineRuntime"
 // endpoints is what the heartbeat last learned about the host's ERI
 // endpoints, and how the instance reconciler's calls to them fared.
 type endpoints struct {
-	mu          sync.RWMutex
-	ready       bool
+	mu    sync.RWMutex
+	ready bool
+	// generation is the host's present one (see ensureGeneration).
+	generation  string
 	deviceKinds []corev1alpha1.DeviceKind
 	// plugins are the network plugins the host has, by name (see
 	// HostPlugins), and volumes its volume plugins (see HostVolumePlugins).
@@ -116,6 +118,20 @@ func (e *endpoints) set(ready bool, kinds []corev1alpha1.DeviceKind, plugins map
 	if ready {
 		e.deviceKinds, e.plugins, e.volumes = kinds, plugins, volumes
 	}
+}
+
+// setGeneration records the host's present generation.
+func (e *endpoints) setGeneration(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.generation = name
+}
+
+// Generation is the host's present generation.
+func (e *endpoints) Generation() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.generation
 }
 
 // notReady records a beat that failed before it learned the host's kinds
@@ -279,8 +295,6 @@ type heartbeat struct {
 	// design §4.21), evidence only for that incarnation.
 	session string
 	hostUID types.UID
-	// generation is the host's (see ensureGeneration), "" before it has one.
-	generation string
 	// cellUID is the UID of the cell's ComputeCell, once the CellIdentity was read.
 	cellUID types.UID
 
@@ -673,7 +687,7 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 // incarnation and this session. The computelet owns the Lease and creates
 // it by apply.
 func (h *heartbeat) renew(ctx context.Context) error {
-	if h.hostUID == "" || h.generation == "" {
+	if h.hostUID == "" || h.eps.Generation() == "" {
 		return errors.New("the Host's UID and generation are not known yet")
 	}
 	if h.session == "" {

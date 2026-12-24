@@ -199,7 +199,7 @@ var _ = Describe("a delegated Machine", func() {
 					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cell), cell)).To(Succeed())
 					cell.Status.Hosts = nil
 					for i, a := range addresses {
-						cell.Status.Hosts = append(cell.Status.Hosts, computev1alpha1.CellHost{Name: host(i + 1), UID: cell.UID, Addresses: []string{a}})
+						cell.Status.Hosts = append(cell.Status.Hosts, computev1alpha1.CellHost{Name: host(i + 1), UID: cell.UID, Generation: "x", Addresses: []string{a}})
 					}
 					g.Expect(k8sClient.Status().Update(ctx, cell)).To(Succeed())
 				}).Should(Succeed())

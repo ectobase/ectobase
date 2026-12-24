@@ -27,11 +27,11 @@ import (
 // counts. An execution's bindings the cell counts itself (see authorizedNow).
 
 // authorizedOn reports whether va carries its provider's permission for
-// host: this computelet's own incarnation, by name and UID. For an execution
+// host: this computelet's own incarnation, by name, UID and generation. For an execution
 // it is not enough (see authorizedNow).
 func authorizedOn(va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostIncarnation) bool {
 	a := va.Status.Authorization
-	return a != nil && host.GetUid() != "" && a.HostRef == runtimev1alpha1.HostReference{Name: host.GetName(), UID: types.UID(host.GetUid())}
+	return a != nil && host.GetUid() != "" && a.HostRef == runtimev1alpha1.HostReference{Name: host.GetName(), UID: types.UID(host.GetUid()), Generation: host.GetGeneration()}
 }
 
 // authorized reports whether va permits its Stage for inst on host now.

@@ -315,7 +315,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		stray := failoverInstance(ns.Name, "stray", goldenName)
 		Expect(admin.Create(ctx, stray)).To(Succeed())
 		DeferCleanup(func() error { return client.IgnoreNotFound(admin.Delete(ctx, stray)) })
-		uid, err := testenv.HostUID(ctx, admin, hosts[0].name)
+		ref, err := testenv.HostRef(ctx, admin, hosts[0].name)
 		Expect(err).NotTo(HaveOccurred())
 		// The scheduler may write the copy's status meanwhile: a conflict
 		// is tried again on the copy as it is.
@@ -324,7 +324,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 			g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(stray), cur)).To(Succeed())
 			g.Expect(cur.Spec.HostRef).To(BeNil())
 			cur.Labels[runtimev1alpha1.LabelHost] = hosts[0].name
-			cur.Spec.HostRef = &runtimev1alpha1.HostReference{Name: hosts[0].name, UID: uid}
+			cur.Spec.HostRef = &ref
 			err = admin.Update(ctx, cur)
 			g.Expect(apierrors.IsConflict(err)).To(BeFalse(), "%v", err)
 		}).Should(Succeed())

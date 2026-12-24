@@ -154,7 +154,7 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 		st.WithPromotedEpoch(e)
 	}
 	if a, b := va.Status.Authorization, va.Status.HostBinding; a != nil && b != nil && host != nil &&
-		a.BindingRevision == b.Revision && a.HostRef == b.HostRef && a.HostRef == *host {
+		a.BindingRevision == b.Revision && a.HostRef == b.HostRef && a.HostRef.SameHost(*host) {
 		st.WithAuthorization(runtimeac.VolumeAuthorization().
 			WithBindingRevision(a.BindingRevision).
 			WithHostRef(hostRef(a.HostRef)).
@@ -340,5 +340,5 @@ func hostBinding(b *runtimev1alpha1.HostBinding) *runtimeac.HostBindingApplyConf
 }
 
 func hostRef(h runtimev1alpha1.HostReference) *runtimeac.HostReferenceApplyConfiguration {
-	return runtimeac.HostReference().WithName(h.Name).WithUID(h.UID)
+	return runtimeac.HostReference().WithName(h.Name).WithUID(h.UID).WithGeneration(h.Generation)
 }

@@ -95,6 +95,9 @@ func ReadyHost(ctx context.Context, c client.Client, host string, plugins ...str
 // clearHost is ReadyHost for the record alone.
 func clearHost(ctx context.Context, c client.Client, host string) error {
 	return retry(ctx, func(ctx context.Context) error {
+		if err := TakeGeneration(ctx, c, host); err != nil {
+			return err
+		}
 		h := &runtimev1alpha1.Host{}
 		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
 			return fmt.Errorf("reading host %s: %w", host, err)
@@ -562,14 +565,14 @@ func BindReserved(ctx context.Context, c client.Client, inst *runtimev1alpha1.Ma
 
 // bindEntry binds inst, reserved at the revision it has, and confirms it.
 func bindEntry(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string) error {
-	uid, err := HostUID(ctx, c, host)
+	ref, err := HostRef(ctx, c, host)
 	if err != nil {
 		return err
 	}
 	apply := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).WithResourceVersion(inst.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host}).
-		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid)))
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(hostRef(ref)))
 	if err := c.Apply(ctx, apply, client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership); err != nil {
 		return fmt.Errorf("binding instance %s/%s to host %s: %w", inst.Namespace, inst.Name, host, err)
 	}

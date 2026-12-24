@@ -15,9 +15,14 @@ import (
 // HostReference names a Host incarnation: its name and the UID it had when
 // the cell scheduler bound to it. A Host recreated under the same name is
 // another incarnation (cell allocation and fencing design §4.14).
+//
+// Generation is the host's generation (Host status.hostGeneration.name) that the
+// binding is of: what was given for the binding is over with it, also while the
+// Host lives on under another one. It never changes in a binding.
 type HostReferenceApplyConfiguration struct {
-	Name *string    `json:"name,omitempty"`
-	UID  *types.UID `json:"uid,omitempty"`
+	Name       *string    `json:"name,omitempty"`
+	UID        *types.UID `json:"uid,omitempty"`
+	Generation *string    `json:"generation,omitempty"`
 }
 
 // HostReferenceApplyConfiguration constructs a declarative configuration of the HostReference type for use with
@@ -39,5 +44,13 @@ func (b *HostReferenceApplyConfiguration) WithName(value string) *HostReferenceA
 // If called multiple times, the UID field is set to the value of the last call.
 func (b *HostReferenceApplyConfiguration) WithUID(value types.UID) *HostReferenceApplyConfiguration {
 	b.UID = &value
+	return b
+}
+
+// WithGeneration sets the Generation field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Generation field is set to the value of the last call.
+func (b *HostReferenceApplyConfiguration) WithGeneration(value string) *HostReferenceApplyConfiguration {
+	b.Generation = &value
 	return b
 }

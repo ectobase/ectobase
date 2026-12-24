@@ -49,7 +49,7 @@ func (h *harness) wantSaid(t *testing.T, volume string, revision int64, want cor
 // boundAt makes the copy show its binding at revision to this host.
 func boundAt(revision int64) func(*runtimev1alpha1.VolumeAttachment) {
 	return func(va *runtimev1alpha1.VolumeAttachment) {
-		here := runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID}
+		here := runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: "x"}
 		va.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: revision, HostRef: here, InstanceUID: "test-instance-uid", MachineEpoch: 1}
 		if va.Status.Authorization != nil {
 			va.Status.Authorization.BindingRevision = revision
@@ -270,7 +270,7 @@ func TestMigratedSourceLetsGoWithoutBeingDeleted(t *testing.T) {
 	h.wantSaid(t, "root", 1, flushed, false)
 
 	st, _ := h.volumePluginC.Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "cv-web-root", VolumeId: "vu-root", Epoch: 1,
-		BindingRevision: 1, Host: &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID}})
+		BindingRevision: 1, Host: &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: "x"}})
 	root := volumeGrant("root", connected, boundAt(1), says(t, 1, st.GetStatement()))
 	h = newHarness(t, migrated(runtimev1alpha1.InstanceMigrationSucceeded), boundGrant(withFinalizer), root)
 	h.running(t, "root")

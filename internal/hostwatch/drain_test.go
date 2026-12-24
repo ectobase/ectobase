@@ -53,7 +53,7 @@ var _ = Describe("drain", func() {
 				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: types.UID("m-" + name)},
 				Epoch:      1, Role: role,
 				Class:   runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef: &runtimev1alpha1.HostReference{Name: host, UID: "host-uid"},
+				HostRef: &runtimev1alpha1.HostReference{Name: host, UID: "host-uid", Generation: "x"},
 			},
 		}
 		Expect(testenv.CreateBound(ctx, pool, inst)).To(Succeed())

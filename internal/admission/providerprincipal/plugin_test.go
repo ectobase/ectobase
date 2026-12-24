@@ -141,7 +141,7 @@ func report(kind runtimeapi.ProviderKind, name string, uid types.UID) *runtimeap
 	return &runtimeapi.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.HostProviderStatusName("cell-uid", "hu-1", kind, uid)},
 		Spec: runtimeapi.HostProviderStatusSpec{
-			HostRef:     runtimeapi.HostReference{Name: "h1", UID: "hu-1"},
+			HostRef:     runtimeapi.HostReference{Name: "h1", UID: "hu-1", Generation: "x"},
 			ProviderRef: runtimeapi.ProviderReference{Kind: kind, Name: name, UID: uid},
 		},
 	}

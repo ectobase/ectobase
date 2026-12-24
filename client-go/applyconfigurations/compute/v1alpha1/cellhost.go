@@ -17,6 +17,8 @@ type CellHostApplyConfiguration struct {
 	Name      *string    `json:"name,omitempty"`
 	UID       *types.UID `json:"uid,omitempty"`
 	Addresses []string   `json:"addresses,omitempty"`
+	// Generation is the host's present one, "" before its computelet took one.
+	Generation *string `json:"generation,omitempty"`
 }
 
 // CellHostApplyConfiguration constructs a declarative configuration of the CellHost type for use with
@@ -48,5 +50,13 @@ func (b *CellHostApplyConfiguration) WithAddresses(values ...string) *CellHostAp
 	for i := range values {
 		b.Addresses = append(b.Addresses, values[i])
 	}
+	return b
+}
+
+// WithGeneration sets the Generation field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Generation field is set to the value of the last call.
+func (b *CellHostApplyConfiguration) WithGeneration(value string) *CellHostApplyConfiguration {
+	b.Generation = &value
 	return b
 }

@@ -281,7 +281,7 @@ var _ = Describe("a delegated Machine", func() {
 			provider := runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: pool, UID: p.UID}
 			report := &runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "host-uid", provider.Kind, provider.UID)},
-				Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h", UID: "host-uid"}, ProviderRef: provider},
+				Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h", UID: "host-uid", Generation: "x"}, ProviderRef: provider},
 			}
 			Expect(k8sClient.Create(ctx, report)).To(Succeed())
 			DeferCleanup(func() error { return k8sClient.Delete(ctx, report) })

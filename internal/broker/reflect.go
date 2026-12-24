@@ -290,7 +290,7 @@ func statusApply(central *runtimev1alpha1.MachineInstance, host string, state ru
 		status.WithHostDraining(true)
 	}
 	if facts.Ref != nil {
-		status.WithHostRef(runtimeac.HostReference().WithName(facts.Ref.Name).WithUID(facts.Ref.UID))
+		status.WithHostRef(hostRef(*facts.Ref))
 	}
 	if len(facts.Addresses) > 0 {
 		status.WithHostAddresses(facts.Addresses...)

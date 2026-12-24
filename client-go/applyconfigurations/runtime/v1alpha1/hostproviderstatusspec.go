@@ -8,8 +8,8 @@ package v1alpha1
 // HostProviderStatusSpecApplyConfiguration represents a declarative configuration of the HostProviderStatusSpec type for use
 // with apply.
 //
-// HostProviderStatusSpec names the report's Host incarnation and provider;
-// both are immutable.
+// HostProviderStatusSpec names the report's Host incarnation and provider:
+// both are immutable, but for the host's generation.
 type HostProviderStatusSpecApplyConfiguration struct {
 	HostRef     *HostReferenceApplyConfiguration     `json:"hostRef,omitempty"`
 	ProviderRef *ProviderReferenceApplyConfiguration `json:"providerRef,omitempty"`

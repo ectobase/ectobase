@@ -109,7 +109,7 @@ func TestReconciliationException(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, o := range tc.ops {
-				host := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: testHost, UID: testHostUID}}
+				host := generated()
 				if tc.host != nil {
 					tc.host(host)
 				}

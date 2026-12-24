@@ -204,7 +204,7 @@ func TestVolumeAttachmentReplicaHandover(t *testing.T) {
 // incarnation, at the binding revision, it was issued for. The binding it always
 // shows, whatever host it runs on: that one has to let go of it.
 func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
-	h1, h1Again, h2 := runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, runtimev1alpha1.HostReference{Name: "h1", UID: "u1b"}, runtimev1alpha1.HostReference{Name: "h2", UID: "u2"}
+	h1, h1Again, h2 := runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}, runtimev1alpha1.HostReference{Name: "h1", UID: "u1b", Generation: "x"}, runtimev1alpha1.HostReference{Name: "h2", UID: "u2", Generation: "x"}
 	for _, tt := range []struct {
 		name     string
 		revision int64
@@ -212,7 +212,7 @@ func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
 		on       *runtimev1alpha1.HostReference
 		want     string
 	}{
-		{"on its host", 2, h1, &h1, `{"phase": "Ready", "hostBinding": %s, "authorization": {"bindingRevision": 2, "hostRef": {"name": "h1", "uid": "u1"}, "credential": "aw=="}}`},
+		{"on its host", 2, h1, &h1, `{"phase": "Ready", "hostBinding": %s, "authorization": {"bindingRevision": 2, "hostRef": {"name": "h1", "uid": "u1", "generation": "x"}, "credential": "aw=="}}`},
 		{"unbound", 2, h1, nil, `{"phase": "Ready", "hostBinding": %s}`},
 		{"on another host, central behind", 2, h1, &h2, `{"phase": "Ready", "hostBinding": %s}`},
 		{"on the host recreated", 2, h1, &h1Again, `{"phase": "Ready", "hostBinding": %s}`},
@@ -227,7 +227,7 @@ func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			binding := fmt.Sprintf(`{"revision": %d, "hostRef": {"name": %q, "uid": %q}, "instanceUID": "central-inst-uid", "machineEpoch": 1}`, tt.revision, tt.bound.Name, tt.bound.UID)
+			binding := fmt.Sprintf(`{"revision": %d, "hostRef": {"name": %q, "uid": %q, "generation": "x"}, "instanceUID": "central-inst-uid", "machineEpoch": 1}`, tt.revision, tt.bound.Name, tt.bound.UID)
 			assertJSON(t, status.Status, fmt.Sprintf(tt.want, binding))
 		})
 	}
@@ -238,7 +238,7 @@ func TestVolumeAttachmentReplicaAuthorization(t *testing.T) {
 func TestNextHostBinding(t *testing.T) {
 	inst := instance("cell-a")
 	inst.UID, inst.Spec.Epoch = "central-inst-uid", 5
-	h1, h1Again, h2 := &runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, &runtimev1alpha1.HostReference{Name: "h1", UID: "u1b"}, &runtimev1alpha1.HostReference{Name: "h2", UID: "u2"}
+	h1, h1Again, h2 := &runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}, &runtimev1alpha1.HostReference{Name: "h1", UID: "u1b", Generation: "x"}, &runtimev1alpha1.HostReference{Name: "h2", UID: "u2", Generation: "x"}
 	at := func(revision int64, h *runtimev1alpha1.HostReference) *runtimev1alpha1.HostBinding {
 		return &runtimev1alpha1.HostBinding{Revision: revision, HostRef: *h, InstanceUID: "central-inst-uid", MachineEpoch: 5}
 	}
@@ -363,11 +363,11 @@ func TestNetworkBindingStatus(t *testing.T) {
 	// The committed host goes with it: an apply that left either out would
 	// remove it.
 	central.ResourceVersion = "7"
-	bound := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, InstanceUID: "i", MachineEpoch: 1}
+	bound := &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}, InstanceUID: "i", MachineEpoch: 1}
 	assertJSON(t, NetworkBindingStatus(central, nil, bound), `{"kind":"NetworkAttachment","apiVersion":"runtime.ectobase.dev/v1alpha1",
 		"metadata":{"name":"web.e1.eth0","namespace":"tenant-a","uid":"central-uid","resourceVersion":"7"},
 		"status":{"binding":{"data":"dnRlcC0x","epoch":1},
-			"hostBinding":{"revision":1,"hostRef":{"name":"h1","uid":"u1"},"instanceUID":"i","machineEpoch":1}}}`)
+			"hostBinding":{"revision":1,"hostRef":{"name":"h1","uid":"u1","generation":"x"},"instanceUID":"i","machineEpoch":1}}}`)
 	central.Status.HostBinding = bound
 	if obj := NetworkBindingStatus(central, copied("central-uid", moved), nil); obj == nil || obj.Status.HostBinding == nil || *obj.Status.HostBinding.Revision != 1 {
 		t.Errorf("NetworkBindingStatus of other bytes = %v, want the host binding kept", obj)
@@ -444,7 +444,7 @@ func TestReplicasNeverCarryTheHostLabel(t *testing.T) {
 // hint spec.targetHostRef is central's and is copied.
 func TestInstanceReplicaNeverCarriesTheHostRef(t *testing.T) {
 	inst := instance("cell-a")
-	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "mallory", UID: "host-uid"}
+	inst.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "mallory", UID: "host-uid", Generation: "x"}
 	inst.Spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: "host-9"}
 	replica, err := InstanceReplica(inst)
 	if err != nil {

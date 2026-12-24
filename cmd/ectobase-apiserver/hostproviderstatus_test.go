@@ -37,7 +37,7 @@ var _ = Describe("host provider statuses", func() {
 		report = &runtimev1alpha1.HostProviderStatus{
 			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", uid, runtimev1alpha1.ProviderVolumePool, pool.UID)},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
-				HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: uid},
+				HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: uid, Generation: "x"},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: pool.UID},
 				Addresses:   []string{"192.0.2.1"},
 			},
@@ -97,7 +97,7 @@ var _ = Describe("a recreated provider's reports", func() {
 			return &runtimev1alpha1.HostProviderStatus{
 				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, runtimev1alpha1.ProviderVolumePool, poolUID)},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
-					HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: host},
+					HostRef:     runtimev1alpha1.HostReference{Name: "host-1", UID: host, Generation: "x"},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", UID: poolUID},
 				},
 			}

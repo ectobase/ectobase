@@ -115,7 +115,7 @@ func completed(f *runtimeapi.Fence) {
 }
 
 func hostBinding(revision int64, h string) *runtimeapi.HostBinding {
-	return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: h, UID: types.UID("h-" + h)}, InstanceUID: "x2", MachineEpoch: 2}
+	return &runtimeapi.HostBinding{Revision: revision, HostRef: runtimeapi.HostReference{Name: h, UID: types.UID("h-" + h), Generation: "x"}, InstanceUID: "x2", MachineEpoch: 2}
 }
 
 // authorized is volExecution with an authorization of revision 1, on host a, which
@@ -209,7 +209,7 @@ func TestBrokerDelegation(t *testing.T) {
 func TestSchedulerDelegation(t *testing.T) {
 	p := testPlugin(hosts{"a": storedHost("a")})
 	bind := func(i *runtimeapi.MachineInstance) {
-		i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"}
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}
 		i.Labels[runtimev1alpha1.LabelHost] = "a"
 	}
 	label := func(o metav1.Object) {
@@ -262,7 +262,9 @@ func TestManagerDelegation(t *testing.T) {
 		{"another finalizer on it", update(m, "", with(bare, func(i *runtimeapi.MachineInstance) { i.Finalizers = []string{"x/y"} }), bare), false},
 		{"the finalizer and its power", update(m, "", with(asg, func(i *runtimeapi.MachineInstance) { i.Finalizers, i.Spec.Power = nil, "Off" }), asg), false},
 		{"its power", update(m, "", with(asg, func(i *runtimeapi.MachineInstance) { i.Spec.Power = "Off" }), asg), false},
-		{"bind it", update(m, "", with(asg, func(i *runtimeapi.MachineInstance) { i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"} }), asg), false},
+		{"bind it", update(m, "", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}
+		}), asg), false},
 		{"its record", update(m, "status", asg, with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil })), true},
 		{"the end of its range", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
 			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionLocalEpochsAvailable, metav1.ConditionFalse, "Exhausted"))
@@ -286,7 +288,9 @@ func TestManagerDelegation(t *testing.T) {
 		{"add a disk", update(m, "", with(x, func(i *runtimeapi.MachineInstance) {
 			i.Spec.Volumes = []runtimeapi.InstanceVolume{{Name: "disk", AttachmentName: "web.e2.disk"}}
 		}), x), true},
-		{"bind it itself", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"} }), x), false},
+		{"bind it itself", update(m, "", with(x, func(i *runtimeapi.MachineInstance) {
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}
+		}), x), false},
 		{"another class", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Spec.Class.Name = "large" }), x), false},
 		{"another label", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Labels["x"] = "y" }), x), false},
 		{"a finalizer", update(m, "", with(x, func(i *runtimeapi.MachineInstance) { i.Finalizers = []string{runtimeapi.FinalizerDelegation} }), x), false},
@@ -323,14 +327,14 @@ func TestManagerDelegation(t *testing.T) {
 
 		// The forced release holds for an execution as for any instance.
 		{"release an execution of a host that is there", update(m, "", with(x, func(i *runtimeapi.MachineInstance) {
-			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a"}
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}
 		}), with(x, func(i *runtimeapi.MachineInstance) {
-			i.Spec.HostRef, i.Finalizers = &runtimeapi.HostReference{Name: "a", UID: "h-a"}, []string{runtimev1alpha1.FinalizerComputelet}
+			i.Spec.HostRef, i.Finalizers = &runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}, []string{runtimev1alpha1.FinalizerComputelet}
 		})), false},
 		{"release an execution of a host that is gone", update(m, "", with(x, func(i *runtimeapi.MachineInstance) {
-			i.Spec.HostRef = &runtimeapi.HostReference{Name: "gone", UID: "h-gone"}
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: "gone", UID: "h-gone", Generation: "x"}
 		}), with(x, func(i *runtimeapi.MachineInstance) {
-			i.Spec.HostRef, i.Finalizers = &runtimeapi.HostReference{Name: "gone", UID: "h-gone"}, []string{runtimev1alpha1.FinalizerComputelet}
+			i.Spec.HostRef, i.Finalizers = &runtimeapi.HostReference{Name: "gone", UID: "h-gone", Generation: "x"}, []string{runtimev1alpha1.FinalizerComputelet}
 		})), true},
 
 		// Fences.

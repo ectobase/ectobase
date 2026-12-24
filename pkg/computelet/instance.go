@@ -157,6 +157,10 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 			Message: fmt.Sprintf("the computelet does not act on %s instances", inst.Spec.Role),
 		})
 	}
+	over := r.over(inst)
+	if NeedsPromote(inst) && !Held(inst) && over {
+		return r.executionLost(ctx, inst, errGenerationOver)
+	}
 	if NeedsPromote(inst) && !Held(inst) {
 		// The promotion goes first: a hot-unplug the target cannot make, or
 		// a removed boot volume, would otherwise keep the Machine a target,
@@ -231,34 +235,45 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, ignoreErrGone(err)
 	}
 
-	nets, vols, waits, err := r.grants(ctx, inst)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if waits != "" {
+	var machine *machinev1alpha1.Machine
+	var volumes []*machinev1alpha1.Volume
+	if over {
+		// Its grants do not matter: nothing is made with them any more.
+		if machine, err = r.overMachine(ctx, inst); err != nil {
+			return r.fail(ctx, inst, err)
+		}
 		if err := r.setPlugins(ctx, inst, gone); err != nil {
 			return ctrl.Result{}, err
 		}
-		var res ctrl.Result
-		if inst.Spec.Power == runtimev1alpha1.PowerOff {
-			res.RequeueAfter = r.resync // its machine may still be stopping
+	} else {
+		nets, vols, waits, err := r.grants(ctx, inst)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
-		return res, r.waitForGrants(ctx, inst, waits)
-	}
-
-	machine, kept, err := r.realize(ctx, inst, nets, vols)
-	if errors.Is(err, errGone) {
-		return ctrl.Result{}, nil
-	}
-	if err != nil {
-		return r.fail(ctx, inst, err)
-	}
-	if err := r.setPlugins(ctx, inst, append(gone, kept...)); err != nil {
-		return ctrl.Result{}, err
-	}
-	volumes, err := Volumes(inst, vols)
-	if err != nil {
-		return ctrl.Result{}, err
+		if waits != "" {
+			if err := r.setPlugins(ctx, inst, gone); err != nil {
+				return ctrl.Result{}, err
+			}
+			var res ctrl.Result
+			if inst.Spec.Power == runtimev1alpha1.PowerOff {
+				res.RequeueAfter = r.resync // its machine may still be stopping
+			}
+			return res, r.waitForGrants(ctx, inst, waits)
+		}
+		var kept []string
+		machine, kept, err = r.realize(ctx, inst, nets, vols)
+		if errors.Is(err, errGone) {
+			return ctrl.Result{}, nil
+		}
+		if err != nil {
+			return r.fail(ctx, inst, err)
+		}
+		if err := r.setPlugins(ctx, inst, append(gone, kept...)); err != nil {
+			return ctrl.Result{}, err
+		}
+		if volumes, err = Volumes(inst, vols); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	report, migrateErr := r.migrateSource(ctx, inst, machine, volumes)
 	report = withDurableWrites(report, inst.Status.Migration, machine)
@@ -332,7 +347,8 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 // Terminated (see Terminated) for longer than the grace period, as the
 // local clock times it (terminated-recovery spec §1), and returns when to
 // observe the machine again: when the grace period ends, if sooner than the
-// resync interval. A machine that leaves the state before starts over. The
+// resync interval. There is no grace for a machine whose generation is over (see
+// over): nothing brings it back. A machine that leaves the state before starts over. The
 // request is applied under RecoveryFieldManager (see RecoveryRequest).
 func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) (time.Duration, error) {
 	now := time.Now()
@@ -343,13 +359,21 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 	if since.IsZero() {
 		return r.resync, nil
 	}
-	if wait := since.Add(r.terminatedGrace).Sub(now); wait >= 0 {
+	grace := r.terminatedGrace
+	if r.over(inst) {
+		grace = 0
+	}
+	if wait := since.Add(grace).Sub(now); wait > 0 {
 		// Look again just past the grace period's end.
 		return min(r.resync, wait+10*time.Millisecond), nil
 	}
-	obj := RecoveryRequest(inst, r.host, r.terminatedGrace, metav1.NewTime(now))
+	obj := RecoveryRequest(inst, r.host, grace, metav1.NewTime(now))
 	if obj == nil {
 		return r.resync, nil
+	}
+	if r.over(inst) {
+		obj.Status.Conditions[0].WithMessage(fmt.Sprintf("host %s works under generation %s now: what ran there under %s ended with it",
+			r.host, r.eps.Generation(), inst.Spec.HostRef.Generation))
 	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); err != nil {
 		return 0, ignoreGone(fmt.Errorf("asking for the recovery of a terminated machine: %w", err))
@@ -417,7 +441,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
-	own := existing != nil && existing.GetRef().GetMachineId() == ref.GetMachineId() && existing.GetRef().GetEpoch() == ref.GetEpoch()
+	own := ownMachine(existing, ref)
 	if own && existing.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED {
 		return existing, nil, nil
 	}
@@ -447,7 +471,7 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 		attaches[i], via[i] = req, p
 	}
 	// Every host-scoped request names this host's incarnation.
-	host, err := r.incarnation(ctx)
+	host, err := r.incarnation(ctx, inst.Spec.HostRef.Generation)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -593,6 +617,11 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 	}
 	r.bind(ctx, inst, nets, attachedBy)
 	return machine, kept, nil
+}
+
+// ownMachine reports whether machine is the one of ref.
+func ownMachine(machine *machinev1alpha1.Machine, ref *machinev1alpha1.MachineRef) bool {
+	return machine != nil && machine.GetRef().GetMachineId() == ref.GetMachineId() && machine.GetRef().GetEpoch() == ref.GetEpoch()
 }
 
 // observe reads the machine of inst before anything else is done for inst, and
@@ -1178,7 +1207,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	if err := r.reader.List(ctx, vols, client.InNamespace(inst.Namespace), own); err != nil {
 		return fmt.Errorf("listing volume grant copies: %w", err)
 	}
-	host, err := r.incarnation(ctx)
+	host, err := r.incarnation(ctx, inst.Spec.HostRef.Generation)
 	if err != nil {
 		return err
 	}
@@ -1280,7 +1309,7 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 		return nil, nil
 	}
 
-	host, err := r.incarnation(ctx)
+	host, err := r.incarnation(ctx, inst.Spec.HostRef.Generation)
 	if err != nil {
 		return nil, err
 	}

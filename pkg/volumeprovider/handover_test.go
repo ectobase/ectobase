@@ -52,7 +52,7 @@ func newHandover(t *testing.T) *handover {
 	source := sourceGrant()
 	source.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
 	source.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
-	source.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid"}, InstanceUID: "test-instance-uid", MachineEpoch: 4}
+	source.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}, InstanceUID: "test-instance-uid", MachineEpoch: 4}
 	target := placedGrant()
 	target.Name, target.UID, target.Spec.InstanceName = "web.e2.root", "va-2", "web.e2"
 	target.Spec.Epoch, target.Spec.Mode = 2, runtimev1alpha1.GrantModeMigrationTarget

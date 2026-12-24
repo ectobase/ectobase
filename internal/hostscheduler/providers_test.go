@@ -28,7 +28,7 @@ func TestProviderFit(t *testing.T) {
 		return runtimev1alpha1.HostProviderStatus{
 			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, kind, uid), Generation: 1},
 			Spec: runtimev1alpha1.HostProviderStatusSpec{
-				HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: host},
+				HostRef:     runtimev1alpha1.HostReference{Name: "h", UID: host, Generation: "x"},
 				ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid}},
 			Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: host, ObservedGeneration: 1,
 				ExclusionGuarantee: runtimev1alpha1.ExclusionProvided, Conditions: conds},
@@ -96,7 +96,7 @@ func TestProviderFit(t *testing.T) {
 func TestProviderFitHostNotReady(t *testing.T) {
 	report := runtimev1alpha1.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
-		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"},
+		Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderMachineRuntime, Name: runtimev1alpha1.MachineRuntimeProvider, UID: "u1"}},
 		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: "u1", ObservedGeneration: 1, ExclusionGuarantee: runtimev1alpha1.ExclusionProvided,
 			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue}, {Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionTrue}}},
@@ -120,7 +120,7 @@ func TestProviderFitHostNotReady(t *testing.T) {
 func TestProviderFitUnregisteredPool(t *testing.T) {
 	report := runtimev1alpha1.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", "u1", runtimev1alpha1.ProviderMachineRuntime, "u1"), Generation: 1},
-		Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}},
+		Spec:       runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}},
 		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: "u1", ObservedGeneration: 1, ExclusionGuarantee: runtimev1alpha1.ExclusionNotProvided,
 			Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue}}},
 	}

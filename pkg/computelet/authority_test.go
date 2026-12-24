@@ -40,7 +40,7 @@ func TestAuthorityRefusesEveryGatedOperation(t *testing.T) {
 		{opPrepare, "", target}, {opPromote, "eth0", committed}, {opPromote, "", committed}}
 	for _, o := range ops {
 		for _, change := range []func(*runtimev1alpha1.HostAllocation){nil, quarantine(runtimev1alpha1.QuarantineUnresolvedOperations), overcommitted} {
-			a := allocation{hostUID: testHostUID, record: matching(o.inst), authority: "the cell's execution authority expired"}
+			a := allocation{hostUID: testHostUID, host: generated(), record: matching(o.inst), authority: "the cell's execution authority expired"}
 			if change != nil {
 				change(a.record)
 			}
@@ -48,7 +48,7 @@ func TestAuthorityRefusesEveryGatedOperation(t *testing.T) {
 				t.Errorf("%s (%s): %v, want %s", o.op, o.inst.Spec.Role, refusal, runtimev1alpha1.ReasonAuthorityUnavailable)
 			}
 		}
-		a := allocation{hostUID: testHostUID, record: matching(o.inst)}
+		a := allocation{hostUID: testHostUID, host: generated(), record: matching(o.inst)}
 		if refusal := a.check(o.inst, o.op, o.iface, "evpn"); refusal != nil {
 			t.Errorf("%s (%s) with authority: %v, want it made", o.op, o.inst.Spec.Role, refusal)
 		}

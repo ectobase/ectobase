@@ -30,7 +30,7 @@ func testGrant() *runtimev1alpha1.NetworkAttachment {
 			Phase:   runtimev1alpha1.GrantPhaseReady,
 			Context: []byte("vni=42"),
 			Binding: &runtimev1alpha1.NetworkBinding{Data: []byte("vtep-1"), Epoch: 3},
-			HostBinding: &runtimev1alpha1.HostBinding{Revision: 2, HostRef: runtimev1alpha1.HostReference{Name: "host-1", UID: "h-uid"},
+			HostBinding: &runtimev1alpha1.HostBinding{Revision: 2, HostRef: runtimev1alpha1.HostReference{Name: "host-1", UID: "h-uid", Generation: "x"},
 				InstanceUID: "test-instance-uid", MachineEpoch: 3},
 		},
 	}

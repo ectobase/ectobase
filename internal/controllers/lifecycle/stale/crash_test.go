@@ -187,7 +187,7 @@ func (w *world) report(ctx context.Context, inst *runtimev1alpha1.MachineInstanc
 	GinkgoHelper()
 	host := fmt.Sprintf("host-%d", inst.Spec.Epoch)
 	status := runtimeac.MachineInstanceStatus().WithState(state).WithHost(host).
-		WithHostRef(runtimeac.HostReference().WithName(host).WithUID("uid-1"))
+		WithHostRef(runtimeac.HostReference().WithName(host).WithUID("uid-1").WithGeneration("x"))
 	if state == runtimev1alpha1.InstanceStateStopped {
 		status.WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionReady).WithStatus(metav1.ConditionTrue).
 			WithReason(runtimev1alpha1.ReasonReady).WithMessage("machine is Stopped").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))

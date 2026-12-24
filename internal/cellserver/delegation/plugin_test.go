@@ -105,7 +105,7 @@ func at(k int64) *runtimeapi.InstanceExecution {
 
 func frozen(k int64) *runtimeapi.InstanceExecution {
 	e := at(k)
-	e.FenceReason, e.HostRef = runtimeapi.FenceReasonHostLost, &runtimeapi.HostReference{Name: "a", UID: "a-uid"}
+	e.FenceReason, e.HostRef = runtimeapi.FenceReasonHostLost, &runtimeapi.HostReference{Name: "a", UID: "a-uid", Generation: "x"}
 	return e
 }
 
@@ -113,7 +113,7 @@ func frozen(k int64) *runtimeapi.InstanceExecution {
 func released(k int64) *runtimeapi.InstanceExecution {
 	e := at(k)
 	e.Release = &runtimeapi.ExecutionRelease{Reason: runtimeapi.ExecutionTerminated, Since: metav1.Unix(1, 0)}
-	e.HostRef = &runtimeapi.HostReference{Name: "a", UID: "a-uid"}
+	e.HostRef = &runtimeapi.HostReference{Name: "a", UID: "a-uid", Generation: "x"}
 	return e
 }
 
@@ -194,7 +194,7 @@ func complete(f *runtimeapi.Fence) *runtimeapi.Fence {
 // host a, which is Lost, with Ready grants.
 func runningWorld(e *runtimeapi.InstanceExecution) *world {
 	x := execution()
-	x.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "a-uid"}
+	x.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "a-uid", Generation: "x"}
 	v, n := volume(), network()
 	v.Status.Phase, n.Status.Phase = runtimeapi.GrantPhaseReady, runtimeapi.GrantPhaseReady
 	return &world{
@@ -414,21 +414,21 @@ func TestSubjectAdded(t *testing.T) {
 // TestFreeze: the freeze takes the host from the execution itself.
 func TestFreeze(t *testing.T) {
 	unbound := func(w *world) { w.instances["web.e6"].Spec.HostRef = nil }
-	reported := &runtimeapi.HostReference{Name: "b", UID: "b-uid"}
+	reported := &runtimeapi.HostReference{Name: "b", UID: "b-uid", Generation: "x"}
 	for name, tt := range map[string]struct {
 		change       func(w *world)
 		was, hostRef *runtimeapi.HostReference
 		refusal      string
 	}{
-		"its host":                         {nil, nil, &runtimeapi.HostReference{Name: "a", UID: "a-uid"}, ""},
+		"its host":                         {nil, nil, &runtimeapi.HostReference{Name: "a", UID: "a-uid", Generation: "x"}, ""},
 		"another host":                     {nil, nil, reported, "hostRef"},
 		"the last report, which is behind": {nil, reported, reported, "hostRef"},
-		"another incarnation":              {nil, nil, &runtimeapi.HostReference{Name: "a", UID: "a-new"}, "hostRef"},
+		"another incarnation":              {nil, nil, &runtimeapi.HostReference{Name: "a", UID: "a-new", Generation: "x"}, "hostRef"},
 		"none":                             {nil, nil, nil, "hostRef"},
 		"unbound, none":                    {unbound, nil, nil, ""},
 		"unbound, a host":                  {unbound, reported, reported, "hostRef"},
 		"gone, the last report":            {func(w *world) { delete(w.instances, "web.e6") }, reported, reported, ""},
-		"gone, another host":               {func(w *world) { delete(w.instances, "web.e6") }, reported, &runtimeapi.HostReference{Name: "a", UID: "a-uid"}, "hostRef"},
+		"gone, another host":               {func(w *world) { delete(w.instances, "web.e6") }, reported, &runtimeapi.HostReference{Name: "a", UID: "a-uid", Generation: "x"}, "hostRef"},
 		"another delegation's of its name": {func(w *world) { w.instances["web.e6"].Spec.AssignmentRef.UID = "c-old" }, reported, reported, ""},
 	} {
 		w := runningWorld(nil)
@@ -448,7 +448,7 @@ func TestFreeze(t *testing.T) {
 // TestFreezeOfAReleasedEpoch: an execution that was bound while its release was
 // written names the lost host, and nothing else does.
 func TestFreezeOfAReleasedEpoch(t *testing.T) {
-	a, b := &runtimeapi.HostReference{Name: "a", UID: "a-uid"}, &runtimeapi.HostReference{Name: "b", UID: "b-uid"}
+	a, b := &runtimeapi.HostReference{Name: "a", UID: "a-uid", Generation: "x"}, &runtimeapi.HostReference{Name: "b", UID: "b-uid", Generation: "x"}
 	for name, tt := range map[string]struct {
 		change  func(w *world)
 		hostRef *runtimeapi.HostReference
@@ -456,7 +456,7 @@ func TestFreezeOfAReleasedEpoch(t *testing.T) {
 	}{
 		"its host":            {nil, a, ""},
 		"another host":        {nil, b, "hostRef"},
-		"another incarnation": {nil, &runtimeapi.HostReference{Name: "a", UID: "a-new"}, "hostRef"},
+		"another incarnation": {nil, &runtimeapi.HostReference{Name: "a", UID: "a-new", Generation: "x"}, "hostRef"},
 		"unbound":             {func(w *world) { w.instances["web.e6"].Spec.HostRef = nil }, a, "hostRef"},
 		"gone":                {func(w *world) { delete(w.instances, "web.e6") }, a, "hostRef"},
 	} {
@@ -599,7 +599,7 @@ func TestGrantFinalizers(t *testing.T) {
 
 func TestHostBinding(t *testing.T) {
 	binding := func(rev int64, host string) *runtimeapi.HostBinding {
-		return &runtimeapi.HostBinding{Revision: rev, HostRef: runtimeapi.HostReference{Name: host, UID: types.UID(host + "-uid")}, InstanceUID: "x-uid", MachineEpoch: 6}
+		return &runtimeapi.HostBinding{Revision: rev, HostRef: runtimeapi.HostReference{Name: host, UID: types.UID(host + "-uid"), Generation: "x"}, InstanceUID: "x-uid", MachineEpoch: 6}
 	}
 	for name, tt := range map[string]struct {
 		shown, cur *runtimeapi.HostBinding

@@ -206,7 +206,7 @@ func TestCurrentExecution(t *testing.T) {
 // which it lets go of for good.
 func TestAHostHoldsWhatItsInstanceNames(t *testing.T) {
 	p := newPlaceable()
-	host := runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid"}
+	host := runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x"}
 	p.x.Spec.HostRef = &host
 	c := p.stored(t, nil)
 	added := p.disk.DeepCopy()

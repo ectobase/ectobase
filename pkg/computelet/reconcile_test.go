@@ -68,7 +68,7 @@ func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1a
 			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
-			HostRef:    &runtimev1alpha1.HostReference{Name: testHost, UID: "host-uid"},
+			HostRef:    &runtimev1alpha1.HostReference{Name: testHost, UID: "host-uid", Generation: "x"},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
 		},
 	}
@@ -197,7 +197,7 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 	h.volumeConn = fake.Serve(t, h.volumePlugin.Register)
 	journal := OpenJournal("")
 	h.volumePluginC = volumepluginv1alpha1.NewVolumePluginClient(NewSession(journal).Conn(h.volumeConn, fakeVolumes))
-	eps := &endpoints{}
+	eps := &endpoints{generation: "x"}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 		map[string]pluginConn{"evpn": tapPlugin("evpn", &countingConn{ClientConnInterface: network, log: h.calls})},
 		map[string]volumeConn{fakeVolumes: volumesOn(journal, fakeVolumes, &countingConn{ClientConnInterface: h.volumeConn, log: h.calls})})
@@ -572,7 +572,7 @@ func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment
 			Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
 		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Conditions: handedOver(),
-			Authorization: &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID}, Credential: []byte("credential-of-web-" + volume)}},
+			Authorization: &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: "x"}, Credential: []byte("credential-of-web-" + volume)}},
 	}
 	for _, m := range mutate {
 		m(va)
@@ -1171,6 +1171,13 @@ func (r *instanceReconciler) servePlugins(plugins map[string]pluginConn) {
 // testHostUID is testHost's current incarnation.
 const testHostUID = "host-uid"
 
+// generated is testHost under generation x, which every instance of these tests
+// is bound under.
+func generated() *runtimev1alpha1.Host {
+	return &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: testHost, UID: testHostUID},
+		Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"}}}
+}
+
 // allocationView answers the reconciler's reads of testHost and its
 // HostAllocation, which the fake client does not hold: the Host at
 // testHostUID, and a cleared record of that incarnation with an entry for
@@ -1191,7 +1198,7 @@ func (h *harness) allocationView(ctx context.Context, c client.WithWatch, key cl
 		if key.Name != testHost {
 			break
 		}
-		*o = runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: testHost, UID: testHostUID}}
+		*o = *generated()
 		h.mu.Lock()
 		view := h.hostView
 		h.mu.Unlock()

@@ -670,11 +670,11 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 
 		By("only the reserved instance binds")
 		bind := func(inst *runtimev1alpha1.MachineInstance) error {
-			uid, err := testenv.HostUID(ctx, admin, free)
+			ref, err := testenv.HostRef(ctx, admin, free)
 			Expect(err).NotTo(HaveOccurred())
 			return admin.Apply(ctx, runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).WithResourceVersion(inst.ResourceVersion).
 				WithLabels(map[string]string{runtimev1alpha1.LabelHost: free}).
-				WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(free).WithUID(uid))),
+				WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(free).WithUID(ref.UID).WithGeneration(ref.Generation))),
 				client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
 		}
 		Expect(bind(winner)).To(Succeed())
@@ -889,7 +889,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 				}
 			}).Should(Succeed())
 			refill := failoverInstance(fillerKey.Namespace, fillerKey.Name, cell)
-			refill.Spec.HostRef = &runtimev1alpha1.HostReference{Name: filled, UID: "host-uid"}
+			refill.Spec.HostRef = &runtimev1alpha1.HostReference{Name: filled, UID: "host-uid", Generation: "x"}
 			refill.Labels[runtimev1alpha1.LabelHost] = filled
 			Expect(testenv.CreateBound(ctx, admin, refill)).To(Succeed())
 		})

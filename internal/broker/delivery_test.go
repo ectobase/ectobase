@@ -168,7 +168,7 @@ func TestCommittedBindingReadsTheCopyLive(t *testing.T) {
 	}
 	inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "central-uid"},
 		Spec: runtimev1alpha1.MachineInstanceSpec{Epoch: 4}}
-	h1, h2 := &runtimev1alpha1.HostReference{Name: "h1", UID: "u1"}, &runtimev1alpha1.HostReference{Name: "h2", UID: "u2"}
+	h1, h2 := &runtimev1alpha1.HostReference{Name: "h1", UID: "u1", Generation: "x"}, &runtimev1alpha1.HostReference{Name: "h2", UID: "u2", Generation: "x"}
 	shown := &runtimev1alpha1.HostBinding{Revision: 2, HostRef: *h2, InstanceUID: inst.UID, MachineEpoch: 4}
 	for name, tc := range map[string]struct {
 		of   string

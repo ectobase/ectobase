@@ -90,7 +90,7 @@ var _ = Describe("allocation admission covers every verb", func() {
 		Expect(admin.Create(ctx, inst)).To(Succeed())
 		rc := versioned.NewForConfigOrDie(cell.AdminConfig()).RuntimeV1alpha1().RESTClient()
 		binding := map[string]any{"metadata": map[string]any{"labels": map[string]any{runtimev1alpha1.LabelHost: h}},
-			"spec": map[string]any{"hostRef": map[string]any{"name": h, "uid": string(host.UID)}}}
+			"spec": map[string]any{"hostRef": map[string]any{"name": h, "uid": string(host.UID), "generation": testenv.GenerationOf(host.UID)}}}
 		merge, err := json.Marshal(binding)
 		Expect(err).NotTo(HaveOccurred())
 		apply, err := json.Marshal(map[string]any{"apiVersion": runtimev1alpha1.SchemeGroupVersion.String(), "kind": "MachineInstance",
@@ -109,7 +109,7 @@ var _ = Describe("allocation admission covers every verb", func() {
 				put := inst.DeepCopy()
 				Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), put)).To(Succeed())
 				put.Labels[runtimev1alpha1.LabelHost] = h
-				put.Spec.HostRef = &runtimev1alpha1.HostReference{Name: h, UID: host.UID}
+				put.Spec.HostRef = &runtimev1alpha1.HostReference{Name: h, UID: host.UID, Generation: testenv.GenerationOf(host.UID)}
 				return admin.Update(ctx, put)
 			}},
 			{"a merge patch", func() error {
@@ -133,6 +133,6 @@ var _ = Describe("allocation admission covers every verb", func() {
 
 		By("reserved at the instance's revision, the bind is admitted")
 		Expect(testenv.BindReserved(ctx, admin, inst, h)).To(Succeed())
-		Expect(inst.Spec.HostRef).To(Equal(&runtimev1alpha1.HostReference{Name: h, UID: host.UID}))
+		Expect(inst.Spec.HostRef).To(Equal(&runtimev1alpha1.HostReference{Name: h, UID: host.UID, Generation: testenv.GenerationOf(host.UID)}))
 	})
 })

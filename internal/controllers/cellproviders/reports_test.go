@@ -50,7 +50,7 @@ var _ = Describe("a cell's provider reports", func() {
 			sort.Strings(out)
 			return out
 		}
-		hosts(computev1alpha1.CellHost{Name: "h1", UID: "u1", Addresses: []string{"192.0.2.1"}}, computev1alpha1.CellHost{Name: "h2", UID: "u2"})
+		hosts(computev1alpha1.CellHost{Name: "h1", UID: "u1", Generation: "x", Addresses: []string{"192.0.2.1"}}, computev1alpha1.CellHost{Name: "h2", UID: "u2", Generation: "x"})
 		name := func(host string) string {
 			return runtimev1alpha1.HostProviderStatusName(cell.UID, types.UID(host), runtimev1alpha1.ProviderVolumePool, pool.UID)
 		}
@@ -65,8 +65,17 @@ var _ = Describe("a cell's provider reports", func() {
 			Conditions:         []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}}
 		Expect(asProvider.Status().Update(ctx, report)).To(Succeed())
 
+		By("h1 under another generation: the same report names it, and one without any gets no report")
+		hosts(computev1alpha1.CellHost{Name: "h1", UID: "u1", Generation: "y", Addresses: []string{"192.0.2.1"}},
+			computev1alpha1.CellHost{Name: "h2", UID: "u2", Generation: "x"}, computev1alpha1.CellHost{Name: "h3", UID: "u3"})
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKey{Name: name("u1")}, report)).To(Succeed())
+			g.Expect(report.Spec.HostRef.Generation).To(Equal("y"))
+		}).Should(Succeed())
+		Expect(names()).To(Equal([]string{name("u1"), name("u2")}))
+
 		By("h1 replaced: its old incarnation's report goes, the new one gets its own")
-		hosts(computev1alpha1.CellHost{Name: "h1", UID: "u1b", Addresses: []string{"192.0.2.1"}}, computev1alpha1.CellHost{Name: "h2", UID: "u2"})
+		hosts(computev1alpha1.CellHost{Name: "h1", UID: "u1b", Generation: "x", Addresses: []string{"192.0.2.1"}}, computev1alpha1.CellHost{Name: "h2", UID: "u2", Generation: "x"})
 		Eventually(names).Should(ConsistOf(name("u1b"), name("u2")))
 	})
 })
@@ -102,7 +111,7 @@ var _ = Describe("the reports of two cells that list the same host UID", func() 
 				g.Expect(r.Spec.Addresses).To(Equal(h.Addresses))
 			}).Should(Succeed())
 		}
-		lists(b, computev1alpha1.CellHost{Name: "mine-now", UID: "same-uid", Addresses: []string{"192.0.2.66"}})
-		lists(a, computev1alpha1.CellHost{Name: "h1", UID: "same-uid", Addresses: []string{"192.0.2.1"}})
+		lists(b, computev1alpha1.CellHost{Name: "mine-now", UID: "same-uid", Generation: "x", Addresses: []string{"192.0.2.66"}})
+		lists(a, computev1alpha1.CellHost{Name: "h1", UID: "same-uid", Generation: "x", Addresses: []string{"192.0.2.1"}})
 	})
 })

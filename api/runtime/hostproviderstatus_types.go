@@ -88,8 +88,8 @@ type HostProviderStatus struct {
 	Status HostProviderStatusStatus
 }
 
-// HostProviderStatusSpec names the report's Host incarnation and provider;
-// both are immutable.
+// HostProviderStatusSpec names the report's Host incarnation and provider:
+// both are immutable, but for the host's generation.
 type HostProviderStatusSpec struct {
 	HostRef     HostReference
 	ProviderRef ProviderReference

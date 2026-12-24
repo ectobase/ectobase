@@ -54,7 +54,7 @@ func TestStageRequest(t *testing.T) {
 
 func TestUnstageAndPromoteVolumeRequests(t *testing.T) {
 	va := volumeGrant("data", connected, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 3 })
-	here := &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID}
+	here := &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: "x"}
 	unstage, err := UnstageRequest(va, here)
 	if err != nil || unstage.GetAttachmentId() != "cv-web-data" || unstage.GetVolumeId() != "vu-data" || unstage.GetEpoch() != 3 ||
 		unstage.GetBindingRevision() != 1 || unstage.GetHost().GetUid() != testHostUID {

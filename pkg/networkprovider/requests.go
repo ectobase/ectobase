@@ -60,7 +60,7 @@ func CommitRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1alph
 		Mode:         Mode(na),
 		Context:      bytes.Clone(na.Status.Context),
 		Binding:      bytes.Clone(na.Status.Binding.Data),
-		Host:         &corev1alpha1.HostIncarnation{Name: host.Name, Uid: string(host.UID)},
+		Host:         &corev1alpha1.HostIncarnation{Name: host.Name, Uid: string(host.UID), Generation: host.Generation},
 	}, nil
 }
 

@@ -426,7 +426,7 @@ var _ = Describe("grant reconciler's liveMigration", func() {
 		By("the host the target is bound to, as its cell reports it for the pool")
 		pool := &storagev1alpha1.VolumePool{}
 		Eventually(func() error { return central.Get(ctx, client.ObjectKey{Name: b.pool}, pool) }).Should(Succeed())
-		host := runtimev1alpha1.HostReference{Name: "h2", UID: "h2-" + pool.UID}
+		host := runtimev1alpha1.HostReference{Name: "h2", UID: "h2-" + pool.UID, Generation: "x"}
 		report := &runtimev1alpha1.HostProviderStatus{
 			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(testenv.TestCell().UID, host.UID, runtimev1alpha1.ProviderVolumePool, pool.UID),
 				Labels: map[string]string{storagev1alpha1.LabelVolumePool: b.pool, runtimev1alpha1.LabelCell: testenv.TestCell().Name}},

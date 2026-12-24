@@ -21,6 +21,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
@@ -139,7 +140,7 @@ var _ = Describe("golden path", Ordered, func() {
 			host := &runtimev1alpha1.Host{}
 			g.Expect(golden.Get(ctx, client.ObjectKey{Name: m.Status.Host}, host)).To(Succeed())
 			g.Expect(va.Status.Authorization).NotTo(BeNil())
-			g.Expect(va.Status.Authorization.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: host.Name, UID: host.UID}))
+			g.Expect(va.Status.Authorization.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: host.Name, UID: host.UID, Generation: testenv.GenerationOf(host.UID)}))
 			g.Expect(storage.Backend.CheckCredential(string(va.UID), va.Status.Authorization.Credential)).To(Succeed(), "attachment_id is the VolumeAttachment's UID")
 			received := hostConnection(g, m)
 			g.Expect(received).NotTo(BeNil())

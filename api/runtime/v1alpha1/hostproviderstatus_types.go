@@ -72,8 +72,8 @@ type HostProviderStatus struct {
 	Status HostProviderStatusStatus `json:"status,omitempty"`
 }
 
-// HostProviderStatusSpec names the report's Host incarnation and provider;
-// both are immutable.
+// HostProviderStatusSpec names the report's Host incarnation and provider:
+// both are immutable, but for the host's generation.
 type HostProviderStatusSpec struct {
 	HostRef     HostReference     `json:"hostRef"`
 	ProviderRef ProviderReference `json:"providerRef"`

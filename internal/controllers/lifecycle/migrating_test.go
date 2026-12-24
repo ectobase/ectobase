@@ -46,7 +46,7 @@ func reflectOnto(name string, r reflection) {
 		status.WithConditions(readyNow(name))
 	}
 	if r.host != "" {
-		status.WithHostRef(runtimeac.HostReference().WithName(r.host).WithUID(types.UID("uid-" + r.host)))
+		status.WithHostRef(runtimeac.HostReference().WithName(r.host).WithUID(types.UID("uid-" + r.host)).WithGeneration("x"))
 	}
 	if r.live {
 		status.WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration)

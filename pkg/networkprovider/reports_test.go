@@ -34,7 +34,7 @@ var _ = Describe("host reports", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, runtimev1alpha1.ProviderNetworkPlugin, plugin.UID),
 					Labels: map[string]string{runtimev1alpha1.LabelProvider: b.plugin, runtimev1alpha1.LabelCell: "cell-x"}},
 				Spec: runtimev1alpha1.HostProviderStatusSpec{
-					HostRef:     runtimev1alpha1.HostReference{Name: "h-" + string(host)[:8], UID: host},
+					HostRef:     runtimev1alpha1.HostReference{Name: "h-" + string(host)[:8], UID: host, Generation: "x"},
 					ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: b.plugin, UID: plugin.UID},
 					Addresses:   []string{"192.0.2.1"},
 				},

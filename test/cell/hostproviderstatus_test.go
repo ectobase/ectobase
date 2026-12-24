@@ -25,7 +25,7 @@ var _ = Describe("provider reports in a cell", func() {
 	runtimeReport := func(host string, uid types.UID) *runtimeac.HostProviderStatusApplyConfiguration {
 		return runtimeac.HostProviderStatus(runtimev1alpha1.HostProviderStatusName("cell-uid", uid, runtimev1alpha1.ProviderMachineRuntime, uid)).
 			WithSpec(runtimeac.HostProviderStatusSpec().
-				WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid)).
+				WithHostRef(runtimeac.HostReference().WithName(host).WithUID(uid).WithGeneration("x")).
 				WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderMachineRuntime).WithName("fake.runtime").WithUID(uid)))
 	}
 	ready := func(r *runtimeac.HostProviderStatusApplyConfiguration, uid types.UID) *runtimeac.HostProviderStatusApplyConfiguration {
@@ -53,7 +53,7 @@ var _ = Describe("provider reports in a cell", func() {
 
 		pool := runtimeac.HostProviderStatus(runtimev1alpha1.HostProviderStatusName("cell-uid", uid, runtimev1alpha1.ProviderVolumePool, "pool-uid")).
 			WithSpec(runtimeac.HostProviderStatusSpec().
-				WithHostRef(runtimeac.HostReference().WithName("hps-a").WithUID(uid)).
+				WithHostRef(runtimeac.HostReference().WithName("hps-a").WithUID(uid).WithGeneration("x")).
 				WithProviderRef(runtimeac.ProviderReference().WithKind(runtimev1alpha1.ProviderVolumePool).WithName("ceph-a").WithUID("pool-uid")))
 		_, err = reports.Apply(ctx, pool, opts)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a volume pool's report: %v", err)

@@ -146,7 +146,8 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 			}
 		}
 		target := &corev1alpha1.HostTarget{
-			Host:      &corev1alpha1.HostIncarnation{Name: rep.Spec.HostRef.Name, Uid: string(rep.Spec.HostRef.UID)},
+			Host: &corev1alpha1.HostIncarnation{Name: rep.Spec.HostRef.Name, Uid: string(rep.Spec.HostRef.UID),
+				Generation: rep.Spec.HostRef.Generation},
 			Addresses: rep.Spec.Addresses,
 		}
 		// Without a UID to tell them apart, a host may have a predecessor's
@@ -174,9 +175,16 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 	unanswered := err != nil && (actx.Err() != nil || status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Canceled ||
 		status.Code(err) == codes.Unimplemented)
 	cancel()
-	byUID := map[string]*corev1alpha1.HostReadiness{}
-	for _, a := range assessed {
-		byUID[a.GetHost().GetUid()] = a
+	// The answer about exactly the report's host, else one about its UID.
+	answer := func(ref runtimev1alpha1.HostReference) (found *corev1alpha1.HostReadiness) {
+		for _, a := range assessed {
+			if h := a.GetHost(); h.GetUid() == string(ref.UID) {
+				if found = a; h.GetName() == ref.Name && h.GetGeneration() == ref.Generation {
+					return a
+				}
+			}
+		}
+		return found
 	}
 	now := r.now()
 	var errs []error
@@ -184,7 +192,7 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 		errs = append(errs, fmt.Errorf("no answer to the assessment: %w", err))
 	}
 	for _, rep := range reports {
-		a, err := byUID[string(rep.Spec.HostRef.UID)], err
+		a, err := answer(rep.Spec.HostRef), err
 		if why := refused[rep.UID]; why != nil {
 			a, err = nil, why
 		}

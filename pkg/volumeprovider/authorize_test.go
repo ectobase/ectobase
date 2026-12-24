@@ -38,7 +38,7 @@ func (b *backend) newHost(name string, addresses ...string) runtimev1alpha1.Host
 	GinkgoHelper()
 	pool := &storagev1alpha1.VolumePool{}
 	Eventually(central.Get).WithArguments(ctx, client.ObjectKey{Name: b.pool}, pool).Should(Succeed())
-	host := runtimev1alpha1.HostReference{Name: name, UID: uuid.NewUUID()}
+	host := runtimev1alpha1.HostReference{Name: name, UID: uuid.NewUUID(), Generation: "x"}
 	report := &runtimev1alpha1.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(testenv.TestCell().UID, host.UID, runtimev1alpha1.ProviderVolumePool, pool.UID),
 			Labels: map[string]string{storagev1alpha1.LabelVolumePool: b.pool, runtimev1alpha1.LabelCell: "pool-x"}},
@@ -56,7 +56,7 @@ func bind(va *runtimev1alpha1.VolumeAttachment, revision int64, host runtimev1al
 	GinkgoHelper()
 	Expect(central.Status().Apply(ctx, runtimeac.VolumeAttachment(va.Name, va.Namespace).WithUID(va.UID).WithStatus(
 		runtimeac.VolumeAttachmentStatus().WithHostBinding(runtimeac.HostBinding().WithRevision(revision).
-			WithHostRef(runtimeac.HostReference().WithName(host.Name).WithUID(host.UID)).
+			WithHostRef(runtimeac.HostReference().WithName(host.Name).WithUID(host.UID).WithGeneration(host.Generation)).
 			WithInstanceUID(va.Spec.InstanceUID).WithMachineEpoch(7))),
 		client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
 }
@@ -229,7 +229,7 @@ var _ = Describe("a grant's host authorization", func() {
 
 	It("keeps what is authorized when the host's report goes, and waits for one before the first", func() {
 		published()
-		gone := runtimev1alpha1.HostReference{Name: "h9", UID: "unreported"}
+		gone := runtimev1alpha1.HostReference{Name: "h9", UID: "unreported", Generation: "x"}
 		bind(va, 1, gone)
 		refused(runtimev1alpha1.ReasonProviderNotReady)
 		Expect(b.calls.count(authorizeHost)).To(BeZero())

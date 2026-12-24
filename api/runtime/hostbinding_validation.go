@@ -104,5 +104,5 @@ func validateHostRef(ref HostReference, p *field.Path) field.ErrorList {
 	if ref.UID == "" {
 		errs = append(errs, field.Required(p.Child("uid"), "the Host incarnation"))
 	}
-	return errs
+	return append(errs, validateGenerationName(ref.Generation, p.Child("generation"))...)
 }

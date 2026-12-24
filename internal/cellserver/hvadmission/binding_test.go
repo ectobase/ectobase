@@ -29,7 +29,7 @@ func hostUID(host string) types.UID { return types.UID("hu-" + host) }
 func boundTo(host string) *runtimeapi.MachineInstance {
 	i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "u1"}}
 	if host != "" {
-		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: hostUID(host)}
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: host, UID: hostUID(host), Generation: "x"}
 		i.Labels = map[string]string{runtimev1alpha1.LabelHost: host}
 	}
 	return i

@@ -17,7 +17,7 @@ func providerReport(host types.UID, kind runtimev1alpha1.ProviderKind, name stri
 	r := &runtimev1alpha1.HostProviderStatus{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-uid", host, kind, uid), Generation: 2},
 		Spec: runtimev1alpha1.HostProviderStatusSpec{
-			HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host},
+			HostRef:     runtimev1alpha1.HostReference{Name: "h1", UID: host, Generation: "x"},
 			ProviderRef: runtimev1alpha1.ProviderReference{Kind: kind, Name: name, UID: uid},
 		},
 		Status: runtimev1alpha1.HostProviderStatusStatus{ObservedHostUID: host, ObservedGeneration: 2, ExclusionGuarantee: g, Conditions: conds},

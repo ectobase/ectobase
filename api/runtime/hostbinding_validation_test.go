@@ -12,11 +12,11 @@ import (
 )
 
 func binding(revision int64, host string) *HostBinding {
-	return &HostBinding{Revision: revision, HostRef: HostReference{Name: host, UID: "uid-1"}, InstanceUID: "i1", MachineEpoch: 5}
+	return &HostBinding{Revision: revision, HostRef: HostReference{Name: host, UID: "uid-1", Generation: "x"}, InstanceUID: "i1", MachineEpoch: 5}
 }
 
 func authorization(revision int64, host string) *VolumeAuthorization {
-	return &VolumeAuthorization{BindingRevision: revision, HostRef: HostReference{Name: host, UID: "uid-1"}, Credential: []byte("k")}
+	return &VolumeAuthorization{BindingRevision: revision, HostRef: HostReference{Name: host, UID: "uid-1", Generation: "x"}, Credential: []byte("k")}
 }
 
 // boundVolume is a grant whose volume epoch (12) is not its Machine's (5).

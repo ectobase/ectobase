@@ -564,7 +564,8 @@ func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1al
 		if err := r.reader().Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
 			return nil, client.IgnoreNotFound(err)
 		}
-		if unplaceable(h.UID, rec) != "" {
+		ref := hosteligibility.Reference(h)
+		if ref == nil || unplaceable(h.UID, rec) != "" {
 			return nil, nil
 		}
 		i := slices.IndexFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
@@ -577,7 +578,7 @@ func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1al
 			return nil, nil // bound there already: the sticky path confirms it
 		case sameDemand(rec.Spec.Entries[i], entry):
 			if rec.Spec.Entries[i].InstanceResourceVersion == entry.InstanceResourceVersion {
-				return &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, nil
+				return ref, nil
 			}
 			rec.Spec.Entries[i].InstanceResourceVersion = entry.InstanceResourceVersion
 		default:
@@ -596,7 +597,7 @@ func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1al
 		switch {
 		case err == nil:
 			r.afterWrite(StepReserve)
-			return &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, nil
+			return ref, nil
 		case apierrors.IsConflict(err):
 			continue
 		default:
@@ -747,6 +748,7 @@ func PluginUsageOf(records map[string]*runtimev1alpha1.HostAllocation) map[strin
 // replaces another one a stale read did not show: spec.hostRef changes only
 // from unset to a host (bind) and from a host to unset (unbind), never from
 // one host to another (the binding invariant, plan B, Deviations, Phase 4).
+// The cell admits it only while the host still works under that generation.
 // The same write holds inst for the host with the computelet's finalizer: a
 // bound instance ends only once its host let go, also of what it never took (see
 // hostLabel), and the host sees the grants through it.
@@ -759,9 +761,9 @@ func (r *Reconciler) bind(ctx context.Context, inst *runtimev1alpha1.MachineInst
 		WithResourceVersion(inst.ResourceVersion).
 		WithLabels(map[string]string{runtimev1alpha1.LabelHost: host.Name}).
 		WithFinalizers(runtimev1alpha1.FinalizerComputelet).
-		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host.Name).WithUID(host.UID)))
+		WithSpec(runtimeac.MachineInstanceSpec().WithHostRef(runtimeac.HostReference().WithName(host.Name).WithUID(host.UID).WithGeneration(host.Generation)))
 	if err := r.Apply(ctx, binding, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return fmt.Errorf("binding instance to host %s (%s): %w", host.Name, host.UID, err)
+		return fmt.Errorf("binding instance to host %s (%s, generation %s): %w", host.Name, host.UID, host.Generation, err)
 	}
 	// A first binding bumps metadata.generation; stamp the condition with
 	// the generation the apiserver actually assigned.

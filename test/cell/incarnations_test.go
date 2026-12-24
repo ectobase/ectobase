@@ -373,7 +373,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 			return err
 		}
 		patch := client.MergeFromWithOptions(cur.DeepCopy(), client.MergeFromWithOptimisticLock{})
-		cur.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid}
+		cur.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: uid, Generation: testenv.GenerationOf(uid)}
 		cur.Labels[runtimev1alpha1.LabelHost] = host
 		return admin.Patch(ctx, cur, patch)
 	}

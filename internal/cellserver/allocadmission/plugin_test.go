@@ -94,7 +94,7 @@ func TestBoundCreate(t *testing.T) {
 	p := New(Options{})
 	hostRef := func() *runtimeapi.MachineInstance {
 		i := instance()
-		i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "hu-a"}
+		i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "hu-a", Generation: "x"}
 		return i
 	}
 	label := func() *runtimeapi.MachineInstance {

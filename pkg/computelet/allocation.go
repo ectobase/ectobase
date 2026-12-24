@@ -95,7 +95,8 @@ func (r *instanceReconciler) readAuthority(ctx context.Context, inst *runtimev1a
 // entryOf returns inst's entry in the record when the record and inst are
 // both of the host's current incarnation and the entry matches inst's
 // demand (design §4.8, "The check"): the record's hostUID is the Host's
-// current UID and inst's recorded one, the record has an entry for inst's
+// current UID and inst's recorded one, inst is bound under the host's present
+// generation, the record has an entry for inst's
 // UID and epoch, Reserved or Bound, and the entry's Machine and resources
 // are inst's. Otherwise it returns nil and why.
 func (a allocation) entryOf(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.AllocationEntry, string) {
@@ -105,6 +106,9 @@ func (a allocation) entryOf(inst *runtimev1alpha1.MachineInstance) (*runtimev1al
 		return nil, "the host has no current incarnation"
 	case inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != a.hostUID:
 		return nil, fmt.Sprintf("the instance is recorded with another incarnation of the host than %s", a.hostUID)
+	case a.host == nil || a.host.Status.HostGeneration == nil || a.host.Status.HostGeneration.Name != inst.Spec.HostRef.Generation ||
+		a.host.Status.EndedHostGeneration == inst.Spec.HostRef.Generation:
+		return nil, fmt.Sprintf("the instance is bound under generation %s of the host, which is over", inst.Spec.HostRef.Generation)
 	case rec == nil:
 		return nil, "the host has no allocation record"
 	case rec.Spec.HostUID != a.hostUID:

@@ -36,7 +36,7 @@ import (
 func listHost(ctx context.Context, host runtimev1alpha1.HostReference) {
 	GinkgoHelper()
 	cell := &computev1alpha1.ComputeCell{}
-	listed := computev1alpha1.CellHost{Name: host.Name, UID: host.UID, Addresses: []string{"192.0.2.10"}}
+	listed := computev1alpha1.CellHost{Name: host.Name, UID: host.UID, Generation: host.Generation, Addresses: []string{"192.0.2.10"}}
 	Eventually(func(g Gomega) {
 		g.Expect(central.Get(ctx, client.ObjectKey{Name: servedCell}, cell)).To(Succeed())
 		if !slices.ContainsFunc(cell.Status.Hosts, func(h computev1alpha1.CellHost) bool { return h.UID == host.UID }) {

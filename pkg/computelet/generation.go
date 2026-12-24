@@ -14,7 +14,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 )
 
 // The generation of the host (M5 contracts, 13.17). The host works under a name
@@ -50,7 +53,7 @@ func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostAp
 	}
 	if host.Status != nil && host.Status.HostGeneration != nil {
 		if g := host.Status.HostGeneration; g.Name != nil && g.BootID != nil && *g.BootID == h.opts.BootID {
-			h.generation = *g.Name
+			h.eps.setGeneration(*g.Name)
 			return nil
 		}
 	}
@@ -61,6 +64,40 @@ func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostAp
 		return fmt.Errorf("taking a generation for the present boot: %w", err)
 	}
 	ctrl.LoggerFrom(ctx).Info("the host has a new generation", "host", h.opts.HostName, "generation", name, "bootID", h.opts.BootID)
-	h.generation = name
+	h.eps.setGeneration(name)
 	return nil
 }
+
+// over reports whether inst is bound under another generation than the host's
+// present one. Nothing is started for it any more, whatever its spec says, and
+// what it left on the host is let go once it is deleted: the host works under a
+// generation that inst's providers gave nothing to.
+func (r *instanceReconciler) over(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst.Spec.HostRef.Generation != r.eps.Generation()
+}
+
+// overMachine is the machine of inst, whose generation is over: the one the host
+// still shows, or none. One that is to run is TERMINATED, as nothing starts it
+// again.
+func (r *instanceReconciler) overMachine(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (*machinev1alpha1.Machine, error) {
+	ref, err := MachineRef(inst)
+	if err != nil {
+		return nil, err
+	}
+	machine, err := r.existingMachine(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if !ownMachine(machine, ref) {
+		machine = &machinev1alpha1.Machine{Ref: ref, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
+			State: machinev1alpha1.MachineState_MACHINE_STATE_STOPPED, Power: machinev1alpha1.Power_POWER_OFF}
+	}
+	if inst.Spec.Power != runtimev1alpha1.PowerOff {
+		machine.State = machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED
+	}
+	return machine, nil
+}
+
+// errGenerationOver: the target of a live migration that was to be promoted here
+// is gone with the generation it was bound under.
+var errGenerationOver = errors.New("the host works under another generation than the one the instance is bound under")

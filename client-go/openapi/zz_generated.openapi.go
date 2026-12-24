@@ -617,6 +617,13 @@ func schema_ectobase_api_compute_v1alpha1_CellHost(ref common.ReferenceCallback)
 							},
 						},
 					},
+					"generation": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Generation is the host's present one, \"\" before its computelet took one.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"name", "uid"},
 			},
@@ -4723,7 +4730,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusSpec(ref common.Refe
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostProviderStatusSpec names the report's Host incarnation and provider; both are immutable.",
+				Description: "HostProviderStatusSpec names the report's Host incarnation and provider: both are immutable, but for the host's generation.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"hostRef": {
@@ -4855,7 +4862,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostReference(ref common.ReferenceCall
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostReference names a Host incarnation: its name and the UID it had when the cell scheduler bound to it. A Host recreated under the same name is another incarnation (cell allocation and fencing design §4.14).",
+				Description: "HostReference names a Host incarnation: its name and the UID it had when the cell scheduler bound to it. A Host recreated under the same name is another incarnation (cell allocation and fencing design §4.14).\n\nGeneration is the host's generation (Host status.hostGeneration.name) that the binding is of: what was given for the binding is over with it, also while the Host lives on under another one. It never changes in a binding.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"name": {
@@ -4872,8 +4879,15 @@ func schema_ectobase_api_runtime_v1alpha1_HostReference(ref common.ReferenceCall
 							Format:  "",
 						},
 					},
+					"generation": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
 				},
-				Required: []string{"name", "uid"},
+				Required: []string{"name", "uid", "generation"},
 			},
 		},
 	}

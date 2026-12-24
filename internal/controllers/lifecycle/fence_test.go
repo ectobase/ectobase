@@ -285,7 +285,7 @@ func TestSharedHostAddresses(t *testing.T) {
 			Status:     runtimev1alpha1.MachineInstanceStatus{HostAddresses: addrs},
 		}
 		if host != "" {
-			inst.Status.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: types.UID("uid-" + host)}
+			inst.Status.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: types.UID("uid-" + host), Generation: "x"}
 		}
 		if lost {
 			inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost}}

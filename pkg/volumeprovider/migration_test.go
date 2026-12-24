@@ -134,7 +134,7 @@ func TestGrantPublishedAsATargetIsPromotedOnceItTurnsActive(t *testing.T) {
 
 // targetBinding is the binding of the target's grant in these tests, and
 // targetReport the pool's report of its host.
-var targetBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h2", UID: "h2-uid"}, InstanceUID: "test-instance-uid", MachineEpoch: 5}
+var targetBinding = &runtimev1alpha1.HostBinding{Revision: 1, HostRef: runtimev1alpha1.HostReference{Name: "h2", UID: "h2-uid", Generation: "x"}, InstanceUID: "test-instance-uid", MachineEpoch: 5}
 
 func targetReport() *runtimev1alpha1.HostProviderStatus {
 	return &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName("cell-a-uid", "h2-uid", runtimev1alpha1.ProviderVolumePool, "")},

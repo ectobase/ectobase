@@ -38,15 +38,27 @@ func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, rec *runtime
 // when its holder names h's current incarnation (hostlease.Of, cell
 // allocation and fencing design §4.21), and the lost-host quarantine is the
 // later of h's own and the one its allocation record rec carries across
-// incarnations (lostQuarantineUntil); rec may be nil.
+// incarnations (lostQuarantineUntil); rec may be nil. A host without a
+// generation to work under takes nothing (Reference).
 func InService(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, rec *runtimev1alpha1.HostAllocation, renewed func(*coordinationv1.Lease) bool,
 	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
 	lease = hostlease.Of(h.UID, lease)
-	return lease != nil && renewed(lease) &&
+	return lease != nil && renewed(lease) && Reference(h) != nil &&
 		!Lost(h) &&
 		!Quarantined(h, now, cfg) &&
 		(rec == nil || rec.Spec.LostQuarantineUntil == nil || !now.Before(rec.Spec.LostQuarantineUntil.Time)) &&
 		!h.Spec.Drain
+}
+
+// Reference is what a binding to h made now refers to: h's incarnation and
+// generation. It is nil while h has no generation, or has one that is over: its
+// computelet takes another one before anything runs there.
+func Reference(h *runtimev1alpha1.Host) *runtimev1alpha1.HostReference {
+	g := h.Status.HostGeneration
+	if g == nil || g.Name == h.Status.EndedHostGeneration {
+		return nil
+	}
+	return &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: g.Name}
 }
 
 // Lost reports whether the hostwatch declared h lost (Lost=True). A Lost

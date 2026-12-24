@@ -19,7 +19,7 @@ import (
 func authorizedFor(revision int64, name string, uid types.UID) func(*runtimev1alpha1.VolumeAttachment) {
 	return func(va *runtimev1alpha1.VolumeAttachment) {
 		va.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: revision,
-			HostRef: runtimev1alpha1.HostReference{Name: name, UID: uid}, Credential: []byte("credential-of-another")}
+			HostRef: runtimev1alpha1.HostReference{Name: name, UID: uid, Generation: "x"}, Credential: []byte("credential-of-another")}
 	}
 }
 
@@ -46,7 +46,11 @@ func TestStageNeedsThisHostsAuthorization(t *testing.T) {
 		"another host's":                    authorizedFor(2, "host-b", "host-b-uid"),
 		"this host's before it was rebuilt": authorizedFor(2, testHost, "earlier-uid"),
 		"another host with this one's UID":  authorizedFor(2, "host-b", testHostUID),
-		"one without a UID":                 authorizedFor(2, testHost, ""),
+		"this host's under another generation": func(va *runtimev1alpha1.VolumeAttachment) {
+			authorizedFor(1, testHost, testHostUID)(va)
+			va.Status.Authorization.HostRef.Generation = "w"
+		},
+		"one without a UID": authorizedFor(2, testHost, ""),
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected, mutate))

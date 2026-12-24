@@ -70,7 +70,7 @@ func TestChainOrder(t *testing.T) {
 		i := &runtimeapi.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "u1", ResourceVersion: "5"},
 			Spec: runtimeapi.MachineInstanceSpec{Epoch: 1}}
 		if h != "" {
-			i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: "host-uid"}
+			i.Spec.HostRef = &runtimeapi.HostReference{Name: h, UID: "host-uid", Generation: "x"}
 			i.Labels = map[string]string{runtimev1alpha1.LabelHost: h}
 		}
 		return i
@@ -115,14 +115,16 @@ func TestChainOrder(t *testing.T) {
 	},
 		func(_ context.Context, name string) (*runtimeapi.Host, error) {
 			if name == "a" {
-				return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid"}}, nil
+				return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid"},
+					Status: runtimeapi.HostStatus{HostGeneration: &runtimeapi.HostGeneration{Name: "x", BootID: "boot-1"}}}, nil
 			}
 			return nil, nil
 		},
 		electionLease, allocadmission.Options{
 			Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
 				if name == "a" {
-					return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid"}}, nil
+					return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid"},
+						Status: runtimeapi.HostStatus{HostGeneration: &runtimeapi.HostGeneration{Name: "x", BootID: "boot-1"}}}, nil
 				}
 				return nil, nil
 			},

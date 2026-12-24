@@ -64,7 +64,7 @@ func execution(epoch int64) *runtimev1alpha1.MachineInstance {
 	name := fmt.Sprintf("web.e%d", epoch)
 	return &runtimev1alpha1.MachineInstance{ObjectMeta: labelled(name, epoch),
 		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m"}, Epoch: epoch, Role: runtimev1alpha1.RoleExecution,
-			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "central"}, HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h"},
+			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "central"}, HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"},
 			Volumes: []runtimev1alpha1.InstanceVolume{{Name: "disk", AttachmentName: name + ".disk"}}}}
 }
 
@@ -263,7 +263,7 @@ func TestAReleasedEpochOfALostHostIsCutOff(t *testing.T) {
 	a := assignment(6)
 	a.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyManual}
 	a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
-	a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h"}
+	a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}
 	x := execution(6)
 	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 	got, _ := pass(t, reconciler(a, base(), x, executionGrant(6, "base"), host(true)))
@@ -387,7 +387,7 @@ func TestAnAuthorizationGoesWithItsBinding(t *testing.T) {
 	heldOnH(g)
 	x := execution(6)
 	x.Finalizers = append(x.Finalizers, runtimev1alpha1.FinalizerComputelet)
-	earlier := runtimev1alpha1.HostReference{Name: "h", UID: "uid-earlier-h"}
+	earlier := runtimev1alpha1.HostReference{Name: "h", UID: "uid-earlier-h", Generation: "x"}
 	g.Status.HostBinding = &runtimev1alpha1.HostBinding{InstanceUID: "uid-web.e6", MachineEpoch: 6, HostRef: earlier, Revision: 3}
 	g.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: 3, HostRef: earlier}
 	r := reconciler(assignment(6), base(), x, g, host(false))
@@ -408,7 +408,7 @@ func TestAnAuthorizationGoesWithItsBinding(t *testing.T) {
 // was given takes no label of the next one, and without the label no binding is
 // recorded. So it goes on its own first, and not while that host holds the grant.
 func TestTheAuthorizationOfAHostThatLetGoGoes(t *testing.T) {
-	earlier := runtimev1alpha1.HostReference{Name: "h0", UID: "uid-h0"}
+	earlier := runtimev1alpha1.HostReference{Name: "h0", UID: "uid-h0", Generation: "x"}
 	for name, held := range map[string]bool{"let go": false, "held": true} {
 		t.Run(name, func(t *testing.T) {
 			g, x := executionGrant(6, "base"), execution(6)

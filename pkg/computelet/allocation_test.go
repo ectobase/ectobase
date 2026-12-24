@@ -135,7 +135,7 @@ func TestAllocationCheck(t *testing.T) {
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, o := range tc.ops {
-				a := allocation{hostUID: "host-uid"}
+				a := allocation{hostUID: "host-uid", host: generated()}
 				if tc.host != testHostUID {
 					a.hostUID = "new-uid"
 				}

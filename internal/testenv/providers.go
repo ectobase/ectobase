@@ -170,8 +170,8 @@ func ReportReady(ctx context.Context, c client.Client, host string, plugins ...s
 // runtime's UID is the Host's, whatever provider says.
 func SetReport(ctx context.Context, c client.Client, host string, provider runtimev1alpha1.ProviderReference, ready *metav1.Condition) error {
 	return retry(ctx, func(ctx context.Context) error {
-		h := &runtimev1alpha1.Host{}
-		if err := c.Get(ctx, client.ObjectKey{Name: host}, h); err != nil {
+		h, err := HostRef(ctx, c, host)
+		if err != nil {
 			return err
 		}
 		if provider.Kind == runtimev1alpha1.ProviderMachineRuntime {
@@ -185,8 +185,8 @@ func SetReport(ctx context.Context, c client.Client, host string, provider runti
 			return err
 		}
 		rep := &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(cell, h.UID, provider.Kind, provider.UID)},
-			Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}, ProviderRef: provider}}
-		err := c.Get(ctx, client.ObjectKeyFromObject(rep), rep)
+			Spec: runtimev1alpha1.HostProviderStatusSpec{HostRef: h, ProviderRef: provider}}
+		err = c.Get(ctx, client.ObjectKeyFromObject(rep), rep)
 		if apierrors.IsNotFound(err) {
 			err = c.Create(ctx, rep)
 		}

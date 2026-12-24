@@ -82,6 +82,8 @@ type CellHost struct {
 	Name      string
 	UID       types.UID
 	Addresses []string
+	// Generation is the host's present one, "" before its computelet took one.
+	Generation string
 }
 
 // CellProvider is one provider that applies to a cell.
