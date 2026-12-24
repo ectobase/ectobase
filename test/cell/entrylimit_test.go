@@ -22,6 +22,7 @@ import (
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -201,8 +202,11 @@ var _ = Describe("a record at its entry limit", Ordered, func() {
 			g.Expect(allocated).To(BeEquivalentTo(runtimeapi.MaxAllocationEntries+1), "the class's copies, bound or waiting")
 		}).Should(Succeed())
 
-		By("deleting one placed instance makes room: the 513th is placed")
-		Expect(c.Delete(ctx, instance(0))).To(Succeed())
+		By("deleting one placed instance makes room once its host let go: the 513th is placed")
+		first := instance(0)
+		Expect(c.Delete(ctx, first)).To(Succeed())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(first), first)).To(Succeed(), "it is held for its host")
+		Expect(applyutil.DropFinalizer(ctx, c, c, first, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
 		Eventually(func(g Gomega) *runtimev1alpha1.HostReference {
 			got := &runtimev1alpha1.MachineInstance{}
 			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(last), got)).To(Succeed())

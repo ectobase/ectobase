@@ -521,11 +521,12 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		Expect(d.bind(ctx, x, h)).To(Succeed())
 		uid, err := testenv.HostUID(ctx, admin, h)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(testenv.LabelVolume(ctx, d.scheduler, v, runtimev1alpha1.HostReference{Name: h, UID: uid})).To(Succeed())
+		Expect(d.scheduler.Get(ctx, client.ObjectKeyFromObject(n), n)).To(Succeed())
+		n.Labels[runtimev1alpha1.LabelHost] = h
+		n.SetAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)})
+		Expect(d.scheduler.Update(ctx, n)).To(Succeed())
 		for _, g := range []client.Object{v, n} {
-			Expect(d.scheduler.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
-			g.GetLabels()[runtimev1alpha1.LabelHost] = h
-			g.SetAnnotations(map[string]string{runtimev1alpha1.AnnotationHostUID: string(uid)})
-			Expect(d.scheduler.Update(ctx, g)).To(Succeed())
 			Expect(computelet.Get(ctx, client.ObjectKeyFromObject(g), g)).To(Succeed())
 		}
 		Expect(computelet.Get(ctx, client.ObjectKeyFromObject(x), x)).To(Succeed())
