@@ -36,7 +36,7 @@ func testInstance() *runtimev1alpha1.MachineInstance {
 				corev1.ResourceCPU:    resource.MustParse("2"),
 				corev1.ResourceMemory: resource.MustParse("4Gi"),
 			}},
-			HostRef:    &runtimev1alpha1.HostReference{Name: "host-1", UID: "host-uid", Generation: "x"},
+			HostRef:    &runtimev1alpha1.HostReference{Name: "host-1", UID: "host-uid", Generation: testGeneration},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.e3.eth0"}},
 			Volumes: []runtimev1alpha1.InstanceVolume{
 				{Name: "root", AttachmentName: "web.e3.root"},

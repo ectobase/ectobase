@@ -166,8 +166,11 @@ func (g *volumeGenerations) rows(t *testing.T) {
 				expectUnsure(t, v.take(t, after), "the next writer")
 				s.restart(t)
 			}
-			_, err := v.unpublish(t, b, v.says(t, b, cutOff, false))
-			expectUnsure(t, err, "Unpublish with CUT_OFF after it said that a flush failed")
+			for _, why := range []corev1alpha1.UnsureReason{cutOff, generationOver} {
+				_, err := v.unpublish(t, b, v.says(t, b, why, false))
+				expectUnsure(t, err, "Unpublish with "+why.String()+" after it said that a flush failed")
+			}
+			expectUnsure(t, v.take(t, after), "the next writer after a restart of the old host")
 			expectOK(t, v.fence(t, lostFence{upTo: 1}), "Fence of the epoch, the operator's word")
 			expectOK(t, v.take(t, after), "the next writer after the Fence")
 		})

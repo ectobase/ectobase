@@ -255,28 +255,6 @@ func (b *Bindings) restart() {
 	clear(b.assessed)
 }
 
-// hostBoots are the host generations that a plugin used, each with the boot it
-// first used it in.
-type hostBoots map[string]string
-
-// admit refuses host if its generation was first used in another boot. A host
-// without a generation passes, as before the contract.
-func (b hostBoots) admit(host *corev1alpha1.HostIncarnation, boot string) error {
-	if first, used := b[host.GetGeneration()]; used && first != boot {
-		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonStaleHostIncarnation, "generation %s of host %s is of an earlier boot", host.GetGeneration(), host.GetName())
-	}
-	return nil
-}
-
-// note is admit, and records a generation that is new.
-func (b hostBoots) note(host *corev1alpha1.HostIncarnation, boot string) error {
-	if err := b.admit(host, boot); err != nil || host.GetGeneration() == "" {
-		return err
-	}
-	b[host.GetGeneration()] = boot
-	return nil
-}
-
 // ValidHost checks a request's host: a name and a UID.
 func ValidHost(host *corev1alpha1.HostIncarnation) error {
 	if host.GetName() == "" || host.GetUid() == "" {

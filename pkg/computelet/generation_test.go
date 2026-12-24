@@ -21,6 +21,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 // earlier binds the instance under generation w, while the host of these tests
@@ -66,7 +67,7 @@ func TestAnInstanceOfAnotherGenerationIsTerminated(t *testing.T) {
 				t.Fatalf("state %s, want %s", got, tc.state)
 			}
 			c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested)
-			if asks := c != nil && *c.Reason == runtimev1alpha1.ReasonTerminated && strings.Contains(*c.Message, "works under generation x"); asks != tc.asks {
+			if asks := c != nil && *c.Reason == runtimev1alpha1.ReasonTerminated && strings.Contains(*c.Message, "works under generation "+testGeneration); asks != tc.asks {
 				t.Fatalf("RecoveryRequested %+v, want one: %t", c, tc.asks)
 			}
 		})
@@ -87,7 +88,7 @@ func TestAHostThatRestartedAttachesNothingUnderItsEarlierName(t *testing.T) {
 	}
 	// A new process: it knows no name before its first beat.
 	h.r.eps.setGeneration("", false)
-	if err := h.r.journal.TakeGeneration("x"); err != nil {
+	if err := h.r.journal.TakeGeneration(testGeneration); err != nil {
 		t.Fatal(err)
 	}
 	nothing("before the first beat")
@@ -103,9 +104,9 @@ func TestAHostThatRestartedAttachesNothingUnderItsEarlierName(t *testing.T) {
 			},
 		}).Build()}
 	host := runtimeac.Host(testHost).WithUID(types.UID(testHostUID)).WithResourceVersion("1").
-		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName("x").WithBootID("boot-1")))
-	if err := beat.ensureGeneration(t.Context(), host); err != nil || taken == "" || taken == "x" {
-		t.Fatalf("ensureGeneration: %v, took %q", err, taken)
+		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName(testGeneration).WithBootID("boot-1")))
+	if err := beat.ensureGeneration(t.Context(), host); err != nil || !subject.OfBoot(taken, "boot-2") {
+		t.Fatalf("ensureGeneration: %v, took %q, want a name of boot-2", err, taken)
 	}
 	nothing("under the new name")
 	if got := h.stateApplied(); got != runtimev1alpha1.InstanceStateTerminated {
@@ -184,7 +185,7 @@ func TestLettingGoNamesTheGenerationOfTheBinding(t *testing.T) {
 func TestNothingIsAcquiredUnderAnEndedGeneration(t *testing.T) {
 	for name, view := range map[string]func(*runtimev1alpha1.Host){
 		"another one":   func(h *runtimev1alpha1.Host) { h.Status.HostGeneration.Name = "y" },
-		"the ended one": func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = "x" },
+		"the ended one": func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = testGeneration },
 		"none":          func(h *runtimev1alpha1.Host) { h.Status.HostGeneration = nil },
 		"its own, on a lost host": func(h *runtimev1alpha1.Host) {
 			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: "Test"})
@@ -221,7 +222,7 @@ func TestAnEndedGenerationIsLetGoBeforeTheNext(t *testing.T) {
 			},
 		}).Build()}
 	host := runtimeac.Host(testHost).WithUID(types.UID(testHostUID)).WithResourceVersion("1").
-		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName("x").WithBootID("boot-1")).WithEndedHostGeneration("x"))
+		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName(testGeneration).WithBootID("boot-1")).WithEndedHostGeneration(testGeneration))
 	keeps := func(why string) {
 		t.Helper()
 		if err := beat.ensureGeneration(t.Context(), host); err != nil || taken != "" {
@@ -234,8 +235,8 @@ func TestAnEndedGenerationIsLetGoBeforeTheNext(t *testing.T) {
 	h.expectCalls(t, map[string]int{attachMethod: 0, stageMethod: 0, createMachine: 0, updatePower: 0})
 	h.expectEmpty(t)
 	h.wantSaid(t, "root", 3, flushed, false)
-	if got := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest).GetHost().GetGeneration(); got != "x" {
-		t.Errorf("Unstage names generation %q, want x", got)
+	if got := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest).GetHost().GetGeneration(); got != testGeneration {
+		t.Errorf("Unstage names generation %q, want %s", got, testGeneration)
 	}
 	if applied, _ := h.finalizerApplied("web.eth0"); applied {
 		t.Error("the network grant copy was released, though its instance is not")
@@ -243,7 +244,7 @@ func TestAnEndedGenerationIsLetGoBeforeTheNext(t *testing.T) {
 	if got := h.stateApplied(); got != runtimev1alpha1.InstanceStateTerminated {
 		t.Errorf("state %s", got)
 	}
-	if c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested); c == nil || !strings.Contains(*c.Message, "generation x of host "+testHost+" was ended") {
+	if c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested); c == nil || !strings.Contains(*c.Message, "generation "+testGeneration+" of host "+testHost+" was ended") {
 		t.Errorf("RecoveryRequested %+v", c)
 	}
 
@@ -264,7 +265,7 @@ func TestAnEndedGenerationEndsAMigrationFirst(t *testing.T) {
 	h := newHarness(t, boundInstance(migratingTo(testEndpoint)), boundGrant(withFinalizer))
 	h.running(t)
 	h.migrate(t, testEndpoint, fake.MigrationNeverFinishes)
-	h.r.eps.setGeneration("x", true)
+	h.r.eps.setGeneration(testGeneration, true)
 	h.reconcileOK(t)
 	h.expectCalls(t, map[string]int{migrateMethod: 0, cancelMethod: 1})
 	h.expectEmpty(t)
@@ -277,7 +278,7 @@ func TestAnEndedGenerationEndsAMigrationFirst(t *testing.T) {
 func TestAnEndedGenerationEndsATarget(t *testing.T) {
 	h := newHarness(t, boundInstance(promotable, func(i *runtimev1alpha1.MachineInstance) { i.Spec.Role = runtimev1alpha1.RoleMigrationTarget }), boundGrant(atEpoch2, withFinalizer))
 	h.target(t)
-	h.r.eps.setGeneration("x", true)
+	h.r.eps.setGeneration(testGeneration, true)
 	h.reconcileOK(t)
 	h.expectEmpty(t)
 	h.expectNoPromote(t)

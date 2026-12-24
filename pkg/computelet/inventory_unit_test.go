@@ -19,7 +19,7 @@ func copyOf(id, machine string, epoch int64, hostUID types.UID) runtimev1alpha1.
 	return runtimev1alpha1.MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Name: id, UID: types.UID("copy-" + id), Labels: map[string]string{runtimev1alpha1.LabelCentralUID: id}},
 		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{UID: types.UID(machine)}, Epoch: epoch,
-			HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: hostUID, Generation: "x"}},
+			HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: hostUID, Generation: testGeneration}},
 	}
 }
 

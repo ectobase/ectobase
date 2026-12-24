@@ -21,12 +21,12 @@ import (
 type StatementFixture struct {
 	// Roots is the CA of the cell the plugin's certificate is of. Required.
 	Roots *x509.CertPool
-	// Host is the host the plugin runs on, by the name in its certificate.
-	// Required.
+	// Host is the host the plugin runs on, by the name in its certificate. The suite
+	// adds its generations. Required.
 	Host *corev1alpha1.HostIncarnation
-	// Restart restarts the plugin's process, and Reboot its host, with every
-	// device lost. The plugin keeps what it has on disk. The rows on each are
-	// skipped without it.
+	// Restart restarts the plugin's process, and Reboot its host: every device is
+	// gone, and VolumePluginFixture.BootID returns another id. What the plugin has on
+	// disk stays there. The rows on each are skipped without it.
 	Restart, Reboot func(t *testing.T)
 	// FailFlush makes the flush of a staged attachment's disk, which has no
 	// volatile write cache, fail until the returned func runs. The row is
@@ -51,6 +51,7 @@ type stagedRows struct {
 	f        *StatementFixture
 	hold     func(t *testing.T, attachmentID string) (arrived <-chan struct{}, release func())
 	client   func(t *testing.T) volumepluginv1alpha1.VolumePluginClient
+	bootID   func(t *testing.T) string
 	newStage func(t *testing.T) *volumepluginv1alpha1.StageRequest
 	stage    func(t *testing.T, req *volumepluginv1alpha1.StageRequest) error
 }
@@ -60,7 +61,7 @@ func (s stagedRows) unstage(t *testing.T, req *volumepluginv1alpha1.StageRequest
 	t.Helper()
 	un := &volumepluginv1alpha1.UnstageRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch(), BindingRevision: revision}
 	if s.f != nil {
-		un.Host = s.f.Host
+		un.Host = req.GetHost()
 	}
 	resp, err := s.client(t).Unstage(t.Context(), un)
 	return resp.GetStatement(), err
@@ -83,7 +84,7 @@ func (s stagedRows) said(t *testing.T, req *volumepluginv1alpha1.StageRequest, w
 	signed, err := s.unstage(t, req, revision)
 	expectOK(t, err, "Unstage "+when)
 	st, err := statement.Verify(signed, s.f.Roots, time.Now(), statement.Holder{VolumeID: req.GetVolumeId(), AttachmentID: req.GetAttachmentId(),
-		Epoch: req.GetEpoch(), BindingRevision: revision, HostName: s.f.Host.GetName(), HostUID: s.f.Host.GetUid(), Generation: s.f.Host.GetGeneration()})
+		Epoch: req.GetEpoch(), BindingRevision: revision, HostName: s.f.Host.GetName(), HostUID: s.f.Host.GetUid(), Generation: req.GetHost().GetGeneration()})
 	expectOK(t, err, "verifying the statement of an Unstage "+when)
 	if st.GetBootId() == "" {
 		t.Fatalf("the statement of an Unstage %s names no boot id", when)
@@ -186,27 +187,6 @@ func (s stagedRows) rows(t *testing.T) {
 			}
 			same(t, first, s.says(t, req, unsure, "again"), "again")
 		}
-	})
-
-	t.Run("an attachment that a reboot took away is UNSURE for good", func(t *testing.T) {
-		if s.f.Reboot == nil {
-			t.Skip("StatementFixture.Reboot is not set")
-		}
-		req, readOnly := s.staged(t), s.newStage(t)
-		readOnly.ReadOnly = true
-		expectOK(t, s.stage(t, readOnly), "Stage, read-only")
-		never := s.newStage(t)
-		s.f.Reboot(t)
-		first := s.says(t, req, unsure, "after a reboot")
-		if first.GetSettled() {
-			t.Fatal("the statement of a disk that a reboot took away is settled: nobody saw its requests answered")
-		}
-		if len(first.GetClients()) == 0 {
-			t.Fatal("the statement names no client of a disk that was staged before the reboot")
-		}
-		same(t, first, s.says(t, req, unsure, "again"), "again")
-		s.says(t, readOnly, flushed, "of a read-only disk after a reboot")
-		s.says(t, never, neverStaged, "of an attachment never staged, after a reboot")
 	})
 
 	s.generationRows(t)

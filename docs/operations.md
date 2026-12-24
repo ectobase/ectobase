@@ -450,7 +450,8 @@ healthy:
   before the backend read it. A host writes its statement once and cannot repeat
   it. Keep the certificates of volume plugins valid for longer than the longest
   outage of central or of a backend.
-- The volume plugin lost its state ([below](#a-plugin-that-lost-its-state)).
+- The volume plugin lost its state ([below](#a-plugin-that-lost-its-state)). With a
+  storage that can cut off the old client (Ceph), a restart of the host does as well.
 
 A Volume that is being deleted has no grant left that could say this. If its
 backend still has a holder, the Volume stays, with `Ready=False/InUse` and the
@@ -478,14 +479,15 @@ since the host's last start. The host may still have the device, and it has no
 true word on what was written. So the grant's copy stays held, the volume does
 not move, and a statement `NEVER_STAGED` is not passed on.
 
-1. Restart the host. It has no device after that, and lets go of the copy. An
-   interface, and a volume whose backend needs no statement, are done with this.
-2. A backend that needs the host's word (Ceph) goes on waiting with
-   `ReleaseRequired`, as nobody can give it any more. Order the recovery of the
-   Machine, as above. You can do that first, for the Machine to go on at once;
-   the host then keeps the old copy until it restarts.
-3. Before the plugin goes on, follow its provider's operations guide for a lost
-   state.
+1. Restart the host. It has no device after that, and the plugin begins with empty
+   records by itself. It says of the volume that it was staged before the restart,
+   which is no clean end: a backend that can cut the old client off (Ceph) does so and
+   releases the volume. An interface, and a volume whose backend needs no statement,
+   are done with this too.
+2. A backend that cannot goes on waiting with `ReleaseRequired`, as nobody can tell it
+   any more which clients are gone. Order the recovery of the Machine, as above. You
+   can do that first, for the Machine to go on at once; the host then keeps the old
+   copy until it restarts.
 
 ### A volume grant that was deleted by hand
 

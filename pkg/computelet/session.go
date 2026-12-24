@@ -218,7 +218,7 @@ var errPluginForgot = errors.New("the plugin no longer knows an attachment that 
 // forgot judges a plugin's answer to a release by what the journal has (M5
 // contracts, 13.17.13). absent: the plugin says that it has no such attachment, by
 // NotFound or by the statement NEVER_STAGED. The latter would be a false word of this
-// host if the plugin had staged the volume, in whatever boot, and is taken out of
+// host if the plugin had staged the volume, and is taken out of
 // reply: the backend goes on waiting, until a Fence. err, errPluginForgot, says that
 // the release does not count, as the plugin had made the attachment in this boot. A
 // restart of the host takes the device, whatever the plugin remembers.

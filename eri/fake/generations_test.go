@@ -91,7 +91,6 @@ func generationWorld(t *testing.T, test func(t *testing.T, w *releaseWorld, g *f
 		}
 		g := fake.NewGenerations()
 		w.backend.FenceByGeneration(g)
-		w.generations = map[string]string{"a": "a1", "b": "b1", "c": "c1"}
 		test(t, w, g)
 	})
 }
@@ -137,13 +136,13 @@ func TestLostHostComesBackByItself(t *testing.T) {
 					w.must("Unpublish after a clean flush", func() error { return w.unpublish(two, w.letsGo(two)) })
 				}
 				w.letsGo(one)
-				if w.writes(two) || g.Blocked("a1", two.id) != reboots {
-					t.Fatalf("the released client writes: %v; it is blocked: %v, want %v", w.writes(two), g.Blocked("a1", two.id), reboots)
+				if blocked := g.Blocked(one.generation, two.id); w.writes(two) || blocked != reboots {
+					t.Fatalf("the released client writes: %v; it is blocked: %v, want %v", w.writes(two), blocked, reboots)
 				}
-				w.generations["a"] = "a2"
+				w.comesBack("a")
 				w.attach("v2", "a", 2, modeActive)
-				if got := g.Ended(); !slices.Equal(got, []string{"a1"}) {
-					t.Fatalf("the backend ended %q, want a1 alone", got)
+				if got := g.Ended(); !slices.Equal(got, []string{one.generation}) {
+					t.Fatalf("the backend ended %q, want %s alone", got, one.generation)
 				}
 			})
 		})
@@ -151,8 +150,8 @@ func TestLostHostComesBackByItself(t *testing.T) {
 }
 
 // TestFailedFlushOutlivesTheGeneration: a flush had failed when its host was
-// lost. No name says anything about that, so only a Fence of the volume lets the
-// next writer in.
+// lost, and the backend heard of it. No name says anything about that, nor does what
+// the host says after a reboot, so only a Fence of the volume lets the next writer in.
 func TestFailedFlushOutlivesTheGeneration(t *testing.T) {
 	for name, reboots := range map[string]bool{"without a reboot": false, "after a reboot": true} {
 		t.Run(name, func(t *testing.T) {
@@ -165,15 +164,19 @@ func TestFailedFlushOutlivesTheGeneration(t *testing.T) {
 					t.Fatal("Unstage whose flush fails is OK")
 				}
 				w.fenceLost(one)
+				w.plugins["a"].SetWriteCache(two.id, true) // or the device stays
+				unsure := func() {
+					t.Helper()
+					if err := w.unpublish(two, w.letsGo(two)); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure {
+						t.Fatalf("Unpublish: %v, want %s", err, eristatus.ReasonReleaseUnsure)
+					}
+				}
+				unsure()
 				if reboots {
 					w.plugins["a"].Reboot()
-				} else {
-					w.plugins["a"].SetWriteCache(two.id, true) // or the device stays
+					unsure()
 				}
-				if err := w.unpublish(two, w.letsGo(two)); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure {
-					t.Fatalf("Unpublish: %v, want %s", err, eristatus.ReasonReleaseUnsure)
-				}
-				next := attachment{id: "next", volume: "v2", host: "b", epoch: 2, mode: modeActive, revision: 1, generation: "b1"}
+				next := attachment{id: "next", volume: "v2", host: "b", epoch: 2, mode: modeActive, revision: 1, generation: w.generations["b"]}
 				w.must("Publish", func() error { return w.publish(next) })
 				if _, err := w.authorize(next); eristatus.Reason(err) != eristatus.ReasonReleaseUnsure || !strings.Contains(err.Error(), two.id) {
 					t.Fatalf("AuthorizeHost of the next writer: %v, want %s about %s", err, eristatus.ReasonReleaseUnsure, two.id)

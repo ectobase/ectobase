@@ -323,8 +323,16 @@ func ReadHostLeaseHolder(ctx context.Context, c client.Client, host string) (str
 	return hostlease.Holder(uid, testSession), nil
 }
 
-// GenerationOf is the generation that TakeGeneration gives the Host with uid.
-func GenerationOf(uid types.UID) string { return "g-" + string(uid) }
+// GenerationOf is the generation, of this kernel's boot, that TakeGeneration gives the
+// Host with uid.
+func GenerationOf(uid types.UID) string {
+	bootID, err := computelet.BootID()
+	if err != nil {
+		panic(err)
+	}
+	// All of a UID would make the name longer than a label value may be.
+	return bootID + "." + string(uid[strings.LastIndexByte(string(uid), '-')+1:])
+}
 
 // TakeGeneration gives Host host a generation, as its computelet does before it
 // renews the Lease, unless it has one or there is no Host. It is of this kernel's

@@ -15,6 +15,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 func TestVolumePluginConformance(t *testing.T) {
@@ -26,6 +27,7 @@ func TestVolumePluginConformance(t *testing.T) {
 			// in its errors and devices: the suite checks none echoes it.
 			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte("key-of-" + attachmentID)}
 		},
+		BootID: func(*testing.T) string { return f.Boot() },
 		LoseRecords: func(*testing.T) func() {
 			f.LoseRecords(true)
 			return func() { f.LoseRecords(false) }
@@ -61,6 +63,7 @@ func statementsConformance(t *testing.T, final bool) {
 			f.LoseRecords(true)
 			return func() { f.LoseRecords(false) }
 		},
+		BootID: func(*testing.T) string { return f.Boot() },
 		HoldStage: func(_ *testing.T, id string) (<-chan struct{}, func()) {
 			release := f.HoldCall("Stage", id)
 			return f.Holding("Stage", id), release
@@ -120,7 +123,8 @@ func (b *cuttingBackend) cutOff(id string) {
 }
 
 func TestVolumePluginFakeDevice(t *testing.T) {
-	c := volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, fake.NewVolumePlugin().Register))
+	f := fake.NewVolumePlugin()
+	c := volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, f.Register))
 	for _, tc := range []struct {
 		id         string
 		encryption *corev1alpha1.AtRestKey
@@ -131,6 +135,7 @@ func TestVolumePluginFakeDevice(t *testing.T) {
 		resp, err := c.Stage(t.Context(), &volumepluginv1alpha1.StageRequest{
 			AttachmentId: tc.id, VolumeId: "vol-" + tc.id, Epoch: 1,
 			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Encryption: tc.encryption,
+			Host: &corev1alpha1.HostIncarnation{Name: "h", Uid: "u1", Generation: subject.NewGeneration(f.Boot())},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -154,6 +159,7 @@ func TestVolumePluginAttachmentIDs(t *testing.T) {
 	stage := &volumepluginv1alpha1.StageRequest{
 		AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 		Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol"},
+		Host:       &corev1alpha1.HostIncarnation{Name: "h", Uid: "u1", Generation: subject.NewGeneration(f.Boot())},
 	}
 	if _, err := c.Stage(t.Context(), stage); err != nil {
 		t.Fatal(err)

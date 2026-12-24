@@ -15,6 +15,7 @@ import (
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 // TestHostScopedStage (core.HostIncarnation; design §4.26 item 5, spec
@@ -28,7 +29,7 @@ func TestHostScopedStage(t *testing.T) {
 	f := fake.NewVolumePlugin()
 	f.Authority = bindings
 	c := volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, f.Register))
-	h1 := &corev1alpha1.HostIncarnation{Name: "h1", Uid: "u1"}
+	h1 := &corev1alpha1.HostIncarnation{Name: "h1", Uid: "u1", Generation: subject.NewGeneration(f.Boot())}
 	stage := func(host *corev1alpha1.HostIncarnation) error {
 		_, err := c.Stage(t.Context(), &volumepluginv1alpha1.StageRequest{
 			AttachmentId: "att", VolumeId: "vol", Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: host,

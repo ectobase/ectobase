@@ -49,6 +49,16 @@ import (
 
 const testHost = "host-a"
 
+// testGeneration is the host's, in its boot "boot-1".
+const testGeneration = "boot-1.x"
+
+// newVolumePlugin is a fake plugin of that boot.
+func newVolumePlugin() *fake.VolumePlugin {
+	p := fake.NewVolumePlugin()
+	p.SetBoot("boot-1")
+	return p
+}
+
 // testNode is what names testHost in the bindings of testHost's fake NetworkPlugin.
 const testNode = "fake-node-a"
 
@@ -68,7 +78,7 @@ func boundInstance(mutate ...func(*runtimev1alpha1.MachineInstance)) *runtimev1a
 			Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
 				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
 			}},
-			HostRef:    &runtimev1alpha1.HostReference{Name: testHost, UID: "host-uid", Generation: "x"},
+			HostRef:    &runtimev1alpha1.HostReference{Name: testHost, UID: "host-uid", Generation: testGeneration},
 			Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
 		},
 	}
@@ -193,11 +203,11 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 		}).Build()
 	machines, network := fake.Serve(t, h.machines.Register), fake.Serve(t, h.network.Register)
 	h.calls = &methodLog{}
-	h.volumePlugin = fake.NewVolumePlugin()
+	h.volumePlugin = newVolumePlugin()
 	h.volumeConn = fake.Serve(t, h.volumePlugin.Register)
 	journal := OpenJournal("")
 	h.volumePluginC = volumepluginv1alpha1.NewVolumePluginClient(NewSession(journal).Conn(h.volumeConn, fakeVolumes))
-	eps := &endpoints{generation: "x"}
+	eps := &endpoints{generation: testGeneration}
 	eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 		map[string]pluginConn{"evpn": tapPlugin("evpn", &countingConn{ClientConnInterface: network, log: h.calls})},
 		map[string]volumeConn{fakeVolumes: volumesOn(journal, fakeVolumes, &countingConn{ClientConnInterface: h.volumeConn, log: h.calls})})
@@ -572,7 +582,7 @@ func volumeGrant(volume string, mutate ...func(*runtimev1alpha1.VolumeAttachment
 			Epoch: 1, Mode: runtimev1alpha1.GrantModeActive,
 		},
 		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseReady, Conditions: handedOver(),
-			Authorization: &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: "x"}, Credential: []byte("credential-of-web-" + volume)}},
+			Authorization: &runtimev1alpha1.VolumeAuthorization{BindingRevision: 1, HostRef: runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: testGeneration}, Credential: []byte("credential-of-web-" + volume)}},
 	}
 	for _, m := range mutate {
 		m(va)
@@ -1175,7 +1185,7 @@ const testHostUID = "host-uid"
 // is bound under.
 func generated() *runtimev1alpha1.Host {
 	return &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: testHost, UID: testHostUID},
-		Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"}}}
+		Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: testGeneration, BootID: "boot-1"}}}
 }
 
 // allocationView answers the reconciler's reads of testHost and its

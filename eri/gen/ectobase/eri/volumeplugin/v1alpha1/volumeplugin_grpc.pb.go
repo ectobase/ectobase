@@ -44,21 +44,25 @@ const (
 // connection on as given. protobuf-go (v1.36) does not redact String()
 // itself, so Go code must not log a StageRequest as is.
 //
-// A plugin that keeps durable records serves nothing without them. If they are
-// missing or unreadable, it answers every call but Identity's with
-// FailedPrecondition, and is not ready, until an operator initialises them, once per
-// new host. It never begins an empty record by itself: that would say of every
-// earlier attachment that it was never here.
-// The one exception is an Unstage that answers a statement: it may be served, but says
-// UNSURE without a reason, whatever it finds on the host.
+// What a plugin records is of one boot of its host, and lasts as long: over a restart
+// of the plugin, but not over one of the host. In a new boot it begins with empty
+// records by itself, whatever it finds of an earlier one. It needs none: the name of a
+// generation says of which boot it is (core.HostIncarnation).
+//
+// Within a boot it serves nothing without its records. If they are missing or
+// unreadable, it answers every call but Identity's with FailedPrecondition, and is not
+// ready, until it has them back or the host restarts: empty ones would say of every
+// attachment of this boot that it was never here. So it has to tell a new boot from
+// records that were lost within one. The one exception is an Unstage that answers a
+// statement: it may be served, but says UNSURE without a reason, whatever it finds on
+// the host.
 type VolumePluginClient interface {
-	// Stage maps the volume on the host. The plugin records each host.generation
-	// with the boot it first staged under it in. Under a generation of another boot
-	// it answers STALE_HOST_INCARNATION.
+	// Stage maps the volume on the host. Under a generation of another boot than the
+	// host's present one it answers STALE_HOST_INCARNATION, by the name alone.
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active. The plugin records
-	// it durably before the device takes a write: after a reboot it knows by that
-	// whether a guest could have written (Unstage).
+	// it durably before the device takes a write: after a restart of the plugin it
+	// knows by that whether a guest could have written (Unstage).
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Unstage lets go of an attachment for good: this host never stages it
 	// again, also one it never staged. A plugin whose backend needs the host's
@@ -70,7 +74,8 @@ type VolumePluginClient interface {
 	//   3. lets go of the device;
 	//   4. signs. It signs nothing while anything of 1 to 3 is open.
 	// No Stage of the attachment is then kept anywhere to be taken up later, over a
-	// restart either. It is never refused for the host or its generation.
+	// restart of the plugin or of the host either. It is never refused for the host or
+	// its generation.
 	// It never lets go while a guest uses the device: Unavailable, and the
 	// caller repeats it. If the flush of a disk without a volatile write cache
 	// fails, the plugin keeps the device and answers Unavailable, until a flush
@@ -84,22 +89,24 @@ type VolumePluginClient interface {
 	// device that nobody has open is not idle for that. If the backend cut the
 	// client off, requests may stay unanswered: UNSURE, not settled.
 	//
-	// What it records survives a reboot. An attachment that was staged and not
-	// flushed when the host went down is UNSURE and not settled, never
-	// NEVER_STAGED. One that no
-	// guest could write to, read_only or a target never promoted, has nothing to
-	// flush: it is FLUSHED.
+	// An attachment that no guest could write to, read_only or a target never
+	// promoted, has nothing to flush: it is FLUSHED.
 	//
-	// An UNSURE names its reason (UnsureReason), if no flush of the attachment had
-	// failed before: GENERATION_OVER in a later boot than the generation's, once
-	// the kernel has no client of it left, also if the backend had cut the client
-	// off before; CUT_OFF in the generation's own boot. A flush that failed first
-	// leaves no reason, also after a restart; one that was under way when the host
-	// restarted did not fail. The statement names the host with the
-	// generation that the attachment was staged under.
+	// If host.generation is of another boot, and the plugin has no record of the
+	// attachment in this one, the outcome is UNSURE with GENERATION_OVER, not settled
+	// and without clients. That holds whatever happened then, also for an attachment
+	// that was flushed or never staged: the plugin cannot tell any more, so it never
+	// says FLUSHED or NEVER_STAGED. A flush that failed in the earlier boot, and that
+	// the runtime did not hear of, counts as a crash. One that it heard of stays
+	// (VolumeRuntime.Unpublish).
 	//
-	// Repeated, it answers the same outcome, signed again if the plugin's
-	// certificate changed. It never answers NotFound.
+	// Within its boot an UNSURE says CUT_OFF if the backend had cut the client off and no
+	// flush had failed before. A flush that failed first gives no reason, also after a
+	// restart of the plugin. The statement names the host with the generation that the
+	// attachment was staged under.
+	//
+	// Repeated, it answers the same outcome while the host runs, signed again if the
+	// plugin's certificate changed. It never answers NotFound.
 	Unstage(ctx context.Context, in *UnstageRequest, opts ...grpc.CallOption) (*UnstageResponse, error)
 }
 
@@ -158,21 +165,25 @@ func (c *volumePluginClient) Unstage(ctx context.Context, in *UnstageRequest, op
 // connection on as given. protobuf-go (v1.36) does not redact String()
 // itself, so Go code must not log a StageRequest as is.
 //
-// A plugin that keeps durable records serves nothing without them. If they are
-// missing or unreadable, it answers every call but Identity's with
-// FailedPrecondition, and is not ready, until an operator initialises them, once per
-// new host. It never begins an empty record by itself: that would say of every
-// earlier attachment that it was never here.
-// The one exception is an Unstage that answers a statement: it may be served, but says
-// UNSURE without a reason, whatever it finds on the host.
+// What a plugin records is of one boot of its host, and lasts as long: over a restart
+// of the plugin, but not over one of the host. In a new boot it begins with empty
+// records by itself, whatever it finds of an earlier one. It needs none: the name of a
+// generation says of which boot it is (core.HostIncarnation).
+//
+// Within a boot it serves nothing without its records. If they are missing or
+// unreadable, it answers every call but Identity's with FailedPrecondition, and is not
+// ready, until it has them back or the host restarts: empty ones would say of every
+// attachment of this boot that it was never here. So it has to tell a new boot from
+// records that were lost within one. The one exception is an Unstage that answers a
+// statement: it may be served, but says UNSURE without a reason, whatever it finds on
+// the host.
 type VolumePluginServer interface {
-	// Stage maps the volume on the host. The plugin records each host.generation
-	// with the boot it first staged under it in. Under a generation of another boot
-	// it answers STALE_HOST_INCARNATION.
+	// Stage maps the volume on the host. Under a generation of another boot than the
+	// host's present one it answers STALE_HOST_INCARNATION, by the name alone.
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active. The plugin records
-	// it durably before the device takes a write: after a reboot it knows by that
-	// whether a guest could have written (Unstage).
+	// it durably before the device takes a write: after a restart of the plugin it
+	// knows by that whether a guest could have written (Unstage).
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Unstage lets go of an attachment for good: this host never stages it
 	// again, also one it never staged. A plugin whose backend needs the host's
@@ -184,7 +195,8 @@ type VolumePluginServer interface {
 	//   3. lets go of the device;
 	//   4. signs. It signs nothing while anything of 1 to 3 is open.
 	// No Stage of the attachment is then kept anywhere to be taken up later, over a
-	// restart either. It is never refused for the host or its generation.
+	// restart of the plugin or of the host either. It is never refused for the host or
+	// its generation.
 	// It never lets go while a guest uses the device: Unavailable, and the
 	// caller repeats it. If the flush of a disk without a volatile write cache
 	// fails, the plugin keeps the device and answers Unavailable, until a flush
@@ -198,22 +210,24 @@ type VolumePluginServer interface {
 	// device that nobody has open is not idle for that. If the backend cut the
 	// client off, requests may stay unanswered: UNSURE, not settled.
 	//
-	// What it records survives a reboot. An attachment that was staged and not
-	// flushed when the host went down is UNSURE and not settled, never
-	// NEVER_STAGED. One that no
-	// guest could write to, read_only or a target never promoted, has nothing to
-	// flush: it is FLUSHED.
+	// An attachment that no guest could write to, read_only or a target never
+	// promoted, has nothing to flush: it is FLUSHED.
 	//
-	// An UNSURE names its reason (UnsureReason), if no flush of the attachment had
-	// failed before: GENERATION_OVER in a later boot than the generation's, once
-	// the kernel has no client of it left, also if the backend had cut the client
-	// off before; CUT_OFF in the generation's own boot. A flush that failed first
-	// leaves no reason, also after a restart; one that was under way when the host
-	// restarted did not fail. The statement names the host with the
-	// generation that the attachment was staged under.
+	// If host.generation is of another boot, and the plugin has no record of the
+	// attachment in this one, the outcome is UNSURE with GENERATION_OVER, not settled
+	// and without clients. That holds whatever happened then, also for an attachment
+	// that was flushed or never staged: the plugin cannot tell any more, so it never
+	// says FLUSHED or NEVER_STAGED. A flush that failed in the earlier boot, and that
+	// the runtime did not hear of, counts as a crash. One that it heard of stays
+	// (VolumeRuntime.Unpublish).
 	//
-	// Repeated, it answers the same outcome, signed again if the plugin's
-	// certificate changed. It never answers NotFound.
+	// Within its boot an UNSURE says CUT_OFF if the backend had cut the client off and no
+	// flush had failed before. A flush that failed first gives no reason, also after a
+	// restart of the plugin. The statement names the host with the generation that the
+	// attachment was staged under.
+	//
+	// Repeated, it answers the same outcome while the host runs, signed again if the
+	// plugin's certificate changed. It never answers NotFound.
 	Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error)
 	mustEmbedUnimplementedVolumePluginServer()
 }

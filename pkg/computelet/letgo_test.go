@@ -53,7 +53,7 @@ func (h *harness) wantSaid(t *testing.T, volume string, revision int64, want cor
 // boundAt makes the copy show its binding at revision to this host.
 func boundAt(revision int64) func(*runtimev1alpha1.VolumeAttachment) {
 	return func(va *runtimev1alpha1.VolumeAttachment) {
-		here := runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: "x"}
+		here := runtimev1alpha1.HostReference{Name: testHost, UID: testHostUID, Generation: testGeneration}
 		va.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: revision, HostRef: here, InstanceUID: "test-instance-uid", MachineEpoch: 1}
 		if va.Status.Authorization != nil {
 			va.Status.Authorization.BindingRevision = revision
@@ -274,7 +274,7 @@ func TestMigratedSourceLetsGoWithoutBeingDeleted(t *testing.T) {
 	h.wantSaid(t, "root", 1, flushed, false)
 
 	st, _ := h.volumePluginC.Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "cv-web-root", VolumeId: "vu-root", Epoch: 1,
-		BindingRevision: 1, Host: &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: "x"}})
+		BindingRevision: 1, Host: &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: testGeneration}})
 	root := volumeGrant("root", connected, boundAt(1), says(t, 1, st.GetStatement()))
 	h = newHarness(t, migrated(runtimev1alpha1.InstanceMigrationSucceeded), boundGrant(withFinalizer), root)
 	h.running(t, "root")
@@ -307,8 +307,9 @@ func (h *harness) forgets(t *testing.T, signed bool) {
 		h.calls.failWith(unstageMethod, status.Error(codes.NotFound, "no such attachment"))
 		return
 	}
-	lost := fake.NewVolumePlugin()
+	lost := newVolumePlugin()
 	lost.Signer = h.volumePlugin.Signer
+	h.volumePlugin = lost
 	h.r.serveVolumes(volumesOn(h.r.journal, fakeVolumes, &countingConn{ClientConnInterface: fake.Serve(t, lost.Register), log: h.calls}))
 }
 
@@ -318,13 +319,16 @@ func (h *harness) madeIn(boot, present string) {
 		e.Boot = boot
 	}
 	h.r.journal.boot = present
+	if h.volumePlugin.Boot() != present {
+		h.volumePlugin.SetBoot(present)
+	}
 }
 
 // The plugin staged the volume in this boot, and now has no such attachment: the host
 // may still have the device. The copy stays held, nothing is said, and the instance says
 // what is wrong. Asked again, the answer is no better. After a restart of the host no
-// device is left, so the copy goes, still without a word: "never staged" would be false,
-// and the backend waits for a Fence.
+// device is left, and the plugin says so of the whole boot before: the copy goes with
+// that word. A plugin without a word lets it go too, and the backend waits for a Fence.
 func TestAForgottenVolumeStaysHeld(t *testing.T) {
 	for name, signed := range map[string]bool{"NEVER_STAGED": true, "NotFound": false} {
 		t.Run(name, func(t *testing.T) {
@@ -358,8 +362,12 @@ func TestAForgottenVolumeStaysHeld(t *testing.T) {
 			}
 			h.applyErr = nil
 			h.reconcileOK(t)
-			if st, dropped := h.said(t, "web.root", 1); st != nil || !dropped {
-				t.Fatalf("after a restart: said %v, finalizer dropped %v; want nothing said, and dropped", st, dropped)
+			st, dropped := h.said(t, "web.root", 1)
+			if (st != nil) != signed || !dropped {
+				t.Fatalf("after a restart: said %v, finalizer dropped %v; want a word: %v, and dropped", st, dropped, signed)
+			}
+			if signed && (st.GetOutcome() != unsure || st.GetUnsureReason() != corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER || st.GetSettled()) {
+				t.Fatalf("after a restart: said %v, want UNSURE as the generation is over", st)
 			}
 			if f := h.r.journal.forgotten(); len(f) != 0 {
 				t.Fatalf("after a restart the Host would still name %v", f)

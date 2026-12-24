@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/rand"
 	"maps"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"google.golang.org/grpc"
@@ -47,12 +49,10 @@ type VolumePlugin struct {
 	Backend ClientBackend
 
 	mu sync.Mutex
-	// boot is the host's boot id, another one after Reboot.
+	// boot is the host's boot id, another one after Reboot. What follows is of this
+	// boot, but for what the tests set.
 	boot string
-	// boots are the host generations it staged under, each with its boot.
-	boots hostBoots
-	// letGo is what the plugin records of each attachment it was asked to let
-	// go of, or that a reboot took away: it survives both.
+	// letGo is what the plugin records of each attachment it was asked to let go of.
 	letGo map[string]*lettingGo
 	// writeCache, inUse, failFlush and unanswered are the attachments
 	// SetWriteCache, SetInUse, FailFlush and SetUnanswered name.
@@ -95,20 +95,24 @@ type lettingGo struct {
 	// unsettled: a request of the device was never answered. It stays.
 	unsettled bool
 	// generation is the one it was staged under. flushFailed and cutOff say why it
-	// is unsure (reason).
+	// is unsure.
 	generation          string
 	flushFailed, cutOff bool
 }
 
-// NewVolumePlugin returns an empty fake VolumePlugin.
+// NewVolumePlugin returns an empty fake VolumePlugin. Its host's boot is this
+// machine's, as a computelet without another id takes it, until SetBoot.
 func NewVolumePlugin() *VolumePlugin {
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		boot = []byte(rand.Text())
+	}
 	return &VolumePlugin{
 		tracker:  subject.NewTracker(subject.NodeTier),
 		staged:   map[string]*volumeStage{},
 		released: map[string]released{},
 
-		boot:       rand.Text(),
-		boots:      hostBoots{},
+		boot:       strings.TrimSpace(string(boot)),
 		letGo:      map[string]*lettingGo{},
 		writeCache: map[string]bool{},
 		inUse:      map[string]bool{},
@@ -134,15 +138,6 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 		return nil, status.Error(codes.InvalidArgument, "Stage needs an attachment_id and a volume_id")
 	}
 	f.await("Stage", req.GetAttachmentId())
-	f.mu.Lock()
-	err := f.boots.admit(req.GetHost(), f.boot)
-	if f.lost {
-		err = errNoRecords
-	}
-	f.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
 	if f.Authority != nil {
 		if err := f.Authority.AuthorizeHost(ctx, req.GetAttachmentId(), req.GetVolumeId(), req.GetHost()); err != nil {
 			return nil, err
@@ -160,9 +155,11 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	// The host may have gone down since the first look.
-	if err := f.boots.note(req.GetHost(), f.boot); err != nil {
-		return nil, err
+	if f.lost {
+		return nil, errNoRecords
+	}
+	if host := req.GetHost(); !subject.OfBoot(host.GetGeneration(), f.boot) {
+		return nil, eristatus.New(codes.FailedPrecondition, eristatus.ReasonStaleHostIncarnation, "generation %q of host %s is not of its present boot %s", host.GetGeneration(), host.GetName(), f.boot)
 	}
 	stored, exists := f.staged[req.GetAttachmentId()]
 	if exists && stored.req.GetVolumeId() != req.GetVolumeId() {
@@ -267,36 +264,31 @@ func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.Unst
 	}
 	st := &corev1alpha1.ReleaseStatement{VolumeId: volumeID, AttachmentId: id, Epoch: req.GetEpoch(), BindingRevision: req.GetBindingRevision(),
 		Host: req.GetHost(), BootId: f.boot, Outcome: corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED, Settled: true}
-	if rec := f.letGo[id]; rec != nil {
+	switch rec := f.letGo[id]; {
+	case rec != nil:
 		st.Clients, st.Settled, st.Outcome = rec.clients, !rec.unsettled, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
 		if rec.unsure {
-			st.Outcome, st.UnsureReason = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE, f.reason(rec)
+			st.Outcome = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+			// A flush that failed before the cut leaves no reason.
+			if rec.cutOff && !rec.flushFailed {
+				st.UnsureReason = corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF
+			}
 		}
 		if rec.generation != "" {
 			// What it was staged under, whatever the caller says.
 			st.Host = proto.CloneOf(st.GetHost())
 			st.Host.Generation = rec.generation
 		}
+	case !subject.OfBoot(req.GetHost().GetGeneration(), f.boot):
+		// Of that boot the plugin knows nothing, so it calls nothing clean.
+		st.Outcome, st.Settled = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE, false
+		st.UnsureReason = corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER
 	}
 	signed, err := f.Signer.Sign(st)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "signing the release statement of attachment %s: %v", id, err)
 	}
 	return &volumepluginv1alpha1.UnstageResponse{Statement: signed}, nil
-}
-
-// reason is why rec is unsure, as the plugin says it: nothing for a flush that
-// failed before anything else, nor without a generation.
-func (f *VolumePlugin) reason(rec *lettingGo) corev1alpha1.UnsureReason {
-	switch {
-	case rec.generation == "" || rec.flushFailed:
-		return corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
-	case f.boots[rec.generation] != f.boot:
-		return corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER
-	case rec.cutOff:
-		return corev1alpha1.UnsureReason_UNSURE_REASON_CUT_OFF
-	}
-	return corev1alpha1.UnsureReason_UNSURE_REASON_UNSPECIFIED
 }
 
 // letGoOf ends attachment id's stage here and records how.
@@ -315,21 +307,38 @@ func (f *VolumePlugin) letGoOf(id string, stage *volumeStage, unsure, unsettled 
 	}
 }
 
-// Reboot is a reboot of the host: every device is gone without a flush, and
-// the plugin still knows which there were.
-func (f *VolumePlugin) Reboot() {
+// Reboot is a reboot of the host: every device is gone without a flush, and the
+// plugin begins with empty records, also if it had lost them.
+func (f *VolumePlugin) Reboot() { f.SetBoot(rand.Text()) }
+
+// SetBoot is Reboot into the boot with this id.
+func (f *VolumePlugin) SetBoot(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.boot = rand.Text()
-	for id, stage := range f.staged {
-		f.letGoOf(id, stage, stage.writable, stage.writable)
+	for _, stage := range f.staged {
+		if f.Backend != nil {
+			f.Backend.Disconnect(stage.client)
+		}
 	}
+	f.boot, f.tracker = id, subject.NewTracker(subject.NodeTier)
+	clear(f.staged)
+	clear(f.released)
+	clear(f.letGo)
 	clear(f.inUse)
+	f.lost = false
+	f.SetUnready(false)
 	f.Restart()
 }
 
-// LoseRecords restarts the plugin without its records, or with them again: without
-// them it is not ready, and serves nothing.
+// Boot returns the id of the host's present boot.
+func (f *VolumePlugin) Boot() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.boot
+}
+
+// LoseRecords restarts the plugin without its records, or with them again, in the
+// same boot of the host. Without them it is not ready, and serves nothing.
 func (f *VolumePlugin) LoseRecords(lost bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

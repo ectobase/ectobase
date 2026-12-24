@@ -16,6 +16,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 const (
@@ -33,7 +34,7 @@ type releaseWorld struct {
 	nodes   map[string]volumepluginv1alpha1.VolumePluginClient
 	// clients are all that ever connected, by volume.
 	clients map[string][]string
-	// generations are the hosts' present ones; none by default.
+	// generations are the hosts' present ones.
 	generations map[string]string
 }
 
@@ -59,7 +60,7 @@ func onBothBackends(t *testing.T, test func(t *testing.T, w *releaseWorld, needs
 		t.Run(name, func(t *testing.T) {
 			cas := fake.NewCellCAs()
 			w := &releaseWorld{t: t, backend: fake.NewVolumeRuntime(), plugins: map[string]*fake.VolumePlugin{},
-				nodes: map[string]volumepluginv1alpha1.VolumePluginClient{}, clients: map[string][]string{}}
+				nodes: map[string]volumepluginv1alpha1.VolumePluginClient{}, clients: map[string][]string{}, generations: map[string]string{}}
 			if needs {
 				w.backend.NeedStatements(cas.Roots)
 			}
@@ -72,10 +73,16 @@ func onBothBackends(t *testing.T, test func(t *testing.T, w *releaseWorld, needs
 				}
 				w.plugins[host] = p
 				w.nodes[host] = volumepluginv1alpha1.NewVolumePluginClient(fake.Serve(t, p.Register))
+				w.comesBack(host)
 			}
 			test(t, w, needs)
 		})
 	}
+}
+
+// comesBack gives host its next generation, as after a restart.
+func (w *releaseWorld) comesBack(host string) {
+	w.generations[host] = subject.NewGeneration(w.plugins[host].Boot())
 }
 
 func (w *releaseWorld) check() {
@@ -137,10 +144,7 @@ func (w *releaseWorld) stage(a attachment, credential []byte) error {
 // then if it is an active one.
 func (w *releaseWorld) attach(volume, host string, epoch int64, mode corev1alpha1.GrantMode) attachment {
 	w.t.Helper()
-	a := attachment{id: volume + "-" + host, volume: volume, host: host, epoch: epoch, mode: mode, revision: 1, generation: w.generations[host]}
-	if a.generation != "" {
-		a.id += "-" + strconv.FormatInt(epoch, 10) // a host comes again
-	}
+	a := attachment{id: volume + "-" + host + "-" + strconv.FormatInt(epoch, 10), volume: volume, host: host, epoch: epoch, mode: mode, revision: 1, generation: w.generations[host]}
 	w.must("Publish", func() error { return w.publish(a) })
 	var credential []byte
 	w.must("AuthorizeHost", func() (err error) { credential, err = w.authorize(a); return err })
@@ -434,8 +438,8 @@ func TestReleaseRestarts(t *testing.T) {
 		restart()
 		w.letsGo(source)
 		restart()
-		w.plugins["a"].Reboot()
 		signed := w.letsGo(source) // the same word again
+		w.plugins["a"].Reboot()    // which stands over a reboot
 		if got := w.handover(source, target, signed, false, restart); got != "Released" {
 			t.Fatalf("the source ended %q", got)
 		}
@@ -462,7 +466,7 @@ func TestReleaseStaleStatement(t *testing.T) {
 		}
 		// The host has no room: the same attachment goes back to the other one.
 		third := second
-		third.host, third.revision = "a", 2
+		third.host, third.revision, third.generation = "a", 2, w.generations["a"]
 		if _, err := w.authorize(third, old); eristatus.Reason(err) != eristatus.ReasonReleaseRequired {
 			t.Fatalf("a rebind with an earlier holder's statement: %v", err)
 		}

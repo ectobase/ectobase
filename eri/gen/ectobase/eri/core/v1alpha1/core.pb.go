@@ -147,8 +147,8 @@ const (
 	// is gone.
 	ReleaseOutcome_RELEASE_OUTCOME_FLUSHED ReleaseOutcome = 1
 	// RELEASE_OUTCOME_NEVER_STAGED: this host never had the attachment. A plugin
-	// whose record shows a staging of it, also one from before a reboot, never
-	// says so.
+	// says so only of a generation of the host's present boot, and only if its record
+	// shows no staging of it.
 	ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED ReleaseOutcome = 2
 	// RELEASE_OUTCOME_UNSURE: the device is gone, but a flush failed or its
 	// outcome is not known. It is not a release: a write the guest was told is
@@ -201,17 +201,17 @@ func (ReleaseOutcome) EnumDescriptor() ([]byte, []int) {
 }
 
 // UnsureReason is the only reason why a statement says UNSURE. There is never a
-// need for two: a host that was cut off and restarted since says
-// GENERATION_OVER.
+// need for two: after a restart of the host it is GENERATION_OVER, whatever was
+// before.
 type UnsureReason int32
 
 const (
 	// UNSURE_REASON_UNSPECIFIED: none of the others. A flush failed, a flush of this
 	// boot has no known end, or the plugin cannot tell.
 	UnsureReason_UNSURE_REASON_UNSPECIFIED UnsureReason = 0
-	// UNSURE_REASON_GENERATION_OVER: the host restarted since the attachment was
-	// staged. The plugin stages nothing under host.generation any more, and the
-	// kernel has no client of it left.
+	// UNSURE_REASON_GENERATION_OVER: host.generation is of an earlier boot of the
+	// host. Whatever was staged under it went with that boot, the plugin knows no more
+	// of it, and stages nothing under it again.
 	UnsureReason_UNSURE_REASON_GENERATION_OVER UnsureReason = 1
 	// UNSURE_REASON_CUT_OFF: in the same boot, the backend had already cut the
 	// client off.
@@ -1302,8 +1302,8 @@ func (x *EmptyDisk) GetSizeBytes() int64 {
 //     host, or none;
 //   - STALE_HOST_INCARNATION: it names this host's name with another UID
 //     (the host was replaced between the binding and the request), or with
-//     another generation; or the generation is one that the VolumePlugin first
-//     used in another boot of the host;
+//     another generation; or the generation is of another boot of the host than
+//     the present one (VolumePlugin.Stage);
 //   - PROVIDER_NOT_READY: the provider is not Ready for this incarnation;
 //   - INTEGRITY_INCIDENT: an open integrity incident of the provider covers
 //     the attachment's volume, this host with the provider, or the provider.
@@ -1689,16 +1689,16 @@ type ReleaseStatement struct {
 	// word only: names say nothing of a client that nobody saw.
 	NoClientLeft bool `protobuf:"varint,10,opt,name=no_client_left,json=noClientLeft,proto3" json:"no_client_left,omitempty"`
 	// unsure_reason goes with UNSURE only: a statement with it and another outcome
-	// is invalid. The plugin gives one only if no flush of the attachment had
+	// is invalid. The plugin gives CUT_OFF only if no flush of the attachment had
 	// failed before, so that nothing but the last seconds before the cut can be
-	// missing. A flush that failed because the client was cut off does not count,
-	// nor one that was under way when the host restarted: that is a crash like any
-	// other. In the same boot a flush without a known end counts as failed, as the
-	// kernel may have told somebody of an error, which it does only once.
-	// The outcome stays UNSURE with every reason. A statement with a reason may be
-	// settled: a backend answers the open requests of a client it cut off with
-	// errors, and a restart later does not undo that. VolumeRuntime.Unpublish says what
-	// the backend makes of it.
+	// missing. A flush that failed because the client was cut off does not count. In
+	// the same boot a flush without a known end counts as failed, as the kernel may
+	// have told somebody of an error, which it does only once. After a restart of the
+	// host the plugin knows of no flush any more, and all of it is a crash:
+	// GENERATION_OVER.
+	// The outcome stays UNSURE with every reason. One with CUT_OFF may be settled: a
+	// backend answers the open requests of a client it cut off with errors. One with
+	// GENERATION_OVER is not. VolumeRuntime.Unpublish says what the backend makes of it.
 	UnsureReason  UnsureReason `protobuf:"varint,11,opt,name=unsure_reason,json=unsureReason,proto3,enum=ectobase.eri.core.v1alpha1.UnsureReason" json:"unsure_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

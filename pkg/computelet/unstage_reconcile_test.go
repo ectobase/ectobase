@@ -13,6 +13,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 )
 
@@ -25,6 +26,7 @@ func (h *harness) staged(t *testing.T, inst *runtimev1alpha1.MachineInstance, va
 		if err != nil {
 			t.Fatal(err)
 		}
+		req.Host = &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: testGeneration}
 		if _, err := h.volumePluginC.Stage(context.Background(), req); err != nil {
 			t.Fatal(err)
 		}

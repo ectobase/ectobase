@@ -6,35 +6,20 @@ package conformance
 import (
 	"testing"
 
-	"google.golang.org/protobuf/proto"
+	"google.golang.org/grpc/codes"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
-// under is s for the plugin's host in a generation.
-func (s stagedRows) under(generation string) stagedRows {
-	f := *s.f
-	f.Host = proto.CloneOf(f.Host)
-	f.Host.Generation = generation
-	s.f = &f
-	return s
-}
-
-// fresh is a new Stage request of the host in its generation.
-func (s stagedRows) fresh(t *testing.T) *volumepluginv1alpha1.StageRequest {
+// under is a new Stage request of the plugin's host under generation.
+func (s stagedRows) under(t *testing.T, generation string) *volumepluginv1alpha1.StageRequest {
 	t.Helper()
 	req := s.newStage(t)
-	req.Host = s.f.Host
-	return req
-}
-
-func (s stagedRows) freshStaged(t *testing.T) *volumepluginv1alpha1.StageRequest {
-	t.Helper()
-	req := s.fresh(t)
-	expectOK(t, s.stage(t, req), "Stage")
+	req.Host.Generation = generation
 	return req
 }
 
@@ -74,27 +59,57 @@ func (s stagedRows) generationRows(t *testing.T) {
 		s.f.CutOff(t, req.GetAttachmentId(), answered)
 	}
 
-	t.Run("G16: nothing is staged under a generation of an earlier boot", func(t *testing.T) {
-		x, y := s.under(unique("gen")), s.under(unique("gen"))
-		staged := x.freshStaged(t)
-		restart(t)
-		x.freshStaged(t) // the same boot
-		reboot(t)
-		for _, req := range []*volumepluginv1alpha1.StageRequest{x.fresh(t), staged} {
-			expectRefused(t, s.stage(t, req), eristatus.ReasonStaleHostIncarnation, "Stage under a generation of the boot before")
+	// over checks what the plugin says of an attachment of another boot, every time.
+	over := func(t *testing.T, req *volumepluginv1alpha1.StageRequest, what string) {
+		t.Helper()
+		for _, when := range []string{"", ", again", ", after a restart of the plugin"} {
+			st := s.because(t, req, generationOver, "of "+what+when)
+			if st.GetSettled() || st.GetNoClientLeft() || len(st.GetClients()) > 0 {
+				t.Fatalf("the statement of %s%s says settled %v, no client left %v, clients %q: the plugin cannot know", what, when, st.GetSettled(), st.GetNoClientLeft(), st.GetClients())
+			}
+			if when != "" {
+				restart(t)
+			}
 		}
-		first := x.because(t, staged, generationOver, "after a reboot")
-		if first.GetSettled() {
-			t.Fatal("the statement of a disk that a reboot took away is settled: nobody saw its requests answered")
-		}
-		y.says(t, y.freshStaged(t), flushed, "in the next generation")
+	}
+
+	t.Run("G16: nothing is staged under a generation of another boot, by its name", func(t *testing.T) {
+		old := s.staged(t).GetHost().GetGeneration()
 		restart(t)
-		x.because(t, staged, generationOver, "after a reboot and a restart")
+		expectOK(t, s.stage(t, s.under(t, old)), "Stage in the same boot, after a restart of the plugin")
+		expectOK(t, s.stage(t, s.under(t, subject.NewGeneration(s.bootID(t)))), "Stage under another generation of the same boot")
+		names := map[string]string{"without a boot id": unique("gen"), "with only a boot id": s.bootID(t), "of a boot that never was": subject.NewGeneration(unique("boot"))}
+		if s.f.Reboot != nil {
+			s.f.Reboot(t)
+			names["of the boot before"] = old
+		}
+		for what, name := range names {
+			req := s.under(t, name)
+			for range 2 {
+				expectRefused(t, s.stage(t, req), eristatus.ReasonStaleHostIncarnation, "Stage under a generation "+what)
+				over(t, req, "an attachment under a generation "+what)
+			}
+		}
+		s.says(t, s.staged(t), flushed, "in the present boot")
 	})
 
-	t.Run("G16: the first generation used in a boot does not keep an unused one out", func(t *testing.T) {
-		s.under(unique("gen")).freshStaged(t)
-		s.under(unique("gen")).freshStaged(t)
+	t.Run("G18: of the boot before the plugin calls nothing clean, and a late Stage changes nothing", func(t *testing.T) {
+		if s.f.Reboot == nil {
+			t.Skip("StatementFixture.Reboot is not set")
+		}
+		readOnly, released := s.newStage(t), s.staged(t)
+		readOnly.ReadOnly = true
+		expectOK(t, s.stage(t, readOnly), "Stage, read-only")
+		s.says(t, released, flushed, "before the reboot")
+		of := map[string]*volumepluginv1alpha1.StageRequest{
+			"a staged disk": s.staged(t), "a read-only disk": readOnly, "a disk that was flushed and let go": released, "an attachment never staged": s.newStage(t),
+		}
+		s.f.Reboot(t)
+		for what, req := range of {
+			expectRefused(t, s.stage(t, req), eristatus.ReasonStaleHostIncarnation, "a late Stage of "+what)
+			over(t, req, what)
+			expectRefused(t, s.stage(t, req), eristatus.ReasonStaleHostIncarnation, "a Stage of "+what+" after its Unstage")
+		}
 	})
 
 	for name, again := range map[string]func(*testing.T){"a restart": restart, "a reboot": reboot} {
@@ -102,25 +117,28 @@ func (s stagedRows) generationRows(t *testing.T) {
 			if s.hold == nil {
 				t.Skip("VolumePluginFixture.HoldStage is not set")
 			}
-			x := s.under(unique("gen"))
-			req := x.fresh(t)
+			req := s.newStage(t)
 			keptCall(t, s.hold, req.GetAttachmentId(), func() error { return s.stage(t, req) }, func() { again(t) },
-				func() error { _, err := x.unstage(t, req, 7); return err })
+				func() error { _, err := s.unstage(t, req, 7); return err })
+			if name == "a reboot" {
+				over(t, req, "the kept Stage")
+				return
+			}
 			// FLUSHED, with nothing to flush, from a plugin that had the Stage on
 			// record before it was kept.
-			if st := x.said(t, req, "after the kept Stage"); st.GetOutcome() != neverStaged && st.GetOutcome() != flushed {
+			if st := s.said(t, req, "after the kept Stage"); st.GetOutcome() != neverStaged && st.GetOutcome() != flushed {
 				t.Fatalf("the statement after a kept Stage, which gave nobody a device, says %v", st.GetOutcome())
 			}
 		})
 	}
 
 	// failedFlush is an Unstage of req whose flush fails.
-	failedFlush := func(t *testing.T, x stagedRows, req *volumepluginv1alpha1.StageRequest) (works func()) {
+	failedFlush := func(t *testing.T, req *volumepluginv1alpha1.StageRequest) (works func()) {
 		t.Helper()
 		if s.f.LoseFlush != nil {
 			works = s.f.LoseFlush(t, req.GetAttachmentId())
 			t.Cleanup(works) // more than once is fine
-			x.because(t, req, noReason, "whose flush failed for good")
+			s.because(t, req, noReason, "whose flush failed for good")
 			return works
 		}
 		if s.f.FailFlush == nil {
@@ -128,32 +146,44 @@ func (s stagedRows) generationRows(t *testing.T) {
 		}
 		works = s.f.FailFlush(t, req.GetAttachmentId())
 		t.Cleanup(works)
-		if _, err := x.unstage(t, req, 7); err == nil {
+		if _, err := s.unstage(t, req, 7); err == nil {
 			t.Fatal("Unstage whose flush fails is OK")
 		}
 		return works
 	}
 
-	t.Run("G18: a failed flush is never explained by a restart", func(t *testing.T) {
-		x := s.under(unique("gen"))
-		req, other := x.freshStaged(t), x.freshStaged(t)
-		works := failedFlush(t, x, req)
+	t.Run("G18: a failed flush is never explained by a restart of the plugin", func(t *testing.T) {
+		req := s.staged(t)
+		works := failedFlush(t, req)
+		restart(t)
+		if s.f.LoseFlush == nil { // else the disk is let go of already
+			_, err := s.unstage(t, req, 7)
+			expectCode(t, err, codes.Unavailable, "Unstage whose flush still fails, after a restart")
+			works()
+			s.says(t, req, flushed, "once the flush works")
+			return
+		}
+		works()
+		s.because(t, req, noReason, "after a failed flush and a restart")
+	})
+
+	t.Run("G18: a failed flush that nobody heard of before a reboot counts as a crash", func(t *testing.T) {
+		req := s.staged(t)
+		works := failedFlush(t, req)
 		reboot(t)
 		works()
-		x.because(t, req, noReason, "after a failed flush and a reboot")
-		x.because(t, other, generationOver, "of another disk after the same reboot")
+		over(t, req, "a disk whose flush had failed")
 	})
 
 	t.Run("G26: a flush that was under way when the host restarted is a crash like any other", func(t *testing.T) {
 		if s.f.HangFlush == nil {
 			t.Skip("StatementFixture.HangFlush is not set")
 		}
-		x := s.under(unique("gen"))
-		req := x.freshStaged(t)
+		req := s.staged(t)
 		begun, answered := s.f.HangFlush(t, req.GetAttachmentId())
 		t.Cleanup(answered) // more than once is fine
 		done := make(chan error, 1)
-		go func() { _, err := x.unstage(t, req, 7); done <- err }()
+		go func() { _, err := s.unstage(t, req, 7); done <- err }()
 		var err error
 		select {
 		case <-begun:
@@ -167,19 +197,15 @@ func (s stagedRows) generationRows(t *testing.T) {
 		if err == nil {
 			t.Fatal("Unstage is OK although its flush had no answer")
 		}
-		for _, when := range []string{"after a reboot during its flush", "after a reboot during its flush and a restart"} {
-			x.because(t, req, generationOver, when)
-			restart(t)
-		}
+		over(t, req, "a disk whose flush was under way")
 	})
 
 	t.Run("G23: a host cut off while alive says CUT_OFF, and after a restart that its generation is over", func(t *testing.T) {
 		for _, answered := range []bool{true, false} {
-			x := s.under(unique("gen"))
-			req := x.freshStaged(t)
+			req := s.staged(t)
 			cut(t, req, answered)
 			for _, when := range []string{"of a disk the backend cut off", "of a disk the backend cut off, after a restart of the plugin"} {
-				if st := x.because(t, req, cutOff, when); st.GetSettled() != answered {
+				if st := s.because(t, req, cutOff, when); st.GetSettled() != answered {
 					t.Fatalf("every request answered: %v; the statement says settled %v", answered, st.GetSettled())
 				}
 				restart(t)
@@ -188,25 +214,18 @@ func (s stagedRows) generationRows(t *testing.T) {
 				continue
 			}
 			s.f.Reboot(t)
-			if st := x.because(t, req, generationOver, "of a disk the backend cut off, after a reboot"); st.GetSettled() != answered {
-				t.Fatalf("a reboot made settled %v of %v", st.GetSettled(), answered)
-			}
+			over(t, req, "a disk the backend had cut off")
 		}
 	})
 
 	t.Run("G23: a flush that failed before the cut is never explained by it", func(t *testing.T) {
-		x := s.under(unique("gen"))
-		req := x.freshStaged(t)
-		failedFlush(t, x, req)
+		req := s.staged(t)
+		failedFlush(t, req)
 		restart(t)
 		if s.f.LoseFlush == nil { // else the disk is let go of already
 			cut(t, req, true)
 		}
-		x.because(t, req, noReason, "of a disk cut off after a failed flush")
-		if s.f.Reboot != nil {
-			s.f.Reboot(t)
-			x.because(t, req, noReason, "of the same disk after a reboot")
-		}
+		s.because(t, req, noReason, "of a disk cut off after a failed flush")
 	})
 }
 

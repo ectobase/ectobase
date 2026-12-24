@@ -110,7 +110,7 @@ type eriHost struct {
 
 func newERIHost(t *testing.T, dir string) *eriHost {
 	t.Helper()
-	h := &eriHost{machines: fake.NewMachineRuntime(), nics: fake.NewNetworkPlugin(), vols: fake.NewVolumePlugin()}
+	h := &eriHost{machines: fake.NewMachineRuntime(), nics: fake.NewNetworkPlugin(), vols: newVolumePlugin()}
 	h.mconn = newLossy(fake.Serve(t, h.machines.Register))
 	h.nconn = newLossy(fake.Serve(t, h.nics.Register))
 	h.vconn = newLossy(fake.Serve(t, h.vols.Register))
@@ -211,7 +211,8 @@ var (
 	stageCall = call{op: JournalStage, method: mStage, conn: func(h *eriHost) *lossyConn { return h.vconn },
 		make: func(t *testing.T, h *eriHost, _ *machinev1alpha1.MachineRef) error {
 			_, err := h.volClient().Stage(t.Context(), &volumepluginv1alpha1.StageRequest{AttachmentId: "va-i1", VolumeId: "vol", Epoch: 1,
-				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol"}})
+				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Connection: &corev1alpha1.VolumeConnection{Driver: "fake", Handle: "vol"},
+				Host: &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID, Generation: testGeneration}})
 			return err
 		}}
 	powerCall = call{op: JournalUpdatePower, method: mPower, conn: func(h *eriHost) *lossyConn { return h.mconn },

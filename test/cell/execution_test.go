@@ -613,6 +613,7 @@ var _ = Describe("a host in a cell that was restored", func() {
 		_, err = h.rt.DeleteMachine(ctx, &machinev1alpha1.DeleteMachineRequest{Ref: &machinev1alpha1.MachineRef{Id: "newer", MachineId: "m-newer", Epoch: 9}})
 		Expect(err).NotTo(HaveOccurred())
 		h.opts.BootID = "after-the-restart"
+		h.volumes.SetBoot(h.opts.BootID)
 		h.run()
 		Eventually(func(g Gomega) {
 			s := shown()

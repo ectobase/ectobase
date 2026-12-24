@@ -86,6 +86,7 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 			h.volumePlugin.Authority, h.volumePlugin.CheckCredential = backend.Hosts, backend.CheckCredential
 			h.volumePlugin.Backend, h.volumePlugin.Signer = backend, cas.Signer(string(registered.UID), h.name)
 			h.journalDir, h.boot = testenv.NewJournalDir(), "boot-1"
+			h.volumePlugin.SetBoot(h.boot)
 			h.start()
 		}
 		DeferCleanup(func(ctx SpecContext) {
@@ -209,7 +210,9 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 
 	// Its word would be false: it says NEVER_STAGED of a volume that it staged. Nothing
 	// is released by it, and both ways out work: the operator's recovery, and a restart
-	// of the host, after which the storage still waits for a word that nobody can give.
+	// of the host, after which it says that the host's generation is over, and names no
+	// client. A storage that ends no generations takes no such word, and still waits for
+	// the operator.
 	//
 	// It is the last one here: the plugins it gives the hosts end with it.
 	It("does not take the word of a plugin that lost its state", func() {
@@ -224,6 +227,7 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 			host.stop()
 			old := host.volumePlugin
 			host.volumePlugin = fake.NewVolumePlugin()
+			host.volumePlugin.SetBoot(host.boot)
 			host.volumePlugin.Authority, host.volumePlugin.CheckCredential = old.Authority, old.CheckCredential
 			host.volumePlugin.Backend, host.volumePlugin.Signer = old.Backend, old.Signer
 			conn := &uninitialised{ClientConnInterface: fake.Serve(GinkgoT(), host.volumePlugin.Register)}
@@ -257,7 +261,8 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 				GinkgoHelper()
 				By("restarting the host, which has no device any more")
 				host.stop()
-				host.boot += "+"
+				host.boot += "x"
+				host.volumePlugin.SetBoot(host.boot)
 				host.start()
 				Eventually(func(g Gomega) { g.Expect(copies(g)).To(BeEmpty()) }).WithTimeout(recoveryTimeout).Should(Succeed())
 			}
@@ -287,7 +292,7 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 				restart()
 			}
 
-			By("the plugin's state being initialised, and the host and the volume going on")
+			By("the plugin serving again, and the host and the volume going on")
 			conn.on.Store(false)
 			next := waitRunning(recoveryMachine(ns, name+"-next", "small", vol, selector), 1)
 			goes(next, 1)

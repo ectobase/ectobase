@@ -215,7 +215,7 @@ func TestSocketsComeAndGo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "README"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ceph := startVolumes(t, dir, "one.sock", "ceph.test", fake.NewVolumePlugin())
+	ceph := startVolumes(t, dir, "one.sock", "ceph.test", newVolumePlugin())
 	start(t, dir, "two.sock", "routed.test", networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName,
 		map[string]string{capability.DeviceKinds: tap.String()}, fakeNetwork)
 	found := d.beatUntil(t, "two sockets appeared", serving("ceph.test"))
@@ -245,7 +245,7 @@ func fakeNetwork(s *grpc.Server) {
 // GetInfo is read once per process: again after a restart, never at each
 // beat, except of a process that does not name itself.
 func TestGetInfoIsReadOncePerProcess(t *testing.T) {
-	dir, backend := pluginDir(t), fake.NewVolumePlugin()
+	dir, backend := pluginDir(t), newVolumePlugin()
 	d := discover(t, dir, OpenJournal(""))
 	first := startVolumes(t, dir, "one.sock", "ceph.test", backend)
 	d.beatUntil(t, "the first process", serving("ceph.test"))
@@ -279,8 +279,8 @@ func TestGetInfoIsReadOncePerProcess(t *testing.T) {
 func TestAnAmbiguousDriverReachesNeitherPlugin(t *testing.T) {
 	dir := pluginDir(t)
 	d := discover(t, dir, OpenJournal(""), boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
-	a := startVolumes(t, dir, "a.sock", "a.test", fake.NewVolumePlugin())
-	b := startVolumes(t, dir, "b.sock", "b.test", fake.NewVolumePlugin())
+	a := startVolumes(t, dir, "a.sock", "a.test", newVolumePlugin())
+	b := startVolumes(t, dir, "b.sock", "b.test", newVolumePlugin())
 	found := d.beatUntil(t, "both", serving("a.test", "b.test"))
 	for _, v := range found.volume {
 		if !slices.Equal(v.Ambiguous, []string{"fake"}) {
@@ -329,7 +329,7 @@ func TestOnlyTheOriginalPluginReleasesItsAttachment(t *testing.T) {
 			journal := openVerified(t, journalDir, "")
 			root := volumeGrant("root", connected)
 			d := discover(t, dir, journal, boundInstance(withVolumes("root")), boundGrant(withFinalizer), root)
-			backend := fake.NewVolumePlugin()
+			backend := newVolumePlugin()
 			backend.Signer = fake.NewCellCAs().Signer("cell-uid", testHost)
 			original := startVolumes(t, dir, "a.sock", "a.test", backend)
 			d.beatUntil(t, "a.test", serving("a.test"))
@@ -339,7 +339,7 @@ func TestOnlyTheOriginalPluginReleasesItsAttachment(t *testing.T) {
 			}
 
 			original.server.Stop()
-			replacement := startVolumes(t, dir, "b.sock", "b.test", fake.NewVolumePlugin())
+			replacement := startVolumes(t, dir, "b.sock", "b.test", newVolumePlugin())
 			d.beatUntil(t, "b.test", serving("b.test"))
 			d.reconcileOK(t)
 			replacement.idle(t, "the machine runs with a.test's volume")
@@ -389,7 +389,7 @@ func TestAReplacedPluginsSocketIsNoEvidenceOfARelease(t *testing.T) {
 	dir, journal := pluginDir(t), OpenJournal("")
 	deleted, root := boundInstance(deleting, withVolumes("root")), volumeGrant("root", connected)
 	d := discover(t, dir, journal, boundInstance(withVolumes("root")), boundGrant(withFinalizer), root)
-	original := startVolumes(t, dir, "a.sock", "a.test", fake.NewVolumePlugin())
+	original := startVolumes(t, dir, "a.sock", "a.test", newVolumePlugin())
 	d.beatUntil(t, "a.test", serving("a.test"))
 	d.reconcileOK(t)
 	d = discover(t, dir, journal, deleted, root)
@@ -397,7 +397,7 @@ func TestAReplacedPluginsSocketIsNoEvidenceOfARelease(t *testing.T) {
 	d.beatUntil(t, "a.test", serving("a.test"))
 
 	original.server.Stop()
-	replacement := startVolumes(t, dir, "a.sock", "b.test", fake.NewVolumePlugin())
+	replacement := startVolumes(t, dir, "a.sock", "b.test", newVolumePlugin())
 	_, _ = d.reconcile(t) // refused: the plugin is not a.test
 	if n := replacement.made(unstageMethod); n != 0 {
 		t.Fatalf("%d Unstage calls to the replacement", n)
@@ -493,7 +493,7 @@ func (r *reconnecting) NewStream(context.Context, *grpc.StreamDesc, string, ...g
 // socket, though gRPC connects to it for the call.
 func TestAnAdmittedCallIsNotSentToAnotherProcess(t *testing.T) {
 	dir := pluginDir(t)
-	original := startVolumes(t, dir, "a.sock", "a.test", fake.NewVolumePlugin())
+	original := startVolumes(t, dir, "a.sock", "a.test", newVolumePlugin())
 	sock, err := dialPlugin("unix://" + filepath.Join(dir, "a.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -505,7 +505,7 @@ func TestAnAdmittedCallIsNotSentToAnotherProcess(t *testing.T) {
 	}
 	defer end()
 	original.server.Stop()
-	replacement := startVolumes(t, dir, "a.sock", "b.test", fake.NewVolumePlugin())
+	replacement := startVolumes(t, dir, "a.sock", "b.test", newVolumePlugin())
 
 	for {
 		_, err = volumepluginv1alpha1.NewVolumePluginClient(conn).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "a", VolumeId: "v", Epoch: 1}, grpc.WaitForReady(true))
@@ -523,7 +523,7 @@ func TestAnAdmittedCallIsNotSentToAnotherProcess(t *testing.T) {
 // left alone, the repeated Stage finds the same attachment, and its release
 // goes to the new process.
 func TestAPluginRestartKeepsItsAttachments(t *testing.T) {
-	dir, backend, journal := pluginDir(t), fake.NewVolumePlugin(), OpenJournal("")
+	dir, backend, journal := pluginDir(t), newVolumePlugin(), OpenJournal("")
 	root := volumeGrant("root", connected)
 	d := discover(t, dir, journal, boundInstance(withVolumes("root")), boundGrant(withFinalizer), root)
 	first := startVolumes(t, dir, "a.sock", "a.test", backend)
@@ -574,7 +574,7 @@ func TestAPluginReplacedBetweenBeatsIsNotTakenForTheOneBefore(t *testing.T) {
 		"another plugin, no promise": {provider: "b.test"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir, backend, journal := pluginDir(t), fake.NewVolumePlugin(), OpenJournal("")
+			dir, backend, journal := pluginDir(t), newVolumePlugin(), OpenJournal("")
 			d := discover(t, dir, journal, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 			first := startVolumes(t, dir, "a.sock", "a.test", backend)
 			first.lose = stageMethod

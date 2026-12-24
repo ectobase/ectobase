@@ -19,7 +19,7 @@ import (
 func authorizedFor(revision int64, name string, uid types.UID) func(*runtimev1alpha1.VolumeAttachment) {
 	return func(va *runtimev1alpha1.VolumeAttachment) {
 		va.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: revision,
-			HostRef: runtimev1alpha1.HostReference{Name: name, UID: uid, Generation: "x"}, Credential: []byte("credential-of-another")}
+			HostRef: runtimev1alpha1.HostReference{Name: name, UID: uid, Generation: testGeneration}, Credential: []byte("credential-of-another")}
 	}
 }
 

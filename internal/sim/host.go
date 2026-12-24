@@ -86,6 +86,7 @@ func (h *host) boot() {
 	h.options.BootID = string(uuid.NewUUID())
 	h.machines, h.runs = fake.NewMachineRuntime(), &runs{}
 	h.machines.Link(h.migrations)
+	h.volumes.SetBoot(h.options.BootID)
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
 		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.UnaryInterceptor(h.runs.see)),
@@ -101,15 +102,14 @@ func (h *host) shutDown() {
 	h.stopServers = nil
 }
 
-// reboot: no machine runs any more, and no disk or interface is there. The plugins
-// still know which there were, as real ones do from their files, and the network
-// plugin keeps its node: a host that answered another binding after a reboot would
-// make central recover its Machines.
+// reboot: no machine runs any more, and no disk or interface is there. The volume
+// plugin knows nothing of those there were (see boot). The network plugin may still
+// know, as real ones do from their files. It keeps its node: a host that answered
+// another binding after a reboot would make central recover its Machines.
 func (h *host) reboot() {
 	h.kill()
 	h.shutDown()
 	h.network.Reboot()
-	h.volumes.Reboot()
 	h.boot()
 	h.start()
 }

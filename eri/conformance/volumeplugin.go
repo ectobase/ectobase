@@ -5,6 +5,8 @@ package conformance
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 // VolumePluginFixture is how the VolumePlugin suite reaches a provider.
@@ -30,6 +33,9 @@ type VolumePluginFixture struct {
 	// provider names anyway (such as the attachment or volume id): the
 	// suite checks that no answer echoes it. Required.
 	NewConnection func(t *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection
+	// BootID returns the id of the host's present boot, as the plugin reads it.
+	// Default: the kernel's.
+	BootID func(t *testing.T) string
 	// Statements says how the plugin's release statements are verified. Unset,
 	// the plugin is one whose backend needs none, and Unstage must answer none.
 	Statements *StatementFixture
@@ -38,11 +44,19 @@ type VolumePluginFixture struct {
 	// it is kept, and release lets it go on. The row on it is skipped without it.
 	HoldStage func(t *testing.T, attachmentID string) (arrived <-chan struct{}, release func())
 	// LoseRecords restarts the plugin without its durable records, as if they were
-	// deleted, and returns once it answers again. back restarts it with the same
-	// records. A plugin that keeps none has no such func: its row is skipped.
+	// deleted while the host runs, and returns once it answers again. back restarts it
+	// with the same records. A plugin that keeps none has no such func: its row is skipped.
 	LoseRecords func(t *testing.T) (back func())
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
+}
+
+// kernelBootID is the id of the boot that the suite runs in.
+func kernelBootID(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	expectOK(t, err, "reading the kernel's boot id (VolumePluginFixture.BootID is not set)")
+	return strings.TrimSpace(string(b))
 }
 
 // VolumePlugin checks a VolumePlugin endpoint against ERI spec §3, as revised by
@@ -66,13 +80,31 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 	newVolume := func(*testing.T) *volume {
 		return &volume{id: unique("vol"), conns: map[string]*corev1alpha1.VolumeConnection{}}
 	}
+	// host is the plugin's, under one generation in each of its boots.
+	bootID, of, taken := f.BootID, testIncarnation(), map[string]string{}
+	if bootID == nil {
+		bootID = kernelBootID
+	}
+	if f.Statements != nil {
+		of = f.Statements.Host
+	}
+	host := func(t *testing.T) *corev1alpha1.HostIncarnation {
+		t.Helper()
+		boot := bootID(t)
+		if taken[boot] == "" {
+			taken[boot] = subject.NewGeneration(boot)
+		}
+		h := proto.CloneOf(of)
+		h.Generation = taken[boot]
+		return h
+	}
 	stageReq := func(t *testing.T, v *volume, id string, epoch int64, mode corev1alpha1.GrantMode) *volumepluginv1alpha1.StageRequest {
 		conn, ok := v.conns[id]
 		if !ok {
 			conn = f.NewConnection(t, v.id, id)
 			v.conns[id] = conn
 		}
-		return &volumepluginv1alpha1.StageRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch, Mode: mode, Connection: conn}
+		return &volumepluginv1alpha1.StageRequest{AttachmentId: id, VolumeId: v.id, Epoch: epoch, Mode: mode, Connection: conn, Host: host(t)}
 	}
 	stage := func(t *testing.T, req *volumepluginv1alpha1.StageRequest) (*volumepluginv1alpha1.StageResponse, error) {
 		t.Helper()
@@ -160,7 +192,7 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 		})
 	}
 
-	stated := stagedRows{f: f.Statements, client: client, hold: f.HoldStage,
+	stated := stagedRows{f: f.Statements, client: client, hold: f.HoldStage, bootID: bootID,
 		newStage: func(t *testing.T) *volumepluginv1alpha1.StageRequest {
 			return stageReq(t, newVolume(t), unique("att"), 3, active)
 		},
@@ -212,6 +244,27 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 			}
 		})
 		expectOK(t, stated.stage(t, stated.newStage(t)), "Stage once the records are back")
+	})
+
+	t.Run("in a new boot the plugin begins with empty records by itself, also if it had lost them", func(t *testing.T) {
+		if f.LoseRecords == nil || f.Statements == nil || f.Statements.Reboot == nil {
+			t.Skip("VolumePluginFixture.LoseRecords or StatementFixture.Reboot is not set")
+		}
+		earlier := stated.staged(t)
+		back := f.LoseRecords(t)
+		rebooted := false
+		defer func() {
+			if !rebooted {
+				back() // Records of the boot before are none of the next one's.
+			}
+		}()
+		f.Statements.Reboot(t)
+		rebooted = true
+		if !isReady(t, f.Dial, tm) {
+			t.Fatal("the plugin is not ready in a new boot")
+		}
+		stated.because(t, earlier, generationOver, "of the boot before")
+		stated.says(t, stated.staged(t), flushed, "of the new boot")
 	})
 
 	grantRows(t, grants[*volume]{
