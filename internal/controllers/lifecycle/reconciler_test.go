@@ -6,6 +6,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -180,6 +183,64 @@ func TestCellLostFenceNeedsTheConfirmation(t *testing.T) {
 				t.Fatalf("createFence = %v, want a Fence: %v", f, tc.fenced)
 			}
 		})
+	}
+}
+
+// TestAFenceKnowsTheHostOfEveryGrantItNames: a released epoch's last grant may go
+// at any moment, and its instance after it, also while the Fence of its lost host
+// is derived. A Fence that names the grant's enforcer names the host's addresses
+// too: without one the enforcer waits for an operator's word on the host, though
+// nothing is left that the host could use.
+func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
+	ctx := context.Background()
+	labels := map[string]string{runtimev1alpha1.LabelMachineUID: "m1", runtimev1alpha1.LabelEpoch: "1", runtimev1alpha1.LabelProvider: "evpn"}
+	stored := func() []client.Object {
+		return []client.Object{
+			&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "m1"}, Status: computev1alpha1.MachineStatus{Epoch: 1}},
+			&computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{HostRanges: []string{"10.0.0.0/24"}}},
+			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "i1", Labels: labels},
+				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"}, Epoch: 1,
+					CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}},
+				Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: []string{"10.0.0.1"}}},
+			&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0", UID: "n1", Labels: labels},
+				Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", InstanceName: "web.e1", InstanceUID: "i1", Epoch: 1}},
+		}
+	}
+	for after := 0; ; after++ { // the grant and its instance go after so many reads
+		reads := 0
+		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(stored()...).Build()
+		read := func() {
+			if reads == after {
+				for _, obj := range []client.Object{&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0"}},
+					&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1"}}} {
+					if err := c.Delete(ctx, obj); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			reads++
+		}
+		api := interceptor.NewClient(c, interceptor.Funcs{
+			Get: func(ctx context.Context, w client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				read()
+				return w.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, w client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				read()
+				return w.List(ctx, list, opts...)
+			},
+		})
+		m := stored()[0].(*computev1alpha1.Machine)
+		f, err := (&Reconciler{Client: c, APIReader: api}).createFence(ctx, m, 1, runtimev1alpha1.FenceReasonHostLost)
+		if err != nil || f == nil {
+			t.Fatalf("gone after %d reads: createFence = %v, %v", after, f, err)
+		}
+		if len(f.Spec.Enforcers) > 0 && !slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) {
+			t.Errorf("gone after %d reads: the Fence names %v and the addresses %v of the host", after, f.Spec.Enforcers, f.Spec.HostAddresses)
+		}
+		if reads <= after {
+			return // nothing went before the Fence was made
+		}
 	}
 }
 

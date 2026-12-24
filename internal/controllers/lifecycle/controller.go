@@ -526,9 +526,9 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // createFence creates the Fence of m's epoch, derived from what the apiserver
 // shows: the Machine first, whose status.epoch must still be epoch (a Fence
 // is never made for an epoch below the current one, whatever the cache
-// says), then the grants of the epoch, of those below it, and of the burned
-// epochs above it the Machine as read shows (see CoversEpoch: a migration
-// target a recovery cuts short is fenced with the epoch), terminating ones
+// says), then the instances, then the grants of the epoch, of those below it,
+// and of the burned epochs above it the Machine as read shows (see CoversEpoch:
+// a migration target a recovery cuts short is fenced with the epoch), terminating ones
 // included (they may still be published), and, for a lost host, its own
 // addresses and whether it still has to be excluded (hostCut). The host is lost
 // for reason HostLost or CellLost, and for Manual when the instance shows its
@@ -546,6 +546,14 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 	if live.UID != m.UID || live.Status.Epoch != epoch {
 		// The cache is behind; catching up enqueues the Machine again.
 		return nil, nil
+	}
+	// Before the grants: an instance is held until its grants are gone
+	// (FinalizerGrants), so the host of every grant listed below is known. A
+	// Fence that names a grant's enforcer, but no address of its lost host, waits
+	// for an operator, also if the host has let go of the grant meanwhile.
+	instances, err := r.allInstances(ctx)
+	if err != nil {
+		return nil, err
 	}
 	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
 	listed := &runtimev1alpha1.NetworkAttachmentList{}
@@ -581,7 +589,7 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		// the Machine.
 		return nil, nil
 	}
-	cut, err := r.hostCut(ctx, live, epoch, reason, confirmed)
+	cut, err := r.hostCut(ctx, live, epoch, reason, confirmed, instances)
 	if err != nil {
 		return nil, err
 	}
@@ -619,9 +627,18 @@ func (r *Reconciler) leftOut(m *computev1alpha1.Machine, fence *runtimev1alpha1.
 	}
 }
 
+// allInstances are the instances of every Machine, as the apiserver shows them.
+func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.MachineInstance, error) {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.APIReader.List(ctx, instances); err != nil {
+		return nil, fmt.Errorf("listing the instances for the host of a Fence: %w", err)
+	}
+	return instances.Items, nil
+}
+
 // hostCut is what the Fence of m's epoch, made for reason, says of the hosts
-// that ran what it covers, as the apiserver shows them. The epoch's own is lost
-// when the reason says so, when the operator confirmed the exclusion of its Lost
+// that ran what it covers, as instances (allInstances) show them. The epoch's
+// own is lost when the reason says so, when the operator confirmed the exclusion of its Lost
 // cell (confirmed), or when the epoch's instance shows it (HostLossRequested), as
 // under a Manual order; one of another epoch it covers, a source or target on
 // its way out, when that epoch's instance shows it and a grant of it is left
@@ -638,19 +655,16 @@ func (r *Reconciler) leftOut(m *computev1alpha1.Machine, fence *runtimev1alpha1.
 //
 // Required is set even if no address is left. That is when it matters: nothing
 // else then tells the enforcers that a host may still write.
-func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, confirmed bool) (HostCut, error) {
+func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, confirmed bool,
+	instances []runtimev1alpha1.MachineInstance) (HostCut, error) {
 	cut := HostCut{Required: reason == runtimev1alpha1.FenceReasonHostLost && !confirmed}
-	instances := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.APIReader.List(ctx, instances); err != nil {
-		return cut, fmt.Errorf("listing the instances whose hosts may share the addresses of epoch %d's: %w", epoch, err)
-	}
 	left, err := epochsLeft(ctx, r.APIReader, m)
 	if err != nil {
 		return cut, err
 	}
 	var lost []*runtimev1alpha1.MachineInstance
-	for i := range instances.Items {
-		inst := &instances.Items[i]
+	for i := range instances {
+		inst := &instances[i]
 		if inst.Namespace != m.Namespace || inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID {
 			continue
 		}
@@ -686,7 +700,7 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 		cellLost := slices.ContainsFunc(cells.Items, func(c computev1alpha1.ComputeCell) bool {
 			return c.UID == inst.Spec.CellRef.UID && meta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionLost)
 		})
-		too := SharedHostAddresses(own, inst, instances.Items, cellLost)
+		too := SharedHostAddresses(own, inst, instances, cellLost)
 		shared.Insert(too...)
 		named.Insert(own...)
 	}

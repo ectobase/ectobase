@@ -332,7 +332,10 @@ func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alph
 	case confirmed:
 		cut, err = r.cellCut(ctx, a.Spec.CellRef)
 	case reason == runtimev1alpha1.FenceReasonManual:
-		cut, err = r.hostCut(ctx, m, a.Spec.Epoch, reason, false)
+		var instances []runtimev1alpha1.MachineInstance
+		if instances, err = r.allInstances(ctx); err == nil {
+			cut, err = r.hostCut(ctx, m, a.Spec.Epoch, reason, false, instances)
+		}
 	}
 	if err != nil {
 		return nil, err
