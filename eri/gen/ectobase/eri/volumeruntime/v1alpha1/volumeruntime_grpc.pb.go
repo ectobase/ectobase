@@ -287,7 +287,8 @@ type VolumeRuntimeClient interface {
 	//
 	// A backend that declares eri.ectobase.dev/generation-fencing cuts off, for
 	// every attachment up to the epoch that could write and is neither released nor
-	// cut off already:
+	// cut off already (but a host that lost_hosts names exactly is ended also if the
+	// attachment was cut off: that its own clients are out says nothing of the host):
 	//   - one that lost_hosts names with exactly the host and the generation the
 	//     backend has on record for it, and with cell_lost every one: its generation,
 	//     which the backend ends (core.HostIncarnation);
@@ -676,7 +677,8 @@ type VolumeRuntimeServer interface {
 	//
 	// A backend that declares eri.ectobase.dev/generation-fencing cuts off, for
 	// every attachment up to the epoch that could write and is neither released nor
-	// cut off already:
+	// cut off already (but a host that lost_hosts names exactly is ended also if the
+	// attachment was cut off: that its own clients are out says nothing of the host):
 	//   - one that lost_hosts names with exactly the host and the generation the
 	//     backend has on record for it, and with cell_lost every one: its generation,
 	//     which the backend ends (core.HostIncarnation);

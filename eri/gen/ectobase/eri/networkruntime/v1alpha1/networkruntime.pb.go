@@ -610,7 +610,9 @@ type FenceResponse struct {
 	// host_not_cut_off says, for an operator to read, why the request's
 	// host_addresses or lost_hosts did not cut off the host the subject was held on:
 	// none of them is the address it was committed at, say, or the host is on record
-	// under another generation, which it then names. Empty when they did, and
+	// under another generation, which it then names. An attachment that an earlier
+	// Fence cut off, on a host that lost_hosts does not name at all, is no miss: that
+	// host was alive then. Empty when they did, and
 	// for a request without them. The subject is fenced either way, and the
 	// answer is OK: whether the recovery goes on without the cut is core's
 	// decision, not the provider's. A NetworkRuntime that declares

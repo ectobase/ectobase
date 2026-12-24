@@ -306,11 +306,35 @@ func (s generationSuite) scopeRows(t *testing.T) {
 	t.Run("G4: the Fence with the right name after one with an older name ends it", func(t *testing.T) {
 		x := testIncarnation()
 		sub := s.on(t, x)
-		err := sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{restarted(x)}, required: true})
-		s.unproven(t, err, x)
+		s.unproven(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{restarted(x)}, required: true}), x)
 		expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{x}, required: true}), "Fence that names the one on record")
-		// Not if the first one cut off the attachment's own clients.
-		s.ended(t, x, err != nil, "after the right name")
+		s.ended(t, x, true, "after the right name")
+	})
+
+	t.Run("G27: a Fence without lost_hosts, then the same with the host, ends its generation", func(t *testing.T) {
+		x := testIncarnation()
+		sub, beside := s.on(t, x), s.on(t, x)
+		expectOK(t, sub.fence(t, lostFence{upTo: 1}), "Fence without lost_hosts")
+		s.ended(t, x, false, "after the Fence without lost_hosts")
+		s.restart(t)
+		s.unproven(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{restarted(x)}, required: true}), x)
+		s.ended(t, x, false, "after a Fence with another generation of the host")
+		expectOK(t, beside.take(t, boundTo{epoch: 1, host: x}), "another holder on the host")
+		expectOK(t, sub.fence(t, lostFence{upTo: 1, lost: []*corev1alpha1.HostIncarnation{x}, required: true}), "Fence that names the one on record")
+		s.ended(t, x, true, "after the right name")
+		s.refused(t, x, "after the right name")
+		expectOK(t, beside.take(t, boundTo{epoch: 2, host: testIncarnation()}), "the next holder of another subject of the host")
+	})
+
+	t.Run("G28: a later Fence about another host does not wait for an attachment that was cut off before", func(t *testing.T) {
+		x, y := testIncarnation(), testIncarnation()
+		sub := s.on(t, x)
+		expectOK(t, sub.fence(t, lostFence{upTo: 1}), "Fence of the first epoch, on a live host")
+		expectOK(t, sub.take(t, boundTo{epoch: 2, host: y}), "the second epoch")
+		s.restart(t)
+		expectOK(t, sub.fence(t, lostFence{upTo: 2, lost: []*corev1alpha1.HostIncarnation{y}, required: true}), "Fence of the second epoch, on a lost host")
+		s.ended(t, y, true, "of the lost host")
+		s.ended(t, x, false, "of the host that was alive at the earlier Fence")
 	})
 
 	t.Run("G24: a late Fence about a host that is back leaves its new generation alone", func(t *testing.T) {

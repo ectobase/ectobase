@@ -56,6 +56,12 @@ func TestLost(t *testing.T) {
 		if got := subject.Lost(c.req, c.cell, bound); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
+		if got, want := subject.Named(c.req, c.cell, bound), c.want && !c.req.GetCellLost(); got != want {
+			t.Errorf("%s: named %v, want %v", name, got, want)
+		}
+		if got, want := subject.Renamed(c.req, c.cell, bound), name == "the host, before"; got != want {
+			t.Errorf("%s: renamed %v, want %v", name, got, want)
+		}
 	}
 	must(t, subject.ValidateLost(&volumeruntimev1alpha1.FenceRequest{LostHosts: named, CellLost: true}))
 	for name, req := range map[string]subject.LostFence{

@@ -5,6 +5,7 @@ package subject
 
 import (
 	"regexp"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -55,16 +56,28 @@ func ValidateLost(req LostFence) error {
 // generation is not lost: it may be back, and req not know of it. cell is empty if
 // the backend does not know it.
 func Lost(req LostFence, cell string, host *corev1alpha1.HostIncarnation) bool {
-	if req.GetCellLost() {
-		return true
-	}
+	return req.GetCellLost() || Named(req, cell, host)
+}
+
+// Named reports whether the lost hosts of req name the host of a binding in its
+// generation, as Lost does without cell_lost. Such a generation is ended also if
+// the binding was cut off before: that the attachment's own clients are out does
+// not say so of the host.
+func Named(req LostFence, cell string, host *corev1alpha1.HostIncarnation) bool {
+	return names(req, cell, host, true)
+}
+
+// Renamed reports whether the lost hosts of req name the host of a binding, but
+// only in other generations than the binding's.
+func Renamed(req LostFence, cell string, host *corev1alpha1.HostIncarnation) bool {
+	return !Named(req, cell, host) && names(req, cell, host, false)
+}
+
+func names(req LostFence, cell string, host *corev1alpha1.HostIncarnation, exactly bool) bool {
 	if ref := req.GetDelegation(); ref != nil && cell != "" && cell != ref.GetCellUid() {
 		return false
 	}
-	for _, h := range req.GetLostHosts() {
-		if h.GetUid() == host.GetUid() && h.GetGeneration() == host.GetGeneration() {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(req.GetLostHosts(), func(h *corev1alpha1.HostIncarnation) bool {
+		return h.GetUid() == host.GetUid() && (!exactly || h.GetGeneration() == host.GetGeneration())
+	})
 }

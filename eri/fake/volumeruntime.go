@@ -584,12 +584,15 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 		}
 		delete(f.wanting, id)
 		host := auth.binding.GetHost()
-		mayWrite := !f.excluded[id] && (rec.State().Holders[id].Mode != subject.MigrationTarget || f.generations != nil && f.raising[id])
+		couldWrite := rec.State().Holders[id].Mode != subject.MigrationTarget || f.generations != nil && f.raising[id]
+		mayWrite := couldWrite && !f.excluded[id]
 		switch {
 		case f.generations.cutOff(host.GetGeneration()):
 		case mayWrite && f.generations != nil && subject.Lost(req, auth.binding.GetCellUid(), host):
 			// Nobody writes before the end is in effect, also after a crash.
 			f.wanting[id], ends[host.GetGeneration()] = true, true
+		case couldWrite && f.generations != nil && subject.Named(req, auth.binding.GetCellUid(), host):
+			ends[host.GetGeneration()] = true
 		case req.GetHostExclusionRequired() && !f.excludes && mayWrite && !cutOffAt(auth, f.fenced.stand(req.GetVolumeId())):
 			f.wanting[id], missing = true, fmt.Sprintf("%s, bound to host %s (generation %q)", id, host.GetName(), host.GetGeneration())
 		}
