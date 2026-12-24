@@ -531,6 +531,8 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 					break
 				}
 				Expect(<-done).To(Succeed())
+				_, err := l.watch.ReconcileOrder(ctx, m.request())
+				Expect(err).NotTo(HaveOccurred())
 				l.others(ctx, m)
 			}
 			Expect(pause.Paused()).To(BeTrue(), "the leader never created %s", held)

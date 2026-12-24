@@ -277,6 +277,8 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "list", resource: "hosts"},
 				{verb: "patch", resource: "hosts", sub: "status", name: "x"},
 				{verb: "update", resource: "hosts", sub: "status", name: "x"},
+				// The hostwatch: a provider's refusal of a host's generation.
+				{verb: "list", resource: "hostproviderstatuses"},
 				{verb: "get", resource: "machineinstances", ns: ns, name: "x"},
 				{verb: "patch", resource: "machineinstances", ns: ns, name: "x"},
 				{verb: "patch", resource: "machineinstances", sub: "status", ns: ns, name: "x"},
@@ -308,7 +310,6 @@ var _ = Describe("the cell's permission matrix (cell-controllers spec §5.3)", f
 				{verb: "get", resource: "revokedhostcredentials", name: "x"},
 				{verb: "create", resource: "revokedhostcredentials", body: credentialBody()},
 				{verb: "patch", resource: "hosts", name: "x"},
-				{verb: "list", resource: "hostproviderstatuses"},
 				{verb: "patch", resource: "hostproviderstatuses", sub: "status", name: "x"},
 				{verb: "delete", resource: "hosts", name: "x"},
 				{verb: "patch", resource: "hostallocations", name: "x"},

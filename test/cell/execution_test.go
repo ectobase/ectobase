@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,12 @@ func (h *executionHost) start(ctx context.Context, c client.Client) {
 	ref, err := testenv.HostRef(ctx, c, h.name)
 	Expect(err).NotTo(HaveOccurred())
 	h.ref = ref
+	h.reports(ctx, c)
+}
+
+// reports has the providers assess the host in its present generation.
+func (h *executionHost) reports(ctx context.Context, c client.Client) {
+	GinkgoHelper()
 	Expect(testenv.ReportReady(ctx, c, h.name, evpn)).To(Succeed())
 	Expect(testenv.SetReport(ctx, c, h.name, runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ssd", UID: "pool-uid"}, nil)).To(Succeed())
 }
@@ -200,7 +207,8 @@ func (d *delegated) condition(ctx context.Context, x *runtimev1alpha1.MachineIns
 func (d *delegated) end(ctx context.Context, b *backend, k int64, host runtimev1alpha1.HostReference) {
 	GinkgoHelper()
 	Expect(d.freeze(ctx, d.manager, host)).To(Succeed())
-	f := d.fence(k)
+	d.hostOver(ctx, host)
+	f := d.fence(ctx, k)
 	Expect(d.manager.Create(ctx, f)).To(Succeed())
 	_, err := b.c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "v1", UpToEpoch: f.Spec.Volumes[0].UpToEpoch,
 		Delegation: &corev1alpha1.DelegationRef{AssignmentUid: d.central, CellUid: cellUID}})
@@ -348,7 +356,8 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 			h.start(ctx, d.admin)
 		}
 	}
-	// next ends execution k, which runs on from, and brings up the next one, unbound.
+	// next ends execution k, which runs on from, and that host's generation, and brings
+	// up the next one, unbound.
 	next := func(ctx context.Context, k int64, from *executionHost) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
 		last, lastDisk := x, v
@@ -363,6 +372,13 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 	}
 	runs := func(ctx context.Context, x *runtimev1alpha1.MachineInstance, h *executionHost) {
 		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			obj := &runtimev1alpha1.Host{}
+			g.Expect(d.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
+			g.Expect(obj.Status.HostGeneration.Name).NotTo(Equal(obj.Status.EndedHostGeneration))
+			h.ref.Generation = obj.Status.HostGeneration.Name
+		}).WithTimeout(time.Minute).Should(Succeed())
+		h.reports(ctx, d.admin)
 		d.boundTo(ctx, x, h.ref)
 		d.recordBinding(ctx, x, v, n)
 		p, err := disks.permission(ctx, d, x, v, h.ref)
@@ -372,15 +388,17 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 	}
 
 	It("cleans up a superseded execution under its own ids while its successor runs on another host", func(ctx SpecContext) {
-		resume(ctx, h1, h2)
+		resume(ctx, h2) // h1 is away
 		Expect(testenv.SetReport(ctx, d.admin, h1.name, runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderNetworkPlugin, Name: evpn, UID: testenv.PluginUID},
 			&metav1.Condition{Status: metav1.ConditionFalse, Reason: "Down", Message: "set by the spec"})).To(Succeed())
 		old := x
 		x = next(ctx, 1, h1)
 		runs(ctx, x, h2)
 		Expect(h2.Calls()).To(ContainElements("Attach c-eth0.7", "Stage c-disk.9", "CreateMachine "+string(x.UID)))
-		Expect(h1.machines(ctx)).To(ConsistOf(string(old.UID)), "nothing tells the host that its execution is superseded: the Fence of its epoch does the work")
+		Expect(h1.machines(ctx)).To(ConsistOf(string(old.UID)), "the host is away: the Fence of its epoch does the work")
 
+		By("the host is back, and its generation over")
+		h1.start(ctx, d.admin)
 		Expect(d.manager.Delete(ctx, old)).To(Succeed())
 		gone(ctx, d, old)
 		Expect(h1.Calls()).To(ContainElements("DeleteMachine "+string(old.UID), "Detach c-eth0.6", "Unstage c-disk.8"))
@@ -396,15 +414,32 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 	It("starts a successor on the same host only once the host has let the old execution go", func(ctx SpecContext) {
 		resume(ctx, h2)
 		old := x
+		h2.volumes.SetInUse("c-disk.9", true)
 		x = next(ctx, 2, h2)
-		By("the old execution still holds the one ready host's entry of the Machine")
-		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonProviderIneligible)
-		Expect(x.Spec.HostRef).To(BeNil())
-
+		By("the one host with its providers is there, and cannot let go of the old disk")
 		Expect(d.manager.Delete(ctx, old)).To(Succeed())
+		Eventually(func() []string { return h2.machines(ctx) }).WithTimeout(time.Minute).Should(BeEmpty())
+		unstages := func() int { return strings.Count(strings.Join(h2.Calls(), "\n")+"\n", "Unstage c-disk.9\n") }
+		tried := unstages()
+		Eventually(unstages).WithTimeout(time.Minute).Should(BeNumerically(">", tried+1))
+		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit)
+		Expect(x.Spec.HostRef).To(BeNil())
+		// Two things keep the successor off: the host's generation is over, and stays so
+		// while it holds anything, and its record has the old execution's entry.
+		rec, host := &runtimev1alpha1.HostAllocation{}, &runtimev1alpha1.Host{}
+		Expect(d.admin.Get(ctx, client.ObjectKey{Name: h2.name}, rec)).To(Succeed())
+		Expect(rec.Spec.Entries).To(ContainElement(HaveField("InstanceUID", old.UID)))
+		Expect(d.admin.Get(ctx, client.ObjectKey{Name: h2.name}, host)).To(Succeed())
+		Expect(host.Status.HostGeneration.Name).To(Equal(h2.ref.Generation))
+		Expect(host.Status.EndedHostGeneration).To(Equal(h2.ref.Generation))
+		Expect(meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+
+		By("it can")
+		h2.volumes.SetInUse("c-disk.9", false)
 		runs(ctx, x, h2)
 		gone(ctx, d, old)
 		Expect(h2.Calls()).To(ContainElements("DeleteMachine "+string(old.UID), "Detach c-eth0.7", "Unstage c-disk.9", "Stage c-disk.10", "CreateMachine "+string(x.UID)))
+		Expect(slices.Index(h2.Calls(), "Unstage c-disk.9")).To(BeNumerically("<", slices.Index(h2.Calls(), "Stage c-disk.10")))
 		for _, call := range []string{"DeleteMachine " + string(x.UID), "Detach c-eth0.8", "Unstage c-disk.10"} {
 			Expect(h2.Calls()).NotTo(ContainElement(call))
 		}

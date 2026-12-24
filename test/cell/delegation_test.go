@@ -211,16 +211,36 @@ func (d *delegated) bind(ctx context.Context, x *runtimev1alpha1.MachineInstance
 		client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
 }
 
-// fence k is the Fence of execution k, whose host is lost, with addresses.
-func (d *delegated) fence(k int64, addresses ...string) *runtimev1alpha1.Fence {
+// hostOver has the hostwatch end the generation of the lost host, if there is such a
+// Host. Before, no Fence may name it.
+func (d *delegated) hostOver(ctx context.Context, host runtimev1alpha1.HostReference) {
+	GinkgoHelper()
+	h := &runtimev1alpha1.Host{}
+	if err := d.admin.Get(ctx, client.ObjectKey{Name: host.Name}, h); apierrors.IsNotFound(err) {
+		return
+	}
+	// Its computelet, if it runs, writes the Host too.
+	Eventually(func() error {
+		return writeStatus(ctx, d, d.manager, h, func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = host.Generation })
+	}).Should(Succeed())
+}
+
+// fence k is the Fence of execution k, whose host, as recorded, is lost, with addresses.
+func (d *delegated) fence(ctx context.Context, k int64, addresses ...string) *runtimev1alpha1.Fence {
+	GinkgoHelper()
 	r := record(k)
+	asg := &runtimev1alpha1.MachineInstance{}
+	Expect(d.admin.Get(ctx, client.ObjectKeyFromObject(d.asg), asg)).To(Succeed())
+	var lost []runtimev1alpha1.HostReference
+	if e := asg.Status.Execution; e != nil && e.HostRef != nil {
+		lost = append(lost, *e.HostRef)
+	}
 	return &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: fmt.Sprintf("web.e%d", 5+k), Labels: d.labels(5 + k), OwnerReferences: controllerRef(d.asg)},
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: d.asg.Spec.MachineRef, Epoch: 5 + k, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: addresses,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(d.central)},
 			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(d.machineUID), UpToEpoch: 5 + k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
 			Volumes:       r.Subjects.Volumes, Enforcers: []string{evpn, ssd},
-
-			HostExclusionRequired: true}}
+			LostHosts: lost, HostExclusionRequired: true}}
 }
 
 // report has c write the entry of enforcer on f.
@@ -318,7 +338,7 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 
 		By("the next epoch, and a Fence, before the freeze")
 		Expect(d.advance(ctx, d.manager, 2)).NotTo(Succeed())
-		refused(d.manager.Create(ctx, d.fence(1)), "is not frozen")
+		refused(d.manager.Create(ctx, d.fence(ctx, 1)), "is not frozen")
 
 		By("the freeze, with the execution's own host")
 		refused(d.freeze(ctx, d.manager, runtimev1alpha1.HostReference{Name: h, UID: "u", Generation: "x"}), "the execution's own spec.hostRef")
@@ -328,23 +348,27 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		refused(d.manager.Create(ctx, again), "is frozen")
 		refused(d.advance(ctx, d.manager, 2), "has no Fence")
 
+		By("the Fence before the lost host's generation is over")
+		refused(d.manager.Create(ctx, d.fence(ctx, 1)), "is not over")
+		d.hostOver(ctx, host)
+
 		By("the Fence: the frozen record, and nothing else")
-		other := d.fence(1)
+		other := d.fence(ctx, 1)
 		other.Spec.Volumes = append(other.Spec.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: "v-other", Pool: "ssd", UpToEpoch: 99})
 		refused(d.manager.Create(ctx, other), "spec.volumes")
 		for _, reason := range []runtimev1alpha1.FenceReason{runtimev1alpha1.FenceReasonManual, runtimev1alpha1.FenceReasonCellLost, "Migration", "Terminated"} {
-			f := d.fence(1)
+			f := d.fence(ctx, 1)
 			f.Spec.Reason = reason
 			Expect(apierrors.IsInvalid(d.manager.Create(ctx, f))).To(BeTrue(), "a cell's Fence for %s", reason)
 		}
-		refused(d.manager.Create(ctx, d.fence(1, "10.0.0.1")), "spec.hostAddresses")
-		whole := d.fence(1)
+		refused(d.manager.Create(ctx, d.fence(ctx, 1, "10.0.0.1")), "spec.hostAddresses")
+		whole := d.fence(ctx, 1)
 		whole.Spec.DelegatedUpToEpoch = 5 + runtimev1alpha1.DelegatedEpochs
 		Expect(d.manager.Create(ctx, whole)).NotTo(Succeed())
-		undelegated := d.fence(1)
+		undelegated := d.fence(ctx, 1)
 		undelegated.Spec.AssignmentRef = nil
 		refused(d.admin.Create(ctx, undelegated), "only its own executions")
-		f := d.fence(1)
+		f := d.fence(ctx, 1)
 		Expect(d.manager.Create(ctx, f)).To(Succeed())
 		f.Spec.Volumes[0].UpToEpoch = 99
 		Expect(apierrors.IsInvalid(d.manager.Update(ctx, f))).To(BeTrue(), "the spec is immutable")
@@ -363,7 +387,7 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		late, _ := d.grants(1, x)
 		refused(d.manager.Create(ctx, late), "recorded before its grant")
 		Expect(d.manager.Delete(ctx, f)).To(Succeed())
-		refused(d.manager.Create(ctx, d.fence(1)), "not the current execution")
+		refused(d.manager.Create(ctx, d.fence(ctx, 1)), "not the current execution")
 
 		By("a revoked delegation: the current execution is not placed, and none follows")
 		Expect(writeStatus(ctx, d, d.broker, d.asg, func(i *runtimev1alpha1.MachineInstance) {
@@ -386,8 +410,10 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		Expect(d.bind(ctx, x, h)).To(Succeed())
 		Expect(d.freeze(ctx, d.manager, runtimev1alpha1.HostReference{Name: h, UID: hostObj.UID, Generation: testenv.GenerationOf(hostObj.UID)})).To(Succeed())
 
+		d.hostOver(ctx, *d.asg.Status.Execution.HostRef)
+
 		By("while the host is not Lost")
-		refused(d.manager.Create(ctx, d.fence(1, "10.9.0.1", "10.9.0.2")), "spec.hostAddresses")
+		refused(d.manager.Create(ctx, d.fence(ctx, 1, "10.9.0.1", "10.9.0.2")), "spec.hostAddresses")
 
 		By("once it is")
 		Expect(markLost(ctx, d.manager, expireLease(ctx, h))).To(Succeed())
@@ -395,19 +421,19 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
 			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
-		refused(d.manager.Create(ctx, d.fence(1)), "spec.hostAddresses")
-		refused(d.manager.Create(ctx, d.fence(1, "10.9.0.1", "10.9.0.2", "10.9.0.3")), "spec.hostAddresses")
+		refused(d.manager.Create(ctx, d.fence(ctx, 1)), "spec.hostAddresses")
+		refused(d.manager.Create(ctx, d.fence(ctx, 1, "10.9.0.1", "10.9.0.2", "10.9.0.3")), "spec.hostAddresses")
 
 		By("once one of them is on a healthy host too")
 		other := "h-" + uuidShort()
 		registerHost(ctx, other)
 		Expect(writeStatus(ctx, d, admin, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: other}},
 			func(h *runtimev1alpha1.Host) { h.Status.Addresses = []string{"10.9.0.2"} })).To(Succeed())
-		refused(d.manager.Create(ctx, d.fence(1, "10.9.0.1", "10.9.0.2")), "that no healthy host reports, [10.9.0.1]")
-		f := d.fence(1, "10.9.0.1")
+		refused(d.manager.Create(ctx, d.fence(ctx, 1, "10.9.0.1", "10.9.0.2")), "that no healthy host reports, [10.9.0.1]")
+		f := d.fence(ctx, 1, "10.9.0.1")
 		f.Spec.HostExclusionRequired = false
 		refused(d.manager.Create(ctx, f), "spec.hostExclusionRequired")
-		f = d.fence(1, "10.9.0.1")
+		f = d.fence(ctx, 1, "10.9.0.1")
 		f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
 		refused(d.manager.Create(ctx, f), "an administrator of the cell sets it")
 		f.Annotations = nil
@@ -477,9 +503,10 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		}
 		Expect(d.freeze(ctx, d.manager, host)).To(Succeed())
 		for who, c := range everyone {
-			notAllowed(c.Create(ctx, d.fence(1)), who+" creates a Fence")
+			notAllowed(c.Create(ctx, d.fence(ctx, 1)), who+" creates a Fence")
 		}
-		f := d.fence(1)
+		d.hostOver(ctx, host)
+		f := d.fence(ctx, 1)
 		Expect(d.manager.Create(ctx, f)).To(Succeed())
 		for who, c := range everyone {
 			notAllowed(c.Delete(ctx, f.DeepCopy()), who+" deletes the Fence")
@@ -493,8 +520,11 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		refused(d.report(ctx, d.evpn, f, ssd, runtimev1alpha1.FenceEnforcerEnforced), "only its own entry")
 		refused(d.report(ctx, clientFor(cell.ProviderConfig("volumepool/hdd")), f, "volumepool/hdd", runtimev1alpha1.FenceEnforcerEnforced), "does not name")
 		Expect(d.report(ctx, d.pool, f, ssd, runtimev1alpha1.FenceEnforcerEnforced)).To(Succeed())
-		refused(d.report(ctx, d.pool, f, ssd, runtimev1alpha1.FenceEnforcerFailed), "that stays")
-		refused(d.report(ctx, d.evpn, f, ssd, runtimev1alpha1.FenceEnforcerFailed), "only its own entry")
+		for _, c := range []client.Client{d.pool, d.evpn} {
+			err := d.report(ctx, c, f, ssd, runtimev1alpha1.FenceEnforcerFailed)
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+			Expect(err.Error()).To(ContainSubstring("that stays"))
+		}
 
 		By("Complete: the controller manager's")
 		Expect(d.report(ctx, d.evpn, f, evpn, runtimev1alpha1.FenceEnforcerEnforced)).To(Succeed())
@@ -715,7 +745,7 @@ var _ = Describe("a late write of a deposed controller manager", Ordered, func()
 		old := d.manager
 		d.manager = clientFor(cc.Fenced(context.Background(), cc.ControllerManagerConfig(), policy.GroupCellControllerManager))
 		Expect(d.freeze(ctx, d.manager, host)).To(Succeed())
-		f := d.fence(1)
+		f := d.fence(ctx, 1)
 		f.Spec.Volumes, f.Spec.Enforcers = nil, []string{evpn}
 		Expect(d.manager.Create(ctx, f)).To(Succeed())
 

@@ -30,7 +30,7 @@ func boundBody(ns, name string) []byte {
 		"metadata": map[string]any{"namespace": ns, "name": name, "labels": map[string]any{runtimev1alpha1.LabelHost: "a"}},
 		"spec": map[string]any{"machineRef": map[string]any{"name": "web", "uid": "m1"}, "epoch": 1, "role": "Active",
 			"class":   map[string]any{"name": "small", "resources": map[string]any{}},
-			"hostRef": map[string]any{"name": "a", "uid": "hu-a"}},
+			"hostRef": map[string]any{"name": "a", "uid": "hu-a", "generation": "x"}},
 	})
 	Expect(err).NotTo(HaveOccurred())
 	return raw

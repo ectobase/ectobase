@@ -189,9 +189,18 @@ func (l *lab) lose(ctx context.Context, h *labHost) {
 	l.setLost(ctx, h, metav1.ConditionTrue)
 }
 
+// setLost: a host that is Lost no more works under a new generation, as its
+// computelet takes one once it let go.
 func (l *lab) setLost(ctx context.Context, h *labHost, lost metav1.ConditionStatus) {
 	GinkgoHelper()
 	obj := &runtimev1alpha1.Host{}
+	if lost == metav1.ConditionFalse {
+		Expect(h.vms).To(BeEmpty())
+		Expect(h.c.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
+		Expect(obj.Status.HostGeneration).NotTo(BeNil())
+		obj.Status.HostGeneration.Name = "g-" + uuidShort()
+		Expect(h.c.Status().Update(ctx, obj)).To(Succeed())
+	}
 	Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
 	meta.SetStatusCondition(&obj.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: lost, Reason: runtimev1alpha1.ReasonLeaseExpired})
 	if lost == metav1.ConditionTrue {
