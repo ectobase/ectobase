@@ -484,7 +484,7 @@ var _ = Describe("broker", func() {
 			}).Should(Succeed())
 		}
 		held(pool, hold)
-		held(central, runtimev1alpha1.FinalizerGrants)
+		held(central, hold) // beyond its grants, which nobody keeps here
 		original, copied := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
 		Expect(central.Delete(ctx, original)).To(Succeed())
