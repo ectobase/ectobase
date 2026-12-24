@@ -28,6 +28,13 @@ import (
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
+// grantWorkers is how many grants are served at once. A call for one volume may
+// take long, a Promote that ends its source or a Publish that waits for its
+// timeout, and meanwhile the guests of other live migrations stand still. Two
+// grants of one volume may be served at once: which of them holds it is the
+// backend's to decide, and one that comes too early is asked for again.
+const grantWorkers = 16
+
 // grantReconciler constrains, publishes and unpublishes the VolumeAttachments
 // of the Volumes placed on its pool, and delegates those of assignments.
 type grantReconciler struct {
@@ -541,7 +548,7 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			Named("volumeprovider-grant").
 			For(&runtimev1alpha1.VolumeAttachment{}).
 			Watches(&runtimev1alpha1.VolumeAttachment{}, endToLater).
-			WithOptions(controller.Options{RateLimiter: cellconn.Backoff(r.resync)}).
+			WithOptions(controller.Options{MaxConcurrentReconciles: grantWorkers, RateLimiter: cellconn.Backoff(r.resync)}).
 			Complete(r)
 	}
 	volumeToGrants := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -602,6 +609,7 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&storagev1alpha1.Volume{}, volumeToGrants).
 		Watches(&storagev1alpha1.VolumeClass{}, classToGrants).
 		Watches(&storagev1alpha1.VolumePool{}, poolToGrants).
+		WithOptions(controller.Options{MaxConcurrentReconciles: grantWorkers}).
 		Complete(r)
 }
 

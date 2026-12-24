@@ -20,6 +20,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/computelet"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
@@ -413,5 +414,77 @@ var _ = Describe("grant reconciler's liveMigration", func() {
 		liveFacts(va, true, "")
 		allowLive(b, false)
 		liveFacts(va, false, runtimev1alpha1.LiveMigrationRefusalClassDisallows)
+	})
+
+	It("promotes a live migration's target while another volume's Promote takes long", func() {
+		b := newBackend()
+		b.volumes.SetCapability(volumeprovider.CapabilityVolumeWriterHandoff, "true")
+		ns := newNamespace()
+		// No call times out during the spec.
+		b.start(func(o *volumeprovider.Options) { o.CallTimeout = time.Minute })
+		allowLive(b, true)
+		By("the host the target is bound to, as its cell reports it for the pool")
+		pool := &storagev1alpha1.VolumePool{}
+		Eventually(func() error { return central.Get(ctx, client.ObjectKey{Name: b.pool}, pool) }).Should(Succeed())
+		host := runtimev1alpha1.HostReference{Name: "h2", UID: "h2-" + pool.UID}
+		report := &runtimev1alpha1.HostProviderStatus{
+			ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.HostProviderStatusName(testenv.TestCell().UID, host.UID, runtimev1alpha1.ProviderVolumePool, pool.UID),
+				Labels: map[string]string{storagev1alpha1.LabelVolumePool: b.pool, runtimev1alpha1.LabelCell: testenv.TestCell().Name}},
+			Spec: runtimev1alpha1.HostProviderStatusSpec{
+				HostRef:     host,
+				ProviderRef: runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: b.pool, UID: pool.UID},
+				Addresses:   []string{"192.0.2.2"},
+			},
+		}
+		Expect(central.Create(ctx, report)).To(Succeed())
+		DeferCleanup(central.Delete, ctx, report)
+
+		var volumes []*storagev1alpha1.Volume
+		var targets []*runtimev1alpha1.VolumeAttachment
+		for _, name := range []string{"root", "data"} {
+			vol := newVolume(ns, name, b.class, "10Gi", b.pool)
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
+				g.Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
+			}).Should(Succeed())
+			source := newGrant(vol, "web.e1."+name, 1, true)
+			Eventually(func(g Gomega) { g.Expect(readyOf(g, source).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+			target := newGrant(vol, "web.e2."+name, 2, true, func(va *runtimev1alpha1.VolumeAttachment) {
+				va.Spec.Mode = runtimev1alpha1.GrantModeMigrationTarget
+			})
+			Eventually(func(g Gomega) {
+				g.Expect(readyOf(g, target).Reason).To(Equal(runtimev1alpha1.ReasonMigrationTarget))
+				target.Status.HostBinding = &runtimev1alpha1.HostBinding{Revision: 1, InstanceUID: target.Spec.InstanceUID, MachineEpoch: 2, HostRef: host}
+				g.Expect(central.Status().Update(ctx, target)).To(Succeed())
+			}).Should(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(target), target)).To(Succeed())
+				g.Expect(target.Status.Authorization).NotTo(BeNil())
+			}).Should(Succeed())
+			volumes, targets = append(volumes, vol), append(targets, target)
+		}
+		release := b.calls.holdPromote(string(volumes[0].UID))
+		DeferCleanup(release)
+
+		By("central's commit: both targets turn Active, the slow one first")
+		promoted := func(g Gomega, va *runtimev1alpha1.VolumeAttachment) bool {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(va), va)).To(Succeed())
+			return va.Status.PromotedEpoch == 2
+		}
+		promotes := func() int { return b.calls.count(volumeruntimev1alpha1.VolumeRuntime_Promote_FullMethodName) }
+		for i, target := range targets {
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(target), target)).To(Succeed())
+				target.Spec.Mode = runtimev1alpha1.GrantModeActive
+				g.Expect(central.Update(ctx, target)).To(Succeed())
+			}).Should(Succeed())
+			Eventually(promotes).Should(BeNumerically(">", i))
+		}
+		Eventually(func(g Gomega) { g.Expect(promoted(g, targets[1])).To(BeTrue()) }).Should(Succeed())
+		Expect(promoted(Default, targets[0])).To(BeFalse())
+
+		By("the slow Promote answered")
+		release()
+		Eventually(func(g Gomega) { g.Expect(promoted(g, targets[0])).To(BeTrue()) }).Should(Succeed())
 	})
 })

@@ -23,6 +23,10 @@ import (
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
+// fenceWorkers is how many Fences are enforced at once, as in the
+// networkprovider: one that takes long holds back no other Machine's recovery.
+const fenceWorkers = 4
+
 // fenceReconciler enforces the Fences that name its pool's enforcer
 // (volumepool/<pool>) (recovery spec §6): it fences each volume of the Fence
 // on its pool at the backend, up to the volume epoch the Fence gives, then
@@ -143,11 +147,13 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 // SetupWithManager registers the reconciler. Fences are few; the cache holds
 // them all, and Fences that do not name the pool are left alone.
 func (r *fenceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	b := ctrl.NewControllerManagedBy(mgr).
-		Named("volumeprovider-fence").
-		For(&runtimev1alpha1.Fence{})
+	options := controller.Options{MaxConcurrentReconciles: fenceWorkers}
 	if r.inCell {
-		b = b.WithOptions(controller.Options{RateLimiter: cellconn.Backoff(r.resync)})
+		options.RateLimiter = cellconn.Backoff(r.resync)
 	}
-	return b.Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).
+		Named("volumeprovider-fence").
+		For(&runtimev1alpha1.Fence{}).
+		WithOptions(options).
+		Complete(r)
 }

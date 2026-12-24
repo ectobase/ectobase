@@ -171,7 +171,7 @@ func newVolume(namespace, name, class, size, pool string) *storagev1alpha1.Volum
 // newGrant creates, as the instance controller would, a VolumeAttachment
 // named name of vol at epoch, labelled with vol's pool and UID. placed sets
 // its cellRef, as the machine scheduler would.
-func newGrant(vol *storagev1alpha1.Volume, name string, epoch int64, placed bool) *runtimev1alpha1.VolumeAttachment {
+func newGrant(vol *storagev1alpha1.Volume, name string, epoch int64, placed bool, mutate ...func(*runtimev1alpha1.VolumeAttachment)) *runtimev1alpha1.VolumeAttachment {
 	va := &runtimev1alpha1.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: vol.Namespace, Name: name, Labels: map[string]string{
 			storagev1alpha1.LabelVolumePool: vol.Labels[storagev1alpha1.LabelVolumePool],
@@ -193,6 +193,9 @@ func newGrant(vol *storagev1alpha1.Volume, name string, epoch int64, placed bool
 	}
 	va.Spec.InstanceUID = testenv.EnsureInstance(ctx, central, vol.Namespace, va.Spec.InstanceName, cell)
 	va.Spec.CellRef = cell
+	for _, m := range mutate {
+		m(va)
+	}
 	Expect(central.Create(ctx, va)).To(Succeed())
 	return va
 }
@@ -233,6 +236,9 @@ type recorder struct {
 	faults map[string]error
 	// fenced holds the volume of every Fence call, in order.
 	fenced []string
+	// slow is a volume whose Promote is answered only once release is closed.
+	slow    string
+	release chan struct{}
 }
 
 var identityMethods = "/" + identityv1alpha1.Identity_ServiceDesc.ServiceName + "/"
@@ -245,7 +251,18 @@ func (r *recorder) Invoke(ctx context.Context, method string, args, reply any, o
 			r.fenced = append(r.fenced, fr.GetVolumeId())
 		}
 		err := r.faults[method]
+		var release chan struct{}
+		if p, ok := args.(*volumeruntimev1alpha1.PromoteRequest); ok && p.GetVolumeId() == r.slow {
+			release = r.release
+		}
 		r.mu.Unlock()
+		if release != nil {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -285,6 +302,15 @@ func (r *recorder) failWith(method string, err error) {
 		return
 	}
 	r.faults[method] = err
+}
+
+// holdPromote makes every Promote of volume wait until the returned function is
+// called.
+func (r *recorder) holdPromote(volume string) (release func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.slow, r.release = volume, make(chan struct{})
+	return sync.OnceFunc(func() { close(r.release) })
 }
 
 // staleCache is a client of central whose Gets answer with the copies of
