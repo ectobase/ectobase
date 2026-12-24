@@ -128,6 +128,35 @@ func (s stagedRows) generationRows(t *testing.T) {
 		x.because(t, other, generationOver, "of another disk after the same reboot")
 	})
 
+	t.Run("G26: a flush that was under way when the host restarted is a crash like any other", func(t *testing.T) {
+		if s.f.HangFlush == nil {
+			t.Skip("StatementFixture.HangFlush is not set")
+		}
+		x := s.under(unique("gen"))
+		req := x.freshStaged(t)
+		begun, answered := s.f.HangFlush(t, req.GetAttachmentId())
+		t.Cleanup(answered) // more than once is fine
+		done := make(chan error, 1)
+		go func() { _, err := x.unstage(t, req, 7); done <- err }()
+		var err error
+		select {
+		case <-begun:
+			reboot(t)
+			answered()
+			err = <-done
+		case err = <-done:
+			reboot(t)
+			answered()
+		}
+		if err == nil {
+			t.Fatal("Unstage is OK although its flush had no answer")
+		}
+		for _, when := range []string{"after a reboot during its flush", "after a reboot during its flush and a restart"} {
+			x.because(t, req, generationOver, when)
+			restart(t)
+		}
+	})
+
 	t.Run("G23: a host cut off while alive says CUT_OFF, and after a restart that its generation is over", func(t *testing.T) {
 		for _, answered := range []bool{true, false} {
 			x := s.under(unique("gen"))

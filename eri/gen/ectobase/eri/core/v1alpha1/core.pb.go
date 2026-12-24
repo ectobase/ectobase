@@ -206,8 +206,8 @@ func (ReleaseOutcome) EnumDescriptor() ([]byte, []int) {
 type UnsureReason int32
 
 const (
-	// UNSURE_REASON_UNSPECIFIED: none of the others. A flush failed, or the plugin
-	// cannot tell.
+	// UNSURE_REASON_UNSPECIFIED: none of the others. A flush failed, a flush of this
+	// boot has no known end, or the plugin cannot tell.
 	UnsureReason_UNSURE_REASON_UNSPECIFIED UnsureReason = 0
 	// UNSURE_REASON_GENERATION_OVER: the host restarted since the attachment was
 	// staged. The plugin stages nothing under host.generation any more, and the
@@ -1674,7 +1674,10 @@ type ReleaseStatement struct {
 	// unsure_reason goes with UNSURE only: a statement with it and another outcome
 	// is invalid. The plugin gives one only if no flush of the attachment had
 	// failed before, so that nothing but the last seconds before the cut can be
-	// missing. A flush that failed because the client was cut off does not count.
+	// missing. A flush that failed because the client was cut off does not count,
+	// nor one that was under way when the host restarted: that is a crash like any
+	// other. In the same boot a flush without a known end counts as failed, as the
+	// kernel may have told somebody of an error, which it does only once.
 	// The outcome stays UNSURE with every reason. A statement with a reason may be
 	// settled: a backend answers the open requests of a client it cut off with
 	// errors, and a restart later does not undo that. VolumeRuntime.Unpublish says what

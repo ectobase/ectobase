@@ -52,6 +52,10 @@ func TestVolumePluginConformanceWithStatements(t *testing.T) {
 				f.FailFlush(id, true)
 				return func() { f.FailFlush(id, false) }
 			},
+			HangFlush: func(_ *testing.T, id string) (<-chan struct{}, func()) {
+				f.SetUnanswered(id, true)
+				return nil, func() { f.SetUnanswered(id, false) }
+			},
 			CutOff: func(_ *testing.T, id string, answered bool) {
 				backend.cutOff(id)
 				f.SetUnanswered(id, !answered)

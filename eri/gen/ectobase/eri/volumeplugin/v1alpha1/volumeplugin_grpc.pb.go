@@ -86,7 +86,8 @@ type VolumePluginClient interface {
 	// failed before: GENERATION_OVER in a later boot than the generation's, once
 	// the kernel has no client of it left, also if the backend had cut the client
 	// off before; CUT_OFF in the generation's own boot. A flush that failed first
-	// leaves no reason, also after a restart. The statement names the host with the
+	// leaves no reason, also after a restart; one that was under way when the host
+	// restarted did not fail. The statement names the host with the
 	// generation that the attachment was staged under.
 	//
 	// Repeated, it answers the same outcome, signed again if the plugin's
@@ -191,7 +192,8 @@ type VolumePluginServer interface {
 	// failed before: GENERATION_OVER in a later boot than the generation's, once
 	// the kernel has no client of it left, also if the backend had cut the client
 	// off before; CUT_OFF in the generation's own boot. A flush that failed first
-	// leaves no reason, also after a restart. The statement names the host with the
+	// leaves no reason, also after a restart; one that was under way when the host
+	// restarted did not fail. The statement names the host with the
 	// generation that the attachment was staged under.
 	//
 	// Repeated, it answers the same outcome, signed again if the plugin's

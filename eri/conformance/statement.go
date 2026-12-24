@@ -32,6 +32,10 @@ type StatementFixture struct {
 	// volatile write cache, fail until the returned func runs. The row is
 	// skipped without it.
 	FailFlush func(t *testing.T, attachmentID string) (works func())
+	// HangFlush leaves every flush of a staged attachment's disk without an answer
+	// until the returned func runs. begun is closed when one is under way; nil if
+	// Unstage does not wait for it. The row is skipped without it.
+	HangFlush func(t *testing.T, attachmentID string) (begun <-chan struct{}, answered func())
 	// CutOff makes the backend cut off the client of a staged attachment, as a
 	// Fence does, so that its flush fails. With answered false the backend also
 	// leaves a request of the device without an answer. The row is skipped
