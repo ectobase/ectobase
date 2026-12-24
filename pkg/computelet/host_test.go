@@ -79,6 +79,51 @@ var _ = Describe("host registration", func() {
 		}).Should(Succeed())
 	})
 
+	// M5 contracts, 13.17.9.
+	It("takes a generation before its first Lease, keeps it over a restart of the computelet, and takes another in another boot", func() {
+		h := newFakeHost()
+		generation := func(g Gomega) runtimev1alpha1.HostGeneration {
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			g.Expect(host.Status.HostGeneration).NotTo(BeNil())
+			return *host.Status.HostGeneration
+		}
+		sessionOf := func(g Gomega) string {
+			lease := &coordinationv1.Lease{}
+			g.Expect(pool.Get(ctx, leaseKey(h.name), lease)).To(Succeed())
+			_, session, _ := hostlease.Parse(*lease.Spec.HolderIdentity)
+			return session
+		}
+		boot := func(id string) func(*computelet.Options) { return func(o *computelet.Options) { o.BootID = id } }
+
+		stop := h.start(boot("boot-1"))
+		var session string
+		Eventually(func(g Gomega) { session = sessionOf(g) }).Should(Succeed())
+		first := generation(Default) // the cell refuses a Lease without one
+		Expect(first.BootID).To(Equal("boot-1"))
+		beats := func() { // the status is applied anew on every beat
+			GinkgoHelper()
+			Consistently(func(g Gomega) { g.Expect(generation(g).BootID).NotTo(BeEmpty()) }).WithTimeout(2 * time.Second).Should(Succeed())
+		}
+		beats()
+		Expect(generation(Default)).To(Equal(first))
+
+		By("another computelet in the same boot")
+		stop()
+		stop = h.start(boot("boot-1"))
+		Eventually(sessionOf).ShouldNot(Equal(session))
+		Expect(generation(Default)).To(Equal(first))
+		session = sessionOf(Default)
+
+		By("the host restarted")
+		stop()
+		h.start(boot("boot-2"))
+		Eventually(sessionOf).ShouldNot(Equal(session))
+		second := generation(Default)
+		Expect(second.BootID).To(Equal("boot-2"))
+		Expect(second.Name).NotTo(Equal(first.Name))
+	})
+
 	It("reports its machine runtime's readiness for its incarnation, declaring no exclusion guarantee (design §4.26)", func() {
 		h := newFakeHost()
 		h.start()

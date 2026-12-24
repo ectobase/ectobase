@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -81,10 +82,11 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	return h
 }
 
-// boot starts the fakes with nothing in them. The network plugin keeps its
+// boot starts the fakes with nothing in them, in a boot of its own. The network plugin keeps its
 // node: a host that answered another binding after a reboot would make central
 // recover its Machines.
 func (h *host) boot() {
+	h.options.BootID = string(uuid.NewUUID())
 	h.machines = fake.NewMachineRuntime()
 	network := fake.NewNetworkPlugin()
 	network.Provider, network.Node = networkPlugin, h.name

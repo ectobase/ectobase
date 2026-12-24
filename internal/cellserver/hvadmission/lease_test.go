@@ -83,12 +83,16 @@ func TestLease(t *testing.T) {
 }
 
 // TestLeaseHostReadFailsClosed: a Lease write whose Host cannot be read is
-// refused; a Lease of a host with no Host yet is refused too.
+// refused; a Lease of a host with no Host yet is refused too, and one of a Host
+// that has no generation yet (M5 contracts, 13.17.9: the name comes first).
 func TestLeaseHostReadFailsClosed(t *testing.T) {
 	holder := string(hostUID("a")) + "/0f6c1e2a-8a3b-4c5d-9e7f-102030405060"
 	for name, read := range map[string]func(context.Context, string) (*runtimeapi.Host, error){
 		"a read error": func(context.Context, string) (*runtimeapi.Host, error) { return nil, errors.New("etcd down") },
 		"no Host":      func(context.Context, string) (*runtimeapi.Host, error) { return nil, nil },
+		"no generation": func(_ context.Context, name string) (*runtimeapi.Host, error) {
+			return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: hostUID(name)}}, nil
+		},
 	} {
 		p := New(Options{HostLeaseNamespace: "ectobase-system", LeaseDurationMin: 10 * time.Second, LeaseDurationMax: time.Minute, Host: read})
 		if err := validate(p, attrs(hypervisor("a"), admission.Create, "", lease("ectobase-system", "a", holder, 40), nil)); err == nil {

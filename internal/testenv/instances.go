@@ -278,8 +278,9 @@ const testSession = "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"
 // HostLeaseHolder is the holder a computelet of the current incarnation of
 // Host host gives its Lease, as c reads the Host (cell allocation and
 // fencing design §4.21): <hostUID>/<session>. A host without a Host gets
-// an incarnation no Host has.
-func HostLeaseHolder(ctx context.Context, c client.Reader, host string) string {
+// an incarnation no Host has. The Host gets its generation first, as from its
+// computelet (TakeGeneration).
+func HostLeaseHolder(ctx context.Context, c client.Client, host string) string {
 	holder, err := ReadHostLeaseHolder(ctx, c, host)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	return holder
@@ -287,10 +288,31 @@ func HostLeaseHolder(ctx context.Context, c client.Reader, host string) string {
 
 // ReadHostLeaseHolder is HostLeaseHolder for a goroutine that renews Leases until
 // ctx is done: whether an error counts is its caller's to say.
-func ReadHostLeaseHolder(ctx context.Context, c client.Reader, host string) (string, error) {
+func ReadHostLeaseHolder(ctx context.Context, c client.Client, host string) (string, error) {
+	if err := TakeGeneration(ctx, c, host); err != nil {
+		return "", err
+	}
 	uid, err := HostUID(ctx, c, host)
 	if err != nil {
 		return "", err
 	}
 	return hostlease.Holder(uid, testSession), nil
+}
+
+// GenerationOf is the generation that TakeGeneration gives the Host with uid.
+func GenerationOf(uid types.UID) string { return "g-" + string(uid) }
+
+// TakeGeneration gives Host host a generation, as its computelet does before it
+// renews the Lease, unless it has one or there is no Host.
+func TakeGeneration(ctx context.Context, c client.Client, host string) error {
+	h := &runtimev1alpha1.Host{}
+	switch err := c.Get(ctx, client.ObjectKey{Name: host}, h); {
+	case apierrors.IsNotFound(err) || err == nil && h.Status.HostGeneration != nil:
+		return nil
+	case err != nil:
+		return err
+	}
+	return c.Status().Apply(ctx, runtimeac.Host(host).WithUID(h.UID).WithStatus(runtimeac.HostStatus().
+		WithHostGeneration(runtimeac.HostGeneration().WithName(GenerationOf(h.UID)).WithBootID("boot-1"))),
+		client.FieldOwner(FieldManagerComputelet+"-generation"), client.ForceOwnership)
 }

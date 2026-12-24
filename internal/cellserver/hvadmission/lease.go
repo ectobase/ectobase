@@ -141,7 +141,8 @@ func parseJournal(s string) (string, int64, error) {
 
 // holder: a host Lease's holder is <hostUID>/<sessionUID>, the UID the
 // host's Host has now (read afresh) and a UUID its computelet chose at
-// start (hostlease.Holder). A read error, or no Host, refuses.
+// start (hostlease.Holder). A read error, or no Host, refuses; so does a Host
+// without a generation, which could get no work that a provider can end.
 func (p *Plugin) holder(ctx context.Context, host, holder string) error {
 	uid, _, ok := hostlease.Parse(holder)
 	if !ok {
@@ -156,6 +157,9 @@ func (p *Plugin) holder(ctx context.Context, host, holder string) error {
 	}
 	if h == nil || h.UID != uid {
 		return fmt.Errorf("host %s's Lease names incarnation %s, not its Host's current one", host, uid)
+	}
+	if h.Status.HostGeneration == nil {
+		return fmt.Errorf("host %s has no generation: it takes one before it renews its Lease", host)
 	}
 	return nil
 }

@@ -39,7 +39,8 @@ func testPlugin(owners ...*runtimeapi.MachineInstance) *Plugin {
 	return New(Options{HostLabelKeys: []string{"zone"}, HostLeaseNamespace: "ectobase-system",
 		LeaseDurationMin: 10 * time.Second, LeaseDurationMax: time.Minute,
 		Host: func(_ context.Context, name string) (*runtimeapi.Host, error) {
-			return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: hostUID(name)}}, nil
+			return &runtimeapi.Host{ObjectMeta: metav1.ObjectMeta{Name: name, UID: hostUID(name)},
+				Status: runtimeapi.HostStatus{HostGeneration: &runtimeapi.HostGeneration{Name: "x", BootID: "boot-1"}}}, nil
 		},
 		Cell: func(context.Context) (*runtimeapi.CellIdentity, error) {
 			return &runtimeapi.CellIdentity{Spec: runtimeapi.CellIdentitySpec{ComputeCellRef: runtimeapi.CellObjectReference{Name: "cell-a", UID: "cell-uid"}}}, nil

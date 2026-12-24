@@ -118,8 +118,10 @@ func (c *Cell) RecreateHost(ctx context.Context, name string) (types.UID, error)
 		return "", fmt.Errorf("host %s was recreated with its old UID %s", name, h.UID)
 	}
 	status := old.Status.DeepCopy()
-	// The new incarnation's computelet has not reported an inventory yet.
-	status.Inventory = nil
+	// The new incarnation's computelet has not reported an inventory yet, and
+	// takes a generation of its own.
+	status.Inventory, status.EndedHostGeneration = nil, ""
+	status.HostGeneration = &runtimev1alpha1.HostGeneration{Name: GenerationOf(h.UID), BootID: "boot-1"}
 	status.Conditions = slices.DeleteFunc(status.Conditions, func(c metav1.Condition) bool {
 		return c.Type != runtimev1alpha1.ConditionReady
 	})

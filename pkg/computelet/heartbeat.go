@@ -279,6 +279,8 @@ type heartbeat struct {
 	// design §4.21), evidence only for that incarnation.
 	session string
 	hostUID types.UID
+	// generation is the host's (see ensureGeneration), "" before it has one.
+	generation string
 	// cellUID is the UID of the cell's ComputeCell, once the CellIdentity was read.
 	cellUID types.UID
 
@@ -585,7 +587,8 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 }
 
 // applyHost applies the Host, which the computelet owns and so creates by apply,
-// with migration's labels added to its own (see MigrationLabels), then its
+// with migration's labels added to its own (see MigrationLabels), gives it a
+// generation of the present boot (see ensureGeneration), then applies its
 // status: its Ready, NetworkPluginsReady and VolumePluginsReady conditions,
 // its storage addresses (see storageAddresses) and its plugins (see
 // checkPlugins), the whole status the computelet owns, in one apply, so an
@@ -621,6 +624,9 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 		}
 		h.hostUID = *host.UID
 		h.journal.SetHostUID(string(h.hostUID))
+	}
+	if err := h.ensureGeneration(ctx, host); err != nil {
+		return err
 	}
 	if ready.Status != h.readyStatus {
 		h.readyStatus, h.readySince = ready.Status, metav1.Now()
@@ -667,8 +673,8 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 // incarnation and this session. The computelet owns the Lease and creates
 // it by apply.
 func (h *heartbeat) renew(ctx context.Context) error {
-	if h.hostUID == "" {
-		return errors.New("the Host's UID is not known yet")
+	if h.hostUID == "" || h.generation == "" {
+		return errors.New("the Host's UID and generation are not known yet")
 	}
 	if h.session == "" {
 		h.session = hostlease.NewSession()

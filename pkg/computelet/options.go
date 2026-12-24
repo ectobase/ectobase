@@ -116,6 +116,10 @@ type Options struct {
 	// stands for a crash there (cell allocation and fencing design §7 #38).
 	// Tests only (internal/testenv); nil in production.
 	JournalFault func(point string, entry *JournalEntry) error
+	// BootID is the ID of the host's present boot: another one is a restart of
+	// the host, which gives it another generation. Default the kernel's (see
+	// BootID); set where several hosts run on one kernel, in tests.
+	BootID string
 	// MaxClockSkew is the clock skew assumed between this host and the
 	// cell's broker: the cell's execution authority counts as expired this
 	// long (plus cellauthority.Margin) before its validUntil. Default
@@ -192,6 +196,13 @@ func (o *Options) complete() error {
 	}
 	if o.TerminatedGrace == 0 {
 		o.TerminatedGrace = DefaultTerminatedGrace
+	}
+	if o.BootID == "" {
+		id, err := BootID()
+		if err != nil {
+			return fmt.Errorf("computelet options: %w", err)
+		}
+		o.BootID = id
 	}
 	if o.LeaseNamespace == "" {
 		o.LeaseNamespace = runtimev1alpha1.DefaultHostLeaseNamespace

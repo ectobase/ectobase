@@ -113,6 +113,12 @@ func TestHost(t *testing.T) {
 		{"add Drained", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionDrained, Status: metav1.ConditionFalse})
 		}), false},
+		{"take a generation", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
+			h.Status.HostGeneration = &runtimeapi.HostGeneration{Name: "x", BootID: "boot-1"}
+		}), true},
+		{"say that a generation has ended", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
+			h.Status.EndedHostGeneration = "x"
+		}), false},
 		{"change lostAt", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) { h.Status.LostAt = nil }), false},
 		{"change quarantineUntil", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(1, 0)}

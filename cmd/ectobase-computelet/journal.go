@@ -171,9 +171,6 @@ func operator() string {
 
 // bootID is the kernel's boot ID, for the audit record.
 func bootID() string {
-	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
+	id, _ := computelet.BootID()
+	return id
 }
