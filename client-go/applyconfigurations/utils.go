@@ -145,6 +145,10 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EpochDelegation"):
 		return &applyconfigurationsruntimev1alpha1.EpochDelegationApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ExecutionEnd"):
+		return &applyconfigurationsruntimev1alpha1.ExecutionEndApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ExecutionRelease"):
+		return &applyconfigurationsruntimev1alpha1.ExecutionReleaseApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("Fence"):
 		return &applyconfigurationsruntimev1alpha1.FenceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("FenceEnforcerStatus"):

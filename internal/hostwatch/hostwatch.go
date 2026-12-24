@@ -323,8 +323,8 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 // its host was to let go of it, and never will. A copy
 // that shows it already, at its generation, is left alone. Any other
 // request is upgraded to it, whatever its reason or status: the
-// computelet's Terminated or BindingChanged (central fences those without
-// the host's storage-network addresses, which a lost host needs fenced) or
+// computelet's Terminated or BindingChanged (central waits for the host to let
+// go then, which a lost host never does) or
 // a False holding recovery back, and a stale generation is stamped anew.
 // The cell admits the upgrade only for a Host that is gone or Lost
 // (cell-controllers spec §5.4).

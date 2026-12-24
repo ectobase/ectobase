@@ -7,6 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -187,22 +188,58 @@ type InstanceDelegationStatus struct {
 type InstanceExecution struct {
 	// Epoch is the epoch of the current execution, in the assignment's
 	// range. It only rises, and never goes: the cell moves the Machine by
-	// raising it by 1, once the epoch before is frozen (FenceReason) and the
-	// Fence of it is Complete.
+	// raising it by 1, once the epoch before is over: released, with nothing
+	// left of it, or frozen (FenceReason) and its Fence Complete.
 	Epoch int64
 	// HostRef is the host the execution was last seen bound to: a report, as
 	// decisions read the execution's own spec.hostRef. The write that sets
-	// FenceReason takes it from there a last time, for the Fence, and freezes
-	// it.
+	// Release or FenceReason takes it from there a last time, and freezes it.
 	HostRef *HostReference
+	// Release, once set, ends the epoch for good: its execution and grants are
+	// deleted, its host lets go of them, and the next epoch begins once nothing
+	// is left. Nothing is made or bound for the epoch any more. Release,
+	// Previous, FenceReason and Subjects are on the cell's copy only.
+	Release *ExecutionRelease
+	// Previous is how the epoch before this one ended, unset for the first.
+	Previous *ExecutionEnd
 	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
-	// that is then made of this record: HostLost (of HostRef), Migration,
-	// Terminated or BindingChanged. No subject is added any more and nothing
-	// is bound. It goes only with the next Epoch. FenceReason and Subjects are
-	// on the cell's copy only.
+	// that is then made of this record: HostLost (of HostRef). That cuts off a
+	// host that will not let go, also after a Release. No subject is added any
+	// more and nothing is bound. It goes only with the next Epoch.
 	FenceReason FenceReason
 	// Subjects is the record of the execution's subjects, at Epoch.
 	Subjects *DelegatedSubjects
+}
+
+// ExecutionEndReason is why the epoch of an execution ended.
+type ExecutionEndReason string
+
+const (
+	// ExecutionHostLost: its host was lost, and a Fence cut it off.
+	ExecutionHostLost ExecutionEndReason = "HostLost"
+	// ExecutionMigration: the Machine left a host that is drained.
+	ExecutionMigration ExecutionEndReason = "Migration"
+	// ExecutionTerminated: its machine ended on a host that is alive.
+	ExecutionTerminated ExecutionEndReason = "Terminated"
+	// ExecutionBindingChanged: one of its grants never becomes usable for it:
+	// its backend has another binding or a later epoch on record.
+	ExecutionBindingChanged ExecutionEndReason = "BindingChanged"
+)
+
+// ExecutionRelease is the end of an epoch by its own host, without a Fence.
+type ExecutionRelease struct {
+	// Reason is Migration, Terminated or BindingChanged.
+	Reason ExecutionEndReason
+	Since  metav1.Time
+}
+
+// ExecutionEnd is an epoch that is over.
+type ExecutionEnd struct {
+	Reason ExecutionEndReason
+	// EndedAt is when it was released, or its Fence was made.
+	EndedAt metav1.Time
+	// AdvancedAt is when the epoch after it began.
+	AdvancedAt metav1.Time
 }
 
 // LocalObjectReference references an object by name in the same namespace.

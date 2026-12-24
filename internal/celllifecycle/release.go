@@ -1,0 +1,269 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package celllifecycle
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+)
+
+// An epoch whose host is alive ends by its own host (M5 contracts, 13.15): it
+// is released, its execution and grants are deleted, the host lets go of them,
+// and the next epoch begins once nothing is left. Only a lost host is cut off.
+
+// leaves is why the current epoch has to be left: reason, "" for nothing. host
+// is the one it had, and ordered says that the class's recovery policy, which is
+// for losses, has no word.
+type leaves struct {
+	reason  runtimev1alpha1.ExecutionEndReason
+	host    *runtimev1alpha1.HostReference
+	ordered bool
+}
+
+// why says why the current epoch has to be left. x is its execution, nil if that
+// is gone. A lost host comes first: only a Fence ends that epoch.
+func (r *Reconciler) why(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (leaves, error) {
+	host := s.record().HostRef
+	if x != nil {
+		host = x.Spec.HostRef
+	}
+	gone, err := r.hostLost(ctx, host)
+	switch {
+	case err != nil:
+		return leaves{}, err
+	case gone:
+		return leaves{reason: runtimev1alpha1.ExecutionHostLost, host: host}, nil
+	case x == nil:
+		return leaves{}, nil // created again first; its grants then are another's
+	case startsAnew(s, x):
+		return leaves{reason: runtimev1alpha1.ExecutionTerminated, host: host, ordered: true}, nil
+	case meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
+		switch lifecycle.RequestedReason(x) {
+		case lifecycle.EndingBindingChanged:
+			return leaves{reason: runtimev1alpha1.ExecutionBindingChanged, host: host}, nil
+		case lifecycle.EndingTerminated, lifecycle.EndingMemoryDropped:
+			return leaves{reason: runtimev1alpha1.ExecutionTerminated, host: host}, nil
+		default:
+			if host != nil {
+				return leaves{reason: runtimev1alpha1.ExecutionHostLost, host: host}, nil
+			}
+		}
+	}
+	for _, e := range entries(s.record()) {
+		if g := s.grantOf(e); g != nil && s.wanted(e) && s.unusable(g, e, x) {
+			return leaves{reason: runtimev1alpha1.ExecutionBindingChanged, host: host, ordered: true}, nil
+		}
+	}
+	return leaves{}, nil
+}
+
+// startsAnew: x was powered off and its machine terminated, and it is to be on:
+// that machine never starts again, so the next epoch's does. The stop was asked
+// for, and is no failure to look at (see instance.StartsAnew). One that is off
+// for a drain leaves as a migration.
+func startsAnew(s *state, x *runtimev1alpha1.MachineInstance) bool {
+	return s.asg.Spec.Power != runtimev1alpha1.PowerOff && x.Spec.Power == runtimev1alpha1.PowerOff &&
+		x.Status.State == runtimev1alpha1.InstanceStateTerminated && !drains(s, x)
+}
+
+// leave ends the epoch as l says, or says what it waits for: the policy, or the
+// return of hosts.
+func (r *Reconciler) leave(ctx context.Context, s *state, l leaves) (next outcome, wait *metav1.Condition, err error) {
+	if l.reason == runtimev1alpha1.ExecutionHostLost {
+		if wait, err := r.brake(ctx, s, l.reason); wait != nil || err != nil {
+			return waits, wait, err
+		}
+		next, err = r.freeze(ctx, s, l.host)
+		return next, nil, err
+	}
+	if !l.ordered && lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.Ending(l.reason)) == lifecycle.AwaitOperator {
+		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d has ended (%s), and the class's recovery policy leaves it to an operator", s.record().Epoch, l.reason), nil
+	}
+	next, err = r.release(ctx, s, l.reason, l.host)
+	return next, nil, err
+}
+
+// release ends the epoch for good: from this write on nothing of it is made
+// again, and what there is goes. There is no way back.
+func (r *Reconciler) release(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, host *runtimev1alpha1.HostReference) (outcome, error) {
+	e := s.record().DeepCopy()
+	e.Release, e.HostRef = &runtimev1alpha1.ExecutionRelease{Reason: reason, Since: metav1.Now().Rfc3339Copy()}, host.DeepCopy()
+	ctrl.LoggerFrom(ctx).Info("releasing an epoch", "epoch", e.Epoch, "reason", reason)
+	return r.write(ctx, s, e, waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s)", e.Epoch, reason))
+}
+
+// released goes on with a released epoch: its execution and grants are deleted,
+// and the next epoch begins once nothing is left of them. Nothing but that ends
+// the wait: no time does, and the policy has no word any more. A host that is
+// lost before it let go is cut off.
+func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
+	e, x := s.record(), s.current()
+	var left []*grant
+	for _, entry := range entries(e) {
+		if g := s.grantOf(entry); g != nil && !g.released() {
+			left = append(left, g)
+		}
+	}
+	if x == nil && len(left) == 0 {
+		return r.advance(ctx, s, e.Release.Reason, e.Release.Since.Time, true)
+	}
+	switch gone, err := r.hostLost(ctx, e.HostRef); {
+	case err != nil:
+		return waits, err
+	case gone:
+		why, err := r.massLost(ctx, s, runtimev1alpha1.ExecutionHostLost)
+		if err != nil {
+			return waits, err
+		}
+		if why != nil {
+			return r.write(ctx, s, e.DeepCopy(), why)
+		}
+		return r.freeze(ctx, s, e.HostRef)
+	}
+	if x != nil && x.DeletionTimestamp.IsZero() {
+		return done(r.delete(ctx, x), "deleting the execution "+x.Name)
+	}
+	// The host ends the machine first, whatever goes first here: it takes no
+	// disk from a guest whose instance names it.
+	for _, g := range left {
+		if !g.deleting() {
+			return done(r.delete(ctx, g.Object), "deleting the grant "+g.GetName())
+		}
+	}
+	return r.write(ctx, s, e.DeepCopy(), waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s); %s", e.Epoch, e.Release.Reason, s.waitsFor(x, left)))
+}
+
+// waitsFor says who has not let go yet of the execution x (nil if it is gone)
+// and the grants left, what a backend says of one that waits for a host's word,
+// and the operator's way out.
+func (s *state) waitsFor(x *runtimev1alpha1.MachineInstance, left []*grant) string {
+	host := s.record().HostRef
+	if x != nil && x.Spec.HostRef != nil {
+		host = x.Spec.HostRef // bound while the release was written
+	}
+	who := "the providers"
+	if host != nil {
+		who = "host " + host.Name
+	}
+	var what, said []string
+	if x != nil {
+		what = append(what, "the machine")
+	}
+	for _, g := range left {
+		what = append(what, g.what())
+		if c := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionReady); c != nil && c.Status == metav1.ConditionFalse &&
+			(c.Reason == runtimev1alpha1.ReasonReleaseRequired || c.Reason == runtimev1alpha1.ReasonReleaseUnsure) {
+			said = append(said, g.what()+": "+c.Message)
+		}
+	}
+	slices.Sort(said)
+	return strings.Join(append([]string{"waiting for " + who + " to let go of " + strings.Join(what, ", ")}, said...), "; ") + s.wayOut()
+}
+
+// inUse says which grants of x wait for an earlier holder that is neither
+// released nor fenced; nil if none does. The next epoch would meet the same
+// holder, so the cell stays at this one. Their provider asks again after its
+// resync interval, and the wait ends with the holder.
+func (s *state) inUse() *metav1.Condition {
+	var parts []string
+	for _, e := range entries(s.record()) {
+		g := s.grantOf(e)
+		if g == nil || g.deleting() || !s.wanted(e) {
+			continue
+		}
+		if c := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionReady); c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonInUse {
+			parts = append(parts, fmt.Sprintf("%s, which an earlier holder has not let go of: %s", g.what(), c.Message))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return waiting(runtimev1alpha1.ReasonInUse, "epoch %d waits for %s%s", s.record().Epoch, strings.Join(parts, "; "), s.wayOut())
+}
+
+// wayOut is the operator's, in central: a Fence of the whole range.
+func (s *state) wayOut() string {
+	return fmt.Sprintf(". If that cannot happen, annotate the Machine in central with %s=%d to cut it off", computev1alpha1.AnnotationRecover, s.asg.Spec.Epoch)
+}
+
+// what names the subject of g for people.
+func (g *grant) what() string {
+	if v, ok := g.Object.(*runtimev1alpha1.VolumeAttachment); ok {
+		return "volume " + v.Spec.VolumeRef.Name
+	}
+	return "interface " + g.subject.nic
+}
+
+// advance raises the epoch by one, now that the current one is over: it ended at
+// ended for reason, and nothing is left of it, or its Fence is Complete. ordered:
+// the class's recovery policy, which is for losses, has no word.
+func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, ended time.Time, ordered bool) (outcome, error) {
+	epoch := s.record().Epoch
+	stay := func(why *metav1.Condition) (outcome, error) { return r.write(ctx, s, s.record().DeepCopy(), why) }
+	if !ordered && lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost) != lifecycle.FenceThenAdvance {
+		return stay(waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d (%s) is cut off, and the class's recovery policy leaves the next one to an operator", epoch, reason))
+	}
+	if s.phase() != runtimev1alpha1.DelegationPhaseActive {
+		return waits, nil
+	}
+	next, missing := s.next()
+	if missing != "" {
+		return stay(waiting(runtimev1alpha1.ReasonWaitingForGrants, "epoch %d is over, and the next one waits for the grant %s", epoch, missing))
+	}
+	if reason != runtimev1alpha1.ExecutionMigration {
+		if wait := r.tooSoon(s, ended); wait > 0 {
+			return outcome{after: wait}, nil
+		}
+	}
+	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: epoch + 1, Subjects: recordOf(next),
+		Previous: &runtimev1alpha1.ExecutionEnd{Reason: reason, EndedAt: metav1.NewTime(ended).Rfc3339Copy(), AdvancedAt: metav1.Now().Rfc3339Copy()}}, nil)
+}
+
+// tooSoon is how long a Machine whose epochs keep getting lost waits before the
+// next one, as an undelegated one does. The record says when the epoch before
+// this one, which ended at ended, was lost. A drain is no loss.
+func (r *Reconciler) tooSoon(s *state, ended time.Time) time.Duration {
+	last := s.record().Previous
+	if last == nil || last.Reason == runtimev1alpha1.ExecutionMigration {
+		return 0
+	}
+	floor, ceiling := r.backoff()
+	return time.Until(lifecycle.NextAdvance(last.AdvancedAt.Time, ended, last.EndedAt.Time, floor, ceiling))
+}
+
+// stop powers off x, whose assignment ends, if its guest is to stop first. The
+// volumes outlive the Machine, so the guest gets to write what it holds in
+// memory. It reports whether that is still to be waited for: no time ends the
+// wait, but the loss of the host does, and the end of the revocation, which
+// central's Fence of the whole range brings.
+func (r *Reconciler) stop(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (stopping bool, next outcome, err error) {
+	if x == nil || s.frozen() || s.phase() == runtimev1alpha1.DelegationPhaseRevoked || !instance.GuestStops(x) {
+		return false, waits, nil
+	}
+	switch gone, err := r.hostLost(ctx, x.Spec.HostRef); {
+	case err != nil:
+		return true, waits, err // nobody ends a guest for want of an answer
+	case gone:
+		return false, waits, nil
+	}
+	if x.Spec.Power == runtimev1alpha1.PowerOff {
+		return true, waits, nil
+	}
+	x = x.DeepCopy()
+	x.Spec.Power = runtimev1alpha1.PowerOff
+	next, err = done(r.Update(ctx, x), "powering off the execution "+x.Name)
+	return true, next, err
+}

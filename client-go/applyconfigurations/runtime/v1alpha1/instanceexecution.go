@@ -17,19 +17,24 @@ import (
 type InstanceExecutionApplyConfiguration struct {
 	// Epoch is the epoch of the current execution, in the assignment's
 	// range. It only rises, and never goes: the cell moves the Machine by
-	// raising it by 1, once the epoch before is frozen (FenceReason) and the
-	// Fence of it is Complete.
+	// raising it by 1, once the epoch before is over: released, with nothing
+	// left of it, or frozen (FenceReason) and its Fence Complete.
 	Epoch *int64 `json:"epoch,omitempty"`
 	// HostRef is the host the execution was last seen bound to: a report, as
 	// decisions read the execution's own spec.hostRef. The write that sets
-	// FenceReason takes it from there a last time, for the Fence, and freezes
-	// it.
+	// Release or FenceReason takes it from there a last time, and freezes it.
 	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
+	// Release, once set, ends the epoch for good: its execution and grants are
+	// deleted, its host lets go of them, and the next epoch begins once nothing
+	// is left. Nothing is made or bound for the epoch any more. Release,
+	// Previous, FenceReason and Subjects are on the cell's copy only.
+	Release *ExecutionReleaseApplyConfiguration `json:"release,omitempty"`
+	// Previous is how the epoch before this one ended, unset for the first.
+	Previous *ExecutionEndApplyConfiguration `json:"previous,omitempty"`
 	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
-	// that is then made of this record: HostLost (of HostRef), Migration,
-	// Terminated or BindingChanged. No subject is added any more and nothing
-	// is bound. It goes only with the next Epoch. FenceReason and Subjects are
-	// on the cell's copy only.
+	// that is then made of this record: HostLost (of HostRef). That cuts off a
+	// host that will not let go, also after a Release. No subject is added any
+	// more and nothing is bound. It goes only with the next Epoch.
 	FenceReason *runtimev1alpha1.FenceReason `json:"fenceReason,omitempty"`
 	// Subjects is the record of the execution's subjects, at Epoch.
 	Subjects *DelegatedSubjectsApplyConfiguration `json:"subjects,omitempty"`
@@ -54,6 +59,22 @@ func (b *InstanceExecutionApplyConfiguration) WithEpoch(value int64) *InstanceEx
 // If called multiple times, the HostRef field is set to the value of the last call.
 func (b *InstanceExecutionApplyConfiguration) WithHostRef(value *HostReferenceApplyConfiguration) *InstanceExecutionApplyConfiguration {
 	b.HostRef = value
+	return b
+}
+
+// WithRelease sets the Release field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Release field is set to the value of the last call.
+func (b *InstanceExecutionApplyConfiguration) WithRelease(value *ExecutionReleaseApplyConfiguration) *InstanceExecutionApplyConfiguration {
+	b.Release = value
+	return b
+}
+
+// WithPrevious sets the Previous field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Previous field is set to the value of the last call.
+func (b *InstanceExecutionApplyConfiguration) WithPrevious(value *ExecutionEndApplyConfiguration) *InstanceExecutionApplyConfiguration {
+	b.Previous = value
 	return b
 }
 

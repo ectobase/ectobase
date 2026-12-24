@@ -229,7 +229,7 @@ var _ = Describe("central's base grants and full-range Fences", func() {
 			err    error
 			reason string
 		}{
-			{eristatus.InUse("a holder"), runtimev1alpha1.ReasonConflict},
+			{eristatus.InUse("a holder"), runtimev1alpha1.ReasonInUse},
 			{eristatus.DelegatedToAnother("other"), runtimev1alpha1.ReasonDelegatedToAnother},
 			{status.Error(codes.Unimplemented, "old"), runtimev1alpha1.ReasonDelegationUnsupported},
 		} {

@@ -297,6 +297,22 @@ func TestSubjectRecord(t *testing.T) {
 		{"frozen at the range's end", validCopy, func(i *MachineInstance) {
 			i.Status.Execution.Epoch, i.Status.Execution.FenceReason, i.Status.Execution.Subjects = 1007, FenceReasonHostLost, subjects(1003)
 		}, []string{"status.execution.fenceReason: Forbidden"}},
+		{"frozen for another binding", validCopy, func(i *MachineInstance) { i.Status.Execution.FenceReason = "BindingChanged" }, []string{"status.execution.fenceReason: Unsupported"}},
+		{"released", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionTerminated) }, nil},
+		{"released, never bound", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.Release, i.Status.Execution.HostRef = releasedFor(ExecutionBindingChanged), nil
+		}, nil},
+		{"released for a lost host", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionHostLost) }, []string{"status.execution.release.reason: Unsupported"}},
+		{"released without a time", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = &ExecutionRelease{Reason: ExecutionMigration} }, []string{"status.execution.release.since: Required"}},
+		{"released at the range's end", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.Epoch, i.Status.Execution.Release, i.Status.Execution.Subjects = 1007, releasedFor(ExecutionMigration), subjects(1003)
+		}, []string{"status.execution.release: Forbidden"}},
+		{"after a lost epoch", validCopy, func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionHostLost) }, nil},
+		{"after an epoch without its times", validCopy, func(i *MachineInstance) { i.Status.Execution.Previous = &ExecutionEnd{Reason: "Other"} },
+			[]string{"status.execution.previous.reason: Unsupported", "status.execution.previous.advancedAt: Required", "status.execution.previous.endedAt: Required"}},
+		{"the cell's release reported to central", validRecorded, func(i *MachineInstance) {
+			i.Status.Execution.Release, i.Status.Execution.Previous = releasedFor(ExecutionMigration), endedFor(ExecutionMigration)
+		}, []string{"status.execution.release: Forbidden", "status.execution.previous: Forbidden"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			i := tt.valid()
@@ -304,6 +320,14 @@ func TestSubjectRecord(t *testing.T) {
 			wantErrs(t, i.Validate(context.Background()), tt.want...)
 		})
 	}
+}
+
+func releasedFor(why ExecutionEndReason) *ExecutionRelease {
+	return &ExecutionRelease{Reason: why, Since: metav1.Unix(1, 0)}
+}
+
+func endedFor(why ExecutionEndReason) *ExecutionEnd {
+	return &ExecutionEnd{Reason: why, EndedAt: metav1.Unix(1, 0), AdvancedAt: metav1.Unix(2, 0)}
 }
 
 func TestSubjectRecordUpdate(t *testing.T) {
@@ -333,6 +357,7 @@ func TestSubjectRecordUpdate(t *testing.T) {
 	cellAdded := func(i *MachineInstance) { withVolume(i.Status.Execution.Subjects, "v2", 53) }
 	cellReleased := func(i *MachineInstance) { i.Status.Execution.Subjects.Volumes = nil }
 	frozen := func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonHostLost }
+	release := func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionTerminated) }
 	none := func(i *MachineInstance) { i.Status.Execution = nil }
 	at := func(epoch int64) func(*MachineInstance) {
 		return func(i *MachineInstance) {
@@ -380,6 +405,16 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"the next execution, with a volume more", validCopy, frozen, both(at(11), func(i *MachineInstance) { withVolume(i.Status.Execution.Subjects, "v2", 54) }), nil},
 		{"the next execution of an epoch not frozen", validCopy, same, at(11), []string{"status.execution.epoch: Forbidden"}},
 		{"the next execution skips an epoch", validCopy, frozen, at(12), []string{"status.execution.epoch: Invalid"}},
+		{"released once", validCopy, same, release, nil},
+		{"the release taken back", validCopy, release, same, []string{"status.execution.release: Forbidden"}},
+		{"released for another reason", validCopy, release, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionMigration) }, []string{"status.execution.release: Forbidden"}},
+		{"another host under a release", validCopy, release, func(i *MachineInstance) { release(i); i.Status.Execution.HostRef.UID = "h2" }, []string{"status.execution.hostRef: Forbidden"}},
+		{"the cell adds under a release", validCopy, release, both(release, cellAdded), []string{cell + ": Forbidden"}},
+		{"a released epoch's host is lost", validCopy, release, both(release, frozen), nil},
+		{"a frozen epoch is not released", validCopy, frozen, both(release, frozen), []string{"status.execution.release: Forbidden"}},
+		{"the next execution after a release", validCopy, release, both(at(11), func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionTerminated) }), nil},
+		{"the next execution is released already", validCopy, release, both(at(11), release), []string{"status.execution.release: Forbidden"}},
+		{"the end of the epoch before changes", validCopy, same, func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionTerminated) }, []string{"status.execution.previous: Forbidden"}},
 		{"the next execution while central revokes", validCopy, both(frozen, ending), both(at(11), ending), []string{"status.execution.epoch: Forbidden"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

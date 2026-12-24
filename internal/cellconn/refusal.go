@@ -44,7 +44,7 @@ func RefusalOf(err error) (Refusal, bool) {
 	case eristatus.ReasonFenced, eristatus.ReasonStaleEpoch:
 		return Refusal{Reason: runtimev1alpha1.ReasonSuperseded, Final: true, NoAuthority: true}, true
 	case eristatus.ReasonInUse:
-		return Refusal{Reason: runtimev1alpha1.ReasonConflict}, true
+		return Refusal{Reason: runtimev1alpha1.ReasonInUse}, true
 	}
 	switch {
 	case errors.Is(err, ErrUnsupported), status.Code(err) == codes.Unimplemented:

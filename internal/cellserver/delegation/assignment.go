@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,8 +21,9 @@ import (
 // assignment judges a write of an assignment's copy: the record by which the
 // cell moves its Machine (status.execution), against the objects it speaks
 // of. Validation has checked the record's own order: an epoch rises by 1,
-// from a frozen one, only while the delegation is Active and the copy is not
-// being deleted; a frozen one gets no subject and keeps its reason and host.
+// from a released or a frozen one, only while the delegation is Active and the
+// copy is not being deleted; one that ended gets no subject and keeps its reason
+// and host.
 func (p *Plugin) assignment(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
 	if err := centralUID(old, cur); err != nil {
 		return err
@@ -47,7 +49,7 @@ func (p *Plugin) assignment(ctx context.Context, old, cur *runtimeapi.MachineIns
 			return err
 		}
 		was = nil // every subject of a new epoch is a new one
-	} else if was.FenceReason == "" && now.FenceReason != "" {
+	} else if was.FenceReason == "" && now.FenceReason != "" || was.Release == nil && now.Release != nil {
 		if err := p.freeze(ctx, was, cur); err != nil {
 			return err
 		}
@@ -81,8 +83,9 @@ func (p *Plugin) isExecutionOf(inst, asg *runtimeapi.MachineInstance) bool {
 		string(inst.Spec.AssignmentRef.UID) == asg.Labels[runtimeapi.LabelCentralUID]
 }
 
-// advance: the first execution needs every grant of the assignment Ready;
-// each later one the Complete Fence of the epoch before, of its whole record.
+// advance: the first execution needs every grant of the assignment Ready; each
+// later one that nothing is left of the released epoch before, or the Complete
+// Fence of that, of its whole record.
 func (p *Plugin) advance(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
 	if !slices.Contains(cur.Finalizers, runtimeapi.FinalizerDelegation) {
 		return fmt.Errorf("the copy has no execution before it has the finalizer %s, which holds the record", runtimeapi.FinalizerDelegation)
@@ -93,6 +96,9 @@ func (p *Plugin) advance(ctx context.Context, was *runtimeapi.InstanceExecution,
 			return err
 		}
 		return b.missing
+	}
+	if was.FenceReason == "" && was.Release != nil {
+		return p.letGo(ctx, was, cur)
 	}
 	name := fmt.Sprintf("%s.e%d", cur.Spec.MachineRef.Name, was.Epoch)
 	f, err := read(ctx, p.o.Fence, "fence", cur.Namespace, name)
@@ -109,6 +115,54 @@ func (p *Plugin) advance(ctx context.Context, was *runtimeapi.InstanceExecution,
 	}
 	if left := unfenced(was.Subjects, f); left != "" {
 		return fmt.Errorf("the Fence %s does not name the recorded %s", name, left)
+	}
+	return nil
+}
+
+// letGo: nothing is left of the released epoch was: its execution is gone, and
+// with it the machine on its host, and every grant that epoch had for what the
+// assignment names is gone or released by its provider. A grant of what the
+// assignment no longer names has no name to read it by: the controller sees to
+// it, and no later epoch shares its subject.
+func (p *Plugin) letGo(ctx context.Context, was *runtimeapi.InstanceExecution, asg *runtimeapi.MachineInstance) error {
+	name := fmt.Sprintf("%s.e%d", asg.Spec.MachineRef.Name, was.Epoch)
+	switch inst, err := read(ctx, p.o.Instance, "instance", asg.Namespace, name); {
+	case err != nil:
+		return err
+	case p.isExecutionOf(inst, asg):
+		return fmt.Errorf("the execution %s of the released epoch %d is still there", name, was.Epoch)
+	}
+	check := func(g *grant) error {
+		if g.ref == nil || string(g.ref.UID) != asg.Labels[runtimeapi.LabelCentralUID] || !g.GetDeletionTimestamp().IsZero() && !g.has(g.finalizer) {
+			return nil
+		}
+		return fmt.Errorf("the grant %s of the released epoch %d is not released yet", g.GetName(), was.Epoch)
+	}
+	at := func(grant string) string { return name + strings.TrimPrefix(grant, asg.Name) }
+	for _, f := range asg.Spec.Interfaces {
+		na, err := read(ctx, p.o.NetworkAttachment, "network attachment", asg.Namespace, at(f.AttachmentName))
+		if err != nil {
+			return err
+		}
+		if na != nil {
+			if err := check(networkGrant(na)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, v := range asg.Spec.Volumes {
+		if v.AttachmentName == "" {
+			continue // host-local scratch
+		}
+		va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", asg.Namespace, at(v.AttachmentName))
+		if err != nil {
+			return err
+		}
+		if va != nil {
+			if err := check(volumeGrant(va)); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -136,9 +190,9 @@ func unfenced(s *runtimeapi.DelegatedSubjects, f *runtimeapi.Fence) string {
 	return ""
 }
 
-// freeze: the host recorded with the freeze is the one the Fence is made of,
-// so it is the execution's own spec.hostRef, unset if it is unbound. Of an
-// execution that is gone the last report stays.
+// freeze: the host recorded with the release or the freeze is the one that has
+// to let go, or the Fence is made of. So it is the execution's own spec.hostRef,
+// unset if it is unbound. Of an execution that is gone the last report stays.
 func (p *Plugin) freeze(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
 	name := fmt.Sprintf("%s.e%d", cur.Spec.MachineRef.Name, was.Epoch)
 	inst, err := read(ctx, p.o.Instance, "instance", cur.Namespace, name)
@@ -150,7 +204,7 @@ func (p *Plugin) freeze(ctx context.Context, was *runtimeapi.InstanceExecution, 
 		want, whose = inst.Spec.HostRef, "the execution's own spec.hostRef"
 	}
 	if !apiequality.Semantic.DeepEqual(cur.Status.Execution.HostRef, want) {
-		return fmt.Errorf("status.execution.hostRef is frozen with fenceReason: it must be %s", whose)
+		return fmt.Errorf("status.execution.hostRef is frozen with release and fenceReason: it must be %s", whose)
 	}
 	return nil
 }

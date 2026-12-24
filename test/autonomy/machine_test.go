@@ -386,9 +386,9 @@ func (m *machine) takeover(ctx context.Context, before runtimev1alpha1.MachineIn
 }
 
 // refused repeats the calls that gave the placement old its access, as a
-// provider would that has not heard of the Fence, and expects both backends to
-// refuse them because of it.
-func (old *placement) refused(ctx context.Context) {
+// provider would that has not heard of its end, and expects both backends to
+// refuse them for reason.
+func (old *placement) refused(ctx context.Context, reason string) {
 	GinkgoHelper()
 	first := func(calls []backendCall) backendCall {
 		GinkgoHelper()
@@ -399,11 +399,11 @@ func (old *placement) refused(ctx context.Context) {
 	authorize := first(of(calls, "AuthorizeHost", func(r *volumeruntimev1alpha1.AuthorizeHostRequest) bool { return r.GetAttachmentId() == old.disk }))
 	commit := first(of(calls, "Commit", func(r *networkruntimev1alpha1.CommitRequest) bool { return r.GetAttachmentId() == old.nic }))
 	_, err := rawVolumes.Publish(ctx, publish.req.(*volumeruntimev1alpha1.PublishRequest))
-	Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "%v", err)
+	Expect(eristatus.Reason(err)).To(Equal(reason), "%v", err)
 	_, err = rawVolumes.AuthorizeHost(ctx, authorize.req.(*volumeruntimev1alpha1.AuthorizeHostRequest))
-	Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "%v", err)
+	Expect(eristatus.Reason(err)).To(Equal(reason), "%v", err)
 	_, err = rawNetwork.Commit(ctx, commit.req.(*networkruntimev1alpha1.CommitRequest))
-	Expect(eristatus.Reason(err)).To(Equal(eristatus.ReasonFenced), "%v", err)
+	Expect(eristatus.Reason(err)).To(Equal(reason), "%v", err)
 	Expect(volumes.Usable(old.disk)).To(BeFalse())
 }
 

@@ -157,14 +157,16 @@ func (p *Plugin) assignmentOf(ctx context.Context, namespace string, ref runtime
 	return asg, nil
 }
 
-// running: epoch is asg's current execution, and not frozen: nothing is made
-// for an epoch whose Fence may exist.
+// running: epoch is asg's current execution, and neither released nor frozen:
+// nothing is made for an epoch that ended.
 func running(asg *runtimeapi.MachineInstance, epoch int64) error {
 	switch e := asg.Status.Execution; {
 	case e == nil || e.Epoch != epoch:
 		return fmt.Errorf("epoch %d is not the current execution of the assignment %s", epoch, asg.Name)
 	case e.FenceReason != "":
 		return fmt.Errorf("epoch %d is frozen (%s): only its Fence and the next epoch follow", epoch, e.FenceReason)
+	case e.Release != nil:
+		return fmt.Errorf("epoch %d is released (%s): only the next epoch follows", epoch, e.Release.Reason)
 	}
 	return nil
 }
@@ -199,11 +201,12 @@ func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineIns
 // any instance needs (M5 contracts, section 5): the cell runs an execution on
 // the word of its assignment, not on that of central. The assignment's copy,
 // read live, is the one the execution names, is not being deleted and is
-// Active, and the execution is its current one and not frozen; every grant is
+// Active, and the execution is its current one, neither released nor frozen; every grant is
 // Ready, at the epoch the record has for it. An assignment is never placed.
 //
-// A freeze or a revocation may commit right after this answer. The bound
-// execution then gets nothing from its backends past the Fence of its epoch.
+// A release, a freeze or a revocation may commit right after this answer. The
+// bound execution is then deleted, or gets nothing from its backends past the
+// Fence of its epoch.
 func (p *Plugin) Evidence(ctx context.Context, inst *runtimeapi.MachineInstance) error {
 	switch inst.Spec.Role {
 	case runtimeapi.RoleAssignment:

@@ -281,7 +281,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 			err    error
 			reason string
 		}{
-			{eristatus.InUse("a holder"), runtimev1alpha1.ReasonConflict},
+			{eristatus.InUse("a holder"), runtimev1alpha1.ReasonInUse},
 			{eristatus.NotDelegated("none"), runtimev1alpha1.ReasonNotDelegated},
 			{eristatus.DelegatedToAnother("other"), runtimev1alpha1.ReasonDelegatedToAnother},
 			{status.Error(codes.Unimplemented, "old"), runtimev1alpha1.ReasonDelegationUnsupported},
@@ -299,7 +299,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		b.network.FailCall("Commit", i.nicKey(), eristatus.InUse("a holder"))
 		e.bindInterface(h)
 		reason := func(g Gomega) string { return siteA.condition(g, e.eth0, runtimev1alpha1.ConditionReady).Reason }
-		Eventually(func(g Gomega) { g.Expect(reason(g)).To(Equal(runtimev1alpha1.ReasonConflict)) }).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(reason(g)).To(Equal(runtimev1alpha1.ReasonInUse)) }).Should(Succeed())
 		b.network.FailCall("Commit", i.nicKey(), nil)
 		Eventually(func(g Gomega) { g.Expect(reason(g)).To(Equal(runtimev1alpha1.ReasonReady)) }).Should(Succeed())
 

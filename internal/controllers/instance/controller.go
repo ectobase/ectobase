@@ -380,7 +380,7 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
 	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: OfflinePowerOff(m)}
 	if found {
-		opts.PowerOff = opts.PowerOff || staysOff(existing)
+		opts.PowerOff = opts.PowerOff || StaysOff(existing)
 		opts.PreviousCell = existing.Spec.PreviousCellRef
 		if ref := existing.Spec.TargetHostRef; ref != nil {
 			opts.TargetHost = ref.Name

@@ -109,6 +109,14 @@ func frozen(k int64, reason runtimeapi.FenceReason) *runtimeapi.InstanceExecutio
 	return e
 }
 
+// released is execution k's record once its epoch ended by its own host.
+func released(k int64) *runtimeapi.InstanceExecution {
+	e := at(k)
+	e.Release = &runtimeapi.ExecutionRelease{Reason: runtimeapi.ExecutionTerminated, Since: metav1.Unix(1, 0)}
+	e.HostRef = &runtimeapi.HostReference{Name: "a", UID: "a-uid"}
+	return e
+}
+
 func baseVolume() *runtimeapi.VolumeAttachment {
 	return &runtimeapi.VolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e5.disk", UID: "copy-disk",
@@ -335,6 +343,54 @@ func TestNextExecution(t *testing.T) {
 	}
 }
 
+// TestNextExecutionAfterARelease: only once the machine is gone from its host,
+// and every provider released its grant. No Fence is asked for.
+func TestNextExecutionAfterARelease(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change  func(w *world, old, cur *runtimeapi.MachineInstance)
+		refusal string
+	}{
+		"nothing is left":        {func(*world, *runtimeapi.MachineInstance, *runtimeapi.MachineInstance) {}, ""},
+		"its execution is there": {func(w *world, _, _ *runtimeapi.MachineInstance) { w.instances["web.e6"] = execution() }, "web.e6 of the released epoch 6 is still there"},
+		"its execution is leaving": {func(w *world, _, _ *runtimeapi.MachineInstance) {
+			w.instances["web.e6"] = execution()
+			deleted(w.instances["web.e6"])
+		}, "web.e6 of the released epoch 6 is still there"},
+		"an instance of another one": {func(w *world, _, _ *runtimeapi.MachineInstance) {
+			w.instances["web.e6"] = execution()
+			w.instances["web.e6"].Spec.AssignmentRef.UID = "c-old"
+		}, ""},
+		"a volume grant is there": {func(w *world, _, _ *runtimeapi.MachineInstance) { w.volumes["web.e6.disk"] = volume() }, "web.e6.disk of the released epoch 6 is not released"},
+		"its provider still has it": {func(w *world, _, _ *runtimeapi.MachineInstance) {
+			w.volumes["web.e6.disk"] = volume()
+			deleted(w.volumes["web.e6.disk"])
+		}, "web.e6.disk of the released epoch 6 is not released"},
+		"its provider released it": {func(w *world, _, _ *runtimeapi.MachineInstance) {
+			g := volume()
+			deleted(g)
+			g.Finalizers = []string{runtimeapi.FinalizerDelegation}
+			w.volumes["web.e6.disk"] = g
+		}, ""},
+		"a network grant is there": {func(w *world, _, _ *runtimeapi.MachineInstance) { w.networks["web.e6.eth0"] = network() }, "web.e6.eth0 of the released epoch 6 is not released"},
+		"frozen since, without a Fence": {func(_ *world, old, _ *runtimeapi.MachineInstance) {
+			old.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost
+		}, "has no Fence"},
+		"frozen since, and fenced": {func(w *world, old, _ *runtimeapi.MachineInstance) {
+			old.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost
+			w.instances["web.e6"] = execution()
+			w.fences["web.e6"] = complete(fence(runtimeapi.FenceReasonHostLost))
+		}, ""},
+	} {
+		w := runningWorld(nil)
+		delete(w.instances, "web.e6")
+		delete(w.volumes, "web.e6.disk")
+		delete(w.networks, "web.e6.eth0")
+		old, cur := assignment(released(1)), assignment(at(2))
+		tt.change(w, old, cur)
+		expect(t, name, judge(w, old, cur), tt.refusal)
+	}
+}
+
 // TestSubjectAdded: a disk or an interface added to a running execution.
 func TestSubjectAdded(t *testing.T) {
 	for name, tt := range map[string]struct {
@@ -384,8 +440,11 @@ func TestFreeze(t *testing.T) {
 		}
 		old, cur := assignment(at(1)), assignment(at(1))
 		old.Status.Execution.HostRef, cur.Status.Execution.HostRef = tt.was, tt.hostRef
+		release := cur.DeepCopy()
 		cur.Status.Execution.FenceReason = runtimeapi.FenceReasonTerminated
 		expect(t, name, judge(w, old, cur), tt.refusal)
+		release.Status.Execution.Release = released(1).Release
+		expect(t, name+", released", judge(w, old, release), tt.refusal)
 	}
 }
 

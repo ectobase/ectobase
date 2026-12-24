@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 )
 
 // The controller's decisions on objects made up here. The admission, and the
@@ -148,29 +150,168 @@ func TestMassLoss(t *testing.T) {
 	}
 }
 
-// Epochs that keep getting lost follow each other ever more slowly. The first
-// loss waits for nothing.
-func TestTheNextEpochWaitsAfterAFenceShortlyBefore(t *testing.T) {
+// Epochs that keep getting lost follow each other ever more slowly, however
+// each ended. The first loss waits for nothing, and a drain is no loss.
+func TestTheNextEpochWaitsAfterOneLostShortlyBefore(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
-	fence := func(epoch int64, at time.Time) *runtimev1alpha1.Fence {
-		f := &runtimev1alpha1.Fence{ObjectMeta: labelled(fmt.Sprintf("web.e%d", epoch), epoch), Spec: runtimev1alpha1.FenceSpec{Epoch: epoch,
-			Reason: runtimev1alpha1.FenceReasonTerminated, AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "central"}}}
-		f.CreationTimestamp = metav1.NewTime(at)
-		f.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: "Enforced"}}
-		return f
+	before := func(why runtimev1alpha1.ExecutionEndReason) *runtimev1alpha1.ExecutionEnd {
+		return &runtimev1alpha1.ExecutionEnd{Reason: why, EndedAt: metav1.NewTime(now.Add(-time.Minute)), AdvancedAt: metav1.NewTime(now.Add(-time.Minute))}
 	}
-	x := execution(7)
-	x.CreationTimestamp = metav1.NewTime(now)
-	a := assignment(7)
-	a.Status.Execution.FenceReason = runtimev1alpha1.FenceReasonTerminated
+	release := func(why runtimev1alpha1.ExecutionEndReason) func(*runtimev1alpha1.InstanceExecution) {
+		return func(e *runtimev1alpha1.InstanceExecution) {
+			e.Release = &runtimev1alpha1.ExecutionRelease{Reason: why, Since: metav1.NewTime(now)}
+		}
+	}
+	fence := &runtimev1alpha1.Fence{ObjectMeta: labelled("web.e7", 7), Spec: runtimev1alpha1.FenceSpec{Epoch: 7,
+		Reason: runtimev1alpha1.FenceReasonHostLost, AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "central"}}}
+	fence.CreationTimestamp = metav1.NewTime(now)
+	fence.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: "Enforced"}}
+	for name, tc := range map[string]struct {
+		before *runtimev1alpha1.ExecutionEnd
+		ends   func(*runtimev1alpha1.InstanceExecution)
+		waits  bool
+	}{
+		"terminated, after a lost host": {before(runtimev1alpha1.ExecutionHostLost), release(runtimev1alpha1.ExecutionTerminated), true},
+		"a lost host, after a terminated one": {before(runtimev1alpha1.ExecutionTerminated), func(e *runtimev1alpha1.InstanceExecution) {
+			e.FenceReason = runtimev1alpha1.FenceReasonHostLost
+		}, true},
+		"the first loss":        {nil, release(runtimev1alpha1.ExecutionTerminated), false},
+		"after a drain":         {before(runtimev1alpha1.ExecutionMigration), release(runtimev1alpha1.ExecutionTerminated), false},
+		"a drain, after a loss": {before(runtimev1alpha1.ExecutionTerminated), release(runtimev1alpha1.ExecutionMigration), false},
+	} {
+		a := assignment(7)
+		a.Status.Execution.Previous = tc.before
+		tc.ends(a.Status.Execution)
+		objs := []client.Object{a, base(), host(false)}
+		if a.Status.Execution.FenceReason != "" {
+			objs = append(objs, fence.DeepCopy())
+		}
+		got, res := pass(t, reconciler(objs...))
+		e := got.Status.Execution
+		if tc.waits {
+			// Twice the time between the two losses, after the last advance, a minute ago.
+			if e.Epoch != 7 || res.RequeueAfter < 45*time.Second || res.RequeueAfter > time.Minute {
+				t.Errorf("%s: epoch %d, again in %v, want 7, for the second minute", name, e.Epoch, res.RequeueAfter)
+			}
+			continue
+		}
+		want := a.Status.Execution.Release
+		if e.Epoch != 8 || e.Release != nil || e.Previous == nil || e.Previous.Reason != want.Reason || !e.Previous.EndedAt.Time.Equal(want.Since.Time) || e.Previous.AdvancedAt.IsZero() {
+			t.Errorf("%s: record %+v, previous %+v, want epoch 8 at once, after one that ended at %v", name, e, e.Previous, want.Since)
+		}
+	}
+}
 
-	got, res := pass(t, reconciler(a, base(), x, executionGrant(7, "base"), host(false), fence(6, now.Add(-time.Minute)), fence(7, now)))
-	if got.Status.Execution.Epoch != 7 || res.RequeueAfter < 90*time.Second || res.RequeueAfter > 2*time.Minute {
-		t.Errorf("a minute after the Fence before: epoch %d, again in %v, want 7 in twice the minute", got.Status.Execution.Epoch, res.RequeueAfter)
+// An epoch whose host is alive ends by that host: nothing is fenced, and the
+// next epoch begins only once the execution is gone and its grant released.
+func TestAReleasedEpochWaitsForItsHost(t *testing.T) {
+	x, g := execution(6), executionGrant(6, "base")
+	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	x.Status.State = runtimev1alpha1.InstanceStateTerminated
+	x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: string(lifecycle.EndingTerminated)}}
+	r := reconciler(assignment(6), base(), x, g, host(false))
+	ctx := context.Background()
+	released := func(what string, says ...string) {
+		t.Helper()
+		a, _ := pass(t, r)
+		e, c := a.Status.Execution, meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		if e.Epoch != 6 || e.FenceReason != "" || e.Release == nil || e.Release.Reason != runtimev1alpha1.ExecutionTerminated || e.HostRef == nil || e.HostRef.Name != "h" {
+			t.Fatalf("%s: record %+v, want epoch 6 released by host h", what, e)
+		}
+		if c == nil || c.Reason != runtimev1alpha1.ReasonReleasing {
+			t.Fatalf("%s: LocalRecovery %+v, want Releasing", what, c)
+		}
+		for _, s := range append(says, "compute.ectobase.dev/recover=5") {
+			if !strings.Contains(c.Message, s) {
+				t.Errorf("%s: %q does not say %q", what, c.Message, s)
+			}
+		}
 	}
-	got, _ = pass(t, reconciler(a, base(), x, executionGrant(7, "base"), host(false), fence(7, now)))
-	if got.Status.Execution.Epoch != 8 {
-		t.Errorf("the first loss: epoch %d, want 8 at once", got.Status.Execution.Epoch)
+	released("the host has it", "host h", "the machine", "volume")
+	if err := r.Get(ctx, client.ObjectKeyFromObject(x), x); err != nil || x.DeletionTimestamp.IsZero() {
+		t.Fatalf("the execution is not being deleted: %v", err)
+	}
+	x.Finalizers = nil
+	if err := r.Update(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(g), g); err != nil || g.DeletionTimestamp.IsZero() {
+		t.Fatalf("the grant is not being deleted: %v", err)
+	}
+	g.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonReleaseUnsure, Message: "the flush failed"}}
+	if err := r.Status().Update(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	released("the backend waits for its word", "host h", "the flush failed")
+	g.Finalizers = []string{runtimev1alpha1.FinalizerDelegation}
+	if err := r.Update(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := pass(t, r)
+	if e := a.Status.Execution; e.Epoch != 7 || e.Release != nil {
+		t.Errorf("all let go: record %+v, want epoch 7", e)
+	}
+	fences := &runtimev1alpha1.FenceList{}
+	if err := r.List(ctx, fences); err != nil || len(fences.Items) > 0 {
+		t.Errorf("%d fences (%v), want none", len(fences.Items), err)
+	}
+}
+
+// A host that is lost before it let go is cut off, whatever the policy says of
+// losses: the epoch is over already.
+func TestAReleasedEpochOfALostHostIsCutOff(t *testing.T) {
+	a := assignment(6)
+	a.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyManual}
+	a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
+	a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h"}
+	x := execution(6)
+	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	got, _ := pass(t, reconciler(a, base(), x, executionGrant(6, "base"), host(true)))
+	if e := got.Status.Execution; e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.Release == nil || e.Epoch != 6 {
+		t.Errorf("record %+v, want it released and frozen for a lost host", e)
+	}
+}
+
+// Another holder that is neither released nor fenced is none the next epoch
+// would get past. The cell stays, says so with the volume and the way out, and
+// cuts nobody off.
+func TestAnEpochWaitsForAnEarlierHolder(t *testing.T) {
+	g := executionGrant(6, "base")
+	g.Status.Phase = runtimev1alpha1.GrantPhasePending
+	g.Spec.VolumeRef.Name = "web-disk"
+	g.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonInUse, Message: "held at epoch 7"}}
+	r := reconciler(assignment(6), base(), execution(6), g, host(false))
+	a, _ := pass(t, r)
+	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	if e := a.Status.Execution; e.Epoch != 6 || e.Release != nil || e.FenceReason != "" || c == nil || c.Reason != runtimev1alpha1.ReasonInUse ||
+		!strings.Contains(c.Message, "web-disk") || !strings.Contains(c.Message, "held at epoch 7") || !strings.Contains(c.Message, "compute.ectobase.dev/recover=5") {
+		t.Fatalf("record %+v, LocalRecovery %+v", e, c)
+	}
+	if err := r.Get(context.Background(), client.ObjectKeyFromObject(g), g); err != nil {
+		t.Fatal(err)
+	}
+	g.Status.Phase, g.Status.Conditions = runtimev1alpha1.GrantPhaseReady, nil
+	if err := r.Status().Update(context.Background(), g); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ = pass(t, r); meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery) != nil {
+		t.Error("it still says so once the holder is gone")
+	}
+}
+
+// A power-off waits for no grant: not for one that cannot be created, nor for
+// one that never gets Ready.
+func TestAPowerOffWaitsForNoGrant(t *testing.T) {
+	a := assignment(6)
+	a.Spec.Power = runtimev1alpha1.PowerOff
+	r := reconciler(a, execution(6), host(false)) // no copy to make its grant from
+	key := client.ObjectKey{Namespace: "ns", Name: "web.e5"}
+	for range 2 {
+		_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+	}
+	x := &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e6"}, x); err != nil || x.Spec.Power != runtimev1alpha1.PowerOff {
+		t.Errorf("power %q (%v), want Off", x.Spec.Power, err)
 	}
 }
 
@@ -332,29 +473,104 @@ func TestAVolumeIsBoundOnlyOnceItsHostHoldsIt(t *testing.T) {
 	}
 }
 
-// The time a drain gives a guest starts when the VM was told to stop, however
-// long ago the drain was asked for, and a new leader reads it off the
-// execution.
-func TestTheStopIsTimedFromItsWrite(t *testing.T) {
-	x := execution(6)
-	x.Spec.Power = runtimev1alpha1.PowerOff
-	x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain,
-		LastTransitionTime: metav1.NewTime(time.Now().Add(-time.Hour))}}
-	for _, tc := range []struct {
-		ago   time.Duration
+// A drain waits for its guest however long that takes, and counts only a stop
+// that its host reports of the power-off.
+func TestADrainWaitsForItsGuest(t *testing.T) {
+	asked := metav1.Condition{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain,
+		LastTransitionTime: metav1.NewTime(time.Now().Add(-24 * time.Hour))}
+	for name, tc := range map[string]struct {
+		state runtimev1alpha1.InstanceState
+		of    int64
 		leave bool
-	}{{time.Minute, false}, {3 * time.Minute, true}} {
-		stop := metav1.NewTime(time.Now().Add(-tc.ago))
-		x.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: drainManager, Operation: metav1.ManagedFieldsOperationUpdate, Time: &stop,
-			FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:power":{}}}`)}}
+	}{
+		"running":                 {runtimev1alpha1.InstanceStateRunning, 2, false},
+		"stopped":                 {runtimev1alpha1.InstanceStateStopped, 2, true},
+		"stopped the time before": {runtimev1alpha1.InstanceStateStopped, 1, false},
+		"terminated":              {runtimev1alpha1.InstanceStateTerminated, 2, true},
+	} {
+		x := execution(6)
+		x.Generation, x.Spec.Power, x.Status.State = 2, runtimev1alpha1.PowerOff, tc.state
+		x.Status.Conditions = []metav1.Condition{asked, {Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: tc.of}}
 		r := reconciler(assignment(6), base(), host(false))
 		s, err := r.read(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e5"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		m, err := r.drain(context.Background(), s, x)
-		if err != nil || !m.off || m.leave != tc.leave || !tc.leave && (m.after <= 0 || m.after > time.Minute) {
-			t.Errorf("stopped %v ago: %+v, %v; want leave=%v", tc.ago, m, err, tc.leave)
+		if err != nil || !m.off || m.leave != tc.leave || !tc.leave && (m.why == nil || m.why.Reason != runtimev1alpha1.ReasonStopping) {
+			t.Errorf("%s: %+v, %v; want leave=%v", name, m, err, tc.leave)
+		}
+	}
+}
+
+// A disk is taken only from a guest that runs, never the boot disk, and only for
+// another grant of its name: the deletion of a grant alone is no order to unplug.
+func TestWhenAVolumeIsTakenFromAnExecution(t *testing.T) {
+	runs := func(x *runtimev1alpha1.MachineInstance) {
+		x.Status.State = runtimev1alpha1.InstanceStateRunning
+		x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue}}
+	}
+	another := func(s *state) {
+		s.bases[0].Object.(*runtimev1alpha1.VolumeAttachment).Labels[runtimev1alpha1.LabelCentralUID] = "another"
+	}
+	for name, tc := range map[string]struct {
+		change func(*state, *runtimev1alpha1.MachineInstance)
+		want   bool
+	}{
+		"it runs": {func(_ *state, x *runtimev1alpha1.MachineInstance) { runs(x) }, true},
+		"the grant is being deleted": {func(s *state, x *runtimev1alpha1.MachineInstance) {
+			runs(x)
+			now := metav1.Now()
+			s.bases[0].SetDeletionTimestamp(&now)
+		}, true},
+		"another grant has its name":       {func(s *state, x *runtimev1alpha1.MachineInstance) { runs(x); another(s) }, false},
+		"another one, and it does not run": {func(s *state, _ *runtimev1alpha1.MachineInstance) { another(s) }, true},
+		"another one, and it is to stop": {func(s *state, x *runtimev1alpha1.MachineInstance) {
+			runs(x)
+			another(s)
+			s.asg.Spec.Power = runtimev1alpha1.PowerOff
+		}, true},
+		"another one, of the boot disk": {func(s *state, x *runtimev1alpha1.MachineInstance) {
+			runs(x)
+			another(s)
+			s.asg.Spec.Volumes = s.asg.Spec.Volumes[1:]
+		}, true},
+	} {
+		a, x := assignment(6), execution(6)
+		a.Spec.Volumes = append([]runtimev1alpha1.InstanceVolume{{Name: "boot", AttachmentName: "web.e5.boot"}}, a.Spec.Volumes...)
+		s := &state{asg: a, bases: []*grant{volumeGrant(base())}, grants: []*grant{volumeGrant(executionGrant(6, "base"))}}
+		tc.change(s, x)
+		if got := s.serves("web.e5.disk", x); got != tc.want {
+			t.Errorf("%s: it keeps the disk: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A guest whose assignment ends gets to stop, however long it takes, unless its
+// host is lost or central cut the range off.
+func TestAnEndLetsTheGuestStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		phase runtimev1alpha1.DelegationPhase
+		lost  bool
+		state runtimev1alpha1.InstanceState
+		stops bool
+	}{
+		"running":             {runtimev1alpha1.DelegationPhaseRevoking, false, runtimev1alpha1.InstanceStateRunning, true},
+		"no machine yet":      {runtimev1alpha1.DelegationPhaseRevoking, false, "", false},
+		"its host is lost":    {runtimev1alpha1.DelegationPhaseRevoking, true, runtimev1alpha1.InstanceStateRunning, false},
+		"the range is fenced": {runtimev1alpha1.DelegationPhaseRevoked, false, runtimev1alpha1.InstanceStateRunning, false},
+	} {
+		a, x := assignment(6), execution(6)
+		a.Status.Delegation.Phase = tc.phase
+		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+		x.Status.State = tc.state
+		r := reconciler(a, base(), x, executionGrant(6, "base"), host(tc.lost))
+		pass(t, r)
+		if err := r.Get(context.Background(), client.ObjectKeyFromObject(x), x); err != nil {
+			t.Fatal(err)
+		}
+		if off, going := x.Spec.Power == runtimev1alpha1.PowerOff, !x.DeletionTimestamp.IsZero(); off != tc.stops || going == tc.stops {
+			t.Errorf("%s: off %v, being deleted %v, want to stop first: %v", name, off, going, tc.stops)
 		}
 	}
 }
@@ -436,7 +652,7 @@ func TestAnEndWaitsForTheFenceOfASubjectWithoutAGrant(t *testing.T) {
 		done bool
 	}{{"the Fence is not Complete", false}, {"the Fence is Complete", true}} {
 		a := assignment(6)
-		a.Status.Delegation.Phase, a.Status.Execution.FenceReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonBindingChanged
+		a.Status.Delegation.Phase, a.Status.Execution.FenceReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonHostLost
 		s := &state{asg: a}
 		f := s.fenceFor(nil)
 		f.UID = "uid-fence"
@@ -471,6 +687,11 @@ func TestAGrantOutlivesTheVMThatUsesIt(t *testing.T) {
 		{"the Fence is not Complete", func(s *state) { s.fences = append(s.fences, fence(metav1.ConditionFalse)) }, false},
 		{"the Fence is Complete", func(s *state) { s.fences = append(s.fences, fence(metav1.ConditionTrue)) }, true},
 		{"its execution no longer has it", func(s *state) { s.executions[0].Spec.Volumes = nil }, true},
+		{"its execution has stopped", func(s *state) {
+			x := s.executions[0]
+			x.Spec.Power, x.Status.State = runtimev1alpha1.PowerOff, runtimev1alpha1.InstanceStateStopped
+			x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady}}
+		}, true},
 		{"its execution is gone", func(s *state) { s.executions = nil }, true},
 		{"there is another execution of that name", func(s *state) { s.executions[0].UID = "another" }, true},
 	} {

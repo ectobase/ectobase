@@ -17,10 +17,6 @@ const (
 	FenceReasonManual     FenceReason = "Manual"
 	FenceReasonMigration  FenceReason = "Migration"
 	FenceReasonTerminated FenceReason = "Terminated"
-	// FenceReasonBindingChanged: the host that runs the instance answered
-	// another binding for an attachment than the one it had bound at the
-	// epoch; its cell asked. The host is alive: its addresses are never fenced.
-	FenceReasonBindingChanged FenceReason = "BindingChanged"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.

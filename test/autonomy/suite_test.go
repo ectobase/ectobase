@@ -253,6 +253,26 @@ func (hooks) Release(context.Context, *runtimev1alpha1.NetworkAttachment) error 
 type recorder struct {
 	mu  sync.Mutex
 	all []backendCall
+	// lost are the calls whose backend answers that it did them, and did not.
+	lost func(proto.Message) bool
+}
+
+// lose makes the backends answer the calls that match is as done without doing
+// them, until the function it returns is called.
+func (r *recorder) lose(is func(proto.Message) bool) (stop func()) {
+	set := func(is func(proto.Message) bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.lost = is
+	}
+	set(is)
+	return func() { set(nil) }
+}
+
+func (r *recorder) loses(req proto.Message) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lost != nil && r.lost(req)
 }
 
 type backendCall struct {
@@ -271,7 +291,10 @@ func (r *recorder) over(conn grpc.ClientConnInterface) grpc.ClientConnInterface 
 }
 
 func (c recording) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
-	err := c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+	var err error
+	if !c.r.loses(args.(proto.Message)) {
+		err = c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+	}
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	c.r.all = append(c.r.all, backendCall{verb: path.Base(method), req: proto.Clone(args.(proto.Message)), err: err})

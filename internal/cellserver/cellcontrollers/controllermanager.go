@@ -168,9 +168,9 @@ func earlier(cur, old *metav1.Time) bool {
 // instanceRequests: RecoveryRequested=True/HostLost and MigrationRequested
 // with reason Drain. A RecoveryRequested write is a monotonic upgrade to
 // True/HostLost: it may replace a request of any other reason or status
-// (the computelet's Terminated or BindingChanged, which central fences
-// without the host's storage-network addresses, or a False the hypervisor
-// wrote to hold recovery back) or re-stamp HostLost at a new generation,
+// (the computelet's Terminated or BindingChanged, after which central waits
+// for the host to let go, or a False the hypervisor wrote to hold recovery
+// back) or re-stamp HostLost at a new generation,
 // and only for a copy whose stored spec.hostRef names a Host that is gone
 // or Lost, read afresh (Options.Host); it never clears the request or turns
 // HostLost into anything else. A HostLost request only adds fencing, so a

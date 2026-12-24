@@ -124,6 +124,16 @@ func (in EpochDelegation) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ExecutionEnd) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ExecutionEnd"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ExecutionRelease) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ExecutionRelease"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Fence) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.Fence"
 }

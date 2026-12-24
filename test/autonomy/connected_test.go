@@ -6,6 +6,8 @@ package autonomy_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 
@@ -63,7 +66,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 		first.lose()
 		second := m.runsAt(ctx, first.epoch+1)
 		Expect(second.name).NotTo(Equal(first.name))
-		first.refused(ctx)
+		first.refused(ctx, eristatus.ReasonFenced)
 		m.takeover(ctx, before, second)
 		Expect(m.cellFences(ctx, Default)).To(Equal([]string{"2 HostLost"}))
 		first.back(ctx)
@@ -137,6 +140,71 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 		first.back(ctx)
 		m.remove(ctx)
 		gone(ctx, data)
+	})
+
+	// uncut loses the host of a new Machine while the storage backend says that it
+	// cut that host off, and did not. It returns the holder that is left there,
+	// once the cell waits for it: one writer is what the backend's refusal keeps,
+	// and an epoch later the cell would meet the same holder.
+	uncut := func(ctx context.Context, name string) (*machine, *placement) {
+		GinkgoHelper()
+		m := newMachine(ctx, name, delegatedClass)
+		old := m.starts(ctx)
+		DeferCleanup(calls.lose(func(req proto.Message) bool {
+			f, ok := req.(*volumeruntimev1alpha1.FenceRequest)
+			return ok && f.GetVolumeId() == m.volume && f.GetDelegation() != nil
+		}))
+		old.lose()
+		waits := func(g Gomega) {
+			g.Expect(m.epoch(ctx, g)).To(Equal(old.epoch + 1))
+			g.Expect(m.cellFences(ctx, g)).To(Equal([]string{"2 HostLost"}), "a cell cuts nobody off because a backend refuses it")
+			g.Expect(volumes.Usable(old.disk)).To(BeTrue())
+			g.Expect(volumes.Usable(following(old.disk))).To(BeFalse())
+			for _, h := range hosts {
+				if h != old.host {
+					g.Expect(h.running(ctx, g)).NotTo(ContainElement(string(m.instance(ctx, g, old.epoch+1).UID)))
+				}
+			}
+			list := central.assignments(ctx, g, m)
+			g.Expect(list).To(HaveLen(1))
+			c := meta.FindStatusCondition(list[0].Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonInUse))
+			g.Expect(c.Message).To(And(ContainSubstring("volume "+name), ContainSubstring(old.disk),
+				ContainSubstring(fmt.Sprintf("%s=%d", computev1alpha1.AnnotationRecover, assigned))))
+		}
+		Eventually(waits).WithTimeout(recoveryTimeout).Should(Succeed())
+		Consistently(waits).WithTimeout(settle).Should(Succeed())
+		watch.means("Fence %s.e2 is Complete, and the storage backend has volume %s fenced up to 0, not 2", name, m.volume)
+		return m, old
+	}
+
+	It("waits at its epoch for a holder that the storage backend did not cut off, says so in central, and runs once the operator recovers it", func(ctx SpecContext) {
+		m, old := uncut(ctx, "uncut")
+		m.recover(ctx, assigned)
+		now := replaced(ctx, m)
+		Expect(slices.DeleteFunc(volumes.AttachmentIDs(), func(id string) bool {
+			return !volumes.Usable(id) || volumes.Authorization(id).GetVolumeId() != m.volume
+		})).
+			To(ConsistOf(now.disk), "one usable attachment of the volume")
+		old.back(ctx)
+		m.remove(ctx)
+	})
+
+	It("waits for such a holder no longer than it is there, without a word to its cell", func(ctx SpecContext) {
+		m, old := uncut(ctx, "cut-late")
+		d := volumes.Delegation(m.volume)
+		_, err := rawVolumes.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: m.volume, UpToEpoch: old.epoch,
+			Reason: string(runtimev1alpha1.FenceReasonHostLost), HostAddresses: old.opts.StorageAddresses,
+			Delegation: &corev1alpha1.DelegationRef{AssignmentUid: d.AssignmentUID, CellUid: d.CellUID}})
+		Expect(err).NotTo(HaveOccurred())
+		now := m.runsAt(ctx, old.epoch+1)
+		Expect(volumes.Usable(old.disk)).To(BeFalse())
+		Expect(volumes.Usable(now.disk)).To(BeTrue())
+		Eventually(func(g Gomega) { g.Expect(m.localRecovery(ctx, g)).To(BeNil()) }).Should(Succeed())
+		Expect(m.cellFences(ctx, Default)).To(Equal([]string{"2 HostLost"}))
+		old.back(ctx)
+		m.remove(ctx)
 	})
 
 	It("goes by central's decision when that revokes the delegation in the middle of a recovery", func(ctx SpecContext) {
@@ -218,11 +286,14 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 		first := m.starts(ctx)
 
 		// Nobody waits for 1000 recoveries: the record in the cell's etcd is set
-		// to the last epoch but one. All that follows is the product's doing. The
-		// backends still have the holder of before, so that epoch gets no access;
-		// the cell fences it and takes the last one.
+		// to the last epoch but one. All that follows is the product's doing: the
+		// host of before lets go, that epoch runs, and its host is lost.
 		skipTo(ctx, m, lastLocal-1)
+		lastButOne := m.runsAt(ctx, lastLocal-1)
+		Expect(m.cellFences(ctx, Default)).To(BeEmpty())
+		lastButOne.lose()
 		last := m.runsAt(ctx, lastLocal)
+		lastButOne.back(ctx)
 		usedUp := func(g Gomega) {
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m.Machine), got)).To(Succeed())

@@ -8,7 +8,7 @@ import (
 	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"k8s.io/apimachinery/pkg/api/meta"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
@@ -16,8 +16,8 @@ import (
 // project has the execution x follow its assignment: which volumes and
 // interfaces it has, and its power. One that came is recorded first, then gets
 // its grant (createGrants), and is given to x once that is Ready, so that x
-// never waits for it. One that went leaves x first, then its grant is deleted,
-// and its entry goes last, once the backend released it.
+// never waits for it. One that went leaves x first, or x stops, then its grant is
+// deleted, and its entry goes last, once the backend released it.
 func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance, power runtimev1alpha1.Power) (outcome, error) {
 	want := x.DeepCopy()
 	want.Spec.Power, want.Spec.Volumes, want.Spec.Interfaces = power, nil, nil
@@ -37,14 +37,11 @@ func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.M
 		}
 	}
 	if !apiequality.Semantic.DeepEqual(want.Spec, x.Spec) {
-		var o []client.UpdateOption
-		if power == runtimev1alpha1.PowerOff && s.asg.Spec.Power != runtimev1alpha1.PowerOff {
-			o = append(o, client.FieldOwner(drainManager))
-		}
-		return done(r.Update(ctx, want, o...), "changing the execution "+x.Name)
+		return done(r.Update(ctx, want), "changing the execution "+x.Name)
 	}
 	for _, e := range entries(s.record()) {
-		if g := s.grantOf(e); g != nil && !s.wanted(e) && !g.deleting() && s.unused(g) {
+		g, base := s.grantOf(e), s.baseOf(e)
+		if g != nil && !g.deleting() && (!s.wanted(e) || base != nil && base.deleting()) && s.unused(g) {
 			return done(r.delete(ctx, g.Object), "deleting the grant "+g.GetName())
 		}
 	}
@@ -52,20 +49,38 @@ func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.M
 }
 
 // serves: x has, or may get now, the volume or interface of the assignment's
-// grant called name.
+// grant called name. What x has is taken from it only if the name stands for
+// another grant now, and then a volume only while its guest runs, never the boot
+// volume. That is the order to unplug; a grant that is being deleted is none (M5
+// contracts, 13.16.17). A guest that is off loses nothing: its host lets go of a
+// grant being deleted, and it does not start without a disk.
 func (s *state) serves(name string, x *runtimev1alpha1.MachineInstance) bool {
 	has, base := names(x, s.rename(name)), s.base(name)
 	if base == nil {
 		return has // nothing is taken from a Machine on a guess
 	}
 	e, g := at(base, s.used()), s.named(s.rename(name))
+	another := !slices.Contains(entries(s.record()), e) || g != nil && !s.is(g, e)
 	switch {
-	case base.deleting() || !slices.Contains(entries(s.record()), e), g != nil && !s.is(g, e):
-		return false
+	case has && another && e.volume != "":
+		return !s.runs(x) || s.boots(name)
 	case has:
-		return true
+		return !another
 	}
-	return g.ready() && g.owner == x.UID
+	return !another && !base.deleting() && g.ready() && g.owner == x.UID
+}
+
+// runs: x's host reports its guest running, for x as it is now. The state of an
+// earlier generation may be that of an earlier power-on.
+func (s *state) runs(x *runtimev1alpha1.MachineInstance) bool {
+	c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionReady)
+	return s.asg.Spec.Power != runtimev1alpha1.PowerOff && x.Spec.Power != runtimev1alpha1.PowerOff && c != nil && c.ObservedGeneration == x.Generation &&
+		(x.Status.State == runtimev1alpha1.InstanceStateRunning || x.Status.State == runtimev1alpha1.InstanceStatePaused)
+}
+
+// boots: name is the grant of the Machine's boot volume, its first.
+func (s *state) boots(name string) bool {
+	return len(s.asg.Spec.Volumes) > 0 && s.asg.Spec.Volumes[0].AttachmentName == name
 }
 
 // named is the grant of an execution called name.

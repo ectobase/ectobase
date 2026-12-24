@@ -6,7 +6,6 @@ package celllifecycle
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -15,18 +14,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
-const (
-	// drainManager is the field manager that powers an execution off for a
-	// drain. The time of its write is when the stop began, which has to be
-	// known after a restart too.
-	drainManager = "ectobase-cell-lifecycle-drain"
-	// drainPoll is when a drain is looked at again that waits for another
-	// Machine to leave the host, or for a host to go to.
-	drainPoll = 5 * time.Second
-)
+// drainPoll is when a drain is looked at again that waits for another Machine
+// to leave the host, or for a host to go to.
+const drainPoll = 5 * time.Second
 
 // move is where the drain of an execution's host stands.
 type move struct {
@@ -36,15 +30,20 @@ type move struct {
 	after time.Duration     // look again
 }
 
-// drain says what the drain of x's host asks for now. The VM stops first, so
-// that its guest can end in order, and is given a time for it. The Fence that
-// follows, not the stop, is what excludes it from its volumes. Before the stop
-// everything the next epoch needs has to be there; until the freeze the drain
-// can be taken back, and the VM is powered on again.
-func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
+// drains: the host of x is drained, and x is to leave it.
+func drains(s *state, x *runtimev1alpha1.MachineInstance) bool {
 	c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
-	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != runtimev1alpha1.ReasonDrain || x.Spec.HostRef == nil ||
-		!x.DeletionTimestamp.IsZero() || s.lastEpoch() || s.phase() != runtimev1alpha1.DelegationPhaseActive {
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonDrain && x.Spec.HostRef != nil &&
+		x.DeletionTimestamp.IsZero() && !s.lastEpoch() && s.phase() == runtimev1alpha1.DelegationPhaseActive
+}
+
+// drain says what the drain of x's host asks for now. The VM stops first, so
+// that its guest can end in order. No time ends that wait: a host whose guests
+// do not stop is an operator's to look at. Before the stop everything the next
+// epoch needs has to be there; until the release the drain can be taken back, and
+// the VM is powered on again.
+func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
+	if !drains(s, x) {
 		return move{}, nil
 	}
 	if _, missing := s.next(); missing != "" {
@@ -59,11 +58,11 @@ func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.Mac
 		}
 		return move{off: true}, nil
 	}
-	left := time.Until(stopBegan(x, c.LastTransitionTime.Time).Add(r.stopTimeout()))
-	if x.Status.State == runtimev1alpha1.InstanceStateStopped || left <= 0 {
+	if instance.GuestStopped(x) {
 		return move{off: true, leave: true}, nil
 	}
-	return move{off: true, after: left}, nil
+	return move{off: true, why: waiting(runtimev1alpha1.ReasonStopping, "epoch %d is to move off host %s once its guest has stopped%s",
+		x.Spec.Epoch, x.Spec.HostRef.Name, s.wayOut())}, nil
 }
 
 // queue says what the stop of x waits for, "" if nothing: a host to go to, or
@@ -91,65 +90,46 @@ func (r *Reconciler) queue(ctx context.Context, x *runtimev1alpha1.MachineInstan
 		}
 		all := &runtimev1alpha1.MachineInstanceList{}
 		if err := c.List(ctx, all); err != nil {
-			return "", fmt.Errorf("listing the executions: %w", err)
+			return "", fmt.Errorf("listing the instances: %w", err)
+		}
+		executions := map[client.ObjectKey]*runtimev1alpha1.MachineInstance{}
+		for i := range all.Items {
+			if o := &all.Items[i]; o.Spec.Role == runtimev1alpha1.RoleExecution {
+				executions[client.ObjectKeyFromObject(o)] = o
+			}
 		}
 		for i := range all.Items {
-			o := &all.Items[i]
-			if o.UID == x.UID || o.Spec.Role != runtimev1alpha1.RoleExecution || !o.DeletionTimestamp.IsZero() {
+			a := &all.Items[i]
+			if a.Spec.Role != runtimev1alpha1.RoleAssignment || a.Status.Execution == nil || a.Namespace == x.Namespace && a.Name == x.Spec.AssignmentRef.Name {
 				continue
 			}
-			moves := stops(o) != nil && o.Spec.HostRef != nil && o.Spec.HostRef.Name == x.Spec.HostRef.Name
-			if !moves && !started(o) {
-				f := &runtimev1alpha1.Fence{}
-				err := c.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: fmt.Sprintf("%s.e%d", o.Spec.MachineRef.Name, o.Spec.Epoch-1)}, f)
-				if client.IgnoreNotFound(err) != nil {
-					return "", fmt.Errorf("reading the fence before %s/%s: %w", o.Namespace, o.Name, err)
-				}
-				moves = err == nil && f.Spec.Reason == runtimev1alpha1.FenceReasonMigration
-			}
-			if moves {
-				return "the move of " + o.Namespace + "/" + o.Name, nil
+			if moves(a, executions[client.ObjectKey{Namespace: a.Namespace, Name: fmt.Sprintf("%s.e%d", a.Spec.MachineRef.Name, a.Status.Execution.Epoch)}], x.Spec.HostRef) {
+				return "the move of " + a.Namespace + "/" + a.Spec.MachineRef.Name, nil
 			}
 		}
 	}
 	return "", nil
 }
 
+// moves: the Machine of assignment a is on its way off a drained host. o is its
+// current execution, nil if there is none. It is stopping on from, or its epoch
+// there is released, or its next one has not started yet, wherever it came from. A
+// host that does not let go holds up nothing but its own drain.
+func moves(a, o *runtimev1alpha1.MachineInstance, from *runtimev1alpha1.HostReference) bool {
+	e := a.Status.Execution
+	switch {
+	case !a.DeletionTimestamp.IsZero():
+		return false
+	case e.Release != nil:
+		return e.Release.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || o.Spec.HostRef == nil || *o.Spec.HostRef == *from)
+	case e.Previous != nil && e.Previous.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || !started(o)):
+		return true
+	}
+	return o != nil && o.Spec.HostRef != nil && *o.Spec.HostRef == *from &&
+		o.Spec.Power == runtimev1alpha1.PowerOff && a.Spec.Power != runtimev1alpha1.PowerOff
+}
+
 // started: x's host has it, and runs its VM if that is to run.
 func started(x *runtimev1alpha1.MachineInstance) bool {
 	return x.Spec.HostRef != nil && (x.Spec.Power == runtimev1alpha1.PowerOff || x.Status.State != "" && x.Status.State != runtimev1alpha1.InstanceStatePending)
-}
-
-// stops is the entry of the write that powered x off for a drain, nil if it
-// was not.
-func stops(x *runtimev1alpha1.MachineInstance) *metav1.ManagedFieldsEntry {
-	if x.Spec.Power != runtimev1alpha1.PowerOff {
-		return nil
-	}
-	for i := range x.ManagedFields {
-		if m := &x.ManagedFields[i]; m.Manager == drainManager && m.FieldsV1 != nil && strings.Contains(m.FieldsV1.GetRawString(), `"f:power"`) {
-			return m
-		}
-	}
-	return nil
-}
-
-// stopBegan is when x was powered off for the drain asked for at asked. A
-// Machine that was off before needed no stop.
-func stopBegan(x *runtimev1alpha1.MachineInstance, asked time.Time) time.Time {
-	if m := stops(x); m != nil && m.Time != nil {
-		return m.Time.Time
-	}
-	return asked
-}
-
-// defaultStopTimeout is how long a drain waits for a VM to stop, unless
-// configured otherwise.
-const defaultStopTimeout = 2 * time.Minute
-
-func (r *Reconciler) stopTimeout() time.Duration {
-	if r.StopTimeout > 0 {
-		return r.StopTimeout
-	}
-	return defaultStopTimeout
 }

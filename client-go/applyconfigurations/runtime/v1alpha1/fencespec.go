@@ -58,7 +58,7 @@ type FenceSpecApplyConfiguration struct {
 	// off every client at them, not only the fenced holders. A NetworkRuntime
 	// gets them only if it declares eri.ectobase.dev/address-fencing. They
 	// are never set for a live host (any other Manual Fence, and every
-	// Migration, Terminated and BindingChanged one): fencing its addresses
+	// Migration and Terminated one): fencing its addresses
 	// would cut off healthy workloads on it.
 	HostAddresses []string `json:"hostAddresses,omitempty"`
 	// HostExclusionRequired is set when the host the epoch ran on is lost and

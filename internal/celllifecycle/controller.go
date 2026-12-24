@@ -4,14 +4,15 @@
 // Package celllifecycle runs the delegated Machines of a cell (M5
 // contracts). Central gives the cell an assignment, a Machine at epoch N, and
 // with it the epochs N+1 to N+W. The cell runs the Machine as an execution at
-// one of them, and when that one is lost it cuts it off at the storage and
-// the network backends and starts the next, also while central is away.
+// one of them, and starts the next when that one is over, also while central is
+// away. If its host is alive, the host lets go of it first. If the host is lost,
+// the epoch is cut off at the storage and the network backends.
 //
 // What it guarantees is storage exclusion and network authority: the next
-// execution gets its grants only after the backends refuse everything of the
-// one before. It does not guarantee that only one VM runs. A lost host may
-// run the old one for as long as nobody reaches it, without its disks and its
-// network.
+// execution gets its grants only after everything of the one before was let go or is
+// refused by the backends. It does not guarantee that only one VM runs. A lost host
+// may run the old one for as long as nobody reaches it, without its disks and
+// its network.
 //
 // Every step is one write, decided on objects read past the cache, and what
 // comes next follows from the objects alone. So a restart, a new leader and a
@@ -64,9 +65,6 @@ type Reconciler struct {
 	// of a Machine whose epochs keep getting lost (lifecycle.NextAdvance).
 	// Zero means lifecycle's defaults.
 	AdvanceBackoff, MaxAdvanceBackoff time.Duration
-	// StopTimeout is how long a drain waits for a VM to stop before it cuts
-	// it off anyway; zero means two minutes.
-	StopTimeout time.Duration
 }
 
 // SetupWithManager registers the controller. Whatever happens to an object of
@@ -197,6 +195,8 @@ func (r *Reconciler) step(ctx context.Context, s *state) (outcome, error) {
 		next, err = r.start(ctx, s)
 	case s.frozen():
 		next, err = r.recover(ctx, s)
+	case s.record().Release != nil:
+		next, err = r.released(ctx, s)
 	default:
 		next, err = r.run(ctx, s)
 	}

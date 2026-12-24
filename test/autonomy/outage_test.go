@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -44,20 +45,26 @@ var _ = Describe("a cell while central is stopped", Ordered, func() {
 	})
 
 	// movesOn waits until m runs on another host at its next epoch, and checks
-	// that the epoch before has no access any more.
+	// that the epoch before has no access any more: for fence, "" if its host let
+	// go by itself.
 	movesOn := func(ctx context.Context, m *machine, fence string) {
 		GinkgoHelper()
 		old := places[m]
 		places[m] = m.runsAt(ctx, old.epoch+1)
 		Expect(places[m].name).NotTo(Equal(old.name))
-		old.refused(ctx)
+		if fence == "" {
+			old.refused(ctx, eristatus.ReasonStaleEpoch)
+			Expect(m.cellFences(ctx, Default)).To(BeEmpty())
+			return
+		}
+		old.refused(ctx, eristatus.ReasonFenced)
 		Expect(m.cellFences(ctx, Default)).To(Equal([]string{fence}))
 	}
 
 	It("moves a Machine off a host that is drained", func(ctx SpecContext) {
 		old := places[drained]
 		old.drain(ctx, true)
-		movesOn(ctx, drained, "2 Migration")
+		movesOn(ctx, drained, "")
 		Eventually(func(g Gomega) {
 			h := &runtimev1alpha1.Host{}
 			g.Expect(admin.Get(ctx, client.ObjectKey{Name: old.name}, h)).To(Succeed())

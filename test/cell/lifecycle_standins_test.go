@@ -72,8 +72,6 @@ type lab struct {
 	dies   func(write int) bool
 	// late is called before a write is sent, with what it writes.
 	late func(verb string, obj client.Object)
-	// stopTimeout is what the leader gives a VM to stop, 0 for the default.
-	stopTimeout time.Duration
 	// full: the scheduler finds no room.
 	full bool
 }
@@ -94,6 +92,7 @@ type labVM struct {
 	m     *labMachine
 	epoch int64
 	off   bool     // it was powered off
+	dead  bool     // it terminated, and never runs again
 	has   []string // the grants it uses
 	named []string // the grants its execution named last
 }
@@ -226,6 +225,26 @@ func (m *labMachine) addVolume(ctx context.Context, volume, uid string, base int
 	Expect(err).NotTo(HaveOccurred())
 }
 
+// recover has the operator recover the Machine in central: its Fence covers the
+// whole range at the backends, whoever holds what there, and the assignment ends.
+func (m *labMachine) recover(ctx context.Context) {
+	GinkgoHelper()
+	for _, volume := range m.volumes.VolumeIDs() {
+		_, err := m.volumes.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: volume, UpToEpoch: m.volumes.Delegation(volume).UpToEpoch,
+			Reason: string(runtimev1alpha1.FenceReasonManual)})
+		Expect(err).NotTo(HaveOccurred())
+	}
+	_, err := m.networks.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: m.nic("eth0"), UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs,
+		Reason: string(runtimev1alpha1.FenceReasonManual)})
+	Expect(err).NotTo(HaveOccurred())
+	m.fencedUpTo = m.volumes.Delegation("v1").UpToEpoch
+	m.revoke(ctx)
+	Expect(writeStatus(ctx, m.delegated, m.broker, m.assignment(ctx), func(i *runtimev1alpha1.MachineInstance) {
+		i.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoked
+	})).To(Succeed())
+	Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+}
+
 // revoke has central end the delegation.
 func (m *labMachine) revoke(ctx context.Context) {
 	GinkgoHelper()
@@ -282,7 +301,7 @@ func (l *lab) elect(ctx context.Context) {
 		},
 	})
 	l.dead = dead
-	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond, StopTimeout: l.stopTimeout}
+	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
 }
 
 // round has everyone do one pass, and checks after each that no volume has two
@@ -465,11 +484,12 @@ func (m *labMachine) answer(ctx context.Context, g client.Object, typ string, er
 		m.answers[reason]++
 	}
 	as, known := map[string]string{
-		eristatus.ReasonInUse: runtimev1alpha1.ReasonConflict, eristatus.ReasonConflict: runtimev1alpha1.ReasonConflict,
+		eristatus.ReasonInUse: runtimev1alpha1.ReasonInUse, eristatus.ReasonConflict: runtimev1alpha1.ReasonConflict,
 		eristatus.ReasonFenced: runtimev1alpha1.ReasonSuperseded, eristatus.ReasonStaleEpoch: runtimev1alpha1.ReasonSuperseded,
 		eristatus.ReasonBindingRevisionConflict: runtimev1alpha1.ReasonBindingRevisionConflict,
 		eristatus.ReasonStaleBindingRevision:    runtimev1alpha1.ReasonStaleBindingRevision,
 		eristatus.ReasonDelegationEnded:         "DelegationEnded",
+		eristatus.ReasonReleaseRequired:         runtimev1alpha1.ReasonReleaseRequired,
 	}[reason]
 	Expect(known).To(BeTrue(), "%s: %v", reason, err)
 	return metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: as, Message: err.Error()}
@@ -507,6 +527,12 @@ func (m *labMachine) volumePass(ctx context.Context) {
 				continue
 			}
 			_, err := m.volumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Delegation: ref, Statements: volumeprovider.Statements(g)})
+			if eristatus.Reason(err) == eristatus.ReasonReleaseRequired {
+				was := g.DeepCopy()
+				meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err))
+				m.say(ctx, m.pool, was, g)
+				continue
+			}
 			Expect(over(err)).To(BeTrue(), "%v", err)
 			Expect(applyutil.DropFinalizer(ctx, m.pool, m.admin, g, storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
 			continue
@@ -701,7 +727,7 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 		return
 	}
 	for _, x := range m.executions(ctx) {
-		if !x.DeletionTimestamp.IsZero() || x.Spec.Epoch != asg.Status.Execution.Epoch || asg.Status.Execution.FenceReason != "" {
+		if !x.DeletionTimestamp.IsZero() || x.Spec.Epoch != asg.Status.Execution.Epoch || asg.Status.Execution.FenceReason != "" || asg.Status.Execution.Release != nil {
 			continue
 		}
 		grants := m.grantsOf(ctx, x)
@@ -840,11 +866,12 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 		if vm == nil {
 			continue
 		}
-		vm.off = x.Spec.Power == runtimev1alpha1.PowerOff && !h.stubborn
+		// An off guest waits for every disk before it starts.
+		vm.off = x.Spec.Power == runtimev1alpha1.PowerOff && !h.stubborn || vm.off && !l.usable(ctx, x, grants)
 		vm.has = nil
 		for name, g := range grants {
 			switch {
-			case !namedBy(x, name):
+			case !namedBy(x, name), vm.off && !g.GetDeletionTimestamp().IsZero():
 				l.letGo(ctx, h, g.Object)
 				continue
 			case controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerComputelet) && g.of(h):
@@ -860,8 +887,15 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 		if vm.off {
 			state = runtimev1alpha1.InstanceStateStopped
 		}
-		if x.Status.State != state {
-			Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) { x.Status.State = state })).To(Succeed())
+		if vm.dead {
+			state = runtimev1alpha1.InstanceStateTerminated
+		}
+		said := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionReady)
+		if of := x.Generation; x.Status.State != state || said == nil || said.ObservedGeneration != of {
+			Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) {
+				x.Status.State = state
+				meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady, ObservedGeneration: of})
+			})).To(Succeed())
 		}
 	}
 	for uid, vm := range maps.Clone(h.vms) {
@@ -899,7 +933,8 @@ func (l *lab) letGo(ctx context.Context, h *labHost, obj client.Object) {
 	Expect(applyutil.DropFinalizer(ctx, h.c, l.admin, obj, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
 }
 
-// asks has the computelet of x's host ask for its recovery.
+// asks has the computelet of x's host ask for its recovery, for reason: its VM
+// terminated, say.
 func (l *lab) asks(ctx context.Context, m *labMachine, reason string) {
 	GinkgoHelper()
 	x := m.current(ctx)
@@ -907,6 +942,7 @@ func (l *lab) asks(ctx context.Context, m *labMachine, reason string) {
 	Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) {
 		meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: reason})
 	})).To(Succeed())
+	h.vms[x.UID].dead = reason == runtimev1alpha1.ReasonTerminated
 }
 
 // current is the execution of the recorded epoch, nil if there is none.
@@ -928,7 +964,7 @@ func (m *labMachine) current(ctx context.Context) *runtimev1alpha1.MachineInstan
 func (l *lab) runs(m *labMachine, epoch int64) *labHost {
 	for _, h := range l.hosts {
 		for _, vm := range h.vms {
-			if vm.m == m && vm.epoch == epoch && !vm.off {
+			if vm.m == m && vm.epoch == epoch && !vm.off && !vm.dead {
 				return h
 			}
 		}

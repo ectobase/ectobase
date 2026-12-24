@@ -7,8 +7,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -17,7 +20,7 @@ import (
 )
 
 // The drain of a host inside a cell, which central has no part in: the VM
-// stops, and then its epoch is left as one that was lost.
+// stops, its host lets go of everything, and then the next epoch begins.
 var _ = Describe("the drain of a host with delegated Machines", Ordered, ContinueOnFailure, func() {
 	var cc *testenv.Cell
 	BeforeAll(func() {
@@ -26,14 +29,14 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 	})
 
 	// moved: m runs at epoch, the host it left has nothing of it any more, and
-	// nothing was cut off by address.
+	// nothing was cut off.
 	moved := func(ctx context.Context, l *lab, m *labMachine, old *labHost, epoch int64) {
 		GinkgoHelper()
 		Expect(l.starts(ctx, m, epoch)).NotTo(Equal(old))
 		l.settle(ctx)
-		f := m.fences(ctx)[0]
-		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration))
-		Expect(f.Spec.HostAddresses).To(BeEmpty())
+		Expect(m.fences(ctx)).To(BeEmpty())
+		Expect(m.fencedUpTo).To(BeZero(), "no backend was told to cut anything off")
+		Expect(m.assignment(ctx).Status.Execution.Previous.Reason).To(Equal(runtimev1alpha1.ExecutionMigration))
 		Expect(l.vm(m, epoch-1)).To(BeNil())
 		Expect(m.executions(ctx)).To(HaveLen(1))
 		Expect(m.volumes.AttachmentIDs()).To(ConsistOf(fmt.Sprintf("c-disk.%d", epoch+2)))
@@ -47,9 +50,19 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 				i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: policy}
 			})
 			old := l.starts(ctx, m, 6)
+			left := map[int64]bool{} // the epochs whose release was written
+			l.late = func(_ string, obj client.Object) {
+				a, ok := obj.(*runtimev1alpha1.MachineInstance)
+				if !ok || a.Name != m.asg.Name || a.Status.Execution == nil || a.Status.Execution.Release == nil {
+					return
+				}
+				if !left[a.Status.Execution.Epoch] {
+					left[a.Status.Execution.Epoch] = true
+					vm := l.vm(m, a.Status.Execution.Epoch)
+					Expect(vm != nil && vm.off).To(BeTrue(), "it stopped first")
+				}
+			}
 			l.drains(ctx, old, true)
-			l.until(ctx, "the epoch is left", func() bool { return m.assignment(ctx).Status.Execution.FenceReason != "" })
-			Expect(l.vm(m, 6).off).To(BeTrue(), "it stopped first")
 			moved(ctx, l, m, old, 7)
 
 			By("the other way round")
@@ -57,13 +70,14 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 			now := l.runs(m, 7)
 			l.drains(ctx, now, true)
 			moved(ctx, l, m, now, 8)
+			Expect(left).To(Equal(map[int64]bool{6: true, 7: true}))
 		},
 		Entry("FenceAndRecover", runtimev1alpha1.RecoveryPolicyFenceAndRecover),
 		Entry("Wait", runtimev1alpha1.RecoveryPolicyWait),
 		Entry("Manual", runtimev1alpha1.RecoveryPolicyManual),
 	)
 
-	It("gives a guest its time to stop, and then cuts it off", func(ctx SpecContext) {
+	It("waits for a guest that does not stop, says so, and cuts nobody off", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 2)
 		m := l.deliver(ctx)
 		old := l.starts(ctx, m, 6)
@@ -72,7 +86,11 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		l.settle(ctx)
 		Expect(m.current(ctx).Spec.Power).To(Equal(runtimev1alpha1.PowerOff))
 		Expect(m.fences(ctx)).To(BeEmpty())
-		l.stopTimeout, l.leader = time.Nanosecond, nil
+		Expect(m.assignment(ctx).Status.Execution.Release).To(BeNil())
+		c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonStopping))
+		Expect(c.Message).To(And(ContainSubstring(old.name), ContainSubstring(computev1alpha1.AnnotationRecover+"=5")))
+		old.stubborn = false
 		moved(ctx, l, m, old, 7)
 	})
 
@@ -151,6 +169,31 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		l.starts(ctx, m, 7)
 		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
 		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
+	})
+
+	It("cuts the host off by address if it is lost before it let go", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		m := l.deliver(ctx, func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyManual}
+		})
+		old := l.starts(ctx, m, 6)
+		l.late = func(_ string, obj client.Object) {
+			if a, ok := obj.(*runtimev1alpha1.MachineInstance); ok && a.Name == m.asg.Name && a.Status.Execution.Release != nil {
+				old.away = true // before it can let go of anything
+			}
+		}
+		l.drains(ctx, old, true)
+		l.until(ctx, "the epoch is left", func() bool { return old.away })
+		l.late = nil
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(BeEquivalentTo(6), "no time ends the wait")
+		Expect(m.fences(ctx)).To(BeEmpty())
+		l.lose(ctx, old)
+		l.starts(ctx, m, 7)
+		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
+		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+		Expect(m.volumes.Usable("c-disk.9")).To(BeTrue())
 	})
 
 	It("goes on after a change of the leader at any write", func(ctx SpecContext) {

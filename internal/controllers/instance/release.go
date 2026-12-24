@@ -84,13 +84,13 @@ func GuestStopped(inst *runtimev1alpha1.MachineInstance) bool {
 	return false
 }
 
-// staysOff reports whether inst, which is off, is not powered on again for now.
+// StaysOff reports whether inst, which is off, is not powered on again for now.
 // While its guest still runs, a power-on takes the stop back. But a guest whose
 // machine was killed (Terminated), as neither it nor its storage answered, does
 // not start again: the Machine goes on at its next epoch (see StartsAnew). And
 // one that is neither (Pending) may be on its way there: until its host says
 // which, it stays off.
-func staysOff(inst *runtimev1alpha1.MachineInstance) bool {
+func StaysOff(inst *runtimev1alpha1.MachineInstance) bool {
 	return inst.Spec.Power == runtimev1alpha1.PowerOff &&
 		(inst.Status.State == runtimev1alpha1.InstanceStatePending || inst.Status.State == runtimev1alpha1.InstanceStateTerminated)
 }
@@ -114,10 +114,16 @@ func StartsAnew(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstanc
 //   - while a live migration is in progress, which has the say about the
 //     machine's power on its hosts.
 func Stops(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
-	if inst == nil || !inst.DeletionTimestamp.IsZero() || inst.Status.State == "" || GuestStopped(inst) {
+	if st := m.Status.Migration; computev1alpha1.MigrationActive(st) && st.Mode != computev1alpha1.MigrationModeOffline {
 		return false
 	}
-	if st := m.Status.Migration; computev1alpha1.MigrationActive(st) && st.Mode != computev1alpha1.MigrationModeOffline {
+	return inst != nil && GuestStops(inst)
+}
+
+// GuestStops is Stops for an instance that no live migration moves, also a
+// delegated Machine's execution.
+func GuestStops(inst *runtimev1alpha1.MachineInstance) bool {
+	if !inst.DeletionTimestamp.IsZero() || inst.Status.State == "" || GuestStopped(inst) {
 		return false
 	}
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)

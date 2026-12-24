@@ -52,6 +52,7 @@ type monitor struct {
 
 	mu       sync.Mutex
 	broken   []string
+	meant    []string                        // what specs made happen (means)
 	states   map[string]subject.SubjectState // by backend and subject
 	stored   int                             // how many states were seen
 	epochs   map[types.UID]int64             // by assignment
@@ -69,9 +70,21 @@ func newMonitor(central func() bool) *monitor {
 
 func (m *monitor) violated(format string, args ...any) {
 	what := fmt.Sprintf(format, args...)
-	if !slices.Contains(m.broken, what) {
+	if !slices.Contains(m.broken, what) && !slices.Contains(m.meant, what) {
 		m.broken = append(m.broken, what)
 	}
+}
+
+// means takes the one violation what as what a spec made happen: it is there, and
+// counts no more. Every other one still does.
+func (m *monitor) means(format string, args ...any) {
+	GinkgoHelper()
+	what := fmt.Sprintf(format, args...)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	Expect(m.broken).To(ContainElement(what))
+	m.meant = append(m.meant, what)
+	m.broken = slices.DeleteFunc(m.broken, func(b string) bool { return b == what })
 }
 
 // violations are the rules broken so far.

@@ -7,10 +7,12 @@ import (
 	"context"
 	"fmt"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -131,6 +133,44 @@ var _ = Describe("the execution of a delegated Machine follows its assignment", 
 		uses(l, m, 6, "disk", "eth0", "data")
 		Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.8", "c-data-again.2001"))
 	})
+
+	// A swap: the name stands for another volume from one write to the next. A
+	// guest that runs is unplugged and gets the new one. One that is off keeps the
+	// name, so that it never starts without the disk.
+	DescribeTable("gets another volume under a name it has",
+		func(ctx SpecContext, off bool) {
+			l := newLab(ctx, cc, 1)
+			m := l.deliver(ctx)
+			l.starts(ctx, m, 6)
+			data := m.plug(ctx, "data", "v2", "c-data", 20)
+			m.accept(ctx, data)
+			l.settle(ctx)
+			if off {
+				m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOff })
+				l.settle(ctx)
+				Expect(l.vm(m, 6).off).To(BeTrue())
+			}
+			Expect(m.broker.Delete(ctx, data)).To(Succeed())
+			m.addVolume(ctx, "v3", "c-other", 40)
+			next := &runtimev1alpha1.VolumeAttachment{ObjectMeta: *data.ObjectMeta.DeepCopy(), Spec: *data.Spec.DeepCopy()}
+			next.UID, next.ResourceVersion, next.CreationTimestamp, next.ManagedFields = "", "", metav1.Time{}, nil
+			next.Labels[runtimev1alpha1.LabelCentralUID], next.Labels[storagev1alpha1.LabelVolumeUID] = "c-other", "v3"
+			next.Spec.VolumeRef.Name, next.Spec.Epoch, next.Spec.Delegation = "web-other", 40, &runtimev1alpha1.EpochDelegation{UpToEpoch: 40 + runtimev1alpha1.DelegatedEpochs}
+			Expect(m.broker.Create(ctx, next)).To(Succeed())
+			m.accept(ctx, next)
+			if off {
+				m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOn })
+				l.until(ctx, "it runs again", func() bool { return l.runs(m, 6) != nil })
+				uses(l, m, 6, "disk", "eth0", "data")
+			}
+			l.settle(ctx)
+			uses(l, m, 6, "disk", "eth0", "data")
+			Expect(m.volumesOf(ctx)).To(ConsistOf(types.UID("v1"), types.UID("v3")))
+			Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.8", "c-other.41"))
+		},
+		Entry("while its guest runs", false),
+		Entry("while it is off", true),
+	)
 
 	It("releases a removed volume whose grant was never made", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 1)

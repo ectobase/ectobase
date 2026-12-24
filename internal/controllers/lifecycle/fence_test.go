@@ -250,7 +250,6 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 		{runtimev1alpha1.FenceReasonManual, addrs},
 		{runtimev1alpha1.FenceReasonMigration, nil},
 		{runtimev1alpha1.FenceReasonTerminated, nil},
-		{runtimev1alpha1.FenceReasonBindingChanged, nil},
 	} {
 		t.Run(string(tt.reason), func(t *testing.T) {
 			got := FenceFor(testMachine(), 2, tt.reason, HostCut{Addresses: addrs, Required: true}, []runtimev1alpha1.NetworkAttachment{network("eth0", "evpn", "evpn")}, nil)

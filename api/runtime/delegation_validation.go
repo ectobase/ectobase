@@ -11,6 +11,7 @@ import (
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -244,8 +245,21 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if !isCopy(inst) {
 		f := forbidden{errs: errs, why: "only on the cell's copy: central has the epoch and the host as a report"}
 		f.when(e.FenceReason != "", p.Child("fenceReason"))
+		f.when(e.Release != nil, p.Child("release"))
+		f.when(e.Previous != nil, p.Child("previous"))
 		f.when(e.Subjects != nil, p.Child("subjects"))
 		return f.errs
+	}
+	if r := e.Release; r != nil {
+		rp := p.Child("release")
+		errs = append(errs, validateExecutionEnd(r.Reason, releaseReasons, map[string]metav1.Time{"since": r.Since}, rp)...)
+		if e.Epoch == inst.Spec.Delegation.UpToEpoch {
+			errs = append(errs, field.Forbidden(rp, "the last epoch of the range has no successor: only central ends it"))
+		}
+	}
+	if l := e.Previous; l != nil {
+		errs = append(errs, validateExecutionEnd(l.Reason, append([]ExecutionEndReason{ExecutionHostLost}, releaseReasons...),
+			map[string]metav1.Time{"endedAt": l.EndedAt, "advancedAt": l.AdvancedAt}, p.Child("previous"))...)
 	}
 	switch why := p.Child("fenceReason"); {
 	case e.FenceReason == "":
@@ -265,15 +279,34 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	return errs
 }
 
+// releaseReasons are those for which a cell ends an epoch by its own host.
+var releaseReasons = []ExecutionEndReason{ExecutionMigration, ExecutionTerminated, ExecutionBindingChanged}
+
+func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, times map[string]metav1.Time, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	if !slices.Contains(allowed, why) {
+		errs = append(errs, field.NotSupported(p.Child("reason"), why, allowed))
+	}
+	for _, name := range slices.Sorted(maps.Keys(times)) {
+		if t := times[name]; t.IsZero() {
+			errs = append(errs, field.Required(p.Child(name), ""))
+		}
+	}
+	return errs
+}
+
 // validateExecutionRecordUpdate: the cell moves its Machine by this record
 // alone. On its copy
 //   - the first execution, a later one and an added subject need an Active
 //     delegation, and an assignment that is not being deleted;
-//   - the epoch rises by exactly 1, from a frozen epoch, and starts unfrozen;
-//   - a frozen epoch gets no subject, and keeps its reason and its host.
+//   - the epoch rises by exactly 1, from a released or a frozen epoch, and
+//     starts as neither;
+//   - an epoch that is released or frozen stays so and gets no subject, and
+//     keeps its reason and its host. A released one may still be frozen, as its
+//     host may be lost before it let go. A frozen one is not released.
 //
-// That the Fence of the epoch before is Complete, and is of its record, is
-// the cell's admission's to check.
+// That nothing is left of a released epoch, and that the Fence of a frozen one
+// is Complete and of its record, is the cell's admission's to check.
 //
 // Central's is a report of it, which may miss steps but not go back.
 func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) field.ErrorList {
@@ -304,8 +337,8 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 		if now.Epoch != was.Epoch+1 {
 			errs = append(errs, field.Invalid(epoch, now.Epoch, fmt.Sprintf("must be %d: a cell takes one epoch after the other", was.Epoch+1)))
 		}
-		if old.Status.Execution != nil && was.FenceReason == "" {
-			errs = append(errs, field.Forbidden(epoch, fmt.Sprintf("epoch %d is not frozen (fenceReason), so no Fence of it can be complete", was.Epoch)))
+		if old.Status.Execution != nil && was.FenceReason == "" && was.Release == nil {
+			errs = append(errs, field.Forbidden(epoch, fmt.Sprintf("epoch %d is neither released (release) nor frozen for its Fence (fenceReason)", was.Epoch)))
 		}
 		if inactive != "" {
 			errs = append(errs, field.Forbidden(epoch, inactive))
@@ -313,20 +346,28 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 		if now.FenceReason != "" {
 			errs = append(errs, field.Forbidden(why, "a new epoch starts unfrozen"))
 		}
+		if now.Release != nil {
+			errs = append(errs, field.Forbidden(p.Child("release"), "a new epoch starts unreleased"))
+		}
 		return errs
 	}
-	if was.FenceReason != "" {
-		if now.FenceReason != was.FenceReason {
-			errs = append(errs, field.Forbidden(why, "is set once, and goes only with the next epoch"))
-		}
-		if !apiequality.Semantic.DeepEqual(now.HostRef, was.HostRef) {
-			errs = append(errs, field.Forbidden(p.Child("hostRef"), "is frozen with fenceReason"))
-		}
+	if !apiequality.Semantic.DeepEqual(now.Previous, was.Previous) {
+		errs = append(errs, field.Forbidden(p.Child("previous"), "is set with the epoch"))
+	}
+	ended := was.FenceReason != "" || was.Release != nil
+	if was.FenceReason != "" && now.FenceReason != was.FenceReason {
+		errs = append(errs, field.Forbidden(why, "is set once, and goes only with the next epoch"))
+	}
+	if ended && !apiequality.Semantic.DeepEqual(now.Release, was.Release) {
+		errs = append(errs, field.Forbidden(p.Child("release"), "is set once, and goes only with the next epoch; an epoch frozen for its Fence is not released"))
+	}
+	if ended && !apiequality.Semantic.DeepEqual(now.HostRef, was.HostRef) {
+		errs = append(errs, field.Forbidden(p.Child("hostRef"), "is frozen with release and fenceReason"))
 	}
 	switch what := strings.Join(append(added, changed...), ", "); {
 	case what == "":
-	case was.FenceReason != "":
-		errs = append(errs, field.Forbidden(subjects, "is frozen with fenceReason: "+what))
+	case ended:
+		errs = append(errs, field.Forbidden(subjects, "is frozen with release and fenceReason: "+what))
 	case len(changed) > 0:
 		errs = append(errs, field.Forbidden(subjects, "a recorded subject stays as it is until it is released: "+what))
 	case inactive != "":
@@ -490,7 +531,7 @@ func validateGrantDelegationUpdate(d, oldD *EpochDelegation, ref, oldRef *GrantA
 }
 
 // cellFenceReasons are the reasons of a cell's own Fence of an execution.
-var cellFenceReasons = []FenceReason{FenceReasonHostLost, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged}
+var cellFenceReasons = []FenceReason{FenceReasonHostLost, FenceReasonMigration, FenceReasonTerminated}
 
 // validateFenceDelegation checks a Fence of a delegated Machine: central's
 // (delegatedUpToEpoch is set) covers the whole range of the assignment it

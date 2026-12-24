@@ -286,8 +286,8 @@ const (
 //
 // False with one of the reasons below, with ProviderNotReady, or with
 // Superseded (an epoch at or below one the backend held or fenced), Conflict
-// (IN_USE: an earlier holder is not released yet) or Invalid. On an
-// execution's grant the reasons of the ERI's refusals are Ready's.
+// or Invalid. On an execution's grant the reasons of the ERI's refusals are
+// Ready's.
 const (
 	ConditionDelegated = "Delegated"
 	// ReasonDelegated (True): the backend holds the delegation.
@@ -305,6 +305,11 @@ const (
 	// ReasonDelegatedToAnother: another delegation is active at the backend
 	// (DELEGATED_TO_ANOTHER); retried, as it may be revoked yet.
 	ReasonDelegatedToAnother = "DelegatedToAnother"
+	// ReasonInUse: an earlier holder of the subject is neither released nor
+	// fenced (IN_USE); retried, as it may let go yet. A cell stays at its epoch
+	// meanwhile, since the next one would meet the same holder. Also a reason of
+	// LocalRecovery.
+	ReasonInUse = "InUse"
 	// ReasonDelegatedRangeExceeded: the epoch is above the range
 	// (DELEGATED_RANGE_EXCEEDED); never retried.
 	ReasonDelegatedRangeExceeded = "DelegatedRangeExceeded"
@@ -349,8 +354,18 @@ const (
 	// ReasonWaitingForFence (False): enforcers of the epoch's Fence have not
 	// reported Enforced. The message names them.
 	ReasonWaitingForFence = "WaitingForFence"
+	// ReasonStopping (False): the Machine is to leave a host that is drained, and
+	// its guest has not stopped yet. No time ends that wait.
+	ReasonStopping = "Stopping"
+	// ReasonReleasing (False): the epoch has ended for good, and its host has
+	// not let go of everything yet. The message names what is left, and the
+	// operator's way out.
+	ReasonReleasing = "Releasing"
 	// ReasonWaitingForGrants (above, False): a volume or an interface the
 	// Machine had has no Ready grant of the assignment. The message names it.
+	// ReasonInUse (above, False): a backend has another holder of a volume or an
+	// interface at an earlier epoch. The message names it, and the operator's way
+	// out.
 )
 
 // ConditionIdentityConflict reports, on a CellIdentity, that the broker

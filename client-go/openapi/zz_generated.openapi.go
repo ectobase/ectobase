@@ -90,6 +90,8 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_DelegatedSubjects(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.EpochDelegation{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref),
+		runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref),
+		runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_ExecutionRelease(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
 		runtimev1alpha1.FenceList{}.OpenAPIModelName():                     schema_ectobase_api_runtime_v1alpha1_FenceList(ref),
@@ -3390,6 +3392,70 @@ func schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref common.ReferenceCa
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ExecutionEnd is an epoch that is over.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"endedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndedAt is when it was released, or its Fence was made.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"advancedAt": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AdvancedAt is when the epoch after it began.",
+							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"reason", "endedAt", "advancedAt"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ExecutionRelease(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ExecutionRelease is the end of an epoch by its own host, without a Fence.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reason is Migration, Terminated or BindingChanged.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"since": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"reason", "since"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_Fence(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3725,7 +3791,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set when that host is lost as a whole: reason is HostLost or CellLost, or it is Manual and the instance showed its host's loss, or was on a Lost cell whose exclusion is confirmed, when the Fence was made. Every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for a live host (any other Manual Fence, and every Migration, Terminated and BindingChanged one): fencing its addresses would cut off healthy workloads on it.",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set when that host is lost as a whole: reason is HostLost or CellLost, or it is Manual and the instance showed its host's loss, or was on a Lost cell whose exclusion is confirmed, when the Fence was made. Every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for a live host (any other Manual Fence, and every Migration and Terminated one): fencing its addresses would cut off healthy workloads on it.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -5059,7 +5125,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 				Properties: map[string]spec.Schema{
 					"epoch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Epoch is the epoch of the current execution, in the assignment's range. It only rises, and never goes: the cell moves the Machine by raising it by 1, once the epoch before is frozen (FenceReason) and the Fence of it is Complete.",
+							Description: "Epoch is the epoch of the current execution, in the assignment's range. It only rises, and never goes: the cell moves the Machine by raising it by 1, once the epoch before is over: released, with nothing left of it, or frozen (FenceReason) and its Fence Complete.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int64",
@@ -5067,13 +5133,25 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 					},
 					"hostRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostRef is the host the execution was last seen bound to: a report, as decisions read the execution's own spec.hostRef. The write that sets FenceReason takes it from there a last time, for the Fence, and freezes it.",
+							Description: "HostRef is the host the execution was last seen bound to: a report, as decisions read the execution's own spec.hostRef. The write that sets Release or FenceReason takes it from there a last time, and freezes it.",
 							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
+					"release": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Release, once set, ends the epoch for good: its execution and grants are deleted, its host lets go of them, and the next epoch begins once nothing is left. Nothing is made or bound for the epoch any more. Release, Previous, FenceReason and Subjects are on the cell's copy only.",
+							Ref:         ref(runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName()),
+						},
+					},
+					"previous": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Previous is how the epoch before this one ended, unset for the first.",
+							Ref:         ref(runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName()),
 						},
 					},
 					"fenceReason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "FenceReason, once set, freezes the epoch, and is the reason of the Fence that is then made of this record: HostLost (of HostRef), Migration, Terminated or BindingChanged. No subject is added any more and nothing is bound. It goes only with the next Epoch. FenceReason and Subjects are on the cell's copy only.",
+							Description: "FenceReason, once set, freezes the epoch, and is the reason of the Fence that is then made of this record: HostLost (of HostRef). That cuts off a host that will not let go, also after a Release. No subject is added any more and nothing is bound. It goes only with the next Epoch.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -5089,7 +5167,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName(), runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName(), runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName()},
 	}
 }
 

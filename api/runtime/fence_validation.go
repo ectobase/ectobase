@@ -68,18 +68,18 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
 	switch f.Spec.Reason {
-	case FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged:
+	case FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated:
 	default:
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
-			[]FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged}))
+			[]FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated}))
 	}
-	// A lost host is fenced at its addresses; a live one never is: a Migration,
-	// Terminated or BindingChanged Fence runs while the host is alive, and
-	// fencing its addresses would cut off healthy workloads on it. An operator
-	// may ask for either (Manual): the lifecycle controller knows which.
+	// A lost host is fenced at its addresses; a live one never is: a Migration or
+	// Terminated Fence runs while the host is alive, and fencing its addresses
+	// would cut off healthy workloads on it. An operator may ask for either
+	// (Manual): the lifecycle controller knows which.
 	if len(f.Spec.HostAddresses) > 0 {
 		switch f.Spec.Reason {
-		case FenceReasonMigration, FenceReasonTerminated, FenceReasonBindingChanged:
+		case FenceReasonMigration, FenceReasonTerminated:
 			errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "a "+string(f.Spec.Reason)+" Fence never fences its host's addresses: the host is alive"))
 		}
 	}

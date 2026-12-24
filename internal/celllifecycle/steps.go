@@ -23,6 +23,7 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
@@ -48,51 +49,61 @@ func (r *Reconciler) start(ctx context.Context, s *state) (outcome, error) {
 	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.asg.Spec.Epoch + 1, Subjects: recordOf(first)}, nil)
 }
 
-// run keeps the current execution going as the assignment wants it, or freezes
-// its epoch if it is lost or was moved away: from then on nothing is made or
+// run keeps the current execution going as the assignment wants it, or ends its
+// epoch if it is lost, over or was moved away: from then on nothing is made or
 // bound for it.
 func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	x := s.current()
-	reason, host, err := r.lost(ctx, s, x)
+	l, err := r.why(ctx, s, x)
 	if err != nil {
 		return waits, err
 	}
 	var why *metav1.Condition
 	// The last epoch of the range has none after it: only central can move
 	// the Machine then (LocalEpochsAvailable says so).
-	if reason != "" && !s.lastEpoch() {
-		if why, err = r.brake(ctx, s, reason); err != nil {
-			return waits, err
+	if l.reason != "" && !s.lastEpoch() {
+		next, wait, err := r.leave(ctx, s, l)
+		if err != nil || wait == nil {
+			return next, err
 		}
-		if why == nil {
-			return r.freeze(ctx, s, reason, host)
-		}
+		why = wait
 	}
 	if x == nil {
 		return r.createExecution(ctx, s)
 	}
 	power, after := s.asg.Spec.Power, time.Duration(0)
-	if reason == "" {
+	if l.reason == "" {
 		m, err := r.drain(ctx, s, x)
 		switch {
 		case err != nil:
 			return waits, err
 		case m.leave:
-			return r.freeze(ctx, s, runtimev1alpha1.FenceReasonMigration, x.Spec.HostRef)
+			return r.release(ctx, s, runtimev1alpha1.ExecutionMigration, x.Spec.HostRef)
 		case m.off:
 			power = runtimev1alpha1.PowerOff
 		}
 		why, after = m.why, m.after
 	}
+	if power != runtimev1alpha1.PowerOff && instance.StaysOff(x) {
+		power = runtimev1alpha1.PowerOff
+	}
+	if why == nil {
+		why = s.inUse()
+	}
+	var errs []error
 	if x.DeletionTimestamp.IsZero() {
-		if next, err := r.createGrants(ctx, s, x); err != nil || next != waits {
-			return next, err
-		}
-		if next, err := r.bind(ctx, s, x); err != nil || next != waits {
-			return next, err
-		}
-		if next, err := r.project(ctx, s, x, power); err != nil || next != waits {
-			return next, err
+		// Its power first, and none waits for the other: a power off waits for
+		// no grant, whatever state that is in.
+		for _, do := range []func() (outcome, error){
+			func() (outcome, error) { return r.project(ctx, s, x, power) },
+			func() (outcome, error) { return r.createGrants(ctx, s, x) },
+			func() (outcome, error) { return r.bind(ctx, s, x) },
+		} {
+			next, err := do()
+			errs = append(errs, err)
+			if next != waits {
+				return next, errors.Join(errs...)
+			}
 		}
 	}
 	e := s.record().DeepCopy()
@@ -104,68 +115,27 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	if next == waits {
 		next.after = after
 	}
-	return next, err
-}
-
-// lost says why the current epoch has to be left, "" if it has not, and the
-// host its Fence is made for. x is its execution, nil if that is gone.
-//
-// A lost host comes first: only then are its addresses cut off too.
-func (r *Reconciler) lost(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (runtimev1alpha1.FenceReason, *runtimev1alpha1.HostReference, error) {
-	host := s.record().HostRef
-	if x != nil {
-		host = x.Spec.HostRef
-	}
-	gone, err := r.hostLost(ctx, host)
-	switch {
-	case err != nil:
-		return "", nil, err
-	case gone:
-		return runtimev1alpha1.FenceReasonHostLost, host, nil
-	case x == nil:
-		return "", nil, nil // created again first; its grants then say BindingChanged
-	case meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
-		if reason := requestedReason(x); reason != runtimev1alpha1.FenceReasonHostLost || host != nil {
-			return reason, host, nil
-		}
-	}
-	for _, e := range entries(s.record()) {
-		if g := s.grantOf(e); g != nil && s.wanted(e) && unusable(g, x) {
-			return runtimev1alpha1.FenceReasonBindingChanged, host, nil
-		}
-	}
-	return "", nil, nil
-}
-
-// requestedReason is the Fence reason x's RecoveryRequested asks for: the cell
-// fences every epoch it leaves, also one whose host is alive.
-func requestedReason(x *runtimev1alpha1.MachineInstance) runtimev1alpha1.FenceReason {
-	switch why := lifecycle.RequestedReason(x); why {
-	case lifecycle.EndingMemoryDropped:
-		return runtimev1alpha1.FenceReasonTerminated
-	default:
-		return runtimev1alpha1.FenceReason(why)
-	}
-}
-
-// decide is what the class's recovery policy says of an epoch that is lost, for
-// whatever reason.
-func decide(s *state) lifecycle.Action {
-	return lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost)
+	return next, errors.Join(append(errs, err)...)
 }
 
 // useless are the reasons of a grant's Ready=False or Authorized=False after
-// which it never becomes usable at its epoch: its backend has another holder,
-// another binding, or a later epoch on record (M5 contracts, 8). A provider
-// says of a volume's binding on Authorized, and of all else on Ready. Behind it
-// is an execution that was created again, or a cell that was restored from a
-// backup and forgot what it had started.
+// which it never becomes usable at its epoch: its backend has another binding,
+// or a later epoch on record (M5 contracts, 8 and note 20). The epoch is then
+// released and the next one taken, never fenced. A provider says of a volume's
+// binding on Authorized, and of all else on Ready. Behind it is an execution that
+// was created again, or a cell that was restored from a backup and forgot what it
+// had started. Another holder at an earlier epoch (InUse) is none of them: see
+// inUse.
 var useless = []string{runtimev1alpha1.ReasonConflict, runtimev1alpha1.ReasonBindingConflict, runtimev1alpha1.ReasonBindingRevisionConflict,
 	runtimev1alpha1.ReasonStaleBindingRevision, runtimev1alpha1.ReasonSuperseded}
 
-// unusable: x never gets to use its grant g.
-func unusable(g *grant, x *runtimev1alpha1.MachineInstance) bool {
-	return g.owner != x.UID || g.deleting() || slices.ContainsFunc(g.conditions, func(c metav1.Condition) bool {
+// unusable: x never gets to use its grant g. One that goes since the
+// assignment's went is none: that one comes again, and the entry follows it.
+func (s *state) unusable(g *grant, e entry, x *runtimev1alpha1.MachineInstance) bool {
+	if base := s.baseOf(e); g.deleting() && base != nil && !base.deleting() {
+		return true
+	}
+	return g.owner != x.UID || slices.ContainsFunc(g.conditions, func(c metav1.Condition) bool {
 		return (c.Type == runtimev1alpha1.ConditionReady || c.Type == runtimev1alpha1.ConditionAuthorized) &&
 			c.Status == metav1.ConditionFalse && slices.Contains(useless, c.Reason)
 	})
@@ -194,15 +164,20 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 	return h, nil
 }
 
-// brake says why the cell does not leave a lost epoch now, nil if it does:
-// the class leaves it to an operator, or too many hosts are Lost. A cell in
-// which most hosts vanish at once has more likely lost its own network, and
-// what still runs there would be cut off for nothing. It lets go by itself
-// when hosts come back, or when an operator deletes those that do not.
-func (r *Reconciler) brake(ctx context.Context, s *state, reason runtimev1alpha1.FenceReason) (*metav1.Condition, error) {
-	if decide(s) == lifecycle.AwaitOperator {
+// brake says why the cell does not leave the epoch of a lost host now, nil if it
+// does: the class leaves it to an operator, or too many hosts are Lost.
+func (r *Reconciler) brake(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason) (*metav1.Condition, error) {
+	if lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost) == lifecycle.AwaitOperator {
 		return waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d is lost (%s), and the class's recovery policy is Manual", s.record().Epoch, reason), nil
 	}
+	return r.massLost(ctx, s, reason)
+}
+
+// massLost says that too many hosts are Lost for the cell to cut one off, nil if
+// not. A cell in which most hosts vanish at once has more likely lost its own
+// network, and what still runs there would be cut off for nothing. It lets go by
+// itself when hosts come back, or when an operator deletes those that do not.
+func (r *Reconciler) massLost(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason) (*metav1.Condition, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.APIReader.List(ctx, hosts); err != nil {
 		return nil, fmt.Errorf("listing the hosts: %w", err)
@@ -227,12 +202,12 @@ func waiting(reason, format string, args ...any) *metav1.Condition {
 	return &metav1.Condition{Type: runtimev1alpha1.ConditionLocalRecovery, Status: metav1.ConditionFalse, Reason: reason, Message: fmt.Sprintf(format, args...)}
 }
 
-// freeze ends the epoch: its Fence is made of the record as it stands now.
-// There is no way back, also if the host returns.
-func (r *Reconciler) freeze(ctx context.Context, s *state, reason runtimev1alpha1.FenceReason, host *runtimev1alpha1.HostReference) (outcome, error) {
+// freeze ends the epoch of host, which is lost: its Fence is made of the record
+// as it stands now. There is no way back, also if the host returns.
+func (r *Reconciler) freeze(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (outcome, error) {
 	e := s.record().DeepCopy()
-	e.FenceReason, e.HostRef = reason, host.DeepCopy()
-	ctrl.LoggerFrom(ctx).Info("leaving an epoch", "epoch", e.Epoch, "reason", reason)
+	e.FenceReason, e.HostRef = runtimev1alpha1.FenceReasonHostLost, host.DeepCopy()
+	ctrl.LoggerFrom(ctx).Info("cutting an epoch off", "epoch", e.Epoch, "reason", e.FenceReason)
 	return r.write(ctx, s, e, s.said())
 }
 
@@ -381,7 +356,7 @@ func (r *Reconciler) recover(ctx context.Context, s *state) (outcome, error) {
 	if f == nil {
 		return r.write(ctx, s, s.record().DeepCopy(), why)
 	}
-	return r.advance(ctx, s, f)
+	return r.advance(ctx, s, runtimev1alpha1.ExecutionHostLost, f.CreationTimestamp.Time, s.record().Release != nil)
 }
 
 // cutOff makes the Fence of the frozen epoch and completes it. f is the
@@ -431,44 +406,6 @@ func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceE
 	return hosteligibility.FenceAddresses(*e.HostRef, hosts.Items), nil
 }
 
-// advance raises the epoch by one, now that the Complete Fence f cut the
-// current one off. The class's recovery policy is for losses: a drain is an
-// operator's wish already.
-func (r *Reconciler) advance(ctx context.Context, s *state, f *runtimev1alpha1.Fence) (outcome, error) {
-	stay := func(why *metav1.Condition) (outcome, error) { return r.write(ctx, s, s.record().DeepCopy(), why) }
-	if f.Spec.Reason != runtimev1alpha1.FenceReasonMigration &&
-		decide(s) != lifecycle.FenceThenAdvance {
-		return stay(waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d (%s) is cut off, and the class's recovery policy leaves the next one to an operator", f.Spec.Epoch, f.Spec.Reason))
-	}
-	if s.phase() != runtimev1alpha1.DelegationPhaseActive {
-		return waits, nil
-	}
-	next, missing := s.next()
-	if missing != "" {
-		return stay(waiting(runtimev1alpha1.ReasonWaitingForGrants, "epoch %d is cut off, and the next one waits for the grant %s", f.Spec.Epoch, missing))
-	}
-	if wait := r.tooSoon(s, f); wait > 0 {
-		return outcome{after: wait}, nil
-	}
-	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.record().Epoch + 1, Subjects: recordOf(next)}, s.said())
-}
-
-// tooSoon is how long a Machine whose epochs keep getting lost waits before
-// the next one, as an undelegated one does. The Fence before f says how fast
-// that goes (clear keeps it).
-func (r *Reconciler) tooSoon(s *state, f *runtimev1alpha1.Fence) time.Duration {
-	previous := s.fenceOf(f.Spec.Epoch - 1)
-	if previous == nil {
-		return 0
-	}
-	started := f.CreationTimestamp.Time
-	if x := s.current(); x != nil {
-		started = x.CreationTimestamp.Time
-	}
-	floor, ceiling := r.backoff()
-	return time.Until(lifecycle.NextAdvance(started, f.CreationTimestamp.Time, previous.CreationTimestamp.Time, floor, ceiling))
-}
-
 // end takes the Machine down and releases what the backends hold for the
 // cell, entry by entry. The epoch is never raised any more. The copy goes
 // last, as it has the record.
@@ -477,14 +414,17 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 	if s.said() != nil && s.record() != nil {
 		return r.write(ctx, s, s.record().DeepCopy(), nil)
 	}
+	if stopping, next, err := r.stop(ctx, s, x); stopping {
+		return next, err
+	}
 	var err error
 	if len(list) > 0 && !s.frozen() {
 		var next outcome
-		if next, err = r.release(ctx, s, x); next != waits {
+		if next, err = r.complete(ctx, s, x); next != waits {
 			return next, err
 		}
 	}
-	// Whatever else goes wrong, the VM stops.
+	// Whatever else goes wrong, the VM ends.
 	if x != nil && x.DeletionTimestamp.IsZero() {
 		next, deleteErr := done(r.delete(ctx, x), "deleting the execution "+x.Name)
 		return next, errors.Join(err, deleteErr)
@@ -503,14 +443,18 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 		}
 		cut, err = f, cutErr
 	}
-	// An entry goes once the backend holds nothing of it: its provider
-	// released the grant, or the Complete Fence names it and there is no
-	// grant, which nobody can create for a frozen epoch.
+	// An entry goes once the backend holds nothing of it for the cell: its
+	// provider released the grant, or there is no grant, and nobody can create
+	// one. Then the Complete Fence of a frozen epoch names it, or it is left to
+	// the end of the delegation, by which central ends all that the cell had.
 	left := slices.DeleteFunc(slices.Clone(list), func(e entry) bool {
 		if g := s.grantOf(e); g != nil {
 			return g.released()
 		}
-		return cut != nil && fences(cut, e)
+		if s.frozen() {
+			return cut != nil && fences(cut, e)
+		}
+		return true
 	})
 	if len(left) < len(list) {
 		e := s.record().DeepCopy()
@@ -528,11 +472,13 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 	return r.drop(ctx, s.asg.DeepCopy(), runtimev1alpha1.FinalizerDelegation)
 }
 
-// release gets an epoch that is ending, and not frozen, to where its grants
+// complete gets an epoch that is ending, and not frozen, to where its grants
 // can be released: a lost host confirms nothing, so the epoch is cut off as in
 // a recovery; and a recorded subject without a grant gets one, whose release
-// ends at the backend what a create under way may still begin.
-func (r *Reconciler) release(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
+// ends at the backend what a create under way may still begin. That is not
+// possible for a released epoch, or once the copy of the assignment's grant is
+// gone.
+func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
 	host := s.record().HostRef
 	if x != nil {
 		host = x.Spec.HostRef
@@ -542,23 +488,16 @@ func (r *Reconciler) release(ctx context.Context, s *state, x *runtimev1alpha1.M
 		return waits, err
 	}
 	if gone && !s.lastEpoch() {
-		return r.freeze(ctx, s, runtimev1alpha1.FenceReasonHostLost, host)
+		return r.freeze(ctx, s, host)
 	}
-	for _, e := range entries(s.record()) {
-		if s.grantOf(e) != nil {
-			continue
-		}
-		switch {
-		case s.baseOf(e) == nil && !s.lastEpoch():
-			// The grant cannot be made any more, so a Fence ends it.
-			return r.freeze(ctx, s, runtimev1alpha1.FenceReasonBindingChanged, host)
-		case x == nil:
-			// Only to own the grant. No host takes it: its assignment ends.
-			return r.createExecution(ctx, s)
-		}
-		return r.createGrants(ctx, s, x)
+	if s.record().Release != nil || !slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil }) {
+		return waits, nil
 	}
-	return waits, nil
+	if x == nil {
+		// Only to own the grant. No host takes it: its assignment ends.
+		return r.createExecution(ctx, s)
+	}
+	return r.createGrants(ctx, s, x)
 }
 
 // clear lets go of what is not of the recorded epoch: the executions before
@@ -594,7 +533,7 @@ func (r *Reconciler) clear(ctx context.Context, s *state) (bool, error) {
 		switch {
 		case controllerutil.ContainsFinalizer(f, lifecycle.FinalizerRelease):
 			did(r.drop(ctx, f.DeepCopy(), lifecycle.FinalizerRelease))
-		case f.DeletionTimestamp.IsZero() && !s.last(f):
+		case f.DeletionTimestamp.IsZero():
 			did(done(r.delete(ctx, f), "deleting the fence "+f.Name))
 		}
 	}
@@ -619,15 +558,6 @@ func (s *state) over(f *runtimev1alpha1.Fence) bool {
 		return false
 	}
 	return f.Spec.Epoch < s.record().Epoch && s.current() != nil
-}
-
-// last: f is the latest Fence of a Machine that goes on. It stays, let go, so
-// that the next recovery sees how long ago this one was (tooSoon).
-func (s *state) last(f *runtimev1alpha1.Fence) bool {
-	return s.mine(f.Spec.AssignmentRef.UID) && !s.ending() &&
-		!slices.ContainsFunc(s.fences, func(o *runtimev1alpha1.Fence) bool {
-			return s.mine(o.Spec.AssignmentRef.UID) && o.Spec.Epoch > f.Spec.Epoch && s.over(o)
-		})
 }
 
 // delete deletes obj, this one and no later one of the name.

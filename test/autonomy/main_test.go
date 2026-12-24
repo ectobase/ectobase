@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/ectobase/ectobase/eri/eristatus"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -39,7 +41,7 @@ var _ = Describe("a delegated Machine whose host is lost while central is stoppe
 
 		By("the old epoch, at both backends")
 		Expect(first.running(ctx, Default)).To(ConsistOf(first.vm), "nobody could stop the old VM")
-		first.refused(ctx)
+		first.refused(ctx, eristatus.ReasonFenced)
 		t.note("The old VM still runs on %s. The calls that gave epoch %d its access were made again, and both backends refused them as fenced.", first.name, first.epoch)
 		central.expectUntouched()
 		t.note("Nothing listens at central's addresses, and nothing was written to its etcd since it stopped.")

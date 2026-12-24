@@ -24,10 +24,6 @@ const (
 	// on a host that is alive; its cell asked. Its host's addresses are
 	// never fenced.
 	FenceReasonTerminated FenceReason = "Terminated"
-	// FenceReasonBindingChanged: the host that runs the instance answered
-	// another binding for an attachment than the one it had bound at the
-	// epoch; its cell asked. The host is alive: its addresses are never fenced.
-	FenceReasonBindingChanged FenceReason = "BindingChanged"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.
@@ -94,7 +90,7 @@ type FenceSpec struct {
 	// off every client at them, not only the fenced holders. A NetworkRuntime
 	// gets them only if it declares eri.ectobase.dev/address-fencing. They
 	// are never set for a live host (any other Manual Fence, and every
-	// Migration, Terminated and BindingChanged one): fencing its addresses
+	// Migration and Terminated one): fencing its addresses
 	// would cut off healthy workloads on it.
 	// +optional
 	// +listType=atomic

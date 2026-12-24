@@ -32,7 +32,7 @@ func TestRefusals(t *testing.T) {
 		{err: eristatus.DelegatedRangeExceeded(9, "x"), reason: runtimev1alpha1.ReasonDelegatedRangeExceeded, final: true},
 		{err: eristatus.Fenced("x"), reason: runtimev1alpha1.ReasonSuperseded, final: true},
 		{err: eristatus.StaleEpoch("x"), reason: runtimev1alpha1.ReasonSuperseded, final: true},
-		{err: eristatus.InUse("x"), reason: runtimev1alpha1.ReasonConflict},
+		{err: eristatus.InUse("x"), reason: runtimev1alpha1.ReasonInUse},
 		{err: status.Error(codes.Unimplemented, "x"), reason: runtimev1alpha1.ReasonDelegationUnsupported},
 		{err: cellconn.ErrUnsupported, reason: runtimev1alpha1.ReasonDelegationUnsupported},
 		{err: cellconn.ErrAddress, reason: runtimev1alpha1.ReasonInvalid},

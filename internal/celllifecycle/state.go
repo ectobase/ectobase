@@ -16,6 +16,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 )
 
@@ -316,8 +317,8 @@ func (s *state) recorded(g *grant) bool {
 
 // unused: no machine of the cell's making can still use g, or it is cut off
 // at its backend. Its deletion then takes nothing from a running guest: the
-// execution it was made for is gone or no longer names it, or a Complete
-// Fence of that epoch stands.
+// execution it was made for is gone, has stopped or no longer names it, or a
+// Complete Fence of that epoch stands.
 func (s *state) unused(g *grant) bool {
 	for _, x := range s.executions {
 		if x.UID != g.owner {
@@ -328,7 +329,7 @@ func (s *state) unused(g *grant) bool {
 				return true
 			}
 		}
-		return !names(x, g.GetName())
+		return instance.GuestStopped(x) || !names(x, g.GetName())
 	}
 	return true
 }
