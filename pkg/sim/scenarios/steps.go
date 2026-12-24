@@ -310,6 +310,11 @@ func (w *world) returnHost(ctx context.Context, c *cell, h *sim.Host) error {
 	if err := h.Start(ctx); err != nil {
 		return err
 	}
+	return w.inService(ctx, c, h)
+}
+
+// inService waits until a host that runs again is in service.
+func (w *world) inService(ctx context.Context, c *cell, h *sim.Host) error {
 	return w.await(ctx, "the host "+h.Name()+" is in service again", func() error {
 		lease := &coordinationv1.Lease{}
 		if err := c.api.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.Name()}, lease); err != nil {

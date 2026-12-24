@@ -208,6 +208,12 @@ func (w *world) move(ctx context.Context, m *computev1alpha1.Machine, c *cell) e
 	if err := w.holds(ctx, m, m.Name, m.Status.Epoch); err != nil {
 		return err
 	}
+	return w.nothingOf(ctx, old, from)
+}
+
+// nothingOf waits until nothing is left of the epoch old that a Machine left, neither
+// in central nor in the cell from.
+func (w *world) nothingOf(ctx context.Context, old string, from *cell) error {
 	return w.await(ctx, "nothing is left of the epoch "+old+" that the Machine left", func() error {
 		var left []error
 		for where, api := range map[string]client.Client{"central": w.central, from.Name(): from.api} {
