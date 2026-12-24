@@ -8,8 +8,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -17,8 +21,11 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/internal/testnetwork"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -187,5 +194,87 @@ var _ = Describe("a lost host's generation", func() {
 		}).Should(Succeed())
 		network.ReleaseFence(key("web.e1"))
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+	})
+
+	// The Fence was made for a host that was alive, and says more once that is lost.
+	DescribeTable("is waited for by a Fence from before the loss, until the operator vouches for a host that was not cut off",
+		func(on func() *testnetwork.Network, cause string) {
+			backend, class := on().Backend, on().Plugin
+			backend.FailCall("Fence", "", status.Error(codes.Unavailable, "down"))
+			DeferCleanup(func() { backend.FailCall("Fence", "", nil) })
+			m := newMachineNamed("web", "small", func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = class })
+			_, err := backend.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
+				AttachmentId: "restored", Subject: &corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: "eth0"}, Epoch: 1,
+				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-a"),
+				Host: &corev1alpha1.HostIncarnation{Name: host(1), Uid: "uid-" + host(1), Generation: "one-that-core-never-learned"},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+			annotate(m, "1")
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeFalse()) }).Should(Succeed())
+
+			requestRecovery("web.e1")
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.LostHosts).To(HaveExactElements(lost(1)))
+				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty())
+			}).Should(Succeed())
+			backend.FailCall("Fence", "", nil)
+			held := func(g Gomega) {
+				e := runtimev1alpha1.EnforcerStatus(fenceOf(g, "web.e1"), class)
+				g.Expect(e).NotTo(BeNil())
+				g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
+				g.Expect(e.Message).To(ContainSubstring(cause))
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}
+			Eventually(held).Should(Succeed())
+			Consistently(held).WithTimeout(2 * time.Second).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				metav1.SetMetaDataAnnotation(&f.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off")
+				g.Expect(k8sClient.Update(ctx, f)).To(Succeed())
+			}).Should(Succeed())
+			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		},
+		Entry("as the backend has another generation on record", func() *testnetwork.Network { return byName }, "missed it"),
+		Entry("as the plugin fences by addresses alone", func() *testnetwork.Network { return network }, "names no address"),
+	)
+
+	It("is waited for also if central never learned which host it was", func() {
+		network.Backend.FailCall("Fence", "", status.Error(codes.Unavailable, "down"))
+		DeferCleanup(func() { network.Backend.FailCall("Fence", "", nil) })
+		m := newMachine("small")
+		atHome()
+		annotate(m, "1")
+		Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeFalse()) }).Should(Succeed())
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
+			WithReason(runtimev1alpha1.ReasonHostLost).WithMessage("the host is lost").WithLastTransitionTime(metav1.Now())))
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+			g.Expect(f.Spec.LostHosts).To(BeEmpty())
+		}).Should(Succeed())
+	})
+
+	It("needs no second word of the operator on a Fence that waits for the host, once the whole cell is vouched for", func() {
+		m := newMachine("small") // whose class requires host fencing
+		placeAtHome("web.e1")
+		requestRecoveryOn("web.e1", host(1))
+		Eventually(func(g Gomega) {
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
+			g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeTrue())
+		}).Should(Succeed())
+		loss := "loss-" + ns.Name
+		testenv.DeclareCellLost(ctx, k8sClient, atHome(), loss, time.Now().Add(time.Second))
+		testenv.AnnotateCell(ctx, k8sClient, atHome(), computev1alpha1.AnnotationExclusionConfirmed, loss)
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.CellLost).To(BeTrue())
+			g.Expect(f.Annotations).NotTo(HaveKey(runtimev1alpha1.AnnotationHostExclusionConfirmed))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
 	})
 })

@@ -215,7 +215,7 @@ func hostCut(f *runtimev1alpha1.Fence, plugin string, by hostFencing, missed []s
 	}
 	says = "the lost host was not cut off at the network: " + strings.Join(why, ", and ")
 	switch {
-	case f.Spec.Reason == runtimev1alpha1.FenceReasonCellLost:
+	case f.Spec.Reason == runtimev1alpha1.FenceReasonCellLost, f.Spec.CellLost:
 		says += "; the operator's confirmation of the cell's exclusion stands for it"
 	case f.Spec.HostExclusionRequired && !cellconn.ExclusionOpen(f):
 		says += "; the operator's confirmation of the host's exclusion stands for it"

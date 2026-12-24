@@ -3806,7 +3806,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set when that host is lost as a whole: reason is HostLost or CellLost, or it is Manual and the instance showed its host's loss, or was on a Lost cell whose exclusion is confirmed, when the Fence was made. Every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for a live host (any other Manual Fence): fencing its addresses would cut off healthy workloads on it.",
+							Description: "HostAddresses are the storage-network addresses (plain IPs, never CIDRs) of the host the epoch ran on, copied from its central instance's status.hostAddresses. They are set when that host is lost as a whole: reason is HostLost or CellLost, or it is Manual and the instance showed its host's loss, or was on a Lost cell whose exclusion is confirmed, when the Fence was made. Every enforcer passes them on (the ERI FenceRequest's host_addresses), so a backend that can cuts off every client at them, not only the fenced holders. A NetworkRuntime gets them only if it declares eri.ectobase.dev/address-fencing. They are never set for a live host (any other Manual Fence): fencing its addresses would cut off healthy workloads on it. Nor are they added for a host that is lost after the Fence was made: a provider with nothing but address-fencing then waits for an operator (HostExclusionRequired).",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3820,7 +3820,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 					},
 					"hostExclusionRequired": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostExclusionRequired is set when the host the epoch ran on is lost and nobody vouched for its exclusion (HostLost, and Manual for a lost host), whether or not an address of it is known. An enforcer that cannot tell that the host is cut off then does not report Enforced, until an operator confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).",
+							Description: "HostExclusionRequired is set when the host the epoch ran on is lost and nobody vouched for its exclusion (HostLost, and Manual for a lost host), whether or not an address of it is known. An enforcer that cannot tell that the host is cut off then does not report Enforced, until an operator confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed) or, with CellLost, did so for the cell. It is also set, and never taken back, once the host is lost after the Fence was made.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

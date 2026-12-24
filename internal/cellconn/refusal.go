@@ -122,10 +122,11 @@ func FenceRefusal(f *runtimev1alpha1.Fence, what string, err error) string {
 }
 
 // ExclusionOpen reports whether f waits for the exclusion of its lost host: f
-// requires it, and no operator confirmed it yet. Without evidence as its value
-// the annotation confirms nothing (M5 contracts, 12.3 and 12.4).
+// requires it, and no operator confirmed it yet, on f or for the whole cell
+// (cellLost). Without evidence as its value the annotation confirms nothing (M5
+// contracts, 12.3 and 12.4).
 func ExclusionOpen(f *runtimev1alpha1.Fence) bool {
-	return f.Spec.HostExclusionRequired && strings.TrimSpace(f.Annotations[runtimev1alpha1.AnnotationHostExclusionConfirmed]) == ""
+	return f.Spec.HostExclusionRequired && !f.Spec.CellLost && strings.TrimSpace(f.Annotations[runtimev1alpha1.AnnotationHostExclusionConfirmed]) == ""
 }
 
 // LostHosts are the hosts that f calls lost, for a provider that ends host

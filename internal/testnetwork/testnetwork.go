@@ -67,8 +67,11 @@ type Network struct {
 //
 // The networkprovider's finalizer holds every placed NetworkAttachment until
 // it withdrew it, so a suite that deletes placed grants needs it running.
-func Start(c client.Client, cfg *rest.Config, plugin string) *Network {
+func Start(c client.Client, cfg *rest.Config, plugin string, setUp ...func(*fake.NetworkRuntime)) *Network {
 	n := &Network{Plugin: plugin, Backend: fake.NewNetworkRuntime(), c: c, hooks: &hooks{plugin: plugin}, held: map[client.ObjectKey]chan struct{}{}}
+	for _, set := range setUp {
+		set(n.Backend)
+	}
 	// The plugin is registered with its own provider identity, which the
 	// networkprovider runs as (design §4.26).
 	providerCfg := testenv.RegisterNetworkPlugin(context.Background(), c, cfg, plugin, plugin)

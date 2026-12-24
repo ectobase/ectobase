@@ -298,6 +298,7 @@ func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
 	hostTwo := HostReference{Name: "host-2", UID: "h2", Generation: "y"}
 	tests := []struct {
 		name    string
+		was     func(f *Fence)
 		mutate  func(f *Fence)
 		wantErr string
 	}{
@@ -316,13 +317,18 @@ func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
 		{name: "reason changed", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }, wantErr: "spec: Forbidden"},
 		{name: "volume epoch raised", mutate: func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 4 }, wantErr: "spec: Forbidden"},
 		{name: "enforcer added", mutate: func(f *Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "other") }, wantErr: "spec: Forbidden"},
-		{name: "exclusion required", mutate: func(f *Fence) { f.Spec.HostExclusionRequired = !f.Spec.HostExclusionRequired }, wantErr: "spec: Forbidden"},
+		{name: "exclusion required", mutate: func(f *Fence) { f.Spec.HostExclusionRequired = true }},
+		{name: "exclusion required no more", was: func(f *Fence) { f.Spec.HostExclusionRequired = true }, mutate: func(f *Fence) { f.Spec.HostExclusionRequired = false }, wantErr: "spec: Forbidden"},
 		{name: "host addresses added", mutate: func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, wantErr: "spec: Forbidden"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f, was := validFence(), validFence()
 			f.Spec.LostHosts, was.Spec.LostHosts = []HostReference{hostOne}, []HostReference{hostOne}
+			if tt.was != nil {
+				tt.was(was)
+				tt.was(f)
+			}
 			tt.mutate(f)
 			errs := f.ValidateUpdate(context.Background(), was)
 			checkValidation(t, errs, errs, tt.wantErr)

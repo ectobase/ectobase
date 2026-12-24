@@ -54,7 +54,7 @@ func AwaitingHost(epoch int64, a *awaitingHost) metav1.Condition {
 func WaitsForExclusion(f *runtimev1alpha1.Fence) string {
 	const confirmed = runtimev1alpha1.AnnotationHostExclusionConfirmed
 	_, failed := Unenforced(f)
-	if !f.Spec.HostExclusionRequired || strings.TrimSpace(f.Annotations[confirmed]) != "" ||
+	if !f.Spec.HostExclusionRequired || f.Spec.CellLost || strings.TrimSpace(f.Annotations[confirmed]) != "" ||
 		!slices.ContainsFunc(failed, func(e runtimev1alpha1.FenceEnforcerStatus) bool { return strings.Contains(e.Message, confirmed) }) {
 		return ""
 	}

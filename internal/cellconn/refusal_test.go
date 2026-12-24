@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
@@ -97,6 +98,26 @@ func TestOursToFence(t *testing.T) {
 		}
 		if (cellconn.WholeInCell(f) != "") != (c.spec.DelegatedUpToEpoch != 0) {
 			t.Errorf("%s: WholeInCell %q", c.what, cellconn.WholeInCell(f))
+		}
+	}
+}
+
+// TestExclusionOpen: one word of an operator is enough, for the Fence or for the cell.
+func TestExclusionOpen(t *testing.T) {
+	confirmed := map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "powered off"}
+	for name, tc := range map[string]struct {
+		annotations map[string]string
+		spec        runtimev1alpha1.FenceSpec
+		want        bool
+	}{
+		"not required":             {},
+		"required":                 {spec: runtimev1alpha1.FenceSpec{HostExclusionRequired: true}, want: true},
+		"confirmed on the Fence":   {annotations: confirmed, spec: runtimev1alpha1.FenceSpec{HostExclusionRequired: true}},
+		"confirmed without a word": {annotations: map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: " "}, spec: runtimev1alpha1.FenceSpec{HostExclusionRequired: true}, want: true},
+		"confirmed for the cell":   {spec: runtimev1alpha1.FenceSpec{HostExclusionRequired: true, CellLost: true}},
+	} {
+		if got := cellconn.ExclusionOpen(&runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Annotations: tc.annotations}, Spec: tc.spec}); got != tc.want {
+			t.Errorf("%s: open %v, want %v", name, got, tc.want)
 		}
 	}
 }

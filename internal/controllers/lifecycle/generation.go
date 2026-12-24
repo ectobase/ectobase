@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -130,11 +131,11 @@ func (r *Reconciler) withdrawOrders(ctx context.Context, machine types.Namespace
 	return ctrl.Result{}, nil
 }
 
-// namesTooFew reports whether the cache shows a loss that the open Fence f of m does
-// not name: of a host that one of m's instances is bound to, or of its whole cell, once
-// the operator confirmed the exclusion. Whoever fences then derives f again, past the
-// cache, and has it grow.
-func (r *Reconciler) namesTooFew(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (bool, error) {
+// saysTooLittle reports whether the cache shows a loss that the open Fence f of m does
+// not tell its enforcers: of a host that an instance it covers is bound to, of one that
+// central never learned, or of the whole cell, once the operator confirmed the
+// exclusion. Whoever fences then derives f again, past the cache, and has it grow.
+func (r *Reconciler) saysTooLittle(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (bool, error) {
 	if f.Spec.CellLost {
 		return false, nil
 	}
@@ -142,43 +143,59 @@ func (r *Reconciler) namesTooFew(ctx context.Context, m *computev1alpha1.Machine
 	if err := r.List(ctx, insts, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
 		return false, fmt.Errorf("listing the instances of an open Fence's Machine: %w", err)
 	}
+	cellLost, others := false, false
 	for i := range insts.Items {
 		inst := &insts.Items[i]
+		if inst.Spec.Epoch != f.Spec.Epoch && (inst.Spec.Role == runtimev1alpha1.RoleAssignment || !CoversEpoch(m, inst.Spec.Epoch)) {
+			continue
+		}
 		cell, err := r.cellOf(ctx, inst)
 		if err != nil {
 			return false, err
 		}
-		if cell != nil && meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost) {
-			if computev1alpha1.ExclusionConfirmed(cell) {
-				return true, nil
-			}
+		ref, required := lostHost(inst, cell), false
+		switch {
+		case cell == nil || !meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost):
+			others = true
+			required = ref != nil || HostLossRequested(inst)
+		case !computev1alpha1.ExclusionConfirmed(cell):
+			others = true
 			continue // nobody there answers
+		default:
+			cellLost, ref = true, inst.Status.HostRef
 		}
-		if ref := lostHost(inst, cell); ref != nil && !slices.Contains(f.Spec.LostHosts, *ref) {
+		if ref != nil && !slices.Contains(f.Spec.LostHosts, *ref) || required && mayRequire(f) && !f.Spec.HostExclusionRequired {
 			return true, nil
 		}
 	}
-	return false, nil
+	return cellLost && !others, nil
 }
 
-// grow has the open Fence f name the hosts that were lost after it was
-// made: a provider cuts off a lost host as a whole only if the Fence names it. cut is
-// what the Fence would say of its hosts if it were made now. A Fence takes further
-// lost hosts and the loss of the whole cell, and nothing else (its validation). It
-// reports whether f changed.
+// mayRequire: the operator confirmed the exclusion for the Fence of a lost cell before
+// that was made, so it never asks for it (its validation).
+func mayRequire(f *runtimev1alpha1.Fence) bool {
+	return f.Spec.Reason != runtimev1alpha1.FenceReasonCellLost
+}
+
+// grow has the open Fence f say what was lost after it was made: a provider cuts off a
+// lost host as a whole only if the Fence names it, and waits for the host's exclusion
+// only if the Fence requires it. cut is what the Fence would say of its hosts if it were
+// made now. A Fence takes further lost hosts, the requirement and the loss of the whole
+// cell, and nothing else (its validation). It reports whether f changed.
 func (r *Reconciler) grow(ctx context.Context, f *runtimev1alpha1.Fence, cut HostCut) (bool, error) {
 	next := f.DeepCopy()
 	next.Spec.CellLost = f.Spec.CellLost || cut.CellLost
+	next.Spec.HostExclusionRequired = f.Spec.HostExclusionRequired || cut.Required && mayRequire(f)
 	for _, h := range cut.LostHosts {
 		if !slices.Contains(next.Spec.LostHosts, h) {
 			next.Spec.LostHosts = append(next.Spec.LostHosts, h)
 		}
 	}
-	if next.Spec.CellLost == f.Spec.CellLost && len(next.Spec.LostHosts) == len(f.Spec.LostHosts) {
+	if apiequality.Semantic.DeepEqual(next.Spec, f.Spec) {
 		return false, nil
 	}
 	if err := r.Update(ctx, next, client.FieldOwner(FieldManager)); err != nil && !stale(err) {
-		return false, fmt.Errorf("naming further lost hosts on the fence %s: %w", f.Name, err)
+		return false, fmt.Errorf("telling the fence %s what was lost since: %w", f.Name, err)
 	}
 	return true, nil
 }

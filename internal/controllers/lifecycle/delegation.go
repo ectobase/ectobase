@@ -303,7 +303,7 @@ func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine,
 		return endState{fence: f, uncovered: why}, nil
 	}
 	if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
-		if few, err := r.namesTooFew(ctx, m, f); err != nil || !few {
+		if few, err := r.saysTooLittle(ctx, m, f); err != nil || !few {
 			return endState{fence: f}, err
 		}
 		cut, err := r.delegationCut(ctx, m, a)

@@ -39,7 +39,7 @@ func (o *Fence) Validate(_ context.Context) field.ErrorList {
 // status update). A Fence's spec is immutable: enforcers act on what it
 // said when it was created, and a Fence that could be widened afterwards
 // could fence an epoch that is still in use. Only the lost hosts it names may
-// become more: that widens no epoch.
+// become more, and their exclusion required: that widens no epoch.
 func (o *Fence) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateFence(o)
 	prev, ok := old.(*Fence)
@@ -51,8 +51,9 @@ func (o *Fence) ValidateUpdate(_ context.Context, old kruntime.Object) field.Err
 		spec.LostHosts = hosts
 	}
 	spec.CellLost = spec.CellLost && prev.Spec.CellLost
+	spec.HostExclusionRequired = spec.HostExclusionRequired && prev.Spec.HostExclusionRequired
 	if !apiequality.Semantic.DeepEqual(spec, prev.Spec) {
-		errs = append(errs, field.Forbidden(field.NewPath("spec"), "a Fence's spec is immutable, but that lostHosts may take further hosts at its end, and cellLost may be set"))
+		errs = append(errs, field.Forbidden(field.NewPath("spec"), "a Fence's spec is immutable, but that lostHosts may take further hosts at its end, and hostExclusionRequired and cellLost may be set"))
 	}
 	return errs
 }

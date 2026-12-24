@@ -59,13 +59,17 @@ type FenceSpecApplyConfiguration struct {
 	// off every client at them, not only the fenced holders. A NetworkRuntime
 	// gets them only if it declares eri.ectobase.dev/address-fencing. They
 	// are never set for a live host (any other Manual Fence): fencing its
-	// addresses would cut off healthy workloads on it.
+	// addresses would cut off healthy workloads on it. Nor are they added for a
+	// host that is lost after the Fence was made: a provider with nothing but
+	// address-fencing then waits for an operator (HostExclusionRequired).
 	HostAddresses []string `json:"hostAddresses,omitempty"`
 	// HostExclusionRequired is set when the host the epoch ran on is lost and
 	// nobody vouched for its exclusion (HostLost, and Manual for a lost host),
 	// whether or not an address of it is known. An enforcer that cannot tell
 	// that the host is cut off then does not report Enforced, until an operator
-	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
+	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed) or, with
+	// CellLost, did so for the cell. It is also set, and never taken back, once the
+	// host is lost after the Fence was made.
 	HostExclusionRequired *bool `json:"hostExclusionRequired,omitempty"`
 	// LostHosts are hosts that the fenced epochs ran on and that are lost as a
 	// whole, each with the generation of the binding. A provider that ends host

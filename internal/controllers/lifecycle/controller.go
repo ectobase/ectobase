@@ -322,7 +322,7 @@ func (r *Reconciler) awaitHost(ctx context.Context, m *computev1alpha1.Machine, 
 func (r *Reconciler) enforced(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (*runtimev1alpha1.Fence, ctrl.Result, error) {
 	if !Complete(f) {
 		if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
-			if few, err := r.namesTooFew(ctx, m, f); err != nil {
+			if few, err := r.saysTooLittle(ctx, m, f); err != nil {
 				return nil, ctrl.Result{}, err
 			} else if !few {
 				res, err := r.showEnd(ctx, m, Fencing(f))
