@@ -80,8 +80,9 @@ var _ = Describe("hostwatch", func() {
 	// newCopy creates an instance copy named name bound to host, held by the
 	// computelet's finalizer. Each copy is of its own Machine (m-<name>):
 	// two copies of a Machine never share a host. Its interface eth0 takes
-	// its slot once its grant copy exists (newGrantCopies).
-	newCopy := func(name, host string) *runtimev1alpha1.MachineInstance {
+	// its slot once its grant copy exists (newGrantCopies). It is bound to an
+	// incarnation that is gone, unless uid names one.
+	newCopy := func(name, host string, uid ...types.UID) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Labels: map[string]string{runtimev1alpha1.LabelHost: host}},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
@@ -89,7 +90,7 @@ var _ = Describe("hostwatch", func() {
 				Epoch:      1,
 				Role:       runtimev1alpha1.RoleActive,
 				Class:      runtimev1alpha1.InstanceClass{Name: "small"},
-				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: "host-uid", Generation: "x"},
+				HostRef:    &runtimev1alpha1.HostReference{Name: host, UID: append(uid, "host-uid")[0], Generation: "x"},
 				Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: name + ".eth0"}},
 			},
 		}
@@ -213,29 +214,121 @@ var _ = Describe("hostwatch", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	It("keeps a returning host Lost until an operator clears it", func() {
+	// hostOf is the Host h, and markerOf what its Lease in namespace is marked with.
+	hostOf := func(g Gomega, h string) *runtimev1alpha1.Host {
+		host := &runtimev1alpha1.Host{}
+		g.Expect(pool.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
+		return host
+	}
+	markerOf := func(g Gomega, namespace, h string) string {
+		lease := &coordinationv1.Lease{}
+		g.Expect(pool.Get(ctx, client.ObjectKey{Namespace: namespace, Name: h}, lease)).To(Succeed())
+		return lease.Annotations[runtimev1alpha1.AnnotationLost]
+	}
+	// says has h's computelet write its generation and the loss it has returned from.
+	says := func(h, generation, returnedFrom string) {
+		GinkgoHelper()
+		status := runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName(generation).WithBootID("boot-1"))
+		if returnedFrom != "" {
+			status.WithReturnedFrom(returnedFrom)
+		}
+		Expect(pool.Status().Apply(ctx, runtimeac.Host(h).WithStatus(status), client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
+	}
+
+	// M5 contracts, 13.17.11.
+	It("takes the loss of a host back once the host has returned from that very loss, and with it its own recovery requests", func() {
 		h := newHost("d")
+		says(h, "x", "")
+		renew(h, 10*time.Second, 5)
+		uid := hostOf(Default, h).UID
+		mine := newCopy("mine", h, uid)
+		Eventually(func(g Gomega) {
+			g.Expect(isLost(g, h)).To(BeTrue())
+			c, _ := recoveryOf(g, mine.Name)
+			g.Expect(c).To(HaveValue(HaveField("Reason", runtimev1alpha1.ReasonHostLost)))
+		}).Should(Succeed())
+		before := hostOf(Default, h)
+		Expect(before.Status.LostAt).NotTo(BeNil())
+
+		stays := func(why string) {
+			GinkgoHelper()
+			Consistently(func(g Gomega) {
+				g.Expect(isLost(g, h)).To(BeTrue())
+				g.Expect(markerOf(g, runtimev1alpha1.DefaultHostLeaseNamespace, h)).NotTo(BeEmpty())
+			}).WithTimeout(grace).Should(Succeed(), why)
+		}
+		renew(h, 0, 40)
+		stays("a renewed Lease alone says nothing")
+		says(h, "x", hostlease.Marker(testenv.HostLeaseHolder(ctx, pool, h), "1"))
+		stays("the echo of another loss")
+
+		says(h, "x", markerOf(Default, runtimev1alpha1.DefaultHostLeaseNamespace, h))
+		Eventually(func(g Gomega) {
+			g.Expect(isLost(g, h)).To(BeFalse())
+			g.Expect(markerOf(g, runtimev1alpha1.DefaultHostLeaseNamespace, h)).To(BeEmpty())
+			c, _ := recoveryOf(g, mine.Name)
+			g.Expect(c).To(BeNil())
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			after := hostOf(g, h)
+			g.Expect(isLost(g, h)).To(BeFalse())
+			g.Expect(after.Status.LostAt).To(Equal(before.Status.LostAt))
+			g.Expect(after.Status.QuarantineUntil).To(Equal(before.Status.QuarantineUntil), "the quarantine stays")
+		}).WithTimeout(2 * grace).Should(Succeed())
+	})
+
+	It("keeps a host Lost whose generation has ended until it has another one", func() {
+		h := newHost("ended")
+		says(h, "x", "")
 		renew(h, 10*time.Second, 5)
 		Eventually(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).Should(Succeed())
-		var lostAt *metav1.Time
-		Eventually(func(g Gomega) { lostAt = lostAtOf(g, h); g.Expect(lostAt).NotTo(BeNil()) }).Should(Succeed())
-
-		renew(h, 0, 40)
-		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(2 * grace).Should(Succeed())
-
-		By("removing the Lease's lost marker, then clearing Lost, as an operator once the Lease is live")
-		// The marker is the decision (design §4.21): while it names the
-		// incarnation, the hostwatch declares it Lost again.
-		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h}}
-		Expect(pool.Patch(ctx, lease, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`)))).To(Succeed())
-		clear := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
-			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
-			WithMessage("back in service").WithLastTransitionTime(metav1.Now())))
-		Expect(pool.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
-		Consistently(func(g Gomega) {
+		ended := hostOf(Default, h)
+		ended.Status.EndedHostGeneration = "x"
+		Expect(pool.Status().Update(ctx, ended)).To(Succeed())
+		marker := markerOf(Default, runtimev1alpha1.DefaultHostLeaseNamespace, h)
+		says(h, "x", marker)
+		Consistently(func(g Gomega) { g.Expect(isLost(g, h)).To(BeTrue()) }).WithTimeout(grace).Should(Succeed())
+		says(h, "y", marker)
+		Eventually(func(g Gomega) {
 			g.Expect(isLost(g, h)).To(BeFalse())
-			g.Expect(lostAtOf(g, h)).To(Equal(lostAt), "clearing Lost keeps when it was declared, for the quarantine")
-		}).WithTimeout(2 * grace).Should(Succeed())
+			g.Expect(markerOf(g, runtimev1alpha1.DefaultHostLeaseNamespace, h)).To(BeEmpty())
+		}).Should(Succeed())
+	})
+
+	// The Lease shows the renewal from before the loss still. The model has no time
+	// (models/tla, HostLost), so this spec has a clock of its own.
+	It("gives a host that has returned a whole Lease duration and grace for its next renewal", func() {
+		h := newHost("clock")
+		says(h, "x", "")
+		renewIn(frozenLeases, h, 0, 5)
+		now := time.Now()
+		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
+		look := func() ctrl.Result {
+			GinkgoHelper()
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
+		look()
+		now = now.Add(65 * time.Second)
+		look()
+		Expect(isLost(Default, h)).To(BeTrue())
+
+		says(h, "x", markerOf(Default, frozenLeases, h))
+		look()
+		Expect(isLost(Default, h)).To(BeFalse())
+		Expect(markerOf(Default, frozenLeases, h)).NotTo(BeEmpty(), "Lost goes off the Host first")
+		look()
+		Expect(isLost(Default, h)).To(BeFalse(), "the marker of a loss that is over is not completed into a new one")
+		Expect(markerOf(Default, frozenLeases, h)).To(BeEmpty())
+
+		Expect(look().RequeueAfter).To(Equal(65 * time.Second))
+		now = now.Add(64 * time.Second)
+		look()
+		Expect(isLost(Default, h)).To(BeFalse())
+		now = now.Add(time.Second)
+		look()
+		Expect(isLost(Default, h)).To(BeTrue(), "and it is lost again if it does not renew")
 	})
 
 	// recreate deletes Host h and creates it anew under the same name, at

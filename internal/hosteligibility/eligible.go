@@ -99,16 +99,15 @@ func Ended(inst *runtimev1alpha1.MachineInstance, ref runtimev1alpha1.HostRefere
 	return inst.Status.EndedHostGeneration != "" && inst.Status.EndedHostGeneration == ref.Generation
 }
 
-// Lost reports whether the hostwatch declared h lost (Lost=True). A Lost
-// host stays out until an operator clears its condition, even once its
-// Lease is live again: its instances may have moved on.
+// Lost reports whether the hostwatch declared h lost (Lost=True), and h has not
+// returned since.
 func Lost(h *runtimev1alpha1.Host) bool {
 	return meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost)
 }
 
 // Quarantined reports whether h is in quarantine at now: before
-// QuarantineEnd. A host in quarantine binds nothing, even once an operator
-// cleared Lost and it is Ready again: fencing its storage addresses (a lost
+// QuarantineEnd. A host in quarantine binds nothing, even once it has returned
+// and is Ready again: fencing its storage addresses (a lost
 // host's Fence) may have blocklisted them for that long, and unfencing does
 // not lift that.
 func Quarantined(h *runtimev1alpha1.Host, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {

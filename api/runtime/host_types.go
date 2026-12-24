@@ -27,6 +27,9 @@ type HostStatus struct {
 	// EndedHostGeneration is a generation of the host that is over although
 	// the host may still have worked under it, written by the hostwatch.
 	EndedHostGeneration string
+	// ReturnedFrom is the loss that the host has returned from, written by its
+	// computelet: the lost marker of its Lease.
+	ReturnedFrom string
 	// Addresses are the host's storage-network addresses, each a plain IP,
 	// never a CIDR, written by its computelet.
 	Addresses []string

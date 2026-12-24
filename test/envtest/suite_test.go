@@ -37,12 +37,9 @@ import (
 	"google.golang.org/grpc/status"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -53,7 +50,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -397,16 +393,7 @@ func (h *fakeHost) start() {
 		// ending is a failure, not a loop.
 		for range 10 {
 			err := pl.Start(pctx)
-			if errors.Is(err, computelet.ErrHostLost) && pctx.Err() == nil {
-				// The incarnation was declared lost (design §4.21): every
-				// session of it ends until an operator removes the Lease's
-				// lost marker (returnToService). A supervisor restarts it
-				// with a backoff; here the next session waits for the
-				// marker to go.
-				if !h.waitUnmarked(pctx) {
-					return
-				}
-			} else if !errors.Is(err, computelet.ErrHostReplaced) || pctx.Err() != nil {
+			if !errors.Is(err, computelet.ErrHostReplaced) || pctx.Err() != nil {
 				Expect(err).To(Succeed())
 				return
 			}
@@ -421,35 +408,18 @@ func (h *fakeHost) start() {
 	}
 }
 
-// returnToService runs h's computelet again and, as an operator would, puts its
-// Host back in service: once its Lease is live, a Lost condition the
-// hostwatch set while the computelet was away is cleared. A hostwatch pass that
-// saw the expired Lease may still land after the first clear, so the host
-// must stay in service for a whole grace period. A host that was Lost keeps
-// when (status.lostAt), and binds nothing until its quarantine ended: this
-// waits for that too.
+// returnToService runs h's computelet again, and waits until its Host takes
+// instances again: its Lease live, a loss declared while the computelet was away
+// taken back by the hostwatch as the host has returned, and its quarantine over.
 func (h *fakeHost) returnToService() {
 	ctx := context.Background()
-	// The hostwatch's decision is on the Lease (design §4.21): while the
-	// lost marker names the incarnation, the cell refuses its renewals and
-	// the hostwatch declares it Lost again. The operator removes it first.
-	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}}
-	err := h.client.Patch(ctx, lease, client.RawPatch(types.MergePatchType,
-		[]byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`)))
-	Expect(client.IgnoreNotFound(err)).To(Succeed())
 	h.start()
 	Eventually(func(g Gomega) {
 		lease := &coordinationv1.Lease{}
 		g.Expect(h.client.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+		g.Expect(lease.Annotations).NotTo(HaveKey(runtimev1alpha1.AnnotationLost))
 		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
-	}).Should(Succeed())
-	Eventually(func(g Gomega) {
-		if hostLost(g, h) {
-			clear := runtimeac.Host(h.name).WithStatus(runtimeac.HostStatus().WithConditions(returned()))
-			g.Expect(h.client.Status().Apply(ctx, clear, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
-		}
-		g.Consistently(func(g Gomega) { g.Expect(hostLost(g, h)).To(BeFalse()) }).
-			WithTimeout(hostGrace + time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
+		g.Expect(hostLost(g, h)).To(BeFalse())
 	}).WithTimeout(30 * time.Second).Should(Succeed())
 	Eventually(func(g Gomega) {
 		host := &runtimev1alpha1.Host{}
@@ -463,13 +433,6 @@ func hostLost(g Gomega, h *fakeHost) bool {
 	host := &runtimev1alpha1.Host{}
 	g.Expect(h.client.Get(context.Background(), client.ObjectKey{Name: h.name}, host)).To(Succeed())
 	return hosteligibility.Lost(host)
-}
-
-// returned is the Lost=False an operator applies to put a host or cell back
-// in service.
-func returned() *metav1ac.ConditionApplyConfiguration {
-	return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).
-		WithReason("Returned").WithMessage("an operator put it back in service").WithLastTransitionTime(metav1.Now())
 }
 
 // stagings maps each attachment id a host's VolumePlugin staged to the volume
@@ -548,23 +511,6 @@ func expectRoute(m *computev1alpha1.Machine, epoch int64) {
 			g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Binding: string(h.network.Binding(string(na.UID)))}), iface.Name)
 		}
 	}).Should(Succeed())
-}
-
-// waitUnmarked waits until h's Lease carries no lost marker (design §4.21),
-// as an operator's returnToService leaves it: false if ctx ended first.
-func (h *fakeHost) waitUnmarked(ctx context.Context) bool {
-	for {
-		lease := &coordinationv1.Lease{}
-		err := h.client.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)
-		if apierrors.IsNotFound(err) || (err == nil && lease.Annotations[runtimev1alpha1.AnnotationLost] == "") {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
 }
 
 // timedConn is a host's ERI connection that, while a spec records calls

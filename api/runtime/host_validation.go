@@ -181,8 +181,11 @@ func validateVolumePlugins(plugins []VolumePlugin, p *field.Path) field.ErrorLis
 	return errs
 }
 
-// validateHostGeneration checks the form of a host's generation, and of the one
-// that ended.
+// maxReturnedFrom bounds a Lease's lost marker: two UIDs and a resourceVersion.
+const maxReturnedFrom = 256
+
+// validateHostGeneration checks the form of a host's generation, of the one that
+// ended, and of the loss it has returned from.
 func validateHostGeneration(s *HostStatus) field.ErrorList {
 	var errs field.ErrorList
 	p := field.NewPath("status")
@@ -191,6 +194,9 @@ func validateHostGeneration(s *HostStatus) field.ErrorList {
 		if g.BootID == "" {
 			errs = append(errs, field.Required(p.Child("hostGeneration", "bootID"), "a generation is of one boot"))
 		}
+	}
+	if len(s.ReturnedFrom) > maxReturnedFrom {
+		errs = append(errs, field.TooLong(p.Child("returnedFrom"), "", maxReturnedFrom))
 	}
 	if s.EndedHostGeneration != "" {
 		errs = append(errs, validateGenerationName(s.EndedHostGeneration, p.Child("endedHostGeneration"))...)

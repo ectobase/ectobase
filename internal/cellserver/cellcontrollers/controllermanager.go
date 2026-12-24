@@ -121,7 +121,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		return managerFence(a, old, cur)
 	case *coordinationv1.Lease:
 		if cur.Namespace == p.o.HostLeaseNamespace {
-			return p.markLost(a, cur)
+			return p.markLost(ctx, a, cur)
 		}
 		return lease(policy.GroupCellControllerManager, a, cur)
 	}
@@ -131,8 +131,8 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 // hostLoss: a Host's Lost and Drained conditions, its lostAt and its
 // quarantineUntil (the quarantine end stamped when it was declared Lost),
 // forward only: it may declare a Host Lost (Lost=True, lostAt,
-// quarantineUntil), never clear Lost (a cell admin's alone: putting a host
-// back in service is the operator's), never move lostAt earlier and never
+// quarantineUntil), and clear a Lost that it declared once the host has
+// returned (lostRevalidated), but never move lostAt earlier and never
 // lower or clear quarantineUntil (a later declaration under a shorter
 // quarantine keeps the earlier end, cell-controllers spec §6.3).
 //
@@ -144,8 +144,13 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 	}
 	o := meta.FindStatusCondition(old.Status.Conditions, runtimev1alpha1.ConditionLost)
 	c := meta.FindStatusCondition(cur.Status.Conditions, runtimev1alpha1.ConditionLost)
-	if !apiequality.Semantic.DeepEqual(o, c) && (c == nil || c.Status != metav1.ConditionTrue) {
-		return errors.New("the cell controller manager declares a Host Lost and never clears it: a cell admin puts a host back in service")
+	if !apiequality.Semantic.DeepEqual(o, c) {
+		switch {
+		case c == nil:
+			return errors.New("the cell controller manager never removes a Host's Lost condition")
+		case c.Status != metav1.ConditionTrue && (o == nil || o.Status != metav1.ConditionTrue || o.Reason != runtimev1alpha1.ReasonLeaseExpired):
+			return errors.New("the cell controller manager clears only a Lost that it declared (LeaseExpired)")
+		}
 	}
 	if earlier(cur.Status.LostAt, old.Status.LostAt) {
 		return errors.New("the cell controller manager never moves a Host's lostAt earlier, nor clears it")
@@ -215,7 +220,8 @@ func earlier(cur, old *metav1.Time) bool {
 // for the host to let go, or a False the hypervisor wrote to hold recovery
 // back) or re-stamp HostLost at a new generation,
 // and only for a copy whose stored spec.hostRef names a Host that is gone
-// or Lost, read afresh (Options.Host); it never clears the request or turns
+// or Lost, read afresh (Options.Host); it takes its own request
+// back only once that Host is not Lost any more, and never turns
 // HostLost into anything else. A HostLost request only adds fencing, so a
 // Lost the controller manager asserted itself releases nothing. A
 // MigrationRequested of another reason is neither overwritten nor cleared
@@ -224,7 +230,7 @@ func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.Mach
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
 	}
-	upgrade, err := hostLostRequest(old, cur)
+	upgraded, withdrawn, err := hostLostRequest(old, cur)
 	if err != nil {
 		return err
 	}
@@ -244,7 +250,7 @@ func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.Mach
 	if err := p.endAnswer(ctx, old, cur, old.Spec.HostRef); err != nil {
 		return err
 	}
-	if !upgrade {
+	if !upgraded && !withdrawn {
 		return nil
 	}
 	if old.Spec.HostRef == nil {
@@ -255,25 +261,32 @@ func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.Mach
 	if err != nil {
 		return err
 	}
-	if h != nil && h.UID == ref.UID && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
+	works := h != nil && h.UID == ref.UID && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost)
+	if withdrawn && !works {
+		return fmt.Errorf("the cell controller manager takes back a recovery request (HostLost) only of a copy whose Host incarnation is there and not Lost: host %s is Lost or not %s any more", ref.Name, ref.UID)
+	}
+	if upgraded && works {
 		return fmt.Errorf("the cell controller manager requests recovery (HostLost) only of a copy whose Host incarnation is gone or Lost: host %s is still %s and not Lost", ref.Name, ref.UID)
 	}
 	return nil
 }
 
 // hostLostRequest: RecoveryRequested is unchanged (false), or set to
-// True/HostLost (true) over whatever was there; anything else is refused.
-func hostLostRequest(old, cur *runtimeapi.MachineInstance) (bool, error) {
+// True/HostLost (true) over whatever was there, or its own request is taken
+// back whole (withdrawn); anything else is refused.
+func hostLostRequest(old, cur *runtimeapi.MachineInstance) (upgraded, withdrawn bool, err error) {
 	o := meta.FindStatusCondition(old.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
 	c := meta.FindStatusCondition(cur.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
 	switch {
 	case apiequality.Semantic.DeepEqual(o, c):
-		return false, nil
+		return false, false, nil
+	case c == nil && o.Status == metav1.ConditionTrue && o.Reason == runtimev1alpha1.ReasonHostLost:
+		return false, true, nil
 	case c == nil || c.Status != metav1.ConditionTrue || c.Reason != runtimev1alpha1.ReasonHostLost:
-		return false, fmt.Errorf("the cell controller manager sets %s only to True with reason %s, and never clears it",
+		return false, false, fmt.Errorf("the cell controller manager sets %s only to True with reason %s, and takes back only that",
 			runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost)
 	}
-	return true, nil
+	return true, false, nil
 }
 
 // ownReason: condition typ changes only with reason, and a condition of
@@ -367,18 +380,34 @@ func declaresLost(old, cur *runtimeapi.Host) bool {
 // ran anything of this incarnation); the write's UID precondition keeps
 // the declaration off a recreated Host. A Host already Lost is not declared
 // again. A Lease that cannot be read refuses (fail closed).
+//
+// Lost is cleared by the same read, in the order of models/tla, HostLost (M5
+// contracts, 13.17.11): while the Lease still carries the marker, once the Host
+// shows that very marker as the loss it has returned from, and only if its present
+// generation has not ended. A loss that the host has returned from already is not
+// declared, though its marker is still there.
 func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host) error {
-	if !declaresLost(old, cur) {
+	clears := declaresLost(cur, old)
+	if !declaresLost(old, cur) && !clears {
 		return nil
 	}
 	if p.o.Lease == nil {
-		return errors.New("the cell cannot read host Leases: no Host is declared Lost")
+		return errors.New("the cell cannot read host Leases: no Host is declared Lost, and no Lost cleared")
 	}
 	l, err := p.o.Lease(ctx, p.o.HostLeaseNamespace, cur.Name)
 	if err != nil {
 		return refusal.ReadFailed("the Lease of host "+cur.Name, err)
 	}
+	returned := hostlease.Returned(old.UID, old.Status.ReturnedFrom, l)
 	switch {
+	case clears && !returned:
+		return fmt.Errorf("host %s has not returned from the loss that its Lease is marked with: Lost stays", cur.Name)
+	case clears && old.Status.HostGeneration != nil && old.Status.EndedHostGeneration == old.Status.HostGeneration.Name:
+		return fmt.Errorf("host %s has not taken another generation since %s ended: Lost stays", cur.Name, old.Status.EndedHostGeneration)
+	case clears:
+		return nil
+	case returned:
+		return fmt.Errorf("host %s has returned from the loss that its Lease is marked with: it is not declared Lost for it again", cur.Name)
 	case l == nil || hostlease.Of(cur.UID, l) == nil:
 		return fmt.Errorf("host %s has no Lease of its incarnation %s: it is not declared Lost", cur.Name, cur.UID)
 	case !hostlease.MarkedLost(cur.UID, l):
@@ -399,10 +428,12 @@ func (p *Plugin) lostRevalidated(ctx context.Context, old, cur *runtimeapi.Host)
 // carried. A renewal that commits first moves the resourceVersion, and the
 // marker is refused. The Lease must be held by a well-formed incarnation
 // and session that carries no marker for that incarnation yet: the cell
-// controller manager never removes or moves the marker of the holder's
-// incarnation (a cell admin removes it); one naming another incarnation
-// (gone) is replaced.
-func (p *Plugin) markLost(a admission.Attributes, cur *coordinationv1.Lease) error {
+// controller manager never moves the marker of the holder's incarnation; one
+// naming another incarnation (gone) is replaced.
+//
+// It removes that marker, and nothing else, once the Host, read now, is not Lost
+// and has returned from that very loss: Lost goes first (M5 contracts, 13.17.11).
+func (p *Plugin) markLost(ctx context.Context, a admission.Attributes, cur *coordinationv1.Lease) error {
 	old, _ := a.GetOldObject().(*coordinationv1.Lease)
 	switch {
 	case a.GetOperation() != admission.Update || old == nil || a.GetSubresource() != "":
@@ -412,7 +443,19 @@ func (p *Plugin) markLost(a admission.Attributes, cur *coordinationv1.Lease) err
 	}
 	holder := *old.Spec.HolderIdentity
 	uid, _, ok := hostlease.Parse(holder)
+	_, stays := cur.Annotations[runtimev1alpha1.AnnotationLost]
 	switch {
+	case !stays && hostlease.Marked(old) == uid && uid != "":
+		h, err := p.host(ctx, old.Name, "the removal of its Lease's lost marker")
+		if err != nil {
+			return err
+		}
+		if h == nil || meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) || !hostlease.Returned(h.UID, h.Status.ReturnedFrom, old) {
+			return fmt.Errorf("lease %s keeps its lost marker until its Host has returned from that loss and is not Lost", old.Name)
+		}
+		want := old.DeepCopy()
+		delete(want.Annotations, runtimev1alpha1.AnnotationLost)
+		return same(want, cur, "the cell controller manager only removes the lost marker ("+runtimev1alpha1.AnnotationLost+") from the Lease of a host that has returned")
 	case !ok:
 		return fmt.Errorf("lease %s is held by %q, no incarnation and session: nothing to mark lost", old.Name, holder)
 	case hostlease.Marked(old) == uid:

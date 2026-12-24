@@ -189,9 +189,10 @@ const AnnotationJournal = "runtime.ectobase.dev/journal"
 // Lease, and exactly one of them wins. The cell then refuses every write
 // of that incarnation's computelet to the Lease, and admits the Host's
 // Lost only while its Lease carries the marker. No host sets, changes or
-// removes it; a cell admin removes it (or deletes the Lease) to put the
-// same incarnation back in service, and a new incarnation's holder leaves
-// it naming an incarnation that is gone.
+// removes it. A host that has returned repeats it on its Host
+// (status.returnedFrom), and the cell controller manager removes it once Lost
+// is off the Host (M5 contracts, 13.17.11). A new incarnation's holder leaves it
+// naming an incarnation that is gone.
 const AnnotationLost = "runtime.ectobase.dev/lost"
 
 // ProviderNamespace is central's namespace of provider identities: a

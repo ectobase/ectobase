@@ -97,7 +97,7 @@ func (r *instanceReconciler) readAuthority(ctx context.Context, inst *runtimev1a
 // both of the host's current incarnation and the entry matches inst's
 // demand (design §4.8, "The check"): the record's hostUID is the Host's
 // current UID and inst's recorded one, inst is bound under the host's present
-// generation, the record has an entry for inst's
+// generation, the host is not Lost, the record has an entry for inst's
 // UID and epoch, Reserved or Bound, and the entry's Machine and resources
 // are inst's. Otherwise it returns nil and why.
 func (a allocation) entryOf(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.AllocationEntry, string) {
@@ -107,6 +107,8 @@ func (a allocation) entryOf(inst *runtimev1alpha1.MachineInstance) (*runtimev1al
 		return nil, "the host has no current incarnation"
 	case inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != a.hostUID:
 		return nil, fmt.Sprintf("the instance is recorded with another incarnation of the host than %s", a.hostUID)
+	case hosteligibility.Lost(a.host):
+		return nil, "the host is declared lost, and has not returned yet"
 	case hosteligibility.Over(a.host, *inst.Spec.HostRef):
 		return nil, fmt.Sprintf("the instance is bound under generation %s of the host, which is over", inst.Spec.HostRef.Generation)
 	case rec == nil:

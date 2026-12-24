@@ -260,15 +260,33 @@ on the Lease itself, the annotation `runtime.ectobase.dev/lost`
 (`<hostUID>/<sessionUID>@<resourceVersion>`), by an update conditional on
 the resourceVersion it read: a renewal and the decision are writes of the
 same key, so exactly one of them wins. Once the marker is on the Lease the
-cell-apiserver refuses every renewal of that incarnation (the computelet
-ends its session), and it admits the Host's Lost only while the Lease
+cell-apiserver refuses every renewal of that incarnation until the host
+has returned (below), and it admits the Host's Lost only while the Lease
 carries the marker. A host whose clock runs fast or slow is therefore
 declared Lost exactly when it stops renewing for the Lease duration plus
 the grace period, a host whose renewal commits first is never declared
 Lost, and a host that never renewed a Lease of its incarnation is never
-declared Lost. To put the same incarnation back in service, a cell admin
-removes the marker (or deletes the Lease), then clears Lost. A host
-declared Lost has the end of its quarantine stamped
+declared Lost.
+
+A host that comes back is put back in service by itself. Its computelet
+finds its renewal refused and repeats the marker on its Host
+(`status.returnedFrom`). If the generation that it worked under has ended
+meanwhile (`status.endedHostGeneration`), it first ends its machines and
+lets go of its volumes and interfaces, and then takes another generation; a
+host that restarted takes another one at once. The hostwatch then sets
+Lost=False/`HostReturned`, takes the marker off the Lease and withdraws the
+recovery requests it made for that loss. Do not remove the marker or clear
+Lost by hand: the hostwatch clears Lost only while the marker is there, so
+without it Lost stays until you clear that too. A drain, a quarantine and
+a Lost with another reason than `LeaseExpired` stay until whoever set them
+takes them back.
+
+A returned host whose Lost stays still has something of the ended
+generation. Its computelet logs what (`takes another one once it let go of
+everything`). A machine or an attachment that no instance explains is one
+that you have to end yourself.
+
+A host declared Lost has the end of its quarantine stamped
 (`status.quarantineUntil`, lostAt plus the quarantine then in force); it
 stays in quarantine until the later of that and lostAt plus the quarantine
 now in force, so shortening the quarantine never shortens the protection
@@ -1276,8 +1294,7 @@ The instance is placed on its own once a report changes for the better, or
 once the pool is registered and its provider has assessed the hosts. Running
 instances are never disturbed. When a provider is out on every host of a
 cell, central can refuse the cell without naming that provider; the
-reports show it (`kubectl get hostproviderstatuses`). Lost-host readmission
-stays manual wherever storage eligibility cannot be established.
+reports show it (`kubectl get hostproviderstatuses`).
 
 Central projects, on each ComputeCell's `status.providers`, the providers
 that apply to the cell (reachable VolumePools, the network plugins of its profiles, the providers of its grants and of the Fences of its instances);

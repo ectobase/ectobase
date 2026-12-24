@@ -21,14 +21,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -113,26 +111,18 @@ func (h *host) lose() {
 	}
 }
 
-// back is what an operator does with a lost host: they take its loss back and
-// start it again. It returns once the host takes Machines and has cleaned up
-// what it still ran.
+// back starts a lost host again. It returns once the host takes Machines: it has
+// let go of what it still ran, and the cell has taken the loss back.
 func (h *host) back(ctx context.Context) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) { g.Expect(h.lost(ctx, g)).To(BeTrue()) }).WithTimeout(recoveryTimeout).Should(Succeed(), "a host is taken back once it was lost")
-	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}}
-	Expect(admin.Patch(ctx, lease, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`)))).To(Succeed())
+	Eventually(func(g Gomega) { g.Expect(h.lost(ctx, g)).To(BeTrue()) }).WithTimeout(recoveryTimeout).Should(Succeed(), "a host comes back once it was lost")
 	h.start()
-	returned := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).
-		WithReason("Returned").WithMessage("an operator took it back").WithLastTransitionTime(metav1.Now())
 	Eventually(func(g Gomega) {
-		g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(lease), lease)).To(Succeed())
+		lease := &coordinationv1.Lease{}
+		g.Expect(admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)).To(Succeed())
+		g.Expect(lease.Annotations).NotTo(HaveKey(runtimev1alpha1.AnnotationLost))
 		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
-		if h.lost(ctx, g) {
-			g.Expect(admin.Status().Apply(ctx, runtimeac.Host(h.name).WithStatus(runtimeac.HostStatus().WithConditions(returned)),
-				client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
-		}
-		// A pass that saw the old Lease may still declare it lost once more.
-		g.Consistently(func(g Gomega) { g.Expect(h.lost(ctx, g)).To(BeFalse()) }).WithTimeout(hostGrace).Should(Succeed())
+		g.Expect(h.lost(ctx, g)).To(BeFalse())
 		rec := &runtimev1alpha1.HostAllocation{}
 		g.Expect(admin.Get(ctx, client.ObjectKey{Name: h.name}, rec)).To(Succeed())
 		g.Expect(rec.Spec.Quarantine).To(BeNil())

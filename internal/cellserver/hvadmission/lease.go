@@ -78,8 +78,9 @@ func (p *Plugin) lease(ctx context.Context, host string, a admission.Attributes,
 // incarnation lost by a write conditional on the Lease being unrenewed
 // since it looked, so a renewal and the decision are serialized on the
 // Lease, and once the decision committed, no session of that incarnation
-// renews again. The refusal carries hostlease.CauseLost: the computelet
-// ends its session on it. A host never sets, changes or removes the marker
+// renews before the cell controller manager took the marker off again. The
+// refusal carries hostlease.CauseLost: the computelet then says on its Host that
+// it has returned (status.returnedFrom). A host never sets, changes or removes the marker
 // itself; a marker naming another incarnation (one that is gone: the
 // holder check admits only the Host's current one) stays on the Lease,
 // inert.
@@ -89,10 +90,10 @@ func lostMarker(old, cur *coordinationv1.Lease) error {
 		was = old.Annotations[runtimev1alpha1.AnnotationLost]
 	}
 	if cur.Annotations[runtimev1alpha1.AnnotationLost] != was {
-		return errors.New("a host never sets, changes or removes its Lease's lost marker: the cell controller manager sets it, a cell admin removes it")
+		return errors.New("a host never sets, changes or removes its Lease's lost marker: the cell controller manager does")
 	}
 	if uid, _, ok := hostlease.Parse(*cur.Spec.HolderIdentity); ok && was != "" && hostlease.Marked(old) == uid {
-		return refusal.WithCause(hostlease.CauseLost, fmt.Errorf("host incarnation %s was declared lost (its Lease carries %s=%s): no session of it renews the Lease again", uid, runtimev1alpha1.AnnotationLost, was))
+		return refusal.WithCause(hostlease.CauseLost, fmt.Errorf("host incarnation %s was declared lost (its Lease carries %s=%s): no session of it renews the Lease until it has returned", uid, runtimev1alpha1.AnnotationLost, was))
 	}
 	return nil
 }

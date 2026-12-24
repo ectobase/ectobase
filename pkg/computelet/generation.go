@@ -4,6 +4,7 @@
 package computelet
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -46,24 +48,28 @@ func BootID() (string, error) {
 }
 
 // ensureGeneration gives the host a generation of the present boot that has not
-// ended, unless its Host, as the last apply answered it, shows one. The write lands
-// only on that version of the Host: if somebody wrote in between, the next beat
-// decides anew.
+// ended, unless its Host, as the last apply answered it, shows one, and says which
+// loss the host has returned from, if one is new (see learnLoss). Both go in one
+// write, which lands only on that version of the Host: if somebody wrote in between,
+// the next beat decides anew.
 //
 // After a restart of the host nothing runs any more, and it takes the next name at
 // once. If its generation was ended while it runs, its machines and attachments are
-// still there, and it keeps the name until all are let go (see holding).
+// still there. It keeps the name, and stays lost, until all are let go (see holding).
 func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostApplyConfiguration) error {
 	if host.UID == nil || host.ResourceVersion == nil {
 		return errors.New("the apiserver's answer does not say which Host it is of")
 	}
-	if host.Status != nil && host.Status.HostGeneration != nil {
-		if g := host.Status.HostGeneration; g.Name != nil && g.BootID != nil && *g.BootID == h.opts.BootID {
-			ended := host.Status.EndedHostGeneration != nil && *host.Status.EndedHostGeneration == *g.Name
-			h.eps.setGeneration(*g.Name, ended)
-			if !ended {
-				return nil
-			}
+	var shown runtimeac.HostStatusApplyConfiguration
+	if host.Status != nil {
+		shown = *host.Status
+	}
+	name := string(uuid.NewUUID())
+	returnedFrom := cmp.Or(h.loss, ptr.Deref(shown.ReturnedFrom, ""))
+	if g := shown.HostGeneration; g != nil && g.Name != nil && ptr.Deref(g.BootID, "") == h.opts.BootID {
+		ended := ptr.Deref(shown.EndedHostGeneration, "") == *g.Name
+		h.eps.setGeneration(*g.Name, ended)
+		if ended {
 			// No pass runs now, and none that begins later starts anything under
 			// the old name: each knows that it has ended.
 			if !h.eps.pass.TryLock() {
@@ -75,15 +81,22 @@ func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostAp
 					"host", h.opts.HostName, "generation", *g.Name, "still has", held)
 				return nil
 			}
+		} else {
+			if returnedFrom == ptr.Deref(shown.ReturnedFrom, "") {
+				return nil
+			}
+			name = *g.Name
 		}
 	}
-	name := string(uuid.NewUUID())
-	next := runtimeac.Host(h.opts.HostName).WithUID(*host.UID).WithResourceVersion(*host.ResourceVersion).
-		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName(name).WithBootID(h.opts.BootID)))
-	if err := h.client.Status().Apply(ctx, next, client.FieldOwner(generationManager), client.ForceOwnership); err != nil {
-		return fmt.Errorf("taking another generation: %w", err)
+	status := runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName(name).WithBootID(h.opts.BootID))
+	if returnedFrom != "" {
+		status.WithReturnedFrom(returnedFrom)
 	}
-	ctrl.LoggerFrom(ctx).Info("the host has a new generation", "host", h.opts.HostName, "generation", name, "bootID", h.opts.BootID)
+	next := runtimeac.Host(h.opts.HostName).WithUID(*host.UID).WithResourceVersion(*host.ResourceVersion).WithStatus(status)
+	if err := h.client.Status().Apply(ctx, next, client.FieldOwner(generationManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("writing the host's generation: %w", err)
+	}
+	ctrl.LoggerFrom(ctx).Info("the host works under its generation", "host", h.opts.HostName, "generation", name, "bootID", h.opts.BootID, "returned from", returnedFrom)
 	h.eps.setGeneration(name, false)
 	return nil
 }

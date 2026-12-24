@@ -300,8 +300,8 @@ func (w *world) inventory(ctx context.Context, c *cell, host, expected string, s
 	}, w.in(c, "get host "+host+" -o yaml"))
 }
 
-// returnHost starts a host again, and does what an operator does to return
-// a lost one: takes back that it is lost, on its Lease and on its Host.
+// returnHost starts a host again and waits until it is in service: a lost one
+// says itself that it has returned, and the cell takes the loss back.
 func (w *world) returnHost(ctx context.Context, c *cell, h *sim.Host) error {
 	// Whatever it was about to do: Start would wait for an armed crash.
 	if err := h.Kill(ctx); err != nil {
@@ -315,12 +315,6 @@ func (w *world) returnHost(ctx context.Context, c *cell, h *sim.Host) error {
 		if err := c.api.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.Name()}, lease); err != nil {
 			return err
 		}
-		if lease.Annotations[runtimev1alpha1.AnnotationLost] != "" {
-			if err := w.annotate(ctx, c.api, lease, runtimev1alpha1.AnnotationLost, ""); err != nil {
-				return err
-			}
-			return errors.New("its Lease said that it is lost")
-		}
 		host, record := &runtimev1alpha1.Host{}, &runtimev1alpha1.HostAllocation{}
 		if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, host); err != nil {
 			return err
@@ -328,17 +322,13 @@ func (w *world) returnHost(ctx context.Context, c *cell, h *sim.Host) error {
 		if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, record); err != nil {
 			return err
 		}
-		if meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionLost) {
-			meta.SetStatusCondition(&host.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse,
-				Reason: "Returned", Message: "returned by the scenario"})
-			if err := c.api.Status().Update(ctx, host); err != nil {
-				return err
-			}
-			return errors.New("the Host was Lost")
-		}
 		live := lease.Spec.RenewTime != nil && lease.Spec.LeaseDurationSeconds != nil &&
 			time.Since(lease.Spec.RenewTime.Time) < time.Duration(*lease.Spec.LeaseDurationSeconds)*time.Second
 		switch {
+		case meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionLost):
+			return errors.New("the Host is Lost")
+		case lease.Annotations[runtimev1alpha1.AnnotationLost] != "":
+			return errors.New("its Lease says that it is lost")
 		case !live:
 			return errors.New("its Lease is not renewed")
 		case host.Status.QuarantineUntil != nil && time.Now().Before(host.Status.QuarantineUntil.Time):

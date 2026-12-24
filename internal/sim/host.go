@@ -5,7 +5,6 @@ package sim
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -16,14 +15,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
@@ -149,9 +145,7 @@ func serve(path string, register func(*grpc.Server), options ...grpc.ServerOptio
 	return s.Stop
 }
 
-// computeletRun is a computelet's process, from a start to a kill or a crash. A
-// computelet whose host was declared lost ends its session; its supervisor
-// starts another one once an operator took the loss back.
+// computeletRun is a computelet's process, from a start to a kill or a crash.
 type computeletRun struct {
 	options computelet.Options
 	faults  *testenv.JournalFaults
@@ -166,34 +160,15 @@ type computeletRun struct {
 	paused bool
 }
 
+// supervise waits for the end of the computelet, which only a kill or a crash
+// brings.
 func (h *host) supervise(ctx context.Context, r *computeletRun) {
 	defer close(r.done)
 	defer harness.GinkgoRecover()
-	for {
-		c := r.current()
-		<-c.Exited()
-		if c.Killed() || ctx.Err() != nil {
-			return
-		}
-		if err := c.Err(); !errors.Is(err, computelet.ErrHostLost) {
-			succeed(fmt.Errorf("the computelet of %s ended by itself: %w", h.name, err))
-		}
-		if h.returned(ctx) != nil {
-			return
-		}
-		r.restart(ctx)
-	}
-}
-
-func (r *computeletRun) restart(ctx context.Context) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ctx.Err() != nil {
-		return
-	}
-	r.computelet = testenv.RunComputelet(r.options, r.faults)
-	if r.paused {
-		r.computelet.Pause()
+	c := r.current()
+	<-c.Exited()
+	if !c.Killed() && ctx.Err() == nil {
+		succeed(fmt.Errorf("the computelet of %s ended by itself: %w", h.name, c.Err()))
 	}
 }
 
@@ -242,23 +217,6 @@ func (h *host) kill() {
 	if h.run != nil {
 		h.run.stop()
 		h.run = nil
-	}
-}
-
-// returned waits until an operator took back that the host is lost: until
-// then the cell refuses its computelet.
-func (h *host) returned(ctx context.Context) error {
-	for {
-		lease := &coordinationv1.Lease{}
-		err := h.cell.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)
-		if apierrors.IsNotFound(err) || err == nil && lease.Annotations[runtimev1alpha1.AnnotationLost] == "" {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
 	}
 }
 

@@ -99,10 +99,17 @@ func MarkedLost(hostUID types.UID, lease *coordinationv1.Lease) bool {
 	return Of(hostUID, lease) != nil && Marked(lease) == hostUID
 }
 
+// Returned reports whether the incarnation hostUID, which lease is marked lost
+// for, is back: returnedFrom, what its Host shows as status.returnedFrom, is that
+// very marker. The echo of an earlier loss is none of this one.
+func Returned(hostUID types.UID, returnedFrom string, lease *coordinationv1.Lease) bool {
+	return MarkedLost(hostUID, lease) && returnedFrom == lease.Annotations[runtimev1alpha1.AnnotationLost]
+}
+
 // CauseLost is the cause of the cell's refusal of a host's Lease write
 // because the Lease carries the lost marker of the incarnation the host
-// writes for: that incarnation was declared lost, and its computelet's
-// session is over (no later session of it renews the Lease either).
+// writes for: that incarnation was declared lost, and no session of it renews
+// the Lease before it has returned (Returned).
 const CauseLost metav1.CauseType = "ectobase.dev/HostLost"
 
 // RefusedLost reports whether err is the cell's refusal with CauseLost.

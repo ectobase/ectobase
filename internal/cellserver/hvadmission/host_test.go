@@ -116,6 +116,9 @@ func TestHost(t *testing.T) {
 		{"take a generation", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.HostGeneration = &runtimeapi.HostGeneration{Name: "x", BootID: "boot-1"}
 		}), true},
+		{"say which loss it has returned from", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
+			h.Status.ReturnedFrom = "h-a/s@1"
+		}), true},
 		{"say that a generation has ended", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.EndedHostGeneration = "x"
 		}), false},

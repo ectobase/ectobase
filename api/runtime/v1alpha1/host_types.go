@@ -36,6 +36,13 @@ type HostStatus struct {
 	// writes it, and only with the present generation's name.
 	// +optional
 	EndedHostGeneration string `json:"endedHostGeneration,omitempty"`
+	// ReturnedFrom is the loss that the host has returned from: the lost marker
+	// of its Lease (AnnotationLost), which its computelet writes here once it
+	// works again, and once it let go of everything if its generation has ended.
+	// The hostwatch then takes Lost off the Host, and the marker off the Lease.
+	// It says nothing about another loss, whose marker is another one.
+	// +optional
+	ReturnedFrom string `json:"returnedFrom,omitempty"`
 	// Addresses are the host's storage-network (underlay) addresses, each a
 	// plain IP, never a CIDR, written by its computelet on every heartbeat: its
 	// configured storage addresses, or else its global unicast addresses.
@@ -62,8 +69,8 @@ type HostStatus struct {
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.
 	// It outlives the Lost condition: the host scheduler binds nothing to the
 	// host until LostAt plus the lost-host quarantine (the cell's
-	// CellConfiguration spec.lostHostQuarantine), even once an operator
-	// cleared Lost and the host is Ready again. A storage backend may still
+	// CellConfiguration spec.lostHostQuarantine), even once the host has
+	// returned and is Ready again. A storage backend may still
 	// blocklist the lost host's addresses until then, and fencing does not
 	// lift that.
 	// +optional

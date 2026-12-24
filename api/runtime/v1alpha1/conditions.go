@@ -84,11 +84,14 @@ const (
 	ReasonBootVolumeInUse = "BootVolumeInUse"
 
 	// ConditionLost reports, on a Host, that the hostwatch declared it lost:
-	// its Lease stayed expired longer than the host grace period. It stays
-	// True after the host returns; only an operator clears it.
+	// its Lease stayed expired longer than the host grace period. The hostwatch
+	// clears it once the host said that it has returned (status.returnedFrom),
+	// and once it has another generation if the lost one has ended.
 	ConditionLost = "Lost"
 	// ReasonLeaseExpired: the Lease was not renewed in time.
 	ReasonLeaseExpired = "LeaseExpired"
+	// ReasonHostReturned: the host was lost, and has returned (Lost=False).
+	ReasonHostReturned = "HostReturned"
 
 	// ConditionRecoveryRequested reports, on an instance, that its cell asks
 	// central to recover it away from its epoch. The hostwatch sets it on a

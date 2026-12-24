@@ -51,9 +51,8 @@ func (h *Host) Kill(ctx context.Context) error { return h.ask(ctx, wire.HostKill
 // Start starts the host's computelet with the journal it had, if it does not
 // run. After CrashAt it first waits for the crash.
 //
-// The cell refuses a host that it declared lost, until an operator removes
-// the annotation runtime.ectobase.dev/lost from the host's Lease and the
-// condition Lost from its Host.
+// A host that its cell declared lost says that it has returned, and the cell
+// takes the loss back once the host let go of what was ended meanwhile.
 func (h *Host) Start(ctx context.Context) error { return h.ask(ctx, wire.HostStart) }
 
 // Pause holds the computelet's requests to the cell until Resume.

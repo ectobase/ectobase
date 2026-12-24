@@ -319,6 +319,8 @@ type heartbeat struct {
 	// design §4.21), evidence only for that incarnation.
 	session string
 	hostUID types.UID
+	// loss is the loss that the host has to say it returned from (see learnLoss).
+	loss string
 	// cellUID is the UID of the cell's ComputeCell, once the CellIdentity was read.
 	cellUID types.UID
 
@@ -391,19 +393,18 @@ func (s *since) of(c metav1.Condition) metav1.Time {
 }
 
 // Start beats until ctx is done, or until the session's tenure ends: the
-// Host's UID changes (ErrHostReplaced), or the cell refuses its Lease
-// renewal because the hostwatch marked the Lease lost for its incarnation
-// (ErrHostLost, design §4.21). Then the session ends (design §4.19): no new
-// ERI call is made, the calls in flight are waited for and their outcomes
+// Host's UID changes (ErrHostReplaced). Then the session ends (design §4.19): no
+// new ERI call is made, the calls in flight are waited for and their outcomes
 // recorded, and Start returns the error, which stops the computelet. Its
-// supervisor starts a new session: for the new incarnation, or, after a
-// loss, one whose renewals the cell refuses as well until a cell admin puts
-// the incarnation back in service.
+// supervisor starts a new session, for the new incarnation.
+//
+// A host that was declared lost goes on: it says that it has returned (see
+// ensureGeneration), and renews its Lease once the hostwatch took the marker off.
 func (h *heartbeat) Start(ctx context.Context) error {
 	ticker := time.NewTicker(h.opts.LeaseDuration / 4)
 	defer ticker.Stop()
 	for {
-		if err := h.beat(ctx); errors.Is(err, ErrHostReplaced) || errors.Is(err, ErrHostLost) {
+		if err := h.beat(ctx); errors.Is(err, ErrHostReplaced) {
 			log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
 			log.Info("this session's tenure ended: ending it", "reason", err.Error())
 			if qerr := h.eri.End(h.opts.CallTimeout + h.opts.LeaseDuration/4); qerr != nil {
@@ -423,9 +424,8 @@ func (h *heartbeat) Start(ctx context.Context) error {
 func (h *heartbeat) NeedLeaderElection() bool { return false }
 
 // beat runs one heartbeat. It returns ErrHostReplaced once the Host's UID
-// is no longer the one this session serves, and ErrHostLost once the cell
-// refuses its renewal because the Lease is marked lost for its
-// incarnation; nothing else ends a beat in error (each failure is logged, and the next beat tries again).
+// is no longer the one this session serves; nothing else ends a beat in error (each
+// failure is logged, and the next beat tries again).
 func (h *heartbeat) beat(ctx context.Context) error {
 	log := ctrl.LoggerFrom(ctx).WithName("heartbeat").WithValues("host", h.opts.HostName)
 	caps, checkErr := h.check(ctx)
@@ -473,8 +473,11 @@ func (h *heartbeat) beat(ctx context.Context) error {
 	}
 	if err := h.renew(ctx); err != nil {
 		if hostlease.RefusedLost(err) {
-			h.eps.notReady()
-			return fmt.Errorf("%w: %w", ErrHostLost, err)
+			log.Info("the host was declared lost while its Lease was not renewed: saying that it has returned", "reason", err.Error())
+			if err := h.learnLoss(ctx); err != nil {
+				log.Error(err, "reading the loss from the host's Lease")
+			}
+			return nil
 		}
 		log.Error(err, "renewing the host's lease")
 		return nil
@@ -740,12 +743,17 @@ func leaseSeconds(d time.Duration) int32 {
 // (design §4.19): it served the incarnation before.
 var ErrHostReplaced = errors.New("the Host was replaced")
 
-// ErrHostLost: the cell refused the host Lease's renewal because the
-// hostwatch marked the Lease lost for this session's incarnation (design
-// §4.21, hostlease.CauseLost): the incarnation was declared lost, so this
-// session ends, as on ErrHostReplaced. A refusal for any other reason is
-// retried at the next beat.
-var ErrHostLost = errors.New("the host was declared lost")
+// learnLoss reads which loss the cell refuses the Lease's renewal for: the marker
+// that the hostwatch left there (hostlease.CauseLost). The next beat repeats it on the
+// Host.
+func (h *heartbeat) learnLoss(ctx context.Context) error {
+	lease := &coordinationv1.Lease{}
+	if err := h.client.Get(ctx, client.ObjectKey{Namespace: h.opts.LeaseNamespace, Name: h.opts.HostName}, lease); err != nil {
+		return err
+	}
+	h.loss = lease.Annotations[runtimev1alpha1.AnnotationLost]
+	return nil
+}
 
 // leaseAnnotations are the host Lease's annotations the computelet owns:
 // the journal it keeps (AnnotationJournal), once verified and on disk;

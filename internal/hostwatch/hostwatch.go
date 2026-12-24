@@ -112,7 +112,7 @@ type Reconciler struct {
 // safe: recovery fences first. Otherwise a Host not Lost yet is checked
 // against its Lease and the grace period, and requeued for the moment it
 // would be Lost; a Lost Host asks for the recovery of the instance copies
-// bound to it.
+// bound to it, until it has returned (clearLost).
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if r.Config == nil {
 		return ctrl.Result{}, errors.New("the hostwatch has no configuration reader")
@@ -140,15 +140,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.drain(ctx, host); err != nil {
 		return ctrl.Result{}, err
 	}
-	if !hosteligibility.Lost(host) {
+	leaseKey := types.NamespacedName{Namespace: r.LeaseNamespace, Name: host.Name}
+	if hosteligibility.Lost(host) {
+		if cleared, err := r.clearLost(ctx, host, leaseKey); err != nil || cleared {
+			return ctrl.Result{}, err
+		}
+	} else {
 		lease := &coordinationv1.Lease{}
-		leaseKey := types.NamespacedName{Namespace: r.LeaseNamespace, Name: host.Name}
 		if err := r.Get(ctx, leaseKey, lease); err != nil {
 			// A host that never renewed a Lease never ran anything.
 			if apierrors.IsNotFound(err) {
 				r.leases.Forget(leaseKey)
 			}
 			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		returned := hostlease.Returned(host.UID, host.Status.ReturnedFrom, lease)
+		if returned || !hostlease.MarkedLost(host.UID, lease) {
+			if err := r.withdrawRecovery(ctx, host); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if returned {
+			return ctrl.Result{}, r.unmark(ctx, lease)
 		}
 		// A Lease is evidence only for the incarnation its holder names (cell
 		// allocation and fencing design §4.21): one another incarnation renews,
@@ -168,7 +181,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		now := r.now()
 		// A Lease marked lost for this incarnation is a decision taken
 		// already (its Lost write failed, or another leader took it): the
-		// marker never goes while the incarnation lasts, so it is published.
+		// marker stays until the host has returned, so it is published.
 		decided := lease
 		if !hostlease.MarkedLost(host.UID, lease) {
 			if !r.leases.Lost(lease, now, grace) {
@@ -189,6 +202,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			if hostlease.Of(host.UID, fresh) == nil {
 				return ctrl.Result{}, nil
+			}
+			if hostlease.Returned(host.UID, host.Status.ReturnedFrom, fresh) {
+				return ctrl.Result{}, r.unmark(ctx, fresh)
 			}
 			if !hostlease.MarkedLost(host.UID, fresh) {
 				if !r.leases.Lost(fresh, now, grace) {
@@ -232,6 +248,94 @@ func (r *Reconciler) markLost(ctx context.Context, lease *coordinationv1.Lease) 
 		return false, nil
 	}
 	return false, fmt.Errorf("marking host Lease %s lost: %w", lease.Name, err)
+}
+
+// clearLost takes Lost off host, which has returned from the loss that its Lease,
+// read past the cache, is marked with, and which has another generation if the lost
+// one has ended (M5 contracts, 13.17.11; models/tla, HostLost, DecideClear). It lands
+// only on the version of host that was read: if its generation ends at the same
+// moment, one of the two writes wins, and the other is decided anew. lostAt and the
+// quarantine stay, and so does a Lost that somebody else set. The marker goes off the
+// Lease only after that (unmark): the other way round, the next loss would find
+// neither. cleared: nothing else is to be done now, as the Host's change brings the
+// next look.
+func (r *Reconciler) clearLost(ctx context.Context, host *runtimev1alpha1.Host, key types.NamespacedName) (cleared bool, err error) {
+	c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionLost)
+	g := host.Status.HostGeneration
+	if host.Status.ReturnedFrom == "" || c.Reason != runtimev1alpha1.ReasonLeaseExpired || g == nil || g.Name == host.Status.EndedHostGeneration {
+		return false, nil
+	}
+	lease := &coordinationv1.Lease{}
+	if err := r.reader().Get(ctx, key, lease); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if !hostlease.Returned(host.UID, host.Status.ReturnedFrom, lease) {
+		return false, nil
+	}
+	status := runtimeac.HostStatus().WithConditions(metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionLost).
+		WithStatus(metav1.ConditionFalse).
+		WithReason(runtimev1alpha1.ReasonHostReturned).
+		WithMessage("the host was lost and works again, under generation " + g.Name).
+		WithObservedGeneration(host.Generation).
+		WithLastTransitionTime(metav1.Now()))
+	if at := host.Status.LostAt; at != nil {
+		status.WithLostAt(*at)
+	}
+	if until := host.Status.QuarantineUntil; until != nil {
+		status.WithQuarantineUntil(*until)
+	}
+	if err := r.Status().Apply(ctx, r.onHost(host).WithStatus(status), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) || otherIncarnation(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("taking host %s for returned: %w", host.Name, err)
+	}
+	ctrl.LoggerFrom(ctx).Info("a lost host has returned", "host", host.Name, "generation", g.Name)
+	return true, nil
+}
+
+// unmark takes the lost marker off lease, whose host has returned and is not Lost
+// any more. The host renews from then on. What was seen of the Lease before is
+// forgotten: it shows the renewal from before the loss still, and the host has a
+// whole duration and grace from now to make the next.
+func (r *Reconciler) unmark(ctx context.Context, lease *coordinationv1.Lease) error {
+	// Before the write, whose answer may be lost.
+	r.leases.Forget(client.ObjectKeyFromObject(lease))
+	next := lease.DeepCopy()
+	delete(next.Annotations, runtimev1alpha1.AnnotationLost)
+	if err := r.Update(ctx, next, client.FieldOwner(FieldManager)); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			return nil // its event brings the next look
+		}
+		return fmt.Errorf("taking the lost marker off the Lease of host %s: %w", lease.Name, err)
+	}
+	return nil
+}
+
+// withdrawRecovery takes back the recovery that was asked for as host was lost, for
+// each copy bound to this incarnation: host is not Lost any more. So whoever waits for
+// the end of its generation on that request learns that the order is void. A copy
+// whose generation is over is asked for by the computelet, with its own reason.
+func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1.Host) error {
+	instances := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
+		return fmt.Errorf("listing the instances bound to host %s: %w", host.Name, err)
+	}
+	for i := range instances.Items {
+		inst := &instances.Items[i]
+		c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+		if c == nil || c.Status != metav1.ConditionTrue || c.Reason != runtimev1alpha1.ReasonHostLost || inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != host.UID {
+			continue
+		}
+		// The whole condition goes, also what the computelet still owns of a request
+		// that this one replaced: an apply would leave that.
+		meta.RemoveStatusCondition(&inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+		if err := r.Status().Update(ctx, inst, client.FieldOwner(FieldManager)); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("taking back the recovery request of %s: %w", inst.Name, err)
+		}
+	}
+	return nil
 }
 
 // lostIncarnations: a copy bound to an incarnation of host other than its
@@ -283,13 +387,13 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 
 // setLost applies the Host's Lost condition, its lostAt, now, and the end of
 // its quarantine, at the version of the Host it was decided on (onHost). A write
-// refused for that is decided again: the change of the Host enqueues it. lostAt outlives the condition, so the
-// host scheduler keeps the host in quarantine after an operator cleared
-// Lost. The quarantine's end (quarantineUntil) is now plus the quarantine
+// refused for that is decided again: the change of the Host enqueues it. lostAt
+// outlives the condition, so the host scheduler keeps the host in quarantine after
+// it has returned. The quarantine's end (quarantineUntil) is now plus the quarantine
 // cfg sets, but never earlier than an end stamped before: a cell admin
 // shortening the quarantine never shortens the protection of a host already
 // in it (cell-controllers spec §6.3). host shows any earlier stamp: a host
-// is declared Lost again only once the cache shows an operator's clear,
+// is declared Lost again only once the cache shows that Lost was cleared,
 // which came after it. A Host gone meanwhile is done: its deletion is
 // reconciled on its own. It publishes the decision markLost recorded on
 // lease: the cell admits it only while the Lease carries the marker for

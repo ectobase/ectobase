@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -144,6 +146,9 @@ func TestNothingIsAcquiredUnderAnEndedGeneration(t *testing.T) {
 		"another one":   func(h *runtimev1alpha1.Host) { h.Status.HostGeneration.Name = "y" },
 		"the ended one": func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = "x" },
 		"none":          func(h *runtimev1alpha1.Host) { h.Status.HostGeneration = nil },
+		"its own, on a lost host": func(h *runtimev1alpha1.Host) {
+			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: "Test"})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
@@ -166,11 +171,12 @@ func TestAnEndedGenerationIsLetGoBeforeTheNext(t *testing.T) {
 	h.signs()
 	h.running(t, "root")
 	h.staged(t, inst, root)
-	var taken string
-	beat := &heartbeat{eps: h.r.eps, journal: h.r.journal, machines: h.machineC, opts: Options{HostName: testHost, BootID: "boot-1", CallTimeout: DefaultCallTimeout},
+	var taken, returnedFrom string
+	beat := &heartbeat{loss: "marker", eps: h.r.eps, journal: h.r.journal, machines: h.machineC, opts: Options{HostName: testHost, BootID: "boot-1", CallTimeout: DefaultCallTimeout},
 		client: crfake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-				taken = *obj.(*runtimeac.HostApplyConfiguration).Status.HostGeneration.Name
+				status := obj.(*runtimeac.HostApplyConfiguration).Status
+				taken, returnedFrom = *status.HostGeneration.Name, *status.ReturnedFrom
 				return nil
 			},
 		}).Build()}
@@ -206,6 +212,9 @@ func TestAnEndedGenerationIsLetGoBeforeTheNext(t *testing.T) {
 	h.r.eps.pass.Unlock()
 	if err := beat.ensureGeneration(t.Context(), host); err != nil || taken == "" || h.r.eps.Generation() != taken || h.r.eps.Ended() {
 		t.Fatalf("ensureGeneration %v, took %q", err, taken)
+	}
+	if returnedFrom != "marker" {
+		t.Errorf("the new name came without the loss that the host has returned from: %q", returnedFrom)
 	}
 }
 

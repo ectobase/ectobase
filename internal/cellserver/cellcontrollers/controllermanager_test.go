@@ -188,7 +188,10 @@ func TestControllerManager(t *testing.T) {
 			with(bl, hostLost(1))), false},
 		{"turn HostLost False", update(controllerManager, "status", with(bl, recovery(metav1.ConditionFalse, runtimev1alpha1.ReasonHostLost, 1)),
 			with(bl, hostLost(1))), false},
-		{"clear RecoveryRequested/HostLost", update(controllerManager, "status", bl, with(bl, hostLost(1))), false},
+		{"take back RecoveryRequested/HostLost on a Lost Host", update(controllerManager, "status", bl, with(bl, hostLost(1))), false},
+		{"take back RecoveryRequested/HostLost on a gone Host", update(controllerManager, "status", bg, with(bg, hostLost(1))), false},
+		{"take back RecoveryRequested/HostLost on a Host no longer Lost", update(controllerManager, "status", bound("recovered"), with(bound("recovered"), hostLost(1))), true},
+		{"take back a Terminated on a live Host", update(controllerManager, "status", b, with(b, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1))), false},
 		{"clear RecoveryRequested/BindingChanged", update(controllerManager, "status", bl,
 			with(bl, request(runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonBindingChanged))), false},
 		{"a drain on a live Host's copy leaves its request alone", update(controllerManager, "status",
@@ -456,11 +459,70 @@ func TestLostRevalidated(t *testing.T) {
 	}
 }
 
+// TestALossIsTakenBackHostFirst (M5 contracts, 13.17.11): the controller manager
+// clears a Lost that it declared, while the Lease is still marked, once the Host shows
+// that very marker, and not if its present generation has ended. Only then does the
+// marker go off the Lease. In between, that marker declares nothing.
+func TestALossIsTakenBackHostFirst(t *testing.T) {
+	marked := hostLeaseOf("a", testNow)
+	marker := marked.Annotations[runtimev1alpha1.AnnotationLost]
+	says := func(returnedFrom, generation string, h *runtimeapi.Host) *runtimeapi.Host {
+		h.Status.ReturnedFrom = returnedFrom
+		h.Status.HostGeneration, h.Status.EndedHostGeneration = &runtimeapi.HostGeneration{Name: generation, BootID: "boot"}, "x"
+		return h
+	}
+	cleared := func(h *runtimeapi.Host) *runtimeapi.Host {
+		h = h.DeepCopy()
+		h.Status.Conditions[1].Status, h.Status.Conditions[1].Reason = metav1.ConditionFalse, runtimev1alpha1.ReasonHostReturned
+		return h
+	}
+	back, operators := says(marker, "y", lostHost("a")), says(marker, "y", lostHost("a"))
+	operators.Status.Conditions[1].Reason = "Maintenance"
+	unmarked := with(marked, func(l *coordinationv1.Lease) { delete(l.Annotations, runtimev1alpha1.AnnotationLost) })
+	clears := func(h *runtimeapi.Host) admission.Attributes {
+		return update(controllerManager, "status", cleared(h), h)
+	}
+	unmarks := update(controllerManager, "", unmarked, marked)
+	for _, tc := range []struct {
+		name  string
+		lease *coordinationv1.Lease
+		host  *runtimeapi.Host
+		a     admission.Attributes
+		admit bool
+	}{
+		{"clear Lost of a host that has returned", marked, back, clears(back), true},
+		{"clear Lost, its present generation ended", marked, back, clears(says(marker, "x", lostHost("a"))), false},
+		{"clear Lost, no echo", marked, back, clears(says("", "y", lostHost("a"))), false},
+		{"clear Lost, the echo of an earlier loss", marked, back, clears(says(hostlease.Marker(*marked.Spec.HolderIdentity, "3"), "y", lostHost("a"))), false},
+		{"clear Lost, the marker gone already", unmarked, back, clears(back), false},
+		{"clear a Lost that somebody else set", marked, back, clears(operators), false},
+		{"declare it Lost again for the same loss", marked, back, update(controllerManager, "status", back, cleared(back)), false},
+		{"take the marker off", marked, cleared(back), unmarks, true},
+		{"take the marker off, Lost still there", marked, back, unmarks, false},
+		{"take the marker off, no echo", marked, says("", "y", storedHost("a")), unmarks, false},
+		{"take the marker off and renew", marked, cleared(back), update(controllerManager, "", with(unmarked, func(l *coordinationv1.Lease) {
+			l.Spec.RenewTime = ptr.To(metav1.NewMicroTime(testNow.Add(time.Minute)))
+		}), marked), false},
+	} {
+		election := &electionLeases{renewed: testNow}
+		p := primed(Options{Host: hosts{"a": tc.host}.get, Now: func() time.Time { return testNow }, HostLeaseNamespace: testHostLeaseNamespace,
+			Lease: func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error) {
+				if namespace != testHostLeaseNamespace {
+					return election.get(ctx, namespace, name)
+				}
+				return tc.lease, nil
+			}})
+		if got := admitted(t, p, tc.a); got != tc.admit {
+			t.Errorf("%s: admitted %t, want %t", tc.name, got, tc.admit)
+		}
+	}
+}
+
 // TestMarkLost (design §4.21): the controller manager's one write of a host
 // Lease adds the lost marker naming the Lease's holder at the
 // resourceVersion it is stored at, so a marker the hostwatch decided on a
-// Lease renewed since never lands; it changes nothing else, never moves or
-// removes a marker of the holder's incarnation, and creates nothing.
+// Lease renewed since never lands; it changes nothing else, never moves a
+// marker of the holder's incarnation, and creates nothing.
 func TestMarkLost(t *testing.T) {
 	p := testPlugin(hosts{"a": storedHost("a")})
 	stored := unmarkedLeaseOf("a", testNow)

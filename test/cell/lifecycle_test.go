@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -532,9 +531,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(lost.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
 		Expect(lost.Spec.HostAddresses).To(Equal(old.opts.StorageAddresses))
 
-		By("an operator taking the host back, with the VM on it")
-		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: old.name}}
-		Expect(l.admin.Patch(ctx, lease, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`)))).To(Succeed())
+		By("the host coming back, with the VM on it")
 		old.run()
 		comesTo("the old execution is gone", func() bool { return len(m.executions(ctx)) == 1 && len(m.standing) == 0 })
 		Expect(old.machines(ctx)).To(BeEmpty())

@@ -27,6 +27,12 @@ type HostStatusApplyConfiguration struct {
 	// nothing may start on the host until it takes another. Only the hostwatch
 	// writes it, and only with the present generation's name.
 	EndedHostGeneration *string `json:"endedHostGeneration,omitempty"`
+	// ReturnedFrom is the loss that the host has returned from: the lost marker
+	// of its Lease (AnnotationLost), which its computelet writes here once it
+	// works again, and once it let go of everything if its generation has ended.
+	// The hostwatch then takes Lost off the Host, and the marker off the Lease.
+	// It says nothing about another loss, whose marker is another one.
+	ReturnedFrom *string `json:"returnedFrom,omitempty"`
 	// Addresses are the host's storage-network (underlay) addresses, each a
 	// plain IP, never a CIDR, written by its computelet on every heartbeat: its
 	// configured storage addresses, or else its global unicast addresses.
@@ -45,8 +51,8 @@ type HostStatusApplyConfiguration struct {
 	// LostAt is when the hostwatch last declared the host Lost, by its clock.
 	// It outlives the Lost condition: the host scheduler binds nothing to the
 	// host until LostAt plus the lost-host quarantine (the cell's
-	// CellConfiguration spec.lostHostQuarantine), even once an operator
-	// cleared Lost and the host is Ready again. A storage backend may still
+	// CellConfiguration spec.lostHostQuarantine), even once the host has
+	// returned and is Ready again. A storage backend may still
 	// blocklist the lost host's addresses until then, and fencing does not
 	// lift that.
 	LostAt *v1.Time `json:"lostAt,omitempty"`
@@ -85,6 +91,14 @@ func (b *HostStatusApplyConfiguration) WithHostGeneration(value *HostGenerationA
 // If called multiple times, the EndedHostGeneration field is set to the value of the last call.
 func (b *HostStatusApplyConfiguration) WithEndedHostGeneration(value string) *HostStatusApplyConfiguration {
 	b.EndedHostGeneration = &value
+	return b
+}
+
+// WithReturnedFrom sets the ReturnedFrom field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ReturnedFrom field is set to the value of the last call.
+func (b *HostStatusApplyConfiguration) WithReturnedFrom(value string) *HostStatusApplyConfiguration {
+	b.ReturnedFrom = &value
 	return b
 }
 
