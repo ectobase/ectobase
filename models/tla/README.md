@@ -18,7 +18,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
-| `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; blocks are only added | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
+| `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; only an operator removes a block | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 
 ## Running
 
@@ -139,11 +139,11 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs; the model was smaller, not run since) |
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
-| `HostRejoin` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; liveness | pass | 93,086 | 13 s |
-| `HostRejoinCopies` | quick | the same, and every command ever sent to the backend may take effect again at any later step; liveness | pass | 93,086 | 11 s |
-| `HostRejoinLift` | quick | the design before: the host keeps its name, and its block is lifted at the rejoin | fails (R8) | 1,008 (to the violation) | 1 s |
-| `HostRejoinThree` | full | three attachments, commands repeated; safety | pass | 1,186,314 | 27 s |
-| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 1,361,640 | 15 s |
+| `HostRejoin` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; an operator may remove a block; liveness | pass | 431,114 | 39 s |
+| `HostRejoinCopies` | quick | the same, and every command ever sent to the backend may take effect again at any later step; liveness | pass | 431,114 | 47 s |
+| `HostRejoinLift` | quick | the design before: the host keeps its name, and its block is lifted at the rejoin | fails (R8) | 1,249 (to the violation) | < 1 s |
+| `HostRejoinThree` | full | three attachments, commands repeated; safety | pass | 4,913,686 | 63 s |
+| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 5,225,884 | 71 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories | pass | 141,290 | < 1 s |
@@ -254,6 +254,7 @@ name the property; the table names the one the configuration checks.
 | `replaceBeforeListed`: the Fence answers before the block was read back | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
 | `fenceByCaller`: the Fence blocks only the generation that the caller names | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
 | `deadNamesTheHost`: the statement after a restart names the host, not the dead generation | R8 | `HostRejoinCopies` | `ReadyCanWrite` fails (a late one blocks the running boot) |
+| `reuseEnded`: a generation whose block an operator removed is granted and fenced again | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
 | `readyUnclean`, `issueAnyGeneration`, `stageAnyGeneration` | R7 | `HostRejoinThree` with two attachments and four generations | `NoOldWriter` holds (not in `make models-mutations`) |
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
@@ -657,7 +658,11 @@ again and blocked under the same name; the first removal takes effect once more,
 the old client writes beside the new one. With generations there is no such command:
 a Fence blocks the generations on the provider's record, and the host goes on under
 a new one. In `HostRejoinCopies` every command may take effect again at any time.
-All of them are additions, and adding a name twice changes nothing. The proof rests
+The machine only sends additions, and adding a name twice changes nothing. An
+operator may remove a block (`OperatorRemoves`), on evidence that no client of the
+generation is left and after its users are deleted. The generation then counts as
+ended: no grant under it, and no Fence rests on it. So that removal may take effect
+again at any time too, and `reuseEnded` shows what happens without the rule. The proof rests
 on: the record before the credential, the client announcing the name of its
 credential, the block read back before the Fence answers, the generation taken from
 the record and not only from the caller, and a name that no two generations share.
@@ -1100,8 +1105,11 @@ corrected wording.
   modelled. `prov`, `p` is one record written in one step.
 - A reboot ends an attachment: the Machine goes on with a new epoch.
 - `HostRejoin`: that no two generations share a name, and that a client announces
-  the name of its credential, are assumptions. A Fence of a host that is not lost
-  (one client's entry) and an operator's removal of a block are not modelled.
+  the name of its credential, are assumptions. That an
+  operator removes a block only on true evidence is one too.
+- `HostRejoin` does not model the Fence of a live host. Assumed of it: it blocks the
+  attachment's own clients by their full names (address and nonce), never a
+  generation, and a client that nobody ever saw stays with the operator.
 
 **HostLost.tla**
 

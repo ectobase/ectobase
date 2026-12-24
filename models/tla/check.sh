@@ -209,6 +209,7 @@ mutations=(
   "HostRejoin HostRejoinCopies NoOldWriter replaceBeforeListed"
   "HostRejoin HostRejoinCopies NoOldWriter fenceByCaller"
   "HostRejoin HostRejoinCopies ReadyCanWrite deadNamesTheHost"
+  "HostRejoin HostRejoinCopies NoOldWriter reuseEnded"
   "MCHostLost HostLostSkew LostSerialized lostWithoutMarker"
   "MCHostLost HostLostSkew LostSerialized renewMarked"
   "MCHostLost HostLost DeadHostDeclaredLost restartRemarks"
