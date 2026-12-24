@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -30,8 +31,10 @@ type DropOption func(*dropOptions)
 
 type dropOptions struct {
 	unchanged bool
-	// annotation, when its key is set, is added in the same patch.
+	// annotation, when its key is set, is added in the same patch, and
+	// without, if the object has them, are removed.
 	annotation [2]string
+	without    []string
 }
 
 // IfUnchanged guards the drop by the resourceVersion the object was read at
@@ -46,6 +49,11 @@ func IfUnchanged() DropOption {
 // drops the finalizer: the object never shows the one without the other.
 func WithAnnotation(key, value string) DropOption {
 	return func(o *dropOptions) { o.annotation = [2]string{key, value} }
+}
+
+// WithoutAnnotations removes the annotations keys in the same patch.
+func WithoutAnnotations(keys ...string) DropOption {
+	return func(o *dropOptions) { o.without = keys }
 }
 
 // DropFinalizer removes finalizer from obj, and nothing else: a JSON patch
@@ -70,6 +78,20 @@ func WithAnnotation(key, value string) DropOption {
 //
 // On success obj no longer lists the finalizer.
 func DropFinalizer(ctx context.Context, c client.Client, reader client.Reader, obj client.Object, finalizer string, opts ...DropOption) error {
+	return patchHeld(ctx, c, reader, obj, finalizer, true, opts...)
+}
+
+// AnnotateHeld makes the changes of opts to obj's annotations as DropFinalizer
+// does, but keeps finalizer: only while obj carries it.
+func AnnotateHeld(ctx context.Context, c client.Client, reader client.Reader, obj client.Object, finalizer string, opts ...DropOption) error {
+	return patchHeld(ctx, c, reader, obj, finalizer, false, opts...)
+}
+
+func patchHeld(ctx context.Context, c client.Client, reader client.Reader, obj client.Object, finalizer string, drop bool, opts ...DropOption) error {
+	doing := "annotating with"
+	if drop {
+		doing = "dropping"
+	}
 	var o dropOptions
 	for _, opt := range opts {
 		opt(&o)
@@ -78,7 +100,7 @@ func DropFinalizer(ctx context.Context, c client.Client, reader client.Reader, o
 		reader = c
 	}
 	if obj.GetUID() == "" {
-		return fmt.Errorf("dropping the finalizer %s of %s: the object has no UID", finalizer, obj.GetName())
+		return fmt.Errorf("%s the finalizer %s of %s: the object has no UID", doing, finalizer, obj.GetName())
 	}
 	cur := obj
 	var last error
@@ -86,14 +108,14 @@ func DropFinalizer(ctx context.Context, c client.Client, reader client.Reader, o
 		if attempt > 0 {
 			fresh, err := reread(ctx, reader, obj)
 			if err != nil {
-				return fmt.Errorf("dropping the finalizer %s of %s: %w", finalizer, obj.GetName(), err)
+				return fmt.Errorf("%s the finalizer %s of %s: %w", doing, finalizer, obj.GetName(), err)
 			}
 			if fresh == nil || !controllerutil.ContainsFinalizer(fresh, finalizer) {
 				controllerutil.RemoveFinalizer(obj, finalizer)
 				return nil
 			}
 			if o.unchanged {
-				return fmt.Errorf("dropping the finalizer %s of %s: %w: %w", finalizer, obj.GetName(), ErrChanged, last)
+				return fmt.Errorf("%s the finalizer %s of %s: %w: %w", doing, finalizer, obj.GetName(), ErrChanged, last)
 			}
 			cur = fresh
 		}
@@ -105,7 +127,7 @@ func DropFinalizer(ctx context.Context, c client.Client, reader client.Reader, o
 		if o.unchanged {
 			rv = cur.GetResourceVersion()
 		}
-		patch, err := dropPatch(cur, rv, i, finalizer, o.annotation)
+		patch, err := heldPatch(cur, rv, i, finalizer, drop, &o)
 		if err != nil {
 			return err
 		}
@@ -113,15 +135,20 @@ func DropFinalizer(ctx context.Context, c client.Client, reader client.Reader, o
 		err = c.Patch(ctx, target, client.RawPatch(types.JSONPatchType, patch))
 		switch {
 		case err == nil:
-			controllerutil.RemoveFinalizer(obj, finalizer)
+			if drop {
+				controllerutil.RemoveFinalizer(obj, finalizer)
+			}
+			ann := maps.Clone(obj.GetAnnotations())
+			for _, key := range o.without {
+				delete(ann, key)
+			}
 			if key := o.annotation[0]; key != "" {
-				ann := obj.GetAnnotations()
 				if ann == nil {
 					ann = map[string]string{}
 				}
 				ann[key] = o.annotation[1]
-				obj.SetAnnotations(ann)
 			}
+			obj.SetAnnotations(ann)
 			if o.unchanged {
 				obj.SetResourceVersion(target.GetResourceVersion())
 			}
@@ -131,16 +158,16 @@ func DropFinalizer(ctx context.Context, c client.Client, reader client.Reader, o
 		case apierrors.IsInvalid(err) || apierrors.IsConflict(err):
 			last = err
 		default:
-			return fmt.Errorf("dropping the finalizer %s of %s: %w", finalizer, obj.GetName(), err)
+			return fmt.Errorf("%s the finalizer %s of %s: %w", doing, finalizer, obj.GetName(), err)
 		}
 	}
-	return fmt.Errorf("dropping the finalizer %s of %s: %d attempts: %w", finalizer, obj.GetName(), dropAttempts, last)
+	return fmt.Errorf("%s the finalizer %s of %s: %d attempts: %w", doing, finalizer, obj.GetName(), dropAttempts, last)
 }
 
-// dropPatch is the JSON patch that removes finalizer at index i of cur, an
-// object of cur's UID, and, when rv is set, at that resourceVersion; with
-// an annotation key, it sets that annotation too.
-func dropPatch(cur client.Object, rv string, i int, finalizer string, annotation [2]string) ([]byte, error) {
+// heldPatch is the JSON patch to cur, an object of cur's UID that has finalizer
+// at index i, and, when rv is set, at that resourceVersion: it removes the
+// finalizer with drop, and changes the annotations as o says.
+func heldPatch(cur client.Object, rv string, i int, finalizer string, drop bool, o *dropOptions) ([]byte, error) {
 	uid := cur.GetUID()
 	type op struct {
 		Op    string `json:"op"`
@@ -152,18 +179,24 @@ func dropPatch(cur client.Object, rv string, i int, finalizer string, annotation
 	if rv != "" {
 		ops = append(ops, op{Op: "test", Path: "/metadata/resourceVersion", Value: rv})
 	}
-	ops = append(ops,
-		op{Op: "test", Path: entry, Value: finalizer},
-		op{Op: "remove", Path: entry})
-	if key := annotation[0]; key != "" {
+	ops = append(ops, op{Op: "test", Path: entry, Value: finalizer})
+	if drop {
+		ops = append(ops, op{Op: "remove", Path: entry})
+	}
+	if key := o.annotation[0]; key != "" {
 		if cur.GetAnnotations() == nil {
 			// Only onto an object that has none: an add of the map replaces
 			// one the read did not show.
 			ops = append(ops,
 				op{Op: "test", Path: "/metadata/annotations", Value: json.RawMessage("null")},
-				op{Op: "add", Path: "/metadata/annotations", Value: map[string]string{key: annotation[1]}})
+				op{Op: "add", Path: "/metadata/annotations", Value: map[string]string{key: o.annotation[1]}})
 		} else {
-			ops = append(ops, op{Op: "add", Path: "/metadata/annotations/" + jsonPointerEscape(key), Value: annotation[1]})
+			ops = append(ops, op{Op: "add", Path: "/metadata/annotations/" + jsonPointerEscape(key), Value: o.annotation[1]})
+		}
+	}
+	for _, key := range o.without {
+		if _, ok := cur.GetAnnotations()[key]; ok {
+			ops = append(ops, op{Op: "remove", Path: "/metadata/annotations/" + jsonPointerEscape(key)})
 		}
 	}
 	return json.Marshal(ops)

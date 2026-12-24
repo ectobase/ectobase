@@ -6,7 +6,9 @@ package applyutil
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -303,5 +305,39 @@ func TestDropFinalizerWithAnnotationNeverReplacesTheMap(t *testing.T) {
 	}
 	if got := env.get(t, "bare"); got.Annotations[note] != "true" || len(got.Finalizers) != 0 {
 		t.Fatalf("finalizers %v, annotations %v", got.Finalizers, got.Annotations)
+	}
+}
+
+// AnnotateHeld and WithoutAnnotations: the annotations change in one patch, and
+// the finalizer stays; the object without it takes nothing.
+func TestAnnotateHeld(t *testing.T) {
+	cm := configMap("cm", "u1", theirs, ours)
+	cm.Annotations = map[string]string{"keep": "me", "old/1": "a", "old/2": "b"}
+	env := newDropEnv(t, cm)
+	got := env.get(t, "cm")
+	annotate := func(obj client.Object) error {
+		return AnnotateHeld(context.Background(), env.c, env.c, obj, ours, WithAnnotation(note, "true"), WithoutAnnotations("old/1", "old/2", "never/there"))
+	}
+	if err := annotate(got); err != nil {
+		t.Fatalf("AnnotateHeld: %v", err)
+	}
+	want := map[string]string{"keep": "me", note: "true"}
+	live := env.get(t, "cm")
+	if !maps.Equal(live.Annotations, want) || !maps.Equal(got.Annotations, want) || env.patches != 1 {
+		t.Fatalf("annotations: stored %v, the caller's %v, after %d patches, want %v after one", live.Annotations, got.Annotations, env.patches, want)
+	}
+	if !slices.Equal(live.Finalizers, []string{theirs, ours}) {
+		t.Fatalf("finalizers = %v, want both kept", live.Finalizers)
+	}
+
+	// Let go of meanwhile: the object read before it changes no more.
+	if err := DropFinalizer(context.Background(), env.c, env.c, env.get(t, "cm"), ours, WithoutAnnotations(note)); err != nil {
+		t.Fatalf("DropFinalizer: %v", err)
+	}
+	if err := annotate(got); err != nil {
+		t.Fatalf("AnnotateHeld once it is let go of: %v", err)
+	}
+	if live := env.get(t, "cm"); !maps.Equal(live.Annotations, map[string]string{"keep": "me"}) || !slices.Equal(live.Finalizers, []string{theirs}) {
+		t.Fatalf("annotations %v, finalizers %v: want keep=me and [%s]", live.Annotations, live.Finalizers, theirs)
 	}
 }
