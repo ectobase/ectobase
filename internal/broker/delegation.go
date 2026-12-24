@@ -264,7 +264,7 @@ func (r *Reconciler) pruneBaseGrants(ctx context.Context, key client.ObjectKey) 
 		if !isBaseGrant(copied) {
 			return nil
 		}
-		released, err := r.grantReleased(ctx, copied, original)
+		released, err := r.originalReleased(ctx, copied, original)
 		if err != nil || !released {
 			return err
 		}

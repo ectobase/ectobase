@@ -469,6 +469,56 @@ var _ = Describe("broker", func() {
 		Entry("VolumeAttachment", "web.e1.root", func() client.Object { return &runtimev1alpha1.VolumeAttachment{} }),
 	)
 
+	// A central instance stays until its grants are gone (FinalizerGrants), and
+	// they wait for the host, which lets go once the copy is being deleted.
+	It("deletes the copy of an instance that central deletes, and reports it until it is gone", func() {
+		newMachine("web", servedCell)
+		const hold = "broker-test/hold"
+		held := func(c client.Client, finalizer string) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				inst := &runtimev1alpha1.MachineInstance{}
+				g.Expect(c.Get(ctx, key("web.e1"), inst)).To(Succeed())
+				inst.Finalizers = append(inst.Finalizers, finalizer)
+				g.Expect(c.Update(ctx, inst)).To(Succeed())
+			}).Should(Succeed())
+		}
+		held(pool, hold)
+		held(central, runtimev1alpha1.FinalizerGrants)
+		original, copied := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}
+		Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
+		Expect(central.Delete(ctx, original)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+			g.Expect(copied.DeletionTimestamp).NotTo(BeNil())
+		}).Should(Succeed())
+
+		By("reporting what its host says of it meanwhile")
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+			copied.Status.State = runtimev1alpha1.InstanceStateStopped
+			g.Expect(pool.Status().Update(ctx, copied)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
+			g.Expect(original.Status.State).To(Equal(runtimev1alpha1.InstanceStateStopped))
+		}).Should(Succeed())
+
+		By("delivering no other copy once this one is gone")
+		Eventually(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web.e1"), copied)).To(Succeed())
+			copied.Finalizers = nil
+			g.Expect(pool.Update(ctx, copied)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(replicaExists).WithArguments("web.e1").Should(BeFalse())
+		Consistently(replicaExists).WithArguments("web.e1").WithTimeout(2 * time.Second).Should(BeFalse())
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, key("web.e1"), original)).To(Succeed())
+			original.Finalizers = nil
+			g.Expect(central.Update(ctx, original)).To(Succeed())
+		}).Should(Succeed())
+	})
+
 	DescribeTable("holds a central grant it delivered until its copy is gone from the pool cluster",
 		func(name string, newObj func() client.Object) {
 			newMachine("web", servedCell)

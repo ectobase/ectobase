@@ -294,6 +294,8 @@ func TestDecide(t *testing.T) {
 	other := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{
 		Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "older-incarnation"},
 	}}
+	going := central.DeepCopy()
+	going.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 	tests := []struct {
 		name        string
 		central     *runtimev1alpha1.MachineInstance
@@ -307,6 +309,8 @@ func TestDecide(t *testing.T) {
 		{name: "delivered, keep in sync", central: central, replica: same, want: Sync},
 		{name: "deliverable, not yet delivered", central: central, deliverable: true, want: Sync},
 		{name: "not yet deliverable", central: central, want: Keep},
+		{name: "central being deleted", central: going, replica: same, deliverable: true, want: Delete},
+		{name: "central being deleted, not delivered", central: going, deliverable: true, want: Keep},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -662,20 +662,19 @@ var _ = Describe("hostwatch", func() {
 		}).Should(Succeed())
 	})
 
-	It("does not ask for the recovery of a copy being deleted", func() {
+	// Central waits until its host let go of it, which a lost one never does.
+	It("asks for the recovery of a copy being deleted", func() {
 		h := newHost("l")
 		terminating := newCopy("old.e1", h)
 		Expect(pool.Delete(ctx, terminating)).To(Succeed()) // held by the computelet's finalizer
-		live := newCopy("web.e1", h)
 		renew(h, 0, 1)
 		Eventually(func(g Gomega) {
-			r, _ := recoveryOf(g, live.Name)
+			r, generation := recoveryOf(g, terminating.Name)
 			g.Expect(r).NotTo(BeNil())
+			g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(r.Reason).To(Equal(runtimev1alpha1.ReasonHostLost))
+			g.Expect(r.ObservedGeneration).To(Equal(generation))
 		}).Should(Succeed())
-		Consistently(func(g Gomega) {
-			r, _ := recoveryOf(g, terminating.Name)
-			g.Expect(r).To(BeNil())
-		}).WithTimeout(time.Second).Should(Succeed())
 	})
 
 	It("asks for the recovery of what is bound to a Host deleted before it was Lost", func() {
@@ -699,7 +698,7 @@ var _ = Describe("hostwatch", func() {
 			g.Expect(finalizersOf(g, inst)).To(BeEmpty(), "its copies are released as well")
 		}).Should(Succeed())
 		Eventually(pool.Get).WithArguments(ctx, key(terminating.Name), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound),
-			"a copy being deleted is released, and not asked to recover")
+			"a copy being deleted is released too")
 	})
 
 	// requestedBy has the computelet set inst's RecoveryRequested with

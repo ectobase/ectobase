@@ -201,7 +201,8 @@ func (f Fate) String() string {
 // cannot be read must never reach Decide as "absent": that would delete
 // copies whenever central is unreachable. Delete is only a proposal: absence
 // from the cache is not evidence, so the caller deletes only once Superseded
-// confirms it against a live read of central.
+// confirms it, or the original's deletion, against a live read of central. An
+// original being deleted waits for its copy: that one goes, and none is made.
 func Decide(central, replica *runtimev1alpha1.MachineInstance, deliverable bool) Fate {
 	switch {
 	case central == nil && replica == nil:
@@ -210,6 +211,10 @@ func Decide(central, replica *runtimev1alpha1.MachineInstance, deliverable bool)
 		return Delete
 	case replica != nil && replica.Labels[runtimev1alpha1.LabelCentralUID] != string(central.UID):
 		return Delete
+	case central.DeletionTimestamp != nil && replica != nil:
+		return Delete
+	case central.DeletionTimestamp != nil:
+		return Keep
 	case replica != nil:
 		return Sync // delivery is sticky
 	case deliverable:
@@ -221,9 +226,9 @@ func Decide(central, replica *runtimev1alpha1.MachineInstance, deliverable bool)
 
 // Superseded reports whether a copy's central original is gone or replaced,
 // given the original's UID as a live, uncached read of central shows it (""
-// if central does not have it). It is the only evidence that allows deleting
-// a copy: a live original with the copy's central UID keeps the copy, whatever
-// its cell label says.
+// if central does not have it). That, or the original's own deletion, is the
+// only evidence that allows deleting a copy: a live original with the copy's
+// central UID keeps the copy, whatever its cell label says.
 func Superseded(copied metav1.Object, live types.UID) bool {
 	return live == "" || copied.GetLabels()[runtimev1alpha1.LabelCentralUID] != string(live)
 }

@@ -156,12 +156,13 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 
 	switch Decide(central, replica, deliverable) {
 	case Delete:
-		// The cache only suggests the original is gone; a live read decides.
-		gone, err := r.originalGone(ctx, replica, &runtimev1alpha1.MachineInstance{})
+		// The cache only suggests the original is gone, or going; a live read
+		// decides.
+		released, err := r.originalReleased(ctx, replica, &runtimev1alpha1.MachineInstance{})
 		if err != nil {
 			return 0, err
 		}
-		if !gone {
+		if !released {
 			// Placement is sticky, so a live original the cache does not show
 			// has lost its pool label, or this broker serves the wrong pools.
 			// Either is misconfiguration, never a reason to delete or update.
@@ -173,7 +174,15 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		// delivered on the next reconcile. A refused delivery of the copy
 		// never holds its deletion back.
 		r.Refusals.Delivered(req.NamespacedName)
-		return 0, r.deleteReplica(ctx, replica)
+		if err := r.deleteReplica(ctx, replica); err != nil {
+			return 0, err
+		}
+		if central != nil && string(central.UID) == replica.Labels[runtimev1alpha1.LabelCentralUID] {
+			// Until the copy is gone, central is told of it as before: which
+			// host still has to let go, and whether that host is lost.
+			return 0, r.setStatus(ctx, central, replica)
+		}
+		return 0, nil
 	case Sync:
 		return r.sync(ctx, central, replica, grants)
 	default:
@@ -513,7 +522,7 @@ func (r *Reconciler) releaseCentralGrants(ctx context.Context, namespace, instan
 //
 // Its copy, as an uncached read of the pool cluster shows it, is deleted
 // (UID precondition) once a live read of central confirms the grant is
-// being deleted, gone or replaced (see grantReleased). The copy may be held
+// being deleted, gone or replaced (see originalReleased). The copy may be held
 // by the computelet's finalizer until the host no longer uses it; its deletion
 // re-enqueues the instance. Only once the uncached read shows no copy of
 // this grant (NotFound, or a copy of another incarnation, which is never
@@ -530,7 +539,7 @@ func (r *Reconciler) releaseCentralGrant(ctx context.Context, original, copied, 
 		return fmt.Errorf("reading the copy of %s: %w", original.GetName(), err)
 	case copied.GetLabels()[runtimev1alpha1.LabelCentralUID] == string(original.GetUID()):
 		if copied.GetDeletionTimestamp().IsZero() {
-			released, err := r.grantReleased(ctx, copied, live)
+			released, err := r.originalReleased(ctx, copied, live)
 			if err != nil {
 				return err
 			}
@@ -763,11 +772,11 @@ func (r *Reconciler) pruneGrants(ctx context.Context, namespace, instance string
 
 // pruneUnwanted deletes the copy of a grant the central instance no longer
 // shows, but only once a live read of central shows the grant's original
-// being deleted, gone or replaced (see grantReleased). A live original missing
+// being deleted, gone or replaced (see originalReleased). A live original missing
 // from the cache has lost its pool label, which is misconfiguration, not
 // deletion: its copy is kept.
 func (r *Reconciler) pruneUnwanted(ctx context.Context, copied, original client.Object) error {
-	released, err := r.grantReleased(ctx, copied, original)
+	released, err := r.originalReleased(ctx, copied, original)
 	if err != nil {
 		return err
 	}
@@ -779,11 +788,11 @@ func (r *Reconciler) pruneUnwanted(ctx context.Context, copied, original client.
 	return r.deleteGrantCopy(ctx, copied)
 }
 
-// grantReleased is originalGone for a grant copy, which also goes while its
-// original is being deleted: the broker's finalizer holds that original
-// until the copy is gone (see releaseCentralGrant), so the copy has to go
-// first.
-func (r *Reconciler) grantReleased(ctx context.Context, copied, original client.Object) (bool, error) {
+// originalReleased is originalGone for a copy that also goes while its original
+// is being deleted, which waits for it: a grant's is held by the broker's
+// finalizer until the copy is gone (see releaseCentralGrant), an instance's by
+// the instance controller's until its grants are (FinalizerGrants).
+func (r *Reconciler) originalReleased(ctx context.Context, copied, original client.Object) (bool, error) {
 	gone, err := r.originalGone(ctx, copied, original)
 	if err != nil || gone {
 		return gone, err
@@ -807,7 +816,7 @@ func (r *Reconciler) originalGone(ctx context.Context, copied, original client.O
 }
 
 // deleteReplica removes an instance's copy, whose central original a live
-// read has shown gone or replaced, and its grants' copies. The grant copies
+// read has shown gone, replaced or being deleted, and its grants' copies. The grant copies
 // are owned by the instance's copy, so they go with it whatever their central
 // originals look like. A cell runs no garbage collector: the owner
 // references remove nothing, and these deletions are the only ones. (A cell

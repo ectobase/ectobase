@@ -25,6 +25,12 @@ const (
 	LabelHost = runtimeapi.LabelHost
 )
 
+// FinalizerGrants holds a central MachineInstance being deleted, from its
+// create, until none of its grants is left: it shows which host still has to let
+// go of them, and whether that host is lost. The instance controller puts it
+// there and removes it. An assignment has FinalizerDelegation instead.
+const FinalizerGrants = "runtime.ectobase.dev/grants"
+
 // FinalizerBroker holds a central grant the broker delivered until its copy
 // is gone from the cell, so central never hands the grant's resource
 // to another holder while the cell may still use it.

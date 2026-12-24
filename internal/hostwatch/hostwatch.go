@@ -318,8 +318,9 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 }
 
 // requestRecovery applies RecoveryRequested=True/HostLost to every instance
-// copy bound to host and not being deleted, as reader lists them, stamped
-// with the copy's generation so the broker reflects it; msg says why. A copy
+// copy bound to host, as reader lists them, stamped with the copy's generation
+// so the broker reflects it; msg says why. One being deleted is asked for too:
+// its host was to let go of it, and never will. A copy
 // that shows it already, at its generation, is left alone. Any other
 // request is upgraded to it, whatever its reason or status: the
 // computelet's Terminated or BindingChanged (central fences those without
@@ -334,7 +335,7 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 	}
 	for i := range instances.Items {
 		inst := &instances.Items[i]
-		if !inst.DeletionTimestamp.IsZero() || (only != nil && !only(inst)) {
+		if only != nil && !only(inst) {
 			continue
 		}
 		transition := metav1.Now()

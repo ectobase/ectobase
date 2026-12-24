@@ -131,12 +131,12 @@ const DefaultSyncCheckInterval = 10 * time.Second
 // amendment 1): every Interval, while the registration is Confirmed by
 // central's ectobase API, it lists, past every cache, the central instances
 // placed on the cell and the cell's copies, and passes when no copy that is
-// not being deleted has lost its central original (Superseded): what
-// central retired while the cell was away is on its way out before the
-// cell may start anything again. The copy of an assignment has lost it as soon
-// as central deletes the assignment, which waits for the cell; and it does not
-// pass either while central has ended the delegation, Revoking or Revoked, and
-// the copy does not say so yet: the cell would still start executions of it.
+// not being deleted has lost its central original (Superseded), or has one that
+// central deletes, which waits for the cell: what central retired while the cell
+// was away is on its way out before the cell may start anything again. It does
+// not pass either while central has ended a delegation, Revoking or Revoked, and
+// the assignment's copy does not say so yet: the cell would still start
+// executions of it.
 // Once the phase is delivered the cell retires them, and the copy passes. The
 // delivery needs no authority, so the check never waits for itself. An
 // execution is no copy: it is judged by its assignment, as the cell runs it
@@ -246,14 +246,14 @@ func (s *SyncCheck) check(ctx context.Context) (string, error) {
 			}
 		}
 		switch {
-		case live == nil || live.UID != uid || isAssignment(live) && !live.DeletionTimestamp.IsZero():
+		case live == nil || live.UID != uid || !live.DeletionTimestamp.IsZero():
 			stale++
 		case isAssignment(c) && behind(runtimev1alpha1.DelegationPhaseActive, phaseOf(live)) && behind(phaseOf(c), phaseOf(live)):
 			ended++
 		}
 	}
 	if stale > 0 {
-		return fmt.Sprintf("%d cell copies whose central original is gone are not deleted yet", stale), nil
+		return fmt.Sprintf("%d cell copies whose central original is gone, or being deleted, are not deleted yet", stale), nil
 	}
 	if ended > 0 {
 		return fmt.Sprintf("%d cell copies do not say yet that central ended their delegation", ended), nil

@@ -105,6 +105,10 @@ func TestSyncCheck(t *testing.T) {
 		return &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name, UID: types.UID(uid),
 			Labels: map[string]string{runtimev1alpha1.LabelCell: cellName}}}
 	}
+	deleted := func(inst *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
+		inst.DeletionTimestamp, inst.Finalizers = &metav1.Time{Time: time.Now()}, []string{runtimev1alpha1.FinalizerGrants}
+		return inst
+	}
 	// The assignment web.e5 in central, its copy, and its execution web.e8.
 	assignment := func(uid string, deleting bool) *runtimev1alpha1.MachineInstance {
 		a := original("web.e5", uid, "cell-a")
@@ -145,6 +149,8 @@ func TestSyncCheck(t *testing.T) {
 		{"every copy has its original", build(original("a", "u-a", "cell-a")), build(copyOf("a", "u-a", false)), confirmed, true},
 		{"a copy whose original is gone", build(), build(copyOf("a", "u-a", false)), confirmed, false},
 		{"a copy whose original was replaced", build(original("a", "u-other", "cell-a")), build(copyOf("a", "u-a", false)), confirmed, false},
+		{"a copy whose original central deletes", build(deleted(original("a", "u-a", "cell-a"))), build(copyOf("a", "u-a", false)), confirmed, false},
+		{"both being deleted", build(deleted(original("a", "u-a", "cell-a"))), build(copyOf("a", "u-a", true)), confirmed, true},
 		{"a stale copy being deleted", build(), build(copyOf("a", "u-a", true)), confirmed, true},
 		{"an original relabelled away keeps its copy", build(original("a", "u-a", "cell-b")), build(copyOf("a", "u-a", false)), confirmed, true},
 		{"an execution of a live assignment", build(assignment("u-a", false)), build(assigned("u-a", false), execution("web.e8", "u-a", 8)), confirmed, true},
