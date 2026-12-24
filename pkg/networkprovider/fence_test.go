@@ -18,6 +18,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
+	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -210,6 +211,45 @@ var _ = Describe("fences", func() {
 		for _, iface := range []string{"eth0", "eth1"} {
 			Expect(b.network.FencedHostAddresses(&corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface})).To(Equal([]string{"10.0.0.1"}))
 		}
+	})
+
+	It("names the lost host to a backend that ends generations, and no address, and says whether it was cut off", func() {
+		b := newBackend()
+		delete(b.network.Capabilities, capability.AddressFencing)
+		b.network.FenceByGeneration(fake.NewGenerations())
+		ns := newNamespace()
+		b.start()
+		lost := []runtimev1alpha1.HostReference{{Name: "host-1", UID: "h1", Generation: "x"}}
+		ref := &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "h1", Generation: "x"}
+		_, err := b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
+			AttachmentId: "gone", Subject: &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: "eth0"}, Epoch: 3,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-a"), Host: ref,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		grant(b, ns, 3, "eth0", runtimev1alpha1.HostFencingRequired)
+		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingRequired)
+		f := fenceOf(ns, 3, runtimev1alpha1.FenceReasonHostLost, []string{"10.0.0.1"}, b.plugin)
+		f.Spec.LostHosts = lost
+		create(f)
+		enforced(f, b.plugin)
+		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).To(ContainSubstring("the lost host was cut off at the network by the end of its generation"))
+		for _, r := range b.calls.requests(fenceCall) {
+			Expect(r.(*networkruntimev1alpha1.FenceRequest).GetLostHosts()).To(HaveExactElements(HaveField("Generation", "x")))
+			Expect(r.(*networkruntimev1alpha1.FenceRequest).GetHostAddresses()).To(BeEmpty())
+		}
+
+		By("a Fence that names another generation than the backend has on record")
+		_, err = b.raw.Commit(ctx, &networkruntimev1alpha1.CommitRequest{
+			AttachmentId: "later", Subject: &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: "eth0"}, Epoch: 4,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Binding: []byte("vtep-a"), Host: &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "h1", Generation: "y"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		grant(b, ns, 4, "eth0", runtimev1alpha1.HostFencingRequired)
+		grant(b, ns, 4, "eth1", runtimev1alpha1.HostFencingRequired)
+		second := fenceOf(ns, 4, runtimev1alpha1.FenceReasonHostLost, nil, b.plugin)
+		second.Spec.LostHosts = lost
+		create(second)
+		failed(second, b.plugin, "the lost host was not cut off", "the generations that the Fence names (host host-1 under x) missed it: interface eth0", "annotate this Fence")
 	})
 
 	It("reports Failed for an interface without a grant left to say that the lost host need not be cut off", func() {

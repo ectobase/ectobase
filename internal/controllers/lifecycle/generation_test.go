@@ -1,0 +1,191 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle_test
+
+import (
+	"context"
+	"sync/atomic"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/testenv"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// hostwatchHeld keeps the suite's hostwatch from answering, as while central does not
+// reach the cell.
+var hostwatchHeld atomic.Bool
+
+// watchHosts plays the cells' hostwatch and broker: it answers every open order to end
+// a host's generation. The specs order only for hosts that they call lost.
+func watchHosts(mgr ctrl.Manager) {
+	GinkgoHelper()
+	Expect(ctrl.NewControllerManagedBy(mgr).Named("test-hostwatch").For(&runtimev1alpha1.MachineInstance{}).
+		Complete(reconcile.Func(func(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			if err := mgr.GetClient().Get(ctx, req.NamespacedName, inst); err != nil {
+				return ctrl.Result{}, client.IgnoreNotFound(err)
+			}
+			ref := hosteligibility.OrderedEnd(inst, inst.Status.HostRef)
+			if ref == nil {
+				return ctrl.Result{}, nil
+			}
+			if hostwatchHeld.Load() {
+				return ctrl.Result{RequeueAfter: 50 * time.Millisecond}, nil
+			}
+			err := mgr.GetClient().Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).
+				WithStatus(runtimeac.MachineInstanceStatus().WithEndedHostGeneration(ref.Generation)), client.FieldOwner("test-hostwatch"), client.ForceOwnership)
+			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+				err = nil // another incarnation, or none
+			}
+			return ctrl.Result{}, err
+		}))).To(Succeed())
+}
+
+// M5 contracts, 13.17.12: who orders the end of a lost host's generation, and who
+// waits for it.
+var _ = Describe("a lost host's generation", func() {
+	order := func(g Gomega, name string) string {
+		inst := &runtimev1alpha1.MachineInstance{}
+		g.Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
+		return inst.Labels[runtimev1alpha1.LabelEndHostGeneration]
+	}
+	lost := func(n int) runtimev1alpha1.HostReference {
+		return runtimev1alpha1.HostReference{Name: host(n), UID: types.UID("uid-" + host(n)), Generation: "x"}
+	}
+	nothingOrdered := func(m *computev1alpha1.Machine) {
+		GinkgoHelper()
+		Consistently(func(g Gomega) {
+			g.Expect(order(g, "web.e1")).To(BeEmpty())
+			noFence(g, "web.e1")
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	}
+
+	It("is ordered to end, and the Fence is made only once it is over, naming the host", func() {
+		hostwatchHeld.Store(true)
+		m := newMachine("small")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			g.Expect(order(g, "web.e1")).To(Equal("x"))
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFencing))
+			g.Expect(c.Message).To(ContainSubstring("to end generation x of its lost host " + host(1)))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			noFence(g, "web.e1")
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		hostwatchHeld.Store(false)
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(HaveExactElements(lost(1)))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+	})
+
+	It("goes on if the host is back before it was over: the order is taken back, and nobody waits", func() {
+		hostwatchHeld.Store(true)
+		m := newMachine("small")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) { g.Expect(order(g, "web.e1")).To(Equal("x")) }).Should(Succeed())
+		By("the host's return: its cell takes the request back")
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+		Eventually(func(g Gomega) { g.Expect(order(g, "web.e1")).To(BeEmpty()) }).Should(Succeed())
+		nothingOrdered(m)
+	})
+
+	It("is named in no Fence that the operator orders if the host is back before it was over", func() {
+		hostwatchHeld.Store(true)
+		m := newMachine("manual")
+		requestRecovery("web.e1")
+		annotate(m, "1")
+		Eventually(func(g Gomega) { g.Expect(order(g, "web.e1")).To(Equal("x")) }).Should(Succeed())
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.LostHosts).To(BeEmpty())
+			g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+	})
+
+	It("needs no answer once the cell is Lost and the operator vouches for it", func() {
+		hostwatchHeld.Store(true)
+		m := newMachine("small")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) { g.Expect(order(g, "web.e1")).To(Equal("x")) }).Should(Succeed())
+		By("the cell is away, and never answers")
+		loss := "loss-" + ns.Name
+		testenv.DeclareCellLost(ctx, k8sClient, atHome(), loss, time.Now().Add(time.Second))
+		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingExclusion)) }).Should(Succeed())
+		noFence(Default, "web.e1")
+		testenv.AnnotateCell(ctx, k8sClient, atHome(), computev1alpha1.AnnotationExclusionConfirmed, loss)
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.CellLost).To(BeTrue())
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+	})
+
+	// 13.14.3: the Fence would end every Machine on the host.
+	DescribeTable("is left to the operator by a Machine with the policy Manual, also when it is to go away or move",
+		func(ask func(m *computev1alpha1.Machine), done func(m *computev1alpha1.Machine)) {
+			m := newMachine("manual")
+			holdGrant("web.e1.eth0")
+			requestRecovery("web.e1")
+			ask(m)
+			nothingOrdered(m)
+			annotate(m, "1")
+			Eventually(func(g Gomega) {
+				g.Expect(order(g, "web.e1")).To(Equal("x"))
+			}).Should(Succeed())
+			done(m)
+		},
+		Entry("its deletion", func(m *computev1alpha1.Machine) {
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		}, func(m *computev1alpha1.Machine) {
+			Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
+		}),
+		Entry("a move to another cell", func(m *computev1alpha1.Machine) {
+			to := testenv.CreateCell(ctx, k8sClient, "to-"+ns.Name, nil, otherRange())
+			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: string(computev1alpha1.MigrationModeOffline), computev1alpha1.AnnotationMigrateCell: to.Name})
+		}, func(m *computev1alpha1.Machine) {
+			Eventually(func(g Gomega) {
+				g.Expect(epochOf(g, m)).To(BeNumerically(">", 1))
+				g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(HaveExactElements(lost(1)))
+			}).Should(Succeed())
+		}),
+	)
+
+	It("is named by a Fence that stands already, once it is lost and over", func() {
+		network.HoldFence(key("web.e1"))
+		m := newMachine("small")
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(BeEmpty(), "the host is alive")
+			g.Expect(order(g, "web.e1")).To(BeEmpty())
+		}).Should(Succeed())
+		By("the host's loss before the network provider could fence it")
+		requestRecovery("web.e1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.LostHosts).To(HaveExactElements(lost(1)))
+			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(1)))
+		}).Should(Succeed())
+		network.ReleaseFence(key("web.e1"))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+	})
+})

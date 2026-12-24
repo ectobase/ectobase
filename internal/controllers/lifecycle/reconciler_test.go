@@ -194,6 +194,7 @@ func TestCellLostFenceNeedsTheConfirmation(t *testing.T) {
 func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
 	ctx := context.Background()
 	labels := map[string]string{runtimev1alpha1.LabelMachineUID: "m1", runtimev1alpha1.LabelEpoch: "1", runtimev1alpha1.LabelProvider: "evpn"}
+	host := runtimev1alpha1.HostReference{Name: "a", UID: "h1", Generation: "x"}
 	stored := func() []client.Object {
 		return []client.Object{
 			&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "m1"}, Status: computev1alpha1.MachineStatus{Epoch: 1}},
@@ -201,7 +202,8 @@ func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
 			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "i1", Labels: labels},
 				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"}, Epoch: 1,
 					CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}},
-				Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: []string{"10.0.0.1"}}},
+				Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: []string{"10.0.0.1"}, HostRef: &host, EndedHostGeneration: host.Generation,
+					Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost}}}},
 			&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0", UID: "n1", Labels: labels},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", InstanceName: "web.e1", InstanceUID: "i1", Epoch: 1}},
 		}
@@ -232,10 +234,13 @@ func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
 		})
 		m := stored()[0].(*computev1alpha1.Machine)
 		f, err := (&Reconciler{Client: c, APIReader: api}).createFence(ctx, m, 1, runtimev1alpha1.FenceReasonHostLost)
-		if err != nil || f == nil {
+		if err != nil || f == nil && reads <= after {
 			t.Fatalf("gone after %d reads: createFence = %v, %v", after, f, err)
 		}
-		if len(f.Spec.Enforcers) > 0 && !slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) {
+		if f == nil {
+			continue // the instance was gone before it was read, and so was its last grant
+		}
+		if len(f.Spec.Enforcers) > 0 && (!slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) || !slices.Equal(f.Spec.LostHosts, []runtimev1alpha1.HostReference{host})) {
 			t.Errorf("gone after %d reads: the Fence names %v and the addresses %v of the host", after, f.Spec.Enforcers, f.Spec.HostAddresses)
 		}
 		if reads <= after {

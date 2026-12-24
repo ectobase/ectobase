@@ -174,7 +174,7 @@ func (r *Reconciler) networks(ctx context.Context, m *computev1alpha1.Machine, e
 			}
 			res := ResolutionOfClass(class, plugin.UID)
 			mc.Unfenced = found && res.HostFencing != runtimev1alpha1.HostFencingNotRequired &&
-				!slices.Contains(plugin.Status.Capabilities, networkingv1alpha1.NetworkPluginCapabilityAddressFencing)
+				!networkingv1alpha1.CutsOffHosts(plugin.Status.Capabilities)
 			if found && !mc.Unfenced {
 				classes[name] = res
 				continue

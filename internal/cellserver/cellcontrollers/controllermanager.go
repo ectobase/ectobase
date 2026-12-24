@@ -24,6 +24,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
@@ -169,24 +170,33 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 var endedPath = fieldallow.Path("status", "endedHostGeneration")
 
 // endAnswer: status.endedHostGeneration of an instance changes only to the generation
-// whose end the instance orders, and only once that is over by a fresh read of the
-// Host: a Fence that names the host as lost counts on it. ref is the host that the
-// order is about.
+// whose end is ordered on it, which is the one of its binding ref, and only once
+// that is over by a fresh read of the Host: a Fence that names the host as lost
+// counts on it.
 func (p *Plugin) endAnswer(ctx context.Context, old, cur *runtimeapi.MachineInstance, ref *runtimeapi.HostReference) error {
 	x := cur.Status.EndedHostGeneration
-	switch {
-	case x == old.Status.EndedHostGeneration:
+	if x == old.Status.EndedHostGeneration {
 		return nil
-	case x == "" || x != old.Labels[runtimeapi.LabelEndHostGeneration]:
-		return fmt.Errorf("the cell controller manager answers only the order to end a host's generation (%s)", runtimeapi.LabelEndHostGeneration)
-	case ref == nil:
-		return errors.New("the instance has no host whose generation could be over")
+	}
+	ordered := ref != nil && old.Labels[runtimeapi.LabelEndHostGeneration] == ref.Generation
+	if e := old.Status.Execution; old.Spec.Role == runtimeapi.RoleAssignment && e != nil {
+		ordered = ordered || e.EndHostGeneration
+	}
+	if x == "" || ref == nil || x != ref.Generation || !ordered {
+		return errors.New("the cell controller manager answers only the order to end the generation of the host that the instance is bound to")
 	}
 	h, err := p.host(ctx, ref.Name, "an answer that a host's generation is over")
 	if err != nil {
 		return err
 	}
-	if h != nil && h.UID == ref.UID && h.Status.HostGeneration != nil && h.Status.HostGeneration.Name == x && h.Status.EndedHostGeneration != x {
+	var host *runtimev1alpha1.Host
+	if h != nil {
+		host = &runtimev1alpha1.Host{}
+		if err := runtimev1alpha1.Convert_runtime_Host_To_v1alpha1_Host(h, host, nil); err != nil {
+			return err
+		}
+	}
+	if !hosteligibility.Over(host, runtimev1alpha1.HostReference(*ref)) {
 		return fmt.Errorf("generation %s of host %s is not over", x, ref.Name)
 	}
 	return nil

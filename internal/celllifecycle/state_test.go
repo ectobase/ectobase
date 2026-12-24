@@ -78,7 +78,8 @@ func executionGrant(epoch int64, grant types.UID) *runtimev1alpha1.VolumeAttachm
 }
 
 func host(lost bool) *runtimev1alpha1.Host {
-	h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h", UID: "uid-h"}}
+	h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h", UID: "uid-h"},
+		Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: "x", BootID: "1"}}}
 	if lost {
 		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: "LeaseExpired"})
 	}
@@ -109,12 +110,41 @@ func pass(t *testing.T, r *Reconciler) (*runtimev1alpha1.MachineInstance, ctrl.R
 	return a, res
 }
 
+// passToFreeze is a pass that orders the end of the generation x of the lost host h
+// and freezes nothing yet, and one after the hostwatch's answer.
+func passToFreeze(t *testing.T, r *Reconciler) *runtimev1alpha1.MachineInstance {
+	t.Helper()
+	a, _ := pass(t, r)
+	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	if e := a.Status.Execution; !e.EndHostGeneration || e.FenceReason != "" || e.HostRef == nil || *e.HostRef != (runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}) ||
+		a.DeletionTimestamp.IsZero() && (c == nil || c.Reason != runtimev1alpha1.ReasonWaitingForFence || !strings.Contains(c.Message, "generation x")) {
+		t.Fatalf("a lost host: record %+v, LocalRecovery %+v, want the end of its generation ordered, and nothing frozen", e, c)
+	}
+	// An answer about an earlier binding is none.
+	for _, answer := range []string{"w", "x"} {
+		a.Status.EndedHostGeneration = answer
+		if err := r.Status().Update(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		if a, _ = pass(t, r); answer == "w" && a.Status.Execution.FenceReason != "" {
+			t.Fatalf("frozen on the answer about another generation: %+v", a.Status.Execution)
+		}
+	}
+	return a
+}
+
 func TestTheLastEpochIsNeverLeft(t *testing.T) {
 	for _, tc := range []struct {
 		epoch  int64
 		frozen runtimev1alpha1.FenceReason
 	}{{last - 1, runtimev1alpha1.FenceReasonHostLost}, {last, ""}} {
-		a, _ := pass(t, reconciler(assignment(tc.epoch), base(), execution(tc.epoch), executionGrant(tc.epoch, "base"), host(true)))
+		r := reconciler(assignment(tc.epoch), base(), execution(tc.epoch), executionGrant(tc.epoch, "base"), host(true))
+		var a *runtimev1alpha1.MachineInstance
+		if tc.frozen != "" {
+			a = passToFreeze(t, r)
+		} else {
+			a, _ = pass(t, r)
+		}
 		if got := a.Status.Execution.FenceReason; got != tc.frozen || a.Status.Execution.Epoch != tc.epoch {
 			t.Errorf("epoch %d on a lost host: frozen for %q at %d, want %q", tc.epoch, got, a.Status.Execution.Epoch, tc.frozen)
 		}
@@ -257,18 +287,46 @@ func TestAReleasedEpochWaitsForItsHost(t *testing.T) {
 	}
 }
 
-// A host that is lost before it let go is cut off, whatever the policy says of
-// losses: the epoch is over already.
+// A host that is lost before it let go is cut off as in a recovery. Under Manual it is
+// waited for, also by an epoch that is over already: its end would take every other
+// Machine of the host along.
 func TestAReleasedEpochOfALostHostIsCutOff(t *testing.T) {
-	a := assignment(6)
-	a.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyManual}
-	a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
-	a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}
-	x := execution(6)
-	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
-	got, _ := pass(t, reconciler(a, base(), x, executionGrant(6, "base"), host(true)))
-	if e := got.Status.Execution; e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.Release == nil || e.Epoch != 6 {
-		t.Errorf("record %+v, want it released and frozen for a lost host", e)
+	for _, policy := range []runtimev1alpha1.RecoveryPolicy{runtimev1alpha1.RecoveryPolicyWait, runtimev1alpha1.RecoveryPolicyManual} {
+		a := assignment(6)
+		a.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: policy}
+		a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
+		a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}
+		x := execution(6)
+		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+		r := reconciler(a, base(), x, executionGrant(6, "base"), host(true))
+		if policy != runtimev1alpha1.RecoveryPolicyManual {
+			if e := passToFreeze(t, r).Status.Execution; e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.Release == nil || e.Epoch != 6 {
+				t.Errorf("%s: record %+v, want it released and frozen for a lost host", policy, e)
+			}
+			continue
+		}
+		got, _ := pass(t, r)
+		c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		if e := got.Status.Execution; e.EndHostGeneration || e.FenceReason != "" || c == nil || c.Reason != runtimev1alpha1.ReasonAwaitingOperator ||
+			!strings.Contains(c.Message, "host h") || !strings.Contains(c.Message, "compute.ectobase.dev/recover=5") {
+			t.Errorf("%s: record %+v, LocalRecovery %+v, want it to wait for host h or the operator", policy, e, c)
+		}
+	}
+}
+
+// The cell takes its order back once the host is not lost any more: it would end
+// the generation at the next loss.
+func TestAnOrderWithoutALostHostIsTakenBack(t *testing.T) {
+	for name, release := range map[string]*runtimev1alpha1.ExecutionRelease{
+		"running": nil, "released": {Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()},
+	} {
+		a, x := assignment(6), execution(6)
+		a.Status.Execution.HostRef, a.Status.Execution.EndHostGeneration, a.Status.Execution.Release = x.Spec.HostRef, true, release
+		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+		got, _ := pass(t, reconciler(a, base(), x, executionGrant(6, "base"), host(false)))
+		if e := got.Status.Execution; e.EndHostGeneration || e.FenceReason != "" || e.Epoch != 6 {
+			t.Errorf("%s: record %+v, want no order", name, e)
+		}
 	}
 }
 
@@ -290,7 +348,13 @@ func TestAReleasedEpochIsCutOffFromAHostBoundMeanwhile(t *testing.T) {
 		x, g := execution(6), executionGrant(6, "base")
 		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
 		g.Finalizers = append(g.Finalizers, runtimev1alpha1.FinalizerComputelet)
-		got, _ := pass(t, reconciler(a, base(), x, g, host(tt.lost)))
+		r := reconciler(a, base(), x, g, host(tt.lost))
+		var got *runtimev1alpha1.MachineInstance
+		if tt.lost {
+			got = passToFreeze(t, r)
+		} else {
+			got, _ = pass(t, r)
+		}
 		e := got.Status.Execution
 		if e.Epoch != 6 || e.Release == nil {
 			t.Fatalf("%s: record %+v, want epoch 6 released", name, e)
@@ -698,6 +762,7 @@ func TestAnEndWaitsForTheFenceOfASubjectWithoutAGrant(t *testing.T) {
 	}{{"the Fence is not Complete", false}, {"the Fence is Complete", true}} {
 		a := assignment(6)
 		a.Status.Delegation.Phase, a.Status.Execution.FenceReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonHostLost
+		a.Status.Execution.HostRef = execution(6).Spec.HostRef
 		s := &state{asg: a}
 		f := s.fenceFor(nil)
 		f.UID = "uid-fence"
@@ -718,7 +783,9 @@ func TestAnEndWaitsForTheFenceOfASubjectWithoutAGrant(t *testing.T) {
 // gone or was made without it, or a Complete Fence cut the epoch off.
 func TestAGrantOutlivesTheVMThatUsesIt(t *testing.T) {
 	fence := func(status metav1.ConditionStatus) *runtimev1alpha1.Fence {
-		f := (&state{asg: assignment(6)}).fenceFor(nil)
+		a := assignment(6)
+		a.Status.Execution.HostRef = execution(6).Spec.HostRef
+		f := (&state{asg: a}).fenceFor(nil)
 		f.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: status, Reason: "Enforced"}}
 		return f
 	}

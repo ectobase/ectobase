@@ -244,6 +244,7 @@ var _ = Describe("lifecycle controller", func() {
 		m := newMachine("small")
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonFencing)) }).Should(Succeed())
+		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed(), "Fencing is also shown before it")
 
 		By("deleting the fenced epoch's instance, which the instance controller does not re-create")
 		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())

@@ -148,7 +148,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 	unlock := r.locks.lock(f.Spec.MachineRef.UID)
-	addresses, missed, err := r.fence(ctx, f)
+	by, missed, err := r.fence(ctx, f)
 	unlock()
 	if err != nil {
 		if msg := cellconn.FenceRefusal(f, "machine "+f.Spec.MachineRef.Name, err); msg != "" {
@@ -159,7 +159,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, err.Error())
 	}
-	cut, says := hostCut(f, r.plugin, addresses, missed)
+	cut, says := hostCut(f, r.plugin, by, missed)
 	message := fmt.Sprintf("fenced %d interface(s) of machine %s; %s", len(Interfaces(f, r.plugin)), f.Spec.MachineRef.Name, says)
 	if !cut && cellconn.ExclusionOpen(f) {
 		if required := requiresHostFencing(f, r.plugin, grants); len(required) > 0 {
@@ -170,33 +170,48 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return res, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced, message)
 }
 
+// hostFencing is how a backend cuts a lost host off as a whole, by its
+// capabilities: by the end of its generation (GenerationFencing), which goes
+// before, or by its addresses (AddressFencing).
+type hostFencing struct{ generations, addresses bool }
+
 // hostCut reports whether f cut its host off at the network, and says so; if
-// not, also why: the backend of plugin does not fence by address
-// (addressFencing), f names no address, or the backend answered that they missed
-// the host (missed, see fence). One interface they missed is enough: the host
-// then has an address that is not cut off.
+// not, also why: the backend of plugin fences no host as a whole (by), f does not
+// name the host in the way the backend needs, or the backend answered that the
+// host was not cut off (missed, see fence). One interface is enough: the host
+// then has a way in that is not cut off.
 //
 // Only a Fence with hostExclusionRequired waits for the cut, until an operator
 // confirms the host's exclusion on it. A CellLost one exists only once the
 // operator confirmed the exclusion of the cell for that loss (the lifecycle
 // controller's createFence), which stands for it.
-func hostCut(f *runtimev1alpha1.Fence, plugin string, addressFencing bool, missed []string) (cut bool, says string) {
-	named := len(f.Spec.HostAddresses) > 0
+func hostCut(f *runtimev1alpha1.Fence, plugin string, by hostFencing, missed []string) (cut bool, says string) {
 	if !fencesHost(f) { // an operator's
 		return false, "the host was not cut off at the network: the Fence names no address of it (it was not known to be lost, or no address of its own is known)"
 	}
-	if named && addressFencing && len(missed) == 0 {
-		return true, "the lost host was cut off at the network by its addresses"
-	}
 	var why []string
-	if !addressFencing {
-		why = append(why, fmt.Sprintf("network plugin %s does not declare address-fencing", plugin))
-	}
-	if !named {
-		why = append(why, "the Fence names no address of the host (it reported none, or a host that is not lost reports them too)")
+	how, named := "the end of its generation", "the generations that the Fence names"
+	switch {
+	case by.generations:
+		for _, h := range f.Spec.LostHosts {
+			named += fmt.Sprintf(" (host %s under %s)", h.Name, h.Generation)
+		}
+		if len(f.Spec.LostHosts) == 0 && !f.Spec.CellLost {
+			why = append(why, "the Fence names no host whose generation is over")
+		}
+	case by.addresses:
+		how, named = "its addresses", "the Fence's addresses ("+strings.Join(f.Spec.HostAddresses, ", ")+")"
+		if len(f.Spec.HostAddresses) == 0 {
+			why = append(why, "the Fence names no address of the host (it reported none, or a host that is not lost reports them too)")
+		}
+	default:
+		why = append(why, fmt.Sprintf("network plugin %s does not declare address-fencing or generation-fencing", plugin))
 	}
 	if len(missed) > 0 {
-		why = append(why, fmt.Sprintf("the Fence's addresses (%s) missed it: %s", strings.Join(f.Spec.HostAddresses, ", "), strings.Join(missed, "; ")))
+		why = append(why, named+" missed it: "+strings.Join(missed, "; "))
+	}
+	if len(why) == 0 {
+		return true, "the lost host was cut off at the network by " + how
 	}
 	says = "the lost host was not cut off at the network: " + strings.Join(why, ", and ")
 	switch {
@@ -209,40 +224,39 @@ func hostCut(f *runtimev1alpha1.Fence, plugin string, addressFencing bool, misse
 }
 
 // fencesHost reports whether f is the Fence of a host lost as a whole: its
-// reason says so, or it requires the host's exclusion or names its addresses (a
-// Manual one).
+// reason says so, or it requires the host's exclusion, names its addresses or
+// names the host as lost (a Manual one).
 func fencesHost(f *runtimev1alpha1.Fence) bool {
-	return lifecycle.HostIsLost(f.Spec.Reason) || f.Spec.HostExclusionRequired || len(f.Spec.HostAddresses) > 0
+	return lifecycle.HostIsLost(f.Spec.Reason) || f.Spec.HostExclusionRequired || len(f.Spec.HostAddresses) > 0 || len(f.Spec.LostHosts) > 0
 }
 
 // fence makes the plugin's Fence calls of f. For the Fence of a lost host it
-// returns whether the backend fences by address, and so was given f's host
-// addresses; for any other, false. missed is, per interface whose host the
-// backend says they did not cut off, why: that interface is fenced, like
-// every other, and what the miss means is hostCut's. Call it under f's
-// Machine's lock.
-func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (addresses bool, missed []string, err error) {
+// returns how the backend cuts off a host as a whole; for any other, nothing.
+// missed is, per interface whose host the backend says was not cut off, why:
+// that interface is fenced, like every other, and what the miss means is
+// hostCut's. Call it under f's Machine's lock.
+func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (by hostFencing, missed []string, err error) {
 	// The capability is read for the Fence itself: one taken for absent while
 	// the endpoint is away would fence a lost host without its addresses.
 	if fencesHost(f) {
-		if addresses, err = addressFencing(ctx, r.eps.conn, r.callTimeout); err != nil {
-			return false, nil, err
+		if by, err = hostFencingOf(ctx, r.eps.conn, r.callTimeout); err != nil {
+			return by, nil, err
 		}
 	}
 	ctx = r.of(ctx, f)
-	for _, fr := range FenceRequests(f, r.plugin, addresses) {
+	for _, fr := range FenceRequests(f, r.plugin, by.addresses) {
 		if fr.GetEndsDelegation() != nil && !r.eps.delegates() {
-			return false, nil, cellconn.ErrUnsupported
+			return by, nil, cellconn.ErrUnsupported
 		}
 		resp, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
 		if err = r.done(f, err); err != nil {
-			return false, nil, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
+			return by, nil, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
 		}
-		if why := resp.GetHostNotCutOff(); why != "" && len(fr.GetHostAddresses()) > 0 {
+		if why := resp.GetHostNotCutOff(); why != "" && fencesHost(f) {
 			missed = append(missed, fmt.Sprintf("interface %s: %s", fr.GetSubject().GetInterface(), why))
 		}
 	}
-	return addresses, missed, nil
+	return by, missed, nil
 }
 
 // of returns ctx for the calls of f: in a cell, with f's own assignment, also
@@ -269,17 +283,16 @@ func (r *fenceReconciler) done(f *runtimev1alpha1.Fence, err error) error {
 	return err
 }
 
-// addressFencing reports whether the backend at conn declares that it fences
-// a host by its addresses (capability.AddressFencing). Without an answer
-// nobody may act as if it did not: the caller retries.
-func addressFencing(ctx context.Context, conn grpc.ClientConnInterface, timeout time.Duration) (bool, error) {
+// hostFencingOf returns how the backend at conn declares that it cuts off a host.
+// Without an answer nobody may act as if it did not: the caller retries.
+func hostFencingOf(ctx context.Context, conn grpc.ClientConnInterface, timeout time.Duration) (hostFencing, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	caps, err := computelet.CheckEndpoint(ctx, conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
 	if err != nil {
-		return false, fmt.Errorf("reading the NetworkRuntime's capabilities: %w", err)
+		return hostFencing{}, fmt.Errorf("reading the NetworkRuntime's capabilities: %w", err)
 	}
-	return caps[capability.AddressFencing] == "true", nil
+	return hostFencing{generations: caps[capability.GenerationFencing] == "true", addresses: caps[capability.AddressFencing] == "true"}, nil
 }
 
 // LetGo reports whether the lifecycle controller let f go: it is Complete,

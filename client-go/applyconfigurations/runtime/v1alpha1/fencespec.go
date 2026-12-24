@@ -14,8 +14,9 @@ import (
 //
 // FenceSpec lists what to cut off at the shared backends for one epoch of
 // one Machine: one Fence per instance epoch, each entry mapping onto an ERI
-// fence verb (subject, up_to_epoch). It is immutable, and never fences
-// beyond what the epoch's own grants held.
+// fence verb (subject, up_to_epoch). It never fences beyond what the epoch's own
+// grants held, and is immutable, but for the lost hosts it names (LostHosts,
+// CellLost): there it may name more.
 type FenceSpecApplyConfiguration struct {
 	MachineRef *MachineReferenceApplyConfiguration `json:"machineRef,omitempty"`
 	// Epoch is the fenced machine epoch.
@@ -66,6 +67,18 @@ type FenceSpecApplyConfiguration struct {
 	// that the host is cut off then does not report Enforced, until an operator
 	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
 	HostExclusionRequired *bool `json:"hostExclusionRequired,omitempty"`
+	// LostHosts are hosts that the fenced epochs ran on and that are lost as a
+	// whole, each with the generation of the binding. A provider that ends host
+	// generations (eri.ectobase.dev/generation-fencing) ends exactly these, and so
+	// cuts off everything the host has of it. So a host is named only once its
+	// generation is over: the hostwatch said so (status.endedHostGeneration of an
+	// instance), or an operator confirmed the exclusion of its Lost cell. A host
+	// that is lost later is added.
+	LostHosts []HostReferenceApplyConfiguration `json:"lostHosts,omitempty"`
+	// CellLost is set by central when every cell that the fenced epochs ran in is
+	// Lost and an operator confirmed the exclusion of each. A provider that ends
+	// host generations then ends all that it has on record for them.
+	CellLost *bool `json:"cellLost,omitempty"`
 }
 
 // FenceSpecApplyConfiguration constructs a declarative configuration of the FenceSpec type for use with
@@ -168,5 +181,26 @@ func (b *FenceSpecApplyConfiguration) WithHostAddresses(values ...string) *Fence
 // If called multiple times, the HostExclusionRequired field is set to the value of the last call.
 func (b *FenceSpecApplyConfiguration) WithHostExclusionRequired(value bool) *FenceSpecApplyConfiguration {
 	b.HostExclusionRequired = &value
+	return b
+}
+
+// WithLostHosts adds the given value to the LostHosts field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the LostHosts field.
+func (b *FenceSpecApplyConfiguration) WithLostHosts(values ...*HostReferenceApplyConfiguration) *FenceSpecApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithLostHosts")
+		}
+		b.LostHosts = append(b.LostHosts, *values[i])
+	}
+	return b
+}
+
+// WithCellLost sets the CellLost field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the CellLost field is set to the value of the last call.
+func (b *FenceSpecApplyConfiguration) WithCellLost(value bool) *FenceSpecApplyConfiguration {
+	b.CellLost = &value
 	return b
 }

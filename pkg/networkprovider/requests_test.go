@@ -129,6 +129,8 @@ func TestFenceAndUnfenceRequests(t *testing.T) {
 			MachineUID: "m-web", UpToEpoch: 3, Interfaces: []string{"eth0", "eth1"},
 		},
 		HostAddresses: []string{"10.0.0.1"},
+		LostHosts:     []runtimev1alpha1.HostReference{{Name: "a", UID: "a-uid", Generation: "x"}},
+		CellLost:      true,
 	}}
 	fences := FenceRequests(f, "evpn", true)
 	if len(fences) != 2 {
@@ -140,14 +142,16 @@ func TestFenceAndUnfenceRequests(t *testing.T) {
 			UpToEpoch:     3,
 			Reason:        "HostLost",
 			HostAddresses: []string{"10.0.0.1"},
+			LostHosts:     []*corev1alpha1.HostIncarnation{{Name: "a", Uid: "a-uid", Generation: "x"}},
+			CellLost:      true,
 		}
 		if !proto.Equal(fences[i], want) {
 			t.Errorf("FenceRequests[%d] = %v, want %v", i, fences[i], want)
 		}
 	}
 	for _, r := range FenceRequests(f, "evpn", false) {
-		if len(r.GetHostAddresses()) != 0 {
-			t.Errorf("a backend that fences by no address gets %v", r)
+		if len(r.GetHostAddresses()) != 0 || len(r.GetLostHosts()) != 1 {
+			t.Errorf("a backend that fences by no address gets %v, want the lost host alone", r)
 		}
 	}
 	unfences := UnfenceRequests(f, "evpn")

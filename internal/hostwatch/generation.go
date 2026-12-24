@@ -26,7 +26,7 @@ import (
 // hostwatch marked it on the Host, if the Host has another one, or if the Host is
 // gone. The hostwatch alone decides that, by a fresh read of the Host. It marks the
 // present generation for one of two reasons: somebody ordered its end
-// (LabelEndHostGeneration) and the Host is Lost, or a provider refuses it. The mark
+// (hosteligibility.OrderedEnd) and the Host is Lost, or a provider refuses it. The mark
 // and the return of the host are both conditional writes on the Host, so only one of
 // them lands.
 
@@ -43,37 +43,20 @@ func (r *Reconciler) reconcileOrder(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, req.NamespacedName, inst); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	host, generation := ordered(inst)
-	if generation == "" {
+	ref := hosteligibility.OrderedEnd(inst, inst.Spec.HostRef)
+	if ref == nil {
 		return ctrl.Result{}, nil
 	}
-	over, err := r.end(ctx, *host, generation, hosteligibility.Lost)
+	over, err := r.end(ctx, *ref, hosteligibility.Lost)
 	if err != nil || !over {
 		return ctrl.Result{}, err
 	}
 	answer := runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).
-		WithStatus(runtimeac.MachineInstanceStatus().WithEndedHostGeneration(generation))
+		WithStatus(runtimeac.MachineInstanceStatus().WithEndedHostGeneration(ref.Generation))
 	if err := r.Status().Apply(ctx, answer, client.FieldOwner(GenerationFieldManager), client.ForceOwnership); client.IgnoreNotFound(err) != nil {
-		return ctrl.Result{}, fmt.Errorf("answering that generation %s of host %s is over: %w", generation, host.Name, err)
+		return ctrl.Result{}, fmt.Errorf("answering that generation %s of host %s is over: %w", ref.Generation, ref.Name, err)
 	}
 	return ctrl.Result{}, nil
-}
-
-// ordered is the host whose generation inst's label orders to end, and that
-// generation. It is "" if there is no order, or if it is answered. An assignment is
-// bound to no host: its execution is, and without one there is nothing to end.
-func ordered(inst *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.HostReference, string) {
-	host := inst.Spec.HostRef
-	if inst.Spec.Role == runtimev1alpha1.RoleAssignment {
-		if host = nil; inst.Status.Execution != nil {
-			host = inst.Status.Execution.HostRef
-		}
-	}
-	generation := inst.Labels[runtimev1alpha1.LabelEndHostGeneration]
-	if host == nil || generation == inst.Status.EndedHostGeneration {
-		return nil, ""
-	}
-	return host, generation
 }
 
 // reconcileRefusal marks the generation that the report req names shows as ended by
@@ -86,15 +69,17 @@ func (r *Reconciler) reconcileRefusal(ctx context.Context, req ctrl.Request) (ct
 	if report.Status.EndedHostGeneration == "" {
 		return ctrl.Result{}, nil
 	}
-	_, err := r.end(ctx, report.Spec.HostRef, report.Status.EndedHostGeneration, func(*runtimev1alpha1.Host) bool { return true })
+	ref := report.Spec.HostRef
+	ref.Generation = report.Status.EndedHostGeneration
+	_, err := r.end(ctx, ref, func(*runtimev1alpha1.Host) bool { return true })
 	return ctrl.Result{}, err
 }
 
-// end reports whether generation of ref's host is over. If it is still the Host's
-// present one, it is marked as ended if may allows that of the Host as it is now.
+// end reports whether ref's generation is over. If it is still the Host's present
+// one, it is marked as ended if may allows that of the Host as it is now.
 // The mark lands only on that version of the Host: a host that returned meanwhile
 // goes on, and the caller decides anew.
-func (r *Reconciler) end(ctx context.Context, ref runtimev1alpha1.HostReference, generation string, may func(*runtimev1alpha1.Host) bool) (over bool, err error) {
+func (r *Reconciler) end(ctx context.Context, ref runtimev1alpha1.HostReference, may func(*runtimev1alpha1.Host) bool) (over bool, err error) {
 	host := &runtimev1alpha1.Host{}
 	if err := r.reader().Get(ctx, client.ObjectKey{Name: ref.Name}, host); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -102,17 +87,17 @@ func (r *Reconciler) end(ctx context.Context, ref runtimev1alpha1.HostReference,
 		}
 		return false, fmt.Errorf("reading host %s to end its generation: %w", ref.Name, err)
 	}
-	switch g := host.Status.HostGeneration; {
-	case host.UID != ref.UID, g == nil, g.Name != generation, host.Status.EndedHostGeneration == generation:
+	switch {
+	case hosteligibility.Over(host, ref):
 		return true, nil
 	case !may(host):
 		return false, nil
 	}
-	mark := r.onHost(host).WithStatus(runtimeac.HostStatus().WithEndedHostGeneration(generation))
+	mark := r.onHost(host).WithStatus(runtimeac.HostStatus().WithEndedHostGeneration(ref.Generation))
 	if err := r.Status().Apply(ctx, mark, client.FieldOwner(GenerationFieldManager), client.ForceOwnership); err != nil {
-		return false, fmt.Errorf("ending generation %s of host %s: %w", generation, ref.Name, err)
+		return false, fmt.Errorf("ending generation %s of host %s: %w", ref.Generation, ref.Name, err)
 	}
-	ctrl.LoggerFrom(ctx).Info("ended the generation of a host", "host", ref.Name, "generation", generation, "lost", hosteligibility.Lost(host))
+	ctrl.LoggerFrom(ctx).Info("ended the generation of a host", "host", ref.Name, "generation", ref.Generation, "lost", hosteligibility.Lost(host))
 	return true, nil
 }
 
@@ -121,13 +106,13 @@ func (r *Reconciler) end(ctx context.Context, ref runtimev1alpha1.HostReference,
 func (r *Reconciler) setupGenerations(mgr ctrl.Manager) error {
 	toOrders := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, host client.Object) []reconcile.Request {
 		list := &runtimev1alpha1.MachineInstanceList{}
-		if err := r.List(ctx, list, client.HasLabels{runtimev1alpha1.LabelEndHostGeneration}); err != nil {
+		if err := r.List(ctx, list); err != nil {
 			ctrl.LoggerFrom(ctx).Error(err, "listing the orders to end a host's generation", "host", host.GetName())
 			return nil
 		}
 		var reqs []reconcile.Request
 		for i := range list.Items {
-			if h, _ := ordered(&list.Items[i]); h != nil && h.Name == host.GetName() {
+			if ref := hosteligibility.OrderedEnd(&list.Items[i], list.Items[i].Spec.HostRef); ref != nil && ref.Name == host.GetName() {
 				reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 			}
 		}

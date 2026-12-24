@@ -146,6 +146,7 @@ var _ = BeforeSuite(func() {
 		APIReader: mgr.GetAPIReader(),
 		CellGrace: cellGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
+	watchHosts(mgr)
 	testenv.RunManager(mgr)
 	// The network provider of every Machine's interfaces, and the enforcer of
 	// their Fences.
@@ -163,6 +164,7 @@ var _ = BeforeEach(func() {
 	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
 	Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 	specs++
+	DeferCleanup(hostwatchHeld.Store, false)
 	home = nil
 	hostAddress = address(1)
 })

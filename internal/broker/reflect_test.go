@@ -401,3 +401,20 @@ func TestCentralStatusReflectsAChangeOfHostAddresses(t *testing.T) {
 		t.Fatalf("CentralStatusWith = %+v, want the new addresses", got)
 	}
 }
+
+// TestCentralStatusReflectsTheEndOfAGeneration: the hostwatch's answer alone is
+// reflected, and stays when a copy made anew does not have it: what is over stays over.
+func TestCentralStatusReflectsTheEndOfAGeneration(t *testing.T) {
+	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+	copied.Status.EndedHostGeneration = "x"
+	got := CentralStatusWith(central, copied, nil, later)
+	if got == nil || got.Status.EndedHostGeneration == nil || *got.Status.EndedHostGeneration != "x" {
+		t.Fatalf("CentralStatusWith = %+v, want the answer", got)
+	}
+	central.Status.EndedHostGeneration, copied.Status.EndedHostGeneration = "x", ""
+	copied.Status.Host = "host-2"
+	got = CentralStatusWith(central, copied, nil, later)
+	if got == nil || got.Status.EndedHostGeneration == nil || *got.Status.EndedHostGeneration != "x" {
+		t.Fatalf("CentralStatusWith = %+v, want the answer kept", got)
+	}
+}

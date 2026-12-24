@@ -4,6 +4,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,6 +38,7 @@ import (
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
 const (
@@ -138,6 +141,9 @@ type Reconciler struct {
 //
 // A delegated Machine is handled by reconcileDelegated instead.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if res, err := r.withdrawOrders(ctx, req.NamespacedName); err != nil || !res.IsZero() {
+		return res, err
+	}
 	m := &computev1alpha1.Machine{}
 	if err := r.Get(ctx, req.NamespacedName, m); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -291,15 +297,48 @@ func (r *Reconciler) cutOff(ctx context.Context, m *computev1alpha1.Machine, why
 		}
 		return nil, ctrl.Result{RequeueAfter: exclusionRetry}, nil
 	}
+	if held, ok := errors.AsType[*awaitingHost](err); ok {
+		res, err := r.awaitHost(ctx, m, held)
+		return nil, res, err
+	}
 	return fence, ctrl.Result{}, err
+}
+
+// awaitHost shows on m that the Fence of its epoch waits for the end of a lost host's
+// generation. The answer's event brings the next step. That the host is back may
+// come without one.
+func (r *Reconciler) awaitHost(ctx context.Context, m *computev1alpha1.Machine, held *awaitingHost) (ctrl.Result, error) {
+	res, err := r.showEnd(ctx, m, AwaitingHost(m.Status.Epoch, held))
+	if err != nil || res.RequeueAfter > 0 {
+		return res, err
+	}
+	return ctrl.Result{RequeueAfter: exclusionRetry}, nil
 }
 
 // enforced returns the Fence f of m's epoch once the apiserver shows it
 // Complete and enforced by every enforcer it names, and nil until then, having
-// shown on m what it waits for, or completed it.
+// shown on m what it waits for, or completed it. An open one also names the hosts
+// that were lost meanwhile (see grow).
 func (r *Reconciler) enforced(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (*runtimev1alpha1.Fence, ctrl.Result, error) {
 	if !Complete(f) {
 		if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
+			if few, err := r.namesTooFew(ctx, m, f); err != nil {
+				return nil, ctrl.Result{}, err
+			} else if !few {
+				res, err := r.showEnd(ctx, m, Fencing(f))
+				return nil, res, err
+			}
+			_, cut, err := r.deriveFence(ctx, m, f.Spec.Epoch, f.Spec.Reason)
+			if held, ok := errors.AsType[*awaitingHost](err); ok {
+				res, err := r.awaitHost(ctx, m, held)
+				return nil, res, err
+			}
+			if _, ok := errors.AsType[*awaitingExclusion](err); err != nil && !ok {
+				return nil, ctrl.Result{}, err
+			}
+			if grown, err := r.grow(ctx, f, cut); err != nil || grown {
+				return nil, ctrl.Result{}, err // its event brings the next step
+			}
 			res, err := r.showEnd(ctx, m, Fencing(f))
 			return nil, res, err
 		}
@@ -536,64 +575,15 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // confirmed: the operator's order cuts off a lost host as an automatic recovery
 // does. It returns nil, and creates nothing, when
 // the Machine moved on or is gone, or when reason is CellLost and the cell is
-// not Lost, its exclusion confirmed, as the apiserver shows it. A Fence
-// created meanwhile under the name is returned.
+// not Lost, its exclusion confirmed, as the apiserver shows it, or when it is
+// HostLost and no host is lost. While the generation of a lost host is not over it
+// orders its end, and returns an *awaitingHost. A Fence created meanwhile under the
+// name is returned.
 func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, error) {
-	live := &computev1alpha1.Machine{}
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), live); err != nil {
-		return nil, client.IgnoreNotFound(err)
-	}
-	if live.UID != m.UID || live.Status.Epoch != epoch {
-		// The cache is behind; catching up enqueues the Machine again.
-		return nil, nil
-	}
-	// Before the grants: an instance is held until its grants are gone
-	// (FinalizerGrants), so the host of every grant listed below is known. A
-	// Fence that names a grant's enforcer, but no address of its lost host, waits
-	// for an operator, also if the host has let go of the grant meanwhile.
-	instances, err := r.allInstances(ctx)
-	if err != nil {
+	fence, cut, err := r.deriveFence(ctx, m, epoch, reason)
+	if fence == nil || err != nil {
 		return nil, err
 	}
-	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
-	listed := &runtimev1alpha1.NetworkAttachmentList{}
-	if err := r.APIReader.List(ctx, listed, client.InNamespace(m.Namespace), ofMachine); err != nil {
-		return nil, fmt.Errorf("listing the network attachments of epoch %d: %w", epoch, err)
-	}
-	nets := &runtimev1alpha1.NetworkAttachmentList{}
-	for i := range listed.Items {
-		if e, ok := grantEpoch(&listed.Items[i]); ok && CoversEpoch(live, e) {
-			nets.Items = append(nets.Items, listed.Items[i])
-		}
-	}
-	listedVols := &runtimev1alpha1.VolumeAttachmentList{}
-	if err := r.APIReader.List(ctx, listedVols, client.InNamespace(m.Namespace), ofMachine); err != nil {
-		return nil, fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
-	}
-	vols := &runtimev1alpha1.VolumeAttachmentList{}
-	for i := range listedVols.Items {
-		if e, ok := grantEpoch(&listedVols.Items[i]); ok && CoversEpoch(live, e) {
-			vols.Items = append(vols.Items, listedVols.Items[i])
-		}
-	}
-	// Nothing fences an epoch placed on a Lost cell before the operator
-	// confirmed its exclusion for that loss (M2), whatever the trigger.
-	confirmed, err := r.exclusionHold(ctx, live, epoch, nets.Items, vols.Items)
-	if err != nil {
-		return nil, err
-	}
-	if reason == runtimev1alpha1.FenceReasonCellLost && !confirmed {
-		// The cell the cache shows Lost is not any more (readmitted, or gone):
-		// nothing is lost, and nobody confirmed its exclusion, for which the
-		// enforcers take a CellLost Fence. The cache's catching up enqueues
-		// the Machine.
-		return nil, nil
-	}
-	cut, err := r.hostCut(ctx, live, epoch, reason, confirmed, instances)
-	if err != nil {
-		return nil, err
-	}
-	fence := FenceFor(live, epoch, reason, cut, nets.Items, vols.Items)
 	if err := r.Create(ctx, fence, client.FieldOwner(FieldManager)); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return nil, fmt.Errorf("creating the fence of epoch %d: %w", epoch, err)
@@ -607,8 +597,74 @@ func (r *Reconciler) createFence(ctx context.Context, m *computev1alpha1.Machine
 		}
 		return existing, nil
 	}
-	r.leftOut(live, fence, cut)
+	r.leftOut(m, fence, cut)
 	return fence, nil
+}
+
+// deriveFence is the Fence that createFence creates, nil for none, and what it says
+// of the hosts.
+func (r *Reconciler) deriveFence(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, HostCut, error) {
+	live := &computev1alpha1.Machine{}
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(m), live); err != nil {
+		return nil, HostCut{}, client.IgnoreNotFound(err)
+	}
+	if live.UID != m.UID || live.Status.Epoch != epoch {
+		// The cache is behind; catching up enqueues the Machine again.
+		return nil, HostCut{}, nil
+	}
+	// Before the grants: an instance is held until its grants are gone
+	// (FinalizerGrants), so the host of every grant listed below is known. A
+	// Fence that names a grant's enforcer, but no address of its lost host, waits
+	// for an operator, also if the host has let go of the grant meanwhile.
+	instances, err := r.allInstances(ctx)
+	if err != nil {
+		return nil, HostCut{}, err
+	}
+	ofMachine := client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}
+	listed := &runtimev1alpha1.NetworkAttachmentList{}
+	if err := r.APIReader.List(ctx, listed, client.InNamespace(m.Namespace), ofMachine); err != nil {
+		return nil, HostCut{}, fmt.Errorf("listing the network attachments of epoch %d: %w", epoch, err)
+	}
+	nets := &runtimev1alpha1.NetworkAttachmentList{}
+	for i := range listed.Items {
+		if e, ok := grantEpoch(&listed.Items[i]); ok && CoversEpoch(live, e) {
+			nets.Items = append(nets.Items, listed.Items[i])
+		}
+	}
+	listedVols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.APIReader.List(ctx, listedVols, client.InNamespace(m.Namespace), ofMachine); err != nil {
+		return nil, HostCut{}, fmt.Errorf("listing the volume attachments of epoch %d: %w", epoch, err)
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	for i := range listedVols.Items {
+		if e, ok := grantEpoch(&listedVols.Items[i]); ok && CoversEpoch(live, e) {
+			vols.Items = append(vols.Items, listedVols.Items[i])
+		}
+	}
+	// Nothing fences an epoch placed on a Lost cell before the operator
+	// confirmed its exclusion for that loss (M2), whatever the trigger.
+	excluded, err := r.exclusionHold(ctx, live, epoch, nets.Items, vols.Items)
+	if err != nil {
+		return nil, HostCut{}, err
+	}
+	if reason == runtimev1alpha1.FenceReasonCellLost && !excluded.own {
+		// The cell the cache shows Lost is not any more (readmitted, or gone):
+		// nothing is lost, and nobody confirmed its exclusion, for which the
+		// enforcers take a CellLost Fence. The cache's catching up enqueues
+		// the Machine.
+		return nil, HostCut{}, nil
+	}
+	cut, lost, err := r.hostCut(ctx, live, epoch, excluded, instances)
+	if err != nil {
+		return nil, HostCut{}, err
+	}
+	if reason == runtimev1alpha1.FenceReasonHostLost && !lost {
+		// The host is back since the cache showed its loss. Nobody waits for the
+		// end of a generation that goes on, and the cache's catching up enqueues
+		// the Machine.
+		return nil, HostCut{}, nil
+	}
+	return FenceFor(live, epoch, reason, cut, nets.Items, vols.Items), cut, nil
 }
 
 // leftOut records on m which addresses of the host fence does not name, and
@@ -636,15 +692,19 @@ func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.Machin
 	return instances.Items, nil
 }
 
-// hostCut is what the Fence of m's epoch, made for reason, says of the hosts
-// that ran what it covers, as instances (allInstances) show them. The epoch's
-// own is lost when the reason says so, when the operator confirmed the exclusion of its Lost
-// cell (confirmed), or when the epoch's instance shows it (HostLossRequested), as
-// under a Manual order; one of another epoch it covers, a source or target on
-// its way out, when that epoch's instance shows it and a grant of it is left
-// that no Complete Fence covers: a host that an earlier recovery cut off may have
+// hostCut is what the Fence of m's epoch says of the hosts that ran what it covers, as
+// instances (allInstances) show them, and whether one is lost. That is each that is on
+// a Lost cell whose exclusion the operator confirmed (excluded), and each whose
+// instance shows its loss (lostHost), whatever the Fence's reason: a Manual order cuts
+// off a lost host as a whole too. Of another epoch it
+// covers, a source or target on its way out, one counts only while a grant of it is
+// left that no Complete Fence covers: a host that an earlier recovery cut off may have
 // rejoined since, with other Machines on it, while its instance is still held.
 // Any other is alive, and the Fence says nothing of it.
+//
+// A host whose loss its cell reports is named under the generation that the instance
+// is bound to, once the hostwatch answered that this one is over. Until then its end
+// is ordered, and the answer is an *awaitingHost.
 //
 // Its addresses are those the lost hosts' central instances state (the broker's
 // reflection, status.hostAddresses, kept once the Host is gone), none without
@@ -655,14 +715,19 @@ func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.Machin
 //
 // Required is set even if no address is left. That is when it matters: nothing
 // else then tells the enforcers that a host may still write.
-func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, confirmed bool,
-	instances []runtimev1alpha1.MachineInstance) (HostCut, error) {
-	cut := HostCut{Required: reason == runtimev1alpha1.FenceReasonHostLost && !confirmed}
+func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, excluded exclusion,
+	instances []runtimev1alpha1.MachineInstance) (cut HostCut, isLost bool, err error) {
+	cut.CellLost = excluded.all
 	left, err := epochsLeft(ctx, r.APIReader, m)
 	if err != nil {
-		return cut, err
+		return cut, false, err
 	}
-	var lost []*runtimev1alpha1.MachineInstance
+	cells := &computev1alpha1.ComputeCellList{}
+	if err := r.APIReader.List(ctx, cells); err != nil {
+		return cut, false, fmt.Errorf("listing the cells of epoch %d's hosts: %w", epoch, err)
+	}
+	var stating []*runtimev1alpha1.MachineInstance // the lost ones that state addresses
+	awaits := &awaitingHost{}
 	for i := range instances {
 		inst := &instances[i]
 		if inst.Namespace != m.Namespace || inst.Labels[runtimev1alpha1.LabelMachineUID] != string(m.UID) || inst.Spec.MachineRef.UID != m.UID {
@@ -672,41 +737,70 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 		if !own && (inst.Spec.Role == runtimev1alpha1.RoleAssignment || !CoversEpoch(m, inst.Spec.Epoch) || !left.Has(inst.Spec.Epoch)) {
 			continue
 		}
-		switch {
-		case own && (HostIsLost(reason) || confirmed):
-		case HostLossRequested(inst):
+		on := ptr.Deref(inst.Spec.CellRef, runtimev1alpha1.CellObjectReference{})
+		var ref *runtimev1alpha1.HostReference
+		if excluded.cells.Has(on.UID) {
+			// The operator vouches for all of the cell: nobody there is asked.
+			if ref = inst.Status.HostRef; ref != nil && !cut.CellLost {
+				cut.LostHosts = append(cut.LostHosts, *ref)
+			}
+		} else {
+			if ref = lostHost(inst, cellIn(cells.Items, on.UID)); ref == nil && !HostLossRequested(inst) {
+				continue
+			}
 			cut.Required = true
-		default:
-			continue
+			switch {
+			case ref == nil: // its cell never said which one it was
+			case hosteligibility.Ended(inst, *ref):
+				cut.LostHosts = append(cut.LostHosts, *ref)
+			default:
+				if err := r.orderEnd(ctx, inst, *ref); err != nil {
+					return cut, true, err
+				}
+				awaits.hosts = append(awaits.hosts, fmt.Sprintf("cell %s to end generation %s of its lost host %s", on.Name, ref.Generation, ref.Name))
+			}
 		}
+		isLost = true
 		if len(inst.Status.HostAddresses) > 0 && inst.Spec.CellRef != nil {
-			lost = append(lost, inst)
+			stating = append(stating, inst)
 		}
 	}
-	if len(lost) == 0 {
-		return cut, nil
+	if len(awaits.hosts) > 0 {
+		return cut, true, awaits
 	}
-	cells := &computev1alpha1.ComputeCellList{}
-	if err := r.APIReader.List(ctx, cells); err != nil {
-		return cut, fmt.Errorf("listing the cells whose host ranges the addresses of epoch %d's host are held against: %w", epoch, err)
-	}
+	cut.LostHosts = compactHosts(cut.LostHosts)
 	named, shared, foreign := sets.New[string](), sets.New[string](), sets.New[string]()
-	for _, inst := range lost {
+	for _, inst := range stating {
 		own, others := OwnAddresses(inst.Status.HostAddresses, inst.Spec.CellRef.UID, cells.Items)
 		foreign.Insert(others...)
 		if len(own) == 0 {
 			continue
 		}
-		cellLost := slices.ContainsFunc(cells.Items, func(c computev1alpha1.ComputeCell) bool {
-			return c.UID == inst.Spec.CellRef.UID && meta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionLost)
-		})
+		cell := cellIn(cells.Items, inst.Spec.CellRef.UID)
+		cellLost := cell != nil && meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost)
 		too := SharedHostAddresses(own, inst, instances, cellLost)
 		shared.Insert(too...)
 		named.Insert(own...)
 	}
 	cut.Shared, cut.Foreign = sorted(shared), sorted(foreign)
 	cut.Addresses = sorted(named.Difference(shared))
-	return cut, nil
+	return cut, isLost, nil
+}
+
+// cellIn is the one of cells with uid, nil if there is none.
+func cellIn(cells []computev1alpha1.ComputeCell, uid types.UID) *computev1alpha1.ComputeCell {
+	if i := slices.IndexFunc(cells, func(c computev1alpha1.ComputeCell) bool { return c.UID == uid }); i >= 0 {
+		return &cells[i]
+	}
+	return nil
+}
+
+// compactHosts is hosts in order, each once: two epochs may have had the same one.
+func compactHosts(hosts []runtimev1alpha1.HostReference) []runtimev1alpha1.HostReference {
+	slices.SortFunc(hosts, func(a, b runtimev1alpha1.HostReference) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(string(a.UID), string(b.UID)), strings.Compare(a.Generation, b.Generation))
+	})
+	return slices.Compact(hosts)
 }
 
 // sorted is what set holds, nil for nothing.
@@ -1221,8 +1315,9 @@ func controllerOptions() controller.Options {
 // lostChanged lets through only the ComputeCell events that can change a
 // trigger: a cell seen Lost for the first time (a new cell, or the initial
 // list after a restart), an update that changed its Lost condition, its
-// status or its lastTransitionTime, and a change of the operator's
-// exclusion confirmation (AnnotationExclusionConfirmed). Health and capacity reports, the bulk
+// status or its lastTransitionTime, a change of the operator's
+// exclusion confirmation (AnnotationExclusionConfirmed), and one of the hosts it lists
+// as lost: central learns of an assignment's host only there (lostHost). Health and capacity reports, the bulk
 // of a cell's updates, enqueue nothing. A cell deleted triggers nothing.
 func lostChanged() predicate.Predicate {
 	return predicate.Funcs{
@@ -1237,6 +1332,9 @@ func lostChanged() predicate.Predicate {
 				e.ObjectNew.GetAnnotations()[computev1alpha1.AnnotationExclusionConfirmed] {
 				return true
 			}
+			if !slices.Equal(lostHostsOf(e.ObjectOld), lostHostsOf(e.ObjectNew)) {
+				return true
+			}
 			old, cur := lostOf(e.ObjectOld), lostOf(e.ObjectNew)
 			if old == nil || cur == nil {
 				return old != cur
@@ -1246,6 +1344,21 @@ func lostChanged() predicate.Predicate {
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
+}
+
+// lostHostsOf are the hosts that obj lists as lost if it is a ComputeCell.
+func lostHostsOf(obj client.Object) []runtimev1alpha1.HostReference {
+	c, ok := obj.(*computev1alpha1.ComputeCell)
+	if !ok {
+		return nil
+	}
+	var lost []runtimev1alpha1.HostReference
+	for _, h := range c.Status.Hosts {
+		if h.Lost {
+			lost = append(lost, runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: h.Generation})
+		}
+	}
+	return lost
 }
 
 // lostOf returns obj's Lost condition if obj is a ComputeCell that has one.

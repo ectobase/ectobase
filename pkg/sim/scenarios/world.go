@@ -169,11 +169,11 @@ func (w *world) fencing(ctx context.Context) error {
 	if err := w.central.Get(ctx, client.ObjectKey{Name: class.Spec.Plugin}, plugin); err != nil {
 		return fmt.Errorf("the plugin of the NetworkAttachmentClass %s: %w", class.Name, err)
 	}
-	if slices.Contains(plugin.Status.Capabilities, networkingv1alpha1.NetworkPluginCapabilityAddressFencing) {
+	if networkingv1alpha1.CutsOffHosts(plugin.Status.Capabilities) {
 		return nil
 	}
-	return &unmet{HostFencing, Unsupported, fmt.Sprintf("the NetworkAttachmentClass %s asks for it (spec.hostFencing), and the NetworkPlugin %s does not declare %s",
-		class.Name, plugin.Name, networkingv1alpha1.NetworkPluginCapabilityAddressFencing)}
+	return &unmet{HostFencing, Unsupported, fmt.Sprintf("the NetworkAttachmentClass %s asks for it (spec.hostFencing), and the NetworkPlugin %s does not declare %s or %s",
+		class.Name, plugin.Name, networkingv1alpha1.NetworkPluginCapabilityAddressFencing, networkingv1alpha1.NetworkPluginCapabilityGenerationFencing)}
 }
 
 // atTheEnd has f run at the end of the scenario, before the namespace goes.

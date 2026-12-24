@@ -213,3 +213,73 @@ func TestFenceAddresses(t *testing.T) {
 		t.Errorf("the Host was changed: %v", a.Status.Addresses)
 	}
 }
+
+// TestOver: the one definition of a generation that is over, which the hostwatch, the
+// cell's admission, the broker, the lifecycles and the computelet use.
+func TestOver(t *testing.T) {
+	ref := runtimev1alpha1.HostReference{Name: "a", UID: "a-uid", Generation: "x"}
+	host := func(uid types.UID, name, ended string) *runtimev1alpha1.Host {
+		h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: uid}, Status: runtimev1alpha1.HostStatus{EndedHostGeneration: ended}}
+		if name != "" {
+			h.Status.HostGeneration = &runtimev1alpha1.HostGeneration{Name: name, BootID: "b"}
+		}
+		return h
+	}
+	for name, tc := range map[string]struct {
+		host *runtimev1alpha1.Host
+		want bool
+	}{
+		"the host works under it":              {host("a-uid", "x", ""), false},
+		"an earlier one of the host has ended": {host("a-uid", "x", "w"), false},
+		"no Host":                              {nil, true},
+		"the Host made anew":                   {host("a-uid-2", "x", ""), true},
+		"another name":                         {host("a-uid", "y", ""), true},
+		"no name":                              {host("a-uid", "", ""), true},
+		"marked":                               {host("a-uid", "x", "x"), true},
+	} {
+		if got := hosteligibility.Over(tc.host, ref); got != tc.want {
+			t.Errorf("%s: over %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// TestOrderedEnd: an order and an answer count for the generation bound, and for no
+// other.
+func TestOrderedEnd(t *testing.T) {
+	bound := &runtimev1alpha1.HostReference{Name: "a", UID: "a-uid", Generation: "x"}
+	inst := func(role runtimev1alpha1.Role, order, answer string, exec *runtimev1alpha1.InstanceExecution) *runtimev1alpha1.MachineInstance {
+		i := &runtimev1alpha1.MachineInstance{Spec: runtimev1alpha1.MachineInstanceSpec{Role: role},
+			Status: runtimev1alpha1.MachineInstanceStatus{EndedHostGeneration: answer, Execution: exec}}
+		if order != "" {
+			i.Labels = map[string]string{runtimev1alpha1.LabelEndHostGeneration: order}
+		}
+		return i
+	}
+	exec := func(own bool) *runtimev1alpha1.InstanceExecution {
+		return &runtimev1alpha1.InstanceExecution{Epoch: 6, HostRef: bound, EndHostGeneration: own}
+	}
+	const active, assignment = runtimev1alpha1.RoleActive, runtimev1alpha1.RoleAssignment
+	for name, tc := range map[string]struct {
+		inst *runtimev1alpha1.MachineInstance
+		ref  *runtimev1alpha1.HostReference
+		want bool
+	}{
+		"no order":                            {inst(active, "", "", nil), bound, false},
+		"ordered":                             {inst(active, "x", "", nil), bound, true},
+		"ordered, not bound":                  {inst(active, "x", "", nil), nil, false},
+		"ordered for an earlier binding":      {inst(active, "w", "", nil), bound, false},
+		"answered":                            {inst(active, "x", "x", nil), bound, false},
+		"answered for an earlier binding":     {inst(active, "x", "w", nil), bound, true},
+		"central's for an assignment":         {inst(assignment, "x", "", exec(false)), nil, true},
+		"the cell's own for an assignment":    {inst(assignment, "", "", exec(true)), nil, true},
+		"no order for an assignment":          {inst(assignment, "", "", exec(false)), nil, false},
+		"an assignment without an execution":  {inst(assignment, "x", "", nil), bound, false},
+		"the cell's own, answered":            {inst(assignment, "", "x", exec(true)), nil, false},
+		"the cell's own, an earlier's answer": {inst(assignment, "", "w", exec(true)), nil, true},
+	} {
+		got := hosteligibility.OrderedEnd(tc.inst, tc.ref)
+		if (got != nil) != tc.want || got != nil && *got != *bound {
+			t.Errorf("%s: %v, want an open order: %v", name, got, tc.want)
+		}
+	}
+}

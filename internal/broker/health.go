@@ -243,7 +243,7 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		if cfg != nil && !recQuarantined && hosteligibility.Eligible(h, lease, rec, live, now, spec) {
 			c.Schedulable++
 		}
-		listed := computev1alpha1.CellHost{Name: h.Name, UID: h.UID, Addresses: slices.Clone(h.Status.Addresses)}
+		listed := computev1alpha1.CellHost{Name: h.Name, UID: h.UID, Addresses: slices.Clone(h.Status.Addresses), Lost: isLost}
 		if g := h.Status.HostGeneration; g != nil {
 			listed.Generation = g.Name
 		}

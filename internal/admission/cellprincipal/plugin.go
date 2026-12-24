@@ -297,6 +297,7 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	want.Status.Host, want.Status.State, want.Status.Migration = s.Host, s.State, s.Migration
 	want.Status.HostCapabilities, want.Status.HostMigrationGroup = s.HostCapabilities, s.HostMigrationGroup
 	want.Status.HostDraining, want.Status.HostRef, want.Status.HostAddresses = s.HostDraining, s.HostRef, s.HostAddresses
+	want.Status.EndedHostGeneration = s.EndedHostGeneration
 	conditions := instanceConditions
 	var paths []fieldpath.Path
 	if old.Spec.Role == runtimeapi.RoleAssignment {
@@ -313,7 +314,8 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	return same(want, cur, old, append(append(fieldallow.ConditionPaths(conditions...), paths...),
 		fieldallow.Path("status", "host"), fieldallow.Path("status", "state"), fieldallow.Path("status", "migration"),
 		fieldallow.Path("status", "hostCapabilities"), fieldallow.Path("status", "hostMigrationGroup"),
-		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostRef"), fieldallow.Path("status", "hostAddresses"))...)
+		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostRef"), fieldallow.Path("status", "hostAddresses"),
+		fieldallow.Path("status", "endedHostGeneration"))...)
 }
 
 // cellStatus admits a write of the cell's own status: the registration,

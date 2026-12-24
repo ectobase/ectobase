@@ -92,8 +92,11 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		}
 		err = p.grant(ctx, old, g)
 	case *runtimeapi.Fence:
-		if err = notCentrals(cur); err == nil && a.GetOldObject() == nil {
+		old, _ := a.GetOldObject().(*runtimeapi.Fence)
+		if err = notCentrals(cur); err == nil && old == nil {
 			err = p.fenceCreate(ctx, cur)
+		} else if err == nil {
+			err = fenceUpdate(old, cur)
 		}
 	}
 	return refusal.Answer(a, err)

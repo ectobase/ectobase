@@ -177,6 +177,113 @@ var _ = Describe("a delegated Machine", func() {
 			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
 		})
 
+		// onHost has the assignment's execution bound to host(1), which its cell lists as
+		// lost or not. reports changes that.
+		ref := func() runtimev1alpha1.HostReference {
+			return runtimev1alpha1.HostReference{Name: host(1), UID: "uid-1", Generation: "x"}
+		}
+		reports := func(cc *computev1alpha1.ComputeCell, lost bool) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+				cc.Status.Hosts = []computev1alpha1.CellHost{{Name: ref().Name, UID: ref().UID, Generation: ref().Generation, Lost: lost, Addresses: []string{address(1)}}}
+				g.Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
+			}).Should(Succeed())
+		}
+		onHost := func(lost bool) *computev1alpha1.ComputeCell {
+			GinkgoHelper()
+			active(1)
+			cc := testenv.CreateCell(ctx, k8sClient, "hosts-"+ns.Name, nil, hostRange())
+			place(cc)
+			reports(cc, lost)
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(address(1)).WithExecution(runtimeac.InstanceExecution().WithEpoch(2).
+				WithHostRef(runtimeac.HostReference().WithName(ref().Name).WithUID(ref().UID).WithGeneration(ref().Generation))))
+			return cc
+		}
+		order := func(g Gomega) string { return assignment(g, 1).Labels[runtimev1alpha1.LabelEndHostGeneration] }
+
+		It("has the generation of its lost host ended before it revokes, and names the host in the Fence", func() {
+			hostwatchHeld.Store(true)
+			m, vol := machine()
+			onHost(true)
+			Consistently(func(g Gomega) {
+				g.Expect(order(g)).To(BeEmpty(), "its cell recovers it by itself")
+			}).WithTimeout(time.Second).Should(Succeed())
+
+			annotate(m, "1")
+			Eventually(func(g Gomega) {
+				a := assignment(g, 1)
+				revoking := a.Status.Delegation.Phase == runtimev1alpha1.DelegationPhaseRevoking
+				if revoking {
+					Expect(a.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelEndHostGeneration, "x"), "the order goes first")
+				}
+				g.Expect(revoking).To(BeTrue())
+			}).WithPolling(5 * time.Millisecond).Should(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("to end generation x of its lost host " + host(1)))
+			}).Should(Succeed())
+			Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(time.Second).Should(Succeed())
+
+			hostwatchHeld.Store(false)
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.LostHosts).To(HaveExactElements(ref()))
+				g.Expect(f.Spec.CellLost).To(BeFalse())
+			}).Should(Succeed())
+			movedOn(m, vol, 1)
+		})
+
+		It("takes the order back if its lost host returned before that, and fences without a lost host", func() {
+			hostwatchHeld.Store(true)
+			m, vol := machine()
+			cc := onHost(true)
+			annotate(m, "1")
+			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
+			reports(cc, false)
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.LostHosts).To(BeEmpty())
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host works for others")
+				g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
+			}).Should(Succeed())
+			movedOn(m, vol, 1)
+		})
+
+		It("names its host in the open Fence once that is lost and over", func() {
+			hostwatchHeld.Store(true)
+			hold(testenv.StepFence("dnet"), testenv.StepFence(poolEnforcer))
+			m, vol := machine()
+			cc := onHost(false)
+			annotate(m, "1")
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(BeEmpty()) }).Should(Succeed())
+			Expect(order(Default)).To(BeEmpty())
+
+			reports(cc, true)
+			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
+			Consistently(func(g Gomega) {
+				g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(BeEmpty(), "the cell's report is no proof that the generation is over")
+			}).WithTimeout(time.Second).Should(Succeed())
+			hostwatchHeld.Store(false)
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(HaveExactElements(ref())) }).Should(Succeed())
+			release()
+			movedOn(m, vol, 1)
+		})
+
+		It("goes on by the operator's word for the cell if that is away and never answers the order", func() {
+			hostwatchHeld.Store(true)
+			m, vol := machine()
+			cc := onHost(true)
+			annotate(m, "1")
+			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
+			loss := "loss-" + ns.Name
+			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingExclusion)) }).Should(Succeed())
+			noFence(Default, "web.e1")
+			testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.CellLost).To(BeTrue()) }).Should(Succeed())
+			movedOn(m, vol, 1)
+		})
+
 		It("is accepted while a backend has not accepted the delegation yet", func() {
 			hold(testenv.StepDelegate)
 			m, vol := machine()
@@ -226,6 +333,7 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
 				g.Expect(f.Spec.HostAddresses).To(ConsistOf(address(1), address(2), address(3), address(9)),
 					"all of the cell's own, also the one a healthy cell claims, and none of that cell's")
+				g.Expect(f.Spec.CellLost).To(BeTrue(), "every host of the cell is lost, also one that central never heard of")
 				g.Expect(f.Spec.HostExclusionRequired).To(BeFalse(), "the operator confirmed the cell's exclusion")
 			}).Should(Succeed())
 			movedOn(m, vol, 1)

@@ -110,6 +110,9 @@ type CellHost struct {
 	// Generation is the host's present one, "" before its computelet took one.
 	// +optional
 	Generation string `json:"generation,omitempty"`
+	// Lost: the cell declared the host lost.
+	// +optional
+	Lost bool `json:"lost,omitempty"`
 }
 
 // CellProvider is one provider that applies to a cell.

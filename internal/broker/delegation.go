@@ -125,6 +125,9 @@ func (r *Reconciler) deliverAssignment(ctx context.Context, key client.ObjectKey
 		if err := r.setStatus(ctx, central, copied); err != nil {
 			return 0, err
 		}
+		if err := r.deliverOrder(ctx, central, copied); err != nil {
+			return 0, err
+		}
 		if deleting {
 			return 0, r.retireAssignment(ctx, key, copied)
 		}

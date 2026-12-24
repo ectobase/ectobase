@@ -32,6 +32,7 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
 // Reconciler delivers instances placed on CellName from central into this
@@ -141,6 +142,11 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		}
 		return 0, nil
 	}
+	if central != nil && replica == nil {
+		if err := r.answerWithoutCopy(ctx, central); err != nil {
+			return 0, err
+		}
+	}
 	if isAssignment(replica) || replica == nil && isAssignment(central) {
 		return r.deliverAssignment(ctx, req.NamespacedName, central, replica)
 	}
@@ -180,7 +186,10 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		if central != nil && string(central.UID) == replica.Labels[runtimev1alpha1.LabelCentralUID] {
 			// Until the copy is gone, central is told of it as before: which
 			// host still has to let go, and whether that host is lost.
-			return 0, r.setStatus(ctx, central, replica)
+			if err := r.setStatus(ctx, central, replica); err != nil {
+				return 0, err
+			}
+			return 0, r.deliverOrder(ctx, central, replica)
 		}
 		return 0, nil
 	case Sync:
@@ -188,6 +197,68 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 	default:
 		return 0, nil
 	}
+}
+
+// deliverOrder brings central's order to end the generation of a lost host
+// (LabelEndHostGeneration) to copied, the copy of central that is not synced any
+// more: central or the copy is being deleted, or the delegation ends. The host has to
+// let go all the same, and if it is lost, central can only fence it.
+func (r *Reconciler) deliverOrder(ctx context.Context, central, copied *runtimev1alpha1.MachineInstance) error {
+	want := central.Labels[runtimev1alpha1.LabelEndHostGeneration]
+	if copied.Labels[runtimev1alpha1.LabelEndHostGeneration] == want {
+		return nil
+	}
+	value := any(want)
+	if want == "" {
+		value = nil
+	}
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{
+		"uid": copied.UID, "labels": map[string]any{runtimev1alpha1.LabelEndHostGeneration: value}}})
+	if err != nil {
+		return err
+	}
+	obj := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: copied.Namespace, Name: copied.Name}}
+	if err := r.Pool.Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)); ignoreGone(err) != nil {
+		return fmt.Errorf("delivering the order to end a host's generation to %s: %w", copied.Name, err)
+	}
+	return nil
+}
+
+// answerWithoutCopy answers central's open order to end the generation of inst's
+// host if that is over, for an instance without a copy in the cell: the hostwatch
+// answers on the copy. The cell releases the copies of a host whose Host an
+// administrator deleted, maybe before the order was there.
+//
+// If the generation is not over, nothing answers, and nothing has to: a copy goes
+// while its Host is there only once its host let go of it, and of every grant of it
+// before (computelet's release). So the statements for the backends are there, and
+// the end of the epoch needs no Fence. A grant that the host got to hold only after
+// that waits for the host, or for an administrator to delete the Host, which ends the
+// generation.
+func (r *Reconciler) answerWithoutCopy(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	ref := hosteligibility.OrderedEnd(inst, inst.Status.HostRef)
+	if ref == nil {
+		return nil
+	}
+	host, err := getOrNil(ctx, r.PoolReader, client.ObjectKey{Name: ref.Name}, &runtimev1alpha1.Host{})
+	if err != nil {
+		return fmt.Errorf("reading host %s to answer the order to end its generation: %w", ref.Name, err)
+	}
+	if !hosteligibility.Over(host, *ref) {
+		return nil
+	}
+	// A field of its own, on this incarnation alone: an answer about a generation
+	// stays true, so nothing else of the status has to be as it was read.
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"uid": inst.UID},
+		"status": map[string]any{"endedHostGeneration": ref.Generation}})
+	if err != nil {
+		return err
+	}
+	obj := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: inst.Namespace, Name: inst.Name}}
+	if err := r.Central.Status().Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(FieldManager)); ignoreGone(err) != nil {
+		return fmt.Errorf("answering that generation %s of host %s is over: %w", ref.Generation, ref.Name, err)
+	}
+	return nil
 }
 
 // centralGrants reads the grants inst names. A grant missing from central is
@@ -993,6 +1064,16 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, centralCluster cluster.C
 		var reqs []reconcile.Request
 		for i := range copies.Items {
 			reqs = append(reqs, requests(&copies.Items[i], copies.Items[i].Name)...)
+		}
+		// Without a copy the broker answers for the Host itself (answerWithoutCopy).
+		ordered := &runtimev1alpha1.MachineInstanceList{}
+		if err := r.Central.List(ctx, ordered, client.HasLabels{runtimev1alpha1.LabelEndHostGeneration}); err != nil {
+			return reqs
+		}
+		for i := range ordered.Items {
+			if ref := hosteligibility.OrderedEnd(&ordered.Items[i], ordered.Items[i].Status.HostRef); ref != nil && ref.Name == h.Name {
+				reqs = append(reqs, requests(&ordered.Items[i], ordered.Items[i].Name)...)
+			}
 		}
 		return reqs
 	})

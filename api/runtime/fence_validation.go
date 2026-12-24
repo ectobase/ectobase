@@ -38,11 +38,21 @@ func (o *Fence) Validate(_ context.Context) field.ErrorList {
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
 // status update). A Fence's spec is immutable: enforcers act on what it
 // said when it was created, and a Fence that could be widened afterwards
-// could fence an epoch that is still in use.
+// could fence an epoch that is still in use. Only the lost hosts it names may
+// become more: that widens no epoch.
 func (o *Fence) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateFence(o)
-	if prev, ok := old.(*Fence); ok && !apiequality.Semantic.DeepEqual(o.Spec, prev.Spec) {
-		errs = append(errs, field.Forbidden(field.NewPath("spec"), "a Fence's spec is immutable"))
+	prev, ok := old.(*Fence)
+	if !ok {
+		return errs
+	}
+	spec := *o.Spec.DeepCopy()
+	if hosts := prev.Spec.LostHosts; len(spec.LostHosts) >= len(hosts) && slices.Equal(spec.LostHosts[:len(hosts)], hosts) {
+		spec.LostHosts = hosts
+	}
+	spec.CellLost = spec.CellLost && prev.Spec.CellLost
+	if !apiequality.Semantic.DeepEqual(spec, prev.Spec) {
+		errs = append(errs, field.Forbidden(field.NewPath("spec"), "a Fence's spec is immutable, but that lostHosts may take further hosts at its end, and cellLost may be set"))
 	}
 	return errs
 }
@@ -83,6 +93,18 @@ func validateFence(f *Fence) field.ErrorList {
 		errs = append(errs, field.Required(field.NewPath("metadata", "annotations").Key(fenceAnnotationExclusion), "say on what evidence the host cannot write any more"))
 	}
 	errs = append(errs, validateHostAddresses(f.Spec.HostAddresses, spec.Child("hostAddresses"))...)
+	hosts := sets.New[HostReference]()
+	for i, h := range f.Spec.LostHosts {
+		p := spec.Child("lostHosts").Index(i)
+		errs = append(errs, validateHostRef(h, p)...)
+		if hosts.Has(h) {
+			errs = append(errs, field.Duplicate(p, h))
+		}
+		hosts.Insert(h)
+	}
+	if f.Spec.CellLost && f.Spec.AssignmentRef != nil && f.Spec.DelegatedUpToEpoch == 0 {
+		errs = append(errs, field.Forbidden(spec.Child("cellLost"), "only central calls a cell lost, and this Fence is a cell's"))
+	}
 	enforcers := sets.New[string]()
 	networkEnforcers := 0
 	for i, e := range f.Spec.Enforcers {

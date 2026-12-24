@@ -66,6 +66,12 @@ type FenceSpec struct {
 	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
 	// +optional
 	HostExclusionRequired bool
+	// LostHosts are hosts that the fenced epochs ran on and that are lost as a
+	// whole, each with the generation of the binding, which is over.
+	LostHosts []HostReference
+	// CellLost is set by central when every cell that the fenced epochs ran in is
+	// Lost and an operator confirmed the exclusion of each.
+	CellLost bool
 }
 
 // FenceNetwork is the network part of a Fence.

@@ -28,6 +28,7 @@ import (
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -210,7 +211,8 @@ func (w *world) annotate(ctx context.Context, key string) {
 
 // play is one step of everybody but the controllers: the broker holds what it
 // delivers, a host stops a guest that is to stop, boots the next epoch's and
-// lets go of deleted grants, the providers enforce a Fence.
+// lets go of deleted grants, the hostwatch answers an order to end a generation, the
+// providers enforce a Fence.
 func (w *world) play(ctx context.Context) {
 	GinkgoHelper()
 	insts := w.instances(ctx)
@@ -224,6 +226,12 @@ func (w *world) play(ctx context.Context) {
 	}
 	if inst := insts[2]; inst != nil && inst.Status.State != runtimev1alpha1.InstanceStateRunning {
 		w.report(ctx, inst, runtimev1alpha1.InstanceStateRunning, "")
+	}
+	for _, inst := range insts {
+		if ref := hosteligibility.OrderedEnd(inst, inst.Status.HostRef); ref != nil {
+			obj := runtimeac.MachineInstance(inst.Name, w.ns).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().WithEndedHostGeneration(ref.Generation))
+			Expect(applyutil.IgnoreGone(unlimited.Status().Apply(ctx, obj, client.FieldOwner("test-hostwatch"), client.ForceOwnership))).To(Succeed())
+		}
 	}
 	for _, g := range w.grants(ctx, "1") {
 		held := controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerBroker)
@@ -269,6 +277,10 @@ func (w *world) check(ctx context.Context) {
 	left := w.grants(ctx, "1")
 	if f != nil {
 		Expect(f.Spec.Reason).To(Equal(w.e.fence), "the Fence of epoch 1")
+		if inst := w.instances(ctx)[1]; inst != nil && lifecycle.HostLossRequested(inst) {
+			Expect(f.Spec.LostHosts).To(HaveExactElements(*inst.Status.HostRef), "the lost host")
+			Expect(inst.Status.EndedHostGeneration).To(Equal(inst.Status.HostRef.Generation), "it is named only once its generation is over")
+		}
 	}
 	if m == nil || m.Status.Epoch > 1 {
 		Expect(len(left) == 0 || (f != nil && lifecycle.Complete(f))).To(BeTrue(), "epoch 1 is over while a host may use what it had, and no Fence cut it off")
@@ -465,14 +477,17 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 		Entry("an offline migration whose host is lost before it lets go", ending{class: "crash-recover",
 			start: func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationMigrate) }, stuck: true, giveUp: hostLost,
 			release: computev1alpha1.ReleaseReasonMigration, fence: runtimev1alpha1.FenceReasonHostLost}),
-		Entry("a deletion whose host is lost", ending{class: "crash-manual", deleted: true,
+		Entry("a deletion whose host is lost", ending{class: "crash-recover", deleted: true,
 			start: remove, stuck: true, giveUp: hostLost,
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonHostLost}),
-		Entry("a deletion whose host is lost before the guest stopped", ending{class: "crash-manual", deleted: true, deaf: true, stuck: true,
+		Entry("a deletion whose host is lost before the guest stopped", ending{class: "crash-recover", deleted: true, deaf: true, stuck: true,
 			start: remove, giveUp: func(w *world) {
 				w.report(ctx, w.instances(ctx)[1], runtimev1alpha1.InstanceStateRunning, runtimev1alpha1.ReasonHostLost)
 			},
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonHostLost}),
+		Entry("a deletion whose host is lost, under a policy that leaves it to the operator", ending{class: "crash-manual", deleted: true,
+			start: remove, stuck: true, giveUp: func(w *world) { hostLost(w); recoverIt(w) },
+			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonManual}),
 		Entry("a deletion the operator cuts short", ending{class: "crash-recover", deleted: true,
 			start: remove, stuck: true, giveUp: recoverIt,
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonManual}),

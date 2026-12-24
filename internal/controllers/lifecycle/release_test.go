@@ -188,8 +188,8 @@ var _ = Describe("lifecycle controller: a machine that ended on a host that is a
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 	})
 
-	It("fences the released epoch once its host is lost, whatever its policy, and advances", func() {
-		m := newMachine("manual")
+	It("fences the released epoch once its host is lost, and advances", func() {
+		m := newMachine("small")
 		holdGrant("web.e1.eth0")
 		terminated("web.e1", runtimev1alpha1.ReasonMemoryDropped)
 		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
@@ -462,9 +462,11 @@ var _ = Describe("lifecycle controller: a deleted Machine", func() {
 		gone("web.e1", &runtimev1alpha1.MachineInstance{})
 	})
 
-	DescribeTable("is fenced, whatever its policy, when its host never lets go",
-		func(act func(*computev1alpha1.Machine), reason runtimev1alpha1.FenceReason) {
-			m := newMachine("manual")
+	// With Manual, the loss of its host alone fences nothing (13.14.3, see "a lost
+	// host's generation").
+	DescribeTable("is fenced when its host never lets go",
+		func(class string, act func(*computev1alpha1.Machine), reason runtimev1alpha1.FenceReason) {
+			m := newMachine(class)
 			source("web.e1")
 			holdGrant("web.e1.eth0")
 			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
@@ -478,7 +480,7 @@ var _ = Describe("lifecycle controller: a deleted Machine", func() {
 			gone("web.e1", &runtimev1alpha1.MachineInstance{})
 			gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
 		},
-		Entry("the host is lost", func(*computev1alpha1.Machine) { requestRecovery("web.e1") }, runtimev1alpha1.FenceReasonHostLost),
-		Entry("the operator gives up on it", func(m *computev1alpha1.Machine) { annotate(m, "1") }, runtimev1alpha1.FenceReasonManual),
+		Entry("the host is lost", "careful", func(*computev1alpha1.Machine) { requestRecovery("web.e1") }, runtimev1alpha1.FenceReasonHostLost),
+		Entry("the operator gives up on it", "manual", func(m *computev1alpha1.Machine) { annotate(m, "1") }, runtimev1alpha1.FenceReasonManual),
 	)
 })

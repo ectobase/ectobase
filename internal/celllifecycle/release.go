@@ -56,11 +56,9 @@ func (r *Reconciler) why(ctx context.Context, s *state, x *runtimev1alpha1.Machi
 			return leaves{reason: runtimev1alpha1.ExecutionBindingChanged, host: host}, nil
 		case lifecycle.EndingTerminated, lifecycle.EndingMemoryDropped:
 			return leaves{reason: runtimev1alpha1.ExecutionTerminated, host: host}, nil
-		default:
-			if host != nil {
-				return leaves{reason: runtimev1alpha1.ExecutionHostLost, host: host}, nil
-			}
 		}
+		// A lost host is none of these: only the Host says that it is lost, and it
+		// may be back since the hostwatch asked.
 	}
 	for _, e := range entries(s.record()) {
 		if g := s.grantOf(e); g != nil && s.wanted(e) && s.unusable(g, e, x) {
@@ -83,11 +81,7 @@ func startsAnew(s *state, x *runtimev1alpha1.MachineInstance) bool {
 // return of hosts.
 func (r *Reconciler) leave(ctx context.Context, s *state, l leaves) (next outcome, wait *metav1.Condition, err error) {
 	if l.reason == runtimev1alpha1.ExecutionHostLost {
-		if wait, err := r.brake(ctx, s, l.reason); wait != nil || err != nil {
-			return waits, wait, err
-		}
-		next, err = r.freeze(ctx, s, l.host)
-		return next, nil, err
+		return r.lose(ctx, s, l.host)
 	}
 	if !l.ordered && lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.Ending(l.reason)) == lifecycle.AwaitOperator {
 		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d has ended (%s), and the class's recovery policy leaves it to an operator", s.record().Epoch, l.reason), nil
@@ -107,8 +101,9 @@ func (r *Reconciler) release(ctx context.Context, s *state, reason runtimev1alph
 
 // released goes on with a released epoch: its execution and grants are deleted,
 // and the next epoch begins once nothing is left of them. Nothing but that ends
-// the wait: no time does, and the policy has no word any more. A host that is
-// lost before it let go is cut off.
+// the wait: no time does. A host that is lost before it let go is cut off as in a
+// recovery, by the class's policy and with the brake: it takes every other Machine
+// of the host with it (see lose).
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
 	var left []*grant
@@ -128,14 +123,11 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	case err != nil:
 		return waits, err
 	case gone:
-		why, err := r.massLost(ctx, s, runtimev1alpha1.ExecutionHostLost)
-		if err != nil {
-			return waits, err
+		next, wait, err := r.lose(ctx, s, host)
+		if err != nil || wait == nil {
+			return next, err
 		}
-		if why != nil {
-			return r.write(ctx, s, e.DeepCopy(), why)
-		}
-		return r.freeze(ctx, s, host)
+		return r.write(ctx, s, s.kept(), wait)
 	}
 	if x != nil && x.DeletionTimestamp.IsZero() {
 		return done(r.delete(ctx, x), "deleting the execution "+x.Name)
@@ -147,7 +139,7 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 			return done(r.delete(ctx, g.Object), "deleting the grant "+g.GetName())
 		}
 	}
-	return r.write(ctx, s, e.DeepCopy(), waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s); %s", e.Epoch, e.Release.Reason, s.waitsFor(x, left)))
+	return r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s); %s", e.Epoch, e.Release.Reason, s.waitsFor(x, left)))
 }
 
 // waitsFor says who has not let go yet of the execution x (nil if it is gone)

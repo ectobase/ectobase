@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
 // allocation is what the cell holds of this host's incarnation, read past
@@ -106,8 +107,7 @@ func (a allocation) entryOf(inst *runtimev1alpha1.MachineInstance) (*runtimev1al
 		return nil, "the host has no current incarnation"
 	case inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != a.hostUID:
 		return nil, fmt.Sprintf("the instance is recorded with another incarnation of the host than %s", a.hostUID)
-	case a.host == nil || a.host.Status.HostGeneration == nil || a.host.Status.HostGeneration.Name != inst.Spec.HostRef.Generation ||
-		a.host.Status.EndedHostGeneration == inst.Spec.HostRef.Generation:
+	case hosteligibility.Over(a.host, *inst.Spec.HostRef):
 		return nil, fmt.Sprintf("the instance is bound under generation %s of the host, which is over", inst.Spec.HostRef.Generation)
 	case rec == nil:
 		return nil, "the host has no allocation record"

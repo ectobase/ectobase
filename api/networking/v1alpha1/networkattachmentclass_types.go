@@ -37,6 +37,7 @@ type HostFencing string
 
 const (
 	// HostFencingRequired: only a plugin that declares address-fencing
+	// or generation-fencing
 	// (NetworkPlugin.status.capabilities) serves the class. A lost host is
 	// cut off at the network before its Machines run elsewhere; where it cannot
 	// be, automatic recovery waits for the operator.
@@ -68,7 +69,7 @@ type NetworkAttachmentClassSpec struct {
 	LiveMigration bool `json:"liveMigration,omitempty"`
 	// HostFencing is Required or NotRequired; empty means Required: no grant
 	// of the class is created while its plugin does not declare
-	// address-fencing.
+	// address-fencing or generation-fencing.
 	// +optional
 	HostFencing HostFencing `json:"hostFencing,omitempty"`
 	// DeviceKinds restrict the device kinds; empty allows any kind the

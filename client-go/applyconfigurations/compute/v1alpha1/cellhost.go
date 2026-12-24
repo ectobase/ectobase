@@ -19,6 +19,8 @@ type CellHostApplyConfiguration struct {
 	Addresses []string   `json:"addresses,omitempty"`
 	// Generation is the host's present one, "" before its computelet took one.
 	Generation *string `json:"generation,omitempty"`
+	// Lost: the cell declared the host lost.
+	Lost *bool `json:"lost,omitempty"`
 }
 
 // CellHostApplyConfiguration constructs a declarative configuration of the CellHost type for use with
@@ -58,5 +60,13 @@ func (b *CellHostApplyConfiguration) WithAddresses(values ...string) *CellHostAp
 // If called multiple times, the Generation field is set to the value of the last call.
 func (b *CellHostApplyConfiguration) WithGeneration(value string) *CellHostApplyConfiguration {
 	b.Generation = &value
+	return b
+}
+
+// WithLost sets the Lost field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Lost field is set to the value of the last call.
+func (b *CellHostApplyConfiguration) WithLost(value bool) *CellHostApplyConfiguration {
+	b.Lost = &value
 	return b
 }

@@ -49,7 +49,7 @@ func (p *Plugin) assignment(ctx context.Context, old, cur *runtimeapi.MachineIns
 			return err
 		}
 		was = nil // every subject of a new epoch is a new one
-	} else if was.FenceReason == "" && now.FenceReason != "" || was.Release == nil && now.Release != nil {
+	} else if was.FenceReason == "" && now.FenceReason != "" || was.Release == nil && now.Release != nil || !was.EndHostGeneration && now.EndHostGeneration {
 		if err := p.freeze(ctx, was, cur); err != nil {
 			return err
 		}
@@ -190,8 +190,8 @@ func unfenced(s *runtimeapi.DelegatedSubjects, f *runtimeapi.Fence) string {
 	return ""
 }
 
-// freeze: the host recorded with the release or the freeze is the one that has
-// to let go, or the Fence is made of. So it is the execution's own spec.hostRef,
+// freeze: the host recorded with the release, the freeze or the order to end its
+// generation is the one that has to let go, or the Fence is made of. So it is the execution's own spec.hostRef,
 // unset if it is unbound. Of an execution that is gone the last report stays.
 func (p *Plugin) freeze(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
 	name := fmt.Sprintf("%s.e%d", cur.Spec.MachineRef.Name, was.Epoch)
@@ -204,7 +204,7 @@ func (p *Plugin) freeze(ctx context.Context, was *runtimeapi.InstanceExecution, 
 		want, whose = inst.Spec.HostRef, "the execution's own spec.hostRef"
 	}
 	if !apiequality.Semantic.DeepEqual(cur.Status.Execution.HostRef, want) {
-		return fmt.Errorf("status.execution.hostRef is frozen with release and fenceReason: it must be %s", whose)
+		return fmt.Errorf("status.execution.hostRef names the host for release, fenceReason and endHostGeneration: it must be %s", whose)
 	}
 	return nil
 }

@@ -328,7 +328,7 @@ func ClassNotFound(err *ClassNotFoundError) *metav1.Condition {
 	for _, mc := range err.Missing {
 		switch {
 		case mc.Unfenced:
-			msgs = append(msgs, fmt.Sprintf("interface %s: NetworkAttachmentClass %q requires a plugin that can cut off a lost host, and NetworkPlugin %q does not declare address-fencing (status.capabilities): "+
+			msgs = append(msgs, fmt.Sprintf("interface %s: NetworkAttachmentClass %q requires a plugin that can cut off a lost host, and NetworkPlugin %q does not declare address-fencing or generation-fencing (status.capabilities): "+
 				"have its provider declare it, use another class, or set the class's hostFencing to NotRequired to accept that a lost host is not cut off", mc.Interface, mc.Class, mc.Plugin))
 		case mc.Plugin != "":
 			plugin = true

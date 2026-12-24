@@ -4,6 +4,8 @@
 package v1alpha1
 
 import (
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -23,6 +25,18 @@ const (
 // NetworkRuntime advertises eri.ectobase.dev/address-fencing: central gives
 // a lost host's storage-network addresses to no other network provider.
 const NetworkPluginCapabilityAddressFencing = "address-fencing"
+
+// NetworkPluginCapabilityGenerationFencing is the capability of a plugin whose
+// NetworkRuntime advertises eri.ectobase.dev/generation-fencing: it cuts off a lost
+// host by the end of its generation, and needs no address of it.
+const NetworkPluginCapabilityGenerationFencing = "generation-fencing"
+
+// CutsOffHosts reports whether a plugin with capabilities can cut off a lost host as
+// a whole, in one way or the other, as a class with HostFencing Required needs.
+func CutsOffHosts(capabilities []string) bool {
+	return slices.Contains(capabilities, NetworkPluginCapabilityAddressFencing) ||
+		slices.Contains(capabilities, NetworkPluginCapabilityGenerationFencing)
+}
 
 // NetworkPluginCapabilityDelegation is the capability of a plugin whose
 // NetworkRuntime advertises eri.ectobase.dev/delegation: a Machine that its
@@ -52,7 +66,8 @@ type ProviderIdentityReference struct {
 // NetworkPluginStatus is written by the plugin's provider.
 type NetworkPluginStatus struct {
 	// Capabilities are what the plugin's NetworkRuntime supports, as it
-	// advertises it: address-fencing (NetworkPluginCapabilityAddressFencing).
+	// advertises it: address-fencing (NetworkPluginCapabilityAddressFencing) or
+	// generation-fencing, and delegation.
 	// They do not change with its readiness: one that cannot be reached keeps
 	// the last it advertised.
 	// +optional

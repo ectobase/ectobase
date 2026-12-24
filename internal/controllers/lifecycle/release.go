@@ -104,7 +104,10 @@ func (r *Reconciler) released(ctx context.Context, m *computev1alpha1.Machine, f
 
 // lossOf is why m's released epoch has to be fenced, "" for nothing. A lost host
 // counts only while a grant of its epoch is left that no Complete Fence covers:
-// what an earlier recovery cut off is no reason to fence the epoch after it.
+// what an earlier recovery cut off is no reason to fence the epoch after it. And it
+// counts by its class's recovery policy, as in any recovery: the Fence ends every
+// Machine on that host (M5 contracts, 13.14.3). Under Manual the release waits for
+// the host to come back, or for the operator (see grantsLeft).
 func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, insts []runtimev1alpha1.MachineInstance) (Ending, error) {
 	if RecoveryAsked(m) {
 		return EndingManual, nil
@@ -114,7 +117,7 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 		return "", err
 	}
 	if slices.ContainsFunc(insts, func(inst runtimev1alpha1.MachineInstance) bool {
-		return left.Has(inst.Spec.Epoch) && HostLossRequested(&inst)
+		return left.Has(inst.Spec.Epoch) && HostLossRequested(&inst) && Decide(PolicyOf(&inst), EndingHostLost) != AwaitOperator
 	}) {
 		return EndingHostLost, nil
 	}
@@ -173,9 +176,13 @@ func (r *Reconciler) waitsFor(ctx context.Context, m *computev1alpha1.Machine, i
 // grantsLeft names the grants of m that reader shows, by the host that has to
 // let go of them, with what a backend says of one that waits for a host's word.
 func (r *Reconciler) grantsLeft(ctx context.Context, reader client.Reader, m *computev1alpha1.Machine, insts []runtimev1alpha1.MachineInstance) (string, error) {
-	hosts := map[int64]string{}
+	hosts, lost := map[int64]string{}, ""
 	for i := range insts {
 		if h := insts[i].Status.Host; h != "" {
+			if HostLossRequested(&insts[i]) {
+				h += ", which is lost,"
+				lost = "; that ends every other Machine on the lost host too"
+			}
 			hosts[insts[i].Spec.Epoch] = h
 		}
 	}
@@ -217,7 +224,7 @@ func (r *Reconciler) grantsLeft(ctx context.Context, reader client.Reader, m *co
 	for _, s := range sets.List(said) {
 		msg += "; " + s
 	}
-	return fmt.Sprintf("%s. If that cannot happen, annotate %s=%d to cut it off", msg, computev1alpha1.AnnotationRecover, m.Status.Epoch), nil
+	return fmt.Sprintf("%s. If that cannot happen, annotate %s=%d to cut it off%s", msg, computev1alpha1.AnnotationRecover, m.Status.Epoch, lost), nil
 }
 
 // showEnd shows c, how far the end of m's epoch is: on its attempt for a move,

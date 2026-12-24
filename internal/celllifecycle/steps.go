@@ -106,7 +106,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 			}
 		}
 	}
-	e := s.record().DeepCopy()
+	e := s.kept()
 	e.Subjects = recordOf(s.follow())
 	if x.Spec.HostRef != nil {
 		e.HostRef = x.Spec.HostRef.DeepCopy()
@@ -164,20 +164,46 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 	return h, nil
 }
 
-// brake says why the cell does not leave the epoch of a lost host now, nil if it
-// does: the class leaves it to an operator, or too many hosts are Lost.
-func (r *Reconciler) brake(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason) (*metav1.Condition, error) {
+// lose takes the epoch of the lost host to its freeze. First the brake: the class
+// leaves it to an operator, or too many hosts are Lost. Then the cell orders the end
+// of the host's generation, which ends every Machine on it, and waits for the
+// hostwatch's answer: a Fence names a host as lost only once its generation is over
+// (M5 contracts, 13.17.12). wait says why the brake holds: the caller goes on
+// without the epoch's end, and takes back an order that is still open (see kept).
+func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (next outcome, wait *metav1.Condition, err error) {
 	if lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost) == lifecycle.AwaitOperator {
-		return waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d is lost (%s), and the class's recovery policy is Manual", s.record().Epoch, reason), nil
+		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d waits for its lost host %s to come back, as the class's recovery policy is Manual%s, and with it every other Machine on that host",
+			s.record().Epoch, host.Name, s.wayOut()), nil
 	}
-	return r.massLost(ctx, s, reason)
+	if wait, err = r.massLost(ctx, s); wait != nil || err != nil {
+		return waits, wait, err
+	}
+	if hosteligibility.Ended(s.asg, *host) {
+		next, err = r.freeze(ctx, s, host)
+		return next, nil, err
+	}
+	e := s.record().DeepCopy()
+	e.HostRef, e.EndHostGeneration = host.DeepCopy(), true
+	next, err = r.write(ctx, s, e, waiting(runtimev1alpha1.ReasonWaitingForFence, "epoch %d is lost with its host %s: waiting for the end of the host's generation %s",
+		e.Epoch, host.Name, host.Generation))
+	return next, nil, err
+}
+
+// kept is the record as it stands, without an order to end the generation of its
+// host: a pass that does not come to lose has none. The host is back, or the brake
+// holds, and the order would end the generation at the next loss without a word of
+// the brake. One that is answered already changes nothing any more.
+func (s *state) kept() *runtimev1alpha1.InstanceExecution {
+	e := s.record().DeepCopy()
+	e.EndHostGeneration = false
+	return e
 }
 
 // massLost says that too many hosts are Lost for the cell to cut one off, nil if
 // not. A cell in which most hosts vanish at once has more likely lost its own
 // network, and what still runs there would be cut off for nothing. It lets go by
 // itself when hosts come back, or when an operator deletes those that do not.
-func (r *Reconciler) massLost(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason) (*metav1.Condition, error) {
+func (r *Reconciler) massLost(ctx context.Context, s *state) (*metav1.Condition, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.APIReader.List(ctx, hosts); err != nil {
 		return nil, fmt.Errorf("listing the hosts: %w", err)
@@ -190,7 +216,7 @@ func (r *Reconciler) massLost(ctx context.Context, s *state, reason runtimev1alp
 	}
 	if massLoss(lost, len(hosts.Items)) {
 		return waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost (%s), and so are %d of the cell's %d hosts: no recovery starts while that is more than half",
-			s.record().Epoch, reason, lost, len(hosts.Items)), nil
+			s.record().Epoch, runtimev1alpha1.ExecutionHostLost, lost, len(hosts.Items)), nil
 	}
 	return nil, nil
 }
@@ -474,7 +500,7 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 
 // complete gets an epoch that is ending, and not frozen, to where its grants
 // can be released: a lost host confirms nothing, so the epoch is cut off as in
-// a recovery; and a recorded subject without a grant gets one, whose release
+// a recovery, brake included; and a recorded subject without a grant gets one, whose release
 // ends at the backend what a create under way may still begin. That is not
 // possible for a released epoch, or once the copy of the assignment's grant is
 // gone.
@@ -487,8 +513,18 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 	if err != nil {
 		return waits, err
 	}
+	ordered := false
 	if gone && !s.lastEpoch() {
-		return r.freeze(ctx, s, host)
+		// With a brake the host may still come back and let go. Central says what
+		// it waits for, and the operator can have it cut off there.
+		next, wait, err := r.lose(ctx, s, host)
+		if err != nil || next != waits {
+			return next, err
+		}
+		ordered = wait == nil
+	}
+	if !ordered && s.record().EndHostGeneration {
+		return r.write(ctx, s, s.kept(), nil)
 	}
 	if s.record().Release != nil || !slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil }) {
 		return waits, nil

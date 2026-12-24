@@ -33,8 +33,9 @@ const (
 
 // FenceSpec lists what to cut off at the shared backends for one epoch of
 // one Machine: one Fence per instance epoch, each entry mapping onto an ERI
-// fence verb (subject, up_to_epoch). It is immutable, and never fences
-// beyond what the epoch's own grants held.
+// fence verb (subject, up_to_epoch). It never fences beyond what the epoch's own
+// grants held, and is immutable, but for the lost hosts it names (LostHosts,
+// CellLost): there it may name more.
 type FenceSpec struct {
 	MachineRef MachineReference `json:"machineRef"`
 	// Epoch is the fenced machine epoch.
@@ -96,6 +97,21 @@ type FenceSpec struct {
 	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
 	// +optional
 	HostExclusionRequired bool `json:"hostExclusionRequired,omitempty"`
+	// LostHosts are hosts that the fenced epochs ran on and that are lost as a
+	// whole, each with the generation of the binding. A provider that ends host
+	// generations (eri.ectobase.dev/generation-fencing) ends exactly these, and so
+	// cuts off everything the host has of it. So a host is named only once its
+	// generation is over: the hostwatch said so (status.endedHostGeneration of an
+	// instance), or an operator confirmed the exclusion of its Lost cell. A host
+	// that is lost later is added.
+	// +optional
+	// +listType=atomic
+	LostHosts []HostReference `json:"lostHosts,omitempty"`
+	// CellLost is set by central when every cell that the fenced epochs ran in is
+	// Lost and an operator confirmed the exclusion of each. A provider that ends
+	// host generations then ends all that it has on record for them.
+	// +optional
+	CellLost bool `json:"cellLost,omitempty"`
 }
 
 // FenceNetwork is the network part of a Fence: subjects {machineUID,

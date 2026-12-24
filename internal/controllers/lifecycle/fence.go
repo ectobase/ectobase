@@ -31,6 +31,12 @@ func FenceName(m *computev1alpha1.Machine, epoch int64) string {
 
 // HostCut is what the Fence of a lost host says of that host.
 type HostCut struct {
+	// LostHosts are the hosts it names as lost, each under a generation that is
+	// over, or of a cell whose exclusion the operator confirmed.
+	LostHosts []runtimev1alpha1.HostReference
+	// CellLost: every cell that the Fence is about is lost, and so each host there,
+	// also one that central does not know. An operator confirmed it.
+	CellLost bool
 	// Addresses are the storage-network addresses it is fenced at.
 	Addresses []string
 	// Required: nobody vouched for the host's exclusion, so an enforcer that
@@ -60,9 +66,9 @@ type HostCut struct {
 //   - network.plugins: each network enforcer's interfaces, those it has a
 //     grant on, so a plugin fences only its own; an interface whose plugin
 //     changed between epochs belongs to both
-//   - hostAddresses, hostExclusionRequired: cut, given when that host is lost as
-//     a whole: always for HostLost and CellLost, for Manual when createFence saw
-//     the loss.
+//   - lostHosts, cellLost, hostAddresses, hostExclusionRequired: cut, given when
+//     that host is lost as a whole: always for HostLost and CellLost, for Manual
+//     when createFence saw the loss.
 //
 // It is named after the epoch's instance, labelled with the Machine's UID,
 // name and the epoch, and owned (not controlled) by the Machine.
@@ -176,6 +182,8 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 			Network:         network,
 			Volumes:         volumes,
 			Enforcers:       enforcerList,
+			LostHosts:       slices.Clone(cut.LostHosts),
+			CellLost:        cut.CellLost,
 			HostAddresses:   slices.Clone(cut.Addresses),
 
 			HostExclusionRequired: cut.Required,

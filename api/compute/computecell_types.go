@@ -84,6 +84,8 @@ type CellHost struct {
 	Addresses []string
 	// Generation is the host's present one, "" before its computelet took one.
 	Generation string
+	// Lost: the cell declared the host lost.
+	Lost bool
 }
 
 // CellProvider is one provider that applies to a cell.

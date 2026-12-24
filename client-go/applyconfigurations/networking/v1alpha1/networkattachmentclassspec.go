@@ -28,7 +28,7 @@ type NetworkAttachmentClassSpecApplyConfiguration struct {
 	LiveMigration *bool `json:"liveMigration,omitempty"`
 	// HostFencing is Required or NotRequired; empty means Required: no grant
 	// of the class is created while its plugin does not declare
-	// address-fencing.
+	// address-fencing or generation-fencing.
 	HostFencing *networkingv1alpha1.HostFencing `json:"hostFencing,omitempty"`
 	// DeviceKinds restrict the device kinds; empty allows any kind the
 	// plugin and the host's MachineRuntime share.

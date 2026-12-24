@@ -20,5 +20,5 @@ func (r *Reconciler) SetLost(ctx context.Context, host *runtimev1alpha1.Host, le
 
 // End is end for an order about ref's generation, for the specs.
 func (r *Reconciler) End(ctx context.Context, ref runtimev1alpha1.HostReference) (bool, error) {
-	return r.end(ctx, ref, ref.Generation, hosteligibility.Lost)
+	return r.end(ctx, ref, hosteligibility.Lost)
 }

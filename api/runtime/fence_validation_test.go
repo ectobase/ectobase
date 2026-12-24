@@ -47,6 +47,17 @@ func TestValidateFence(t *testing.T) {
 			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonCellLost, true },
 			wantErr: "spec.hostExclusionRequired: Forbidden",
 		},
+		{name: "a lost host", mutate: func(f *Fence) { f.Spec.LostHosts = []HostReference{hostOne} }},
+		{name: "a lost host without its generation", mutate: func(f *Fence) { f.Spec.LostHosts = []HostReference{{Name: "host-1", UID: "h1"}} }, wantErr: "spec.lostHosts[0].generation: Required"},
+		{name: "a lost host twice", mutate: func(f *Fence) { f.Spec.LostHosts = []HostReference{hostOne, hostOne} }, wantErr: "spec.lostHosts[1]: Duplicate"},
+		{name: "a lost cell", mutate: func(f *Fence) { f.Spec.Reason, f.Spec.CellLost = FenceReasonCellLost, true }},
+		{
+			name: "a cell that calls itself lost",
+			mutate: func(f *Fence) {
+				f.Spec.CellLost, f.Spec.AssignmentRef = true, &AssignmentReference{Name: "web.e7", UID: "a-uid"}
+			},
+			wantErr: "spec.cellLost: Forbidden",
+		},
 		{name: "a confirmation with its evidence", mutate: func(f *Fence) { f.Annotations = map[string]string{fenceAnnotationExclusion: "off, ticket 7"} }},
 		{
 			name:    "a confirmation without evidence",
@@ -284,11 +295,23 @@ func TestValidateFence(t *testing.T) {
 }
 
 func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
+	hostTwo := HostReference{Name: "host-2", UID: "h2", Generation: "y"}
 	tests := []struct {
 		name    string
 		mutate  func(f *Fence)
 		wantErr string
 	}{
+		{name: "a further lost host", mutate: func(f *Fence) { f.Spec.LostHosts = append(f.Spec.LostHosts, hostTwo) }},
+		{name: "the cell is lost", mutate: func(f *Fence) { f.Spec.CellLost = true }},
+		{name: "a lost host taken away", mutate: func(f *Fence) { f.Spec.LostHosts = nil }, wantErr: "spec: Forbidden"},
+		{name: "a lost host replaced", mutate: func(f *Fence) { f.Spec.LostHosts = []HostReference{hostTwo} }, wantErr: "spec: Forbidden"},
+		{
+			name: "a further lost host with a higher epoch",
+			mutate: func(f *Fence) {
+				f.Spec.LostHosts, f.Spec.Volumes[0].UpToEpoch = append(f.Spec.LostHosts, hostTwo), 4
+			},
+			wantErr: "spec: Forbidden",
+		},
 		{name: "status only", mutate: func(f *Fence) { f.Status.Enforcers[1].Phase = FenceEnforcerEnforced }},
 		{name: "reason changed", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }, wantErr: "spec: Forbidden"},
 		{name: "volume epoch raised", mutate: func(f *Fence) { f.Spec.Volumes[0].UpToEpoch = 4 }, wantErr: "spec: Forbidden"},
@@ -298,9 +321,10 @@ func TestValidateFenceUpdateKeepsTheSpec(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := validFence()
+			f, was := validFence(), validFence()
+			f.Spec.LostHosts, was.Spec.LostHosts = []HostReference{hostOne}, []HostReference{hostOne}
 			tt.mutate(f)
-			errs := f.ValidateUpdate(context.Background(), validFence())
+			errs := f.ValidateUpdate(context.Background(), was)
 			checkValidation(t, errs, errs, tt.wantErr)
 		})
 	}

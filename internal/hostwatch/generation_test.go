@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -43,7 +44,7 @@ var _ = Describe("the end of a host's generation", func() {
 		Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 	}
 	present := func() string { return host.Status.HostGeneration.Name }
-	// order makes an instance on the host that orders the end of generation.
+	// order makes an instance on the host with the order to end generation.
 	order := func(generation string) *runtimev1alpha1.MachineInstance {
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.e1", Labels: map[string]string{
@@ -88,13 +89,26 @@ var _ = Describe("the end of a host's generation", func() {
 
 	It("answers at once for a generation that the host has left, and ends none", func() {
 		renewed(40)
-		inst := order("an-earlier-one")
+		was := present()
+		inst := order(was)
+		rebooted := runtimeac.Host(host.Name).WithUID(host.UID).WithStatus(runtimeac.HostStatus().
+			WithHostGeneration(runtimeac.HostGeneration().WithName("after-the-reboot").WithBootID("another-boot")))
+		Expect(pool.Status().Apply(ctx, rebooted, client.FieldOwner(testenv.FieldManagerComputelet+"-generation"), client.ForceOwnership)).To(Succeed())
 		Eventually(func(g Gomega) {
 			read(g, inst)
-			g.Expect(inst.Status.EndedHostGeneration).To(Equal("an-earlier-one"))
+			g.Expect(inst.Status.EndedHostGeneration).To(Equal(was))
 		}).Should(Succeed())
 		read(Default, host)
 		Expect(host.Status.EndedHostGeneration).To(BeEmpty())
+	})
+
+	It("answers no order for a generation that the instance is not bound to", func() {
+		renewed(40)
+		inst := order("an-earlier-one")
+		Consistently(func(g Gomega) {
+			read(g, inst)
+			g.Expect(inst.Status.EndedHostGeneration).To(BeEmpty(), "it was not asked about the present binding")
+		}).WithTimeout(time.Second).Should(Succeed())
 	})
 
 	It("ends the generation that a provider refuses, also of a host that is not lost", func() {

@@ -739,6 +739,11 @@ func (in *FenceSpec) DeepCopyInto(out *FenceSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.LostHosts != nil {
+		in, out := &in.LostHosts, &out.LostHosts
+		*out = make([]HostReference, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

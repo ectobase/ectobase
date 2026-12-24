@@ -11,6 +11,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -128,8 +129,9 @@ func Interfaces(f *runtimev1alpha1.Fence, plugin string) []string {
 
 // FenceRequests are plugin's Fence calls of f's network part, one per
 // interface it fences (see Interfaces): the subject {machineUID, interface}
-// up to its upToEpoch, with f's reason. They carry f's host addresses only
-// for a backend that fences by address (addressFencing). A Fence without a
+// up to its upToEpoch, with f's reason and the hosts f calls lost. They carry f's
+// host addresses only for a backend that fences by address (addressFencing). A
+// Fence without a
 // network part has none. A Fence of a whole assignment (delegatedUpToEpoch)
 // also ends its delegation of each interface.
 func FenceRequests(f *runtimev1alpha1.Fence, plugin string, addressFencing bool) []*networkruntimev1alpha1.FenceRequest {
@@ -141,6 +143,8 @@ func FenceRequests(f *runtimev1alpha1.Fence, plugin string, addressFencing bool)
 			Subject:   &corev1alpha1.NetworkSubject{MachineId: string(n.MachineUID), Interface: iface},
 			UpToEpoch: n.UpToEpoch,
 			Reason:    string(f.Spec.Reason),
+			LostHosts: cellconn.LostHosts(f),
+			CellLost:  f.Spec.CellLost,
 		}
 		if addressFencing {
 			req.HostAddresses = slices.Clone(f.Spec.HostAddresses)

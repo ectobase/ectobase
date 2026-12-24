@@ -245,6 +245,7 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if !isCopy(inst) {
 		f := forbidden{errs: errs, why: "only on the cell's copy: central has the epoch and the host as a report"}
 		f.when(e.FenceReason != "", p.Child("fenceReason"))
+		f.when(e.EndHostGeneration, p.Child("endHostGeneration"))
 		f.when(e.Release != nil, p.Child("release"))
 		f.when(e.Previous != nil, p.Child("previous"))
 		f.when(e.Subjects != nil, p.Child("subjects"))
@@ -260,6 +261,9 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if l := e.Previous; l != nil {
 		errs = append(errs, validateExecutionEnd(l.Reason, append([]ExecutionEndReason{ExecutionHostLost}, releaseReasons...),
 			map[string]metav1.Time{"endedAt": l.EndedAt, "advancedAt": l.AdvancedAt}, p.Child("previous"))...)
+	}
+	if e.EndHostGeneration && e.HostRef == nil {
+		errs = append(errs, field.Required(p.Child("hostRef"), "the lost host whose generation is to end"))
 	}
 	switch why := p.Child("fenceReason"); {
 	case e.FenceReason == "":
@@ -303,8 +307,9 @@ func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, 
 //     starts as neither;
 //   - an epoch that is released or frozen stays so and gets no subject, and
 //     keeps its reason and its host. A released one may still be frozen, as its
-//     host may be lost before it let go; that write names the host if the
-//     release named none. A frozen one is not released.
+//     host may be lost before it let go; that write, or the order to end the
+//     host's generation before it, names the host if the release named none. A
+//     frozen one is not released.
 //
 // That nothing is left of a released epoch, that the host is the execution's own,
 // and that the Fence of a frozen one is Complete and of its record, is the cell's
@@ -364,7 +369,7 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 		errs = append(errs, field.Forbidden(p.Child("release"), "is set once, and goes only with the next epoch; an epoch frozen for its Fence is not released"))
 	}
 	// The execution may have been bound while its release was written.
-	named := was.HostRef == nil && was.FenceReason == "" && now.FenceReason != ""
+	named := was.HostRef == nil && was.FenceReason == "" && (now.FenceReason != "" || now.EndHostGeneration)
 	if ended && !named && !apiequality.Semantic.DeepEqual(now.HostRef, was.HostRef) {
 		errs = append(errs, field.Forbidden(p.Child("hostRef"), "is frozen with release and fenceReason"))
 	}

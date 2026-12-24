@@ -145,11 +145,11 @@ func newCentral(opts Options) (manager.Manager, error) {
 // them.
 func assess(opts Options, backend networkruntimev1alpha1.NetworkRuntimeClient) func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
 	return func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
-		addresses, err := addressFencing(ctx, opts.NetworkRuntime, opts.CallTimeout)
+		by, err := hostFencingOf(ctx, opts.NetworkRuntime, opts.CallTimeout)
 		if err != nil {
 			return nil, err
 		}
-		if !addresses {
+		if !by.addresses {
 			for _, h := range hosts {
 				h.Addresses = nil
 			}

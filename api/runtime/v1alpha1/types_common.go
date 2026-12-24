@@ -223,6 +223,12 @@ type InstanceExecution struct {
 	// Previous is how the epoch before this one ended, unset for the first.
 	// +optional
 	Previous *ExecutionEnd `json:"previous,omitempty"`
+	// EndHostGeneration is the cell's order to end the generation of HostRef, which
+	// is lost (M5 contracts, 13.17): the epoch is frozen once the hostwatch
+	// answered that it is over (status.endedHostGeneration). The cell takes the
+	// order back if the host returns first. On the cell's copy only.
+	// +optional
+	EndHostGeneration bool `json:"endHostGeneration,omitempty"`
 	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
 	// that is then made of this record: HostLost (of HostRef). That cuts off a
 	// host that will not let go, also after a Release. No subject is added any

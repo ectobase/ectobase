@@ -39,6 +39,13 @@ func Fencing(f *runtimev1alpha1.Fence) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: msg}
 }
 
+// AwaitingHost is the Recovery condition of an epoch whose Fence waits for the end
+// of the generation of a lost host. Only the host's cell can end it.
+func AwaitingHost(epoch int64, a *awaitingHost) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFencing,
+		Message: fmt.Sprintf("fencing epoch %d: %v. While central does not reach the cell, that waits until the cell is back or declared Lost", epoch, a)}
+}
+
 // WaitsForExclusion says, to be appended to a message, that f waits until an
 // operator confirms the exclusion of its lost host, what is missing, and how to
 // confirm it; "" if it does not. An enforcer that waits for it is Failed and
@@ -54,6 +61,9 @@ func WaitsForExclusion(f *runtimev1alpha1.Fence) string {
 	named := "no address of that host"
 	if len(f.Spec.HostAddresses) > 0 {
 		named = "only its addresses " + strings.Join(f.Spec.HostAddresses, ", ")
+	}
+	for _, h := range f.Spec.LostHosts {
+		named += fmt.Sprintf(", and that host %s under generation %s is over", h.Name, h.Generation)
 	}
 	return fmt.Sprintf("; the Fence %s/%s waits for the exclusion of the lost host and names %s: once the host is off, rebooted or disconnected, annotate that Fence %s=<evidence>",
 		f.Namespace, f.Name, named, confirmed)

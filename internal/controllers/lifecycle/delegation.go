@@ -124,7 +124,7 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 		res, err := r.settle(ctx, m, a)
 		return res, false, err
 	}
-	confirmed, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
+	excluded, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
 	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
 		res, err := r.showEnding(ctx, m, endState{awaits: held})
 		return res, false, err
@@ -132,9 +132,14 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
-	if reason == EndingCellLost && !confirmed {
+	if reason == EndingCellLost && !excluded.own {
 		// The cache's cell is Lost, the apiserver's is not any more.
 		return ctrl.Result{}, false, nil
+	}
+	if !excluded.own {
+		if err := r.orderAssignmentEnd(ctx, a); err != nil {
+			return ctrl.Result{}, false, err
+		}
 	}
 	return r.writeRevoking(ctx, a, runtimev1alpha1.FenceReason(reason))
 }
@@ -189,6 +194,8 @@ type endState struct {
 	revoked bool
 	// awaits is the Lost cell whose exclusion is not confirmed.
 	awaits *awaitingExclusion
+	// host is the lost host whose generation is not over yet.
+	host *awaitingHost
 	// fence is the Fence that waits for its enforcers, uncovered why it is
 	// not one that ends the delegation.
 	fence     *runtimev1alpha1.Fence
@@ -214,12 +221,12 @@ func (r *Reconciler) endDelegation(ctx context.Context, m *computev1alpha1.Machi
 	}
 	var awaits *awaitingExclusion
 	if reason != "" {
-		confirmed, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
+		excluded, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
 		if held, ok := errors.AsType[*awaitingExclusion](err); ok {
 			awaits = held
 		} else if err != nil {
 			return endState{}, err
-		} else if confirmed || reason != EndingCellLost {
+		} else if excluded.own || reason != EndingCellLost {
 			err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) {
 				d.RevokeReason = runtimev1alpha1.FenceReason(reason)
 			})
@@ -281,9 +288,10 @@ func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine,
 	if err == nil && f == nil {
 		f, err = r.createDelegationFence(ctx, m, a)
 	}
-	switch held, awaits := errors.AsType[*awaitingExclusion](err); {
-	case awaits:
-		return endState{awaits: held}, nil
+	if end, ok := awaitsEnd(err); ok {
+		return end, nil
+	}
+	switch {
 	case errors.Is(err, errForeignFence):
 		return endState{again: ctrl.Result{RequeueAfter: foreignRetry}}, nil
 	case err != nil:
@@ -295,12 +303,34 @@ func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine,
 		return endState{fence: f, uncovered: why}, nil
 	}
 	if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
-		return endState{fence: f}, nil
+		if few, err := r.namesTooFew(ctx, m, f); err != nil || !few {
+			return endState{fence: f}, err
+		}
+		cut, err := r.delegationCut(ctx, m, a)
+		if end, ok := awaitsEnd(err); ok {
+			return end, nil
+		}
+		if err == nil {
+			_, err = r.grow(ctx, f, cut)
+		}
+		return endState{fence: f}, err
 	}
 	if !Complete(f) {
 		return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, r.complete(ctx, f)
 	}
 	return r.writeRevoked(ctx, a, a)
+}
+
+// awaitsEnd is the state of a delegation whose Fence is held back by err: a Lost
+// cell's exclusion, or a lost host's generation.
+func awaitsEnd(err error) (endState, bool) {
+	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
+		return endState{awaits: held}, true
+	}
+	if held, ok := errors.AsType[*awaitingHost](err); ok {
+		return endState{host: held}, true
+	}
+	return endState{}, false
 }
 
 // fencePastCache is fenceOf past the cache.
@@ -319,24 +349,9 @@ func (r *Reconciler) fencePastCache(ctx context.Context, m *computev1alpha1.Mach
 }
 
 // createDelegationFence creates the Fence that ends a's delegation, or returns
-// the one created meanwhile. What asked for it may have gone since Revoking
-// was written; a cell that is Lost now, and whose exclusion is not confirmed,
-// still holds it back.
+// the one created meanwhile.
 func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.Fence, error) {
-	confirmed, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	var cut HostCut
-	switch reason := a.Status.Delegation.RevokeReason; {
-	case confirmed:
-		cut, err = r.cellCut(ctx, a.Spec.CellRef)
-	case reason == runtimev1alpha1.FenceReasonManual:
-		var instances []runtimev1alpha1.MachineInstance
-		if instances, err = r.allInstances(ctx); err == nil {
-			cut, err = r.hostCut(ctx, m, a.Spec.Epoch, reason, false, instances)
-		}
-	}
+	cut, err := r.delegationCut(ctx, m, a)
 	if err != nil {
 		return nil, err
 	}
@@ -351,6 +366,26 @@ func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alph
 		r.leftOut(m, fence, cut)
 	}
 	return fence, nil
+}
+
+// delegationCut is what the Fence that ends a's delegation says of its hosts. What
+// asked for it may have gone since Revoking was written; a cell that is Lost now, and
+// whose exclusion is not confirmed, still holds it back, and so does a lost host whose
+// generation is not over (hostCut).
+func (r *Reconciler) delegationCut(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (HostCut, error) {
+	excluded, err := r.exclusionHold(ctx, m, a.Spec.Epoch, nil, nil)
+	switch {
+	case err != nil:
+		return HostCut{}, err
+	case excluded.own:
+		return r.cellCut(ctx, a.Spec.CellRef)
+	}
+	instances, err := r.allInstances(ctx)
+	if err != nil {
+		return HostCut{}, err
+	}
+	cut, _, err := r.hostCut(ctx, m, a.Spec.Epoch, excluded, instances)
+	return cut, err
 }
 
 // cellCut is what the Fence of an assignment on the Lost cell ref says of its
@@ -382,7 +417,7 @@ func (r *Reconciler) cellCut(ctx context.Context, ref *runtimev1alpha1.CellObjec
 			stated.Insert(inst.Status.HostAddresses...)
 		}
 	}
-	var cut HostCut
+	cut := HostCut{CellLost: true}
 	cut.Addresses, cut.Foreign = OwnAddresses(sets.List(stated), ref.UID, cells.Items)
 	return cut, nil
 }
@@ -438,6 +473,8 @@ func DelegationFenceFor(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineIn
 			AssignmentRef:      &runtimev1alpha1.AssignmentReference{Name: a.Name, UID: a.UID},
 			Network:            network,
 			Volumes:            slices.Clone(record.Volumes),
+			LostHosts:          cut.LostHosts,
+			CellLost:           cut.CellLost,
 			HostAddresses:      cut.Addresses,
 
 			HostExclusionRequired: cut.Required,
@@ -502,6 +539,9 @@ func (r *Reconciler) showEnding(ctx context.Context, m *computev1alpha1.Machine,
 	switch {
 	case end.awaits != nil:
 		c = AwaitingExclusion(epoch, end.awaits.cell, end.awaits.loss)
+		again = ctrl.Result{RequeueAfter: exclusionRetry}
+	case end.host != nil:
+		c = AwaitingHost(epoch, end.host)
 		again = ctrl.Result{RequeueAfter: exclusionRetry}
 	case end.uncovered != "":
 		c = metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFenceFailed,

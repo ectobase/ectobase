@@ -66,6 +66,8 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 //     migration report, and its HostScheduled, Ready, RecoveryRequested,
 //     MigrationRequested and Promoted conditions
 //   - facts, those of the host the copy is bound to (nil: unknown)
+//   - the hostwatch's answer that a host's generation is over, the last one there
+//     was: it stays true when the copy goes, or is made anew
 //
 // copied is the pool copy as of its latest generation, or nil while it is not
 // known; the last reflection is then kept. A copy's condition is reflected
@@ -110,7 +112,7 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 	if copied != nil {
 		migration = copied.Status.Migration
 	}
-	return statusApply(central, host, state, migration, facts, nil, conditions)
+	return statusApply(central, copied, host, state, migration, facts, nil, conditions)
 }
 
 // The conditions the broker reports of an assignment: of the execution the
@@ -144,7 +146,7 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 				conditions = append(conditions, *c)
 			}
 		}
-		return statusApply(central, host, state, nil, facts, execution, conditions)
+		return statusApply(central, nil, host, state, nil, facts, execution, conditions)
 	}
 	recorded, same := copied.Status.Execution, false
 	if recorded != nil {
@@ -200,7 +202,7 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 		}
 		conditions = append(conditions, *c)
 	}
-	return statusApply(central, host, state, nil, facts, execution, conditions)
+	return statusApply(central, copied, host, state, nil, facts, execution, conditions)
 }
 
 // deliveredCondition is Delivered as central shows it from now on.
@@ -221,8 +223,9 @@ func deliveredCondition(central *runtimev1alpha1.MachineInstance, now metav1.Tim
 
 // statusApply is the apply of all the status the broker owns on central, nil
 // if central shows exactly that. facts nil keeps what central shows of the
-// host; execution is only an assignment's.
-func statusApply(central *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState, migration *runtimev1alpha1.InstanceMigrationStatus,
+// host; execution is only an assignment's. Of copied (nil: unknown) it takes the
+// answer about a host's generation, and nothing else.
+func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState, migration *runtimev1alpha1.InstanceMigrationStatus,
 	facts *HostFacts, execution *runtimev1alpha1.InstanceExecution, conditions []metav1.Condition) *runtimeac.MachineInstanceApplyConfiguration {
 	if facts == nil {
 		facts = &HostFacts{
@@ -231,7 +234,11 @@ func statusApply(central *runtimev1alpha1.MachineInstance, host string, state ru
 		}
 	}
 
-	if host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
+	ended := central.Status.EndedHostGeneration
+	if copied != nil && copied.Status.EndedHostGeneration != "" {
+		ended = copied.Status.EndedHostGeneration
+	}
+	if ended == central.Status.EndedHostGeneration && host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
 		len(conditions) == reflectedCount(central.Status.Conditions) &&
 		apiequality.Semantic.DeepEqual(migration, central.Status.Migration) &&
 		slices.Equal(facts.Capabilities, central.Status.HostCapabilities) &&
@@ -288,6 +295,9 @@ func statusApply(central *runtimev1alpha1.MachineInstance, host string, state ru
 	}
 	if facts.Draining {
 		status.WithHostDraining(true)
+	}
+	if ended != "" {
+		status.WithEndedHostGeneration(ended)
 	}
 	if facts.Ref != nil {
 		status.WithHostRef(hostRef(*facts.Ref))
