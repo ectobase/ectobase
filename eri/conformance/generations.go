@@ -33,8 +33,9 @@ const (
 	BeforeReadBack
 )
 
-// GenerationFixture is what the generation rows need besides the endpoint. Every
-// field is optional: the rows on it are skipped without it.
+// GenerationFixture is what the generation rows need besides the endpoint. Shared
+// is required of a backend that declares generation-fencing. Every other field is
+// optional: the rows on it are skipped without it.
 type GenerationFixture struct {
 	// Shared connects to another endpoint of the service on the same backend, and
 	// Separate to one on another backend. Both declare generation-fencing too.
@@ -166,10 +167,11 @@ func generationRows(t *testing.T, f GenerationFixture, dial Dialer, tm timing, r
 		withoutGenerationFencing(t, on(t, dial))
 		return
 	}
-	s := generationSuite{f: f, restart: restart, generationEndpoint: on(t, dial)}
-	if s.restart == nil {
-		s.restart = func(*testing.T) {}
+	required(t, "GenerationFixture", "Shared", f.Shared == nil)
+	if restart == nil {
+		t.Fatalf("the endpoint reports %s, so the fixture's Restart is required", capability.GenerationFencing)
 	}
+	s := generationSuite{f: f, restart: restart, generationEndpoint: on(t, dial)}
 	t.Run("generations", func(t *testing.T) {
 		s.endingRows(t)
 		s.scopeRows(t)
@@ -404,9 +406,6 @@ func (s generationSuite) crashRows(t *testing.T) {
 // sharingRows check that the record of ended generations is the backend's.
 func (s generationSuite) sharingRows(t *testing.T, tm timing, on func(t *testing.T, dial Dialer) generationEndpoint) {
 	t.Run("G21: every endpoint of the backend knows what one of them ended", func(t *testing.T) {
-		if s.f.Shared == nil {
-			t.Skip("GenerationFixture.Shared is not set")
-		}
 		if !advertises(t, s.f.Shared, tm, capability.GenerationFencing) {
 			t.Fatalf("the endpoints of one backend do not all declare %s", capability.GenerationFencing)
 		}

@@ -66,9 +66,6 @@ func (g *volumeGenerations) rows(t *testing.T) {
 		return
 	}
 	s := generationSuite{f: g.f.Generations, restart: g.f.Restart, generationEndpoint: g.on(t, g.f.Dial)}
-	if s.restart == nil {
-		s.restart = func(*testing.T) {}
-	}
 	// held is a new volume that host holds at epoch 1.
 	held := func(t *testing.T, dial Dialer, host *corev1alpha1.HostIncarnation) (*generationVolume, boundTo) {
 		t.Helper()
@@ -219,9 +216,6 @@ func (g *volumeGenerations) rows(t *testing.T) {
 		})
 
 		t.Run("G21: CUT_OFF counts at every endpoint of the backend", func(t *testing.T) {
-			if s.f.Shared == nil {
-				t.Skip("GenerationFixture.Shared is not set")
-			}
 			x := testIncarnation()
 			theirs, b := held(t, s.f.Shared, x)
 			s.lose(t, x)

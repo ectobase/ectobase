@@ -86,6 +86,15 @@
 // that a call comes from the cell it names, and that a cell fences and
 // authorizes only addresses of its own hosts.
 //
+// The generation rows (core.HostIncarnation) run on a backend service whose
+// endpoint reports eri.ectobase.dev/generation-fencing. Its fixture has a Restart
+// and [GenerationFixture].Shared: the record of ended generations outlives the
+// endpoint, and belongs to all endpoints of one backend. The rows on the other
+// fields of that fixture are skipped without them. Without the capability one
+// row checks that generations mean nothing. A plugin declares nothing: its rows
+// need a Reboot, and those on a kept call HoldStage or HoldAttach. The network
+// that gives every generation an identity is no row but a test of package fake.
+//
 // Which hosts an address fence cuts off is read from AssessHosts: such a host
 // is not Ready. The addresses are of 198.18.0.0/15 (RFC 2544), and a backend
 // that keeps an address fence until an operator releases it still has those of
