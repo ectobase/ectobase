@@ -24,6 +24,21 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// removePool deletes the VolumePool pool of a spec, and waits until no host of the
+// golden cell has a report of it: a pool that nobody serves is never Ready there,
+// and later specs count the cell's reports.
+func removePool(ctx context.Context, pool string) {
+	GinkgoHelper()
+	Expect(client.IgnoreNotFound(central.Delete(ctx, &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: pool}}))).To(Succeed())
+	Eventually(func(g Gomega) {
+		l := &runtimev1alpha1.HostProviderStatusList{}
+		g.Expect(golden.List(ctx, l)).To(Succeed())
+		for _, r := range l.Items {
+			g.Expect(r.Spec.ProviderRef.Name).NotTo(Equal(pool))
+		}
+	}).Should(Succeed())
+}
+
 // A volume grant names its storage provider only once its VolumePool is
 // registered. Until then no report can say whether the storage is ready, so
 // the Machine is placed on no host.
@@ -44,16 +59,7 @@ var _ = Describe("a VolumePool registered after its Machine", func() {
 			Expect(central.Create(ctx, obj)).To(Succeed())
 			DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, obj)) })
 		}
-		DeferCleanup(func() {
-			Expect(client.IgnoreNotFound(central.Delete(ctx, &storagev1alpha1.VolumePool{ObjectMeta: metav1.ObjectMeta{Name: pool}}))).To(Succeed())
-			Eventually(func(g Gomega) {
-				l := &runtimev1alpha1.HostProviderStatusList{}
-				g.Expect(golden.List(ctx, l)).To(Succeed())
-				for _, r := range l.Items {
-					g.Expect(r.Spec.ProviderRef.Name).NotTo(Equal(pool), "a later spec counts the cell's reports")
-				}
-			}).Should(Succeed())
-		})
+		DeferCleanup(removePool, pool)
 
 		By("a Volume on a pool that is not registered, and its Machine")
 		vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "late"}, Spec: storagev1alpha1.VolumeSpec{

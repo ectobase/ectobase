@@ -45,6 +45,7 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 		cas := fake.NewCellCAs()
 		backend = fake.NewVolumeRuntime()
 		backend.NeedStatements(cas.Roots)
+		DeferCleanup(removePool, "vpool-word")
 		teststorage.Serve(testenv.RegisterVolumePool(ctx, central, centralCfg, "vpool-word", "vpool-word"), "vpool-word", provisioner, backend)
 		class := &storagev1alpha1.VolumeClass{ObjectMeta: metav1.ObjectMeta{Name: "word"}, Spec: storagev1alpha1.VolumeClassSpec{Provisioner: provisioner}}
 		Expect(central.Create(ctx, class)).To(Succeed())
