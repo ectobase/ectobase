@@ -448,6 +448,32 @@ func TestFreeze(t *testing.T) {
 	}
 }
 
+// TestFreezeOfAReleasedEpoch: an execution that was bound while its release was
+// written names the lost host, and nothing else does.
+func TestFreezeOfAReleasedEpoch(t *testing.T) {
+	a, b := &runtimeapi.HostReference{Name: "a", UID: "a-uid"}, &runtimeapi.HostReference{Name: "b", UID: "b-uid"}
+	for name, tt := range map[string]struct {
+		change  func(w *world)
+		hostRef *runtimeapi.HostReference
+		refusal string
+	}{
+		"its host":            {nil, a, ""},
+		"another host":        {nil, b, "hostRef"},
+		"another incarnation": {nil, &runtimeapi.HostReference{Name: "a", UID: "a-new"}, "hostRef"},
+		"unbound":             {func(w *world) { w.instances["web.e6"].Spec.HostRef = nil }, a, "hostRef"},
+		"gone":                {func(w *world) { delete(w.instances, "web.e6") }, a, "hostRef"},
+	} {
+		w := runningWorld(nil)
+		if tt.change != nil {
+			tt.change(w)
+		}
+		old, cur := assignment(released(1)), assignment(released(1))
+		old.Status.Execution.HostRef = nil
+		cur.Status.Execution.FenceReason, cur.Status.Execution.HostRef = runtimeapi.FenceReasonHostLost, tt.hostRef
+		expect(t, name, judge(w, old, cur), tt.refusal)
+	}
+}
+
 func TestRecordHeldWhileItsExecutionIsThere(t *testing.T) {
 	old := assignment(at(1))
 	old.Status.Execution.Subjects = nil

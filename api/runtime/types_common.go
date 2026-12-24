@@ -193,7 +193,9 @@ type InstanceExecution struct {
 	Epoch int64
 	// HostRef is the host the execution was last seen bound to: a report, as
 	// decisions read the execution's own spec.hostRef. The write that sets
-	// Release or FenceReason takes it from there a last time, and freezes it.
+	// Release or FenceReason takes it from there a last time, and freezes it. If
+	// Release found none, FenceReason may still name one: the execution was bound
+	// while the release was written.
 	HostRef *HostReference
 	// Release, once set, ends the epoch for good: its execution and grants are
 	// deleted, its host lets go of them, and the next epoch begins once nothing

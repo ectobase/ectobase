@@ -303,10 +303,12 @@ func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, 
 //     starts as neither;
 //   - an epoch that is released or frozen stays so and gets no subject, and
 //     keeps its reason and its host. A released one may still be frozen, as its
-//     host may be lost before it let go. A frozen one is not released.
+//     host may be lost before it let go; that write names the host if the
+//     release named none. A frozen one is not released.
 //
-// That nothing is left of a released epoch, and that the Fence of a frozen one
-// is Complete and of its record, is the cell's admission's to check.
+// That nothing is left of a released epoch, that the host is the execution's own,
+// and that the Fence of a frozen one is Complete and of its record, is the cell's
+// admission's to check.
 //
 // Central's is a report of it, which may miss steps but not go back.
 func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) field.ErrorList {
@@ -361,7 +363,9 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 	if ended && !apiequality.Semantic.DeepEqual(now.Release, was.Release) {
 		errs = append(errs, field.Forbidden(p.Child("release"), "is set once, and goes only with the next epoch; an epoch frozen for its Fence is not released"))
 	}
-	if ended && !apiequality.Semantic.DeepEqual(now.HostRef, was.HostRef) {
+	// The execution may have been bound while its release was written.
+	named := was.HostRef == nil && was.FenceReason == "" && now.FenceReason != ""
+	if ended && !named && !apiequality.Semantic.DeepEqual(now.HostRef, was.HostRef) {
 		errs = append(errs, field.Forbidden(p.Child("hostRef"), "is frozen with release and fenceReason"))
 	}
 	switch what := strings.Join(append(added, changed...), ", "); {

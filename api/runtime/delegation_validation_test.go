@@ -358,6 +358,7 @@ func TestSubjectRecordUpdate(t *testing.T) {
 	cellReleased := func(i *MachineInstance) { i.Status.Execution.Subjects.Volumes = nil }
 	frozen := func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonHostLost }
 	release := func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionTerminated) }
+	unbound := func(i *MachineInstance) { i.Status.Execution.HostRef = nil }
 	none := func(i *MachineInstance) { i.Status.Execution = nil }
 	at := func(epoch int64) func(*MachineInstance) {
 		return func(i *MachineInstance) {
@@ -411,6 +412,9 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"another host under a release", validCopy, release, func(i *MachineInstance) { release(i); i.Status.Execution.HostRef.UID = "h2" }, []string{"status.execution.hostRef: Forbidden"}},
 		{"the cell adds under a release", validCopy, release, both(release, cellAdded), []string{cell + ": Forbidden"}},
 		{"a released epoch's host is lost", validCopy, release, both(release, frozen), nil},
+		{"the freeze names the host that was bound while the release was written", validCopy, both(release, unbound), both(release, frozen), nil},
+		{"a host named under a release, without a freeze", validCopy, both(release, unbound), release, []string{"status.execution.hostRef: Forbidden"}},
+		{"another host in the freeze of a released epoch", validCopy, release, func(i *MachineInstance) { release(i); frozen(i); i.Status.Execution.HostRef.UID = "h2" }, []string{"status.execution.hostRef: Forbidden"}},
 		{"a frozen epoch is not released", validCopy, frozen, both(release, frozen), []string{"status.execution.release: Forbidden"}},
 		{"the next execution after a release", validCopy, release, both(at(11), func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionTerminated) }), nil},
 		{"the next execution is released already", validCopy, release, both(at(11), release), []string{"status.execution.release: Forbidden"}},

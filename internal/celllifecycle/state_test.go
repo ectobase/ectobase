@@ -272,6 +272,41 @@ func TestAReleasedEpochOfALostHostIsCutOff(t *testing.T) {
 	}
 }
 
+// An execution that was bound while its release was written, by a pass that had
+// read it unbound: the record names no host, and the execution does. Its host is
+// waited for while it lives, and cut off once it is lost, also if the assignment
+// ends by then.
+func TestAReleasedEpochIsCutOffFromAHostBoundMeanwhile(t *testing.T) {
+	for name, tt := range map[string]struct{ lost, ending bool }{
+		"alive": {false, false}, "lost": {true, false}, "lost, and the assignment ends": {true, true},
+	} {
+		a := assignment(6)
+		a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionBindingChanged, Since: metav1.Now()}
+		a.Status.Execution.HostRef = nil
+		if tt.ending {
+			now := metav1.Now()
+			a.DeletionTimestamp = &now
+		}
+		x, g := execution(6), executionGrant(6, "base")
+		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+		g.Finalizers = append(g.Finalizers, runtimev1alpha1.FinalizerComputelet)
+		got, _ := pass(t, reconciler(a, base(), x, g, host(tt.lost)))
+		e := got.Status.Execution
+		if e.Epoch != 6 || e.Release == nil {
+			t.Fatalf("%s: record %+v, want epoch 6 released", name, e)
+		}
+		if !tt.lost {
+			if e.FenceReason != "" {
+				t.Errorf("%s: cut off for %s, want it waited for", name, e.FenceReason)
+			}
+			continue
+		}
+		if e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.HostRef == nil || *e.HostRef != *x.Spec.HostRef {
+			t.Errorf("%s: record %+v, want it frozen for the lost host %+v", name, e, *x.Spec.HostRef)
+		}
+	}
+}
+
 // Another holder that is neither released nor fenced is none the next epoch
 // would get past. The cell stays, says so with the volume and the way out, and
 // cuts nobody off.

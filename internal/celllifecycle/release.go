@@ -120,7 +120,11 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	if x == nil && len(left) == 0 {
 		return r.advance(ctx, s, e.Release.Reason, e.Release.Since.Time, true)
 	}
-	switch gone, err := r.hostLost(ctx, e.HostRef); {
+	host := e.HostRef
+	if host == nil && x != nil {
+		host = x.Spec.HostRef // bound while the release was written
+	}
+	switch gone, err := r.hostLost(ctx, host); {
 	case err != nil:
 		return waits, err
 	case gone:
@@ -131,7 +135,7 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		if why != nil {
 			return r.write(ctx, s, e.DeepCopy(), why)
 		}
-		return r.freeze(ctx, s, e.HostRef)
+		return r.freeze(ctx, s, host)
 	}
 	if x != nil && x.DeletionTimestamp.IsZero() {
 		return done(r.delete(ctx, x), "deleting the execution "+x.Name)
