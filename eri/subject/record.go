@@ -148,7 +148,7 @@ func (r *Record) wrote(id string, epoch, revision int64) {
 }
 
 // Said notes what a valid statement about attachment id at a binding revision
-// says: one that names every client the backend recorded of that binding, taken
+// says: one that names or covers every client the backend recorded of that binding, taken
 // by a Release or late. An unspecified outcome says nothing, one about another
 // revision than the last counts for nothing, and nothing takes back that every
 // write is in the volume.

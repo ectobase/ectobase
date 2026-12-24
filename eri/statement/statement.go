@@ -120,8 +120,16 @@ type Holder struct {
 	// HostName and HostUID are the host incarnation it was authorized on.
 	HostName, HostUID string
 	// Clients are the backend's names of every client it saw the attachment
-	// use. A statement that leaves one out does not end the holder.
+	// use. A statement that leaves one out does not end the holder, unless it
+	// covers it (HostClients).
 	Clients []string
+	// HostClients are those of Clients that used the credential given to this
+	// host for this binding, and that the backend saw at one of the host's
+	// addresses. A settled statement that says no_client_left covers them and
+	// need not name them. A client that was only seen at the address does not
+	// belong here: another host may be behind the same one. With the credential,
+	// which is one attachment's, binding's and host's, that takes a stolen key.
+	HostClients []string
 }
 
 // Verify returns the statement in signed if a plugin of the cell whose CA is
@@ -192,10 +200,10 @@ func Judge(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now tim
 
 // Late is what signed say of want, a holder that a Fence already ended.
 //
-// outcome is the word of the statements that name every client of want: UNSURE
-// if one says so, unspecified if there is none. gone are the clients that need
-// no exclusion any longer, sorted: those that settled statements name, also one
-// that leaves out others.
+// outcome is the word of the statements that name or cover every client of want:
+// UNSURE if one says so, unspecified if there is none. gone are the clients that
+// need no exclusion any longer, sorted: those that settled statements name, also
+// one that leaves out others, and those that they cover (Holder.HostClients).
 //
 // The host chose the names in gone freely. The backend ends only what it keeps
 // against these clients for want's attachment. What it keeps for another
@@ -211,6 +219,9 @@ func Late(signed []*corev1alpha1.SignedStatement, roots *x509.CertPool, now time
 		}
 		if st.GetSettled() {
 			gone = append(gone, st.GetClients()...)
+			if st.GetNoClientLeft() {
+				gone = append(gone, want.HostClients...)
+			}
 		}
 		if outcome != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE && about(st, want) == nil {
 			outcome = st.GetOutcome()
@@ -312,8 +323,8 @@ func validate(st *corev1alpha1.ReleaseStatement) error {
 		if !st.GetSettled() {
 			return fmt.Errorf("the release statement says %v, but not that every request was answered", outcome)
 		}
-		if outcome == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED && len(st.GetClients()) > 0 {
-			return errors.New("the release statement names clients of an attachment that was never staged")
+		if outcome == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED && (len(st.GetClients()) > 0 || st.GetNoClientLeft()) {
+			return errors.New("the release statement speaks of clients of an attachment that was never staged")
 		}
 		return nil
 	}
@@ -322,11 +333,15 @@ func validate(st *corev1alpha1.ReleaseStatement) error {
 
 // about says how st differs from what the backend has on record.
 func about(st *corev1alpha1.ReleaseStatement, want Holder) error {
+	// Without settled, the plugin may have lost its record of a client whose
+	// device could be written.
+	covers := st.GetSettled() && st.GetNoClientLeft()
 	var missing []string
 	for _, c := range want.Clients {
-		if !slices.Contains(st.GetClients(), c) {
-			missing = append(missing, c)
+		if slices.Contains(st.GetClients(), c) || covers && slices.Contains(want.HostClients, c) {
+			continue
 		}
+		missing = append(missing, c)
 	}
 	switch {
 	case st.GetVolumeId() != want.VolumeID || st.GetAttachmentId() != want.AttachmentID || st.GetEpoch() != want.Epoch:

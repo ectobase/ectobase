@@ -1541,7 +1541,24 @@ type ReleaseStatement struct {
 	// and NEVER_STAGED need it. With UNSURE it says that the clients need no
 	// exclusion any longer, and is still no release. The plugin sets it by what
 	// it saw before the device went, never because time passed.
-	Settled       bool `protobuf:"varint,9,opt,name=settled,proto3" json:"settled,omitempty"`
+	Settled bool `protobuf:"varint,9,opt,name=settled,proto3" json:"settled,omitempty"`
+	// no_client_left says that no client of this attachment is left on the host,
+	// whether clients names it or not: a failed Stage's is one the plugin never
+	// learns of. The plugin reads it from the kernel, after its refusal to stage
+	// the attachment again is on disk and with no Stage under way. It is false if
+	// the plugin could not tell.
+	//
+	// It says nothing about writes: outcome does, by itself, and an UNSURE stays
+	// one. NEVER_STAGED does not go with it: a failed Stage leaves a record, so
+	// the plugin says FLUSHED without clients, and a plugin without a record while
+	// the backend has a client lost it.
+	//
+	// The backend takes it only in a settled statement, and only for clients that
+	// used the credential given to this host for this binding and that it saw at
+	// one of the host's addresses. The credential belongs to one attachment,
+	// binding and host, so another host behind the same address is not among them
+	// unless its key was stolen.
+	NoClientLeft  bool `protobuf:"varint,10,opt,name=no_client_left,json=noClientLeft,proto3" json:"no_client_left,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1635,6 +1652,13 @@ func (x *ReleaseStatement) GetClients() []string {
 func (x *ReleaseStatement) GetSettled() bool {
 	if x != nil {
 		return x.Settled
+	}
+	return false
+}
+
+func (x *ReleaseStatement) GetNoClientLeft() bool {
+	if x != nil {
+		return x.NoClientLeft
 	}
 	return false
 }
@@ -1800,7 +1824,7 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12/\n" +
 	"\x13exclusion_guarantee\x18\x05 \x01(\bR\x12exclusionGuarantee\x126\n" +
 	"\x17fence_integrity_healthy\x18\x06 \x01(\bR\x15fenceIntegrityHealthy\x12J\n" +
-	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\"\xe9\x02\n" +
+	"\tincidents\x18\a \x03(\v2,.ectobase.eri.core.v1alpha1.ProviderIncidentR\tincidents\"\x8f\x03\n" +
 	"\x10ReleaseStatement\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12#\n" +
 	"\rattachment_id\x18\x02 \x01(\tR\fattachmentId\x12\x14\n" +
@@ -1810,7 +1834,9 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\aboot_id\x18\x06 \x01(\tR\x06bootId\x12D\n" +
 	"\aoutcome\x18\a \x01(\x0e2*.ectobase.eri.core.v1alpha1.ReleaseOutcomeR\aoutcome\x12\x18\n" +
 	"\aclients\x18\b \x03(\tR\aclients\x12\x18\n" +
-	"\asettled\x18\t \x01(\bR\asettled\"z\n" +
+	"\asettled\x18\t \x01(\bR\asettled\x12$\n" +
+	"\x0eno_client_left\x18\n" +
+	" \x01(\bR\fnoClientLeft\"z\n" +
 	"\x0fSignedStatement\x12\x1c\n" +
 	"\tstatement\x18\x01 \x01(\fR\tstatement\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12+\n" +

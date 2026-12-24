@@ -315,6 +315,55 @@ func TestLate(t *testing.T) {
 	}
 }
 
+// TestNoClientLeft: a settled statement that says that no client is left covers
+// one that it does not name, if the backend saw that at the host with the host's
+// credential. It covers nothing else, and changes no outcome.
+func TestNoClientLeft(t *testing.T) {
+	ca := newAuthority(t)
+	s := ca.signer(t, plugin("h1"))
+	// c1 is what the plugin knows; c2 is a failed Stage's.
+	want := holder()
+	want.Clients = []string{"c1", "c2"}
+	atHost := want
+	atHost.HostClients = []string{"c1", "c2"}
+	for name, c := range map[string]struct {
+		change  func(*corev1alpha1.ReleaseStatement)
+		want    statement.Holder
+		reason  string // Judge's, "" for released
+		outcome corev1alpha1.ReleaseOutcome
+		gone    []string
+	}{
+		"covers one at the host's address": {nil, atHost, "", flushed, []string{"c1", "c2"}},
+		"covers it when it names none": {func(s *corev1alpha1.ReleaseStatement) { s.Clients = nil },
+			atHost, "", flushed, []string{"c1", "c2"}},
+		"covers none that the backend saw elsewhere": {nil, want, eristatus.ReasonReleaseRequired, 0, []string{"c1"}},
+		"without it, none is covered": {func(s *corev1alpha1.ReleaseStatement) { s.NoClientLeft = false },
+			atHost, eristatus.ReasonReleaseRequired, 0, []string{"c1"}},
+		"not settled, it covers none": {func(s *corev1alpha1.ReleaseStatement) { s.Outcome, s.Settled = unsure, false },
+			atHost, eristatus.ReasonReleaseRequired, 0, nil},
+		"unsure stays unsure": {func(s *corev1alpha1.ReleaseStatement) { s.Outcome = unsure },
+			atHost, eristatus.ReasonReleaseUnsure, unsure, []string{"c1", "c2"}},
+		"of an earlier binding, it covers none": {func(s *corev1alpha1.ReleaseStatement) { s.BindingRevision = 1 },
+			atHost, eristatus.ReasonReleaseRequired, 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signed := []*corev1alpha1.SignedStatement{sign(t, s, said(func(s *corev1alpha1.ReleaseStatement) {
+				s.Clients, s.NoClientLeft = []string{"c1"}, true
+				if c.change != nil {
+					c.change(s)
+				}
+			}))}
+			st, err := statement.Judge(signed, ca.pool, now, c.want)
+			if got := eristatus.Reason(err); got != c.reason || (err == nil) != (st != nil) {
+				t.Errorf("Judge = %v, %v; want reason %q", st, err, c.reason)
+			}
+			if outcome, gone := statement.Late(signed, ca.pool, now, c.want); outcome != c.outcome || !slices.Equal(gone, c.gone) {
+				t.Errorf("Late = %v, %q; want %v, %q", outcome, gone, c.outcome, c.gone)
+			}
+		})
+	}
+}
+
 func TestSignerRefuses(t *testing.T) {
 	ca := newAuthority(t)
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -342,7 +391,10 @@ func TestSignerRefuses(t *testing.T) {
 		"never staged, not settled":  func(s *corev1alpha1.ReleaseStatement) { s.Outcome, s.Clients, s.Settled = neverStaged, nil, false },
 		"an outcome nobody knows":    func(s *corev1alpha1.ReleaseStatement) { s.Outcome = 9 },
 		"never staged, with clients": func(s *corev1alpha1.ReleaseStatement) { s.Outcome = neverStaged },
-		"a client without a name":    func(s *corev1alpha1.ReleaseStatement) { s.Clients = []string{""} },
+		"never staged, and no client left": func(s *corev1alpha1.ReleaseStatement) {
+			s.Outcome, s.Clients, s.NoClientLeft = neverStaged, nil, true
+		},
+		"a client without a name": func(s *corev1alpha1.ReleaseStatement) { s.Clients = []string{""} },
 		"too many clients": func(s *corev1alpha1.ReleaseStatement) {
 			for i := range 1000 {
 				s.Clients = append(s.Clients, fmt.Sprintf("10.0.0.1:0/%d", i))

@@ -996,7 +996,8 @@ type UnpublishResponse struct {
 	// fenced: a Fence reached the attachment's epoch, before its release or since.
 	Fenced bool `protobuf:"varint,1,opt,name=fenced,proto3" json:"fenced,omitempty"`
 	// outcome is what the attachment's host said, by a valid statement in the
-	// request that names every client on record; unspecified without one.
+	// request that names or covers every client on record (see Unpublish);
+	// unspecified without one.
 	// FLUSHED or NEVER_STAGED: every write its guest was told of is in the volume,
 	// so that a live migration's memory matches it, also if fenced. A repeated
 	// call answers the same, or unspecified (a statement whose certificate

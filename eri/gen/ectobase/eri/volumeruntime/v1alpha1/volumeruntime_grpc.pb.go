@@ -180,9 +180,10 @@ type VolumeRuntimeClient interface {
 	// fenced, by Fence. In this order:
 	//   - fenced already, or released already: OK. A valid statement that is
 	//     settled, UNSURE too, ends what the backend keeps against exactly the
-	//     clients it names, and only what it keeps for this attachment: the names
-	//     are the host's to choose, and what another attachment or a host-wide
-	//     fence keeps stays. One that is not settled ends nothing;
+	//     clients it names, or covers by no_client_left, and only what it keeps
+	//     for this attachment: the names are the host's to choose, and what
+	//     another attachment or a host-wide fence keeps stays. One that is not
+	//     settled ends nothing;
 	//   - never authorized on a host: OK;
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
@@ -191,7 +192,7 @@ type VolumeRuntimeClient interface {
 	//     the statement, or calls Fence.
 	// A statement is valid if a certificate of the cell's CA signed it for the
 	// host, attachment, epoch and revision on record, and it names every client
-	// the backend recorded. A backend whose own revocation is final, so that no
+	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A backend whose own revocation is final, so that no
 	// write of the holder can follow it, needs no statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an
@@ -494,9 +495,10 @@ type VolumeRuntimeServer interface {
 	// fenced, by Fence. In this order:
 	//   - fenced already, or released already: OK. A valid statement that is
 	//     settled, UNSURE too, ends what the backend keeps against exactly the
-	//     clients it names, and only what it keeps for this attachment: the names
-	//     are the host's to choose, and what another attachment or a host-wide
-	//     fence keeps stays. One that is not settled ends nothing;
+	//     clients it names, or covers by no_client_left, and only what it keeps
+	//     for this attachment: the names are the host's to choose, and what
+	//     another attachment or a host-wide fence keeps stays. One that is not
+	//     settled ends nothing;
 	//   - never authorized on a host: OK;
 	//   - a valid statement of the host it was last authorized on, with outcome
 	//     FLUSHED or NEVER_STAGED: OK;
@@ -505,7 +507,7 @@ type VolumeRuntimeServer interface {
 	//     the statement, or calls Fence.
 	// A statement is valid if a certificate of the cell's CA signed it for the
 	// host, attachment, epoch and revision on record, and it names every client
-	// the backend recorded. A backend whose own revocation is final, so that no
+	// the backend recorded, or covers it by no_client_left (ReleaseStatement). A backend whose own revocation is final, so that no
 	// write of the holder can follow it, needs no statement and answers OK.
 	//
 	// With ends_delegation: RELEASE_REQUIRED, and nothing changes, while an

@@ -374,6 +374,23 @@ message ReleaseStatement {
   // exclusion any longer, and is still no release. The plugin sets it by what
   // it saw before the device went, never because time passed.
   bool settled = 9;
+  // no_client_left says that no client of this attachment is left on the host,
+  // whether clients names it or not: a failed Stage's is one the plugin never
+  // learns of. The plugin reads it from the kernel, after its refusal to stage
+  // the attachment again is on disk and with no Stage under way. It is false if
+  // the plugin could not tell.
+  //
+  // It says nothing about writes: outcome does, by itself, and an UNSURE stays
+  // one. NEVER_STAGED does not go with it: a failed Stage leaves a record, so
+  // the plugin says FLUSHED without clients, and a plugin without a record while
+  // the backend has a client lost it.
+  //
+  // The backend takes it only in a settled statement, and only for clients that
+  // used the credential given to this host for this binding and that it saw at
+  // one of the host's addresses. The credential belongs to one attachment,
+  // binding and host, so another host behind the same address is not among them
+  // unless its key was stolen.
+  bool no_client_left = 10;
 }
 
 // SignedStatement is a ReleaseStatement with the signature of the host's
