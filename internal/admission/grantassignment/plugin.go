@@ -4,10 +4,14 @@
 // Package grantassignment is central's GrantAssignment admission plugin
 // (cell-controllers spec §3.4, §12; plan A D-A7): a grant is created naming
 // the current UID of the instance spec.instanceName names (and a controller
-// ownerReference, if any, names that instance and UID), and its
+// ownerReference, if any, names that instance and UID), unless that is being
+// deleted, and its
 // spec.cellRef is set only to that instance's committed cell, by name and
 // UID, the instance identified by UID. With cellRef and instanceUID set
 // once (validation), a grant never reaches a cell its instance is not on.
+// An instance is deleted once its epoch has ended: a grant that a controller
+// without the leadership still creates would be one more to wait for, or one
+// that nobody waits for any more.
 //
 // A grant that delegates epochs (spec.delegation) is created only for a
 // subject its assignment has on record (status.delegation.subjects), at the
@@ -44,6 +48,8 @@ type Instance struct {
 	// MachineUID and Epoch are its Machine's UID and its epoch.
 	MachineUID types.UID
 	Epoch      int64
+	// Deleted is set while the instance is being deleted.
+	Deleted bool
 	// Cell is the instance's committed cell, nil while unplaced.
 	Cell *runtimeapi.CellObjectReference
 	// Delegation is set on an assignment: its range, and its record.
@@ -148,6 +154,8 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return admission.NewForbidden(a, fmt.Errorf("instance %s does not exist", name))
 	case inst.UID != uid:
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is %s now, not %s: the grant names another incarnation", name, inst.UID, uid))
+	case create && inst.Deleted:
+		return admission.NewForbidden(a, fmt.Errorf("instance %s is being deleted: nothing more is granted to it", name))
 	case assigns && (inst.Cell == nil || *inst.Cell != *cur):
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is committed to cell %s, not %s (%s): a grant is assigned only to its instance's committed cell",
 			name, describeCell(inst.Cell), cur.Name, cur.UID))
