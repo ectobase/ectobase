@@ -10,19 +10,21 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 |---|---|---|
 | `Allocation.tla` | fencing tokens, `HostAllocation` reserve / bind / confirm / void / remove, capacity, Host incarnations, quarantine and inventory, the computelet's activation gate | [af] §3, §4.4–4.8, §4.14–4.19 |
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
-| `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones | [af] §4.24, §4.25 |
+| `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones; and the signed handover, in which the source lets go and no fence is made | [af] §4.24, §4.25; M5 plan 10.20 |
 | `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
 | `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
 | `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
+| `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls | M5 plan 10.20; the attachment retirement design 3.1 |
+| `HostRejoin.tla` | a lost host comes back and its storage Fence is lifted on a signed statement | M5 plan 10.20; the attachment retirement design 4 |
 
 ## Running
 
 ```
-make models-quick      # the quick set (about 9 minutes on 16 cores)
-make models            # every configuration (about 63 minutes on 16 cores)
-make models-mutations  # the mutation checks (about 3 minutes)
+make models-quick      # the quick set (10 to 14 minutes on 16 cores)
+make models            # every configuration (63 minutes on 16 cores before the plan 10.20 models, which add about 8)
+make models-mutations  # the mutation checks (about 5 minutes)
 make models MODELS=quick|mutations   # the same, by name
 ```
 
@@ -115,6 +117,27 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `WriterHandoffOobBreach` | quick | the same: an out-of-band removal is a breach | fails (S2) | 673 (to the violation) | < 1 s |
 | `WriterHandoffExpiry` | quick | today's expiring fence, a partitioned old writer | fails (S1) | 329 (to the violation) | < 1 s |
 | `WriterHandoffRenew` | quick | fences renewed while the provider is up, lapsing in an outage | fails (S1) | 277 (to the violation) | < 1 s |
+| `HandoffSignedClean` | quick | the signed handover, A → B → C → A, one volume behind a cache, no deadline; 2 of: partition, provider downtime, host reuse, remap, a migration that fails and is tried again; liveness, and no exclusion at any time | pass | 28,652 | 3 s |
+| `HandoffSigned` | quick | the same over two hops with every fault and the deadline Fence; 2 of the above, reboot, failed flush, loss of the paused target; liveness | pass | 894,160 | 58 s |
+| `HandoffSignedTwoSmall` | quick | two volumes, one written through and one behind a cache, one hop, 1 fault | pass | 586,421 | 40 s |
+| `HandoffSignedTwo` | full | the same with 2 faults, also provider downtime and remap | pass | 2,399,613 | 6 min 00 s (beside other runs) |
+| `HandoffSignedAfterCommit` | full | the source lets go only after central's commit | pass | 345,112 | 27 s |
+| `HandoffSignedLie` | quick | a carrier reports a success that did not happen and asks to let go at any time | pass | 346,299 | 3 s |
+| `HandoffSignedDrop` | quick | a carrier drops every statement | pass | 142,097 | 11 s |
+| `HandoffSignedEarly` | quick | the source lets go after the freeze, before the success | fails (R1) | 155 (to the violation) | < 1 s |
+| `HandoffSignedRunRefusal` | quick | the plugin's refusal is on `/run` | fails (R2) | 396 (to the violation) | < 1 s |
+| `HandoffSignedReachMixed`, `HandoffSignedReachCold` | quick | reachability: the guest goes on after one release and one Fence; the cold start is needed | fails (as it must) | 33,167; 489 | < 1 s |
+| `Release` | quick | detach and offline moves over three epochs, cancelled and withdrawn; liveness, no exclusion | pass | 834 | < 1 s |
+| `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 23,385 | 1 s |
+| `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
+| `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
+| `HostRejoin` | quick | two attachments, two fences (the second at any step of the rejoin), one reboot; a removal takes effect late, one sender never heard of again; rule `ended`; liveness | pass | 56,386 | 2 s |
+| `HostRejoinThree` | quick | three attachments, three fences, two such senders (both names may be spoilt); safety | pass | 2,271,030 | 6 s |
+| `HostRejoinClients` | quick | the first with rule `clients`; removals take effect late and repeatedly; liveness | pass | 14,881 | 1 s |
+| `HostRejoinClientsThree` | full | the same with three attachments and three fences | pass | 906,756 | 19 s |
+| `HostRejoinLateRemoval` | quick | today's rule for a listed entry | fails (R8) | 3,920 (to the violation) | < 1 s |
+| `HostRejoinCopies` | quick | rule `ended`, and an answered removal takes effect once more | fails (R8) | 9,639 (to the violation) | < 1 s |
+| `HostRejoinSpoilt` | quick | the cost of `ended`: the last name is spoilt | fails (`Rejoins`, R8) | 94 | < 1 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories | pass | 141,290 | < 1 s |
@@ -194,6 +217,31 @@ name the property; the table names the one the configuration checks.
 | `hostWideBlocklist`: the old host is blocklisted, not the old instance | requirement 18 | `WriterHandoff` | `ExecutionAuthorized` fails (A → B → C → A: the returning host's new client is fenced) |
 | `partialResume`: the runtime `Promote` after some volumes | [af] §4.24, requirement 16 | `WriterHandoffTwoVolumes` | `ExecutionAuthorized` fails |
 | `breakAnyLock`: the lock is broken whoever holds it | [af] §4.24 Promote step 4 | `WriterHandoff` | passes (note N8; not in `make models-mutations`) |
+| `signWithoutRefusal`: the plugin signs without recording that it stages the attachment no more | design 1.3 | `HandoffSignedClean`, `Release` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail |
+| `acceptOtherEpoch` / `acceptOtherVolume`: a statement of an older epoch, or of the Machine's other volume, counts | design 1.3 | `HandoffSignedClean`, `Release` / `HandoffSignedTwoSmall` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail |
+| `trustCarrier`: a carrier's word counts without a statement | design 1.3 | `HandoffSignedClean`, `Release` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail |
+| `acceptUnsure`: a statement after a failed flush counts as a release | plan 10.20 | `HandoffSigned`, `ReleaseFaults` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail (a write already sent lands beside the new writer) |
+| `resumeUnsure`: the target resumes the guest's memory after an uncertain flush | plan 10.20 | `HandoffSigned` | `NoLostAck` fails |
+| `retryFlush`: a failed flush is repeated and the second answer believed | R4 | `HandoffSigned` | `NoLostAck` fails |
+| `releaseBlocks`: the release blocklists the client it released (today's `Unpublish`) | plan 10.20 | `HandoffSignedClean`, `Release` | `ZeroExclusions` fails |
+| `grantBeforeCommit`: the target is granted on the statement, without central's commit | [af] §4.24 | `HandoffSignedClean` | `MilestoneOrder` fails |
+| `liftOnAnySign` / `liftWithoutSign`: an entry is lifted on another attachment's statement, or on none | [af] §4.25 | `HandoffSigned` / `ReleaseFaults` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail |
+| `skipVerify`, `noRevoke`, `incarnationIsEvidence`, `partialResume` on the deadline's Fence | as above | `HandoffSigned`, `HandoffSignedTwoSmall` | as above |
+| `noTombstone`: the release leaves no tombstone | design 3.1 | `Release` | `DoneIsFinal` fails |
+| `signBesideStage`: the plugin signs while a Stage of the attachment is in progress | R5 | `Release`, `HostRejoin` | `OnlyHolderWrites`, `NoOldWriter` fail |
+| `letGoInUse`: a late request to let go is obeyed while the guest runs on the attachment | R6 | `Release` | `GuestHasDisk` fails |
+| `rebootSignsClean`: after a reboot an attachment that was mapped is reported as never staged | R2 | `ReleaseFaults` | `OnlyHolderWrites` fails |
+| `nextBeforeDone`: central makes the next epoch before the release is answered | design 3.1 | `Release` | `WaitsVisibly` fails |
+| `rejoinOnIncarnation`: a new incarnation alone lifts the host's Fence | design 4 | `HostRejoin` | `NoOldWriter` fails |
+| `ignoreFenceId`: a statement that answered an older Fence lifts the newer one | design 4 | `HostRejoin` | `NoOldWriter` fails |
+| `keepUsers`: the fenced users are not deleted | design 4 | `HostRejoin` | `NoOldWriter` fails (a late Stage after a reboot) |
+| `signFromOwnState`: the plugin signs from its own records, not the kernel's list | design 4 | `HostRejoin` | `NoOldWriter` fails |
+| `liftWhilePending`: the lift does not wait for an entry that is still being added | S3 | `HostRejoin` | `ReadyCanWrite` fails |
+| `issueBeforeLift`: the host gets new attachments before the lift | design 4 | `HostRejoin` | `IssuedUnfenced` fails |
+| `reuseSpoilt`: a Fence rests on a name whose removal was sent and never answered | R8 | `HostRejoin` | `NoOldWriter` fails |
+| `readyWithoutName`: the host is ready although no unspoilt name is left | R8 | `HostRejoinThree` | `FenceNeverWaits` fails |
+| `useBeforeRecord`: the guest uses a client that the provider has not recorded | R8 | `HostRejoinClients` | `NoOldWriter` fails |
+| `ignoreIncarnation`, `ignoreBoot`: the statement's incarnation or boot is not compared | design 4 | `HostRejoin` | pass (note R7; not in `make models-mutations`) |
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
@@ -472,6 +520,95 @@ an entry only after any pending addition of it has applied (`Release` needs
 same race shows that `Verify` must also accept the evidence that the old
 client is gone: a release on that evidence may already have removed the
 entry, and a verify that only reads the blocklist would then never pass.
+
+### The signed handover, the release and the rejoin (M5 plan 10.20)
+
+`WriterHandoff.tla` with `Handover = "signed"`, `AttachmentRelease.tla` and
+`HostRejoin.tla`. A statement ever signed may be shown at any time and again,
+and a request ever sent may arrive at any time and again; nobody but the plugin
+signs. New properties:
+
+| Property | Meaning |
+|---|---|
+| `NoLostAck` | no guest's memory goes on without a write that was acknowledged to it |
+| `ZeroExclusions` | in a planned move that succeeds no blocklist entry or obligation exists, not even for a moment |
+| `ZeroUnlessDeadline`, `ZeroUnlessOperator` | an exclusion names a client whose deadline passed, or whom an operator fenced |
+| `Completes`, `Ends`, `Returns`, `Resumes`, `Rejoins` (liveness) | a move ends with nothing left behind; one that is stuck can be taken back; the guest goes on although no statement arrives; the host gets back to ready |
+| `OnlyHolderWrites`, `DoneIsFinal`, `GuestHasDisk`, `WaitsVisibly` | the only client that can write is the recorded holder; an answered `Unpublish` stays true; a running guest has its disk; a waiting move keeps its old epoch |
+| `NoOldWriter`, `ReadyCanWrite`, `IssuedUnfenced` | no client from before a Fence writes beside its replacement; a ready host has no entry left or on its way |
+
+**The order.** The source lets go as soon as its migration **success** is final;
+it does not wait for central's commit (`Order = "afterSuccess"`, `HandoffSigned`).
+From the success on the source never runs again (`Migration.tla`,
+`SourceNeverResumedAfterPNR`), so nothing is given up. If the target dies before
+the commit, the guest's memory is lost in either order; the Machine boots from
+its disks on a new epoch (`TargetLoss`, `ColdStart`). The old attachment never
+comes back. Grant still waits for the commit.
+
+**R1. Letting go before the success is wrong.** Trace (`HandoffSignedEarly`,
+`ExecutionAuthorized`): `Stage`, `Freeze`, `Refuse`, `Flush`,
+`Unmap`, `Cancel`: the migration fails, the
+source's guest goes on, and its disk is taken away under it.
+
+**R2. The plugin's refusal must survive a reboot.** Trace
+(`HandoffSignedRunRefusal`, `OnlyAuthorizedWriter`): `… Success`, `Commit`,
+`Refuse`, `Flush`, `Unmap`, `Reboot`, `Remap`: the refusal was on `/run`, and a
+late Stage maps the image again, before or after the statement is signed. krbd's exclusive lock still keeps the target from writing beside
+it, so there are never two writers (`WriterAuthority` holds), but the statement
+was not final: the old host has the image and its lock back, `BreakLock` finds
+an unexpected holder, and the handover hangs. Deleting the old user before the
+grant does not close it (tried once, not kept): the Stage can come before the
+deletion. A backend without such a lock would have two writers. The
+record that an attachment was mapped and not yet flushed must survive as well:
+without it the plugin would sign "never staged" (`rebootSignsClean`).
+
+**R3. An `Unpublish` that overtakes its `Publish` must store a tombstone**, also
+on a volume without a record. Trace (`ReleaseOvertaken`, `DoneIsFinal`): `Want`,
+`Leave` (withdrawn), `Unpublish` answered as done with nothing stored,
+`Publish`: a holder nobody releases.
+
+**R4. A failed flush is not repeated for a volume behind a cache.** The kernel
+reports a write-back error once; the next flush succeeds without the data. A
+plugin that restarted during the flush does not know the outcome and says
+"unsure" too, so it records the flush before it starts it. A volume without a
+cache may repeat it.
+
+**R5. No statement beside a Stage in progress.** The Stage has logged in; the
+deletion of its user does not stop it. Refusal and Stage take the same lock.
+
+**R6. A request to let go is refused while the guest uses the attachment.** A
+move taken back leaves such a request behind. If the plugin had already refused,
+the guest cannot start on that attachment, and central makes a new epoch.
+
+**R7. Incarnation and boot in the rejoin's statement are defense in depth.** The
+id of the newest Fence, the kernel's list and the deleted users carry the proof;
+`HostRejoin` passes without comparing the other two.
+
+**R8. A removal of an entry can take effect after a newer Fence.** `osd blocklist
+rm` names an address and nothing else: no condition, version or id. Trace
+(`HostRejoinLateRemoval`, `NoOldWriter`): the host rejoins, `Lift` sends the
+removal, its sender stalls (`Stall`), another one removes the entry, the host is
+ready and gets a new attachment, is lost again, the Fence sees its entry listed
+and is done, the volume gets its next writer, and the first removal lands. The
+old client writes beside the new one. A Fence also blocks every client the
+provider has seen, so the breach needs one that it has not. Two rules close it:
+
+- **`ended`.** The removal is recorded before it is sent, in the write that a
+  Fence orders against, and its answer after. Without a recorded answer the name
+  is spoilt for good. A Fence rests on a name that is not spoilt; the host is
+  ready only while it has one, so a Fence never waits for a removal: if no name is
+  left, the accepted statement shows that nothing is left to exclude. Ceph has two
+  equivalent names for a host, `ip:0/0` and its /32 or /128 range. After the second
+  spoilt one the host stays without storage until an operator acts
+  (`HostRejoinSpoilt`). The rule rests on an answered removal not taking effect
+  again (`HostRejoinCopies` fails), **and Ceph does not guarantee that** (read,
+  v19.2.3): a client that changes its monitor sends the command again, and a
+  monitor accepts a forwarded first copy whenever it arrives.
+- **`clients`.** No Fence rests on a host-wide entry. The provider records each
+  client (`ip:port/nonce`) before the guest may use it, and a Fence blocks the
+  recorded ones. A client's name never comes back, so a removal may land at any
+  time and any number of times. This needs no guarantee from Ceph beyond unique
+  client names. It costs one more step between a mapping and its use.
 
 ### Lost serialized on the Lease (`HostLost.tla`)
 
@@ -885,6 +1022,31 @@ corrected wording.
   (`Grant`, `NodePromote`) while an owed entry is missing. `WriterHandoffOob`
   shows such a breach is detectable, not that no new writer is admitted
   during it.
+- Signed handover: `Durable` names the volumes whose runtime acknowledges a
+  write only when the OSDs have it. For Cloud Hypervisor on krbd this was read,
+  not measured. The disk is opened O_DIRECT; dm-linear only remaps; krbd has no
+  volatile cache and completes a write on the OSDs' on-disk answer. The pause
+  stops the vCPUs, then drains every request in flight (30 s, else the
+  migration fails and the source goes on), and the target takes the queues up
+  at the used index. So at the success nothing is acknowledged and not stored,
+  and nothing is in flight. The model is weaker: a write may still be on its way.
+- A cell that lies about `Durable` harms its own guest's data, never another
+  writer.
+- After an unsure flush the entry is lifted only when no write of the unmapped
+  client is on its way (`~infl`). The provider cannot see that directly; it
+  rests on the OSDs dropping requests of a closed connection.
+- The deadline is "any time after the commit": safety does not depend on its
+  value. A loss of the target's host is the lost-host path, not modelled here.
+
+**AttachmentRelease.tla, HostRejoin.tla**
+
+- One volume, one host per epoch; the host's entry is one value, applied at
+  every OSD at once. Signatures are perfect; keys and certificates are not
+  modelled. `prov`, `p` is one record written in one step.
+- A reboot ends an attachment: the Machine goes on with a new epoch.
+- A late addition by a sender nobody hears of any more is not modelled: it blocks
+  a host that should work, never lets an old writer in.
+- An operator's way to clear a spoilt name is not modelled.
 
 **HostLost.tla**
 
@@ -1044,6 +1206,23 @@ or central's Reserve/Commit (Stage 3).
 | `Retire` | source retire: dm error table, unmap, the evidence |
 | `Release`, `Reestablish`, `Expire` | release on evidence, durable obligations, an entry lapsing (expiry/renew only) |
 | `OobRemove`, `Partition`/`Heal`, `ProviderDown`/`ProviderUp`, `Reboot`, `Reuse`, `Remap` | the faults: out-of-band removal, partition and reconnect, provider outage, host reboot, host reuse with a new incarnation, an old node mapping rw again |
+
+Signed (`Handover = "signed"`): `Freeze`, `Success`, `Cancel` are the runtime's
+migration; `Refuse`, `Flush`, `Unmap`, `Sign` the node plugin's Unstage;
+`TakeStatement` the provider's Release; `LateRevoke` the deletion of the user;
+`Intent` the deadline's Fence; `ColdStart` central's recovery.
+
+### AttachmentRelease.tla, HostRejoin.tla
+
+| Model action | Design (attachment retirement) |
+|---|---|
+| `Publish`, `Authorize`, `Unpublish`, `Fence`, `Lift` | the provider's calls on `subject.Record` (`Acquire`, `Use`, `Release` with a tombstone) |
+| `StageBegin`, `StageEnd`, `Refuse`, `Flush`, `Unmap`, `Sign` | the node plugin's Stage and Unstage, 1.3 |
+| `Want`, `Leave`, `Cancel`, `Next1` | central's lifecycle, 3.1 |
+| `Lose`, `Apply`, `Replace` | the lost host's Fence and its recovery, 4 |
+| `Return`, `Tell`, `Clean`, `Sign`, `Lift` | the clean rejoin, 4 |
+| `Remove`, `Stall`, `Answer`, `Ready` | the removal of entries (Ceph provider, `entries.go`, `removeReleased`) |
+| `Record` | the provider learns a client before its use (rule `clients`; not in the code) |
 
 ### HostLost.tla
 
