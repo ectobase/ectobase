@@ -1373,17 +1373,36 @@ var _ = Describe("host scheduler", func() {
 	It("never takes back a binding whose holds a forced release dropped (§4.4 forced release)", func() {
 		h := newHost("lost", "2", "2Gi")
 		renew(h)
-		na := newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		inst := newInstance("web", "1", "1Gi")
+		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
-		Eventually(labelOf).WithArguments(na.Name).Should(Equal(h))
-		hold(na.Name, true)
+		// A volume, as the hold on a network grant stays when its Host is deleted.
+		withVolume(inst, "root", "web.root")
+		va := &runtimev1alpha1.VolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.root", OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
+			}}},
+			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "v"}, InstanceName: inst.Name, InstanceUID: inst.UID,
+				Volume: "root", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+		}
+		Expect(pool.Create(ctx, va)).To(Succeed())
+		volume := func(g Gomega) *runtimev1alpha1.VolumeAttachment {
+			got := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(pool.Get(ctx, key(va.Name), got)).To(Succeed())
+			return got
+		}
+		Eventually(func(g Gomega) {
+			got := volume(g)
+			g.Expect(got.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h))
+			g.Expect(got.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet), "held for its host in the same write")
+		}).Should(Succeed())
 
 		By("the operator deleting the Host, and the hostwatch dropping the computelet's holds")
 		Expect(pool.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())
-		hold(na.Name, false)
+		Expect(holdOn(va, false)).To(Succeed())
 		letGo("web")
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(Equal(h))
-		Expect(labelOf(na.Name)).To(Equal(h))
+		Expect(volume(Default).Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelHost, h))
 	})
 })
 

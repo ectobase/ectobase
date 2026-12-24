@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -579,7 +580,8 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		}).WithTimeout(time.Minute).Should(Succeed())
 		By("the same exclusions: no reservation, nothing allocatable, no gated call for x")
 		y := newCopy(ctx, "y15b", "1Gi", runtimev1alpha1.PowerOn)
-		err = reserve(ctx, host, y)
+		// The scheduler writes the record too: a Conflict says nothing of the reservation.
+		err = retry.RetryOnConflict(retry.DefaultBackoff, func() error { return reserve(ctx, host, y) })
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 		Eventually(func(g Gomega) {
 			allocatable, _ := reported(ctx, g, "one-1gi")

@@ -693,18 +693,42 @@ var _ = Describe("instance reconciler", func() {
 		Expect(h.machineCount()).To(BeZero())
 	})
 
-	DescribeTable("counts an ERI NotFound on release as done",
-		func(method string) {
-			h, inst := running()
-			h.calls.failWith(method, notFound)
+	It("counts an ERI NotFound of DeleteMachine as done", func() {
+		h, inst := running()
+		h.calls.failWith(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName, notFound)
 
-			Expect(pool.Delete(ctx, inst)).To(Succeed())
-			expectReleased()
-			Expect(h.calls.count(method)).To(BeNumerically(">=", 1))
-		},
-		Entry("DeleteMachine", machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName),
-		Entry("Detach", networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName),
-	)
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		expectReleased()
+		Expect(h.calls.count(machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName)).To(BeNumerically(">=", 1))
+	})
+
+	It("keeps an interface held whose plugin attached it in this boot and now answers NotFound, until it answers OK", func() {
+		h, inst := running()
+		detach := networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName
+		h.calls.failWith(detach, notFound)
+
+		Expect(pool.Delete(ctx, inst)).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(h.calls.count(detach)).To(BeNumerically(">=", 2))
+			host := &runtimev1alpha1.Host{}
+			g.Expect(pool.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+			i := slices.IndexFunc(host.Status.Conditions, func(c metav1.Condition) bool { return c.Reason == runtimev1alpha1.ReasonPluginStateLost })
+			g.Expect(i).NotTo(Equal(-1), "%v", host.Status.Conditions)
+			g.Expect(host.Status.Conditions[i].Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(host.Status.Conditions[i].Message).To(ContainSubstring("eth0"), "what is held")
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
+			g.Expect(inst.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
+			na := &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(pool.Get(ctx, key("web.eth0"), na)).To(Succeed())
+			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		h.calls.failWith(detach, nil)
+		expectReleased()
+		Expect(h.network.AttachmentIDs()).To(BeEmpty())
+	})
 
 	It("retries a transient error with backoff, and says what the start waits for", func() {
 		h := newFakeHost()

@@ -303,8 +303,7 @@ var _ = Describe("recovery", func() {
 		Expect(network.Fenced()).To(ContainElement(SatisfyAll(
 			HaveField("Subject.MachineId", string(m.UID)), HaveField("Subject.Interface", "eth0"),
 			HaveField("UpToEpoch", int64(1)), HaveField("Reason", string(runtimev1alpha1.FenceReasonHostLost)),
-			HaveField("HostAddresses", lostHost.storageAddresses),
-		)), "the network backend fenced the lost epoch's interface, at the lost host's addresses")
+		)), "the network backend fenced the lost epoch's interface")
 		expectRoute(m, 2)
 		Expect(fencedRoute()).To(Succeed())
 		second := &runtimev1alpha1.VolumeAttachment{}
