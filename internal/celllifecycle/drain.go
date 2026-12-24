@@ -121,11 +121,11 @@ func moves(a, o *runtimev1alpha1.MachineInstance, from *runtimev1alpha1.HostRefe
 	case !a.DeletionTimestamp.IsZero():
 		return false
 	case e.Release != nil:
-		return e.Release.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || o.Spec.HostRef == nil || *o.Spec.HostRef == *from)
+		return e.Release.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || o.Spec.HostRef == nil || o.Spec.HostRef.SameHost(*from))
 	case e.Previous != nil && e.Previous.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || !started(o)):
 		return true
 	}
-	return o != nil && o.Spec.HostRef != nil && *o.Spec.HostRef == *from &&
+	return o != nil && o.Spec.HostRef != nil && o.Spec.HostRef.SameHost(*from) &&
 		o.Spec.Power == runtimev1alpha1.PowerOff && a.Spec.Power != runtimev1alpha1.PowerOff
 }
 

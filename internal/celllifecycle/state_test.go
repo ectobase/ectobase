@@ -538,6 +538,16 @@ func TestADrainWaitsForItsGuest(t *testing.T) {
 	}
 }
 
+// Two Machines of one drained host stop one after the other, also if the host took
+// another generation between their bindings.
+func TestADrainCountsAMoveOfAnotherGeneration(t *testing.T) {
+	o := execution(6)
+	o.Spec.Power, o.Spec.HostRef.Generation = runtimev1alpha1.PowerOff, "w"
+	if a := assignment(6); !moves(a, o, execution(6).Spec.HostRef) {
+		t.Error("a Machine that stops on the drained host is not counted")
+	}
+}
+
 // A disk is taken only from a guest that runs, never the boot disk, and only for
 // another grant of its name: the deletion of a grant alone is no order to unplug.
 func TestWhenAVolumeIsTakenFromAnExecution(t *testing.T) {
