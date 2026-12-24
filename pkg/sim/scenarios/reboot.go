@@ -85,7 +85,7 @@ var hostReboot = withLoss("host-reboot",
 			if err := w.holds(ctx, m, disk(m), 2); err != nil {
 				return err
 			}
-			if err := w.blockedFirst(ctx, grants, m, 1, copyName(m.Name, 2), 1); err != nil {
+			if err := w.blockedFirst(ctx, grants, m, 1, true, 1); err != nil {
 				return err
 			}
 		}
@@ -138,7 +138,7 @@ var hostReboot = withLoss("host-reboot",
 		}, w.inCentral("get machine "+m.Name+" -o yaml")); err != nil {
 			return err
 		}
-		if err := w.blockedFirst(ctx, grants, m, 2, copyName(m.Name, 3), 2); err != nil {
+		if err := w.blockedFirst(ctx, grants, m, 2, true, 2); err != nil {
 			return err
 		}
 		if err := w.runs(ctx, m, m.Status.Epoch); err != nil {
@@ -167,14 +167,14 @@ var hostReboot = withLoss("host-reboot",
 		if err := w.create(ctx, heir); err != nil {
 			return fmt.Errorf("the Machine %s, whose disk it gets, was deleted while the host %s rebooted:\n%w", m.Name, last.Name(), err)
 		}
-		if err := w.blockedFirst(ctx, grants, m, m.Status.Epoch, "", 3); err != nil {
+		if err := w.blockedFirst(ctx, grants, m, m.Status.Epoch, false, 3); err != nil {
 			return err
 		}
 		return w.remove(ctx, m)
 	}, TwoHosts)
 
 // grants are the volume grants of the scenario in central, and when the instances
-// were created. All are in one etcd, so the resource versions say what was first.
+// became active. All are in one etcd, so the resource versions say what was first.
 type grants struct {
 	mu sync.Mutex
 	// volume is a grant's volume at its provider, said what its host said last, and gone
@@ -182,12 +182,13 @@ type grants struct {
 	volume map[string]string
 	said   map[string]*corev1alpha1.ReleaseStatement
 	gone   map[string]int64
-	// created is when an instance was created, by its name.
-	created map[string]int64
+	// active is when an epoch became the one that may write: with its instance, or with
+	// the promotion of a migration's target. By Machine and epoch.
+	active map[string]map[int64]int64
 }
 
 func (w *world) grants(ctx context.Context) (*grants, error) {
-	g := &grants{volume: map[string]string{}, said: map[string]*corev1alpha1.ReleaseStatement{}, gone: map[string]int64{}, created: map[string]int64{}}
+	g := &grants{volume: map[string]string{}, said: map[string]*corev1alpha1.ReleaseStatement{}, gone: map[string]int64{}, active: map[string]map[int64]int64{}}
 	ctx, cancel := context.WithCancel(ctx)
 	w.atTheEnd(func(context.Context) error { cancel(); return nil })
 	for _, l := range []client.ObjectList{&runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.MachineInstanceList{}} {
@@ -231,36 +232,48 @@ func (g *grants) see(event watch.EventType, o client.Object) {
 			}
 		}
 	case *runtimev1alpha1.MachineInstance:
-		if event == watch.Added {
-			g.created[o.Name] = revision
+		epochs := g.active[o.Spec.MachineRef.Name]
+		if epochs == nil {
+			epochs = map[int64]int64{}
+			g.active[o.Spec.MachineRef.Name] = epochs
+		}
+		if epochs[o.Spec.Epoch] == 0 && event != watch.Deleted && o.Spec.Role == runtimev1alpha1.RoleActive {
+			epochs[o.Spec.Epoch] = revision
 		}
 	}
 }
 
 // blockedFirst checks how epoch of m, whose host rebooted, ended: the host said only
 // that its boot is over, the storage blocks what it had given to that boot, and only
-// after both the grant went. The MachineInstance next, unless it is "", was created after
-// that. blocks is how many boots have had the disk and are over. Nobody made a Fence.
-func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, epoch int64, next string, blocks int) error {
+// after both the grant went. If m goesOn, no later epoch was active before that. One may
+// be there as the target of a live migration, which cannot write: a drain begins one if
+// central does not know of the reboot yet. blocks is how many boots have had the disk and
+// are over. Nobody made a Fence.
+func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, epoch int64, goesOn bool, blocks int) error {
 	grant := copyName(m.Name, epoch) + "." + volumeName
 	var volume string
-	var gone, created int64
+	var gone, next, active int64
 	if err := w.await(ctx, fmt.Sprintf("the VolumeAttachment %s went with the word of its host that the generation is over, unsettled", grant), func() error {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		volume, gone, created = g.volume[grant], g.gone[grant], g.created[next]
+		volume, gone, next, active = g.volume[grant], g.gone[grant], 0, 0
+		for e, at := range g.active[m.Name] {
+			if e > epoch && (active == 0 || at < active) {
+				next, active = e, at
+			}
+		}
 		said := g.said[grant]
-		if gone == 0 || created == 0 && next != "" || said.GetOutcome() != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE ||
+		if gone == 0 || active == 0 && goesOn || said.GetOutcome() != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE ||
 			said.GetUnsureReason() != corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER || said.GetSettled() {
-			return fmt.Errorf("it went at resource version %d, the instance %s was created at %d (0 is not at all), and the host said %v", gone, next, created, said)
+			return fmt.Errorf("it went at resource version %d, the next epoch was active at %d (0 is not at all), and the host said %v", gone, active, said)
 		}
 		return nil
 	}, w.inCentral("get volumeattachments,machineinstances -o yaml")); err != nil {
 		return err
 	}
-	if next != "" && gone > created {
-		return w.unexpected(fmt.Sprintf("the VolumeAttachment %s is gone before the MachineInstance %s is created: otherwise two copies of the Machine could write to its volume", grant, next),
-			fmt.Errorf("the instance was created at resource version %d, and the grant went at %d", created, gone), 0,
+	if goesOn && gone > active {
+		return w.unexpected(fmt.Sprintf("the VolumeAttachment %s is gone before the MachineInstance %s is active: otherwise two copies of the Machine could write to its volume", grant, copyName(m.Name, next)),
+			fmt.Errorf("the instance was active at resource version %d, and the grant went at %d", active, gone), 0,
 			w.inCentral("get volumeattachments,machineinstances -o yaml"), "the lifecycle controller of central")
 	}
 	fences := &runtimev1alpha1.FenceList{}
