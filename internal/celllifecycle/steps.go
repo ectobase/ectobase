@@ -216,8 +216,8 @@ func (r *Reconciler) massLost(ctx context.Context, s *state) (*metav1.Condition,
 		}
 	}
 	if massLoss(lost, len(hosts.Items)) {
-		return waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost (%s), and so are %d of the cell's %d hosts: no recovery starts while that is more than half",
-			s.record().Epoch, runtimev1alpha1.ExecutionHostLost, lost, len(hosts.Items)), nil
+		return waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost (%s), and so are %d of the cell's %d hosts: no recovery starts until at least half of the hosts are back%s",
+			s.record().Epoch, runtimev1alpha1.ExecutionHostLost, lost, len(hosts.Items), s.wayOut()), nil
 	}
 	return nil, nil
 }
@@ -242,10 +242,19 @@ func (r *Reconciler) freeze(ctx context.Context, s *state, host *runtimev1alpha1
 // a recovery waits (nil: nothing), on the version that was read. A write
 // decided on an older one is refused, a deposed leader's too.
 func (r *Reconciler) write(ctx context.Context, s *state, e *runtimev1alpha1.InstanceExecution, why *metav1.Condition) (outcome, error) {
+	if s.ending() {
+		why = nil
+	}
+	return r.writeWhy(ctx, s, e, why)
+}
+
+// writeWhy is write, with the word of why also on an assignment that ends (see
+// complete).
+func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.InstanceExecution, why *metav1.Condition) (outcome, error) {
 	asg := s.asg.DeepCopy()
 	asg.Status.Execution = e
 	meta.SetStatusCondition(&asg.Status.Conditions, epochsAvailable(s.asg.Spec.Epoch, e.Epoch))
-	if why != nil && !s.ending() {
+	if why != nil {
 		meta.SetStatusCondition(&asg.Status.Conditions, *why)
 	} else {
 		meta.RemoveStatusCondition(&asg.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
@@ -438,14 +447,15 @@ func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceE
 // last, as it has the record.
 func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 	x, list := s.current(), entries(s.record())
-	if s.said() != nil && s.record() != nil {
+	completes := len(list) > 0 && !s.frozen() // and says what it waits for
+	if s.said() != nil && s.record() != nil && !completes {
 		return r.write(ctx, s, s.record().DeepCopy(), nil)
 	}
 	if stopping, next, err := r.stop(ctx, s, x); stopping {
 		return next, err
 	}
 	var err error
-	if len(list) > 0 && !s.frozen() {
+	if completes {
 		var next outcome
 		if next, err = r.complete(ctx, s, x); next != waits {
 			return next, err
@@ -514,17 +524,21 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 	if err != nil {
 		return waits, err
 	}
-	ordered := false
-	if gone && !s.lastEpoch() {
-		// With a brake the host may still come back and let go. Central says what
-		// it waits for, and the operator can have it cut off there.
+	lost := gone && !s.lastEpoch()
+	if lost {
+		// With a brake the host may still come back and let go. The assignment says
+		// what it waits for, and the operator can have it cut off in central.
 		next, wait, err := r.lose(ctx, s, host)
 		if err != nil || next != waits {
 			return next, err
 		}
-		ordered = wait == nil
+		if wait != nil {
+			if next, err := r.writeWhy(ctx, s, s.kept(), wait); err != nil || next != waits {
+				return next, err
+			}
+		}
 	}
-	if !ordered && s.record().EndHostGeneration {
+	if !lost && (s.record().EndHostGeneration || s.said() != nil) {
 		return r.write(ctx, s, s.kept(), nil)
 	}
 	if s.record().Release != nil || !slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil }) {

@@ -171,11 +171,11 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
 	})
 
-	It("cuts the host off by address if it is lost before it let go", func(ctx SpecContext) {
+	// lostOnTheWay: a drained host that is lost before it let go of anything.
+	lostOnTheWay := func(ctx context.Context, policy runtimev1alpha1.RecoveryPolicy) (*lab, *labMachine, *labHost) {
+		GinkgoHelper()
 		l := newLab(ctx, cc, 3)
-		m := l.deliver(ctx, func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyManual}
-		})
+		m := l.deliver(ctx, policyOf(policy))
 		old := l.starts(ctx, m, 6)
 		l.late = func(_ string, obj client.Object) {
 			if a, ok := obj.(*runtimev1alpha1.MachineInstance); ok && a.Name == m.asg.Name && a.Status.Execution.Release != nil {
@@ -189,11 +189,31 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		Expect(m.assignment(ctx).Status.Execution.Epoch).To(BeEquivalentTo(6), "no time ends the wait")
 		Expect(m.fences(ctx)).To(BeEmpty())
 		l.lose(ctx, old)
+		return l, m, old
+	}
+
+	It("cuts the host off by address if it is lost before it let go", func(ctx SpecContext) {
+		l, m, old := lostOnTheWay(ctx, runtimev1alpha1.RecoveryPolicyFenceAndRecover)
 		l.starts(ctx, m, 7)
 		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
 		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
 		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
 		Expect(m.volumes.Usable("c-disk.9")).To(BeTrue())
+	})
+
+	It("waits for the operator with the policy Manual if the host is lost before it let go", func(ctx SpecContext) {
+		l, m, old := lostOnTheWay(ctx, runtimev1alpha1.RecoveryPolicyManual)
+		l.waitsForTheHost(ctx, m, old, runtimev1alpha1.ReasonAwaitingOperator)
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(BeEquivalentTo(6))
+
+		By("the operator ordering the recovery in central")
+		m.recover(ctx)
+		l.settle(ctx)
+		Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+		Expect(l.runs(m, 7)).To(BeNil(), "the next epoch is another assignment's")
+		old.away = false
+		l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+		Expect(m.fences(ctx)).To(BeEmpty(), "the Fence is central's")
 	})
 
 	It("goes on after a change of the leader at any write", func(ctx SpecContext) {

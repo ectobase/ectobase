@@ -43,12 +43,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		cc.GrantAuthority(context.Background())
 	})
 
-	policyOf := func(p runtimev1alpha1.RecoveryPolicy) func(*runtimev1alpha1.MachineInstance) {
-		return func(i *runtimev1alpha1.MachineInstance) {
-			i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: p}
-		}
-	}
-
 	It("starts the first execution once the delegation is Active and every grant Ready", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 1)
 		m := l.deliver(ctx)
@@ -442,8 +436,10 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForFence))
 		Expect(c.Message).To(And(ContainSubstring(ssd), Not(ContainSubstring(evpn))))
 
-		By("the host coming back meanwhile: the epoch stays over")
+		By("the host coming back meanwhile, and letting go: the epoch stays over")
 		old.away = false
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
 		l.setLost(ctx, old, metav1.ConditionFalse)
 		l.settle(ctx)
 		Expect(m.assignment(ctx).Status.Execution.FenceReason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
@@ -964,13 +960,57 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			gone(ctx, l, m)
 		})
 
-		It("cuts a lost host off, also while more than half of them are Lost", func(ctx SpecContext) {
-			l := newLab(ctx, cc, 3)
-			m := l.deliver(ctx, policyOf(runtimev1alpha1.RecoveryPolicyManual))
-			old := l.starts(ctx, m, 6)
+		back := func(ctx context.Context, l *lab, m *labMachine) {
+			GinkgoHelper()
+			hostsReturn(l)
+			l.until(ctx, "the copy is gone", func() bool {
+				Expect(m.fences(ctx)).To(BeEmpty())
+				return m.assignment(ctx) == nil
+			})
+			Expect(m.fencedUpTo).To(BeZero())
+			Expect(m.lifted).To(BeEmpty())
 			for _, h := range l.hosts {
-				l.lose(ctx, h)
+				Expect(l.ended(ctx, h)).To(BeFalse())
 			}
+		}
+		recovered := func(ctx context.Context, l *lab, m *labMachine) {
+			GinkgoHelper()
+			m.recover(ctx)
+			l.settle(ctx)
+			Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+			Expect(m.fences(ctx)).To(BeEmpty(), "the Fence is central's")
+			hostsReturn(l)
+		}
+		DescribeTable("waits for a lost host, whose end nobody orders",
+			func(ctx SpecContext, policy runtimev1alpha1.RecoveryPolicy, reason string, goesOn func(context.Context, *lab, *labMachine)) {
+				l := newLab(ctx, cc, 3)
+				m := l.deliver(ctx, policyOf(policy))
+				old := l.starts(ctx, m, 6)
+				for _, h := range l.hosts {
+					l.lose(ctx, h)
+				}
+				m.revoke(ctx)
+				Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+				l.waitsForTheHost(ctx, m, old, reason)
+				Expect(m.assignment(ctx).Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
+				goesOn(ctx, l, m)
+				gone(ctx, l, m)
+			},
+			Entry("the policy is Manual, and it comes back: it lets go without any Fence",
+				runtimev1alpha1.RecoveryPolicyManual, runtimev1alpha1.ReasonAwaitingOperator, back),
+			Entry("the policy is Manual, and the operator orders the recovery",
+				runtimev1alpha1.RecoveryPolicyManual, runtimev1alpha1.ReasonAwaitingOperator, recovered),
+			Entry("more than half of the hosts are Lost, and come back: it lets go without any Fence",
+				runtimev1alpha1.RecoveryPolicyFenceAndRecover, runtimev1alpha1.ReasonHostsLost, back),
+			Entry("more than half of the hosts are Lost, and the operator orders the recovery",
+				runtimev1alpha1.RecoveryPolicyFenceAndRecover, runtimev1alpha1.ReasonHostsLost, recovered),
+		)
+
+		It("cuts a lost host off, and lets go of what is over once that is back", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 3)
+			m := l.deliver(ctx)
+			old := l.starts(ctx, m, 6)
+			l.lose(ctx, old)
 			m.revoke(ctx)
 			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
 			l.settle(ctx)

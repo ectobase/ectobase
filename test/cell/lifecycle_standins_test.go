@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
@@ -189,15 +190,14 @@ func (l *lab) lose(ctx context.Context, h *labHost) {
 	l.setLost(ctx, h, metav1.ConditionTrue)
 }
 
-// setLost: a host that is Lost no more works under a new generation, as its
-// computelet takes one once it let go.
+// setLost: a host that is Lost no more works under a new generation if its old one
+// was ended, as its computelet takes one once it let go.
 func (l *lab) setLost(ctx context.Context, h *labHost, lost metav1.ConditionStatus) {
 	GinkgoHelper()
 	obj := &runtimev1alpha1.Host{}
-	if lost == metav1.ConditionFalse {
+	if lost == metav1.ConditionFalse && l.ended(ctx, h) {
 		Expect(h.vms).To(BeEmpty())
 		Expect(h.c.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
-		Expect(obj.Status.HostGeneration).NotTo(BeNil())
 		obj.Status.HostGeneration.Name = "g-" + uuidShort()
 		Expect(h.c.Status().Update(ctx, obj)).To(Succeed())
 	}
@@ -207,6 +207,44 @@ func (l *lab) setLost(ctx context.Context, h *labHost, lost metav1.ConditionStat
 		obj.Status.LostAt, obj.Status.QuarantineUntil = &metav1.Time{Time: time.Now()}, &metav1.Time{Time: time.Now().Add(3 * time.Hour)}
 	}
 	Expect(l.admin.Status().Update(ctx, obj)).To(Succeed())
+}
+
+// policyOf gives the class of an assignment the recovery policy p.
+func policyOf(p runtimev1alpha1.RecoveryPolicy) func(*runtimev1alpha1.MachineInstance) {
+	return func(i *runtimev1alpha1.MachineInstance) {
+		i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: p}
+	}
+}
+
+// ended says whether the present generation of h was ended.
+func (l *lab) ended(ctx context.Context, h *labHost) bool {
+	GinkgoHelper()
+	obj := &runtimev1alpha1.Host{}
+	Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
+	g := obj.Status.HostGeneration
+	return g != nil && obj.Status.EndedHostGeneration == g.Name
+}
+
+// waitsForTheHost: m's epoch is lost with its host old, and nobody orders the end of
+// that host's generation, however long, for reason. The assignment says what it waits
+// for, and what an operator can do.
+func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost, reason string) {
+	GinkgoHelper()
+	l.settle(ctx)
+	e := m.assignment(ctx).Status.Execution
+	Expect(e.EndHostGeneration).To(BeFalse())
+	Expect(e.FenceReason).To(BeEmpty())
+	Expect(e.Subjects).NotTo(BeNil(), "the lost host still has them")
+	Expect(l.ended(ctx, old)).To(BeFalse())
+	Expect(m.fences(ctx)).To(BeEmpty())
+	c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	Expect(c).NotTo(BeNil())
+	Expect(c.Reason).To(Equal(reason))
+	Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=5"))
+	if reason == runtimev1alpha1.ReasonAwaitingOperator {
+		Expect(c.Message).To(And(ContainSubstring(old.name), ContainSubstring("Manual")))
+	}
+	Expect(m.volumes.Usable("c-disk.8")).To(BeTrue(), "nobody else gets the disk meanwhile")
 }
 
 // deliver has the broker deliver a Machine that central delegated, accepted by
@@ -871,6 +909,14 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 		}
 		if !controllerutil.ContainsFinalizer(x, runtimev1alpha1.FinalizerComputelet) {
 			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
+		}
+		if l.ended(ctx, h) {
+			// What ran under the generation ends with it. The copies stay held.
+			delete(h.vms, x.UID)
+			if x.Status.State != runtimev1alpha1.InstanceStateTerminated {
+				Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) { x.Status.State = runtimev1alpha1.InstanceStateTerminated })).To(Succeed())
+			}
+			continue
 		}
 		vm := h.vms[x.UID]
 		if vm == nil && l.usable(ctx, x, grants) && !slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool { return !g.of(h) }) {

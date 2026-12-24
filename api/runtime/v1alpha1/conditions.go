@@ -349,8 +349,9 @@ const (
 
 // ConditionLocalRecovery says, on an assignment, why its cell has not moved
 // the Machine yet although something asks for it. It is absent while there is
-// nothing to say, and goes once the next execution exists or the assignment
-// ends. The cell's controller manager writes it and the broker reflects it to
+// nothing to say, and goes once the next execution exists. While the assignment ends,
+// it is said only of a lost host that nobody cuts off: the policy or the brake holds.
+// The cell's controller manager writes it and the broker reflects it to
 // central's assignment. It is for people: nothing decides by it.
 const (
 	ConditionLocalRecovery = "LocalRecovery"
