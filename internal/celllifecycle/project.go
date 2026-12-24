@@ -16,11 +16,12 @@ import (
 // project has the execution x follow its assignment: which volumes and
 // interfaces it has, and its power. One that came is recorded first, then gets
 // its grant (createGrants), and is given to x once that is Ready, so that x
-// never waits for it. One that went leaves x first, or x stops, then its grant is
+// never waits for it. An execution that held a place until its epoch
+// came gets its grants by that. One that went leaves x first, or x stops, then its grant is
 // deleted, and its entry goes last, once the backend released it.
 func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance, power runtimev1alpha1.Power) (outcome, error) {
 	want := x.DeepCopy()
-	want.Spec.Power, want.Spec.Volumes, want.Spec.Interfaces = power, nil, nil
+	want.Spec.Power, want.Spec.Reservation, want.Spec.Volumes, want.Spec.Interfaces = power, nil, nil, nil
 	for _, v := range s.asg.Spec.Volumes {
 		if v.AttachmentName != "" {
 			if !s.serves(v.AttachmentName, x) {

@@ -1,0 +1,370 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package celllifecycle
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+)
+
+// drained is web's execution 6, Ready and running on the drained host h.
+func drained(change ...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
+	x := execution(6)
+	x.Generation, x.Status.State = 2, runtimev1alpha1.InstanceStateRunning
+	x.Status.Conditions = []metav1.Condition{
+		{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain, LastTransitionTime: metav1.NewTime(time.Now().Add(-24 * time.Hour))},
+		{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 2}}
+	for _, c := range change {
+		c(x)
+	}
+	return x
+}
+
+// holds is web's execution 7, which holds a place on host, "" for none yet, since age.
+func holds(host string, age time.Duration, conditions ...metav1.Condition) *runtimev1alpha1.MachineInstance {
+	x := execution(7)
+	x.CreationTimestamp = metav1.NewTime(time.Now().Add(-age))
+	x.Spec.Reservation = &runtimev1alpha1.InstanceReservation{Volumes: []runtimev1alpha1.ReservedVolume{{Name: "disk"}}}
+	x.Spec.HostRef = nil
+	x.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a"}
+	if host != "" {
+		x.Spec.HostRef = &runtimev1alpha1.HostReference{Name: host, UID: types.UID("uid-" + host), Generation: "x"}
+	}
+	x.Status.Conditions = conditions
+	return x
+}
+
+func hostNamed(name string, lost bool) *runtimev1alpha1.Host {
+	h := host(lost)
+	h.Name, h.UID = name, types.UID("uid-"+name)
+	return h
+}
+
+func readyGrant(epoch int64) *runtimev1alpha1.VolumeAttachment {
+	g := executionGrant(epoch, "base")
+	g.Status.Phase = runtimev1alpha1.GrantPhaseReady
+	g.Status.AllowedTopology = []metav1.LabelSelector{{MatchLabels: map[string]string{"rack": "1"}}}
+	return g
+}
+
+func said(a *runtimev1alpha1.MachineInstance) string {
+	if c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c != nil {
+		return c.Reason
+	}
+	return ""
+}
+
+// What one step of a drain does, by where it stands.
+func TestADrainHoldsAPlaceFirst(t *testing.T) {
+	off := func(x *runtimev1alpha1.MachineInstance) { x.Spec.Power = runtimev1alpha1.PowerOff }
+	stopped := func(of int64, state runtimev1alpha1.InstanceState) func(*runtimev1alpha1.MachineInstance) {
+		return func(x *runtimev1alpha1.MachineInstance) {
+			x.Spec.Power, x.Status.State, x.Status.Conditions[1].ObservedGeneration = runtimev1alpha1.PowerOff, state, of
+		}
+	}
+	noFit := metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "0/2 hosts fit"}
+	const none, there = "none", "there"
+	for name, tc := range map[string]struct {
+		x          *runtimev1alpha1.MachineInstance
+		target     *runtimev1alpha1.MachineInstance
+		more       []client.Object
+		change     func(*runtimev1alpha1.MachineInstance) // of the assignment
+		pending    bool                                   // the assignment's grant
+		off, leave bool
+		says       string
+		wantTarget string
+	}{
+		"it has none yet":                        {x: drained(), wantTarget: there},
+		"nobody drains":                          {x: drained(func(x *runtimev1alpha1.MachineInstance) { x.Status.Conditions = nil }), wantTarget: none},
+		"it waits for a host":                    {x: drained(), target: holds("", time.Second), wantTarget: there},
+		"no host fits, for a moment":             {x: drained(), target: holds("", time.Second, noFit), wantTarget: there},
+		"no host fits":                           {x: drained(), target: holds("", time.Minute, noFit), says: runtimev1alpha1.ReasonNoPlaceInCell, wantTarget: there},
+		"no host fits, which was said":           {x: drained(), target: holds("", time.Minute, noFit), change: saysNoPlace, wantTarget: none},
+		"the next attempt waits for a host":      {x: drained(), target: holds("", time.Second), change: saysNoPlace, says: runtimev1alpha1.ReasonNoPlaceInCell, wantTarget: there},
+		"it has a host":                          {x: drained(), target: holds("g", time.Second), off: true, wantTarget: there},
+		"the guest runs on":                      {x: drained(off), target: holds("g", time.Second), off: true, says: runtimev1alpha1.ReasonStopping, wantTarget: there},
+		"the guest runs on for a day":            {x: drained(off), target: holds("g", 24*time.Hour), off: true, says: runtimev1alpha1.ReasonStopping, wantTarget: there},
+		"the guest stopped":                      {x: drained(stopped(2, runtimev1alpha1.InstanceStateStopped)), target: holds("g", time.Second), off: true, leave: true, wantTarget: there},
+		"the guest stopped before the order":     {x: drained(stopped(1, runtimev1alpha1.InstanceStateStopped)), target: holds("g", time.Second), off: true, says: runtimev1alpha1.ReasonStopping, wantTarget: there},
+		"the machine terminated":                 {x: drained(stopped(2, runtimev1alpha1.InstanceStateTerminated)), target: holds("g", time.Second), off: true, leave: true, wantTarget: there},
+		"a VM that is off, without a place":      {x: drained(stopped(2, runtimev1alpha1.InstanceStateStopped)), wantTarget: there},
+		"its host is lost":                       {x: drained(off), target: holds("g", time.Second), more: []client.Object{hostNamed("g", true)}, wantTarget: none},
+		"its host is gone":                       {x: drained(off), target: holds("gone", time.Second), wantTarget: none},
+		"the drain ended":                        {x: drained(off, func(x *runtimev1alpha1.MachineInstance) { x.Status.Conditions = nil }), target: holds("g", time.Second), wantTarget: none},
+		"central takes the Machine back":         {x: drained(off), target: holds("g", time.Second), change: func(a *runtimev1alpha1.MachineInstance) { a.Status.Delegation.Phase = "Revoking" }, wantTarget: none},
+		"a grant of the assignment is not Ready": {x: drained(), target: holds("g", time.Second), pending: true, wantTarget: none},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := assignment(6)
+			if tc.change != nil {
+				tc.change(a)
+			}
+			b := base()
+			if tc.pending {
+				b.Status.Phase = runtimev1alpha1.GrantPhasePending
+			}
+			objs := append([]client.Object{a, b, readyGrant(6), host(false), tc.x}, tc.more...)
+			if len(tc.more) == 0 {
+				objs = append(objs, hostNamed("g", false))
+			}
+			if tc.target != nil {
+				objs = append(objs, tc.target)
+			}
+			r := reconciler(objs...)
+			ctx, key := context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e5"}
+			s, err := r.read(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := r.drain(ctx, s, s.current())
+			if err != nil || m.off != tc.off || m.leave != tc.leave {
+				t.Errorf("%+v, %v; want off=%v, leave=%v", m, err, tc.off, tc.leave)
+			}
+			if says := m.why; (says == nil) != (tc.says == "") || says != nil && says.Reason != tc.says {
+				t.Errorf("says %+v, want %q", says, tc.says)
+			}
+			got := &runtimev1alpha1.MachineInstance{}
+			switch err := r.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "web.e7"}, got); {
+			case client.IgnoreNotFound(err) != nil:
+				t.Fatal(err)
+			case apierrors.IsNotFound(err) != (tc.wantTarget == none):
+				t.Errorf("the execution that holds a place: %v, want %s", err, tc.wantTarget)
+			}
+		})
+	}
+}
+
+func saysNoPlace(a *runtimev1alpha1.MachineInstance) {
+	meta.SetStatusCondition(&a.Status.Conditions, *waiting(runtimev1alpha1.ReasonNoPlaceInCell, "epoch 6 stays on host h, which is drained: no place for the target: 0/2 hosts fit"))
+}
+
+// The execution that holds a place asks a host for what the current one's grants do,
+// and names nothing that is not there yet.
+func TestWhatAPlaceIsHeldFor(t *testing.T) {
+	a := assignment(6)
+	a.Spec.MigrationGroup, a.Spec.Power = "g1", runtimev1alpha1.PowerOn
+	a.Spec.Volumes = append(a.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}},
+		runtimev1alpha1.InstanceVolume{Name: "new", AttachmentName: "web.e5.new"})
+	r := reconciler(a, base(), readyGrant(6), host(false), drained())
+	s, err := r.read(context.Background(), client.ObjectKeyFromObject(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := s.reservation(s.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Name != "web.e7" || x.Spec.Epoch != 7 || x.Spec.Role != runtimev1alpha1.RoleExecution || x.Labels[runtimev1alpha1.LabelEpoch] != "7" || x.Spec.HostRef != nil || x.Spec.MigrationGroup != "g1" {
+		t.Errorf("%s: %+v", x.Name, x.Spec)
+	}
+	if v, held := x.Spec.Volumes, x.Spec.Reservation.Volumes; len(v) != 1 || v[0].AttachmentName != "web.e7.disk" || len(held) != 1 || held[0].Name != "disk" ||
+		held[0].StorageProviderRef.Name != "ssd" || held[0].AllowedTopology[0].MatchLabels["rack"] != "1" {
+		t.Errorf("volumes %+v, reserved %+v", v, held)
+	}
+}
+
+// The place held goes when the epoch ends in another way than by the move, and
+// stays for the move's release.
+func TestWhenAHeldPlaceGoes(t *testing.T) {
+	release := func(why runtimev1alpha1.ExecutionEndReason) func(*runtimev1alpha1.InstanceExecution) {
+		return func(e *runtimev1alpha1.InstanceExecution) {
+			e.Release = &runtimev1alpha1.ExecutionRelease{Reason: why, Since: metav1.Now()}
+			e.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(*runtimev1alpha1.InstanceExecution)
+		lost   bool // the host of the place
+		stays  bool
+	}{
+		"nothing ended":           {func(*runtimev1alpha1.InstanceExecution) {}, false, true},
+		"released for the move":   {release(runtimev1alpha1.ExecutionMigration), false, true},
+		"but its host is lost":    {release(runtimev1alpha1.ExecutionMigration), true, false},
+		"released, it terminated": {release(runtimev1alpha1.ExecutionTerminated), false, false},
+		"frozen": {func(e *runtimev1alpha1.InstanceExecution) {
+			e.FenceReason, e.HostRef = runtimev1alpha1.FenceReasonHostLost, execution(6).Spec.HostRef
+		}, false, false},
+	} {
+		a, x := assignment(6), drained()
+		tc.change(a.Status.Execution)
+		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+		objs := []client.Object{x, readyGrant(6)}
+		if tc.lost {
+			// Its host let go of everything: the next epoch begins.
+			objs, a.Status.Execution.Subjects = nil, nil
+		}
+		r := reconciler(append(objs, a, base(), holds("g", time.Second), host(false), hostNamed("g", tc.lost))...)
+		for range 3 {
+			pass(t, r)
+		}
+		held := &runtimev1alpha1.MachineInstance{} // one made again has no host yet
+		err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e7"}, held)
+		if client.IgnoreNotFound(err) != nil || (err == nil && held.Spec.HostRef != nil) != tc.stays {
+			t.Errorf("%s: %v, on %v, want it to stay: %v", name, err, held.Spec.HostRef, tc.stays)
+		}
+	}
+}
+
+// Once its epoch is the current one, the execution that held a place gets its
+// grants on the host it has, and is not made again.
+func TestAHeldPlaceIsTaken(t *testing.T) {
+	a := assignment(7)
+	a.Status.Execution.Previous = &runtimev1alpha1.ExecutionEnd{Reason: runtimev1alpha1.ExecutionMigration}
+	r := reconciler(a, base(), holds("g", time.Second), host(false), hostNamed("g", false))
+	for range 4 {
+		pass(t, r)
+	}
+	x, g := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e7"}, x); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e7.disk"}, g); err != nil {
+		t.Fatal(err)
+	}
+	if x.Spec.Reservation != nil || x.Spec.HostRef == nil || x.Spec.HostRef.Name != "g" || x.UID != "uid-web.e7" || g.Spec.InstanceUID != x.UID {
+		t.Errorf("execution %+v, grant of %s", x.Spec, g.Spec.InstanceUID)
+	}
+}
+
+// Which Machines are on their way off a drained host.
+func TestWhatCountsAsOnItsWay(t *testing.T) {
+	released := func(why runtimev1alpha1.ExecutionEndReason) *runtimev1alpha1.MachineInstance {
+		a := assignment(6)
+		a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: why}
+		return a
+	}
+	after := func(why runtimev1alpha1.ExecutionEndReason) *runtimev1alpha1.MachineInstance {
+		a := assignment(6)
+		a.Status.Execution.Previous = &runtimev1alpha1.ExecutionEnd{Reason: why}
+		return a
+	}
+	pending, isOff, reserved := drained(), drained(), drained()
+	pending.Status.State = runtimev1alpha1.InstanceStatePending
+	isOff.Status.State, isOff.Spec.Power = "", runtimev1alpha1.PowerOff
+	reserved.Spec.Reservation = &runtimev1alpha1.InstanceReservation{}
+	going := assignment(6)
+	now := metav1.Now()
+	going.DeletionTimestamp = &now
+	for name, tc := range map[string]struct {
+		a, x, next *runtimev1alpha1.MachineInstance
+		want       bool
+	}{
+		"runs":                          {assignment(6), drained(), nil, false},
+		"holds its next place":          {assignment(6), drained(), holds("", 0), true},
+		"is deleted":                    {going, drained(), holds("", 0), false},
+		"released for a move":           {released(runtimev1alpha1.ExecutionMigration), nil, holds("g", 0), true},
+		"released, it terminated":       {released(runtimev1alpha1.ExecutionTerminated), nil, nil, false},
+		"moved, without its execution":  {after(runtimev1alpha1.ExecutionMigration), nil, nil, true},
+		"moved, without its grants":     {after(runtimev1alpha1.ExecutionMigration), reserved, nil, true},
+		"moved, and not started":        {after(runtimev1alpha1.ExecutionMigration), pending, nil, true},
+		"moved, and runs":               {after(runtimev1alpha1.ExecutionMigration), drained(), nil, false},
+		"moved, and is to be off":       {after(runtimev1alpha1.ExecutionMigration), isOff, nil, false},
+		"started again, it had stopped": {after(runtimev1alpha1.ExecutionTerminated), pending, nil, false},
+	} {
+		if got := moves(tc.a, tc.x, tc.next); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// Many Machines of drained hosts, looked at by several workers at once: no more
+// than the limit get a place, however the workers interleave.
+func TestSeveralWorkersKeepTheDrainLimit(t *testing.T) {
+	const machines = 12
+	for _, limit := range []int{1, 3} {
+		objs := []client.Object{host(false), hostNamed("g", false)}
+		for i := range machines {
+			ns := fmt.Sprintf("ns-%d", i)
+			for _, o := range []client.Object{assignment(6), base(), readyGrant(6), drained()} {
+				o.SetNamespace(ns)
+				o.SetUID(types.UID(ns + string(o.GetUID())))
+				switch o := o.(type) {
+				case *runtimev1alpha1.VolumeAttachment:
+					if o.Spec.AssignmentRef != nil {
+						o.Spec.InstanceUID = types.UID(ns + string(o.Spec.InstanceUID))
+					}
+				}
+				objs = append(objs, o)
+			}
+		}
+		r := reconciler(objs...)
+		r.DrainConcurrency = limit
+		var wg sync.WaitGroup
+		for range 3 {
+			for i := range machines {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: fmt.Sprintf("ns-%d", i), Name: "web.e5"}}); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+		}
+		wg.Wait()
+		all := &runtimev1alpha1.MachineInstanceList{}
+		if err := r.List(context.Background(), all); err != nil {
+			t.Fatal(err)
+		}
+		held := 0
+		for _, x := range all.Items {
+			if x.Spec.Reservation != nil {
+				held++
+			}
+		}
+		if held != limit {
+			t.Errorf("%d Machines hold a next place, want %d", held, limit)
+		}
+	}
+}
+
+// A Machine that found no place says so, runs on, and lets the others try before it
+// tries again.
+func TestAfterNoPlaceTheOthersTryFirst(t *testing.T) {
+	noFit := metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "0/2 hosts fit"}
+	r := reconciler(assignment(6), base(), readyGrant(6), host(false), hostNamed("g", false), drained(), holds("", time.Minute, noFit))
+	target := func() bool {
+		err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e7"}, &runtimev1alpha1.MachineInstance{})
+		if client.IgnoreNotFound(err) != nil {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	var a *runtimev1alpha1.MachineInstance
+	var res ctrl.Result
+	for range 4 {
+		a, res = pass(t, r)
+	}
+	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	if target() || said(a) != runtimev1alpha1.ReasonNoPlaceInCell || !strings.Contains(c.Message, "0/2 hosts fit") || !strings.Contains(c.Message, "host h") {
+		t.Fatalf("it still holds a place: %v, says %+v", target(), c)
+	}
+	if res.RequeueAfter <= 20*time.Second || res.RequeueAfter > 30*time.Second {
+		t.Errorf("again in %v, want about 30s", res.RequeueAfter)
+	}
+	x := &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e6"}, x); err != nil || x.Spec.Power == runtimev1alpha1.PowerOff {
+		t.Errorf("the VM: %v, power %q", err, x.Spec.Power)
+	}
+	r.RetryDelay = time.Nanosecond
+	for range 2 {
+		a, _ = pass(t, r)
+	}
+	if !target() || said(a) != runtimev1alpha1.ReasonNoPlaceInCell {
+		t.Errorf("the next attempt: %v, says %q, want the word to stay until there is a place", target(), said(a))
+	}
+}

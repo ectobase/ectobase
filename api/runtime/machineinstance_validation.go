@@ -156,9 +156,6 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	}
 	if r := inst.Spec.Reservation; r != nil {
 		path := spec.Child("reservation")
-		if inst.Spec.Role != RoleActive && inst.Spec.Role != RoleMigrationTarget {
-			errs = append(errs, field.Forbidden(path, "only an instance of role Active or MigrationTarget holds a place before its grants"))
-		}
 		interfaces, volumes := sets.New[string](), sets.New[string]()
 		for _, f := range inst.Spec.Interfaces {
 			interfaces.Insert(f.Name)

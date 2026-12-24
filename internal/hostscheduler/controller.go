@@ -1191,7 +1191,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&runtimev1alpha1.MachineInstance{}).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, grantToInstance).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, grantToInstance).
-		Watches(&runtimev1alpha1.MachineInstance{}, handler.EnqueueRequestsFromMapFunc(currentExecution)).
+		Watches(&runtimev1alpha1.MachineInstance{}, handler.EnqueueRequestsFromMapFunc(placedExecutions)).
 		Watches(&runtimev1alpha1.Host{}, waiting).
 		Watches(&coordinationv1.Lease{}, waiting, builder.WithPredicates(leaseWentLive)).
 		Watches(&runtimev1alpha1.MachineInstance{}, waiting, builder.WithPredicates(deleted)).

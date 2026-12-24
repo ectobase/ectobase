@@ -67,9 +67,16 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 			return next, err
 		}
 		why = wait
+		if t := s.target(); t != nil { // it does not go there while that waits
+			m, err := r.giveUp(ctx, t)
+			return m.next, err
+		}
 	}
 	if x == nil {
 		return r.createExecution(ctx, s)
+	}
+	if x.Spec.Reservation != nil && x.DeletionTimestamp.IsZero() {
+		return r.project(ctx, s, x, s.asg.Spec.Power) // its epoch is reached
 	}
 	power, after := s.asg.Spec.Power, time.Duration(0)
 	if l.reason == "" {
@@ -77,6 +84,8 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		switch {
 		case err != nil:
 			return waits, err
+		case m.next != waits:
+			return m.next, nil
 		case m.leave:
 			return r.release(ctx, s, runtimev1alpha1.ExecutionMigration, x.Spec.HostRef)
 		case m.off:
@@ -552,7 +561,7 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 }
 
 // clear lets go of what is not of the recorded epoch: the executions before
-// it, grants without an entry, Fences that did their work, and all that a
+// it, one that holds a place the Machine does not go to, grants without an entry, Fences that did their work, and all that a
 // deposed leader created too late, for whatever assignment.
 func (r *Reconciler) clear(ctx context.Context, s *state) (bool, error) {
 	cleared := false
@@ -562,7 +571,7 @@ func (r *Reconciler) clear(ctx context.Context, s *state) (bool, error) {
 		errs = append(errs, err)
 	}
 	for _, x := range s.executions {
-		if !s.isCurrent(x) && x.DeletionTimestamp.IsZero() {
+		if !s.isCurrent(x) && x.DeletionTimestamp.IsZero() && (x != s.target() || !s.keepsTarget()) {
 			did(done(r.delete(ctx, x), "deleting the execution "+x.Name))
 		}
 	}

@@ -33,6 +33,9 @@ type Options struct {
 	// identity (the lock's), which the broker requires of it; empty means
 	// the hostname.
 	Holder string
+	// DrainConcurrency is how many delegated Machines leave a drained host at once;
+	// zero means lifecycle.DefaultDrainConcurrency.
+	DrainConcurrency int
 }
 
 // Assemble adds to mgr, the cell controller manager's manager on the cell
@@ -67,7 +70,8 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the hostwatch: %w", err)
 	}
-	if err := (&celllifecycle.Reconciler{Client: mgr.GetClient(), APIReader: o.APIReader, Tracker: renewer.Tracker}).SetupWithManager(mgr); err != nil {
+	if err := (&celllifecycle.Reconciler{Client: mgr.GetClient(), APIReader: o.APIReader, Tracker: renewer.Tracker,
+		DrainConcurrency: o.DrainConcurrency}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the lifecycle of delegated Machines: %w", err)
 	}
 	return nil

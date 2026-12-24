@@ -82,7 +82,6 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.when(inst.Spec.Migration != nil, spec.Child("migration"))
 		f.when(inst.Spec.MigrationGroup != "", spec.Child("migrationGroup"))
 		f.when(inst.Spec.TargetHostRef != nil, spec.Child("targetHostRef"))
-		f.when(inst.Spec.Reservation != nil, spec.Child("reservation"))
 		f.why = "an execution stays in its assignment's cell"
 		f.when(inst.Spec.CellSelector != nil, spec.Child("cellSelector"))
 		f.when(inst.Spec.PreviousCellRef != nil, spec.Child("previousCellRef"))

@@ -35,8 +35,7 @@ func (r *Reconciler) reservation(ctx context.Context, m *computev1alpha1.Machine
 		if !found || !ownedBy(na, m.UID) || na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
 			continue
 		}
-		out.Interfaces = append(out.Interfaces, runtimev1alpha1.ReservedInterface{Name: iface.Name, PluginRef: na.Spec.PluginRef,
-			Selectors: na.Spec.Selectors, DeviceKinds: na.Spec.DeviceKinds, AllowedTopology: na.Status.AllowedTopology})
+		out.Interfaces = append(out.Interfaces, ReservedInterface(iface.Name, na))
 	}
 	for _, vol := range m.Spec.Volumes {
 		if vol.VolumeRef == nil {
@@ -50,14 +49,30 @@ func (r *Reconciler) reservation(ctx context.Context, m *computev1alpha1.Machine
 		if !found || !ownedBy(va, m.UID) || va.Status.Phase != runtimev1alpha1.GrantPhaseReady {
 			continue
 		}
-		conn := &corev1alpha1.VolumeConnection{}
-		if err := proto.Unmarshal(va.Status.Context, conn); err != nil {
-			return nil, fmt.Errorf("the connection of volume attachment %s: %w", va.Name, err)
+		v, err := ReservedVolume(vol.Name, va)
+		if err != nil {
+			return nil, err
 		}
-		out.Volumes = append(out.Volumes, runtimev1alpha1.ReservedVolume{Name: vol.Name, StorageProviderRef: va.Spec.StorageProviderRef,
-			Driver: conn.GetDriver(), AllowedTopology: va.Status.AllowedTopology})
+		out.Volumes = append(out.Volumes, v)
 	}
 	return out, nil
+}
+
+// ReservedInterface is what the next run's grant of the interface name will ask for, as
+// na, the Ready one of the run before, did.
+func ReservedInterface(name string, na *runtimev1alpha1.NetworkAttachment) runtimev1alpha1.ReservedInterface {
+	return runtimev1alpha1.ReservedInterface{Name: name, PluginRef: na.Spec.PluginRef,
+		Selectors: na.Spec.Selectors, DeviceKinds: na.Spec.DeviceKinds, AllowedTopology: na.Status.AllowedTopology}
+}
+
+// ReservedVolume is the same of a volume.
+func ReservedVolume(name string, va *runtimev1alpha1.VolumeAttachment) (runtimev1alpha1.ReservedVolume, error) {
+	conn := &corev1alpha1.VolumeConnection{}
+	if err := proto.Unmarshal(va.Status.Context, conn); err != nil {
+		return runtimev1alpha1.ReservedVolume{}, fmt.Errorf("the connection of volume attachment %s: %w", va.Name, err)
+	}
+	return runtimev1alpha1.ReservedVolume{Name: name, StorageProviderRef: va.Spec.StorageProviderRef,
+		Driver: conn.GetDriver(), AllowedTopology: va.Status.AllowedTopology}, nil
 }
 
 // reserve makes inst, the instance of m's epoch, one that only holds a place: it

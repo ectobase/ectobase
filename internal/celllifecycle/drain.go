@@ -4,28 +4,37 @@
 package celllifecycle
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
-// drainPoll is when a drain is looked at again that waits for another Machine
-// to leave the host, or for a host to go to.
+// A drain of a host moves its Machines inside the cell. The execution of the next
+// epoch is made first and only holds a place (its target). Once it has a host, the VM
+// stops, its epoch is released, and the target runs the next one. Without a place
+// the VM is not touched.
+
+// drainPoll is when a drain is looked at again that waits for other Machines to move.
 const drainPoll = 5 * time.Second
 
 // move is where the drain of an execution's host stands.
 type move struct {
+	next  outcome           // it did a step
 	off   bool              // the VM is to be off
-	leave bool              // it is: the epoch can be left
+	leave bool              // it is, and has a place to go to: the epoch can be left
 	why   *metav1.Condition // what it waits for, if that has a name
 	after time.Duration     // look again
 }
@@ -37,99 +46,280 @@ func drains(s *state, x *runtimev1alpha1.MachineInstance) bool {
 		x.DeletionTimestamp.IsZero() && !s.lastEpoch() && s.phase() == runtimev1alpha1.DelegationPhaseActive
 }
 
-// drain says what the drain of x's host asks for now. The VM stops first, so
-// that its guest can end in order. No time ends that wait: a host whose guests
-// do not stop is an operator's to look at. Before the stop everything the next
-// epoch needs has to be there; until the release the drain can be taken back, and
-// the VM is powered on again.
+// target is the execution that holds a place for the epoch after the current one, nil
+// if there is none.
+func (s *state) target() *runtimev1alpha1.MachineInstance {
+	for _, x := range s.executions {
+		if s.record() != nil && x.Spec.Reservation != nil && x.Spec.Epoch == s.record().Epoch+1 && s.mine(x.Spec.AssignmentRef.UID) {
+			return x
+		}
+	}
+	return nil
+}
+
+// keepsTarget: the Machine may still go to its target. It does not once its epoch ends
+// in any other way than by the move.
+func (s *state) keepsTarget() bool {
+	e := s.record()
+	if s.ending() || e == nil {
+		return false
+	}
+	if e.Release != nil {
+		return e.Release.Reason == runtimev1alpha1.ExecutionMigration
+	}
+	return e.FenceReason == ""
+}
+
+// drain says what the drain of x's host asks for now. The next execution gets its
+// place first. Then the VM stops, so that its guest can end in order. No time ends
+// that wait: a host whose guests do not stop is an operator's to look at. Before
+// the stop everything the next epoch needs has to be there; until the release the
+// drain can be taken back, and the VM is powered on again.
 func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
+	t := s.target()
 	if !drains(s, x) {
+		if t != nil {
+			return r.giveUp(ctx, t)
+		}
 		return move{}, nil
 	}
 	if _, missing := s.next(); missing != "" {
+		if t != nil { // it holds no room for as long as that takes
+			return r.giveUp(ctx, t)
+		}
 		return move{why: waiting(runtimev1alpha1.ReasonWaitingForGrants, "epoch %d is to move off host %s, and the next one waits for the grant %s",
 			x.Spec.Epoch, x.Spec.HostRef.Name, missing)}, nil
 	}
+	if t == nil {
+		return r.reserve(ctx, s, x)
+	}
+	a, err := r.attempt(ctx, t)
+	if err != nil {
+		return move{}, err
+	}
+	if cause, ok := lifecycle.RollbackCause(a); ok {
+		return r.noMove(ctx, s, x, t, cause)
+	}
+	if t.Spec.HostRef == nil {
+		// What was said of the attempt before stays until this one has a place.
+		return move{why: s.noPlace(), after: max(a.Deadline().Sub(a.Now), time.Second)}, nil
+	}
 	if x.Spec.Power != runtimev1alpha1.PowerOff {
-		wait, err := r.queue(ctx, x)
-		if err != nil || wait != "" {
-			ctrl.LoggerFrom(ctx).V(1).Info("a drain waits", "for", wait)
-			return move{after: drainPoll}, err
-		}
 		return move{off: true}, nil
 	}
 	if instance.GuestStopped(x) {
 		return move{off: true, leave: true}, nil
 	}
-	return move{off: true, why: waiting(runtimev1alpha1.ReasonStopping, "epoch %d is to move off host %s once its guest has stopped%s",
-		x.Spec.Epoch, x.Spec.HostRef.Name, s.wayOut())}, nil
+	return move{off: true, why: waiting(runtimev1alpha1.ReasonStopping, "epoch %d is to move from host %s to host %s once its guest has stopped%s",
+		x.Spec.Epoch, x.Spec.HostRef.Name, t.Spec.HostRef.Name, s.wayOut())}, nil
 }
 
-// queue says what the stop of x waits for, "" if nothing: a host to go to, or
-// another Machine that is on its way. They move one by one, and each has to
-// have started where it went before the next one stops, so that a cell without
-// room keeps the others running. This only sets the pace: two that stop at
-// once do no harm. The cache is asked first, as many may wait for long.
-func (r *Reconciler) queue(ctx context.Context, x *runtimev1alpha1.MachineInstance) (string, error) {
-	for _, c := range []client.Reader{r.Client, r.APIReader} {
-		hosts := &runtimev1alpha1.HostList{}
-		if err := c.List(ctx, hosts); err != nil {
-			return "", fmt.Errorf("listing the hosts: %w", err)
+// attempt is what is known of the move to t, for the reasons to give it up that
+// central's moves have too (lifecycle.RollbackCause).
+func (r *Reconciler) attempt(ctx context.Context, t *runtimev1alpha1.MachineInstance) (lifecycle.Attempt, error) {
+	a := lifecycle.Attempt{
+		Phase:            computev1alpha1.MigrationPhasePreparing,
+		Mode:             computev1alpha1.MigrationModeOffline,
+		Requested:        true,
+		TargetUnplaced:   lifecycle.TargetUnplaced(t),
+		TargetNoFit:      lifecycle.TargetNoFit(t),
+		Started:          t.CreationTimestamp.Time,
+		Now:              time.Now(),
+		NoFitTimeout:     cmp.Or(r.NoFitTimeout, lifecycle.DefaultMigrationNoFitTimeout),
+		PrepareTimeout:   lifecycle.DefaultMigrationPrepareTimeout,
+		MigrationTimeout: lifecycle.DefaultMigrationTimeout,
+	}
+	if t.Spec.HostRef == nil {
+		return a, nil
+	}
+	a.Phase = computev1alpha1.MigrationPhaseStopping
+	lost, err := r.hostLost(ctx, t.Spec.HostRef)
+	if lost {
+		a.TargetLost = fmt.Sprintf("the target's host %s is lost", t.Spec.HostRef.Name)
+	}
+	return a, err
+}
+
+// noMove ends the attempt to move x to t, for cause. If that is the want of a place,
+// it says so before t goes, and the word stays until there is one.
+func (r *Reconciler) noMove(ctx context.Context, s *state, x, t *runtimev1alpha1.MachineInstance, cause lifecycle.Cause) (move, error) {
+	if cause.Unplaced || cause.TargetTimedOut {
+		why := waiting(runtimev1alpha1.ReasonNoPlaceInCell, "epoch %d stays on host %s, which is drained: %s", x.Spec.Epoch, x.Spec.HostRef.Name, cause.Message)
+		if was := s.said(); was == nil || was.Reason != why.Reason || was.Message != why.Message {
+			next, err := r.write(ctx, s, s.kept(), why)
+			return move{next: next, why: why, after: again}, err
 		}
-		other, lost := false, 0
-		for i := range hosts.Items {
-			h := &hosts.Items[i]
-			if hosteligibility.Lost(h) {
-				lost++
-			} else {
-				other = other || h.Name != x.Spec.HostRef.Name && !h.Spec.Drain
-			}
+	}
+	ctrl.LoggerFrom(ctx).Info("giving up the move off a drained host", "epoch", x.Spec.Epoch, "host", x.Spec.HostRef.Name, "cause", cause.Message)
+	r.mu.Lock()
+	if r.gaveUp == nil {
+		r.gaveUp = map[types.UID]time.Time{}
+	}
+	for uid, at := range r.gaveUp {
+		if time.Since(at) > r.retryDelay() {
+			delete(r.gaveUp, uid)
 		}
-		if !other || massLoss(lost, len(hosts.Items)) {
-			return "a host to go to", nil
+	}
+	r.gaveUp[s.uid()] = time.Now()
+	r.mu.Unlock()
+	return r.giveUp(ctx, t)
+}
+
+// giveUp deletes t, which only holds a place: nobody else has to let go of it.
+func (r *Reconciler) giveUp(ctx context.Context, t *runtimev1alpha1.MachineInstance) (move, error) {
+	next, err := done(r.delete(ctx, t), "giving up the place of the execution "+t.Name)
+	return move{next: next}, err
+}
+
+// noPlace is what was said of the last attempt, if it found no place.
+func (s *state) noPlace() *metav1.Condition {
+	if c := s.said(); c != nil && c.Reason == runtimev1alpha1.ReasonNoPlaceInCell {
+		return c
+	}
+	return nil
+}
+
+func (r *Reconciler) retryDelay() time.Duration {
+	return cmp.Or(r.RetryDelay, lifecycle.DefaultMigrationRetryDelay)
+}
+
+// reserve makes the execution that holds a place for x's next epoch, if it is this
+// Machine's turn. At most DrainConcurrency Machines of the cell are on their way off a
+// drained host at once, so counting them and making one more go under one lock. A
+// Machine that found no place lets the others try first. This only sets the pace:
+// one too many, as after a change of leaders, does no harm.
+func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
+	// The cache is asked first, without the lock, as many may wait for long.
+	wait, err := r.turn(ctx, r.Client, s)
+	if err != nil || wait != "" {
+		ctrl.LoggerFrom(ctx).V(1).Info("a drain waits", "for", wait)
+		return move{why: s.noPlace(), after: drainPoll}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if left := r.retryDelay() - time.Since(r.gaveUp[s.uid()]); left > 0 {
+		return move{why: s.noPlace(), after: left}, nil
+	}
+	if wait, err = r.turn(ctx, r.APIReader, s); err != nil || wait != "" {
+		return move{why: s.noPlace(), after: drainPoll}, err
+	}
+	t, err := s.reservation(x)
+	if err != nil {
+		return move{}, err
+	}
+	next, err := done(r.Create(ctx, t), "reserving a place for the execution "+t.Name)
+	return move{next: next, why: s.noPlace()}, err
+}
+
+// turn says what the move of s's Machine waits for, "" if nothing: too many hosts are
+// Lost, or enough other Machines are on their way.
+func (r *Reconciler) turn(ctx context.Context, c client.Reader, s *state) (string, error) {
+	hosts := &runtimev1alpha1.HostList{}
+	if err := c.List(ctx, hosts); err != nil {
+		return "", fmt.Errorf("listing the hosts: %w", err)
+	}
+	lost := 0
+	for i := range hosts.Items {
+		if hosteligibility.Lost(&hosts.Items[i]) {
+			lost++
 		}
-		all := &runtimev1alpha1.MachineInstanceList{}
-		if err := c.List(ctx, all); err != nil {
-			return "", fmt.Errorf("listing the instances: %w", err)
-		}
-		executions := map[client.ObjectKey]*runtimev1alpha1.MachineInstance{}
-		for i := range all.Items {
-			if o := &all.Items[i]; o.Spec.Role == runtimev1alpha1.RoleExecution {
-				executions[client.ObjectKeyFromObject(o)] = o
-			}
-		}
-		for i := range all.Items {
-			a := &all.Items[i]
-			if a.Spec.Role != runtimev1alpha1.RoleAssignment || a.Status.Execution == nil || a.Namespace == x.Namespace && a.Name == x.Spec.AssignmentRef.Name {
-				continue
-			}
-			if moves(a, executions[client.ObjectKey{Namespace: a.Namespace, Name: fmt.Sprintf("%s.e%d", a.Spec.MachineRef.Name, a.Status.Execution.Epoch)}], x.Spec.HostRef) {
-				return "the move of " + a.Namespace + "/" + a.Spec.MachineRef.Name, nil
-			}
-		}
+	}
+	if massLoss(lost, len(hosts.Items)) {
+		return "the hosts that are lost", nil
+	}
+	all := &runtimev1alpha1.MachineInstanceList{}
+	if err := c.List(ctx, all); err != nil {
+		return "", fmt.Errorf("listing the instances: %w", err)
+	}
+	limit := cmp.Or(r.DrainConcurrency, lifecycle.DefaultDrainConcurrency)
+	if busy := onTheirWay(all.Items, s.key); busy >= limit {
+		return fmt.Sprintf("%d other Machines that move, of at most %d at once", busy, limit), nil
 	}
 	return "", nil
 }
 
-// moves: the Machine of assignment a is on its way off a drained host. o is its
-// current execution, nil if there is none. It is stopping on from, or its epoch
-// there is released, or its next one has not started yet, wherever it came from. A
-// host that does not let go holds up nothing but its own drain.
-func moves(a, o *runtimev1alpha1.MachineInstance, from *runtimev1alpha1.HostReference) bool {
+// onTheirWay counts the Machines among the cell's instances, the one of assignment
+// self left out, that are on their way off a drained host.
+func onTheirWay(instances []runtimev1alpha1.MachineInstance, self client.ObjectKey) int {
+	executions := map[client.ObjectKey]*runtimev1alpha1.MachineInstance{}
+	for i := range instances {
+		if x := &instances[i]; x.Spec.Role == runtimev1alpha1.RoleExecution {
+			executions[client.ObjectKeyFromObject(x)] = x
+		}
+	}
+	busy := 0
+	for i := range instances {
+		a := &instances[i]
+		if a.Spec.Role != runtimev1alpha1.RoleAssignment || a.Status.Execution == nil || client.ObjectKeyFromObject(a) == self {
+			continue
+		}
+		at := func(epoch int64) *runtimev1alpha1.MachineInstance {
+			return executions[client.ObjectKey{Namespace: a.Namespace, Name: fmt.Sprintf("%s.e%d", a.Spec.MachineRef.Name, epoch)}]
+		}
+		if moves(a, at(a.Status.Execution.Epoch), at(a.Status.Execution.Epoch+1)) {
+			busy++
+		}
+	}
+	return busy
+}
+
+// moves: the Machine of assignment a is on its way off a drained host, from its
+// reservation until it has started where it went. o is its current execution, and t the
+// next one, nil if there is none.
+func moves(a, o, t *runtimev1alpha1.MachineInstance) bool {
 	e := a.Status.Execution
 	switch {
 	case !a.DeletionTimestamp.IsZero():
 		return false
 	case e.Release != nil:
-		return e.Release.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || o.Spec.HostRef == nil || o.Spec.HostRef.SameHost(*from))
-	case e.Previous != nil && e.Previous.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || !started(o)):
+		return e.Release.Reason == runtimev1alpha1.ExecutionMigration
+	case t != nil && t.Spec.Reservation != nil:
 		return true
 	}
-	return o != nil && o.Spec.HostRef != nil && o.Spec.HostRef.SameHost(*from) &&
-		o.Spec.Power == runtimev1alpha1.PowerOff && a.Spec.Power != runtimev1alpha1.PowerOff
+	return e.Previous != nil && e.Previous.Reason == runtimev1alpha1.ExecutionMigration && (o == nil || !started(o))
 }
 
 // started: x's host has it, and runs its VM if that is to run.
 func started(x *runtimev1alpha1.MachineInstance) bool {
-	return x.Spec.HostRef != nil && (x.Spec.Power == runtimev1alpha1.PowerOff || x.Status.State != "" && x.Status.State != runtimev1alpha1.InstanceStatePending)
+	return x.Spec.HostRef != nil && x.Spec.Reservation == nil &&
+		(x.Spec.Power == runtimev1alpha1.PowerOff || x.Status.State != "" && x.Status.State != runtimev1alpha1.InstanceStatePending)
+}
+
+// reservation is the execution of the epoch after x's, as long as it only holds a
+// place: it says what its grants will ask of a host, as the Ready ones of x do. What
+// has none yet gets its room with its grant, as for any execution that runs.
+func (s *state) reservation(x *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.MachineInstance, error) {
+	spec := s.specAt(x.Spec.Epoch + 1)
+	spec.Reservation = &runtimev1alpha1.InstanceReservation{}
+	granted := func(name string) *grant {
+		if base := s.base(name); base != nil {
+			if g := s.grantOf(at(base, s.used())); g.ready() {
+				return g
+			}
+		}
+		return nil
+	}
+	for _, v := range s.asg.Spec.Volumes {
+		g := granted(v.AttachmentName)
+		if g == nil {
+			continue // host-local scratch, or without a grant
+		}
+		reserved, err := instance.ReservedVolume(v.Name, g.Object.(*runtimev1alpha1.VolumeAttachment))
+		if err != nil {
+			return nil, err
+		}
+		v.AttachmentName = s.renameTo(spec.Epoch, v.AttachmentName)
+		spec.Volumes = append(spec.Volumes, *v.DeepCopy())
+		spec.Reservation.Volumes = append(spec.Reservation.Volumes, reserved)
+	}
+	for _, i := range s.asg.Spec.Interfaces {
+		g := granted(i.AttachmentName)
+		if g == nil {
+			continue
+		}
+		spec.Reservation.Interfaces = append(spec.Reservation.Interfaces, instance.ReservedInterface(i.Name, g.Object.(*runtimev1alpha1.NetworkAttachment)))
+		i.AttachmentName = s.renameTo(spec.Epoch, i.AttachmentName)
+		spec.Interfaces = append(spec.Interfaces, i)
+	}
+	return s.instance(spec), nil
 }

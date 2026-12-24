@@ -423,6 +423,15 @@ func entryOf(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 		MachineUID: types.UID(inst.Labels[runtimev1alpha1.LabelMachineUID]), Resources: inst.Spec.Class.Resources.DeepCopy(),
 		State: runtimev1alpha1.AllocationReserved, ReservedAt: ptr.To(metav1.Now())}
 	var plugins []string
+	if r := inst.Spec.Reservation; r != nil {
+		// It has no grants, and says what they will ask for.
+		for i, f := range inst.Spec.Interfaces {
+			plugin := r.Interfaces[i].PluginRef.Name
+			e.Interfaces = append(e.Interfaces, runtimev1alpha1.AllocationInterface{Name: f.Name, Attachment: f.AttachmentName, Plugin: plugin})
+			plugins = append(plugins, plugin)
+		}
+		return e, plugins, nil
+	}
 	for _, f := range inst.Spec.Interfaces {
 		g := &runtimev1alpha1.NetworkAttachment{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: f.AttachmentName}, g); err != nil {

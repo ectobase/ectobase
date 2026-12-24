@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -65,6 +66,18 @@ type Reconciler struct {
 	// of a Machine whose epochs keep getting lost (lifecycle.NextAdvance).
 	// Zero means lifecycle's defaults.
 	AdvanceBackoff, MaxAdvanceBackoff time.Duration
+	// DrainConcurrency is how many Machines of the cell leave a drained host at once,
+	// NoFitTimeout how long one waits for a place once the scheduler said that there is
+	// none, and RetryDelay how long it then stays before it tries again. Zero means
+	// lifecycle's defaults.
+	DrainConcurrency         int
+	NoFitTimeout, RetryDelay time.Duration
+
+	// mu guards gaveUp, when a Machine of a drained host last found no place, by the
+	// assignment's UID, and the start of a move (see reserve). What is lost with the
+	// process is only the pace.
+	mu     sync.Mutex
+	gaveUp map[types.UID]time.Time
 }
 
 // SetupWithManager registers the controller. Whatever happens to an object of

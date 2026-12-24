@@ -188,15 +188,15 @@ func TestRejectedHintOfAnExecution(t *testing.T) {
 	}
 }
 
-// TestCurrentExecution: a change of an assignment's copy brings the execution
-// it records, and no other copy brings one.
-func TestCurrentExecution(t *testing.T) {
+// TestPlacedExecutions: a change of an assignment's copy brings the execution
+// it records and the one after it, and no other copy brings one.
+func TestPlacedExecutions(t *testing.T) {
 	p := newPlaceable()
-	if got := currentExecution(t.Context(), p.asg); len(got) != 1 || got[0].Name != "web.e6" || got[0].Namespace != "t" {
-		t.Errorf("requests %v, want t/web.e6", got)
+	if got := placedExecutions(t.Context(), p.asg); len(got) != 2 || got[0].Name != "web.e6" || got[1].Name != "web.e7" || got[0].Namespace != "t" {
+		t.Errorf("requests %v, want t/web.e6 and t/web.e7", got)
 	}
 	p.asg.Status.Execution = nil
-	if got := append(currentExecution(t.Context(), p.asg), currentExecution(t.Context(), p.x)...); len(got) != 0 {
+	if got := append(placedExecutions(t.Context(), p.asg), placedExecutions(t.Context(), p.x)...); len(got) != 0 {
 		t.Errorf("requests %v, want none", got)
 	}
 }

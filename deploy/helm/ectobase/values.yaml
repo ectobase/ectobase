@@ -157,6 +157,7 @@ cellControllerManager:
   flags:
     cell-api-burst: 100
     cell-api-qps: 50
+    drain-concurrency: 1
     health-probe-bind-address: ":8081"
     leader-elect: true
     leader-election-namespace: ectobase-election

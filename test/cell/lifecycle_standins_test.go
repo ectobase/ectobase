@@ -770,7 +770,7 @@ func (m *labMachine) enforced(ctx context.Context, c client.Client, f *runtimev1
 }
 
 // schedule is the host scheduler's: it binds an execution whose grants are
-// Ready to a host that is there, and labels the grants it names, the volumes' with the
+// Ready, or that only holds a place, to a host that is there, and labels the grants it names, the volumes' with the
 // computelet's hold.
 func (l *lab) schedule(ctx context.Context, m *labMachine) {
 	GinkgoHelper()
@@ -779,12 +779,24 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 		return
 	}
 	for _, x := range m.executions(ctx) {
-		if !x.DeletionTimestamp.IsZero() || x.Spec.Epoch != asg.Status.Execution.Epoch || asg.Status.Execution.FenceReason != "" || asg.Status.Execution.Release != nil {
+		epoch := asg.Status.Execution.Epoch
+		if x.Spec.Reservation != nil {
+			epoch++ // it holds a place for the next one
+		}
+		if !x.DeletionTimestamp.IsZero() || x.Spec.Epoch != epoch || asg.Status.Execution.FenceReason != "" || asg.Status.Execution.Release != nil {
 			continue
 		}
 		grants := m.grantsOf(ctx, x)
 		if x.Spec.HostRef == nil {
-			if l.full || !l.usable(ctx, x, grants) {
+			if l.full && x.Spec.Reservation != nil {
+				if x.Status.Conditions == nil {
+					Expect(writeStatus(ctx, m.delegated, l.admin, x, func(x *runtimev1alpha1.MachineInstance) {
+						meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "no host has room"})
+					})).To(Succeed())
+				}
+				continue
+			}
+			if l.full || x.Spec.Reservation == nil && !l.usable(ctx, x, grants) {
 				continue
 			}
 			l.freed(ctx, m)
@@ -799,7 +811,7 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 			continue
 		}
 		for name, g := range grants {
-			if namedBy(x, name) && g.GetLabels()[runtimev1alpha1.LabelHost] == "" && g.GetDeletionTimestamp().IsZero() {
+			if g.ready && namedBy(x, name) && g.GetLabels()[runtimev1alpha1.LabelHost] == "" && g.GetDeletionTimestamp().IsZero() {
 				g.GetLabels()[runtimev1alpha1.LabelHost] = x.Spec.HostRef.Name
 				g.SetAnnotations(testenv.HostUIDAnnotation(x))
 				if _, volume := g.Object.(*runtimev1alpha1.VolumeAttachment); volume {
@@ -906,6 +918,9 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 			}
 			l.letGo(ctx, h, x)
 			continue
+		}
+		if x.Spec.Reservation != nil {
+			continue // it only holds a place yet
 		}
 		if !controllerutil.ContainsFinalizer(x, runtimev1alpha1.FinalizerComputelet) {
 			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
@@ -1014,6 +1029,17 @@ func (m *labMachine) current(ctx context.Context) *runtimev1alpha1.MachineInstan
 	}
 	for _, x := range m.executions(ctx) {
 		if x.Spec.Epoch == asg.Status.Execution.Epoch {
+			return x
+		}
+	}
+	return nil
+}
+
+// reserved is the execution that only holds a place, nil if there is none.
+func (m *labMachine) reserved(ctx context.Context) *runtimev1alpha1.MachineInstance {
+	GinkgoHelper()
+	for _, x := range m.executions(ctx) {
+		if x.Spec.Reservation != nil {
 			return x
 		}
 	}

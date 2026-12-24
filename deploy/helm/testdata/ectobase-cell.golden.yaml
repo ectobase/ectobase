@@ -660,6 +660,7 @@ spec:
             - "--cell-api-burst=100"
             - "--cell-api-qps=50"
             - "--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"
+            - "--drain-concurrency=1"
             - "--health-probe-bind-address=:8081"
             - "--leader-elect=true"
             - "--leader-election-namespace=ectobase-election"

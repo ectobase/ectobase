@@ -164,6 +164,8 @@ func (p *Plugin) grantCreate(ctx context.Context, cur *grant) error {
 	case inst == nil || inst.Spec.Role != runtimeapi.RoleExecution || inst.UID != cur.instanceUID || cur.instanceName != execution ||
 		inst.Spec.AssignmentRef.UID != cur.ref.UID:
 		return fmt.Errorf("the execution %s (%s) does not exist", cur.instanceName, cur.instanceUID)
+	case inst.Spec.Reservation != nil:
+		return fmt.Errorf("the execution %s only holds a place yet: it gets no grant", cur.instanceName)
 	}
 	if err := ownedBy(cur, inst.Name, inst.UID); err != nil {
 		return err

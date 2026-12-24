@@ -398,6 +398,7 @@ in the condition `LocalRecovery=False`, in the cell and in central:
 |---|---|
 | `HostsLost` | more than one host, and more than half of the cell's, are Lost. It goes on when hosts come back, or when an operator deletes the Hosts that will not |
 | `AwaitingOperator` | the class's recovery policy leaves the Machine to an operator |
+| `NoPlaceInCell` | no other host of the cell takes the Machine, which is to leave a drained host. Its VM runs on, and the cell tries again. The message has the cell scheduler's reasons |
 | `Stopping` | the guest, on a host that is drained, has not stopped yet |
 | `Releasing` | the host has not let go yet of what the message names |
 | `InUse` | a backend still has an earlier holder of the volume or interface, which neither let go nor was cut off |
@@ -413,12 +414,16 @@ says `LocalEpochsLow`, and at the last one the cell no longer moves the
 Machine: a move by central gives it a new range.
 
 A drain of a host (`spec.drain`) moves its delegated Machines inside the
-cell, one by one and whatever their recovery policy says: the VM is powered
-off, and its epoch is released once the host reports that the guest has stopped.
-A guest may take as long as it needs, and nothing is cut off. The next VM stops
-once the one before runs elsewhere, so a cell without room keeps the rest running
-where they are. Until the epoch is released, ending the drain powers the VM on
-again. A host drained for good shows `Drained=True`.
+cell, whatever their recovery policy says. The next execution is made first and
+only holds a place on another host. Once it has one, the VM is powered off, its
+epoch is released when the host reports that the guest has stopped, and the VM
+starts at the place that was held for it. A guest may take as long as it needs, and
+nothing is cut off. A Machine that finds no place runs on where it is and says
+`NoPlaceInCell`. After 30 s the cell tries again.
+`--drain-concurrency` of `ectobase-cell-controller-manager` (default 1) is how
+many Machines of the cell are on their way at once. Two drained hosts of a cell share
+it. Until the epoch is released, ending the drain powers the VM on again. A host
+drained for good shows `Drained=True`.
 
 When a volume or an interface is taken from such a Machine, or the Machine
 from the cell, the broker keeps the copy of its grant until the assignment
@@ -449,6 +454,7 @@ the chart sets `--cell-kubeconfig`):
 | `--leader-elect` | `true` | must stay true |
 | `--leader-election-namespace` | `ectobase-election` | must stay `ectobase-election` |
 | `--progress-stall-bound` | `2m` | how long one reconcile may run before the progress Lease stops being renewed |
+| `--drain-concurrency` | `1` | controller manager only: how many delegated Machines of the cell leave a drained host at once. The drained hosts of a cell share it |
 | `--cell-api-qps`, `--cell-api-burst` | scheduler `100`, `200`; controller manager `50`, `100` | the client-side rate limit of the process's cell-apiserver clients; a placement costs the scheduler about 8 requests |
 | `--metrics-bind-address`, `--health-probe-bind-address` | `:8080`, `:8081` | |
 

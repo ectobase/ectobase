@@ -207,6 +207,17 @@ func (g *grant) what() string {
 // ended for reason, and nothing is left of it, or its Fence is Complete. ordered:
 // the class's recovery policy, which is for losses, has no word.
 func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, ended time.Time, ordered bool) (outcome, error) {
+	if t := s.target(); t != nil {
+		// The place it was to go to went while it left. The next execution is placed
+		// like any other.
+		switch lost, err := r.hostLost(ctx, t.Spec.HostRef); {
+		case err != nil:
+			return waits, err
+		case lost || t.Spec.HostRef == nil || !t.DeletionTimestamp.IsZero():
+			m, err := r.giveUp(ctx, t)
+			return m.next, err
+		}
+	}
 	epoch := s.record().Epoch
 	stay := func(why *metav1.Condition) (outcome, error) { return r.write(ctx, s, s.record().DeepCopy(), why) }
 	if !ordered && lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost) != lifecycle.FenceThenAdvance {

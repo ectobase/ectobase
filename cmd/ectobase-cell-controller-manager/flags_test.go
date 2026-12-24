@@ -16,8 +16,14 @@ func TestParseFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.CellKubeconfig != "/etc/cell" || f.LeaseNamespace != runtimev1alpha1.DefaultHostLeaseNamespace ||
-		f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace || f.ProgressStallBound != 2*time.Minute {
+		f.LeaderElectionNamespace != runtimev1alpha1.DefaultElectionNamespace || f.ProgressStallBound != 2*time.Minute || f.DrainConcurrency != 1 {
 		t.Errorf("defaults: %+v", f)
+	}
+	if f, err = parseFlags([]string{"--cell-kubeconfig=/etc/cell", "--drain-concurrency=3"}); err != nil || f.DrainConcurrency != 3 {
+		t.Errorf("--drain-concurrency=3: %+v, %v", f, err)
+	}
+	if _, err := parseFlags([]string{"--cell-kubeconfig=/etc/cell", "--drain-concurrency=0"}); err == nil {
+		t.Error("accepted --drain-concurrency=0")
 	}
 	if _, err := parseFlags(nil); err == nil {
 		t.Error("accepted no --cell-kubeconfig")

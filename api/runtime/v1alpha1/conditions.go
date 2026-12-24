@@ -375,6 +375,10 @@ const (
 	// ReasonStopping (False): the Machine is to leave a host that is drained, and
 	// its guest has not stopped yet. No time ends that wait.
 	ReasonStopping = "Stopping"
+	// ReasonNoPlaceInCell (False): the Machine is to leave a host that is drained,
+	// and no other host of the cell takes it, for what the message says. Its guest
+	// was not touched and runs on, and the cell tries again.
+	ReasonNoPlaceInCell = "NoPlaceInCell"
 	// ReasonReleasing (False): the epoch has ended for good, and its host has
 	// not let go of everything yet. The message names what is left, and the
 	// operator's way out.

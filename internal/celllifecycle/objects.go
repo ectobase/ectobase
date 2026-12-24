@@ -24,20 +24,22 @@ func owner(inst *runtimev1alpha1.MachineInstance) []metav1.OwnerReference {
 	return []metav1.OwnerReference{*metav1.NewControllerRef(inst, runtimev1alpha1.SchemeGroupVersion.WithKind("MachineInstance"))}
 }
 
-// labels are those by which everyone finds the objects of the recorded epoch.
-func (s *state) labels() map[string]string {
+// labels are those by which everyone finds the objects of epoch.
+func (s *state) labels(epoch int64) map[string]string {
 	return map[string]string{
 		runtimev1alpha1.LabelMachine:    s.asg.Spec.MachineRef.Name,
 		runtimev1alpha1.LabelMachineUID: string(s.asg.Spec.MachineRef.UID),
-		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(s.record().Epoch, 10),
+		runtimev1alpha1.LabelEpoch:      strconv.FormatInt(epoch, 10),
 	}
 }
 
 // rename is the name of the recorded epoch's grant that derives from the
 // assignment's grant called name: <machine>.e<N>.<child> gives
 // <machine>.e<N+k>.<child>.
-func (s *state) rename(name string) string {
-	return s.name(s.record().Epoch) + strings.TrimPrefix(name, s.asg.Name)
+func (s *state) rename(name string) string { return s.renameTo(s.record().Epoch, name) }
+
+func (s *state) renameTo(epoch int64, name string) string {
+	return s.name(epoch) + strings.TrimPrefix(name, s.asg.Name)
 }
 
 // execution is the instance that runs the recorded epoch: the assignment's
@@ -55,11 +57,7 @@ func (s *state) execution() (*runtimev1alpha1.MachineInstance, error) {
 		base := s.base(name)
 		return base != nil && slices.Contains(list, at(base, s.used()))
 	}
-	spec := *s.asg.Spec.DeepCopy()
-	spec.Role, spec.Epoch = runtimev1alpha1.RoleExecution, s.record().Epoch
-	spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()}
-	spec.Delegation, spec.CellSelector, spec.PreviousCellRef, spec.AvoidCells = nil, nil, nil, nil
-	spec.Volumes, spec.Interfaces = nil, nil
+	spec := s.specAt(s.record().Epoch)
 	for _, v := range s.asg.Spec.Volumes {
 		if v.AttachmentName != "" {
 			if !has(v.AttachmentName) {
@@ -76,10 +74,25 @@ func (s *state) execution() (*runtimev1alpha1.MachineInstance, error) {
 		i.AttachmentName = s.rename(i.AttachmentName)
 		spec.Interfaces = append(spec.Interfaces, i)
 	}
+	return s.instance(spec), nil
+}
+
+// specAt is what the assignment says of an execution at epoch, without volumes and
+// interfaces.
+func (s *state) specAt(epoch int64) runtimev1alpha1.MachineInstanceSpec {
+	spec := *s.asg.Spec.DeepCopy()
+	spec.Role, spec.Epoch = runtimev1alpha1.RoleExecution, epoch
+	spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()}
+	spec.Delegation, spec.CellSelector, spec.PreviousCellRef, spec.AvoidCells = nil, nil, nil, nil
+	spec.Volumes, spec.Interfaces = nil, nil
+	return spec
+}
+
+func (s *state) instance(spec runtimev1alpha1.MachineInstanceSpec) *runtimev1alpha1.MachineInstance {
 	return &runtimev1alpha1.MachineInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.asg.Namespace, Name: s.name(s.record().Epoch), Labels: s.labels(), OwnerReferences: owner(s.asg)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.asg.Namespace, Name: s.name(spec.Epoch), Labels: s.labels(spec.Epoch), OwnerReferences: owner(s.asg)},
 		Spec:       spec,
-	}, nil
+	}
 }
 
 // grantFor is the grant of e for the execution x: the assignment's own, base,
@@ -89,7 +102,7 @@ func (s *state) grantFor(e entry, base *grant, x *runtimev1alpha1.MachineInstanc
 	labels := maps.Clone(base.GetLabels())
 	delete(labels, runtimev1alpha1.LabelCentralUID) // this one is no copy of central's
 	delete(labels, runtimev1alpha1.LabelHost)
-	maps.Copy(labels, s.labels())
+	maps.Copy(labels, s.labels(s.record().Epoch))
 	o := metav1.ObjectMeta{Namespace: x.Namespace, Name: s.rename(base.GetName()), Labels: labels, OwnerReferences: owner(x),
 		Finalizers: []string{base.finalizer, runtimev1alpha1.FinalizerDelegation}}
 	ref := &runtimev1alpha1.GrantAssignmentReference{Name: s.asg.Name, UID: s.uid(), GrantUID: base.centralUID()}
@@ -114,7 +127,7 @@ func (s *state) grantFor(e entry, base *grant, x *runtimev1alpha1.MachineInstanc
 func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
 	e := s.record()
 	f := &runtimev1alpha1.Fence{
-		ObjectMeta: metav1.ObjectMeta{Namespace: s.asg.Namespace, Name: s.name(e.Epoch), Labels: s.labels(), OwnerReferences: owner(s.asg),
+		ObjectMeta: metav1.ObjectMeta{Namespace: s.asg.Namespace, Name: s.name(e.Epoch), Labels: s.labels(e.Epoch), OwnerReferences: owner(s.asg),
 			Finalizers: []string{lifecycle.FinalizerRelease}},
 		Spec: runtimev1alpha1.FenceSpec{
 			MachineRef:    s.asg.Spec.MachineRef,

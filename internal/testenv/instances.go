@@ -134,6 +134,9 @@ func hostRef(r runtimev1alpha1.HostReference) *runtimeac.HostReferenceApplyConfi
 // withoutUngranted takes the interfaces whose grant copies do not exist out
 // of the unbound instance inst, and returns them.
 func withoutUngranted(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance) ([]runtimev1alpha1.InstanceInterface, error) {
+	if inst.Spec.Reservation != nil {
+		return nil, nil // it has no grants, and says what it asks for
+	}
 	var later []runtimev1alpha1.InstanceInterface
 	err := retry(ctx, func(ctx context.Context) error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {

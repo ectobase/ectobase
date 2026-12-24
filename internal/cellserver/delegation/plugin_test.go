@@ -524,6 +524,65 @@ func TestExecutionCreate(t *testing.T) {
 	expect(t, "it becomes a copy", judge(runningWorld(at(1)), execution(), labelled), "no copy of a central one")
 }
 
+// reserved is execution web.e7, which only holds a place on host b while web.e6 runs.
+func reserved() *runtimeapi.MachineInstance {
+	x := execution()
+	x.Name, x.UID, x.Labels, x.Spec.Epoch = "web.e7", "r-uid", labels("7"), 7
+	x.Spec.Interfaces[0].AttachmentName, x.Spec.Volumes[0].AttachmentName = "web.e7.eth0", "web.e7.disk"
+	x.Spec.Reservation = &runtimeapi.InstanceReservation{Interfaces: []runtimeapi.ReservedInterface{{Name: "eth0"}}, Volumes: []runtimeapi.ReservedVolume{{Name: "disk"}}}
+	return x
+}
+
+// TestReservedExecution: an execution holds a place only for the epoch after the
+// current one, while that one may still be left by a move. It is created and placed
+// without a grant, and gets one only once its epoch is the current one.
+func TestReservedExecution(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change  func(w *world, x *runtimeapi.MachineInstance)
+		refusal string
+	}{
+		"the next epoch":             {func(*world, *runtimeapi.MachineInstance) {}, ""},
+		"without any grant":          {func(w *world, _ *runtimeapi.MachineInstance) { w.volumes, w.networks = nil, nil }, ""},
+		"the current epoch":          {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(2) }, "not the one after the current"},
+		"an epoch that is over":      {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(3) }, "not the one after the current"},
+		"the epoch after the next":   {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(0) }, "not the one after the current"},
+		"before the first execution": {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = nil }, "not the one after the current"},
+		"past the range":             {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Spec.Delegation.UpToEpoch = 6 }, "not in the range"},
+		"the current one is frozen":  {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = frozen(1) }, "is frozen"},
+		"the current one is released": {func(w *world, _ *runtimeapi.MachineInstance) {
+			w.instances["web.e5"].Status.Execution = released(1)
+		}, "released"},
+		"while it is revoked": {func(w *world, _ *runtimeapi.MachineInstance) {
+			w.instances["web.e5"].Status.Delegation.Phase = "Revoking"
+		}, "not Active"},
+		"the assignment is being deleted": {func(w *world, _ *runtimeapi.MachineInstance) { deleted(w.instances["web.e5"]) }, "being deleted"},
+	} {
+		w, x := runningWorld(at(1)), reserved()
+		tt.change(w, x)
+		expect(t, "created for "+name, judge(w, nil, x), tt.refusal)
+		switch err := w.plugin().Evidence(context.Background(), x); {
+		case tt.refusal == "" && err != nil, tt.refusal != "" && (err == nil || !strings.Contains(err.Error(), tt.refusal)):
+			t.Errorf("placed for %s: %v, want a refusal with %q", name, err, tt.refusal)
+		}
+	}
+
+	freed := reserved()
+	freed.Spec.Reservation = nil
+	expect(t, "it gives its reservation up early", judge(runningWorld(at(1)), reserved(), freed), "not the current execution")
+	expect(t, "it gives its reservation up while the epoch before is released", judge(runningWorld(released(1)), reserved(), freed), "not the current execution")
+	expect(t, "it gives its reservation up in time", judge(runningWorld(at(2)), reserved(), freed), "")
+	expect(t, "it gives its reservation up when its epoch is over already", judge(runningWorld(frozen(2)), reserved(), freed), "is frozen")
+
+	g := volume()
+	g.Name, g.OwnerReferences, g.Labels[runtimev1alpha1.LabelEpoch] = "web.e7.disk", controlledBy("web.e7", "r-uid"), "7"
+	g.Spec.InstanceName, g.Spec.InstanceUID, g.Spec.Epoch = "web.e7", "r-uid", 9
+	w := runningWorld(at(2))
+	w.instances["web.e7"] = reserved()
+	expect(t, "a grant while it only holds a place", judge(w, nil, g), "only holds a place yet")
+	w.instances["web.e7"] = freed
+	expect(t, "a grant after that", judge(w, nil, g), "")
+}
+
 func TestGrantCreate(t *testing.T) {
 	type vol = runtimeapi.VolumeAttachment
 	for name, tt := range map[string]struct {

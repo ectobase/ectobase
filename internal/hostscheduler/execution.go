@@ -71,14 +71,16 @@ func uncached[V, T any, P interface {
 	}
 }
 
-// currentExecution is the request for the execution an assignment's copy
-// records as its current one: a change of the copy (its phase, the record)
-// decides whether that is placed.
-func currentExecution(_ context.Context, obj client.Object) []reconcile.Request {
+// placedExecutions are the requests for the execution an assignment's copy
+// records as its current one, and for the one after it, which may hold a place already: a change of the copy (its phase, the record)
+// decides whether they are placed.
+func placedExecutions(_ context.Context, obj client.Object) []reconcile.Request {
 	asg, ok := obj.(*runtimev1alpha1.MachineInstance)
 	if !ok || asg.Status.Execution == nil {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: asg.Namespace,
-		Name: fmt.Sprintf("%s.e%d", asg.Spec.MachineRef.Name, asg.Status.Execution.Epoch)}}}
+	at := func(epoch int64) reconcile.Request {
+		return reconcile.Request{NamespacedName: types.NamespacedName{Namespace: asg.Namespace, Name: fmt.Sprintf("%s.e%d", asg.Spec.MachineRef.Name, epoch)}}
+	}
+	return []reconcile.Request{at(asg.Status.Execution.Epoch), at(asg.Status.Execution.Epoch + 1)}
 }

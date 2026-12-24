@@ -101,14 +101,17 @@ func onlyFinalizer(old, cur metav1.Object, finalizer string, want metav1.Object)
 
 // managerExecution: an execution follows its assignment in what a running
 // instance may change: whether it runs, and which disks and interfaces it
-// has. Never its binding.
+// has. One that held a place loses its reservation. Never its binding.
 func managerExecution(old, cur *runtimeapi.MachineInstance) error {
 	want := old.DeepCopy()
 	want.Spec.Power, want.Spec.Interfaces, want.Spec.Volumes = cur.Spec.Power, cur.Spec.Interfaces, cur.Spec.Volumes
-	if err := same(want, cur, managerName+" changes only an execution's power, interfaces and volumes"); err != nil {
+	if cur.Spec.Reservation == nil {
+		want.Spec.Reservation = nil
+	}
+	if err := same(want, cur, managerName+" changes only an execution's power, interfaces and volumes, and removes its reservation"); err != nil {
 		return err
 	}
-	return ownership(managerName, old, cur, fieldPaths("spec", []string{"power", "interfaces", "volumes"}))
+	return ownership(managerName, old, cur, fieldPaths("spec", []string{"power", "interfaces", "volumes", "reservation"}))
 }
 
 // managerGrant: on a grant of an execution, its hostBinding, and the end of an

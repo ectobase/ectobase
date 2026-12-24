@@ -75,6 +75,8 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		case runtimeapi.RoleExecution:
 			if err = notCentrals(cur); err == nil && old == nil {
 				err = p.executionCreate(ctx, cur)
+			} else if err == nil {
+				err = p.executionUpdate(ctx, old, cur)
 			}
 		}
 	case *runtimeapi.NetworkAttachment:
@@ -174,8 +176,41 @@ func running(asg *runtimeapi.MachineInstance, epoch int64) error {
 	return nil
 }
 
+// movable: epoch is the one after asg's current execution, and the cell may move its
+// Machine there. An execution that only holds a place (spec.reservation) is made for
+// it before the current one is over.
+func movable(asg *runtimeapi.MachineInstance, epoch int64) error {
+	e := asg.Status.Execution
+	switch d := asg.Status.Delegation; {
+	case e == nil || epoch != e.Epoch+1:
+		return fmt.Errorf("epoch %d is not the one after the current execution of the assignment %s: only that one is reserved for", epoch, asg.Name)
+	case asg.Spec.Delegation == nil || epoch > asg.Spec.Delegation.UpToEpoch:
+		return fmt.Errorf("epoch %d is not in the range of the assignment %s", epoch, asg.Name)
+	case !asg.DeletionTimestamp.IsZero():
+		return fmt.Errorf("the assignment %s is being deleted", asg.Name)
+	case d == nil || d.Phase != runtimeapi.DelegationPhaseActive:
+		return fmt.Errorf("the delegation of the assignment %s is not Active", asg.Name)
+	}
+	return running(asg, e.Epoch)
+}
+
+// executionUpdate: an execution that only holds a place gets its grants, and with them
+// its host's work, once its epoch is the current one and never before: until
+// then the execution of the epoch below may write.
+func (p *Plugin) executionUpdate(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
+	if old.Spec.Reservation == nil || cur.Spec.Reservation != nil {
+		return nil
+	}
+	asg, err := p.assignmentOf(ctx, cur.Namespace, *cur.Spec.AssignmentRef)
+	if err != nil {
+		return err
+	}
+	return running(asg, cur.Spec.Epoch)
+}
+
 // executionCreate: an execution is the current epoch of an assignment, and
-// starts from nothing: unbound (allocadmission) and without a status. It may
+// starts from nothing: unbound (allocadmission) and without a status. One that
+// only holds a place yet is of the epoch after it (movable). It may
 // be made again under its name while the delegation is being revoked: it is
 // not placed then (Evidence).
 func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineInstance) error {
@@ -183,7 +218,11 @@ func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineIns
 	if err != nil {
 		return err
 	}
-	if err := running(asg, cur.Spec.Epoch); err != nil {
+	may := running
+	if cur.Spec.Reservation != nil {
+		may = movable
+	}
+	if err := may(asg, cur.Spec.Epoch); err != nil {
 		return err
 	}
 	switch {
@@ -206,6 +245,8 @@ func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineIns
 // read live, is the one the execution names, is not being deleted and is
 // Active, and the execution is its current one, neither released nor frozen; every grant is
 // Ready, at the epoch the record has for it. An assignment is never placed.
+// An execution that only holds a place is placed for the epoch after the current one,
+// without a grant (movable).
 //
 // A release, a freeze or a revocation may commit right after this answer. The
 // bound execution is then deleted, or gets nothing from its backends past the
@@ -224,6 +265,9 @@ func (p *Plugin) Evidence(ctx context.Context, inst *runtimeapi.MachineInstance)
 	asg, err := p.assignmentOf(ctx, inst.Namespace, *inst.Spec.AssignmentRef)
 	if err != nil {
 		return err
+	}
+	if inst.Spec.Reservation != nil {
+		return movable(asg, inst.Spec.Epoch)
 	}
 	if !asg.DeletionTimestamp.IsZero() {
 		return fmt.Errorf("the assignment %s is being deleted", asg.Name)

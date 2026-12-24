@@ -379,8 +379,10 @@ ends this wait:
 A delegated Machine ends its epochs in its cell by the same rules: a host that is
 alive lets go itself, and only a lost one is cut off. Its assignment says what it
 waits for in `LocalRecovery=False` (the reasons are in
-[deployment.md](deployment.md)). Three of them can stay:
+[deployment.md](deployment.md)). Four of them can stay:
 
+- **`NoPlaceInCell`**: the host is drained, and no other host of the cell takes the
+  Machine. Its VM is not touched. Make room in the cell, or end the drain.
 - **`Stopping`**: the guest on a drained host does not stop. Shut it down from
   inside, or end the drain: until the epoch is released, that powers the VM on
   again.

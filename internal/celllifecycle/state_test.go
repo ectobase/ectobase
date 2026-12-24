@@ -92,7 +92,11 @@ func reconciler(objs ...client.Object) *Reconciler {
 		panic(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
-		WithStatusSubresource(&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.Fence{}, &runtimev1alpha1.Host{}).Build()
+		WithStatusSubresource(&runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.Fence{}, &runtimev1alpha1.Host{}).
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, o ...client.CreateOption) error {
+			obj.SetCreationTimestamp(metav1.Now()) // as an API server does
+			return c.Create(ctx, obj, o...)
+		}}).Build()
 	return &Reconciler{Client: c, APIReader: c}
 }
 
@@ -569,46 +573,6 @@ func TestAVolumeIsBoundOnlyOnceItsHostHoldsIt(t *testing.T) {
 				t.Errorf("binding %+v, want one: %v", b, tc.want)
 			}
 		})
-	}
-}
-
-// A drain waits for its guest however long that takes, and counts only a stop
-// that its host reports of the power-off.
-func TestADrainWaitsForItsGuest(t *testing.T) {
-	asked := metav1.Condition{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonDrain,
-		LastTransitionTime: metav1.NewTime(time.Now().Add(-24 * time.Hour))}
-	for name, tc := range map[string]struct {
-		state runtimev1alpha1.InstanceState
-		of    int64
-		leave bool
-	}{
-		"running":                 {runtimev1alpha1.InstanceStateRunning, 2, false},
-		"stopped":                 {runtimev1alpha1.InstanceStateStopped, 2, true},
-		"stopped the time before": {runtimev1alpha1.InstanceStateStopped, 1, false},
-		"terminated":              {runtimev1alpha1.InstanceStateTerminated, 2, true},
-	} {
-		x := execution(6)
-		x.Generation, x.Spec.Power, x.Status.State = 2, runtimev1alpha1.PowerOff, tc.state
-		x.Status.Conditions = []metav1.Condition{asked, {Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, ObservedGeneration: tc.of}}
-		r := reconciler(assignment(6), base(), host(false))
-		s, err := r.read(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e5"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := r.drain(context.Background(), s, x)
-		if err != nil || !m.off || m.leave != tc.leave || !tc.leave && (m.why == nil || m.why.Reason != runtimev1alpha1.ReasonStopping) {
-			t.Errorf("%s: %+v, %v; want leave=%v", name, m, err, tc.leave)
-		}
-	}
-}
-
-// Two Machines of one drained host stop one after the other, also if the host took
-// another generation between their bindings.
-func TestADrainCountsAMoveOfAnotherGeneration(t *testing.T) {
-	o := execution(6)
-	o.Spec.Power, o.Spec.HostRef.Generation = runtimev1alpha1.PowerOff, "w"
-	if a := assignment(6); !moves(a, o, execution(6).Spec.HostRef) {
-		t.Error("a Machine that stops on the drained host is not counted")
 	}
 }
 

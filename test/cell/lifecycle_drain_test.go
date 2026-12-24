@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -134,6 +135,80 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 			},
 			func(ctx context.Context, _ *lab, m *labMachine, _ *labHost) { m.accept(ctx, m.disk) }),
 	)
+
+	It("leaves the VM running if no host has room, says so, and tries again", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 2)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		l.full, l.leader.NoFitTimeout = true, time.Nanosecond
+		l.drains(ctx, old, true)
+		l.until(ctx, "it says that there is no place", func() bool { return m.why(ctx) == runtimev1alpha1.ReasonNoPlaceInCell })
+		l.settle(ctx)
+		Expect(l.runs(m, 6)).To(Equal(old))
+		Expect(m.executions(ctx)).To(HaveLen(1), "nothing holds a place between two attempts")
+		c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		Expect(c.Message).To(And(ContainSubstring(old.name), ContainSubstring("no host has room")))
+
+		By("there being room")
+		l.full, l.leader.RetryDelay = false, time.Nanosecond
+		moved(ctx, l, m, old, 7)
+		Expect(m.why(ctx)).To(BeEmpty())
+	})
+
+	It("holds the place while the VM stops, and gives it up when that goes", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 2)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		old.stubborn = true
+		l.drains(ctx, old, true)
+		l.settle(ctx)
+		held := m.reserved(ctx)
+		Expect(held).NotTo(BeNil())
+		Expect(held.Spec.HostRef).NotTo(BeNil())
+		Expect(held.Spec.HostRef.Name).NotTo(Equal(old.name))
+		Expect(held.Finalizers).To(BeEmpty(), "no host has it")
+		for _, g := range m.volumeGrants(ctx) {
+			Expect(g.Spec.InstanceUID).NotTo(Equal(held.UID), "it has no grant")
+		}
+
+		By("the drain ending")
+		l.drains(ctx, old, false)
+		l.settle(ctx)
+		Expect(m.reserved(ctx)).To(BeNil())
+		old.stubborn = false
+		l.settle(ctx)
+		Expect(l.runs(m, 6)).To(Equal(old))
+		Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.8"))
+	})
+
+	It("goes elsewhere if the host of the place is lost, before the release and after it", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 4)
+		l.addHost(ctx) // so that two lost ones are not most
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		old.stubborn = true
+		l.drains(ctx, old, true)
+		l.settle(ctx)
+		on := func(x *runtimev1alpha1.MachineInstance) *labHost {
+			return l.hosts[slices.IndexFunc(l.hosts, func(h *labHost) bool { return h.uid == x.Spec.HostRef.UID })]
+		}
+		first := on(m.reserved(ctx))
+		l.leader.RetryDelay = time.Nanosecond
+		l.lose(ctx, first)
+		l.settle(ctx)
+		second := on(m.reserved(ctx))
+		Expect(second).NotTo(Equal(first))
+		Expect(l.vm(m, 6)).NotTo(BeNil())
+
+		l.late = func(_ string, obj client.Object) {
+			if a, ok := obj.(*runtimev1alpha1.MachineInstance); ok && a.Name == m.asg.Name && a.Status.Execution.Release != nil && !second.away {
+				l.lose(ctx, second)
+			}
+		}
+		old.stubborn = false
+		moved(ctx, l, m, old, 7)
+		Expect(l.runs(m, 7)).NotTo(Or(Equal(first), Equal(second)))
+	})
 
 	It("moves the Machines of a host one by one", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 1)
