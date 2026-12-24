@@ -330,6 +330,7 @@ func TestOnlyTheOriginalPluginReleasesItsAttachment(t *testing.T) {
 			root := volumeGrant("root", connected)
 			d := discover(t, dir, journal, boundInstance(withVolumes("root")), boundGrant(withFinalizer), root)
 			backend := fake.NewVolumePlugin()
+			backend.Signer = fake.NewCellCAs().Signer("cell-uid", testHost)
 			original := startVolumes(t, dir, "a.sock", "a.test", backend)
 			d.beatUntil(t, "a.test", serving("a.test"))
 			d.reconcileOK(t)
@@ -363,9 +364,6 @@ func TestOnlyTheOriginalPluginReleasesItsAttachment(t *testing.T) {
 			if applied, _ := d.volumeFinalizerApplied("web.root"); applied {
 				t.Fatal("web.root was let go although a.test still stages it")
 			}
-			if d.holderReleaseRecorded("web.root") {
-				t.Fatal("the holder's release is recorded although a.test answered no Unstage")
-			}
 			if got := d.readyReason(); got != runtimev1alpha1.ReasonPluginUnavailable || !strings.Contains(d.readyMessage(), "a.test") {
 				t.Fatalf("Ready %s %q, want PluginUnavailable naming a.test", got, d.readyMessage())
 			}
@@ -380,9 +378,7 @@ func TestOnlyTheOriginalPluginReleasesItsAttachment(t *testing.T) {
 			if applied, set := d.volumeFinalizerApplied("web.root"); !applied || set {
 				t.Fatalf("web.root's finalizer applied=%v set=%v, want it dropped", applied, set)
 			}
-			if !d.holderReleaseRecorded("web.root") {
-				t.Fatal("a.test answered Unstage, and the holder's release is not recorded")
-			}
+			d.wantSaid(t, "root", 1, flushed, true)
 		})
 	}
 }
@@ -406,7 +402,7 @@ func TestAReplacedPluginsSocketIsNoEvidenceOfARelease(t *testing.T) {
 	if n := replacement.made(unstageMethod); n != 0 {
 		t.Fatalf("%d Unstage calls to the replacement", n)
 	}
-	if applied, _ := d.volumeFinalizerApplied("web.root"); applied || d.holderReleaseRecorded("web.root") {
+	if applied, _ := d.volumeFinalizerApplied("web.root"); applied {
 		t.Fatal("web.root was let go although a.test answered no Unstage")
 	}
 }

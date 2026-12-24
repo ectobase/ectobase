@@ -60,14 +60,16 @@ func StageRequest(inst *runtimev1alpha1.MachineInstance, va *runtimev1alpha1.Vol
 	}, nil
 }
 
-// UnstageRequest releases what StageRequest staged: the same ids and epoch.
-// It needs no connection, so a copy whose context is gone is still released.
-func UnstageRequest(va *runtimev1alpha1.VolumeAttachment) (*volumepluginv1alpha1.UnstageRequest, error) {
+// UnstageRequest releases what StageRequest staged on host, or would have: the
+// same ids and epoch, and va's binding to host, if it shows one. It needs no
+// connection, so a copy whose context is gone is still released.
+func UnstageRequest(va *runtimev1alpha1.VolumeAttachment, host *corev1alpha1.HostIncarnation) (*volumepluginv1alpha1.UnstageRequest, error) {
 	attachment, volume, epoch, err := volumeGrantIDs(va)
 	if err != nil {
 		return nil, err
 	}
-	return &volumepluginv1alpha1.UnstageRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch}, nil
+	return &volumepluginv1alpha1.UnstageRequest{AttachmentId: attachment, VolumeId: volume, Epoch: epoch,
+		Host: host, BindingRevision: boundHere(va, host)}, nil
 }
 
 // PromoteVolumeRequest switches the staging of va, made as a live

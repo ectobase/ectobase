@@ -133,16 +133,16 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	if !inst.DeletionTimestamp.IsZero() {
-		if !controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerComputelet) {
-			return ctrl.Result{}, nil
+		if held, err := r.holds(ctx, inst); err != nil || !held {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.release(ctx, inst)
 	}
 	if Rejected(inst) {
 		// Its host cannot fit it: nothing is acquired again, and what was is
 		// released, until its host scheduler binds it elsewhere.
-		if !controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerComputelet) {
-			return ctrl.Result{}, nil
+		if held, err := r.holds(ctx, inst); err != nil || !held {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.release(ctx, inst)
 	}
@@ -187,6 +187,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		if err != nil {
 			return r.fail(ctx, inst, err)
 		}
+	}
+	if err := r.letGoMigrated(ctx, inst); err != nil {
+		return ctrl.Result{}, err
 	}
 	gone, err := r.releaseRemoved(ctx, inst)
 	if err != nil {
@@ -254,6 +257,9 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return res, r.setMigration(ctx, inst, report, Promoted(inst))
 	}
 	if err := r.setMigration(ctx, inst, report, Promoted(inst)); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.letGoMigrated(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
 	state := State(machine.GetState())
@@ -896,8 +902,8 @@ func (r *instanceReconciler) machineAbsent(ctx context.Context, inst *runtimev1a
 //     computelet's finalizer: an interface removed from the instance after it
 //     was attached, whose copy it no longer names (see removed)
 //  4. Unstage every volume grant copy of the instance that the computelet
-//     holds, through the plugin that staged it (see unstage), and drop its
-//     finalizer: with the machine gone, no disk is plugged any more
+//     holds, staged or not, and drop its finalizer with what the plugin said
+//     (see releaseVolume): with the machine gone, no disk is plugged any more
 //  5. drop the instance's own finalizer
 //
 // Cleanup verbs never fail on staleness, so release runs for a superseded
@@ -978,22 +984,21 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	if err := r.reader.List(ctx, vols, client.InNamespace(inst.Namespace), own); err != nil {
 		return fmt.Errorf("listing volume grant copies: %w", err)
 	}
+	host, err := r.incarnation(ctx)
+	if err != nil {
+		return err
+	}
 	var goneVolumes []string
+	var pending error
 	for i := range vols.Items {
 		if va := &vols.Items[i]; heldVolume(inst, va) {
-			unstaged, err := r.unstage(ctx, va)
-			if errors.Is(err, errPluginGone) {
+			err := r.releaseVolume(ctx, va, host)
+			switch {
+			case errors.Is(err, errPluginGone):
 				goneVolumes = append(goneVolumes, problem(err, errPluginGone))
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			// No holder takes a copy of an instance being deleted again (see
-			// releaseVolume); a rejected instance's copies go with it to its
-			// next host.
-			final := !inst.DeletionTimestamp.IsZero() || !va.DeletionTimestamp.IsZero()
-			if err := r.releaseVolume(ctx, va, unstaged && final); err != nil {
+			case errors.Is(err, errBindingPending):
+				pending = err
+			case err != nil:
 				return err
 			}
 		}
@@ -1011,6 +1016,11 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 	if gone = append(gone, goneVolumes...); len(gone) > 0 {
 		return fmt.Errorf("%w: %s", errPluginGone, pluginsMessage(gone))
 	}
+	if pending != nil {
+		// The copy changing enqueues the instance again.
+		log.Info("holding a volume grant copy", "reason", pending.Error())
+		return nil
+	}
 	r.terminated.forget(inst.UID)
 	return r.setFinalizer(ctx, inst, false)
 }
@@ -1019,7 +1029,7 @@ func (r *instanceReconciler) release(ctx context.Context, inst *runtimev1alpha1.
 // whose grant copy the computelet holds but that the instance no longer uses:
 // the copy is being deleted, or the instance no longer names it (see
 // removedVolume). The machine's DetachVolume runs first, then the
-// Unstage of the plugin that staged it (see unstage), and only once both succeeded (NotFound
+// Unstage of the plugin that staged it (see releaseVolume), and only once both succeeded (NotFound
 // counts as done) is the copy's finalizer dropped: until then the copy, and
 // through the broker the central grant and the Volume, stay held, so no
 // other machine can take the Volume while this one may still have the disk
@@ -1051,12 +1061,16 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 		return nil, nil
 	}
 
+	host, err := r.incarnation(ctx)
+	if err != nil {
+		return nil, err
+	}
 	ref, err := MachineRef(inst)
 	if errors.Is(err, ErrInvalid) {
 		// Without its ids, realize never called the host: no machine has
 		// the disk plugged.
 		for _, va := range gone {
-			if err := r.setFinalizer(ctx, va, false); err != nil {
+			if err := r.releaseVolume(ctx, va, host); err != nil && !errors.Is(err, errBindingPending) {
 				return nil, err
 			}
 		}
@@ -1101,19 +1115,29 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 				continue
 			}
 		}
-		unstaged, err := r.unstage(ctx, va)
-		if err != nil {
-			if held == nil || held.Reason != runtimev1alpha1.ReasonBootVolumeInUse {
-				held = detachFailed(err)
-			}
-			continue
+		err := r.releaseVolume(ctx, va, host)
+		if errors.Is(err, errBindingPending) {
+			continue // never staged: the copy changing enqueues the instance
 		}
-		// Only a copy being deleted is never taken again (see releaseVolume).
-		if err := r.releaseVolume(ctx, va, unstaged && !va.DeletionTimestamp.IsZero()); err != nil {
-			return nil, err
+		if err != nil && (held == nil || held.Reason != runtimev1alpha1.ReasonBootVolumeInUse) {
+			held = detachFailed(err)
 		}
 	}
 	return held, nil
+}
+
+// holds reports whether the computelet still holds inst, or, though it let go of
+// it already, a volume grant copy of it: the host scheduler's label, which puts
+// the hold on, may come late.
+func (r *instanceReconciler) holds(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (bool, error) {
+	if controllerutil.ContainsFinalizer(inst, runtimev1alpha1.FinalizerComputelet) {
+		return true, nil
+	}
+	vols := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, vols, client.InNamespace(inst.Namespace)); err != nil {
+		return false, fmt.Errorf("listing volume grant copies: %w", err)
+	}
+	return slices.ContainsFunc(vols.Items, func(va runtimev1alpha1.VolumeAttachment) bool { return heldVolume(inst, &va) }), nil
 }
 
 // heldVolume reports whether va is a volume grant copy of inst that the
@@ -1245,67 +1269,6 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 	return r.setFinalizer(ctx, na, false)
 }
 
-// unstage releases the staging of the volume grant copy va, once the
-// machine no longer uses its disk, through the plugin that staged it (see
-// Journal.StagedBy) and no other, whatever driver another claims. NotFound
-// counts as done. While that plugin is out, or is not known because the
-// journal is not usable, it is errPluginGone, and va stays held. A copy the
-// journal shows no open Stage of has nothing staged; nor has one whose ids
-// are missing (StageRequest refused it), which is logged and skipped, as
-// holding its finalizer would hold it forever.
-//
-// It reports whether the plugin that staged va answered its Unstage, now or
-// in an earlier pass that stopped before it dropped the finalizer
-// (Journal.Unstaged). Nothing else is evidence of the release.
-func (r *instanceReconciler) unstage(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
-	req, err := UnstageRequest(va)
-	switch {
-	case errors.Is(err, ErrInvalid):
-		ctrl.LoggerFrom(ctx).Info("unstaging nothing: the volume grant copy has no ids", "volume", va.Spec.Volume, "reason", err.Error())
-		return false, nil
-	case err != nil:
-		return false, err
-	}
-	plugin, staged, err := r.journal.StagedBy(req.GetAttachmentId())
-	if err != nil {
-		return false, fmt.Errorf("%w: volume %s: %w", errPluginGone, va.Spec.Volume, err)
-	}
-	if !staged {
-		return r.journal.Unstaged(req.GetAttachmentId()), nil
-	}
-	p, err := r.eps.VolumePlugin(plugin)
-	if err != nil {
-		return false, fmt.Errorf("%w: volume %s was staged through volume plugin %q, and is only ever unstaged through it (%w): restore the plugin's socket on host %s, or remove the finalizer %s from grant copy %s by hand to forget the attachment",
-			errPluginGone, va.Spec.Volume, plugin, err, r.host, runtimev1alpha1.FinalizerComputelet, va.Name)
-	}
-	if _, err := eriCall(ctx, r, p.Endpoint, p.client.Unstage, req); ignoreERINotFound(err) != nil {
-		return false, fmt.Errorf("unstaging volume %s: %w", va.Spec.Volume, err)
-	}
-	return true, nil
-}
-
-// releaseVolume drops the computelet's finalizer from the volume grant copy
-// va. With unstaged, the host deleted the machine or unplugged the disk and
-// the plugin that staged it answered Unstage, and va is a copy no holder
-// takes again (its instance, or va itself, is being deleted): the same write
-// then records that its holder released it (AnnotationHolderReleased), which
-// the broker carries to the central grant and the volume provider to its
-// Unpublish (holder_released). Every other release drops the finalizer
-// alone, as the forced release of a lost host's copies does.
-func (r *instanceReconciler) releaseVolume(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, unstaged bool) error {
-	if !unstaged {
-		return r.setFinalizer(ctx, va, false)
-	}
-	if !controllerutil.ContainsFinalizer(va, runtimev1alpha1.FinalizerComputelet) {
-		return nil
-	}
-	if err := applyutil.DropFinalizer(ctx, r.Client, r.reader, va, runtimev1alpha1.FinalizerComputelet,
-		applyutil.WithAnnotation(runtimev1alpha1.AnnotationHolderReleased, "true")); err != nil {
-		return fmt.Errorf("releasing the volume grant copy %s: %w", va.Name, err)
-	}
-	return nil
-}
-
 // grants loads the grant copies inst names, by name. ready is false while
 // any is missing, being deleted or not Ready, or is a network copy of another
 // epoch, or a copy of either kind of another instance.
@@ -1352,11 +1315,20 @@ func readyAt(grant metav1.Object, phase runtimev1alpha1.GrantPhase, grantEpoch, 
 // volume's, taken from the Volume's counter in central, not the instance's,
 // so the copy is matched to inst by its instanceName instead, which names
 // inst at its epoch. A Machine re-created under its name reuses that name,
-// so the copy must also be owned by inst (see grantOf). A copy its holder
-// released for good (AnnotationHolderReleased) is never taken again.
+// so the copy must also be owned by inst (see grantOf). A copy that says that
+// the host of the binding it shows let go of it is never taken again there; a
+// source whose machine migrated away takes nothing, and only goes on to report.
 func volumeReadyFor(va *runtimev1alpha1.VolumeAttachment, inst *runtimev1alpha1.MachineInstance) bool {
 	return va.DeletionTimestamp.IsZero() && va.Status.Phase == runtimev1alpha1.GrantPhaseReady &&
-		va.Spec.InstanceName == inst.Name && grantOf(va, inst) && va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == ""
+		va.Spec.InstanceName == inst.Name && grantOf(va, inst) && (!releasedAt(va) || migratedSource(inst))
+}
+
+func releasedAt(va *runtimev1alpha1.VolumeAttachment) bool {
+	if a := va.Status.Authorization; a != nil && saidAt(va, a.BindingRevision) {
+		return true
+	}
+	b := va.Status.HostBinding
+	return b != nil && saidAt(va, b.Revision)
 }
 
 // grantOf reports whether the grant copy belongs to inst: an owner reference

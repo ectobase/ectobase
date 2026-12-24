@@ -1009,15 +1009,19 @@ func (j *Journal) StagedBy(attachment string) (plugin string, staged bool, err e
 	return "", false, nil
 }
 
-// Unstaged says whether the plugin that staged attachment answered its
-// Unstage OK: the evidence of a release whose Stage is closed. Only that
-// plugin is ever sent it (StagedBy). A later Stage would be open.
-func (j *Journal) Unstaged(attachment string) bool {
+// UnstagedBy is the plugin that answered attachment's Unstage OK, as long as
+// the journal remembers it, or "". It is the one that has the word on it: a
+// repeated Unstage goes there again.
+func (j *Journal) UnstagedBy(attachment string) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return len(j.select_(func(e *JournalEntry) bool {
+	answered := j.select_(func(e *JournalEntry) bool {
 		return e.Op == JournalUnstage && e.Key.Attachment == attachment && e.State == JournalCompleted
-	})) > 0
+	})
+	if len(answered) == 0 {
+		return ""
+	}
+	return answered[len(answered)-1].Key.Plugin
 }
 
 // select_ returns copies of the entries keep keeps, by ID. The caller

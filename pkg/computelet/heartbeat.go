@@ -206,6 +206,26 @@ func (e *endpoints) VolumePlugin(name string) (volumeConn, error) {
 	return p, nil
 }
 
+// VolumePlugins returns every volume plugin the host has. One that failed its
+// last check, or none at all, is an error.
+func (e *endpoints) VolumePlugins() ([]volumeConn, error) {
+	e.mu.RLock()
+	names := slices.Sorted(maps.Keys(e.volumes))
+	e.mu.RUnlock()
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%w: the host has no volume plugin", errPluginUnavailable)
+	}
+	all := make([]volumeConn, 0, len(names))
+	for _, name := range names {
+		p, err := e.VolumePlugin(name)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, p)
+	}
+	return all, nil
+}
+
 // VolumePluginFor returns the volume plugin a new attachment of driver is
 // staged through: the one plugin of the host that claims it, if it passed
 // its last check. A driver two plugins claim is errAmbiguousDriver.

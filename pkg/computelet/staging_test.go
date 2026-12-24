@@ -54,19 +54,25 @@ func TestStageRequest(t *testing.T) {
 
 func TestUnstageAndPromoteVolumeRequests(t *testing.T) {
 	va := volumeGrant("data", connected, func(va *runtimev1alpha1.VolumeAttachment) { va.Spec.Epoch = 3 })
-	unstage, err := UnstageRequest(va)
-	if err != nil || unstage.GetAttachmentId() != "cv-web-data" || unstage.GetVolumeId() != "vu-data" || unstage.GetEpoch() != 3 {
-		t.Fatalf("UnstageRequest = %v, %v; want cv-web-data, vu-data, epoch 3", unstage, err)
+	here := &corev1alpha1.HostIncarnation{Name: testHost, Uid: testHostUID}
+	unstage, err := UnstageRequest(va, here)
+	if err != nil || unstage.GetAttachmentId() != "cv-web-data" || unstage.GetVolumeId() != "vu-data" || unstage.GetEpoch() != 3 ||
+		unstage.GetBindingRevision() != 1 || unstage.GetHost().GetUid() != testHostUID {
+		t.Fatalf("UnstageRequest = %v, %v; want cv-web-data, vu-data, epoch 3, revision 1", unstage, err)
 	}
 	promote, err := PromoteVolumeRequest(va)
 	if err != nil || promote.GetAttachmentId() != "cv-web-data" || promote.GetVolumeId() != "vu-data" || promote.GetEpoch() != 3 {
 		t.Fatalf("PromoteVolumeRequest = %v, %v; want cv-web-data, vu-data, epoch 3", promote, err)
 	}
+	// Another incarnation's binding is not this host's.
+	if r, err := UnstageRequest(va, &corev1alpha1.HostIncarnation{Name: testHost, Uid: "another"}); err != nil || r.GetBindingRevision() != 0 {
+		t.Fatalf("UnstageRequest on another incarnation = %v, %v; want no revision", r, err)
+	}
 	// A copy's context is not needed to release it.
-	if _, err := UnstageRequest(volumeGrant("data")); err != nil {
+	if _, err := UnstageRequest(volumeGrant("data"), here); err != nil {
 		t.Fatalf("UnstageRequest of a copy without a context: %v", err)
 	}
-	if _, err := UnstageRequest(volumeGrant("data", withoutVolumeUID)); !errors.Is(err, ErrInvalid) {
+	if _, err := UnstageRequest(volumeGrant("data", withoutVolumeUID), here); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("UnstageRequest without a volume UID: %v, want ErrInvalid", err)
 	}
 	if _, err := PromoteVolumeRequest(volumeGrant("data", withoutVolumeUID)); !errors.Is(err, ErrInvalid) {

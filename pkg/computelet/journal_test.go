@@ -795,10 +795,10 @@ func TestJournalCrashPoints(t *testing.T) {
 	}
 }
 
-// TestUnstagedIsThePluginsAnswer: only an Unstage answered OK is evidence
+// TestUnstagedByIsThePluginsAnswer: only an Unstage answered OK is evidence
 // that the plugin released the attachment. An operator who resolves its
 // uncertain Stage as absent closes it, and proves nothing of the plugin.
-func TestUnstagedIsThePluginsAnswer(t *testing.T) {
+func TestUnstagedByIsThePluginsAnswer(t *testing.T) {
 	key := JournalKey{Kind: AttachmentVolume, Attachment: "cv-1", Name: "vu-1", Epoch: 1, Plugin: "a.test"}
 	call := func(j *Journal, op JournalOp, state JournalState) uint64 {
 		t.Helper()
@@ -826,13 +826,13 @@ func TestUnstagedIsThePluginsAnswer(t *testing.T) {
 	if _, staged, err := j.StagedBy("cv-1"); staged || err != nil {
 		t.Fatalf("staged %v (%v) after the operator resolved it as absent", staged, err)
 	}
-	if j.Unstaged("cv-1") {
+	if j.UnstagedBy("cv-1") != "" {
 		t.Fatal("an Unstage that failed counts as the plugin's release")
 	}
 
 	call(j, JournalStage, JournalCompleted)
 	call(j, JournalUnstage, JournalCompleted)
-	if !j.Unstaged("cv-1") || j.Unstaged("cv-2") {
-		t.Fatalf("Unstaged cv-1 %v, cv-2 %v; want only cv-1", j.Unstaged("cv-1"), j.Unstaged("cv-2"))
+	if a, b := j.UnstagedBy("cv-1"), j.UnstagedBy("cv-2"); a != "a.test" || b != "" {
+		t.Fatalf("cv-1 was unstaged by %q, cv-2 by %q; want only cv-1, by a.test", a, b)
 	}
 }

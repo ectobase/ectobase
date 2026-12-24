@@ -5,6 +5,7 @@ package computelet
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,6 +38,7 @@ import (
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/cellauthority"
 )
 
@@ -177,12 +179,12 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 				case *runtimev1alpha1.NetworkAttachment:
 					return apply(runtimeac.NetworkAttachment(o.Name, o.Namespace))
 				case *runtimev1alpha1.VolumeAttachment:
-					// A holder's release records itself in the same patch.
-					ac := runtimeac.VolumeAttachment(o.Name, o.Namespace)
-					if raw, err := patch.Data(obj); err == nil && strings.Contains(string(raw), "holder-released") {
-						ac.WithAnnotations(map[string]string{runtimev1alpha1.AnnotationHolderReleased: "true"})
+					// What the host says of its release goes with it, in the same patch.
+					raw, err := patch.Data(obj)
+					if err != nil {
+						return err
 					}
-					return apply(ac)
+					return apply(volumePatch(raw, o))
 				default:
 					return fmt.Errorf("unexpected patch of %T", obj)
 				}
@@ -588,6 +590,21 @@ func withVolumes(volumes ...string) func(*runtimev1alpha1.MachineInstance) {
 	}
 }
 
+// says makes the copy carry signed as its host's word at revision.
+func says(t *testing.T, revision int64, signed *corev1alpha1.SignedStatement) func(*runtimev1alpha1.VolumeAttachment) {
+	t.Helper()
+	text, err := statement.Encode(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(va *runtimev1alpha1.VolumeAttachment) {
+		if va.Annotations == nil {
+			va.Annotations = map[string]string{}
+		}
+		va.Annotations[runtimev1alpha1.ReleaseStatementKey(revision)] = text
+	}
+}
+
 func terminatingVolume(va *runtimev1alpha1.VolumeAttachment) {
 	va.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 }
@@ -923,18 +940,70 @@ func handedOver() []metav1.Condition {
 	return []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady}}
 }
 
-// holderReleaseRecorded reports whether the last finalizer drop of the
-// volume grant copy name recorded the holder's release (see
-// releaseVolume).
-func (h *harness) holderReleaseRecorded(name string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	recorded := false
-	for _, obj := range h.applied {
-		if va, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && va.Name != nil && *va.Name == name &&
-			!slices.Contains(va.Finalizers, runtimev1alpha1.FinalizerComputelet) {
-			recorded = va.Annotations[runtimev1alpha1.AnnotationHolderReleased] == "true"
+// volumePatch is patch raw of the volume grant copy va as an apply: its
+// finalizer stays if the patch does not remove it, and its annotations are those
+// the patch adds; one it removes is "".
+func volumePatch(raw []byte, va *runtimev1alpha1.VolumeAttachment) *runtimeac.VolumeAttachmentApplyConfiguration {
+	var ops []struct {
+		Op, Path string
+		Value    json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &ops); err != nil {
+		panic(err)
+	}
+	ac := runtimeac.VolumeAttachment(va.Name, va.Namespace)
+	drops := false
+	for _, op := range ops {
+		key, one := strings.CutPrefix(op.Path, "/metadata/annotations/")
+		key = strings.ReplaceAll(key, "~1", "/")
+		switch {
+		case op.Op == "remove" && strings.HasPrefix(op.Path, "/metadata/finalizers/"):
+			drops = true
+		case op.Op == "remove" && one:
+			ac.WithAnnotations(map[string]string{key: ""})
+		case op.Op == "add":
+			added := map[string]string{}
+			if one {
+				var value string
+				if err := json.Unmarshal(op.Value, &value); err != nil {
+					panic(err)
+				}
+				added[key] = value
+			} else if err := json.Unmarshal(op.Value, &added); err != nil {
+				panic(err)
+			}
+			ac.WithAnnotations(added)
 		}
 	}
-	return recorded
+	if !drops {
+		ac.WithFinalizers(runtimev1alpha1.FinalizerComputelet)
+	}
+	return ac
+}
+
+// said is what the host said of the volume grant copy name about binding
+// revision, in the last patch of it, or nil; dropped, whether that patch dropped
+// its finalizer.
+func (h *harness) said(t *testing.T, name string, revision int64) (st *corev1alpha1.ReleaseStatement, dropped bool) {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, obj := range h.applied {
+		va, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration)
+		if !ok || va.Name == nil || *va.Name != name {
+			continue
+		}
+		st, dropped = nil, !slices.Contains(va.Finalizers, runtimev1alpha1.FinalizerComputelet)
+		if text := va.Annotations[runtimev1alpha1.ReleaseStatementKey(revision)]; text != "" {
+			signed, err := statement.Decode(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st = &corev1alpha1.ReleaseStatement{}
+			if err := proto.Unmarshal(signed.GetStatement(), st); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return st, dropped
 }

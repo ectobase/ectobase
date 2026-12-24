@@ -347,8 +347,8 @@ func TestAnExecutionIsReleasedUnderItsIDs(t *testing.T) {
 	if r := h.calls.lastRequest(unstageMethod).(*volumepluginv1alpha1.UnstageRequest); r.GetAttachmentId() != "g-root.8" || r.GetEpoch() != 8 {
 		t.Errorf("Unstage %v", r)
 	}
-	if !gone.holderReleaseRecorded("web.root") {
-		t.Error("the release of the volume is not recorded on its grant")
+	if _, dropped := gone.said(t, "web.root", 1); !dropped {
+		t.Error("the volume's grant is still held")
 	}
 	h.expectEmpty(t)
 }
