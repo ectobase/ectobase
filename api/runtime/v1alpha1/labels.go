@@ -50,24 +50,6 @@ const FinalizerBroker = "runtime.ectobase.dev/broker"
 // use any more, and is removed.
 const AnnotationReleaseStatement = "runtime.ectobase.dev/release-statement."
 
-// AnnotationHolderReleased ("true") records that the cell that held a
-// volume grant confirmed its teardown (live-migration plan, LM5).
-//
-// On a cell volume grant copy, its computelet sets it in the same write
-// that drops its finalizer, and only after its host deleted the machine
-// (or unplugged the disk) and its VolumePlugin answered Unstage, for a
-// copy no holder may take again (its instance is being deleted, or it is
-// itself). No other writer sets it: the forced release of a lost host's
-// copies drops the finalizer alone.
-//
-// On a central VolumeAttachment being deleted, the broker sets it from its
-// copy before it drops FinalizerBroker, never afterwards. The volume
-// provider then unpublishes with holder_released. Central never sets it:
-// when the lifecycle controller drops the broker's hold in the cell's
-// place (a Fence, a lost target), the grant carries it only if the cell
-// had confirmed already. Once set it is never removed.
-const AnnotationHolderReleased = "runtime.ectobase.dev/holder-released"
-
 // AnnotationHostExclusionConfirmed, on a Fence with hostExclusionRequired, is
 // an operator's word that the lost host cannot write or send any more (it is
 // off, was rebooted, or is disconnected); its value says on what evidence. Of
