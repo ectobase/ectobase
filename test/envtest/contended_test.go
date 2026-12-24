@@ -30,6 +30,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
@@ -819,6 +820,10 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 				removal.release()
 				c := meta.FindStatusCondition(instance(ctx, Default, "a").Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 				Expect(c == nil || c.Reason != runtimev1alpha1.ReasonReservationVoided).To(BeTrue(), "a bound copy is never voided: %v", c)
+
+				By("B: the entry stays while a is held for the old incarnation, which the hostwatch ends")
+				Consistently(heldOn).WithTimeout(time.Second).Should(Succeed())
+				Expect(applyutil.DropFinalizer(ctx, admin, admin, instance(ctx, Default, "a"), runtimev1alpha1.FinalizerComputelet)).To(Succeed())
 			}
 			Eventually(func(g Gomega) {
 				rec := &runtimev1alpha1.HostAllocation{}

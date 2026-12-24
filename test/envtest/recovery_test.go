@@ -245,7 +245,7 @@ func deleteVolume(vol *storagev1alpha1.Volume) {
 // expectFenced checks that the Fence name is Complete, for reason, every
 // enforcer it names having reported Enforced, and that it fences exactly
 // hostAddresses: a lost host's storage addresses, and none for a Fence of a
-// live host (Manual, Migration).
+// live host (Manual).
 func expectFenced(namespace, name string, reason runtimev1alpha1.FenceReason, hostAddresses []string, enforcers ...string) {
 	f := &runtimev1alpha1.Fence{}
 	Expect(central.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, f)).To(Succeed())
@@ -415,7 +415,7 @@ var _ = Describe("recovery", func() {
 		return c.Reason
 	}
 
-	It("recovers a Machine whose VM terminated at its next epoch, fenced without its live host's addresses", func() {
+	It("recovers a Machine whose VM terminated at its next epoch, once its live host let go, with no Fence", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "dead", "small", vol, goldenOnly), 1)
 		expectRoute(m, 1)
@@ -427,13 +427,11 @@ var _ = Describe("recovery", func() {
 		By("the Machine's VM dying on its host, which stays alive")
 		terminate(deadHost, m)
 
-		// The Fence's reason is the request's, as the broker reflected it: the
-		// central instance of epoch 1 is pruned at once after the advance.
 		m = waitRunning(m, 2)
-		expectFenced(ns.Name, "dead.e1", runtimev1alpha1.FenceReasonTerminated, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectReleased(m, 1, 2)
+		expectNothingFenced(m, vol, 2)
 		expectRoute(m, 2)
 		Expect(fencedRoute()).To(Succeed())
-		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(BeEmpty(), "a live host's addresses are never fenced")
 		Eventually(recoveryReason).WithArguments(m).Should(Equal(computev1alpha1.ReasonRecovered))
 		Eventually(func(g Gomega) {
 			resp, err := deadHost.machines.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
@@ -449,7 +447,7 @@ var _ = Describe("recovery", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 
-	It("moves a Machine whose host rebinds its interface to its next epoch, fenced without the live host's addresses, on a new route", func() {
+	It("moves a Machine whose host rebinds its interface to its next epoch, once the live host let go, with no Fence, on a new route", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "rebind", "small", vol, goldenOnly), 1)
 		expectRoute(m, 1)
@@ -464,12 +462,9 @@ var _ = Describe("recovery", func() {
 		Expect(host.network.Rebind(string(grant.UID), []byte("rebound"))).To(BeTrue())
 
 		m = waitRunning(m, 2)
-		expectFenced(ns.Name, "rebind.e1", runtimev1alpha1.FenceReasonBindingChanged, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		Expect(network.Fenced()).To(ContainElement(SatisfyAll(
-			HaveField("Subject.MachineId", string(m.UID)), HaveField("Subject.Interface", "eth0"),
-			HaveField("UpToEpoch", int64(1)), HaveField("Reason", string(runtimev1alpha1.FenceReasonBindingChanged)),
-			HaveField("HostAddresses", BeEmpty()),
-		)), "the network backend fenced the rebound epoch's interface, at no address: its host is alive")
+		expectReleased(m, 1, 2)
+		expectNothingFenced(m, vol, 2)
+		Expect(network.Fenced()).NotTo(ContainElement(HaveField("Subject.MachineId", string(m.UID))), "the network backend was asked to fence nothing of the Machine")
 		expectRoute(m, 2)
 		route, _ := routeOf(m)
 		Expect(route.Binding).NotTo(Equal("rebound"), "the new epoch is committed on its own binding")
@@ -482,7 +477,7 @@ var _ = Describe("recovery", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 
-	It("fences a Machine whose VM terminated and holds it under Wait, until the operator recovers it", func() {
+	It("holds a Machine whose VM terminated under Wait, with no Fence, until the operator recovers it", func() {
 		class := &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "careful-golden"},
 			Spec: computev1alpha1.MachineClassSpec{
@@ -498,11 +493,11 @@ var _ = Describe("recovery", func() {
 
 		terminate(hostNamed(hosts, m.Status.Host), m)
 		Eventually(recoveryReason).WithArguments(m).WithTimeout(recoveryTimeout).Should(Equal(computev1alpha1.ReasonAwaitingOperator))
-		expectFenced(ns.Name, "held.e1", runtimev1alpha1.FenceReasonTerminated, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Consistently(func(g Gomega) {
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			g.Expect(got.Status.Epoch).To(Equal(int64(1)), "Wait holds the fenced epoch")
+			g.Expect(got.Status.Epoch).To(Equal(int64(1)), "Wait holds the epoch")
+			g.Expect(central.Get(ctx, key("held.e1"), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "nothing is fenced while the operator is awaited")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 
 		By("annotating the Machine as an operator")
@@ -512,6 +507,7 @@ var _ = Describe("recovery", func() {
 			g.Expect(central.Update(ctx, m)).To(Succeed())
 		}).Should(Succeed())
 		m = waitRunning(m, 2)
+		expectFenced(ns.Name, "held.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(violation()).NotTo(HaveOccurred())
 
 		releaseMachine(m, 2, golden, hosts)
@@ -534,10 +530,9 @@ var _ = Describe("recovery", func() {
 		annotateMigrate(m, 1, nil)
 
 		m = waitRunning(m, 2)
-		f := &runtimev1alpha1.Fence{}
-		Expect(central.Get(ctx, key("race.e1"), f)).To(Succeed())
-		Expect(f.Spec.Reason).To(BeElementOf(runtimev1alpha1.FenceReasonMigration, runtimev1alpha1.FenceReasonTerminated),
-			"an offline migration of the dead VM, or its recovery")
+		// An offline migration of the dead VM, or its recovery: both release it.
+		expectReleased(m, 1, 2)
+		expectNothingFenced(m, vol, 2)
 		got := &computev1alpha1.Machine{}
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		if st := got.Status.Migration; st != nil {

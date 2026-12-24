@@ -83,6 +83,7 @@ var _ = Describe("migration rollback after the hand-off", func() {
 
 		annotateMigrate(m, 1, live)
 		m = waitMigrated(m, 2)
+		expectNothingFenced(m, vol, 2)
 		Expect(m.Status.Host).To(Equal(target.name))
 		Eventually(func(g Gomega) {
 			running, err := runningCopies(m, hosts)

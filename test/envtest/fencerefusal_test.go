@@ -60,9 +60,8 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 	// expectRefused waits until the Fence name of m's epoch 1, for reason,
 	// shows the volume enforcer Failed, then checks for refusalHold that it
 	// never turns Complete, that m stays at epoch 1 with no epoch-2 Volume
-	// holder, and that progress (Recovery, or Migration for a migration's
-	// Fence) shows the epoch fencing with the failure.
-	expectRefused := func(m *computev1alpha1.Machine, name string, reason runtimev1alpha1.FenceReason, progress string) {
+	// holder, and that Recovery shows the epoch fencing with the failure.
+	expectRefused := func(m *computev1alpha1.Machine, name string, reason runtimev1alpha1.FenceReason) {
 		Eventually(func(g Gomega) {
 			f := &runtimev1alpha1.Fence{}
 			g.Expect(central.Get(ctx, key(name), f)).To(Succeed())
@@ -83,14 +82,10 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 			g.Expect(got.Status.Epoch).To(Equal(int64(1)), "central does not advance past a refused Fence")
 			err := central.Get(ctx, key(m.Name+".e2.data"), &runtimev1alpha1.VolumeAttachment{})
 			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no next holder of the Volume: %v", err)
-			c := meta.FindStatusCondition(got.Status.Conditions, progress)
+			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionRecovery)
 			g.Expect(c).NotTo(BeNil())
-			if progress == computev1alpha1.ConditionRecovery {
-				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
-				g.Expect(c.Message).To(HavePrefix(failure))
-			} else {
-				g.Expect(c.Message).To(ContainSubstring(failure))
-			}
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
+			g.Expect(c.Message).To(HavePrefix(failure))
 		}).WithTimeout(refusalHold).Should(Succeed())
 	}
 
@@ -109,7 +104,7 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 				lostHost.returnToService()
 			}
 		})
-		expectRefused(m, "lost.e1", runtimev1alpha1.FenceReasonHostLost, computev1alpha1.ConditionRecovery)
+		expectRefused(m, "lost.e1", runtimev1alpha1.FenceReasonHostLost)
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(BeEmpty(), "the refusing backend fenced nothing")
 
 		By("the backend fencing again: the same Fence completes and the Machine moves")
@@ -162,7 +157,7 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
 			g.Expect(central.Update(ctx, m)).To(Succeed())
 		}).Should(Succeed())
-		expectRefused(m, "man.e1", runtimev1alpha1.FenceReasonManual, computev1alpha1.ConditionRecovery)
+		expectRefused(m, "man.e1", runtimev1alpha1.FenceReasonManual)
 
 		By("the backend fencing again: the same Fence completes and the Machine moves")
 		lift()
@@ -177,30 +172,24 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 		deleteVolume(vol)
 	})
 
-	It("keeps a Machine migrating offline at its epoch while the backend refuses the Migration Fence", func() {
+	It("keeps a Machine an operator recovers from a host that is alive at its epoch while the backend refuses the Manual Fence, and that host Ready", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(liveMachine(ns.Name, "mig", "small", vol, goldenOnly), 1)
+		m := waitRunning(recoveryMachine(ns.Name, "alive", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, golden, func() []*fakeHost { return hosts })
 		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Spec.Power = computev1alpha1.PowerOff
-			g.Expect(central.Update(ctx, m)).To(Succeed())
-		}).Should(Succeed())
-		Eventually(func(g Gomega) {
-			got := &computev1alpha1.Machine{}
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			g.Expect(got.Status.State).To(Equal(computev1alpha1.MachineStateStopped))
-		}).Should(Succeed())
 		lift := refuse(vol)
 
-		By("asking the stopped Machine to migrate, which moves it offline")
-		annotateMigrate(m, 1, nil)
-		expectRefused(m, "mig.e1", runtimev1alpha1.FenceReasonMigration, computev1alpha1.ConditionMigration)
+		By("recovering it as an operator")
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
+			g.Expect(central.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
+		expectRefused(m, "alive.e1", runtimev1alpha1.FenceReasonManual)
 
 		By("the attachment's outstanding Fence leaving the pool Ready on every host, the source's included (§7 #66)")
 		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(golden.Get(ctx, key("mig.e1"), inst)).To(Succeed())
+		Expect(golden.Get(ctx, key("alive.e1"), inst)).To(Succeed())
 		reports := &runtimev1alpha1.HostProviderStatusList{}
 		Expect(golden.List(ctx, reports)).To(Succeed())
 		var ready []string
@@ -212,16 +201,10 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 		}
 		Expect(ready).To(ContainElement(inst.Spec.HostRef.Name))
 
-		By("the backend fencing again: the same Fence completes and the migration ends")
+		By("the backend fencing again: the same Fence completes and the Machine moves")
 		lift()
-		Eventually(func(g Gomega) {
-			c, _ := migrationCondition(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonSucceeded), c.Message)
-			got := &computev1alpha1.Machine{}
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			g.Expect(got.Status.Epoch).To(Equal(int64(2)))
-		}).WithTimeout(migrationTimeout).Should(Succeed())
-		expectFenced(ns.Name, "mig.e1", runtimev1alpha1.FenceReasonMigration, nil, "evpn", enforcer())
+		m = waitRunning(m, 2)
+		expectFenced(ns.Name, "alive.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", enforcer())
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 })

@@ -35,7 +35,7 @@ import (
 )
 
 // migrationTimeout bounds a migration: a target that boots and a live
-// transfer, or an offline stop, fence and boot, after a prepare timeout and
+// transfer, or an offline stop, release and boot, after a prepare timeout and
 // a retry when an Auto attempt falls back.
 const migrationTimeout = 120 * time.Second
 
@@ -147,7 +147,7 @@ func drainedOf(g Gomega, h *fakeHost) *metav1.Condition {
 type machineView struct {
 	m *computev1alpha1.Machine
 	// running: the Machine is not being deleted, and it and the instance of
-	// its epoch report Running, and no recovery fenced that epoch.
+	// its epoch report Running, and that epoch is neither fenced nor released.
 	running bool
 	// unpromoted: the Machine's epoch was reached by a live attempt's advance,
 	// and the grant of the volume data at that epoch, the target's, does not
@@ -186,17 +186,19 @@ func viewMachine(ctx context.Context, m *computev1alpha1.Machine) (machineView, 
 	if got.DeletionTimestamp != nil || got.Status.State != computev1alpha1.MachineStateRunning {
 		return v, nil
 	}
-	// An epoch a recovery fenced holds nothing usable by design, though the
-	// Machine shows it Running until the advance: since a recovery that ends
-	// a rollback fences the burned target with it (terminated-recovery spec
-	// §2), no holder bridges that window any more. Only a recovery's Fence of
-	// the Machine's current epoch counts, so only that window, from the
-	// Fence to the advance, is exempt; an offline migration's Fence
-	// (Migration) is not.
+	// An epoch that ended holds nothing usable by design, though the Machine
+	// shows it Running until the advance: one that a recovery fenced, and with
+	// it the burned target of a rollback (terminated-recovery spec §2), and one
+	// that is released (status.release), whose guest is off and whose host lets
+	// go. Only the Machine's current epoch counts, so only that window is exempt,
+	// from the Fence or the release to the advance.
+	if rel := got.Status.Release; rel != nil && rel.Epoch == got.Status.Epoch {
+		return v, nil
+	}
 	fence := &runtimev1alpha1.Fence{}
 	err := central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: at}, fence)
 	switch {
-	case err == nil && fence.Spec.Epoch == got.Status.Epoch && recoveryFence(fence.Spec.Reason):
+	case err == nil && fence.Spec.Epoch == got.Status.Epoch:
 		return v, nil
 	case err != nil && !apierrors.IsNotFound(err):
 		return machineView{}, err
@@ -208,15 +210,6 @@ func viewMachine(ctx context.Context, m *computev1alpha1.Machine) (machineView, 
 	}
 	v.running = err == nil && inst.Status.State == runtimev1alpha1.InstanceStateRunning
 	return v, nil
-}
-
-// recoveryFence reports whether a Fence of reason is a recovery's.
-func recoveryFence(reason runtimev1alpha1.FenceReason) bool {
-	switch reason {
-	case runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual, runtimev1alpha1.FenceReasonTerminated:
-		return true
-	}
-	return false
 }
 
 // switchedOverLive reports whether v's epoch was reached by a live attempt's
@@ -547,7 +540,6 @@ var _ = Describe("migration", func() {
 			g.Expect(central.Get(ctx, key("live.e2.data"), va)).To(Succeed())
 			g.Expect(va.Status.PromotedEpoch).To(Equal(va.Spec.Epoch))
 		}).Should(Succeed())
-		Expect(central.Get(ctx, key("live.e1"), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "no Fence on success")
 
 		By("leaving one usable holder, the target, once the source is released")
 		second := &runtimev1alpha1.VolumeAttachment{}
@@ -556,6 +548,7 @@ var _ = Describe("migration", func() {
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())
 		Eventually(storage.Backend.AttachmentIDs).Should(Equal([]string{string(second.UID)}))
 		Eventually(central.Get).WithArguments(ctx, key("live.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		expectNothingFenced(m, vol, 2)
 		Expect(violation()).NotTo(HaveOccurred())
 
 		releaseMachine(m, 2, golden, hosts)
@@ -597,6 +590,7 @@ var _ = Describe("migration", func() {
 		m = waitRunning(m, 1)
 		Expect(m.Status.Host).To(Equal(source.name))
 		Eventually(storage.Backend.AttachmentIDs).Should(Equal([]string{string(first.UID)}))
+		expectNothingFenced(m, vol, 2)
 		Expect(violation()).NotTo(HaveOccurred())
 
 		releaseMachine(m, 1, golden, hosts)
@@ -627,6 +621,8 @@ var _ = Describe("migration", func() {
 			g.Expect(d).NotTo(BeNil())
 			g.Expect(d.Status).To(Equal(metav1.ConditionTrue))
 		}).WithTimeout(migrationTimeout).Should(Succeed())
+		expectNothingFenced(a, volA, 2)
+		expectNothingFenced(b, volB, 2)
 		Expect(concurrent()).NotTo(HaveOccurred())
 		Expect(violationA()).NotTo(HaveOccurred())
 		Expect(violationB()).NotTo(HaveOccurred())
@@ -716,9 +712,8 @@ var _ = Describe("migration", func() {
 			g.Expect(st.LiveAttempts).To(BeZero())
 			stopped(g, 2)
 		}).WithTimeout(migrationTimeout).Should(Succeed())
-		f := &runtimev1alpha1.Fence{}
-		Expect(central.Get(ctx, key("stop.e1"), f)).To(Succeed())
-		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration), "an offline migration fences its source")
+		expectReleased(m, 1, 2)
+		expectNothingFenced(m, vol, 2)
 		expectRoute(m, 2)
 		Expect(fencedRoute()).To(Succeed())
 		inst := &runtimev1alpha1.MachineInstance{}
@@ -754,9 +749,8 @@ var _ = Describe("migration", func() {
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).To(Equal(target.name))
 		Expect(attempts()).To(Equal([]string{"Drain/Offline"}), "the drain asked for one attempt, and Auto went Offline up front")
-		f := &runtimev1alpha1.Fence{}
-		Expect(central.Get(ctx, key(m.Name+".e1"), f)).To(Succeed())
-		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration), "an offline migration fences its source")
+		expectReleased(m, 1, 2)
+		expectNothingFenced(m, vol, 2)
 		expectRoute(m, 2)
 		Expect(fencedRoute()).To(Succeed())
 		inst := &runtimev1alpha1.MachineInstance{}
@@ -916,23 +910,6 @@ func TestRunViolation(t *testing.T) {
 	} {
 		if err := runViolation("m", tc.running); (err != nil) != tc.violates {
 			t.Errorf("runViolation(%v) = %v, want a violation: %t", tc.running, err, tc.violates)
-		}
-	}
-}
-
-// TestRecoveryFence: only a recovery's Fence exempts its epoch from the
-// usable-holder monitor's "at least one holder while running"; an offline
-// migration's never does.
-func TestRecoveryFence(t *testing.T) {
-	for reason, want := range map[runtimev1alpha1.FenceReason]bool{
-		runtimev1alpha1.FenceReasonHostLost:   true,
-		runtimev1alpha1.FenceReasonCellLost:   true,
-		runtimev1alpha1.FenceReasonManual:     true,
-		runtimev1alpha1.FenceReasonTerminated: true,
-		runtimev1alpha1.FenceReasonMigration:  false,
-	} {
-		if got := recoveryFence(reason); got != want {
-			t.Errorf("recoveryFence(%s) = %v, want %v", reason, got, want)
 		}
 	}
 }

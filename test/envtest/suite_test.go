@@ -22,6 +22,7 @@ package envtest_test
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -32,6 +33,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -196,12 +199,18 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(centralmanager.Assemble(centralMgr, o)).To(Succeed())
 	testenv.RunManager(centralMgr)
 
+	watching, err := client.NewWithWatch(centralCfg, client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
+	past.record(watching)
+
 	By("starting central's network provider: a networkprovider of the plugin evpn on a fake NetworkRuntime")
 	network = testnetwork.Start(central, centralCfg, "evpn")
 	testenv.CreateNetworkClass(ctx, central, "evpn", "evpn", networkingv1alpha1.HostFencingRequired)
 
 	By("starting central's storage: a volumeprovider on a fake VolumeRuntime")
-	storage = teststorage.StartProvider(ctx, central, centralCfg, "vpool-golden")
+	storage = teststorage.StartProvider(ctx, central, centralCfg, "vpool-golden", func(b *fake.VolumeRuntime) {
+		b.NeedStatements(func(string) *x509.CertPool { return signing.Roots("") })
+	})
 
 	Expect(central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: "small"},
@@ -304,6 +313,11 @@ func brokerConfig(name string) broker.Config {
 // hostSeq numbers the fake hosts, so each gets storage addresses of its own.
 var hostSeq atomic.Int64
 
+// signing has the CA of the statements that the fake hosts' VolumePlugins sign
+// for the suite's storage: one for all cells, as a host is made before its cell
+// is registered. release_test.go has one per cell.
+var signing = fake.NewCellCAs()
+
 // migrationLink carries every fake host's migrations to their targets, which
 // receive them paused.
 var migrationLink = fake.NewMigrationLink()
@@ -332,6 +346,8 @@ func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 	// Every Stage and Promote of a host is checked against the storage
 	// backend: the host its attachment is authorized on, and the credential.
 	h.volumePlugin.Authority, h.volumePlugin.CheckCredential = storage.Backend.Hosts, storage.Backend.CheckCredential
+	// It lets go of an attachment by its plugin's word, as every real host does.
+	h.volumePlugin.Backend, h.volumePlugin.Signer = storage.Backend, signing.Signer("", name)
 	h.volumePluginConn = &stagingRecorder{ClientConnInterface: fake.Serve(GinkgoT(), h.volumePlugin.Register), s: h.stagings}
 	h.machines = machinev1alpha1.NewMachineRuntimeClient(h.machineConn)
 	return h
@@ -557,7 +573,13 @@ func (h *fakeHost) waitUnmarked(ctx context.Context) bool {
 type timedConn struct {
 	grpc.ClientConnInterface
 	host string
+	// keeps: every DeleteMachine and DetachVolume fails, unsent.
+	keeps atomic.Bool
 }
+
+// keepMachines makes h's machine runtime unable to delete a machine or to take a
+// volume from one, or able again.
+func (h *fakeHost) keepMachines(keep bool) { h.machineConn.(*timedConn).keeps.Store(keep) }
 
 // call is one ERI call a timedConn recorded.
 type call struct {
@@ -589,6 +611,10 @@ func recordCalls() (stop func() []call) {
 }
 
 func (c *timedConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	if c.keeps.Load() && (method == machinev1alpha1.MachineRuntime_DeleteMachine_FullMethodName ||
+		method == machinev1alpha1.MachineRuntime_DetachVolume_FullMethodName) {
+		return status.Errorf(codes.Internal, "the test has %s fail", method)
+	}
 	if !recording.Load() {
 		return c.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
 	}

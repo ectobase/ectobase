@@ -25,6 +25,8 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
+	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
@@ -646,6 +648,37 @@ func LabelVolume(ctx context.Context, c client.Client, va *runtimev1alpha1.Volum
 		return fmt.Errorf("labelling volume grant copy %s for host %s: %w", va.Name, host.Name, err)
 	}
 	return c.Get(ctx, client.ObjectKeyFromObject(va), va)
+}
+
+// LetGoOfDeleted stands in for the computelets of hosts that run none: until ctx
+// is done, it drops the finalizer the scheduler puts on with a binding from every
+// instance and volume grant copy being deleted. One that is not deleted stays
+// held.
+//
+// Never use it in a cell that has a computelet: it would hide one that does not
+// let go.
+func LetGoOfDeleted(ctx context.Context, c client.Client) {
+	for ctx.Err() == nil {
+		insts, vols := &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}
+		_, _ = c.List(ctx, insts), c.List(ctx, vols)
+		var held []client.Object
+		for i := range insts.Items {
+			held = append(held, &insts.Items[i])
+		}
+		for i := range vols.Items {
+			held = append(held, &vols.Items[i])
+		}
+		for _, obj := range held {
+			if !obj.GetDeletionTimestamp().IsZero() && binding.Holds(obj) {
+				// A failure is tried again with the next list.
+				_ = applyutil.DropFinalizer(ctx, c, c, obj, runtimev1alpha1.FinalizerComputelet)
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // Release removes inst's entry from host's record, as the scheduler's

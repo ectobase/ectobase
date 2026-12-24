@@ -76,12 +76,13 @@ func Start(ctx context.Context, central client.Client, cfg *rest.Config, scheme 
 
 // StartProvider runs a volumeprovider serving pool, against central at cfg
 // until the suite ends, without leader election and with a 1s resync. It
-// also creates the VolumeClass Class, unless it exists.
+// also creates the VolumeClass Class, unless it exists. mutate adjusts the backend
+// before it serves.
 //
 // A volumeprovider's finalizer holds every Volume and VolumeAttachment it
 // served until it released them on the backend, so a suite that deletes
 // either needs it running.
-func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config, pool string) *Storage {
+func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config, pool string, mutate ...func(*fake.VolumeRuntime)) *Storage {
 	class := &storagev1alpha1.VolumeClass{
 		ObjectMeta: metav1.ObjectMeta{Name: Class},
 		Spec:       storagev1alpha1.VolumeClassSpec{Provisioner: Provisioner, AllowExpansion: true, LiveMigration: true},
@@ -95,6 +96,9 @@ func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config,
 	// Backend.SetCapability.
 	backend := fake.NewVolumeRuntime()
 	backend.Capabilities[volumeprovider.CapabilityVolumeWriterHandoff] = "true"
+	for _, m := range mutate {
+		m(backend)
+	}
 	// The pool is registered with its own provider identity, which the
 	// volumeprovider runs as (design §4.26).
 	providerCfg := testenv.RegisterVolumePool(ctx, central, cfg, pool, pool)

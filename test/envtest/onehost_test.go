@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -62,7 +61,7 @@ var _ = Describe("an offline migration in a one-host cell", func() {
 		}).WithTimeout(recoveryTimeout).Should(Succeed())
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).To(Equal(only.name), "back on the only host, once the source left it")
-		expectFenced(ns.Name, "lone.e1", runtimev1alpha1.FenceReasonMigration, nil, "evpn")
+		expectReleased(m, 1, 2)
 
 		releaseMachine(m, 2, only.client, []*fakeHost{only})
 	})

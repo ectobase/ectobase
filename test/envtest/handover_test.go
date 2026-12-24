@@ -5,6 +5,7 @@ package envtest_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -29,7 +31,8 @@ import (
 
 // These specs hand a Volume from one Machine to another and check, on the
 // fake hosts, that no two machines ever have its disk plugged at once: the
-// next holder runs only once the previous one's host has let the disk go.
+// next holder runs only once the previous one's host has let the disk go, or,
+// if that host is lost, once the backend has cut it off.
 var _ = Describe("Volume handover", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
@@ -72,25 +75,33 @@ var _ = Describe("Volume handover", func() {
 		}).Should(Succeed())
 	}
 
-	// holders returns the Machine UIDs of the machines, on every fake host,
-	// that have vol's disk plugged: a volume whose connection is vol's.
-	holders := func(vol *storagev1alpha1.Volume) ([]string, error) {
-		var uids []string
+	// plugs returns the machines, on every fake host, that have vol's disk
+	// plugged, a volume whose connection is vol's: each one's Machine UID, with
+	// the storage backend's name for the disk's client.
+	plugs := func(vol *storagev1alpha1.Volume) (uids, clients []string, err error) {
 		for _, h := range hosts {
 			resp, err := h.machines.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			for _, machine := range resp.GetMachines() {
 				for _, v := range machine.GetVolumes() {
-					if _, ok := diskAttachment(h, v.GetDevice(), vol); ok {
+					if id, ok := diskAttachment(h, v.GetDevice(), vol); ok {
 						uids = append(uids, machine.GetRef().GetMachineId())
+						clients = append(clients, h.volumePlugin.Client(id))
 					}
 				}
 			}
 		}
+		return uids, clients, nil
+	}
+
+	// holders returns the Machine UIDs of the machines that have vol's disk
+	// plugged, sorted.
+	holders := func(vol *storagev1alpha1.Volume) ([]string, error) {
+		uids, _, err := plugs(vol)
 		slices.Sort(uids)
-		return uids, nil
+		return uids, err
 	}
 
 	// watch checks invariant at every poll, every 20ms, until the spec ends,
@@ -133,12 +144,19 @@ var _ = Describe("Volume handover", func() {
 		}
 	}
 
-	// singleWriter is the invariant: at most one machine has vol's disk plugged.
+	// singleWriter is the invariant: at most one machine has vol's disk plugged,
+	// not counting one on a lost host whose client the backend has excluded.
 	singleWriter := func(vol *storagev1alpha1.Volume) func() error {
 		return func() error {
-			uids, err := holders(vol)
+			all, clients, err := plugs(vol)
 			if err != nil {
 				return nil // a failed poll proves nothing either way
+			}
+			var uids []string
+			for i, uid := range all {
+				if !storage.Backend.Excluded(clients[i]) {
+					uids = append(uids, uid)
+				}
 			}
 			if len(uids) > 1 {
 				return fmt.Errorf("machines %v have Volume %s plugged at once", uids, vol.Name)
@@ -245,27 +263,109 @@ var _ = Describe("Volume handover", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 
-	It("hands a Volume over only once the deleted holder's host has deleted its machine", func() {
-		vol := teststorage.NewVolume(ctx, central, ns.Name, "handed")
-		a := newMachine("a", vol.Name)
+	// handedOver creates a, which runs on a Volume, and b, which waits for it.
+	// It returns them with the Volume, a's host, and its client there.
+	handedOver := func() (vol *storagev1alpha1.Volume, a, b *computev1alpha1.Machine, hostA *fakeHost, clientA string) {
+		GinkgoHelper()
+		vol = teststorage.NewVolume(ctx, central, ns.Name, "handed")
+		a = newMachine("a", vol.Name)
 		expectRunning(a)
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 		Eventually(holders).WithArguments(vol).Should(Equal([]string{string(a.UID)}))
-		b := newMachine("b", vol.Name)
+		b = newMachine("b", vol.Name)
 		expectInUse(b)
+		hostA = hostOf(a)
+		va := &runtimev1alpha1.VolumeAttachment{}
+		Expect(central.Get(ctx, key("a.e1.data"), va)).To(Succeed())
+		clientA = hostA.volumePlugin.Client(string(va.UID))
+		Expect(storage.Backend.CanWrite(clientA)).To(BeTrue(), "a's client %q", clientA)
+		return vol, a, b, hostA, clientA
+	}
 
-		hostA := hostOf(a)
-		// bReady reports whether b's attachment is Ready in central.
-		bReady := func() bool {
-			va := &runtimev1alpha1.VolumeAttachment{}
-			return central.Get(ctx, key("b.e1.data"), va) == nil && va.Status.Phase == runtimev1alpha1.GrantPhaseReady
+	// bReady reports whether b's attachment is Ready in central.
+	bReady := func() bool {
+		va := &runtimev1alpha1.VolumeAttachment{}
+		return central.Get(ctx, key("b.e1.data"), va) == nil && va.Status.Phase == runtimev1alpha1.GrantPhaseReady
+	}
+
+	// deleteFirst deletes a and, as central's garbage collector would, what it
+	// owns.
+	deleteFirst := func(a *computev1alpha1.Machine) {
+		GinkgoHelper()
+		Expect(central.Delete(ctx, a)).To(Succeed())
+		for _, obj := range []client.Object{
+			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "a.e1"}},
+			&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "a.e1.data"}},
+		} {
+			Expect(central.Delete(ctx, obj)).To(Succeed())
 		}
+	}
+
+	It("hands a Volume over only once the deleted holder's host has deleted its machine", func() {
+		vol, a, b, hostA, _ := handedOver()
 		violation := watch(func() error {
 			if err := singleWriter(vol)(); err != nil {
 				return err
 			}
 			if bReady() && plugged(hostA, a) != nil {
 				return fmt.Errorf("b's attachment is Ready while a's machine still exists on %s", hostA.name)
+			}
+			return nil
+		})
+
+		By("deleting the first Machine, whose host is there but cannot delete its machine")
+		hostA.keepMachines(true)
+		DeferCleanup(hostA.keepMachines, false)
+		deleteFirst(a)
+		waiting := func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+			c := meta.FindStatusCondition(a.Status.Conditions, computev1alpha1.ConditionRecovery)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonReleasing))
+			g.Expect(c.Message).To(ContainSubstring("waiting for host %s to let go of volume %s", hostA.name, vol.Name))
+		}
+		Eventually(waiting).Should(Succeed(), "a says which host it waits for")
+		Consistently(func(g Gomega) {
+			waiting(g)
+			g.Expect(bReady()).To(BeFalse(), "b's attachment is Ready while a's host has not deleted a's machine")
+			g.Expect(plugged(hostA, a)).To(ContainElement("data"))
+			held := &runtimev1alpha1.VolumeAttachment{}
+			g.Expect(central.Get(ctx, key("a.e1.data"), held)).To(Succeed(), "a's attachment is held")
+			g.Expect(held.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerBroker))
+			g.Expect(hostLost(g, hostA)).To(BeFalse(), "a's host is there")
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "only a's attachment is published")
+
+		By("the host deleting the machine after all")
+		hostA.keepMachines(false)
+
+		expectRunning(b)
+		Eventually(holders).WithArguments(vol).Should(Equal([]string{string(b.UID)}))
+		Expect(plugged(hostA, a)).To(BeNil(), "a's machine is deleted")
+		expectNothingFenced(a, vol, 1)
+		Expect(violation()).NotTo(HaveOccurred())
+
+		cleanup(vol, a, b)
+		Expect(violation()).NotTo(HaveOccurred())
+	})
+
+	It("hands the Volume of a deleted Machine whose host is lost over only once that host is fenced", func() {
+		vol, a, b, hostA, clientA := handedOver()
+		fenced := false // only the watch uses it
+		violation := watch(func() error {
+			if err := singleWriter(vol)(); err != nil {
+				return err
+			}
+			ready := bReady()
+			if !fenced {
+				f := &runtimev1alpha1.Fence{}
+				fenced = central.Get(ctx, key("a.e1"), f) == nil && f.Spec.Reason == runtimev1alpha1.FenceReasonHostLost && lifecycle.Complete(f)
+			}
+			if ready && !fenced {
+				return errors.New("b's attachment is Ready before the Fence of a's lost host is Complete")
+			}
+			if fenced && storage.Backend.CanWrite(clientA) {
+				return errors.New("a's client can write after its Fence is Complete")
 			}
 			return nil
 		})
@@ -278,29 +378,61 @@ var _ = Describe("Volume handover", func() {
 				hostA.returnToService()
 			}
 		})
-		Expect(central.Delete(ctx, a)).To(Succeed())
-		for _, obj := range []client.Object{
-			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "a.e1"}},
-			&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "a.e1.data"}},
-		} {
-			Expect(central.Delete(ctx, obj)).To(Succeed())
-		}
-		Consistently(func(g Gomega) {
-			g.Expect(bReady()).To(BeFalse(), "b's attachment is Ready while a's host has not deleted a's machine")
-			g.Expect(plugged(hostA, a)).To(ContainElement("data"))
-			held := &runtimev1alpha1.VolumeAttachment{}
-			g.Expect(central.Get(ctx, key("a.e1.data"), held)).To(Succeed(), "a's attachment is held")
-			g.Expect(held.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerBroker))
-		}).WithTimeout(10 * time.Second).Should(Succeed())
-		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "only a's attachment is published")
-
-		By("starting the first Machine's computelet again")
-		hostA.returnToService()
-		restarted = true
+		deleteFirst(a)
 
 		expectRunning(b)
-		Eventually(holders).WithArguments(vol).Should(Equal([]string{string(b.UID)}))
-		Expect(plugged(hostA, a)).To(BeNil(), "a's machine is deleted")
+		Expect(b.Status.Host).NotTo(Equal(hostA.name))
+		expectFenced(ns.Name, "a.e1", runtimev1alpha1.FenceReasonHostLost, hostA.storageAddresses, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(plugged(hostA, a)).To(ContainElement("data"), "a's machine still runs on the lost host")
+		Expect(storage.Backend.Excluded(clientA)).To(BeTrue())
+		attachment := &runtimev1alpha1.VolumeAttachment{}
+		Expect(central.Get(ctx, key("b.e1.data"), attachment)).To(Succeed())
+		hostB := hostOf(b)
+		clientB := hostB.volumePlugin.Client(string(attachment.UID))
+		// undisturbed reports whether b runs on where it was, with the same
+		// client.
+		undisturbed := func() error {
+			now := &computev1alpha1.Machine{}
+			if err := central.Get(ctx, client.ObjectKeyFromObject(b), now); err != nil {
+				return err
+			}
+			if st := now.Status; st.State != computev1alpha1.MachineStateRunning || st.Epoch != 1 || st.Host != hostB.name {
+				return fmt.Errorf("b is %s at epoch %d on %s", st.State, st.Epoch, st.Host)
+			}
+			if !slices.Contains(plugged(hostB, b), "data") {
+				return errors.New("b's machine is gone, or has no disk")
+			}
+			if c := hostB.volumePlugin.Client(string(attachment.UID)); c != clientB || !storage.Backend.CanWrite(c) {
+				return fmt.Errorf("b's client was %s, and is %q now; it can write: %t", clientB, c, storage.Backend.CanWrite(c))
+			}
+			return nil
+		}
+		Expect(undisturbed()).To(Succeed())
+
+		By("the lost host coming back, which lets go of what a had")
+		returning := true
+		var mu sync.Mutex
+		disturbed := watch(func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if !returning {
+				return nil
+			}
+			return undisturbed()
+		})
+		hostA.returnToService()
+		restarted = true
+		Eventually(func() []string { return plugged(hostA, a) }).Should(BeNil(), "a's machine is deleted")
+		for _, c := range []client.Client{central, golden} {
+			Eventually(c.Get).WithArguments(ctx, key("a.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+			Eventually(c.Get).WithArguments(ctx, key("a.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		}
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(a), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(holders(vol)).To(Equal([]string{string(b.UID)}))
+		mu.Lock()
+		returning = false
+		mu.Unlock()
+		Expect(disturbed()).NotTo(HaveOccurred())
 		Expect(violation()).NotTo(HaveOccurred())
 
 		cleanup(vol, a, b)

@@ -129,7 +129,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 	}
 	// offlineUnderAuto asks m, running at epoch 1, to migrate under Auto, and
 	// expects it moved Offline with no live attempt, its condition naming
-	// refusal, and its old epoch fenced.
+	// refusal, and its old epoch released.
 	offlineUnderAuto := func(m *computev1alpha1.Machine, refusal string) *computev1alpha1.Machine {
 		annotateMigrate(m, 1, nil)
 		Eventually(func(g Gomega) {
@@ -140,9 +140,7 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 			g.Expect(st.LiveAttempts).To(BeZero())
 		}).WithTimeout(migrationTimeout).Should(Succeed())
 		m = waitRunning(m, 2)
-		f := &runtimev1alpha1.Fence{}
-		Expect(central.Get(ctx, key(m.Name+".e1"), f)).To(Succeed())
-		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonMigration), "the offline move fences the old epoch")
+		expectReleased(m, 1, 2)
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(central.Get(ctx, key(m.Name+".e2"), inst)).To(Succeed())
 		Expect(inst.Spec.Role).To(Equal(runtimev1alpha1.RoleActive), "no live target was ever made")

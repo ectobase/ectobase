@@ -170,7 +170,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		last := next + w + 1
 		a = placed(last)
 		Expect(a.Spec.CellRef.Name).To(Equal(third.Name))
-		expectFenced(ns.Name, fmt.Sprintf("far.e%d", next), runtimev1alpha1.FenceReasonMigration, nil, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
+		expectReleased(m, next, last)
 		reported(a, runtimev1alpha1.InstanceStateRunning)
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())

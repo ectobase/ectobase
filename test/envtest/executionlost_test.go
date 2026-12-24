@@ -28,7 +28,7 @@ import (
 // A target whose VMM dies after the transfer is never recorded promoted:
 // its computelet asks for its recovery (RecoveryRequested=True/Terminated,
 // ExecutionStateLost), and central recovers the Machine as one that
-// terminated, fencing the lost epoch.
+// terminated: its host lets go of the lost epoch, and nothing is fenced.
 var _ = Describe("a target whose execution state is lost before its promotion", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
@@ -39,7 +39,7 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 		Expect(central.Create(ctx, ns)).To(Succeed())
 	})
 
-	It("is never promoted: the Machine is recovered past the lost epoch, which is fenced", func() {
+	It("is never promoted: the Machine is recovered past the lost epoch, which is released", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(liveMachine(ns.Name, "lost", "small", vol, goldenOnly), 1)
 		releaseAtEnd(m, vol, golden, goldenHosts)
@@ -52,9 +52,10 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 		seen := watchLostTarget(client.ObjectKey{Namespace: ns.Name, Name: "lost.e2"})
 		annotateMigrate(m, 1, map[string]string{computev1alpha1.AnnotationMigrateMode: "Live"})
 
-		By("central recovering the Machine at its next epoch, the lost one fenced")
+		By("central recovering the Machine at its next epoch, the lost one released")
 		m = waitRunning(m, 3)
-		expectFenced(ns.Name, "lost.e2", runtimev1alpha1.FenceReasonTerminated, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectReleased(m, 2, 3)
+		expectNothingFenced(m, vol, 3)
 		requested, promoted := seen()
 		Expect(promoted).To(BeFalse(), "the lost target was never promoted")
 		Expect(requested).To(BeTrue(), "its computelet asked for its recovery: True/Terminated, %s", computelet.ExecutionStateLostMessage)
@@ -69,7 +70,7 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 	// ExecutionStateLost and is never promoted; central rolls back but keeps
 	// the target, as the source's transfer may have won. The source's
 	// outcome decides: here it Succeeded, so the attempt rolls forward to the
-	// lost epoch, which its computelet asks to recover, and central fences it
+	// lost epoch, which its computelet asks to recover, and central releases it
 	// and recovers the Machine past it.
 	It("is never promoted when lost between its receive and central's commit: the source's outcome decides", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
@@ -133,7 +134,8 @@ var _ = Describe("a target whose execution state is lost before its promotion", 
 		source.start()
 		restarted = true
 		m = waitRunning(m, 3)
-		expectFenced(ns.Name, "early.e2", runtimev1alpha1.FenceReasonTerminated, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectReleased(m, 2, 3)
+		expectNothingFenced(m, vol, 3)
 		requested, promoted := seen()
 		Expect(promoted).To(BeFalse(), "the lost target was never promoted")
 		Expect(requested).To(BeTrue(), "after the commit its computelet asked for its recovery: True/Terminated, %s", computelet.ExecutionStateLostMessage)

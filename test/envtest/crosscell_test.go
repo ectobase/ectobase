@@ -38,7 +38,8 @@ func setMigrationGroup(h *fakeHost, group string) {
 
 // expectOfflineAt checks that m runs at epoch after an offline migration
 // from the epoch from: the Migration condition says so and names epoch as
-// the last attempt's; from is fenced for the migration; the new epoch booted
+// the last attempt's; from was released before epoch began, and nothing was
+// fenced; the new epoch booted
 // fresh, never a live target (its instance never promoted, its grant
 // published Active and never promoted); and the one usable holder of vol is
 // m's machine on m's host.
@@ -50,8 +51,8 @@ func expectOfflineAt(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, fr
 		g.Expect(c.Message).To(HavePrefix("offline"))
 		g.Expect(st.LastAttemptEpoch).To(Equal(epoch))
 	}).Should(Succeed())
-	expectFenced(m.Namespace, fmt.Sprintf("%s.e%d", m.Name, from), runtimev1alpha1.FenceReasonMigration, nil,
-		"evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+	expectReleased(m, from, epoch)
+	expectNothingFenced(m, vol, epoch)
 	at := fmt.Sprintf("%s.e%d", m.Name, epoch)
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(central.Get(ctx, key(at), inst)).To(Succeed())
@@ -109,12 +110,12 @@ var _ = Describe("migration across cells and offline", func() {
 			g.Expect(central.Get(ctx, key("far.e2.data"), va)).To(Succeed())
 			g.Expect(va.Status.PromotedEpoch).To(Equal(va.Spec.Epoch))
 		}).Should(Succeed())
-		Expect(central.Get(ctx, key("far.e1"), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "no Fence on success")
 
 		By("leaving one usable holder, on cell-b's host, once cell-a released the source")
 		Eventually(func() ([]string, error) { return usableHolders(vol, allHosts()) }).Should(Equal([]string{hostB.name + "/" + string(m.UID)}))
 		Eventually(golden.Get).WithArguments(ctx, key("far.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, source, m)).To(BeFalse()) }).Should(Succeed())
+		expectNothingFenced(m, vol, 2)
 		Expect(violation()).NotTo(HaveOccurred())
 
 		releaseMachine(m, 2, hostB.client, allHosts())
@@ -145,7 +146,7 @@ var _ = Describe("migration across cells and offline", func() {
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), after)).To(Succeed())
 		Expect(after.Status.Epoch).To(Equal(int64(1)), "a rolled-back attempt leaves the Machine at its epoch")
 
-		By("the next Auto attempt stops, fences and boots the Machine fresh, past the burned epoch")
+		By("the next Auto attempt stops, releases and boots the Machine fresh, past the burned epoch")
 		m = waitMigrated(m, 3)
 		expectOfflineAt(m, vol, 1, 3)
 		Expect(central.Get(ctx, key("inc.e2"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "the burned target was deleted")

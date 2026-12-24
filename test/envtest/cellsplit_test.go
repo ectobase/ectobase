@@ -200,6 +200,7 @@ func startSplitCell(ctx context.Context, failoverCell string, hostNames []string
 	}
 	rctx, cancel := context.WithCancel(context.Background())
 	DeferCleanup(cancel)
+	go testenv.LetGoOfDeleted(rctx, admin)
 	go func() {
 		defer GinkgoRecover()
 		for {
