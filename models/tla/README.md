@@ -136,7 +136,7 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass | 4,630 | < 1 s |
 | `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
 | `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
-| `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs; the model was smaller, not run since) |
+| `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | not completed: 503,664,494 distinct states without a violation, stopped by a full disk | 39,328,467 were left in the queue | 3 h 2 min |
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
 | `HostRejoinCopies` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; an operator may remove a block; every command ever sent to the backend may take effect again at any later step | pass | 684,144 | 27 s |
@@ -558,10 +558,11 @@ entry, and a verify that only reads the blocklist would then never pass.
 `HostRejoin.tla`. A statement ever signed may be shown at any time and again,
 and a request ever sent may arrive at any time and again; nobody but the plugin
 signs. The gate, the lost host and the deletion (contracts 13.15) were added
-later and have not been run, nor has `ReleaseRecord` since a target that never
-got the right to write is released without its host's word (`NeverWrote`) and a
-`Promote` takes two steps (`Raise`): the state counts and times above of the
-`HandoffSigned*` and `Release*` configurations are from before that. New
+later and have not been run: the state counts and times above of the
+`HandoffSigned*` configurations are from before that. `ReleaseRecord` has not been
+completed since a target that never got the right to write is released without its
+host's word (`NeverWrote`) and a `Promote` takes two steps (`Raise`). Before, it passed
+with 126,240,708 states. New
 properties:
 
 | Property | Meaning |
