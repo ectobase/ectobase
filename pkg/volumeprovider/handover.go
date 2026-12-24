@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -89,140 +92,103 @@ func releaseUnsure(err error) bool {
 	return eristatus.Reason(err) == eristatus.ReasonReleaseUnsure
 }
 
-// undecided reports whether h leaves open how the source ended. What an earlier
-// pass wrote before it called the backend is decided, whatever came of the call.
-func undecided(h *runtimev1alpha1.VolumeHandover) bool {
-	return h == nil || h.Source == runtimev1alpha1.HandoverPending
-}
-
 // handOver promotes va, and ends the holders before it if the backend asks for
 // that: by their hosts' statements, or by a Fence if one says UNSURE or is
-// missing at the deadline. That they end is on va before the Promote that
-// follows, so that no crash loses it.
-//
-// Only that Promote shows whether there was a holder without a grant, for whose
-// writes nobody can vouch. Until it went through, va says that the volume is not
-// complete, and a later pass that finds this there leaves it so: it cannot tell
-// whether the Promote was refused.
-func (r *grantReconciler) handOver(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts *grantFacts, promote func() error) error {
-	first := undecided(facts.handover)
-	err := promote()
+// missing at the deadline. A holder without a grant ends only by the Fence.
+func (r *grantReconciler) handOver(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, promote func() (*volumeruntimev1alpha1.PromoteResponse, error)) (*volumeruntimev1alpha1.PromoteResponse, error) {
+	resp, err := promote()
 	if !releaseMissing(err) {
-		return err
+		return resp, err
 	}
 	left := r.handovers.left(va.UID, r.handoverDeadline)
-	ended, err := r.endEarlier(ctx, va)
-	if err == nil {
-		if err := r.recordHandover(ctx, va, facts, ended.Source); err != nil {
-			return err
-		}
-		if err = promote(); err == nil {
-			facts.handover = &runtimev1alpha1.VolumeHandover{Source: facts.handover.Source, Complete: first && ended.Complete}
-			return nil
-		}
+	if err = r.endEarlier(ctx, va); err == nil {
+		resp, err = promote()
 	}
 	switch {
+	case err == nil:
+		return resp, nil
 	case releaseUnsure(err) || releaseMissing(err) && left <= 0:
 	case releaseMissing(err):
-		return &waitingForRelease{cause: err, left: left}
+		return nil, &waitingForRelease{cause: err, left: left}
 	default:
-		return err
+		return nil, err
 	}
 	ctrl.LoggerFrom(ctx).Info("fencing a live migration's source: it did not let go of the volume", "upToEpoch", va.Spec.Epoch-1, "reason", err.Error())
-	if err := r.recordHandover(ctx, va, facts, runtimev1alpha1.HandoverFenced); err != nil {
-		return err
-	}
 	fence := &volumeruntimev1alpha1.FenceRequest{VolumeId: va.Labels[storagev1alpha1.LabelVolumeUID], UpToEpoch: va.Spec.Epoch - 1, Reason: reasonHandover}
 	if _, err := eriCall(ctx, r.callTimeout, r.volumes.Fence, fence); err != nil {
-		return fmt.Errorf("fencing the source: %w", err)
+		return nil, fmt.Errorf("fencing the source: %w", err)
 	}
 	return promote()
 }
 
-// recordHandover writes on va that its source ends so, and that the volume is
-// not complete, with what va shows otherwise. A Fence is never taken back.
-func (r *grantReconciler) recordHandover(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts *grantFacts, source runtimev1alpha1.HandoverEnd) error {
-	if h := facts.handover; h != nil && h.Source == runtimev1alpha1.HandoverFenced {
-		source = h.Source
-	}
-	facts.handover = &runtimev1alpha1.VolumeHandover{Source: source}
-	ready := pendingPlacement()
-	if c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady); c != nil {
-		ready = *c
-	}
-	return r.setStatus(ctx, va, va.Status.Phase, va.Status.Context, ready, *facts)
-}
-
-// settleHandover completes facts for va, published Active, if it was a live
-// migration's target. Its promotion may be an earlier pass's that never wrote
-// it, and the source may have ended before: released by its own grant, or
-// fenced by another. Then the backend is asked again how, by the grants, which
-// changes nothing. Without a grant, or an answer, nobody can tell.
-func (r *grantReconciler) settleHandover(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts *grantFacts) error {
-	if va.Spec.Mode != runtimev1alpha1.GrantModeActive || facts.handover == nil {
-		return nil
-	}
-	if undecided(facts.handover) {
-		ended, err := r.endEarlier(ctx, va)
-		if err != nil {
-			if computelet.Classify(err) == computelet.Transient && !releaseMissing(err) && !releaseUnsure(err) {
-				return fmt.Errorf("asking how the source ended: %w", err)
-			}
-			ended = runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown}
-		}
-		facts.handover = &ended
-	}
-	facts.promotedEpoch = va.Spec.Epoch
-	return nil
-}
-
 // endEarlier releases the holders of va's volume from before va, by their
-// grants, and says how they ended. Repeated, the backend answers the same. An
-// error is the first refusal, an UNSURE one before others.
-func (r *grantReconciler) endEarlier(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (runtimev1alpha1.VolumeHandover, error) {
+// grants. An error is the first refusal, an UNSURE one before others.
+func (r *grantReconciler) endEarlier(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) error {
 	earlier, err := r.earlierGrants(ctx, va)
 	if err != nil {
-		return runtimev1alpha1.VolumeHandover{}, err
+		return err
 	}
-	known, fenced, complete := len(earlier) > 0, false, true
 	var refused error
 	for _, g := range earlier {
 		req, err := UnpublishRequest(g)
 		if err != nil {
-			return runtimev1alpha1.VolumeHandover{}, err
+			return err
 		}
-		resp, err := eriCall(ctx, r.callTimeout, r.volumes.Unpublish, req)
-		if ignoreERINotFound(err) != nil {
-			if refused == nil || releaseUnsure(err) {
-				refused = fmt.Errorf("releasing %s: %w", g.Name, err)
-			}
-			continue
+		_, err = eriCall(ctx, r.callTimeout, r.volumes.Unpublish, req)
+		if ignoreERINotFound(err) != nil && (refused == nil || releaseUnsure(err)) {
+			refused = fmt.Errorf("releasing %s: %w", g.Name, err)
 		}
-		known = known && err == nil
-		fenced = fenced || resp.GetFenced()
-		complete = complete && vouched(resp)
 	}
-	if refused != nil {
-		return runtimev1alpha1.VolumeHandover{}, refused
-	}
-	ended := runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: known && complete}
-	switch {
-	case fenced:
-		ended.Source = runtimev1alpha1.HandoverFenced
-	case !known:
-		ended.Source = runtimev1alpha1.HandoverUnknown
-	}
-	return ended, nil
+	return refused
 }
 
-// vouched reports whether an attachment's host said that every write its guest
-// was told is done is in the volume.
-func vouched(resp *volumeruntimev1alpha1.UnpublishResponse) bool {
-	switch resp.GetOutcome() {
-	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED:
-		return true
+// promotedUnsaid reports whether va, published Active, is a live migration's
+// target that an earlier pass promoted without writing it: the answer was lost,
+// or the volumeprovider stopped in between. The backend tells: published as a
+// target, a promoted holder answers OK, and one that never was a target
+// CONFLICT. A grant that shows Ready was not promoted, or shows that too.
+func (r *grantReconciler) promotedUnsaid(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, pub *volumeruntimev1alpha1.PublishRequest) (bool, error) {
+	ready := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
+	if va.Spec.Mode != runtimev1alpha1.GrantModeActive || va.Status.PromotedEpoch >= va.Spec.Epoch || va.Status.HostBinding == nil ||
+		ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == runtimev1alpha1.ReasonReady {
+		return false, nil
 	}
-	return false
+	asTarget := proto.CloneOf(pub)
+	asTarget.Mode = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
+	_, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, asTarget)
+	if err != nil && computelet.Classify(err) == computelet.Conflict {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("asking whether the attachment was promoted: %w", err)
+	}
+	return true, nil
+}
+
+// endedAs is what va says of the writer before it, prev in the backend's answer
+// to its Promote. The volume is complete only if that is the migration's source,
+// a grant of the same Machine, and its host vouched for every write: any other
+// may have written what the guest does not know of.
+func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, prev *volumeruntimev1alpha1.PreviousWriter) (*runtimev1alpha1.VolumeHandover, error) {
+	ended := &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased}
+	if prev.GetFenced() {
+		ended.Source = runtimev1alpha1.HandoverFenced
+	}
+	switch prev.GetOutcome() {
+	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED:
+	default:
+		return ended, nil
+	}
+	earlier, err := r.earlierGrants(ctx, va)
+	if err != nil {
+		return nil, err
+	}
+	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
+	ended.Complete = machine != "" && slices.ContainsFunc(earlier, func(g *runtimev1alpha1.VolumeAttachment) bool {
+		id, _, epoch, err := grantIDs(g)
+		return err == nil && id == prev.GetAttachmentId() && epoch == prev.GetEpoch() && g.Labels[runtimev1alpha1.LabelMachineUID] == machine
+	})
+	return ended, nil
 }
 
 // earlierGrants are the grants of va's volume from before va, as the cache shows

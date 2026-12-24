@@ -224,17 +224,22 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 		err = fmt.Errorf("publishing: %w", err)
 	}
 	// A target publication whose mode turned Active is promoted once its
-	// ACTIVE Publish conflicts (see PromoteOnConflict).
-	if !r.inCell && PromoteOnConflict(va, err) {
+	// ACTIVE Publish conflicts (see PromoteOnConflict), and again if the pass
+	// that promoted it did not write how the source ended.
+	switch {
+	case r.inCell:
+	case PromoteOnConflict(va, err):
 		published, err = r.promote(ctx, va, pub, err, &facts)
+	case err == nil:
+		var again bool
+		if again, err = r.promotedUnsaid(ctx, va, pub); again {
+			published, err = r.promote(ctx, va, pub, nil, &facts)
+		}
 	}
 	if result, waiting := waits(ctx, err); waiting {
 		return result, r.setFacts(ctx, va, facts)
 	}
 	if err != nil {
-		return r.fail(ctx, va, err, facts)
-	}
-	if err := r.settleHandover(ctx, va, &facts); err != nil {
 		return r.fail(ctx, va, err, facts)
 	}
 	grantContext, err := GrantContext(published.GetConnection())
@@ -243,12 +248,7 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 	}
 	ready := granted()
 	if va.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget {
-		// That it is a target is on it before central can turn it Active: a
-		// promotion that no pass wrote is known by it (see settleHandover).
 		ready = grantedAsTarget()
-		if facts.handover == nil {
-			facts.handover = &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverPending}
-		}
 	}
 	var unanswered error
 	facts.authorization, unanswered = r.authorize(ctx, va)
@@ -262,9 +262,10 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 
 // promote answers the CONFLICT an ACTIVE Publish of va got (see
 // PromoteOnConflict): a target publication whose mode turned Active is
-// promoted (migration spec §3.7.4), its promote recorded in facts once it is
-// known how the source ended (see settleHandover), and then
-// published again, which its promoted holder answers. A Promote that finds
+// promoted (migration spec §3.7.4), its promote recorded in facts with how the
+// source ended, and then published again, which its promoted holder answers. A
+// conflict of nil repeats the Promote of such a holder (see promotedUnsaid),
+// which the backend answers as it did the first. A Promote that finds
 // no target of va's at its epoch leaves the Publish's conflict as the
 // outcome; STALE_EPOCH or FENCED on Promote is Superseded, and a transient
 // error, or a refusal of the binding va is promoted on, is retried. A grant
@@ -277,25 +278,24 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 	if err != nil {
 		return nil, err
 	}
-	err = r.handOver(ctx, va, facts, func() error {
-		_, err := eriCall(ctx, r.callTimeout, r.volumes.Promote, req)
-		return err
+	promoted, err := r.handOver(ctx, va, func() (*volumeruntimev1alpha1.PromoteResponse, error) {
+		return eriCall(ctx, r.callTimeout, r.volumes.Promote, req)
 	})
 	if w := (*waitingForRelease)(nil); errors.As(err, &w) {
 		return nil, err
 	}
 	if err != nil {
-		if o := computelet.Classify(err); (o == computelet.Superseded || o == computelet.Transient) && !VolumeLost(err) {
+		if o := computelet.Classify(err); conflict == nil || (o == computelet.Superseded || o == computelet.Transient) && !VolumeLost(err) {
 			return nil, fmt.Errorf("promoting: %w", err)
 		}
 		return nil, conflict
 	}
 	r.handovers.forget(va.UID)
-	if undecided(facts.handover) {
-		facts.handover = &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverPending} // settleHandover asks
-	} else {
-		facts.promotedEpoch = va.Spec.Epoch
+	ended, err := r.endedAs(ctx, va, promoted.GetPreviousWriter())
+	if err != nil {
+		return nil, err
 	}
+	facts.promotedEpoch, facts.handover = va.Spec.Epoch, ended
 	published, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, pub)
 	if err != nil {
 		return nil, fmt.Errorf("publishing: %w", err)

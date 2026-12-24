@@ -6787,7 +6787,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeAttachmentStatus(ref common.Refe
 					},
 					"handover": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Handover is how the holder before this one ended, on the grant of a live migration's target. Absent or Pending means that it is not decided, never that it ended well. What the provider does to end that holder is written before it does it, and the result with promotedEpoch.",
+							Description: "Handover is how the last holder before this one that could write ended, on the grant of a live migration's target, as the storage backend has it on record. It is written once, with promotedEpoch. Absent means that it is not decided, never that it ended well.",
 							Ref:         ref(runtimev1alpha1.VolumeHandover{}.OpenAPIModelName()),
 						},
 					},
@@ -6886,7 +6886,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeHandover(ref common.ReferenceCal
 					},
 					"complete": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Complete: every holder before the target is known, and its host said that every write its guest was told is done is in the volume, so that the guest's memory matches it. It is true only once the target is promoted, and never becomes true after it was decided to be false.",
+							Description: "Complete: that holder was the migration's source, and its host said that every write its guest was told is done is in the volume, so that the guest's memory matches it.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",
