@@ -669,6 +669,37 @@ func TestJournalCompactionKeepsAttemptsUntilRetired(t *testing.T) {
 	}
 }
 
+// So is the decision that a target keeps its guest's memory, also for a receive
+// that names no attempt: dropped, it would be made a second time.
+func TestJournalCompactionKeepsTheMemoryDecision(t *testing.T) {
+	for _, attempt := range []string{"", "a1"} {
+		j := openVerified(t, initDir(t), "")
+		key := JournalKey{Machine: "ci-web", MachineUID: "m", Epoch: 2, Attempt: attempt}
+		j.now = func() time.Time { return time.Now().Add(-8 * 24 * time.Hour) }
+		if err := j.KeepMemory(key); err != nil {
+			t.Fatal(err)
+		}
+		j.now = time.Now
+		if err := j.Compact(); err != nil {
+			t.Fatal(err)
+		}
+		if !j.KeepsMemory(key) {
+			t.Fatalf("attempt %q: a compaction dropped the decision of a machine that is not retired", attempt)
+		}
+		next := key
+		next.Epoch = 3
+		if j.KeepsMemory(next) {
+			t.Fatalf("attempt %q: the decision holds for the next epoch", attempt)
+		}
+		if err := errors.Join(j.Forget("ci-web"), j.Compact()); err != nil {
+			t.Fatal(err)
+		}
+		if e := j.Entries(); len(e) != 0 {
+			t.Errorf("attempt %q: a retired decision older than 7 days is kept: %+v", attempt, e)
+		}
+	}
+}
+
 // A call the ending session refused was never made: journalled Failed, not
 // Uncertain, so it leaves no unresolved operation behind. Only the
 // session's own refusal counts: a provider answering UNAVAILABLE with the

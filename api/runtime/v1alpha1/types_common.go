@@ -319,14 +319,18 @@ const (
 	HandoverReleased HandoverEnd = "Released"
 	// HandoverFenced: the storage backend cut it off.
 	HandoverFenced HandoverEnd = "Fenced"
+	// HandoverUnknown: it was not the volume's last writer before the target, or
+	// the backend names none. The volume may hold what the guest's memory does
+	// not know of, whatever is said of the source's own writes.
+	HandoverUnknown HandoverEnd = "Unknown"
 )
 
 // VolumeHandover is how a live migration's source gave a volume up.
 type VolumeHandover struct {
 	Source HandoverEnd `json:"source"`
-	// Complete: that holder was the migration's source, and its host said that
-	// every write its guest was told is done is in the volume, so that the
-	// guest's memory matches it.
+	// Complete: the source's host said that every write its guest was told is
+	// done is in the volume, so that the guest's memory matches it. Never with
+	// Unknown.
 	Complete bool `json:"complete"`
 }
 

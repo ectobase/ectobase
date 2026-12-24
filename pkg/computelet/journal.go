@@ -217,10 +217,11 @@ const ReasonMemoryDropped = runtimev1alpha1.ReasonMemoryDropped
 
 // retainedUntilRetired says whether e is kept until its machine is
 // retired (Forget), however old: a migration call (its record binds the
-// attempt to its machine and endpoint), and a Promote of an execution state
-// that is lost or dropped (it keeps its key from being promoted again).
+// attempt to its machine and endpoint), the decision to keep a guest's memory
+// (it is not made again), and a Promote of an execution state that is lost or
+// dropped (it keeps its key from being promoted again).
 func (e *JournalEntry) retainedUntilRetired() bool {
-	return (e.Key.Attempt != "" || e.bars()) && e.Resolved != resolvedRetired
+	return (e.Key.Attempt != "" || e.Op == JournalKeepMemory || e.bars()) && e.Resolved != resolvedRetired
 }
 
 // bars says whether e is a runtime Promote that Failed for good.
@@ -1410,9 +1411,9 @@ func syncDir(dir string) error {
 
 // machineCall says whether e is a migration call of its key's machine,
 // which Forget retires with it: a source's Migrate or CancelMigration, a
-// target's PrepareMigration or Promote.
+// target's PrepareMigration or Promote, or its decision before that.
 func machineCall(e *JournalEntry) bool {
-	return e.Key.Attempt != "" || e.Op == JournalPrepareMigration || e.Op == JournalPromote
+	return e.Key.Attempt != "" || e.Op == JournalPrepareMigration || e.Op == JournalKeepMemory || e.Op == JournalPromote
 }
 
 // journalOpen is the outcome End gives a call it leaves open: answered

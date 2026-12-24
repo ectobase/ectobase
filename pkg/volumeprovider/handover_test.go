@@ -261,6 +261,14 @@ func (h *handover) source(t *testing.T) *runtimev1alpha1.VolumeAttachment {
 	return va
 }
 
+// fence cuts the source off, as for a lost host.
+func (h *handover) fence(t *testing.T) {
+	t.Helper()
+	if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 1, Reason: "HostLost"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // forget removes the source's grant: only the backend knows the holder then.
 func (h *handover) forget(t *testing.T) {
 	t.Helper()
@@ -292,9 +300,9 @@ func (h *handover) released(t *testing.T) {
 // which looks the source up by it, and goes afterwards; and it waits for no
 // target that is given up.
 func TestTheSourcesGrantStaysUntilTheTargetIsPromoted(t *testing.T) {
-	deleted := func(t *testing.T) (*handover, func() bool) {
+	deleted := func(t *testing.T, outcome corev1alpha1.ReleaseOutcome) (*handover, func() bool) {
 		h := newHandover(t)
-		h.say(t, flushed)
+		h.say(t, outcome)
 		source := h.source(t)
 		if err := h.grants.Delete(t.Context(), source); err != nil {
 			t.Fatal(err)
@@ -316,8 +324,21 @@ func TestTheSourcesGrantStaysUntilTheTargetIsPromoted(t *testing.T) {
 			return gone
 		}
 	}
+	t.Run("promoted after a fence", func(t *testing.T) {
+		h, gone := deleted(t, unsure)
+		h.fence(t)
+		if gone() {
+			t.Fatal("the fenced source's grant went before the target was promoted")
+		}
+		h.pass(t)
+		h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
+		h.store(t)
+		if !gone() {
+			t.Fatal("the fenced source's grant stays although the target is promoted")
+		}
+	})
 	t.Run("promoted", func(t *testing.T) {
-		h, gone := deleted(t)
+		h, gone := deleted(t, flushed)
 		if gone() {
 			t.Fatal("the source's grant went before the target was promoted")
 		}
@@ -329,7 +350,7 @@ func TestTheSourcesGrantStaysUntilTheTargetIsPromoted(t *testing.T) {
 		}
 	})
 	t.Run("given up", func(t *testing.T) {
-		h, gone := deleted(t)
+		h, gone := deleted(t, flushed)
 		if err := h.grants.Delete(t.Context(), h.target(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -338,7 +359,7 @@ func TestTheSourcesGrantStaysUntilTheTargetIsPromoted(t *testing.T) {
 		}
 	})
 	t.Run("failed", func(t *testing.T) {
-		h, gone := deleted(t)
+		h, gone := deleted(t, flushed)
 		h.flip(t, h.key, notReady(runtimev1alpha1.ReasonSuperseded, "fenced"))
 		if !gone() {
 			t.Fatal("the source's grant waits for a target that is superseded")
@@ -413,18 +434,14 @@ func TestHandoverSurvivesACrashAnywhere(t *testing.T) {
 		"released before": {func(h *handover, t *testing.T) { h.released(t) },
 			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}},
 		"fenced before": {func(h *handover, t *testing.T) {
-			if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 1, Reason: "HostLost"}); err != nil {
-				t.Fatal(err)
-			}
+			h.fence(t)
 		}, runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverFenced}},
 		"fenced before, and its host had flushed": {func(h *handover, t *testing.T) {
-			if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 1, Reason: "HostLost"}); err != nil {
-				t.Fatal(err)
-			}
+			h.fence(t)
 			h.released(t)
 		}, runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverFenced, Complete: true}},
 		"released before, its grant gone": {func(h *handover, t *testing.T) { h.released(t); h.forget(t) },
-			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased}},
+			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			unsaid := 0
@@ -458,8 +475,9 @@ func TestHandoverSurvivesACrashAnywhere(t *testing.T) {
 }
 
 // TestHandoverOfAnUnknownHolder: the last writer before the target is none of
-// the Machine's grants. Its writes are not in the guest's memory, so the volume
-// is not complete, whatever its own host says, or the known grants'.
+// the Machine's grants. Its writes are not in the guest's memory, so the target
+// says that it does not know of the source, whatever the holder's own host says,
+// or the known grants'.
 func TestHandoverOfAnUnknownHolder(t *testing.T) {
 	// The backend knows va-1, the grants only say va-0.
 	unknown := func(t *testing.T) (h *handover, release *volumeruntimev1alpha1.UnpublishRequest) {
@@ -483,7 +501,7 @@ func TestHandoverOfAnUnknownHolder(t *testing.T) {
 		h, _ := unknown(t)
 		h.clock = h.clock.Add(DefaultHandoverDeadline)
 		h.pass(t)
-		h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
+		h.wantPromoted(t, runtimev1alpha1.HandoverUnknown, false)
 	})
 	t.Run("released on its host's word", func(t *testing.T) {
 		h, release := unknown(t)
@@ -491,7 +509,7 @@ func TestHandoverOfAnUnknownHolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.pass(t)
-		h.wantPromoted(t, runtimev1alpha1.HandoverReleased, false)
+		h.wantPromoted(t, runtimev1alpha1.HandoverUnknown, false)
 	})
 	t.Run("another Machine's", func(t *testing.T) {
 		h := newHandover(t)
@@ -502,7 +520,14 @@ func TestHandoverOfAnUnknownHolder(t *testing.T) {
 		}
 		h.say(t, flushed)
 		h.pass(t)
-		h.wantPromoted(t, runtimev1alpha1.HandoverReleased, false)
+		h.wantPromoted(t, runtimev1alpha1.HandoverUnknown, false)
+	})
+	t.Run("none on record", func(t *testing.T) {
+		h := newHandover(t)
+		ended, err := h.grants.endedAs(t.Context(), h.target(t), nil)
+		if want := (runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown}); err != nil || *ended != want {
+			t.Fatalf("%+v, %v; want %+v", ended, err, want)
+		}
 	})
 }
 
@@ -524,6 +549,9 @@ func TestHandoverOfAnOldHolder(t *testing.T) {
 		ended, err := h.grants.endedAs(t.Context(), target, prev)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if ended.Complete == (ended.Source == runtimev1alpha1.HandoverUnknown) {
+			t.Fatalf("%+v of a holder that flushed", ended)
 		}
 		return ended.Complete
 	}

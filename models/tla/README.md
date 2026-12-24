@@ -232,6 +232,7 @@ name the property; the table names the one the configuration checks.
 | `resumeUnsure`: the target resumes the guest's memory after an uncertain flush | plan 10.20 | `HandoffSigned` | `NoLostAck` fails |
 | `anyIsComplete`: the gate resumes the memory if one volume is complete, not every one | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
 | `unknownIsComplete`: a last writer that is not the source counts as complete | contracts 13.15 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
+| `durableExcusesUnknown`: a runtime that writes through excuses a last writer that is not the source | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
 | `lostWithoutFence`: a release or a deletion on a lost host ends without a Fence | contracts 13.14 | `ReleaseHostLost`, `ReleaseDelete` | `OnlyHolderWrites` fails (expected, not run) |
 | `retryFlush`: a failed flush is repeated and the second answer believed | R4 | `HandoffSigned` | `NoLostAck` fails |
 | `releaseBlocks`: the release blocklists the client it released (today's `Unpublish`) | plan 10.20 | `HandoffSignedClean`, `Release` | `ZeroExclusions` fails |
@@ -572,9 +573,10 @@ every volume and before any plugin promotes, and writes the decision to its
 journal first. It rests on facts that no longer change: how the last writer
 ended, as the answer of the Promote says (`con`, written once at `Grant`), and
 the runtime's word that it writes through (`Durable`). One volume that is
-neither released by the source nor written through is enough for the disks. A
-last writer that is not the source vouches for nothing (`NotTheSource`,
-`unknownIsComplete`).
+neither released by the source nor written through is enough for the disks. So
+is one whose last writer is not the source (`NotTheSource`,
+`unknownIsComplete`): it vouches for nothing, and the runtime's word is about the
+source's writes alone (`durableExcusesUnknown`).
 
 **A lost host ends a release or a deletion by a Fence.** `Lost` may come at any
 point before the release is answered, and takes its place; the host is asked to

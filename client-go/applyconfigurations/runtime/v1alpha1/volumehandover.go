@@ -15,9 +15,9 @@ import (
 // VolumeHandover is how a live migration's source gave a volume up.
 type VolumeHandoverApplyConfiguration struct {
 	Source *runtimev1alpha1.HandoverEnd `json:"source,omitempty"`
-	// Complete: that holder was the migration's source, and its host said that
-	// every write its guest was told is done is in the volume, so that the
-	// guest's memory matches it.
+	// Complete: the source's host said that every write its guest was told is
+	// done is in the volume, so that the guest's memory matches it. Never with
+	// Unknown.
 	Complete *bool `json:"complete,omitempty"`
 }
 

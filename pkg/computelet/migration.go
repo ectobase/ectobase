@@ -842,7 +842,7 @@ func (r *instanceReconciler) promote(ctx context.Context, inst *runtimev1alpha1.
 	// first Promote on this host.
 	if !r.journal.KeepsMemory(machineKey) {
 		if unmatched := memoryMatches(inst, vols); unmatched != "" {
-			return r.barPromote(machineKey, ReasonMemoryDropped, "writes that the guest was told are done may be missing in "+unmatched)
+			return r.barPromote(machineKey, ReasonMemoryDropped, "the guest's memory may not match its volumes: "+unmatched)
 		}
 		if err := r.journal.KeepMemory(machineKey); err != nil {
 			return fmt.Errorf("journalling that %s goes on with its memory: %w", machineKey.describe(), err)
@@ -955,22 +955,25 @@ var errExecutionStateLost = errors.New("the machine's execution state is lost")
 var errMemoryDropped = errors.New("the guest's memory is dropped")
 
 // memoryMatches names the volumes of inst, whose grants are all handed over,
-// that may lack a write the guest was told is done, "" if the guest may go on
-// with its memory (M5 contracts 13.7): the source's host vouched for every
-// volume (status.handover.complete), or the source's runtime told the guest of
-// no write before the volume's backend had it (spec.migration.durableWrites),
-// which a Fence of the source cannot undo.
+// that the guest's memory may not match, and why, "" if the guest may go on with
+// it (M5 contracts 13.7). For every volume, the source was its last writer
+// (status.handover.source), and nothing that the guest was told is written is
+// missing: the source's host vouched for that (status.handover.complete), or the
+// source's runtime told the guest of no write before the volume's backend had it
+// (spec.migration.durableWrites), which a Fence of the source cannot undo. The
+// latter says nothing of what another writer left in the volume.
 func memoryMatches(inst *runtimev1alpha1.MachineInstance, vols map[string]*runtimev1alpha1.VolumeAttachment) string {
-	if inst.Spec.Migration != nil && inst.Spec.Migration.DurableWrites {
-		return ""
-	}
+	durable := inst.Spec.Migration != nil && inst.Spec.Migration.DurableWrites
 	var unmatched []string
 	for _, v := range inst.Spec.Volumes {
 		if v.AttachmentName == "" {
 			continue
 		}
-		if h := vols[v.AttachmentName].Status.Handover; h == nil || !h.Complete {
-			unmatched = append(unmatched, "volume "+v.Name)
+		switch h := vols[v.AttachmentName].Status.Handover; {
+		case h == nil || h.Source != runtimev1alpha1.HandoverReleased && h.Source != runtimev1alpha1.HandoverFenced:
+			unmatched = append(unmatched, "volume "+v.Name+" may have had another writer since the migration's source")
+		case !h.Complete && !durable:
+			unmatched = append(unmatched, "volume "+v.Name+" may lack writes that the guest was told are done")
 		}
 	}
 	return strings.Join(unmatched, ", ")

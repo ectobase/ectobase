@@ -6950,7 +6950,7 @@ func schema_ectobase_api_runtime_v1alpha1_VolumeHandover(ref common.ReferenceCal
 					},
 					"complete": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Complete: that holder was the migration's source, and its host said that every write its guest was told is done is in the volume, so that the guest's memory matches it.",
+							Description: "Complete: the source's host said that every write its guest was told is done is in the volume, so that the guest's memory matches it. Never with Unknown.",
 							Default:     false,
 							Type:        []string{"boolean"},
 							Format:      "",

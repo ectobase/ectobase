@@ -57,16 +57,36 @@ func TestMemoryThatMayNotMatchIsDropped(t *testing.T) {
 	}
 }
 
-// A runtime that tells its guest of no write before the backend has it lets the
-// memory go on, however the source ended.
-func TestDurableWritesKeepTheMemory(t *testing.T) {
+// durableTarget is a promotable target with the volume root, whose source's
+// runtime told its guest of no write before the backend had it.
+func durableTarget(t *testing.T) *harness {
 	h := newHarness(t, boundInstance(promotable, withVolumes("root"), func(i *runtimev1alpha1.MachineInstance) { i.Spec.Migration.DurableWrites = true }),
 		boundGrant(atEpoch2, withFinalizer), volumeGrant("root", connected))
 	h.target(t, "root")
+	return h
+}
+
+// A runtime that tells its guest of no write before the backend has it lets the
+// memory go on, however the source ended.
+func TestDurableWritesKeepTheMemory(t *testing.T) {
+	h := durableTarget(t)
 	setHandover(t, h, 1, fencedSource)
 	h.reconcileOK(t)
 	if n := h.machines.Resumes("ci-web"); n != 1 {
 		t.Fatalf("resumed %d times, want once", n)
+	}
+}
+
+// That runtime's word is about the source's writes. A volume whose last writer
+// was another one, or is not on record, drops the memory all the same.
+func TestDurableWritesExcuseNoOtherWriter(t *testing.T) {
+	h := durableTarget(t)
+	setHandover(t, h, 1, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown})
+	h.reconcileOK(t)
+	h.expectNoPromote(t)
+	c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested)
+	if c == nil || *c.Status != "True" || *c.Reason != runtimev1alpha1.ReasonMemoryDropped || !strings.Contains(*c.Message, "volume root may have had another writer") {
+		t.Fatalf("RecoveryRequested %+v, want True/%s", c, runtimev1alpha1.ReasonMemoryDropped)
 	}
 }
 

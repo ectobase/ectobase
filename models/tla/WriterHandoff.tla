@@ -61,7 +61,7 @@ FaultSet == {"partition", "providerDown", "oobRemove", "reboot", "reuse", "remap
              "deadline", "drop"}  \* these two are switches, not counted in Faults
 MutationSet == {"none", "signWithoutRefusal", "acceptOtherEpoch", "acceptOtherVolume",
                 "trustCarrier", "acceptUnsure", "resumeUnsure", "retryFlush", "releaseBlocks",
-                "unknownIsComplete", "anyIsComplete",
+                "unknownIsComplete", "durableExcusesUnknown", "anyIsComplete",
                 "grantBeforeCommit", "liftOnAnySign", "stageReadWrite", "skipVerify", "noRevoke", "breakAnyLock",
                 "partialResume", "incarnationIsEvidence", "hostWideBlocklist"}
 ASSUME NHops \in 1..3 /\ FaultKinds \subseteq FaultSet
@@ -107,7 +107,8 @@ VARIABLES
     pend,    \* per volume: the guest's memory waits for a request only the source had
     hung,    \* a guest's memory went on that waits for such a request
     dl,      \* the <<volume, hop>> fenced because the deadline passed
-    lost,    \* a guest's memory went on without a write that was acknowledged to it
+    lost,    \* a guest's memory went on without a write that was acknowledged to it, or
+             \* over a volume that another than the source wrote last
     budget
 
 dec == <<gate, pend, hung>>
@@ -337,9 +338,14 @@ NetPromote ==
     /\ UNCHANGED <<cur, g, owner, m, rm, infl, caps, mi, bl, blq, obl, lock, auth, hs, old,
                    part, inc, down, stale, budget, sig>>
 
-\* The volume's disk has every write acknowledged to the guest: its runtime
-\* writes through to the OSDs, or the source stated a flush that succeeded.
-Settled(v) == v \in Durable \/ con[v] = "flushed" \/ (Mutation = "unknownIsComplete" /\ con[v] = "unknown")
+\* The guest's memory matches the volume: the source wrote it last, and the disk
+\* has every write acknowledged to the guest, as the source stated a flush that
+\* succeeded, or its runtime writes through to the OSDs. The runtime's word is
+\* about the source's writes alone: it says nothing of another last writer.
+Settled(v) ==
+    \/ con[v] = "flushed"
+    \/ v \in Durable /\ (con[v] = "no" \/ Mutation = "durableExcusesUnknown")
+    \/ Mutation = "unknownIsComplete" /\ con[v] = "unknown"
 \* The gate of the target's host: every volume's Promote is answered, and no
 \* plugin has promoted. One write to the host's journal; all that follows reads
 \* it from there, so a restart in between changes nothing.
@@ -362,7 +368,7 @@ RuntimePromote ==
     /\ S => gate[Nx] = "memory"
     /\ g' = [g EXCEPT ![Nx] = "running"] /\ cur' = Nx
     /\ hs' = [v \in Volumes |-> "idle"]
-    /\ lost' = (lost \/ \E v \in Volumes : dirty[v])
+    /\ lost' = (lost \/ \E v \in Volumes : dirty[v] \/ con[v] = "unknown")
     /\ hung' = (hung \/ \E v \in Volumes : pend[v])
     /\ dirty' = [v \in Volumes |-> FALSE] /\ con' = [v \in Volumes |-> "no"]
     /\ pend' = [v \in Volumes |-> FALSE]
@@ -634,7 +640,8 @@ Clean ==
          /\ \A j \in Hops \ {NHops} : m[j][v] = "none" /\ ~rm[j][v] /\ caps[j][v] = "none"
 Completes == <>Clean
 
-\* Signed. No guest's memory goes on without a write acknowledged to it.
+\* Signed. No guest's memory goes on without a write acknowledged to it, nor
+\* over a volume that may hold another's.
 NoLostAck == ~lost
 \* No guest's memory goes on that waits for a request which only the source had.
 NoLostRequest == ~hung

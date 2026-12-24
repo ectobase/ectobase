@@ -181,6 +181,7 @@ mutations=(
   "MCWriterHandoff HandoffSignedTwoSmall OnlyAuthorizedWriter acceptOtherVolume"
   "MCWriterHandoff HandoffSignedTwoSmall ExecutionAuthorized partialResume"
   "MCWriterHandoff HandoffSignedTwoSmall NoLostAck unknownIsComplete"
+  "MCWriterHandoff HandoffSignedTwoSmall NoLostAck durableExcusesUnknown"
   "MCWriterHandoff HandoffSignedTwoSmall NoLostAck anyIsComplete"
   "AttachmentRelease Release DoneIsFinal noTombstone"
   "AttachmentRelease Release OnlyHolderWrites trustCarrier"
