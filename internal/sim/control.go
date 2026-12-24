@@ -201,12 +201,7 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 	case wire.HostStart:
 		return h.start, nil
 	case wire.HostReboot:
-		return func() {
-			h.kill()
-			h.shutDown()
-			h.boot()
-			h.start()
-		}, nil
+		return h.reboot, nil
 	case wire.HostLoseAnswers:
 		if err := droppable(r.Method); err != nil {
 			return nil, err

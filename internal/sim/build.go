@@ -6,6 +6,7 @@ package sim
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -22,6 +24,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/harness"
@@ -29,6 +32,7 @@ import (
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/teststorage"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 const (
@@ -54,11 +58,18 @@ type builder struct {
 	env     *environment
 	central client.Client
 	config  *rest.Config
+	network *testnetwork.Network
 	storage *teststorage.Storage
+	// migrations carries the live migrations between the hosts.
+	migrations *fake.MigrationLink
+	// signing has the CAs of the cells, whose hosts tell the storage backend that
+	// they let go of a volume.
+	signing *fake.CellCAs
 }
 
 type simulatedCell struct {
 	wire.Cell
+	uid    types.UID
 	index  int
 	env    *testenv.Cell
 	client client.Client
@@ -99,6 +110,9 @@ func (b *builder) build(ctx context.Context) ([]wire.Cell, error) {
 			return nil, err
 		}
 	}
+	if err := step("the providers in the cells", func(context.Context) { b.serveCells(cells) }); err != nil {
+		return nil, err
+	}
 	out := make([]wire.Cell, len(cells))
 	for i, c := range cells {
 		if err := step("the capacity of "+c.Name, func(ctx context.Context) { b.waitPlaceable(ctx, c) }); err != nil {
@@ -117,10 +131,11 @@ func (b *builder) startControllers(ctx context.Context) {
 
 	b.env.central.startControllers()
 
-	network := testnetwork.Start(b.central, b.config, networkPlugin)
-	b.env.providers[networkPlugin], b.env.backends[networkPlugin] = network, network.Backend
+	b.migrations, b.signing = fake.NewMigrationLink(), fake.NewCellCAs()
+	b.network = testnetwork.Start(b.central, b.config, networkPlugin)
+	b.env.providers[networkPlugin], b.env.backends[networkPlugin] = b.network, b.network.Backend
 	testenv.CreateNetworkClass(ctx, b.central, wire.NetworkClass, networkPlugin, networkingv1alpha1.HostFencingRequired)
-	b.storage = teststorage.StartProvider(ctx, b.central, b.config, volumePool)
+	b.storage = teststorage.StartProvider(ctx, b.central, b.config, volumePool, func(f *fake.VolumeRuntime) { f.NeedStatements(b.signing.Roots) })
 	b.env.providers[volumePool], b.env.backends[volumePool] = b.storage, b.storage.Backend
 	succeed(b.central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: wire.MachineClass},
@@ -131,7 +146,7 @@ func (b *builder) startControllers(ctx context.Context) {
 
 func (b *builder) startCell(ctx context.Context, name string, index int) *simulatedCell {
 	c := &simulatedCell{Cell: wire.Cell{Name: name}, index: index}
-	testenv.CreateCell(ctx, b.central, name, map[string]string{wire.CellLabel: name}, c.address(0)+"/20")
+	c.uid = testenv.CreateCell(ctx, b.central, name, map[string]string{wire.CellLabel: name}, c.hostRange()).UID
 	c.client, c.env = testenv.StartCellClient(b.scheme)
 	succeed(writeKubeconfig(c.env.AdminConfig(), name, wire.CellKubeconfig(b.Dir, name)))
 
@@ -155,9 +170,25 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	return c
 }
 
-// address is the storage address of the cell's host n, from 1. Each cell has a
-// /20 of 10.0.0.0/8 as its host range, which is room for all the hosts and all
-// the cells that sim.Options allows.
+// serveCells has both providers serve the cells directly, as delegation needs it: a
+// cell recovers and moves its delegated Machines also while central is away.
+func (b *builder) serveCells(cells []*simulatedCell) {
+	served := func(enforcer string) (out []providercell.Cell) {
+		for _, c := range cells {
+			out = append(out, providercell.Cell{Name: c.Name, UID: c.uid, Config: c.env.ProviderConfig(enforcer),
+				HostRanges: []netip.Prefix{netip.MustParsePrefix(c.hostRange())}})
+		}
+		return out
+	}
+	b.network.ServeCells(served(networkPlugin)...)
+	b.storage.ServeCells(served(runtimev1alpha1.VolumePoolEnforcer(volumePool))...)
+}
+
+// hostRange has the storage addresses of the cell's hosts: a /20 of 10.0.0.0/8,
+// which is room for all the hosts and all the cells that sim.Options allows.
+func (c *simulatedCell) hostRange() string { return c.address(0) + "/20" }
+
+// address is the storage address of the cell's host n, from 1.
 func (c *simulatedCell) address(n int) string {
 	return fmt.Sprintf("10.%d.%d.%d", c.index>>4, c.index&0xf<<4|n>>8, n&0xff)
 }

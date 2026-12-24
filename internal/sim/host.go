@@ -33,12 +33,11 @@ import (
 // plugins over sockets, as on a real one, so that a real one can take a
 // fake's place. environment.mu guards it.
 type host struct {
-	name string
-	cell client.Client
-	// newVolumes is a volume plugin that knows the storage backend.
-	newVolumes func() *fake.VolumePlugin
+	name       string
+	cell       client.Client
 	options    computelet.Options
 	socketDir  string
+	migrations *fake.MigrationLink
 
 	machines    *fake.MachineRuntime
 	network     *fake.NetworkPlugin
@@ -56,12 +55,8 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	_, err := computelet.InitJournal(journal, "", "ectobase-sim", "boot-1")
 	succeed(err)
 
-	h := &host{name: name, cell: c.client, socketDir: b.SocketDir,
-		newVolumes: func() *fake.VolumePlugin {
-			p := fake.NewVolumePlugin()
-			p.Authority, p.CheckCredential = b.storage.Backend.Hosts, b.storage.Backend.CheckCredential
-			return p
-		},
+	h := &host{name: name, cell: c.client, socketDir: b.SocketDir, migrations: b.migrations,
+		network: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(),
 		options: computelet.Options{
 			HostName:         name,
 			Resources:        corev1.ResourceList{corev1.ResourceCPU: *resource.NewQuantity(machinesPerHost, resource.DecimalSI), corev1.ResourceMemory: resource.MustParse("8Gi")},
@@ -75,6 +70,10 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	if b.fast() {
 		h.options.ResyncInterval, h.options.LeaseDuration, h.options.TerminatedGrace = time.Second, 8*time.Second, 2*time.Second
 	}
+	h.network.Provider, h.network.Node = networkPlugin, name
+	backend := b.storage.Backend
+	h.volumes.Authority, h.volumes.CheckCredential = backend.Hosts, backend.CheckCredential
+	h.volumes.Backend, h.volumes.Signer = backend, b.signing.Signer(string(c.uid), name)
 	h.boot()
 	harness.DeferCleanup(h.shutDown)
 	h.start()
@@ -82,14 +81,11 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	return h
 }
 
-// boot starts the fakes with nothing in them, in a boot of its own. The network plugin keeps its
-// node: a host that answered another binding after a reboot would make central
-// recover its Machines.
+// boot starts the host's runtime, without a machine, and serves its plugins.
 func (h *host) boot() {
 	h.options.BootID = string(uuid.NewUUID())
 	h.machines, h.runs = fake.NewMachineRuntime(), &runs{}
-	h.network, h.volumes = fake.NewNetworkPlugin(), h.newVolumes()
-	h.network.Provider, h.network.Node = networkPlugin, h.name
+	h.machines.Link(h.migrations)
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
 		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.UnaryInterceptor(h.runs.see)),
@@ -103,6 +99,19 @@ func (h *host) shutDown() {
 		stop()
 	}
 	h.stopServers = nil
+}
+
+// reboot: no machine runs any more, and no disk or interface is there. The plugins
+// still know which there were, as real ones do from their files, and the network
+// plugin keeps its node: a host that answered another binding after a reboot would
+// make central recover its Machines.
+func (h *host) reboot() {
+	h.kill()
+	h.shutDown()
+	h.network.Reboot()
+	h.volumes.Reboot()
+	h.boot()
+	h.start()
 }
 
 // runs are the machines that a host's runtime was asked to run since the host's last

@@ -26,6 +26,7 @@ import (
 	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 )
 
@@ -44,6 +45,7 @@ type Storage struct {
 	// Backend is the fake VolumeRuntime the volumeprovider drives.
 	Backend *fake.VolumeRuntime
 
+	cells     []providercell.Cell
 	run, stop func()
 }
 
@@ -61,6 +63,14 @@ func (s *Storage) Restart() {
 	if s.stop == nil {
 		s.run()
 	}
+}
+
+// ServeCells restarts the volumeprovider: from now on it serves cells directly as
+// well, which delegation needs, and elects a leader in central and in each of them.
+func (s *Storage) ServeCells(cells ...providercell.Cell) {
+	s.Stop()
+	s.cells = cells
+	s.Restart()
 }
 
 // Start is StartProvider, and the volume scheduler in a manager of its own,
@@ -104,7 +114,7 @@ func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config,
 	providerCfg := testenv.RegisterVolumePool(ctx, central, cfg, pool, pool)
 	conn := fake.Serve(ginkgo.GinkgoT(), backend.Register)
 	s := &Storage{Pool: pool, Backend: backend}
-	s.run = func() { s.stop = run(providerCfg, pool, Provisioner, conn) }
+	s.run = func() { s.stop = run(providerCfg, pool, Provisioner, conn, s.cells) }
 	s.Restart()
 	ginkgo.DeferCleanup(s.Stop)
 	return s
@@ -114,11 +124,11 @@ func StartProvider(ctx context.Context, central client.Client, cfg *rest.Config,
 // identity, without leader election and with a 1s resync, until the suite,
 // or the spec that called it, ends.
 func Serve(providerCfg *rest.Config, pool, provisioner string, backend *fake.VolumeRuntime) {
-	ginkgo.DeferCleanup(run(providerCfg, pool, provisioner, fake.Serve(ginkgo.GinkgoT(), backend.Register)))
+	ginkgo.DeferCleanup(run(providerCfg, pool, provisioner, fake.Serve(ginkgo.GinkgoT(), backend.Register), nil))
 }
 
 // run is Serve on conn, a backend's, until stop.
-func run(providerCfg *rest.Config, pool, provisioner string, conn grpc.ClientConnInterface) (stop func()) {
+func run(providerCfg *rest.Config, pool, provisioner string, conn grpc.ClientConnInterface, cells []providercell.Cell) (stop func()) {
 	p, err := volumeprovider.New(volumeprovider.Options{
 		Pool:                  pool,
 		Provisioner:           provisioner,
@@ -126,7 +136,8 @@ func run(providerCfg *rest.Config, pool, provisioner string, conn grpc.ClientCon
 		Config:                providerCfg,
 		VolumeRuntime:         conn,
 		ResyncInterval:        time.Second,
-		DisableLeaderElection: true,
+		DisableLeaderElection: len(cells) == 0,
+		Cells:                 cells,
 	})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	pctx, cancel := context.WithCancel(context.Background())

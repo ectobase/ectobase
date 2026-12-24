@@ -27,6 +27,7 @@ import (
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 // Network is the network provider Start runs.
@@ -42,6 +43,7 @@ type Network struct {
 
 	c     client.Client
 	hooks *hooks
+	cells []providercell.Cell
 	run   func() (stop func())
 	// stop stops the running networkprovider; nil while none runs.
 	stop func()
@@ -60,7 +62,8 @@ type Network struct {
 }
 
 // Start runs, against central at cfg until the suite ends, a networkprovider
-// serving plugin on a fake NetworkRuntime: no leader election, a 1s resync.
+// serving plugin on a fake NetworkRuntime: no cells (ServeCells), no leader
+// election, a 1s resync.
 // Its hooks allow every grant on any pool, held from two hosts unless
 // DenyLiveMigration says otherwise, and prepare the context
 // "<plugin>/<grant UID>". c reads the Machines HoldFence names.
@@ -84,7 +87,8 @@ func Start(c client.Client, cfg *rest.Config, plugin string, setUp ...func(*fake
 			Config:                providerCfg,
 			NetworkRuntime:        conn,
 			ResyncInterval:        time.Second,
-			DisableLeaderElection: true,
+			DisableLeaderElection: len(n.cells) == 0,
+			Cells:                 n.cells,
 		})
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		pctx, cancel := context.WithCancel(context.Background())
@@ -126,6 +130,14 @@ func (n *Network) Restart() {
 	if n.stop == nil {
 		n.stop = n.run()
 	}
+}
+
+// ServeCells restarts the networkprovider: from now on it serves cells directly as
+// well, which delegation needs, and elects a leader in central and in each of them.
+func (n *Network) ServeCells(cells ...providercell.Cell) {
+	n.Stop()
+	n.cells = cells
+	n.Restart()
 }
 
 // DenyLiveMigration makes the provider constrain the grant named key as

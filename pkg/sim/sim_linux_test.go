@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -139,35 +141,89 @@ func newClient(t *testing.T, cfg *rest.Config) client.Client {
 	return c
 }
 
-// runAndDelete runs a Machine with a network and a volume on cell, deletes
-// it, and expects nothing of it to stay in central or the cell.
-func runAndDelete(t *testing.T, env *sim.Env, cell *sim.Cell) {
+// run creates a Machine of class with a network and a volume on cell, and waits
+// until it runs.
+func run(t *testing.T, central client.Client, cell *sim.Cell, name, class string) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
 	t.Helper()
-	ctx, central, inCell := t.Context(), newClient(t, env.Central().Config()), newClient(t, cell.Config())
-	meta := metav1.ObjectMeta{Namespace: "default", Name: "vm-" + cell.Name()}
+	meta := metav1.ObjectMeta{Namespace: "default", Name: name}
 	volume := &storagev1alpha1.Volume{ObjectMeta: meta, Spec: storagev1alpha1.VolumeSpec{
 		VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: sim.VolumeClass}, Size: resource.MustParse("1Gi")}}
 	machine := &computev1alpha1.Machine{ObjectMeta: meta, Spec: computev1alpha1.MachineSpec{
 		Power:           computev1alpha1.PowerOn,
-		MachineClassRef: computev1alpha1.LocalObjectReference{Name: sim.MachineClass},
+		MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
 		CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"cell": cell.Name()}},
 		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}}},
 		Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: meta.Name}}},
 	}}
 	for _, o := range []client.Object{volume, machine} {
-		if err := central.Create(ctx, o); err != nil {
+		if err := central.Create(t.Context(), o); err != nil {
 			t.Fatal(err)
 		}
 	}
+	becomes(t, central, machine, "run", func() bool { return machine.Status.State == computev1alpha1.MachineStateRunning })
+	return machine, volume
+}
+
+// becomes waits until is, of machine as it is read again and again.
+func becomes(t *testing.T, central client.Client, machine *computev1alpha1.Machine, what string, is func() bool) {
+	t.Helper()
 	eventually(t, func() string {
-		if err := central.Get(ctx, client.ObjectKeyFromObject(machine), machine); err != nil {
+		if err := central.Get(t.Context(), client.ObjectKeyFromObject(machine), machine); err != nil {
 			return err.Error()
 		}
-		if machine.Status.State != computev1alpha1.MachineStateRunning {
-			return fmt.Sprintf("the Machine does not run: %+v", machine.Status)
+		if !is() {
+			return fmt.Sprintf("the Machine %s does not %s: %+v", machine.Name, what, machine.Status)
 		}
 		return ""
 	})
+}
+
+// TestMoves: what every environment can do for a Machine that moves. One moves live, and
+// a cell may recover and move a delegated one by itself.
+func TestMoves(t *testing.T) {
+	env, err := sim.Start(t.Context(), sim.Options{Cells: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	}()
+	central, cell := newClient(t, env.Central().Config()), env.Cells()[0]
+
+	t.Run("live", func(t *testing.T) {
+		m, _ := run(t, central, cell, "live", sim.MachineClass)
+		from := m.Status.Host
+		m.Annotations = map[string]string{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateMode: string(computev1alpha1.MigrationModeLive)}
+		if err := central.Update(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		becomes(t, central, m, "move live", func() bool {
+			c := apimeta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration)
+			return m.Status.Epoch == 2 && m.Status.Host != from && c != nil && c.Reason == computev1alpha1.ReasonSucceeded && strings.HasPrefix(c.Message, "live:")
+		})
+	})
+	t.Run("delegated", func(t *testing.T) {
+		class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "delegated"}, Spec: computev1alpha1.MachineClassSpec{
+			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+			Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyFenceAndRecover, Delegated: true}}}
+		if err := central.Create(t.Context(), class); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := run(t, central, cell, "delegated", class.Name)
+		if m.Status.DelegatedUpToEpoch <= m.Status.Epoch {
+			t.Errorf("its cell has no epochs of its own: %+v", m.Status)
+		}
+	})
+}
+
+// runAndDelete runs a Machine with a network and a volume on cell, deletes
+// it, and expects nothing of it to stay in central or the cell.
+func runAndDelete(t *testing.T, env *sim.Env, cell *sim.Cell) {
+	t.Helper()
+	ctx, central, inCell := t.Context(), newClient(t, env.Central().Config()), newClient(t, cell.Config())
+	machine, volume := run(t, central, cell, "vm-"+cell.Name(), sim.MachineClass)
 	if !slices.ContainsFunc(cell.Hosts(), func(h *sim.Host) bool { return h.Name() == machine.Status.Host }) {
 		t.Errorf("the Machine runs on %q, no host of %s", machine.Status.Host, cell.Name())
 	}
