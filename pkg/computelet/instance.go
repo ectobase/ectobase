@@ -157,8 +157,15 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 			Message: fmt.Sprintf("the computelet does not act on %s instances", inst.Spec.Role),
 		})
 	}
-	over := r.over(inst)
-	if NeedsPromote(inst) && !Held(inst) && over {
+	over, err := r.over(ctx, inst)
+	if errors.Is(err, errGenerationUnknown) {
+		ctrl.LoggerFrom(ctx).Info("looking again soon", "reason", err.Error(), "bound", inst.Spec.HostRef.Generation)
+		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if NeedsPromote(inst) && !Held(inst) && over != "" {
 		return r.executionLost(ctx, inst, errGenerationOver)
 	}
 	if NeedsPromote(inst) && !Held(inst) {
@@ -237,7 +244,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 
 	var machine *machinev1alpha1.Machine
 	var volumes []*machinev1alpha1.Volume
-	if over {
+	if over != "" {
 		// Its grants do not matter: nothing is made with them any more.
 		if machine, err = r.overMachine(ctx, inst); err != nil {
 			return r.fail(ctx, inst, err)
@@ -325,7 +332,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	// The ERI has no watch: observe the machine, and its migration, again
 	// after the resync interval, or when a terminated machine's grace ends,
 	// or after the migration poll interval while its migration runs.
-	again, err := r.watchTerminated(ctx, inst, machine)
+	again, err := r.watchTerminated(ctx, inst, machine, over)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -347,10 +354,10 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 // Terminated (see Terminated) for longer than the grace period, as the
 // local clock times it (terminated-recovery spec §1), and returns when to
 // observe the machine again: when the grace period ends, if sooner than the
-// resync interval. There is no grace for a machine whose generation is over (see
-// over): nothing brings it back. A machine that leaves the state before starts over. The
-// request is applied under RecoveryFieldManager (see RecoveryRequest).
-func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) (time.Duration, error) {
+// resync interval. There is no grace for a machine whose generation is over, as
+// nothing brings it back; over is then the one the host works under now (see
+// over). A machine that leaves the state before starts anew. The request is applied under RecoveryFieldManager (see RecoveryRequest).
+func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, over string) (time.Duration, error) {
 	now := time.Now()
 	if r.now != nil {
 		now = r.now()
@@ -360,7 +367,7 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 		return r.resync, nil
 	}
 	grace := r.terminatedGrace
-	if r.over(inst) {
+	if over != "" {
 		grace = 0
 	}
 	if wait := since.Add(grace).Sub(now); wait > 0 {
@@ -371,9 +378,9 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 	if obj == nil {
 		return r.resync, nil
 	}
-	if r.over(inst) {
+	if over != "" {
 		obj.Status.Conditions[0].WithMessage(fmt.Sprintf("host %s works under generation %s now: what ran there under %s ended with it",
-			r.host, r.eps.Generation(), inst.Spec.HostRef.Generation))
+			r.host, over, inst.Spec.HostRef.Generation))
 	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); err != nil {
 		return 0, ignoreGone(fmt.Errorf("asking for the recovery of a terminated machine: %w", err))

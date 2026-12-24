@@ -68,12 +68,34 @@ func (h *heartbeat) ensureGeneration(ctx context.Context, host *runtimeac.HostAp
 	return nil
 }
 
-// over reports whether inst is bound under another generation than the host's
-// present one. Nothing is started for it any more, whatever its spec says, and
-// what it left on the host is let go once it is deleted: the host works under a
-// generation that inst's providers gave nothing to.
-func (r *instanceReconciler) over(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst.Spec.HostRef.Generation != r.eps.Generation()
+// errGenerationUnknown: what the computelet knows of the host's generation is older
+// than the binding it looks at.
+var errGenerationUnknown = errors.New("which generation the host works under is not known yet")
+
+// over is the generation the host works under now, if inst is bound under another
+// one, and "" if inst's is the present one. Nothing is started for an instance whose
+// generation is over, whatever its spec says, and what it left on the host is let go
+// once it is deleted: the host works under a generation that inst's providers gave
+// nothing to.
+//
+// Its recovery follows without any grace, so what this process remembers never
+// decides it: the answer to the write of a new generation may be lost, and the cell
+// may be restored, while inst is bound under the name the Host shows by then. The Host
+// is read here, after inst was, so it is never older than the binding. If the two
+// agree against the process's memory, that is errGenerationUnknown, and the next beat
+// learns the name.
+func (r *instanceReconciler) over(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (string, error) {
+	if inst.Spec.HostRef.Generation == r.eps.Generation() {
+		return "", nil
+	}
+	host := &runtimev1alpha1.Host{}
+	if err := r.reader.Get(ctx, client.ObjectKey{Name: r.host}, host); client.IgnoreNotFound(err) != nil {
+		return "", fmt.Errorf("reading the host's generation: %w", err)
+	}
+	if g := host.Status.HostGeneration; g != nil && g.Name != inst.Spec.HostRef.Generation {
+		return g.Name, nil
+	}
+	return "", errGenerationUnknown
 }
 
 // overMachine is the machine of inst, whose generation is over: the one the host

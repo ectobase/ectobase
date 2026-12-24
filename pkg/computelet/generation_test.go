@@ -4,8 +4,16 @@
 package computelet
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -60,6 +68,54 @@ func TestAnInstanceOfAnotherGenerationIsTerminated(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAGenerationTakenWithoutAnAnswerIsNotOver: the host takes another generation
+// while it runs, as after a restore of the cell, and the answer is lost. An
+// instance bound under the new name by then is a healthy one.
+func TestAGenerationTakenWithoutAnAnswerIsNotOver(t *testing.T) {
+	var taken string
+	c := crfake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+			taken = *obj.(*runtimeac.HostApplyConfiguration).Status.HostGeneration.Name
+			return errors.New("the connection was lost")
+		},
+	}).Build()
+	h := newHarness(t, boundInstance(), boundGrant(withFinalizer))
+	beat := &heartbeat{client: c, eps: h.r.eps, opts: Options{HostName: testHost, BootID: "boot-2"}}
+	restored := runtimeac.Host(testHost).WithUID(types.UID(testHostUID)).WithResourceVersion("1").
+		WithStatus(runtimeac.HostStatus().WithHostGeneration(runtimeac.HostGeneration().WithName("w").WithBootID("boot-1")))
+	if err := beat.ensureGeneration(t.Context(), restored); err == nil || taken == "" {
+		t.Fatalf("ensureGeneration: %v, took %q", err, taken)
+	}
+	inst := &runtimev1alpha1.MachineInstance{}
+	if err := h.r.Get(t.Context(), types.NamespacedName{Namespace: "ns", Name: "web"}, inst); err != nil {
+		t.Fatal(err)
+	}
+	inst.Spec.HostRef.Generation = taken
+	if err := h.r.Update(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	h.hostView = func(host *runtimev1alpha1.Host) { host.Status.HostGeneration.Name = taken }
+
+	res, err := h.reconcile(t)
+	if err != nil || res.RequeueAfter != endpointsRetry {
+		t.Fatalf("reconcile: %+v, %v; want another look soon", res, err)
+	}
+	if got := h.stateApplied(); got != "" {
+		t.Errorf("state %s was reported", got)
+	}
+	if c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested); c != nil {
+		t.Errorf("its recovery was asked for: %s", *c.Message)
+	}
+
+	// The next beat reads the name.
+	restored.Status.HostGeneration.WithName(taken).WithBootID("boot-2")
+	if err := beat.ensureGeneration(t.Context(), restored); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcileOK(t)
+	h.expectCalls(t, map[string]int{createMachine: 1})
 }
 
 // TestLettingGoNamesTheGenerationOfTheBinding, which the providers gave it
