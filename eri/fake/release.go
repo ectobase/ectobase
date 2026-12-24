@@ -165,11 +165,11 @@ func (f *VolumeRuntime) exclude(id string) {
 
 // lift takes late statements about the fenced attachment id: it ends the
 // exclusion of the clients they say are gone, and keeps what they say of its
-// writes.
-func (f *VolumeRuntime) lift(id string, signed []*corev1alpha1.SignedStatement) {
+// writes. It returns the binding they were judged by, nil without one.
+func (f *VolumeRuntime) lift(id string, signed []*corev1alpha1.SignedStatement) *bound {
 	b := f.fencedOn[id]
 	if b == nil {
-		return
+		return nil
 	}
 	outcome, gone := statement.Late(signed, f.roots(b.cell), time.Now(), b.holder)
 	if outcome != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED {
@@ -180,4 +180,5 @@ func (f *VolumeRuntime) lift(id string, signed []*corev1alpha1.SignedStatement) 
 			delete(f.clients, name)
 		}
 	}
+	return b
 }

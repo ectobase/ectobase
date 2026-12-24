@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -51,15 +53,36 @@ func (v *volume) publish(id string, epoch int64, mode corev1alpha1.GrantMode) er
 
 func (v *volume) authorize(id string, epoch int64) error {
 	v.t.Helper()
+	return v.bind(id, epoch, 1)
+}
+
+func (v *volume) bind(id string, epoch, revision int64) error {
+	v.t.Helper()
 	return v.call(func(r *subject.Record) error {
-		return r.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, Epoch: epoch, Mode: activeMode})
+		return r.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, Epoch: epoch, Mode: activeMode, BindingRevision: revision})
 	})
+}
+
+func (v *volume) said(id string, revision int64, outcome corev1alpha1.ReleaseOutcome) {
+	v.t.Helper()
+	must(v.t, v.call(func(r *subject.Record) error { r.Said(id, revision, outcome); return nil }))
+}
+
+// before checks the writer a Promote at epoch names; want is nil for none.
+func (v *volume) before(epoch int64, want *volumeruntimev1alpha1.PreviousWriter, when string) {
+	v.t.Helper()
+	must(v.t, v.call(func(r *subject.Record) error {
+		if got := r.PreviousWriter(epoch); !proto.Equal(got, want) {
+			v.t.Errorf("the writer before epoch %d %s is %v, want %v", epoch, when, got, want)
+		}
+		return nil
+	}))
 }
 
 func (v *volume) promote(id string, epoch int64) error {
 	v.t.Helper()
 	return v.call(func(r *subject.Record) error {
-		return r.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: id, Epoch: epoch})
+		return r.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: id, Epoch: epoch, BindingRevision: 1})
 	})
 }
 
@@ -213,6 +236,137 @@ func TestWriterEnded(t *testing.T) {
 	// The record's epoch counts, not the one the caller gives.
 	if ended("c", 1) {
 		t.Error("a holder ended by the epoch of the request")
+	}
+}
+
+func writer(id string, epoch int64, fenced bool, outcome corev1alpha1.ReleaseOutcome) *volumeruntimev1alpha1.PreviousWriter {
+	return &volumeruntimev1alpha1.PreviousWriter{AttachmentId: id, Epoch: epoch, Fenced: fenced, Outcome: outcome}
+}
+
+const (
+	unspecified = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED
+	flushed     = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
+	neverStaged = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED
+	unsure      = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+)
+
+// TestPreviousWriter: the record names the last holder that was allowed to
+// write, and nobody else.
+func TestPreviousWriter(t *testing.T) {
+	v := &volume{t: t}
+	must(t, v.publish("a", 1, activeMode))
+	v.before(2, nil, "that was only published")
+	must(t, v.authorize("a", 1))
+	v.before(2, writer("a", 1, false, unspecified), "that was authorized")
+	v.before(1, nil, "with nobody below it")
+
+	must(t, v.publish("dropped", 2, targetMode))
+	must(t, v.unpublish("dropped", 2))
+	must(t, v.publish("b", 3, targetMode))
+	v.said("a", 1, flushed)
+	must(t, v.unpublish("a", 1))
+	v.before(3, writer("a", 1, false, flushed), "after a target that never wrote")
+	must(t, v.promote("b", 3))
+	must(t, v.promote("b", 3))
+	v.before(3, writer("a", 1, false, flushed), "after the Promote")
+	v.before(4, writer("b", 3, false, unspecified), "that was promoted")
+
+	// The promoted one ends by a Fence, and the next one pushes out the first.
+	must(t, v.fence(3))
+	must(t, v.publish("c", 4, activeMode))
+	must(t, v.authorize("c", 4))
+	v.before(4, writer("b", 3, true, unspecified), "that was fenced")
+	v.before(3, nil, "that is no longer on record")
+	v.said("a", 1, unsure)
+	v.before(5, writer("c", 4, false, unspecified), "after the word on one that is no longer on record")
+}
+
+// TestWriterBelowTheLast: two writers are enough on record, as nobody gets
+// write access below the last one.
+func TestWriterBelowTheLast(t *testing.T) {
+	v := &volume{t: t}
+	must(t, v.publish("a", 1, activeMode))
+	must(t, v.authorize("a", 1))
+	must(t, v.publish("b", 2, activeMode))
+	checkExpect(t, v.authorize("a", 1), reason(eristatus.ReasonStaleEpoch), "authorizing a superseded holder")
+	must(t, v.unpublish("a", 1))
+	must(t, v.authorize("b", 2))
+	v.said("b", 1, flushed)
+	stored := string(v.stored)
+	must(t, v.authorize("b", 2))
+	if string(v.stored) != stored {
+		t.Errorf("a repeated Authorize changed the record from %s to %s", stored, v.stored)
+	}
+}
+
+// TestSaid: an outcome belongs to a binding, and gets no worse once every write
+// is known to be in the volume.
+func TestSaid(t *testing.T) {
+	v := &volume{t: t}
+	must(t, v.publish("a", 1, activeMode))
+	must(t, v.bind("a", 1, 2))
+	for _, step := range []struct {
+		revision   int64
+		says, want corev1alpha1.ReleaseOutcome
+	}{
+		{1, flushed, unspecified}, {3, flushed, unspecified}, {2, unspecified, unspecified},
+		{2, unsure, unsure}, {2, unspecified, unsure}, {2, flushed, flushed}, {2, unsure, flushed}, {2, neverStaged, flushed},
+	} {
+		v.said("a", step.revision, step.says)
+		v.before(2, writer("a", 1, false, step.want), "after "+step.says.String())
+	}
+	v.said("b", 2, unsure)
+	must(t, v.bind("a", 1, 1))
+	v.before(2, writer("a", 1, false, flushed), "after a delayed Authorize of an older binding")
+	must(t, v.bind("a", 1, 3))
+	v.before(2, writer("a", 1, false, unspecified), "with a later binding")
+	v.said("a", 2, flushed)
+	v.before(2, writer("a", 1, false, unspecified), "after a late word on the binding before")
+	v.said("a", 3, neverStaged)
+	v.said("a", 3, unsure)
+	v.before(2, writer("a", 1, false, neverStaged), "after the last host's word")
+}
+
+// TestWritersState: writers are on record in version 3 only, and only a Record
+// takes them.
+func TestWritersState(t *testing.T) {
+	stored := func(v *volume) (st subject.SubjectState) {
+		must(t, json.Unmarshal(v.stored, &st))
+		return st
+	}
+	v := &volume{t: t}
+	must(t, v.publish("a", 1, activeMode))
+	if st := stored(v); st.Version != 1 {
+		t.Errorf("a state without writers has version %d, want 1", st.Version)
+	}
+	must(t, v.authorize("a", 1))
+	st := stored(v)
+	if st.Version != 3 {
+		t.Errorf("a state with writers has version %d, want 3", st.Version)
+	}
+	if err := subject.NewTracker(subject.BackendTier).Restore("vol", st); err == nil {
+		t.Error("a Tracker took a state with writers")
+	}
+	for name, change := range map[string]func(*subject.SubjectState){
+		"version 2":              func(st *subject.SubjectState) { st.Version = 2 },
+		"no id":                  func(st *subject.SubjectState) { st.Writers[0].ID = "" },
+		"epoch 0":                func(st *subject.SubjectState) { st.Writers[0].Epoch = 0 },
+		"above the active epoch": func(st *subject.SubjectState) { st.Writers[0].Epoch = 2 },
+		"twice":                  func(st *subject.SubjectState) { st.Writers = append(st.Writers, st.Writers[0]) },
+	} {
+		bad := stored(v)
+		change(&bad)
+		if _, err := subject.LoadWriterRecord("vol", &bad); err == nil {
+			t.Errorf("%s: a record took writers %+v", name, bad.Writers)
+		}
+	}
+
+	// A network's record has no use for them.
+	rec := load(t, nil)
+	must(t, rec.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: "a", Epoch: 1, Mode: activeMode}))
+	must(t, rec.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "a", Epoch: 1, Mode: activeMode, BindingRevision: 1}))
+	if st := rec.State(); len(st.Writers) != 0 {
+		t.Errorf("a network's record has writers: %+v", st.Writers)
 	}
 }
 

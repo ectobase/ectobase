@@ -131,7 +131,9 @@ type VolumeRuntimeClient interface {
 	// A machine_epoch below or above epoch means nothing.
 	//
 	// Revisions. The backend records, per attachment_id, the binding it last
-	// authorized, durably and before it answers. Against that record:
+	// authorized, durably and before it answers. In that write it also records an
+	// ACTIVE attachment as the volume's writer (PreviousWriter). Against that
+	// record:
 	//   - the same binding_revision, host and intent (every other field but
 	//     addresses): OK, with the same credential; the checks below still run;
 	//   - an older binding_revision: STALE_BINDING_REVISION, whatever the
@@ -206,6 +208,10 @@ type VolumeRuntimeClient interface {
 	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
 	// While the Fence of an earlier attachment is not in effect it is Unavailable
 	// (Fence).
+	//
+	// The answer says how the writer before the target ended, from the backend's
+	// record: a live migration's guest goes on by it. A repeated Promote says the
+	// same, also after a restart; only a late statement can change its outcome.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
 	// Fence cuts off every attachment of a volume up to an epoch, for good. It is
 	// OK only once that is in effect: no write of theirs can follow. A backend
@@ -439,7 +445,9 @@ type VolumeRuntimeServer interface {
 	// A machine_epoch below or above epoch means nothing.
 	//
 	// Revisions. The backend records, per attachment_id, the binding it last
-	// authorized, durably and before it answers. Against that record:
+	// authorized, durably and before it answers. In that write it also records an
+	// ACTIVE attachment as the volume's writer (PreviousWriter). Against that
+	// record:
 	//   - the same binding_revision, host and intent (every other field but
 	//     addresses): OK, with the same credential; the checks below still run;
 	//   - an older binding_revision: STALE_BINDING_REVISION, whatever the
@@ -514,6 +522,10 @@ type VolumeRuntimeServer interface {
 	// HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
 	// While the Fence of an earlier attachment is not in effect it is Unavailable
 	// (Fence).
+	//
+	// The answer says how the writer before the target ended, from the backend's
+	// record: a live migration's guest goes on by it. A repeated Promote says the
+	// same, also after a restart; only a late statement can change its outcome.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
 	// Fence cuts off every attachment of a volume up to an epoch, for good. It is
 	// OK only once that is in effect: no write of theirs can follow. A backend

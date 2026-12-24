@@ -99,7 +99,9 @@ service VolumeRuntime {
   // A machine_epoch below or above epoch means nothing.
   //
   // Revisions. The backend records, per attachment_id, the binding it last
-  // authorized, durably and before it answers. Against that record:
+  // authorized, durably and before it answers. In that write it also records an
+  // ACTIVE attachment as the volume's writer (PreviousWriter). Against that
+  // record:
   //   - the same binding_revision, host and intent (every other field but
   //     addresses): OK, with the same credential; the checks below still run;
   //   - an older binding_revision: STALE_BINDING_REVISION, whatever the
@@ -174,6 +176,10 @@ service VolumeRuntime {
   // HOST_NOT_AUTHORIZED while a host-wide fence stands on the target's host.
   // While the Fence of an earlier attachment is not in effect it is Unavailable
   // (Fence).
+  //
+  // The answer says how the writer before the target ended, from the backend's
+  // record: a live migration's guest goes on by it. A repeated Promote says the
+  // same, also after a restart; only a late statement can change its outcome.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
   // Fence cuts off every attachment of a volume up to an epoch, for good. It is
   // OK only once that is in effect: no write of theirs can follow. A backend
@@ -363,7 +369,26 @@ message PromoteRequest {
   // delegation is set on a cell's call only (core.Delegation).
   ectobase.eri.core.v1alpha1.DelegationRef delegation = 6;
 }
-message PromoteResponse {}
+message PromoteResponse {
+  // previous_writer is the last writer before the target; unset if the backend
+  // knows of none.
+  PreviousWriter previous_writer = 1;
+}
+
+// PreviousWriter is the attachment with the highest epoch below the target's
+// that was ever allowed to write: authorized on a host as ACTIVE, or promoted. A
+// read_only one counts, as its guest had the volume. A target that was never
+// promoted does not. The caller may not know the attachment.
+message PreviousWriter {
+  string attachment_id = 1;
+  // epoch is the volume epoch (ERI spec §7.2).
+  int64 epoch = 2;
+  // fenced and outcome are what Unpublish answers for the attachment. outcome is
+  // of the last binding it was authorized at: what the host of an earlier one
+  // said, before a rebind or since, does not count.
+  bool fenced = 3;
+  ectobase.eri.core.v1alpha1.ReleaseOutcome outcome = 4;
+}
 
 message FenceRequest {
   string volume_id = 1;

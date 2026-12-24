@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 )
 
 // String names the mode: "Active" or "MigrationTarget".
@@ -55,8 +57,9 @@ type HolderState struct {
 
 // SubjectStateVersion is the newest SubjectState schema. Restore rejects a
 // higher version: it may carry state this code would drop. Version 2 added
-// Delegation; a state without one is still written as version 1.
-const SubjectStateVersion = 2
+// Delegation, and version 3 Writers; a state is written as the lowest version
+// that has what is in it.
+const SubjectStateVersion = 3
 
 // DelegationState is a subject's last delegation (core.Delegation). In a record
 // that only an EndedDelegation made, CellUID, BaseEpoch, BaseAttachmentID and
@@ -72,6 +75,17 @@ type DelegationState struct {
 	ContextSHA256 string `json:"contextSHA256,omitempty"`
 	// Ended: it is over, and never active again.
 	Ended bool `json:"ended,omitempty"`
+}
+
+// WriterState is an attachment that was allowed to write: authorized on a host
+// as an active holder, or promoted.
+type WriterState struct {
+	ID    string `json:"id"`
+	Epoch int64  `json:"epoch"`
+	// BindingRevision is the last binding it was authorized at, and Outcome what
+	// the host of that binding said when it let go; unspecified without its word.
+	BindingRevision int64                       `json:"bindingRevision,omitempty"`
+	Outcome         corev1alpha1.ReleaseOutcome `json:"outcome,omitempty"`
 }
 
 // SubjectState is everything a Tracker keeps about one subject: what a
@@ -99,6 +113,10 @@ type SubjectState struct {
 	// Delegation is the subject's last delegation, active or ended. A subject
 	// with one is never collected.
 	Delegation *DelegationState `json:"delegation,omitempty"`
+	// Writers are the last two that were allowed to write, by epoch, released
+	// and fenced ones too (LoadWriterRecord). Nobody gets write access below the
+	// last one, so two are enough to say who wrote before the active holder.
+	Writers []WriterState `json:"writers,omitempty"`
 }
 
 // Snapshot returns subject's state, and false for an unknown subject. It
@@ -131,15 +149,22 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 		d := *s.delegation
 		out.Version, out.Delegation = 2, &d
 	}
+	if len(s.writers) > 0 {
+		out.Version, out.Writers = 3, slices.Clone(s.writers)
+	}
 	return out, true
 }
 
 // Restore replaces subject's state with st, as Snapshot returned it. An
 // inconsistent st is an error and changes nothing. So is one with a
 // delegation: a Tracker does not know whose call it judges (LoadRecord does).
+// Nor does it note who may write.
 func (t *Tracker) Restore(subject string, st SubjectState) error {
 	if st.Delegation != nil {
 		return fmt.Errorf("subject %s has a delegation, which only a Record judges", subject)
+	}
+	if len(st.Writers) > 0 {
+		return fmt.Errorf("subject %s has writers, which only a Record notes", subject)
 	}
 	return t.restore(subject, st)
 }
@@ -158,6 +183,7 @@ func (t *Tracker) restore(subject string, st SubjectState) error {
 		holders:         make(map[string]holder, len(st.Holders)),
 		releasedIDs:     make(map[string]struct{}, len(st.ReleasedIDs)),
 		releasedTargets: make(map[int64]struct{}, len(st.ReleasedTargets)),
+		writers:         slices.Clone(st.Writers),
 	}
 	for id, h := range st.Holders {
 		s.holders[id] = holder{epoch: h.Epoch, mode: h.Mode, promoted: h.Promoted}
@@ -239,7 +265,27 @@ func (st SubjectState) validate() error {
 	if st.Delegation != nil && st.Version < 2 {
 		return fmt.Errorf("a delegation in state version %d", st.Version)
 	}
+	if err := st.validateWriters(); err != nil {
+		return err
+	}
 	return st.Delegation.validate(st)
+}
+
+func (st SubjectState) validateWriters() error {
+	if len(st.Writers) > 0 && st.Version < 3 {
+		return fmt.Errorf("writers in state version %d", st.Version)
+	}
+	if len(st.Writers) > 2 {
+		return fmt.Errorf("%d writers, more than the last two", len(st.Writers))
+	}
+	last := int64(0)
+	for _, w := range st.Writers {
+		if w.ID == "" || w.Epoch <= last || w.Epoch > st.Active {
+			return fmt.Errorf("writer %q at epoch %d after one at %d, with active epoch %d", w.ID, w.Epoch, last, st.Active)
+		}
+		last = w.Epoch
+	}
+	return nil
 }
 
 // SubjectIDs returns the subjects t keeps state for, sorted.

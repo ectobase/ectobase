@@ -423,12 +423,19 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 			return nil, err
 		}
 		f.outcomes[req.GetAttachmentId()] = outcome
+		if auth := f.authorizations[req.GetAttachmentId()]; auth != nil {
+			rec.Said(req.GetAttachmentId(), auth.binding.GetBindingRevision(), outcome)
+		}
+	}
+	for _, id := range gone {
+		if b := f.lift(id, req.GetStatements()); b != nil {
+			rec.Said(id, b.holder.BindingRevision, f.outcomes[id])
+		}
 	}
 	if err := f.records.store(volumeID, rec); err != nil {
 		return nil, err
 	}
 	for _, id := range gone {
-		f.lift(id, req.GetStatements())
 		f.unpublished[id] = f.unpublished[id] || len(req.GetStatements()) > 0
 		if vol, epoch, ok := f.live(id); ok && vol == volumeID {
 			delete(f.publications, id)
@@ -492,7 +499,7 @@ func (f *VolumeRuntime) promote(req *volumeruntimev1alpha1.PromoteRequest) (*vol
 	if err := f.excludeFenced(volumeID); err != nil {
 		return nil, err
 	}
-	return &volumeruntimev1alpha1.PromoteResponse{}, f.records.store(volumeID, rec)
+	return &volumeruntimev1alpha1.PromoteResponse{PreviousWriter: rec.PreviousWriter(epoch)}, f.records.store(volumeID, rec)
 }
 
 func (f *VolumeRuntime) Fence(_ context.Context, req *volumeruntimev1alpha1.FenceRequest) (*volumeruntimev1alpha1.FenceResponse, error) {

@@ -131,6 +131,9 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 		}
 		rec.previous = nil
 	}
+	if err := f.records.store(req.GetVolumeId(), epochs); err != nil { // who may write
+		return nil, err
+	}
 	if rec.credential == nil {
 		rec.credential = fmt.Appendf(nil, "credential-of-%s-at-%d", id, req.GetBindingRevision())
 		f.Hosts.Bind(id, req.GetHost())

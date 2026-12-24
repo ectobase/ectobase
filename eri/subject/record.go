@@ -18,6 +18,7 @@ import (
 
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
 // The requests a Record judges. The ERI messages of VolumeRuntime and
@@ -39,6 +40,7 @@ type (
 	AuthorizeRequest interface {
 		AcquireRequest
 		GetCellUid() string
+		GetBindingRevision() int64
 	}
 	// ReleaseRequest is an Unpublish or a Withdraw.
 	ReleaseRequest interface {
@@ -97,6 +99,10 @@ func LoadRecord(name string, st *SubjectState) (*Record, error) {
 // Release takes the caller's word. The backend asks for the host's before it
 // (statement.Judge), unless Ended.
 //
+// The record notes who was ever allowed to write, and how that ended: Authorize
+// of an active holder and Promote change it, Said adds the host's word, and
+// PreviousWriter answers it.
+//
 // A network has no such rule: its Promote moves the address away from a
 // source that still holds it.
 func LoadWriterRecord(name string, st *SubjectState) (*Record, error) {
@@ -118,6 +124,58 @@ func (r *Record) released(epoch int64) error {
 	for _, id := range slices.Sorted(maps.Keys(s.holders)) {
 		if e := s.holders[id].epoch; e < epoch && e > s.fencedUpTo {
 			return eristatus.ReleaseRequired("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, id, e)
+		}
+	}
+	return nil
+}
+
+// wrote notes that holder id may write from now on, at a binding revision. A
+// later binding has not ended yet, whatever the host of the one before said. A
+// second writer of one epoch comes after the first was released, and replaces it.
+func (r *Record) wrote(id string, epoch, revision int64) {
+	if !r.writer {
+		return
+	}
+	s, next := r.t.state(r.name), WriterState{ID: id, Epoch: epoch, BindingRevision: revision}
+	if n := len(s.writers); n > 0 && s.writers[n-1].Epoch >= epoch {
+		if last := s.writers[n-1]; last.Epoch == epoch && (last.ID != id || last.BindingRevision < revision) {
+			s.writers[n-1] = next
+		}
+		return
+	}
+	s.writers = append(s.writers, next)
+	s.writers = s.writers[max(0, len(s.writers)-2):]
+}
+
+// Said notes what a valid statement about attachment id at a binding revision
+// says: one that names every client the backend recorded of that binding, taken
+// by a Release or late. An unspecified outcome says nothing, one about another
+// revision than the last counts for nothing, and nothing takes back that every
+// write is in the volume.
+func (r *Record) Said(id string, revision int64, outcome corev1alpha1.ReleaseOutcome) {
+	s := r.t.lookup(r.name)
+	if s == nil || outcome == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED {
+		return
+	}
+	for i := range s.writers {
+		w := &s.writers[i]
+		if w.ID == id && w.BindingRevision == revision && w.Outcome != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED &&
+			w.Outcome != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED {
+			w.Outcome = outcome
+		}
+	}
+}
+
+// PreviousWriter is what a successful Promote at epoch answers: the last writer
+// below it, nil if none is on record.
+func (r *Record) PreviousWriter(epoch int64) *volumeruntimev1alpha1.PreviousWriter {
+	s := r.t.lookup(r.name)
+	if s == nil {
+		return nil
+	}
+	for _, w := range slices.Backward(s.writers) {
+		if w.Epoch < epoch {
+			return &volumeruntimev1alpha1.PreviousWriter{AttachmentId: w.ID, Epoch: w.Epoch, Fenced: w.Epoch <= s.fencedUpTo, Outcome: w.Outcome}
 		}
 	}
 	return nil
@@ -339,7 +397,8 @@ func (r *Record) Acquire(req AcquireRequest) error {
 
 // Authorize checks that req's attachment, a holder, may still act
 // (AuthorizeHost): Tracker.Use, and on a writer record that no earlier holder
-// of an active one is left. It changes nothing.
+// of an active one is left. An active holder is a writer from then on, so the
+// backend stores State before it issues the credential; nothing else changes.
 func (r *Record) Authorize(req AuthorizeRequest) error {
 	if err := r.CheckDelegation(req); err != nil {
 		return err
@@ -358,7 +417,11 @@ func (r *Record) Authorize(req AuthorizeRequest) error {
 	if r.t.lookup(r.name).holders[req.GetAttachmentId()].mode == MigrationTarget {
 		return nil // it does not write before its Promote
 	}
-	return r.released(req.GetEpoch())
+	if err := r.released(req.GetEpoch()); err != nil {
+		return err
+	}
+	r.wrote(req.GetAttachmentId(), req.GetEpoch(), req.GetBindingRevision())
+	return nil
 }
 
 // Promote makes the migration target at req's epoch the active holder:
@@ -369,12 +432,22 @@ func (r *Record) Promote(req GrantRequest) error {
 	if err := r.CheckDelegation(req); err != nil {
 		return err
 	}
+	id := ""
 	if s := r.t.lookup(r.name); s != nil && s.targetID != "" && s.target == req.GetEpoch() && s.admit(r.name, s.target) == nil {
 		if err := r.released(s.target); err != nil {
 			return err
 		}
+		id = s.targetID
 	}
-	return r.t.Promote(r.name, req.GetEpoch())
+	if err := r.t.Promote(r.name, req.GetEpoch()); err != nil || id == "" {
+		return err // or promoted before
+	}
+	revision := int64(0)
+	if b, has := req.(interface{ GetBindingRevision() int64 }); has {
+		revision = b.GetBindingRevision()
+	}
+	r.wrote(id, req.GetEpoch(), revision)
+	return nil
 }
 
 // Release releases req's attachment for good (Unpublish, Withdraw). With

@@ -51,6 +51,10 @@
 //     value. After an error it stores nothing.
 //   - Its own checks come after the Record's. If one has to come earlier, it
 //     asks CheckDelegation before that one.
+//   - A VolumeRuntime stores State after an Authorize too, with the binding and
+//     before the credential exists: it says who may write. It tells the Record
+//     what a statement it took says (Said), and answers Promote with
+//     PreviousWriter.
 //   - It releases exactly the attachments Release returns, and leaves
 //     host_addresses alone when Fence returns false.
 //   - Where a holder is cut off by more than the record (a blocklist), it
@@ -130,6 +134,8 @@ type state struct {
 	releasedTargets map[int64]struct{}
 	// delegation is the last one; only a Record sets it.
 	delegation *DelegationState
+	// writers are the last two of a writer record (SubjectState.Writers).
+	writers []WriterState
 }
 
 // Tracker enforces the ERI epoch rules for many subjects of one tier. Create

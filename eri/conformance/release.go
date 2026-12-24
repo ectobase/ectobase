@@ -23,6 +23,7 @@ const (
 	flushed     = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
 	neverStaged = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED
 	unsure      = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+	unspecified = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSPECIFIED
 )
 
 // ReleaseFixture is how the suite speaks for the hosts of a backend that needs
@@ -164,6 +165,21 @@ func (s releaseSuite) promote(t *testing.T, h held) error {
 	return err
 }
 
+// names promotes dst and checks which writer before it the backend names, and
+// how that one ended. A backend that needs no statement has no outcome.
+func (s releaseSuite) names(t *testing.T, dst, before held, fenced bool, outcome corev1alpha1.ReleaseOutcome, when string) {
+	t.Helper()
+	resp, err := s.client(t).Promote(t.Context(), promoteBound(dst.binding))
+	expectOK(t, err, "Promote "+when)
+	want := &volumeruntimev1alpha1.PreviousWriter{AttachmentId: before.binding.GetAttachmentId(), Epoch: before.binding.GetEpoch(), Fenced: fenced}
+	if s.f.Release != nil {
+		want.Outcome = outcome
+	}
+	if got := resp.GetPreviousWriter(); !proto.Equal(got, want) {
+		t.Fatalf("Promote %s names the previous writer %v, want %v", when, got, want)
+	}
+}
+
 func (s releaseSuite) fence(t *testing.T, vol string, upTo int64) {
 	t.Helper()
 	_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: upTo, Reason: "conformance"})
@@ -284,6 +300,68 @@ func handoverRows(t *testing.T, s releaseSuite) {
 		expectOK(t, s.promote(t, dst), "Promote after the source's delayed Unpublish")
 	})
 
+	t.Run("Promote names the last writer before the target", func(t *testing.T) {
+		source, dst := pair(t)
+		released(t, source)
+		for range 2 {
+			s.names(t, dst, source, false, flushed, "after a clean handover")
+			s.restart(t)
+		}
+
+		// The caller may not know of the holder in between.
+		vol := s.newVolume(t)
+		older := s.hold(t, vol, 1, active)
+		released(t, older)
+		between := s.hold(t, vol, 2, active)
+		dst = s.hold(t, vol, 3, target)
+		s.fence(t, vol, 2)
+		s.names(t, dst, between, true, unspecified, "after a holder between the source and the target")
+
+		// How an older one ended does not count any more.
+		vol = s.newVolume(t)
+		older = s.hold(t, vol, 1, active)
+		s.fence(t, vol, 1)
+		expectOK(t, s.unpublishWith(t, older, s.hosts.says(t, older.binding, unsure)), "Unpublish of the older holder")
+		source, dst = s.hold(t, vol, 2, active), s.hold(t, vol, 3, target)
+		released(t, source)
+		s.names(t, dst, source, false, flushed, "after an older holder that was fenced")
+	})
+
+	t.Run("Promote names nobody who was never allowed to write", func(t *testing.T) {
+		vol := s.newVolume(t)
+		source, dropped := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		expectOK(t, s.unpublishWith(t, dropped, s.hosts.says(t, dropped.binding, neverStaged)), "Unpublish of the first target")
+		dst := s.hold(t, vol, 3, target)
+		released(t, source)
+		s.names(t, dst, source, false, flushed, "after a target that was dropped")
+
+		vol = s.newVolume(t)
+		pub := publishReq(unique("att"), vol, 1, active)
+		_, err := s.publish(t, pub)
+		expectOK(t, err, "Publish")
+		dst = s.hold(t, vol, 2, target)
+		expectOK(t, s.unpublishWith(t, held{binding: authorizeReq(pub.GetAttachmentId(), vol, 1, active, s.f.HostAddresses)}, nil), "Unpublish of a holder authorized on no host")
+		resp, err := s.client(t).Promote(t.Context(), promoteBound(dst.binding))
+		expectOK(t, err, "Promote")
+		if w := resp.GetPreviousWriter(); w != nil {
+			t.Fatalf("Promote names %v, and nobody could write before the target", w)
+		}
+	})
+
+	t.Run("nobody gets write access below the last writer", func(t *testing.T) {
+		vol := s.newVolume(t)
+		first := s.hold(t, vol, 1, active)
+		s.fence(t, vol, 1)
+		last := s.hold(t, vol, 2, active)
+		if _, err := s.client(t).AuthorizeHost(t.Context(), first.binding); err == nil {
+			t.Fatal("AuthorizeHost of an active holder below the last writer is OK")
+		}
+		s.stays(t, last, "after the refused AuthorizeHost")
+		dst := s.hold(t, vol, 3, target)
+		released(t, last)
+		s.names(t, dst, last, false, flushed, "after the refused AuthorizeHost")
+	})
+
 	t.Run("one volume's handover says nothing of another's", func(t *testing.T) {
 		firstSource, first := pair(t)
 		secondSource, second := pair(t)
@@ -393,6 +471,35 @@ func statementRows(t *testing.T, s releaseSuite) {
 		lost := s.hold(t, s.newVolume(t), 1, active)
 		s.fence(t, lost.binding.GetVolumeId(), 1)
 		s.ends(t, lost, s.hosts.says(t, lost.binding, unsure), true, unsure, "with UNSURE after the Fence")
+	})
+
+	t.Run("a repeated Promote says what the host of the source said since", func(t *testing.T) {
+		vol := s.newVolume(t)
+		source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		s.fence(t, vol, 1)
+		s.names(t, dst, source, true, unspecified, "after a Fence")
+		expectOK(t, s.unpublishWith(t, source, s.hosts.says(t, source.binding, flushed)), "the late Unpublish of the source")
+		s.restart(t)
+		s.names(t, dst, source, true, flushed, "after the late statement")
+	})
+
+	t.Run("a host's word ends with its binding", func(t *testing.T) {
+		vol := s.newVolume(t)
+		source, dst := s.hold(t, vol, 1, active), s.hold(t, vol, 2, target)
+		said := s.hosts.says(t, source.binding, flushed)
+		next := held{binding: rebound(source.binding)}
+		req := proto.CloneOf(next.binding)
+		req.Statements = said
+		_, err := s.client(t).AuthorizeHost(t.Context(), req)
+		expectOK(t, err, "AuthorizeHost on another host")
+		// The second host wrote, and said nothing before the Fence.
+		s.fence(t, vol, 1)
+		s.names(t, dst, next, true, unspecified, "after the first host's FLUSHED and a Fence of the second")
+		expectOK(t, s.unpublishWith(t, next, said), "Unpublish with the first host's statement")
+		s.restart(t)
+		s.names(t, dst, next, true, unspecified, "after the first host's late statement")
+		expectOK(t, s.unpublishWith(t, next, append(said, s.hosts.says(t, next.binding, flushed)...)), "Unpublish with both statements")
+		s.names(t, dst, next, true, flushed, "after the second host's statement")
 	})
 
 	t.Run("UNSURE is RELEASE_UNSURE until a Fence", func(t *testing.T) {
