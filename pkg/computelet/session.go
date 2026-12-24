@@ -100,7 +100,7 @@ func (s *Session) Conn(inner grpc.ClientConnInterface, plugin string) grpc.Clien
 // sure that name still serves the socket (pluginSocket.begin): one that is
 // refused is not made, and not journaled.
 func (s *Session) pluginConn(sock *pluginSocket, name string) grpc.ClientConnInterface {
-	return &sessionConn{inner: sock, s: s, plugin: name, begin: func(ctx context.Context) (func(), error) { return sock.begin(ctx, name) }}
+	return &sessionConn{inner: sock, s: s, plugin: name, begin: func(ctx context.Context) (grpc.ClientConnInterface, func(), error) { return sock.begin(ctx, name) }}
 }
 
 // sessionConn is an ERI connection of a session.
@@ -108,8 +108,9 @@ type sessionConn struct {
 	inner  grpc.ClientConnInterface
 	s      *Session
 	plugin string
-	// begin, when set, admits a call, and returns what ends it.
-	begin func(context.Context) (func(), error)
+	// begin, when set, admits a call, and returns the connection it is made
+	// over and what ends it.
+	begin func(context.Context) (grpc.ClientConnInterface, func(), error)
 }
 
 func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
@@ -117,16 +118,18 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 		return errSessionRefused
 	}
 	defer c.s.inflight.Done()
+	conn := c.inner
 	if c.begin != nil {
-		end, err := c.begin(ctx)
+		over, end, err := c.begin(ctx)
 		if err != nil {
 			return err
 		}
 		defer end()
+		conn = over
 	}
 	op, key, ok := c.journaled(method, args)
 	if !ok {
-		return c.inner.Invoke(ctx, method, args, reply, opts...)
+		return conn.Invoke(ctx, method, args, reply, opts...)
 	}
 	if err := c.retryOnly(ctx, op, key); err != nil {
 		return err
@@ -150,9 +153,9 @@ func (c *sessionConn) Invoke(ctx context.Context, method string, args, reply any
 		}
 		// Cleanup never waits on the journal: the release is made, and its
 		// unrecorded outcome leaves the attachment open (over-counted).
-		return c.inner.Invoke(ctx, method, args, reply, opts...)
+		return conn.Invoke(ctx, method, args, reply, opts...)
 	}
-	callErr := c.inner.Invoke(ctx, method, args, reply, opts...)
+	callErr := conn.Invoke(ctx, method, args, reply, opts...)
 	state, message := c.outcome(ctx, op, key, callErr)
 	// An OK answer resolves an earlier uncertain call it repeats, or one of
 	// the attachment it releases, only at an endpoint that promises safe

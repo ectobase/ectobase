@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -405,6 +405,118 @@ func TestAReplacedPluginsSocketIsNoEvidenceOfARelease(t *testing.T) {
 	if applied, _ := d.volumeFinalizerApplied("web.root"); applied {
 		t.Fatal("web.root was let go although a.test answered no Unstage")
 	}
+}
+
+// An answer counts only for the plugin that was identified on the connection it
+// came over: if another connection was begun meanwhile, OK and NotFound are no
+// answer, the journal records no release, and who serves the socket is read
+// again before the call is repeated.
+func TestAnAnswerAfterANewConnectionIsNone(t *testing.T) {
+	unstage := func(c grpc.ClientConnInterface) error {
+		_, err := volumepluginv1alpha1.NewVolumePluginClient(c).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "a", VolumeId: "v", Epoch: 1})
+		return err
+	}
+	detach := func(c grpc.ClientConnInterface) error {
+		_, err := networkpluginv1alpha1.NewNetworkPluginClient(c).Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: "a", Epoch: 1})
+		return err
+	}
+	for name, tc := range map[string]struct {
+		service string
+		call    func(grpc.ClientConnInterface) error
+		op      JournalOp
+	}{
+		"Unstage": {volumepluginv1alpha1.VolumePlugin_ServiceDesc.ServiceName, unstage, JournalUnstage},
+		"Detach":  {networkpluginv1alpha1.NetworkPlugin_ServiceDesc.ServiceName, detach, JournalDetach},
+	} {
+		for _, answer := range []error{nil, status.Error(codes.NotFound, "no such attachment")} {
+			for _, next := range []string{"a.test", "b.test"} {
+				t.Run(name+" "+status.Code(answer).String()+", then "+next, func(t *testing.T) {
+					conn := &reconnecting{provider: "a.test", next: next, service: tc.service, answer: answer}
+					conn.sock = &pluginSocket{endpoint: "unix:///p.sock", conn: conn}
+					journal := OpenJournal("")
+					c := NewSession(journal).pluginConn(conn.sock, "a.test")
+					ended := func() bool {
+						return slices.ContainsFunc(journal.Entries(), func(e JournalEntry) bool { return e.Op == tc.op && e.State == JournalCompleted })
+					}
+					if err := tc.call(c); status.Code(err) != codes.Unavailable {
+						t.Fatalf("answered over a new connection: %v, want Unavailable", err)
+					}
+					if ended() {
+						t.Fatal("the journal records the release")
+					}
+					err := tc.call(c)
+					if next != "a.test" {
+						if status.Code(err) != codes.Unavailable || conn.calls != 1 || ended() {
+							t.Fatalf("another plugin serves the socket: %v after %d calls", err, conn.calls)
+						}
+						return
+					}
+					if status.Code(err) != status.Code(answer) || conn.calls != 2 || ended() != (answer == nil) {
+						t.Fatalf("repeated: %v after %d calls", err, conn.calls)
+					}
+				})
+			}
+		}
+	}
+}
+
+// reconnecting is the connection of sock, which begins another during its
+// first plugin call: from there on, next serves it.
+type reconnecting struct {
+	sock           *pluginSocket
+	provider, next string
+	service        string
+	answer         error
+	calls          int
+}
+
+func (r *reconnecting) Invoke(ctx context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	if info, ok := reply.(*identityv1alpha1.GetInfoResponse); ok {
+		got, err := (&fake.Identity{Provider: r.provider, Services: []string{r.service}}).GetInfo(ctx, args.(*identityv1alpha1.GetInfoRequest))
+		if err == nil {
+			proto.Merge(info, got)
+		}
+		return err
+	}
+	if r.calls++; r.calls == 1 {
+		_, _ = r.sock.dial(ctx, "/nowhere")
+		r.provider = r.next
+	}
+	return r.answer
+}
+
+func (r *reconnecting) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return nil, status.Error(codes.Unimplemented, "no streams")
+}
+
+// A call that was admitted for one process is not sent to the one that took its
+// socket, though gRPC connects to it for the call.
+func TestAnAdmittedCallIsNotSentToAnotherProcess(t *testing.T) {
+	dir := pluginDir(t)
+	original := startVolumes(t, dir, "a.sock", "a.test", fake.NewVolumePlugin())
+	sock, err := dialPlugin("unix://" + filepath.Join(dir, "a.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sock.retire)
+	conn, end, err := sock.begin(t.Context(), "a.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	original.server.Stop()
+	replacement := startVolumes(t, dir, "a.sock", "b.test", fake.NewVolumePlugin())
+
+	for {
+		_, err = volumepluginv1alpha1.NewVolumePluginClient(conn).Unstage(t.Context(), &volumepluginv1alpha1.UnstageRequest{AttachmentId: "a", VolumeId: "v", Epoch: 1}, grpc.WaitForReady(true))
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("Unstage: %v, want it refused", err)
+		}
+		if strings.Contains(err.Error(), "connected anew") {
+			break
+		} // else it went into the old connection, whose end was not seen yet
+	}
+	replacement.idle(t, "the call was admitted for a.test")
 }
 
 // A plugin's process restarts: what it staged stays valid. The machine is

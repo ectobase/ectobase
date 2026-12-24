@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -120,6 +121,10 @@ type pluginSocket struct {
 	info  *identityv1alpha1.GetInfoResponse
 	fresh bool
 	lost  int
+	// dials counts the connections begun. A connection is one process, and
+	// counted before it is dialed: while the count stays the same, every
+	// answer is of the same process (see pinned).
+	dials int
 	// calls are the calls in flight; a retired socket (gone from the
 	// directory) takes no new one, and is closed after the last.
 	calls   int
@@ -132,13 +137,28 @@ func dialPlugin(endpoint string) (*pluginSocket, error) {
 	s := &pluginSocket{endpoint: endpoint}
 	retry := backoff.DefaultConfig
 	retry.MaxDelay = 2 * time.Second
-	conn, err := socket.Dial(endpoint, grpc.WithStatsHandler(connWatch{s}),
+	conn, err := socket.Dial(endpoint, grpc.WithStatsHandler(connWatch{s}), grpc.WithContextDialer(s.dial),
 		grpc.WithConnectParams(grpc.ConnectParams{Backoff: retry, MinConnectTimeout: 5 * time.Second}))
 	if err != nil {
 		return nil, fmt.Errorf("dialing plugin socket %s: %w", endpoint, err)
 	}
 	s.conn, s.close = conn, conn.Close
 	return s, nil
+}
+
+// dial connects to the unix socket at address, counted before.
+func (s *pluginSocket) dial(ctx context.Context, address string) (net.Conn, error) {
+	s.mu.Lock()
+	s.fresh = false
+	s.dials++
+	s.mu.Unlock()
+	return (&net.Dialer{}).DialContext(ctx, "unix", strings.TrimPrefix(address, "unix://"))
+}
+
+func (s *pluginSocket) dialed() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dials
 }
 
 // connWatch tells a plugin socket when its connection ends.
@@ -178,14 +198,15 @@ func (s *pluginSocket) closeIdle() {
 	}
 }
 
-// begin admits a call to plugin name on the socket: the process connected
-// now must be that plugin, whatever the last beat found, or nothing is
-// called. The caller calls the returned function when the call ended.
-func (s *pluginSocket) begin(ctx context.Context, name string) (func(), error) {
+// begin admits a call to plugin name on the socket, over the returned
+// connection: the process connected now must be that plugin, whatever the last
+// beat found, or nothing is called. The caller calls the returned function when
+// the call ended.
+func (s *pluginSocket) begin(ctx context.Context, name string) (grpc.ClientConnInterface, func(), error) {
 	s.mu.Lock()
 	if s.retired {
 		s.mu.Unlock()
-		return nil, status.Errorf(codes.Unavailable, "plugin %s: its socket %s is gone", name, s.endpoint)
+		return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: its socket %s is gone", name, s.endpoint)
 	}
 	s.calls++
 	s.mu.Unlock()
@@ -195,17 +216,71 @@ func (s *pluginSocket) begin(ctx context.Context, name string) (func(), error) {
 		s.calls--
 		s.closeIdle()
 	}
-	info, err := s.identify(ctx, "")
-	if err != nil {
-		end()
-		return nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s does not say who serves it: %v", name, s.endpoint, err)
+	// The first read after a lost connection dials a new one: it is read again.
+	for range identifyAttempts {
+		conn := pinned{s, s.dialed()}
+		info, err := s.identify(ctx, "")
+		if err != nil {
+			end()
+			return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s does not say who serves it: %v", name, s.endpoint, err)
+		}
+		if !conn.same() {
+			continue
+		}
+		if got := info.GetProvider(); got != name {
+			end()
+			return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s is served by %s now", name, s.endpoint, got)
+		}
+		return conn, end, nil
 	}
-	if got := info.GetProvider(); got != name {
-		end()
-		return nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s is served by %s now", name, s.endpoint, got)
-	}
-	return end, nil
+	end()
+	return nil, nil, status.Errorf(codes.Unavailable, "plugin %s: socket %s was connected anew each time it was asked who serves it", name, s.endpoint)
 }
+
+// identifyAttempts bounds how often begin reads who serves a socket.
+const identifyAttempts = 3
+
+// pinned is a plugin socket as long as its dials-th connection is the last one,
+// and so served by the process that was identified on it. A plugin may be
+// replaced by another at any time, and what that one answers, OK or NotFound,
+// says nothing of what the first one holds.
+type pinned struct {
+	s     *pluginSocket
+	dials int
+}
+
+func (p pinned) same() bool { return p.s.dialed() == p.dials }
+
+func (p pinned) changed() error {
+	return status.Errorf(codes.Unavailable, "plugin socket %s was connected anew: the answer may be of another process", p.s.endpoint)
+}
+
+// Invoke makes the call, and takes an answer only if no connection was begun
+// since: otherwise it is UNAVAILABLE, and the caller repeats it.
+func (p pinned) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	err := p.s.Invoke(ctx, method, args, reply, append(slices.Clone(opts), grpc.PerRPCCredentials(p))...)
+	if (err == nil || answered(ctx, err)) && !p.same() {
+		return p.changed()
+	}
+	return err
+}
+
+func (p pinned) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	return p.s.NewStream(ctx, desc, method, append(slices.Clone(opts), grpc.PerRPCCredentials(p))...)
+}
+
+// GetRequestMetadata adds nothing: gRPC asks for it once it chose the call's
+// connection and before it sends anything, so a call that would go to another
+// process is not even made.
+func (p pinned) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	if !p.same() {
+		return nil, p.changed()
+	}
+	return nil, nil
+}
+
+// RequireTransportSecurity: a plugin socket is local to the host.
+func (pinned) RequireTransportSecurity() bool { return false }
 
 // Invoke calls the socket. An endpoint that is not available may be another
 // process next time.
@@ -226,17 +301,17 @@ func (s *pluginSocket) NewStream(ctx context.Context, desc *grpc.StreamDesc, met
 // process; else GetInfo's answer, which it keeps.
 func (s *pluginSocket) identify(ctx context.Context, instance string) (*identityv1alpha1.GetInfoResponse, error) {
 	s.mu.Lock()
-	info, fresh, lost := s.info, s.fresh, s.lost
+	info, fresh, lost, dials := s.info, s.fresh, s.lost, s.dials
 	s.mu.Unlock()
 	if fresh && (instance == "" || info.GetInstanceId() == instance) {
 		return info, nil
 	}
-	return s.readInfo(ctx, lost)
+	return s.readInfo(ctx, lost, dials)
 }
 
 // readInfo reads and checks GetInfo, and keeps an answer that passes. One
 // of another plugin that fails ends what was known of the one before.
-func (s *pluginSocket) readInfo(ctx context.Context, lost int) (*identityv1alpha1.GetInfoResponse, error) {
+func (s *pluginSocket) readInfo(ctx context.Context, lost, dials int) (*identityv1alpha1.GetInfoResponse, error) {
 	info, err := identityv1alpha1.NewIdentityClient(s).GetInfo(ctx, &identityv1alpha1.GetInfoRequest{})
 	if err != nil {
 		return nil, fmt.Errorf("getting info: %w", err)
@@ -251,7 +326,7 @@ func (s *pluginSocket) readInfo(ctx context.Context, lost int) (*identityv1alpha
 		}
 		return nil, err
 	}
-	s.info, s.fresh = proto.CloneOf(info), s.lost == lost
+	s.info, s.fresh = proto.CloneOf(info), s.lost == lost && s.dials == dials
 	return s.info, nil
 }
 
