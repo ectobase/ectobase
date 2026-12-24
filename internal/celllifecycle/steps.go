@@ -396,7 +396,7 @@ func (r *Reconciler) cutOff(ctx context.Context, s *state) (next outcome, f *run
 // admits the Fence with exactly these, by the same function. If a report came
 // between the two, the create is refused and tried again.
 func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceExecution) ([]string, error) {
-	if e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.HostRef == nil {
+	if e.HostRef == nil {
 		return nil, nil
 	}
 	hosts := &runtimev1alpha1.HostList{}

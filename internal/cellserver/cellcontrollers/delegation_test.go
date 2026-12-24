@@ -87,7 +87,7 @@ func cellFence() *runtimeapi.Fence {
 	return &runtimeapi.Fence{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e2", UID: "f2", ResourceVersion: "10"},
 		Spec: runtimeapi.FenceSpec{MachineRef: runtimeapi.MachineReference{Name: "web", UID: "m1"}, Epoch: 2,
-			Reason: runtimeapi.FenceReasonMigration, AssignmentRef: &runtimeapi.AssignmentReference{Name: "web.e1", UID: "c1"},
+			Reason: runtimeapi.FenceReasonHostLost, AssignmentRef: &runtimeapi.AssignmentReference{Name: "web.e1", UID: "c1"},
 			Network: &runtimeapi.FenceNetwork{MachineUID: "m1", UpToEpoch: 2, Interfaces: []string{"eth0"},
 				Plugins: []runtimeapi.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}}},
 			Volumes:   []runtimeapi.FenceVolume{{VolumeUID: "v1", UpToEpoch: 4, Pool: "ssd"}},

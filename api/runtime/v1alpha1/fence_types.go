@@ -8,7 +8,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// FenceReason is why an epoch is fenced.
+// FenceReason is why an epoch is fenced. An epoch whose host is alive is
+// released by that host, and gets no Fence unless an operator asks for one.
 type FenceReason string
 
 const (
@@ -18,12 +19,6 @@ const (
 	FenceReasonCellLost FenceReason = "CellLost"
 	// FenceReasonManual: an operator asked, by annotation.
 	FenceReasonManual FenceReason = "Manual"
-	// FenceReasonMigration: an offline migration fences the stopped source.
-	FenceReasonMigration FenceReason = "Migration"
-	// FenceReasonTerminated: the instance's machine terminated (its VM died)
-	// on a host that is alive; its cell asked. Its host's addresses are
-	// never fenced.
-	FenceReasonTerminated FenceReason = "Terminated"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.
@@ -89,9 +84,8 @@ type FenceSpec struct {
 	// on (the ERI FenceRequest's host_addresses), so a backend that can cuts
 	// off every client at them, not only the fenced holders. A NetworkRuntime
 	// gets them only if it declares eri.ectobase.dev/address-fencing. They
-	// are never set for a live host (any other Manual Fence, and every
-	// Migration and Terminated one): fencing its addresses
-	// would cut off healthy workloads on it.
+	// are never set for a live host (any other Manual Fence): fencing its
+	// addresses would cut off healthy workloads on it.
 	// +optional
 	// +listType=atomic
 	HostAddresses []string `json:"hostAddresses,omitempty"`

@@ -159,11 +159,8 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, err.Error())
 	}
-	message := fmt.Sprintf("fenced %d interface(s) of machine %s", len(Interfaces(f, r.plugin)), f.Spec.MachineRef.Name)
 	cut, says := hostCut(f, r.plugin, addresses, missed)
-	if says != "" {
-		message += "; " + says
-	}
+	message := fmt.Sprintf("fenced %d interface(s) of machine %s; %s", len(Interfaces(f, r.plugin)), f.Spec.MachineRef.Name, says)
 	if !cut && cellconn.ExclusionOpen(f) {
 		if required := requiresHostFencing(f, r.plugin, grants); len(required) > 0 {
 			message += fmt.Sprintf(". Its interface(s) %s require that (hostFencing). %s", strings.Join(required, ", "), cellconn.ConfirmExclusion)
@@ -173,13 +170,11 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return res, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced, message)
 }
 
-// hostCut reports whether f cut its host off at the network, and says so for
-// the Fence of a lost host and for a Manual one; if not, also why: the
-// backend of plugin does not fence by address (addressFencing), f names no
-// address, or the backend answered that they missed the host (missed, see
-// fence). One interface they missed is enough: the host then has an address
-// that is not cut off. The other Fences are of a live host, and say nothing
-// ("").
+// hostCut reports whether f cut its host off at the network, and says so; if
+// not, also why: the backend of plugin does not fence by address
+// (addressFencing), f names no address, or the backend answered that they missed
+// the host (missed, see fence). One interface they missed is enough: the host
+// then has an address that is not cut off.
 //
 // Only a Fence with hostExclusionRequired waits for the cut, until an operator
 // confirms the host's exclusion on it. A CellLost one exists only once the
@@ -187,10 +182,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // controller's createFence), which stands for it.
 func hostCut(f *runtimev1alpha1.Fence, plugin string, addressFencing bool, missed []string) (cut bool, says string) {
 	named := len(f.Spec.HostAddresses) > 0
-	if !fencesHost(f) {
-		if f.Spec.Reason != runtimev1alpha1.FenceReasonManual {
-			return false, ""
-		}
+	if !fencesHost(f) { // an operator's
 		return false, "the host was not cut off at the network: the Fence names no address of it (it was not known to be lost, or no address of its own is known)"
 	}
 	if named && addressFencing && len(missed) == 0 {

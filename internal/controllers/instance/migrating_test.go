@@ -114,8 +114,8 @@ var _ = Describe("instance controller and migration", func() {
 			WithHostCapabilities(runtimev1alpha1.HostCapabilityLiveMigration).WithHostMigrationGroup("g1"))
 		Expect(k8sClient.Status().Apply(ctx, report, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
 	}
-	// fence creates the Fence of m's epoch, reason Migration, as the
-	// lifecycle controller derives it.
+	// fence creates the Fence of m's epoch, as the lifecycle controller derives
+	// it for an operator.
 	fence := func(m *computev1alpha1.Machine, epoch int64) {
 		got := &computev1alpha1.Machine{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
@@ -123,7 +123,7 @@ var _ = Describe("instance controller and migration", func() {
 		Expect(k8sClient.List(ctx, nets, client.InNamespace(ns.Name), client.MatchingLabels{
 			runtimev1alpha1.LabelMachineUID: string(m.UID), runtimev1alpha1.LabelEpoch: strconv.FormatInt(epoch, 10),
 		})).To(Succeed())
-		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(got, epoch, runtimev1alpha1.FenceReasonMigration, lifecycle.HostCut{}, nets.Items, nil))).To(Succeed())
+		Expect(k8sClient.Create(ctx, lifecycle.FenceFor(got, epoch, runtimev1alpha1.FenceReasonManual, lifecycle.HostCut{}, nets.Items, nil))).To(Succeed())
 	}
 	gone := func(obj client.Object, name string) {
 		Eventually(k8sClient.Get).WithArguments(ctx, key(name), obj).Should(Satisfy(apierrors.IsNotFound), name)

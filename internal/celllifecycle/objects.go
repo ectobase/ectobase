@@ -122,7 +122,7 @@ func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()},
 			HostAddresses: addresses,
 
-			HostExclusionRequired: e.FenceReason == runtimev1alpha1.FenceReasonHostLost,
+			HostExclusionRequired: true, // a cell fences lost hosts only
 		},
 	}
 	if e.Subjects == nil {

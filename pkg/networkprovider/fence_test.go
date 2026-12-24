@@ -362,15 +362,6 @@ var _ = Describe("fences", func() {
 		Entry("Manual: Enforced", runtimev1alpha1.FenceReasonManual, runtimev1alpha1.HostFencingRequired, runtimev1alpha1.FenceEnforcerEnforced),
 	)
 
-	It("says nothing of the host for the Fence of a live one", func() {
-		b := newBackend()
-		ns := newNamespace()
-		b.start()
-		f := newFence(ns, 2, runtimev1alpha1.FenceReasonMigration, nil, b.plugin)
-		enforced(f, b.plugin)
-		Expect(runtimev1alpha1.EnforcerStatus(f, b.plugin).Message).NotTo(ContainSubstring("cut off"))
-	})
-
 	It("leaves alone a Fence that does not name it", func() {
 		b := newBackend()
 		ns := newNamespace()

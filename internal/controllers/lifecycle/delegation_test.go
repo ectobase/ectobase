@@ -366,7 +366,7 @@ var _ = Describe("a delegated Machine", func() {
 			return records().Update(ctx, read.DeepCopy(), change)
 		}
 		Expect(late(func(d *runtimev1alpha1.InstanceDelegationStatus) {
-			d.Phase, d.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonMigration
+			d.Phase, d.RevokeReason = runtimev1alpha1.DelegationPhaseRevoking, runtimev1alpha1.FenceReasonCellLost
 		})).To(Satisfy(apierrors.IsConflict), "another end of it")
 		Expect(late(func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Subjects = nil })).To(Satisfy(apierrors.IsConflict), "a shorter record")
 		Expect(late(func(d *runtimev1alpha1.InstanceDelegationStatus) {

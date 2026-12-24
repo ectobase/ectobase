@@ -98,14 +98,14 @@ func assignment(e *runtimeapi.InstanceExecution) *runtimeapi.MachineInstance {
 	}
 }
 
-// at is execution k's record, frozen the same with a reason and its host.
+// at is execution k's record, frozen the same for its lost host.
 func at(k int64) *runtimeapi.InstanceExecution {
 	return &runtimeapi.InstanceExecution{Epoch: 5 + k, Subjects: subjects(k)}
 }
 
-func frozen(k int64, reason runtimeapi.FenceReason) *runtimeapi.InstanceExecution {
+func frozen(k int64) *runtimeapi.InstanceExecution {
 	e := at(k)
-	e.FenceReason, e.HostRef = reason, &runtimeapi.HostReference{Name: "a", UID: "a-uid"}
+	e.FenceReason, e.HostRef = runtimeapi.FenceReasonHostLost, &runtimeapi.HostReference{Name: "a", UID: "a-uid"}
 	return e
 }
 
@@ -174,18 +174,15 @@ func network() *runtimeapi.NetworkAttachment {
 }
 
 // fence is the Fence of execution web.e6 for reason, of host a if it is lost.
-func fence(reason runtimeapi.FenceReason) *runtimeapi.Fence {
-	f := &runtimeapi.Fence{
+func fence() *runtimeapi.Fence {
+	return &runtimeapi.Fence{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e6", Labels: labels("6"), OwnerReferences: controlledBy("web.e5", "copy-uid")},
-		Spec: runtimeapi.FenceSpec{MachineRef: runtimeapi.MachineReference{Name: "web", UID: machineUID}, Epoch: 6, Reason: reason,
+		Spec: runtimeapi.FenceSpec{MachineRef: runtimeapi.MachineReference{Name: "web", UID: machineUID}, Epoch: 6, Reason: runtimeapi.FenceReasonHostLost,
 			AssignmentRef: &runtimeapi.AssignmentReference{Name: "web.e5", UID: "c-asg"},
 			Network:       &runtimeapi.FenceNetwork{MachineUID: machineUID, UpToEpoch: 6, Interfaces: []string{"eth0"}, Plugins: subjects(1).Plugins},
-			Volumes:       subjects(1).Volumes, Enforcers: []string{"volumepool/ssd", "evpn"}},
+			Volumes:       subjects(1).Volumes, Enforcers: []string{"volumepool/ssd", "evpn"},
+			HostAddresses: []string{"10.0.0.2", "10.0.0.1"}, HostExclusionRequired: true},
 	}
-	if reason == runtimeapi.FenceReasonHostLost {
-		f.Spec.HostAddresses, f.Spec.HostExclusionRequired = []string{"10.0.0.2", "10.0.0.1"}, true
-	}
-	return f
 }
 
 func complete(f *runtimeapi.Fence) *runtimeapi.Fence {
@@ -336,8 +333,8 @@ func TestNextExecution(t *testing.T) {
 		}, "is recorded at epoch 8"},
 	} {
 		w := runningWorld(nil)
-		w.fences["web.e6"] = complete(fence(runtimeapi.FenceReasonMigration))
-		old, cur := assignment(frozen(1, runtimeapi.FenceReasonMigration)), assignment(at(2))
+		w.fences["web.e6"] = complete(fence())
+		old, cur := assignment(frozen(1)), assignment(at(2))
 		tt.change(w, old, cur)
 		expect(t, name, judge(w, old, cur), tt.refusal)
 	}
@@ -378,7 +375,7 @@ func TestNextExecutionAfterARelease(t *testing.T) {
 		"frozen since, and fenced": {func(w *world, old, _ *runtimeapi.MachineInstance) {
 			old.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost
 			w.instances["web.e6"] = execution()
-			w.fences["web.e6"] = complete(fence(runtimeapi.FenceReasonHostLost))
+			w.fences["web.e6"] = complete(fence())
 		}, ""},
 	} {
 		w := runningWorld(nil)
@@ -441,7 +438,7 @@ func TestFreeze(t *testing.T) {
 		old, cur := assignment(at(1)), assignment(at(1))
 		old.Status.Execution.HostRef, cur.Status.Execution.HostRef = tt.was, tt.hostRef
 		release := cur.DeepCopy()
-		cur.Status.Execution.FenceReason = runtimeapi.FenceReasonTerminated
+		cur.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost
 		expect(t, name, judge(w, old, cur), tt.refusal)
 		release.Status.Execution.Release = released(1).Release
 		expect(t, name+", released", judge(w, old, release), tt.refusal)
@@ -504,7 +501,7 @@ func TestExecutionCreate(t *testing.T) {
 		"before the record":          {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = nil }, "not the current execution"},
 		"of the next epoch":          {func(_ *world, x *runtimeapi.MachineInstance) { x.Spec.Epoch = 7 }, "not the current execution"},
 		"of a frozen epoch": {func(w *world, _ *runtimeapi.MachineInstance) {
-			w.instances["web.e5"].Status.Execution = frozen(1, runtimeapi.FenceReasonMigration)
+			w.instances["web.e5"].Status.Execution = frozen(1)
 		}, "is frozen"},
 		"of another Machine": {func(_ *world, x *runtimeapi.MachineInstance) { x.Spec.MachineRef.UID = "m-other" }, "the assignment's Machine"},
 		"in another cell": {func(_ *world, x *runtimeapi.MachineInstance) {
@@ -537,7 +534,7 @@ func TestGrantCreate(t *testing.T) {
 		"no assignment":          {func(w *world, _ *vol) { delete(w.instances, "web.e5") }, "no copy of the assignment"},
 		"no execution yet":       {func(w *world, _ *vol) { w.instances["web.e5"].Status.Execution = nil }, "has no execution"},
 		"a frozen epoch": {func(w *world, _ *vol) {
-			w.instances["web.e5"].Status.Execution = frozen(1, runtimeapi.FenceReasonMigration)
+			w.instances["web.e5"].Status.Execution = frozen(1)
 		}, "is frozen"},
 		"an epoch that is over":             {func(w *world, _ *vol) { w.instances["web.e5"].Status.Execution = at(2) }, "recorded before its grant"},
 		"a volume not recorded":             {func(w *world, _ *vol) { w.instances["web.e5"].Status.Execution.Subjects.Volumes = nil }, "recorded before its grant"},
@@ -631,71 +628,66 @@ func TestHostBinding(t *testing.T) {
 }
 
 func TestFenceCreate(t *testing.T) {
-	lost, moved := runtimeapi.FenceReasonHostLost, runtimeapi.FenceReasonMigration
 	for name, tt := range map[string]struct {
-		reason  runtimeapi.FenceReason
 		change  func(w *world, f *runtimeapi.Fence)
 		refusal string
 	}{
-		"of a move":           {moved, func(*world, *runtimeapi.Fence) {}, ""},
-		"of a lost host":      {lost, func(*world, *runtimeapi.Fence) {}, ""},
-		"while it is revoked": {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Delegation.Phase = "Revoking" }, ""},
-		"while the copy goes": {moved, func(w *world, _ *runtimeapi.Fence) { deleted(w.instances["web.e5"]) }, ""},
-		"of an empty record": {moved, func(w *world, f *runtimeapi.Fence) {
+		"of a lost host":      {func(*world, *runtimeapi.Fence) {}, ""},
+		"while it is revoked": {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Delegation.Phase = "Revoking" }, ""},
+		"while the copy goes": {func(w *world, _ *runtimeapi.Fence) { deleted(w.instances["web.e5"]) }, ""},
+		"of an empty record": {func(w *world, f *runtimeapi.Fence) {
 			w.instances["web.e5"].Status.Execution.Subjects = nil
 			f.Spec.Volumes, f.Spec.Network, f.Spec.Enforcers = nil, nil, nil
 		}, ""},
-		"without an assignment":    {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.AssignmentRef = nil }, "only its own executions"},
-		"of a whole range":         {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.DelegatedUpToEpoch = 1006 }, "never ends a delegation"},
-		"of another delegation":    {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.AssignmentRef.UID = "c-other" }, "no copy of the assignment"},
-		"of another Machine":       {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.MachineRef.UID = "m-other" }, "the assignment's Machine"},
-		"with an entry":            {moved, func(_ *world, f *runtimeapi.Fence) { complete(f) }, "created without a status"},
-		"with a central UID":       {moved, func(_ *world, f *runtimeapi.Fence) { f.Labels[runtimeapi.LabelCentralUID] = "x" }, "no copy of a central one"},
-		"without its labels":       {moved, func(_ *world, f *runtimeapi.Fence) { f.Labels = nil }, "the label"},
-		"owned by nobody":          {moved, func(_ *world, f *runtimeapi.Fence) { f.OwnerReferences = nil }, "its controller must be"},
-		"before the freeze":        {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution = at(1) }, "is not frozen"},
-		"before an execution":      {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution = nil }, "not the current execution"},
-		"of an epoch that is over": {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution = frozen(2, moved) }, "not the current execution"},
-		"for another reason":       {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.Reason = runtimeapi.FenceReasonTerminated }, "the reason is the frozen one"},
-		"at the end of the range":  {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Spec.Delegation.UpToEpoch = 6 }, "the last of the range"},
+		"without an assignment":    {func(_ *world, f *runtimeapi.Fence) { f.Spec.AssignmentRef = nil }, "only its own executions"},
+		"of a whole range":         {func(_ *world, f *runtimeapi.Fence) { f.Spec.DelegatedUpToEpoch = 1006 }, "never ends a delegation"},
+		"of another delegation":    {func(_ *world, f *runtimeapi.Fence) { f.Spec.AssignmentRef.UID = "c-other" }, "no copy of the assignment"},
+		"of another Machine":       {func(_ *world, f *runtimeapi.Fence) { f.Spec.MachineRef.UID = "m-other" }, "the assignment's Machine"},
+		"with an entry":            {func(_ *world, f *runtimeapi.Fence) { complete(f) }, "created without a status"},
+		"with a central UID":       {func(_ *world, f *runtimeapi.Fence) { f.Labels[runtimeapi.LabelCentralUID] = "x" }, "no copy of a central one"},
+		"without its labels":       {func(_ *world, f *runtimeapi.Fence) { f.Labels = nil }, "the label"},
+		"owned by nobody":          {func(_ *world, f *runtimeapi.Fence) { f.OwnerReferences = nil }, "its controller must be"},
+		"before the freeze":        {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution = at(1) }, "is not frozen"},
+		"before an execution":      {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution = nil }, "not the current execution"},
+		"of an epoch that is over": {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution = frozen(2) }, "not the current execution"},
+		"for another reason":       {func(_ *world, f *runtimeapi.Fence) { f.Spec.Reason = runtimeapi.FenceReasonManual }, "the reason is the frozen one"},
+		"at the end of the range":  {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Spec.Delegation.UpToEpoch = 6 }, "the last of the range"},
 
-		"without a volume": {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.Volumes = nil }, "spec.volumes"},
-		"of a volume beside it": {moved, func(_ *world, f *runtimeapi.Fence) {
+		"without a volume": {func(_ *world, f *runtimeapi.Fence) { f.Spec.Volumes = nil }, "spec.volumes"},
+		"of a volume beside it": {func(_ *world, f *runtimeapi.Fence) {
 			f.Spec.Volumes = append(f.Spec.Volumes, runtimeapi.FenceVolume{VolumeUID: "v9", Pool: "ssd", UpToEpoch: 1})
 		}, "spec.volumes"},
-		"of a volume further up": {moved, func(_ *world, f *runtimeapi.Fence) {
+		"of a volume further up": {func(_ *world, f *runtimeapi.Fence) {
 			f.Spec.Volumes = []runtimeapi.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 9}}
 		}, "spec.volumes"},
-		"without the network":       {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.Network, f.Spec.Enforcers = nil, f.Spec.Enforcers[:1] }, "spec.network.plugins"},
-		"of the network, by nobody": {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.Network.Plugins = nil }, "spec.network.plugins"},
-		"of an interface beside it": {moved, func(_ *world, f *runtimeapi.Fence) {
+		"without the network":       {func(_ *world, f *runtimeapi.Fence) { f.Spec.Network, f.Spec.Enforcers = nil, f.Spec.Enforcers[:1] }, "spec.network.plugins"},
+		"of the network, by nobody": {func(_ *world, f *runtimeapi.Fence) { f.Spec.Network.Plugins = nil }, "spec.network.plugins"},
+		"of an interface beside it": {func(_ *world, f *runtimeapi.Fence) {
 			f.Spec.Network.Plugins = []runtimeapi.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0", "eth1"}}}
 		}, "spec.network.plugins"},
-		"of a network not recorded": {moved, func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution.Subjects.Plugins = nil }, "spec.network.plugins"},
-		"with an enforcer beside":   {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "volumepool/hdd") }, "spec.enforcers"},
+		"of a network not recorded": {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution.Subjects.Plugins = nil }, "spec.network.plugins"},
+		"with an enforcer beside":   {func(_ *world, f *runtimeapi.Fence) { f.Spec.Enforcers = append(f.Spec.Enforcers, "volumepool/hdd") }, "spec.enforcers"},
 
-		"a lost host's, without requiring its exclusion": {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostExclusionRequired = false }, "spec.hostExclusionRequired"},
-		"a move that requires an exclusion":              {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostExclusionRequired = true }, "spec.hostExclusionRequired"},
-		"with the operator's confirmation": {lost, func(_ *world, f *runtimeapi.Fence) {
+		"a lost host's, without requiring its exclusion": {func(_ *world, f *runtimeapi.Fence) { f.Spec.HostExclusionRequired = false }, "spec.hostExclusionRequired"},
+		"with the operator's confirmation": {func(_ *world, f *runtimeapi.Fence) {
 			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
 		}, "an administrator of the cell sets it"},
-		"a move with addresses":             {moved, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, "spec.hostAddresses"},
-		"another host's addresses":          {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.9"} }, "spec.hostAddresses"},
-		"more than its addresses":           {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = append(f.Spec.HostAddresses, "10.0.0.9") }, "spec.hostAddresses"},
-		"not all of its addresses":          {lost, func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = f.Spec.HostAddresses[:1] }, "spec.hostAddresses"},
-		"the host came back":                {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].Status.Conditions = nil }, "spec.hostAddresses"},
-		"the host is another now":           {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].UID = "a-new" }, "spec.hostAddresses"},
-		"the host is gone":                  {lost, func(w *world, _ *runtimeapi.Fence) { delete(w.hosts, "a") }, "spec.hostAddresses"},
-		"an address a healthy host has too": {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["b"] = hostB(false, "10.0.0.2") }, "that no healthy host reports, [10.0.0.1]"},
-		"without the address a healthy host has too": {lost, func(w *world, f *runtimeapi.Fence) {
+		"another host's addresses":          {func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.9"} }, "spec.hostAddresses"},
+		"more than its addresses":           {func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = append(f.Spec.HostAddresses, "10.0.0.9") }, "spec.hostAddresses"},
+		"not all of its addresses":          {func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = f.Spec.HostAddresses[:1] }, "spec.hostAddresses"},
+		"the host came back":                {func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].Status.Conditions = nil }, "spec.hostAddresses"},
+		"the host is another now":           {func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].UID = "a-new" }, "spec.hostAddresses"},
+		"the host is gone":                  {func(w *world, _ *runtimeapi.Fence) { delete(w.hosts, "a") }, "spec.hostAddresses"},
+		"an address a healthy host has too": {func(w *world, _ *runtimeapi.Fence) { w.hosts["b"] = hostB(false, "10.0.0.2") }, "that no healthy host reports, [10.0.0.1]"},
+		"without the address a healthy host has too": {func(w *world, f *runtimeapi.Fence) {
 			w.hosts["b"], f.Spec.HostAddresses = hostB(false, "10.0.0.2"), []string{"10.0.0.1"}
 		}, ""},
-		"an address another lost host has too": {lost, func(w *world, _ *runtimeapi.Fence) { w.hosts["b"] = hostB(true, "10.0.0.2") }, ""},
-		"it came back, and no address is named": {lost, func(w *world, f *runtimeapi.Fence) {
+		"an address another lost host has too": {func(w *world, _ *runtimeapi.Fence) { w.hosts["b"] = hostB(true, "10.0.0.2") }, ""},
+		"it came back, and no address is named": {func(w *world, f *runtimeapi.Fence) {
 			w.hosts["a"].Status.Conditions, f.Spec.HostAddresses = nil, nil
 		}, ""},
 	} {
-		w, f := runningWorld(frozen(1, tt.reason)), fence(tt.reason)
+		w, f := runningWorld(frozen(1)), fence()
 		tt.change(w, f)
 		expect(t, name, judge(w, nil, f), tt.refusal)
 	}
@@ -720,7 +712,7 @@ func TestEvidence(t *testing.T) {
 		"without a phase": {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Delegation = nil }, "not Active"},
 		"over":            {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(2) }, "not the current execution"},
 		"frozen": {func(w *world, _ *runtimeapi.MachineInstance) {
-			w.instances["web.e5"].Status.Execution = frozen(1, runtimeapi.FenceReasonMigration)
+			w.instances["web.e5"].Status.Execution = frozen(1)
 		}, "is frozen"},
 		"a volume without a grant":          {func(w *world, _ *runtimeapi.MachineInstance) { delete(w.volumes, "web.e6.disk") }, "has no grant"},
 		"a volume not Ready":                {func(w *world, _ *runtimeapi.MachineInstance) { w.volumes["web.e6.disk"].Status.Phase = "Pending" }, "web.e6.disk is not Ready"},
@@ -762,9 +754,9 @@ func TestReadsFailClosed(t *testing.T) {
 	}{
 		"web.e5.disk": {nil, unrecorded, first},
 		"web.e5.eth0": {nil, unrecorded, first},
-		"web.e6":      {nil, assignment(frozen(1, runtimeapi.FenceReasonMigration)), assignment(at(2))},
+		"web.e6":      {nil, assignment(frozen(1)), assignment(at(2))},
 		"web.e5":      {at(1), nil, execution()},
-		"a":           {frozen(1, runtimeapi.FenceReasonHostLost), nil, fence(runtimeapi.FenceReasonHostLost)},
+		"a":           {frozen(1), nil, fence()},
 	} {
 		w := runningWorld(tt.record)
 		w.fail = name

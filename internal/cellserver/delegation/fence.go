@@ -50,8 +50,8 @@ func (p *Plugin) fenceCreate(ctx context.Context, cur *runtimeapi.Fence) error {
 		return fmt.Errorf("epoch %d is not frozen: the record stands still (status.execution.fenceReason) before its Fence is made", e.Epoch)
 	case e.FenceReason != cur.Spec.Reason:
 		return fmt.Errorf("the reason is the frozen one, %s", e.FenceReason)
-	case cur.Spec.HostExclusionRequired != (e.FenceReason == runtimeapi.FenceReasonHostLost):
-		return errors.New("spec.hostExclusionRequired must be set if the epoch's host is lost (HostLost), and only then")
+	case !cur.Spec.HostExclusionRequired:
+		return errors.New("spec.hostExclusionRequired must be set: a cell fences only an epoch whose host is lost")
 	case asg.Spec.Delegation == nil || e.Epoch >= asg.Spec.Delegation.UpToEpoch:
 		return fmt.Errorf("epoch %d is the last of the range: only central ends it", e.Epoch)
 	}
@@ -108,7 +108,7 @@ func asRecorded(f *runtimeapi.Fence, s *runtimeapi.DelegatedSubjects) error {
 // came between the two reads, it is refused here and tries again.
 func (p *Plugin) hostAddresses(ctx context.Context, f *runtimeapi.Fence, e *runtimeapi.InstanceExecution) error {
 	var lost []string
-	if e.FenceReason == runtimeapi.FenceReasonHostLost && e.HostRef != nil {
+	if e.HostRef != nil {
 		if p.o.Hosts == nil {
 			return errReaders
 		}
@@ -123,7 +123,7 @@ func (p *Plugin) hostAddresses(ctx context.Context, f *runtimeapi.Fence, e *runt
 		lost = hosteligibility.FenceAddresses(runtimev1alpha1.HostReference{Name: e.HostRef.Name, UID: e.HostRef.UID}, hosts.Items)
 	}
 	if !sets.New(lost...).Equal(sets.New(f.Spec.HostAddresses...)) {
-		return fmt.Errorf("spec.hostAddresses must be the storage addresses of the lost host that no healthy host reports, %v: none unless the reason is HostLost and that Host is Lost", lost)
+		return fmt.Errorf("spec.hostAddresses must be the storage addresses of the lost host that no healthy host reports, %v: none unless that Host is Lost", lost)
 	}
 	return nil
 }

@@ -282,8 +282,8 @@ func TestReasonOfACellsFence(t *testing.T) {
 			return
 		}
 		n++
-		for reason, ok := range map[string]bool{"HostLost": true, "CellLost": true, "Manual": true, "Migration": true, "Terminated": true,
-			"BindingChanged": false, "": false, "hostlost": false, "HostLost-1": false} {
+		for reason, ok := range map[string]bool{"HostLost": true, "CellLost": true, "Manual": true,
+			"Migration": false, "Terminated": false, "BindingChanged": false, "": false, "hostlost": false, "HostLost-1": false} {
 			req.ProtoReflect().Set(f, protoreflect.ValueOfString(reason))
 			r := &reached{}
 			err := cellconn.Conn(cellA, r, yes).Invoke(cellconn.WithAssignment(t.Context(), "asg"), "/"+service+"/"+method, req, nil)

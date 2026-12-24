@@ -39,19 +39,9 @@ func TestValidateFence(t *testing.T) {
 		{name: "nothing to fence", mutate: func(f *Fence) { f.Spec.Network, f.Spec.Volumes, f.Spec.Enforcers = nil, nil, nil }},
 		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonCellLost }},
 		{name: "manual", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }},
-		{name: "terminated", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonTerminated }},
-		{
-			name:    "host addresses on a Terminated Fence",
-			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostAddresses = FenceReasonTerminated, []string{"10.0.0.1"} },
-			wantErr: "spec.hostAddresses: Forbidden",
-		},
+		{name: "terminated: its host lets go itself", mutate: func(f *Fence) { f.Spec.Reason = "Terminated" }, wantErr: "spec.reason: Unsupported"},
 		{name: "a lost host whose exclusion is required", mutate: func(f *Fence) { f.Spec.HostExclusionRequired = true }},
 		{name: "the same by an operator's order", mutate: func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonManual, true }},
-		{
-			name:    "the exclusion of a live host",
-			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonMigration, true },
-			wantErr: "spec.hostExclusionRequired: Forbidden",
-		},
 		{
 			name:    "the exclusion of a lost cell's host, confirmed already",
 			mutate:  func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonCellLost, true },
@@ -119,7 +109,7 @@ func TestValidateFence(t *testing.T) {
 			mutate:  func(f *Fence) { f.Spec.Epoch = 0; f.Spec.Network.UpToEpoch = 0 },
 			wantErr: "spec.epoch: Invalid value",
 		},
-		{name: "a migration", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonMigration }},
+		{name: "a migration: its source lets go itself", mutate: func(f *Fence) { f.Spec.Reason = "Migration" }, wantErr: "spec.reason: Unsupported"},
 		{
 			name:    "unknown reason",
 			mutate:  func(f *Fence) { f.Spec.Reason = "Bored" },
@@ -260,20 +250,6 @@ func TestValidateFence(t *testing.T) {
 			mutate: func(f *Fence) {
 				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonManual, []string{"10.0.0.1"}
 			},
-		},
-		{
-			name: "host addresses on a Migration Fence",
-			mutate: func(f *Fence) {
-				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonMigration, []string{"10.0.0.1"}
-			},
-			wantErr: "spec.hostAddresses: Forbidden",
-		},
-		{
-			name: "host addresses on a Terminated Fence",
-			mutate: func(f *Fence) {
-				f.Spec.Reason, f.Spec.HostAddresses = FenceReasonTerminated, []string{"10.0.0.1"}
-			},
-			wantErr: "spec.hostAddresses: Forbidden",
 		},
 		{
 			name:    "a host address that is a CIDR",

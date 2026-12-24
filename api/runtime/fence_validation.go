@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -67,30 +68,16 @@ func validateFence(f *Fence) field.ErrorList {
 	if want := fmt.Sprintf("%s.e%d", f.Spec.MachineRef.Name, f.Spec.Epoch); f.Name != want {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
-	switch f.Spec.Reason {
-	case FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated:
-	default:
-		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason,
-			[]FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonMigration, FenceReasonTerminated}))
+	if reasons := []FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual}; !slices.Contains(reasons, f.Spec.Reason) {
+		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason, reasons))
 	}
-	// A lost host is fenced at its addresses; a live one never is: a Migration or
-	// Terminated Fence runs while the host is alive, and fencing its addresses
-	// would cut off healthy workloads on it. An operator may ask for either
-	// (Manual): the lifecycle controller knows which.
-	if len(f.Spec.HostAddresses) > 0 {
-		switch f.Spec.Reason {
-		case FenceReasonMigration, FenceReasonTerminated:
-			errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), "a "+string(f.Spec.Reason)+" Fence never fences its host's addresses: the host is alive"))
-		}
-	}
-	// The exclusion of a live host is not required, nor that of a lost cell's: a
-	// CellLost Fence exists only once an operator confirmed it for the cell.
-	if f.Spec.HostExclusionRequired {
-		switch f.Spec.Reason {
-		case FenceReasonHostLost, FenceReasonManual:
-		default:
-			errs = append(errs, field.Forbidden(spec.Child("hostExclusionRequired"), "only a HostLost or Manual Fence requires the exclusion of its host, not a "+string(f.Spec.Reason)+" one"))
-		}
+	// A lost host is fenced at its addresses, a live one never is. An operator may
+	// ask for either (Manual): the lifecycle controller knows which.
+	//
+	// The exclusion of a lost cell's host is not required: a CellLost Fence exists
+	// only once an operator confirmed it for the cell.
+	if f.Spec.HostExclusionRequired && f.Spec.Reason == FenceReasonCellLost {
+		errs = append(errs, field.Forbidden(spec.Child("hostExclusionRequired"), "only a HostLost or Manual Fence requires the exclusion of its host, not a "+string(f.Spec.Reason)+" one"))
 	}
 	if v, ok := f.Annotations[fenceAnnotationExclusion]; ok && strings.TrimSpace(v) == "" {
 		errs = append(errs, field.Required(field.NewPath("metadata", "annotations").Key(fenceAnnotationExclusion), "say on what evidence the host cannot write any more"))

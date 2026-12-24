@@ -199,8 +199,8 @@ func (d *delegated) condition(ctx context.Context, x *runtimev1alpha1.MachineIns
 // the pool enforces at b.
 func (d *delegated) end(ctx context.Context, b *backend, k int64, host runtimev1alpha1.HostReference) {
 	GinkgoHelper()
-	Expect(d.freeze(ctx, d.manager, runtimev1alpha1.FenceReasonMigration, &host)).To(Succeed())
-	f := d.fence(k, runtimev1alpha1.FenceReasonMigration)
+	Expect(d.freeze(ctx, d.manager, host)).To(Succeed())
+	f := d.fence(k)
 	Expect(d.manager.Create(ctx, f)).To(Succeed())
 	_, err := b.c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "v1", UpToEpoch: f.Spec.Volumes[0].UpToEpoch,
 		Delegation: &corev1alpha1.DelegationRef{AssignmentUid: d.central, CellUid: cellUID}})
@@ -412,8 +412,8 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Expect(h2.volumes.AttachmentIDs()).To(ConsistOf("c-disk.10"))
 	})
 
-	DescribeTable("a freeze or a revocation between the scheduler's check and its write is an answer to wait on",
-		func(ctx SpecContext, write string, freeze bool, why string) {
+	DescribeTable("a release or a revocation between the scheduler's check and its write is an answer to wait on",
+		func(ctx SpecContext, write string, release bool, why string) {
 			s.Stop()
 			h2.start(ctx, cellAdmin(cc))
 			between := &interposer{}
@@ -446,8 +446,10 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 			between.before(write, x.UID, func() {
 				once.Do(func() {
 					defer GinkgoRecover()
-					if freeze {
-						Expect(d.freeze(ctx, d.manager, runtimev1alpha1.FenceReasonMigration, nil)).To(Succeed())
+					if release {
+						Expect(writeStatus(ctx, d, d.manager, d.asg, func(i *runtimev1alpha1.MachineInstance) {
+							i.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionTerminated, Since: metav1.Now()}
+						})).To(Succeed())
 						return
 					}
 					revoke()
@@ -465,14 +467,14 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 			Consistently(between.seen).WithTimeout(3*time.Second).Should(Equal(1), "it is not tried again for nothing")
 			Expect(schedulerErrors()).To(Equal(failed), "an expected answer is no error")
 			Expect(x.Spec.HostRef).To(BeNil())
-			if freeze {
+			if release {
 				By("the assignment changing: it is looked at again")
 				revoke()
 				waitsFor("is not Active")
 			}
 		},
-		Entry("a freeze before the reservation", "/hostallocations/", true, "is frozen"),
-		Entry("a freeze before the binding", "/machineinstances/", true, "is frozen"),
+		Entry("a release before the reservation", "/hostallocations/", true, "is released"),
+		Entry("a release before the binding", "/machineinstances/", true, "is released"),
 		Entry("a revocation before the reservation", "/hostallocations/", false, "is not Active"),
 		Entry("a revocation before the binding", "/machineinstances/", false, "is not Active"),
 	)

@@ -157,7 +157,7 @@ func TestNetworkRuntimeRecordsFencedHostAddresses(t *testing.T) {
 	f := fake.NewNetworkRuntime()
 	c := networkruntimev1alpha1.NewNetworkRuntimeClient(fake.Serve(t, f.Register))
 	subj := &corev1alpha1.NetworkSubject{MachineId: "m", Interface: "eth0"}
-	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 1, Reason: "Migration"}); err != nil {
+	if _, err := c.Fence(t.Context(), &networkruntimev1alpha1.FenceRequest{Subject: subj, UpToEpoch: 1, Reason: "Manual"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.FencedHostAddresses(subj); len(got) != 0 {

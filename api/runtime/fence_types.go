@@ -12,11 +12,9 @@ import (
 type FenceReason string
 
 const (
-	FenceReasonHostLost   FenceReason = "HostLost"
-	FenceReasonCellLost   FenceReason = "CellLost"
-	FenceReasonManual     FenceReason = "Manual"
-	FenceReasonMigration  FenceReason = "Migration"
-	FenceReasonTerminated FenceReason = "Terminated"
+	FenceReasonHostLost FenceReason = "HostLost"
+	FenceReasonCellLost FenceReason = "CellLost"
+	FenceReasonManual   FenceReason = "Manual"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.

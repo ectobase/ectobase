@@ -15,7 +15,6 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
@@ -54,7 +53,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		}
 
 		By("a Fence, and the next epoch")
-		f := first.fence(runtimev1alpha1.FenceReasonTerminated)
+		f := first.fence()
 		siteA.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
 		Expect(b.volumes.Usable(first.diskID())).To(BeFalse())
 		siteA.letGo(f)
@@ -146,7 +145,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		Expect(forged.disk.Status.Context).To(BeEmpty())
 
 		By("a Fence of it: done there, as the cell has nothing to cut off, and without effect")
-		f := forged.fence(runtimev1alpha1.FenceReasonTerminated)
+		f := forged.fence()
 		siteB.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
 		siteB.letGo(f)
 		forged.released()
@@ -201,7 +200,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 
 		By("fenced: Failed, and nothing sent")
 		siteB.lose(h)
-		f := e.fence(runtimev1alpha1.FenceReasonHostLost)
+		f := e.fence()
 		for _, message := range siteB.entries(f, runtimev1alpha1.FenceEnforcerFailed) {
 			Expect(message).To(ContainSubstring(foreign))
 		}
@@ -211,7 +210,6 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("fence a lost host's addresses, and end those fences with an Unfence that lowers no watermark", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.network.SetCapability(capability.AddressFencing, "true")
 		b.start(newProxy(centralCfg, cut), reach(siteA)...)
 		address := siteA.prefix + "4.1"
 		h := siteA.host(address)
@@ -221,7 +219,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		e.bind(h)
 		e.serving()
 		siteA.lose(h)
-		f := e.fence(runtimev1alpha1.FenceReasonHostLost)
+		f := e.fence()
 		siteA.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
 		Expect(b.volumes.StandingHostAddresses(i.volume)).To(Equal([]string{address}))
 		Expect(b.network.StandingHostAddresses(i.subject())).To(Equal([]string{address}))
@@ -239,7 +237,6 @@ var _ = Describe("a cell's own grants and Fences", func() {
 	It("wait for the operator's word on a lost host the Fence names no address of", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
-		b.network.SetCapability(capability.AddressFencing, "true")
 		b.start(newProxy(centralCfg, cut), reach(siteA)...)
 		h := siteA.host()
 		b.reports(siteA, h)
@@ -248,7 +245,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		e.bind(h)
 		e.serving()
 		siteA.lose(h)
-		f := e.fence(runtimev1alpha1.FenceReasonHostLost)
+		f := e.fence()
 		for name, message := range siteA.entries(f, runtimev1alpha1.FenceEnforcerFailed) {
 			Expect(message).To(ContainSubstring("annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed), name)
 		}
@@ -305,7 +302,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 
 		By("one that is final")
 		b.volumes.FailCall("Publish", i.volume, eristatus.DelegationEnded("ended"))
-		f := e.fence(runtimev1alpha1.FenceReasonTerminated)
+		f := e.fence()
 		siteA.entries(f, runtimev1alpha1.FenceEnforcerEnforced)
 		siteA.letGo(f)
 		next := m.run(2)
@@ -332,7 +329,7 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		b.network.FailCall("Fence", i.nicKey(), not)
 		b.volumes.FailCall("Unpublish", i.volume, not)
 		b.network.FailCall("Withdraw", i.nicKey(), not)
-		f := e.fence(runtimev1alpha1.FenceReasonTerminated)
+		f := e.fence()
 		for _, message := range siteA.entries(f, runtimev1alpha1.FenceEnforcerFailed) {
 			Expect(message).To(HavePrefix(runtimev1alpha1.ReasonNotDelegated))
 		}

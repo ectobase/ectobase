@@ -41,7 +41,6 @@ var (
 // with each obligation, so free text of a cell would grow its record.
 var fenceReasons = []runtimev1alpha1.FenceReason{
 	runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual,
-	runtimev1alpha1.FenceReasonMigration, runtimev1alpha1.FenceReasonTerminated,
 }
 
 type assignmentKey struct{}

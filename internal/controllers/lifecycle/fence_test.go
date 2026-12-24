@@ -248,8 +248,6 @@ func TestFenceForFencesHostAddressesOnlyForALostHost(t *testing.T) {
 		{runtimev1alpha1.FenceReasonHostLost, addrs},
 		{runtimev1alpha1.FenceReasonCellLost, addrs},
 		{runtimev1alpha1.FenceReasonManual, addrs},
-		{runtimev1alpha1.FenceReasonMigration, nil},
-		{runtimev1alpha1.FenceReasonTerminated, nil},
 	} {
 		t.Run(string(tt.reason), func(t *testing.T) {
 			got := FenceFor(testMachine(), 2, tt.reason, HostCut{Addresses: addrs, Required: true}, []runtimev1alpha1.NetworkAttachment{network("eth0", "evpn", "evpn")}, nil)
@@ -417,11 +415,9 @@ func TestOwnAddresses(t *testing.T) {
 // is lost as a whole; a Manual Fence's host may be either.
 func TestHostIsLost(t *testing.T) {
 	for reason, want := range map[runtimev1alpha1.FenceReason]bool{
-		runtimev1alpha1.FenceReasonHostLost:   true,
-		runtimev1alpha1.FenceReasonCellLost:   true,
-		runtimev1alpha1.FenceReasonManual:     false,
-		runtimev1alpha1.FenceReasonMigration:  false,
-		runtimev1alpha1.FenceReasonTerminated: false,
+		runtimev1alpha1.FenceReasonHostLost: true,
+		runtimev1alpha1.FenceReasonCellLost: true,
+		runtimev1alpha1.FenceReasonManual:   false,
 	} {
 		if got := HostIsLost(reason); got != want {
 			t.Errorf("HostIsLost(%s) = %v, want %v", reason, got, want)

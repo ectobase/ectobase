@@ -140,9 +140,6 @@ func FenceFor(m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.Fe
 	if st := m.Status.Migration; st != nil && st.LastAttemptEpoch > epoch {
 		burned = st.LastAttemptEpoch
 	}
-	if !HostIsLost(reason) && reason != runtimev1alpha1.FenceReasonManual {
-		cut = HostCut{}
-	}
 	labels := map[string]string{
 		runtimev1alpha1.LabelMachineUID: string(m.UID),
 		runtimev1alpha1.LabelMachine:    m.Name,
@@ -271,10 +268,9 @@ func Complete(f *runtimev1alpha1.Fence) bool {
 }
 
 // HostIsLost reports whether reason alone says that the Fence's host is lost
-// as a whole (HostLost, CellLost), and so fenced at its addresses. A
-// Migration or Terminated Fence fences an epoch whose host is alive. A Manual one
-// may fence either: it carries addresses if the host was lost when it was made
-// (see createFence).
+// as a whole (HostLost, CellLost), and so fenced at its addresses. A Manual one
+// may fence a live host's epoch too: it carries addresses if the host was lost
+// when it was made (see createFence).
 func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonCellLost
 }

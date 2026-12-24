@@ -30,12 +30,16 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
+
+// lastSeen counts the hosts that fence made up.
+var lastSeen int
 
 func short() string { return string(uuid.NewUUID())[:8] }
 
@@ -331,28 +335,35 @@ func conditionOf(obj client.Object, typ string) *metav1.Condition {
 	return nil
 }
 
-// fence has the cell freeze e for reason, on the host it is on, and fence it.
-func (e *execution) fence(reason runtimev1alpha1.FenceReason) *runtimev1alpha1.Fence {
+// fence has the cell lose the host that e is on, freeze e and fence it. An
+// execution that was never placed here is gone by then, and its host, of an
+// address no other has, is the one last reported.
+func (e *execution) fence() *runtimev1alpha1.Fence {
 	GinkgoHelper()
-	var addresses []string
-	writeStatus(e.s, e.s.manager, e.asg, func(a *runtimev1alpha1.MachineInstance) {
-		a.Status.Execution.FenceReason = reason
-		if e.host != nil {
-			a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: e.host.Name, UID: e.host.UID}
-		}
-	})
-	if reason == runtimev1alpha1.FenceReasonHostLost {
-		addresses = e.host.Status.Addresses
+	h := e.host
+	if h == nil {
+		lastSeen++
+		h = e.s.host(fmt.Sprintf("%s200.%d", e.s.prefix, lastSeen))
+		writeStatus(e.s, e.s.manager, e.asg, func(a *runtimev1alpha1.MachineInstance) {
+			a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}
+		})
+		Expect(e.s.manager.Delete(ctx, e.inst)).To(Succeed())
 	}
+	if !hosteligibility.Lost(h) {
+		e.s.lose(h)
+	}
+	writeStatus(e.s, e.s.manager, e.asg, func(a *runtimev1alpha1.MachineInstance) {
+		a.Status.Execution.FenceReason, a.Status.Execution.HostRef = runtimev1alpha1.FenceReasonHostLost, &runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID}
+	})
 	r := e.record(e.k)
 	f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: e.inst.Name, Labels: e.labels(machGen + e.k), OwnerReferences: ownedBy(e.asg),
 		Finalizers: []string{lifecycle.FinalizerRelease}},
-		Spec: runtimev1alpha1.FenceSpec{MachineRef: e.asg.Spec.MachineRef, Epoch: machGen + e.k, Reason: reason, HostAddresses: addresses,
+		Spec: runtimev1alpha1.FenceSpec{MachineRef: e.asg.Spec.MachineRef, Epoch: machGen + e.k, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: h.Status.Addresses,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(e.assignment)},
 			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(e.ids.machine), UpToEpoch: machGen + e.k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
 			Volumes:       r.Subjects.Volumes, Enforcers: []string{e.b.plugin, e.b.volumeEnforcer()},
 
-			HostExclusionRequired: reason == runtimev1alpha1.FenceReasonHostLost}}
+			HostExclusionRequired: true}}
 	Expect(e.s.manager.Create(ctx, f)).To(Succeed())
 	return f
 }

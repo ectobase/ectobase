@@ -155,7 +155,7 @@ func validateAssignmentRef(ref *AssignmentReference, p *field.Path) field.ErrorL
 var delegationPhases = []DelegationPhase{DelegationPhasePreparing, DelegationPhaseActive, DelegationPhaseRevoking, DelegationPhaseRevoked}
 
 // revokeReasons are the reasons of central's Fence of a whole range.
-var revokeReasons = []FenceReason{FenceReasonCellLost, FenceReasonManual, FenceReasonMigration}
+var revokeReasons = []FenceReason{FenceReasonCellLost, FenceReasonManual}
 
 func validateDelegationStatus(inst *MachineInstance, p *field.Path) field.ErrorList {
 	s := inst.Status.Delegation
@@ -534,8 +534,9 @@ func validateGrantDelegationUpdate(d, oldD *EpochDelegation, ref, oldRef *GrantA
 	return append(errs, apimachineryvalidation.ValidateImmutableField(ref, oldRef, spec.Child("assignmentRef"))...)
 }
 
-// cellFenceReasons are the reasons of a cell's own Fence of an execution.
-var cellFenceReasons = []FenceReason{FenceReasonHostLost, FenceReasonMigration, FenceReasonTerminated}
+// cellFenceReasons are the reasons of a cell's own Fence of an execution: a host
+// that is alive lets go of it itself (release).
+var cellFenceReasons = []FenceReason{FenceReasonHostLost}
 
 // validateFenceDelegation checks a Fence of a delegated Machine: central's
 // (delegatedUpToEpoch is set) covers the whole range of the assignment it
