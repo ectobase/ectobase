@@ -134,7 +134,9 @@ func TestCompletionConditions(t *testing.T) {
 	}
 	entry := runtimev1alpha1.AllocationEntry{InstanceUID: "pool-web", Epoch: 2, MachineUID: "m-web", State: runtimev1alpha1.AllocationBound,
 		Resources: boundInstance().Spec.Class.Resources}
-	good := allocation{hostUID: "host-uid", record: record("host-uid", entry)}
+	replaced := generated()
+	replaced.UID = "new"
+	good := allocation{hostUID: "host-uid", host: generated(), record: record("host-uid", entry)}
 	for _, tc := range []struct {
 		name     string
 		inst     *runtimev1alpha1.MachineInstance
@@ -151,12 +153,12 @@ func TestCompletionConditions(t *testing.T) {
 		{"another attempt received", target(), own, good, "a2", func(c CompletionConditions) bool { return !c.Attempt }},
 		{"the target names no attempt", target(func(i *runtimev1alpha1.MachineInstance) { i.Spec.Migration = nil }), own, good, "a1",
 			func(c CompletionConditions) bool { return !c.Attempt }},
-		{"no record", target(), own, allocation{hostUID: "host-uid"}, "a1", func(c CompletionConditions) bool { return !c.Entry && !c.Accounted }},
-		{"the record of another incarnation", target(), own, allocation{hostUID: "host-uid", record: record("old", entry)}, "a1",
+		{"no record", target(), own, allocation{hostUID: "host-uid", host: generated()}, "a1", func(c CompletionConditions) bool { return !c.Entry && !c.Accounted }},
+		{"the record of another incarnation", target(), own, allocation{hostUID: "host-uid", host: generated(), record: record("old", entry)}, "a1",
 			func(c CompletionConditions) bool { return !c.Entry }},
-		{"the host replaced", target(), own, allocation{hostUID: "new", record: record("new", entry)}, "a1",
+		{"the host replaced", target(), own, allocation{hostUID: "new", host: replaced, record: record("new", entry)}, "a1",
 			func(c CompletionConditions) bool { return !c.Entry }},
-		{"no entry at the target's epoch", target(), own, allocation{hostUID: "host-uid", record: record("host-uid")}, "a1",
+		{"no entry at the target's epoch", target(), own, allocation{hostUID: "host-uid", host: generated(), record: record("host-uid")}, "a1",
 			func(c CompletionConditions) bool { return !c.Entry }},
 		{"a grant of another epoch", target(), func(na *runtimev1alpha1.NetworkAttachment) { own(na); na.Spec.Epoch = 1 }, good, "a1",
 			func(c CompletionConditions) bool { return !c.Grants }},

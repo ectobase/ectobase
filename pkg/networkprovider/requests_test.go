@@ -85,7 +85,7 @@ func TestCommitRequest(t *testing.T) {
 		Mode:         corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 		Context:      []byte("vni=42"),
 		Binding:      []byte("vtep-1"),
-		Host:         &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "h-uid"},
+		Host:         &corev1alpha1.HostIncarnation{Name: "host-1", Uid: "h-uid", Generation: "x"},
 	}
 	if !proto.Equal(req, want) {
 		t.Errorf("CommitRequest = %v, want %v", req, want)

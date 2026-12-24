@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	clientretry "k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -329,18 +330,21 @@ func GenerationOf(uid types.UID) string { return "g-" + string(uid) }
 // renews the Lease, unless it has one or there is no Host. It is of this kernel's
 // boot, so that a computelet that starts later keeps it.
 func TakeGeneration(ctx context.Context, c client.Client, host string) error {
-	h := &runtimev1alpha1.Host{}
-	switch err := c.Get(ctx, client.ObjectKey{Name: host}, h); {
-	case apierrors.IsNotFound(err) || err == nil && h.Status.HostGeneration != nil:
-		return nil
-	case err != nil:
-		return err
-	}
 	bootID, err := computelet.BootID()
 	if err != nil {
 		return err
 	}
-	return c.Status().Apply(ctx, runtimeac.Host(host).WithUID(h.UID).WithStatus(runtimeac.HostStatus().
-		WithHostGeneration(runtimeac.HostGeneration().WithName(GenerationOf(h.UID)).WithBootID(bootID))),
-		client.FieldOwner(FieldManagerComputelet+"-generation"), client.ForceOwnership)
+	// On what was read: a computelet that started already may take one meanwhile.
+	return clientretry.RetryOnConflict(clientretry.DefaultRetry, func() error {
+		h := &runtimev1alpha1.Host{}
+		switch err := c.Get(ctx, client.ObjectKey{Name: host}, h); {
+		case apierrors.IsNotFound(err) || err == nil && h.Status.HostGeneration != nil:
+			return nil
+		case err != nil:
+			return err
+		}
+		return c.Status().Apply(ctx, runtimeac.Host(host).WithUID(h.UID).WithResourceVersion(h.ResourceVersion).WithStatus(runtimeac.HostStatus().
+			WithHostGeneration(runtimeac.HostGeneration().WithName(GenerationOf(h.UID)).WithBootID(bootID))),
+			client.FieldOwner(FieldManagerComputelet+"-generation"), client.ForceOwnership)
+	})
 }

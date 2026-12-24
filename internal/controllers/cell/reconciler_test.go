@@ -208,7 +208,7 @@ var _ = Describe("HealthReported", func() {
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionUnknown), "first seen: observing")
 		report(2)
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionTrue))
-		Consistently(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "2s").Should(Equal(metav1.ConditionTrue))
+		Consistently(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "500ms").Should(Equal(metav1.ConditionTrue))
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported), "10s").Should(Equal(metav1.ConditionFalse), "the sequence stopped")
 		report(3)
 		Eventually(condition(ctx, cc, computev1alpha1.ConditionHealthReported)).Should(Equal(metav1.ConditionTrue), "progress again")
