@@ -25,6 +25,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/teststorage"
@@ -553,6 +554,7 @@ var _ = Describe("recovery", func() {
 		// The old incarnation's attachments of epoch 1: kept, as its VM, by
 		// the new one (foreign), and removed by the operator below.
 		epoch1 := h.network.AttachmentIDs()
+		disks1 := h.volumePlugin.AttachmentIDs()
 		old := &runtimev1alpha1.Host{}
 		Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, old)).To(Succeed())
 
@@ -625,6 +627,10 @@ var _ = Describe("recovery", func() {
 		}
 		for _, id := range epoch1 {
 			_, err := h.network.Detach(ctx, &networkpluginv1alpha1.DetachRequest{AttachmentId: id})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		for _, id := range disks1 {
+			_, err := h.volumePlugin.Unstage(ctx, &volumepluginv1alpha1.UnstageRequest{AttachmentId: id})
 			Expect(err).NotTo(HaveOccurred())
 		}
 		releaseMachine(m, 2, golden, hosts)
