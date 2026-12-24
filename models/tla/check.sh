@@ -146,8 +146,7 @@ full=(
   "MCDelegation DelegationThree pass"
 )
 # spec config expected mutation: the configuration is run with
-# Mutation = <mutation>. Temporal (liveness) failures are reported as the
-# expected name, because TLC does not name the violated temporal property.
+# Mutation = <mutation>.
 mutations=(
   "MCAllocation MCAllocationRogue NoPrematureRelease removeIgnoresRv"
   "MCAllocation MCAllocationRogue NoPrematureRelease bindIgnoresEntry"
@@ -316,7 +315,12 @@ for r in "${runs[@]}"; do
     got=pass
   else
     got=$(grep -oE '(Invariant|Action property) [A-Za-z]+ is violated' <<<"$out" | awk '{print $(NF-2)}' | head -1)
-    [[ -z "$got" ]] && grep -q "Temporal properties were violated" <<<"$out" && got=$want
+    # TLC does not name a violated temporal property: it counts as the expected one
+    # if the configuration lists that under PROPERTIES, and else as "Temporal".
+    if [[ -z "$got" ]] && grep -q "Temporal properties were violated" <<<"$out"; then
+      got=Temporal
+      awk '/^[A-Z]/ { on = /^PROPERT/ } on' "${name%%/*}.cfg" | grep -qw -- "$want" && got=$want
+    fi
     [[ -z "$got" ]] && got=error
   fi
   if [[ "$got" == "$want" ]]; then res=ok; else res=UNEXPECTED; fail=1; fi
