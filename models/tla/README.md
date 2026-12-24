@@ -18,7 +18,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
-| `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; only an operator removes a block | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
+| `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; the race between its return and the end of its generation; the loss of the whole cell and a restored cell; only an operator removes a block | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 
 ## Running
 
@@ -139,11 +139,13 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs; the model was smaller, not run since) |
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
-| `HostRejoin` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; an operator may remove a block; liveness | pass | 431,114 | 39 s |
-| `HostRejoinCopies` | quick | the same, and every command ever sent to the backend may take effect again at any later step; liveness | pass | 431,114 | 47 s |
-| `HostRejoinLift` | quick | the design before: the host keeps its name, and its block is lifted at the rejoin | fails (R8) | 1,249 (to the violation) | < 1 s |
-| `HostRejoinThree` | full | three attachments, commands repeated; safety | pass | 4,913,686 | 63 s |
-| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 5,225,884 | 71 s |
+| `HostRejoinCopies` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; an operator may remove a block; every command ever sent to the backend may take effect again at any later step | pass | 668,544 | 12 s |
+| `HostRejoinCell` | quick | two attachments at two providers; central may fence the whole cell while its host works, and the cell may be restored once | pass | 2,051,886 | 24 s |
+| `HostRejoinLive` | quick | one attachment, and all of this together; liveness | pass | 35,928 | 4 s |
+| `HostRejoinLift` | quick | the design before: the host keeps its name, and its block is lifted at the rejoin | fails (R8) | 17,271 (to the violation) | < 1 s |
+| `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | pass | 668,544 | 2 min |
+| `HostRejoinThree` | full | three attachments, commands repeated; safety | pass | 19,093,826 | 4 min 27 s |
+| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 19,093,826 | 4 min 22 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories | pass | 141,290 | < 1 s |
@@ -252,9 +254,12 @@ name the property; the table names the one the configuration checks.
 | `grantBeforeRecord`: a credential goes out before its generation is on record | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
 | `unnamedClient`: a client does not announce its generation | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
 | `replaceBeforeListed`: the Fence answers before the block was read back | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
-| `fenceByCaller`: the Fence blocks only the generation that the caller names | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
+| `fenceByCaller`: the Fence blocks only the generation that the caller names | R8 | `HostRejoinCell` | `NoOldWriter` fails |
 | `deadNamesTheHost`: the statement after a restart names the host, not the dead generation | R8 | `HostRejoinCopies` | `ReadyCanWrite` fails (a late one blocks the running boot) |
 | `reuseEnded`: a generation whose block an operator removed is granted and fenced again | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
+| `fenceBeforeEnd`: a Fence blocks the generation of a lost host before the Host says that it is over | R10 | `HostRejoinCopies` | `ReadyCanWrite` fails (the host came back under it) |
+| `closeWithoutBlock`: after a restart the bindings are closed on the statement alone | R8 | `HostRejoinCopies` | `NoOldWriter` fails (requests of the dead client still arrive) |
+| `ignoreRefusal`: a host goes on under a generation that a provider refuses | R10 | `HostRejoinLive` | `Renews` fails |
 | `readyUnclean`, `issueAnyGeneration`, `stageAnyGeneration` | R7 | `HostRejoinThree` with two attachments and four generations | `NoOldWriter` holds (not in `make models-mutations`) |
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
@@ -557,6 +562,7 @@ properties:
 | `OnlyHolderWrites`, `DoneIsFinal`, `GuestHasDisk`, `WaitsVisibly` | the only client that can write is the recorded holder; an answered `Unpublish` stays true; a running guest has its disk; a waiting move keeps its old epoch |
 | `OneWriter`, `WriterOnRecord`, `EndedStays` (`ReleaseRecord`) | whatever the callers do, one client at most can write, and it is the one of the epoch and revision on record; what ended stays ended |
 | `NoOldWriter`, `ReadyCanWrite`, `IssuedUnfenced` | no client from before a Fence writes beside its replacement; a ready host has no entry left or on its way |
+| `FreshIsUsable`, `Renews` (`HostRejoin`) | no provider refuses or blocks a new name; a host whose name is refused does not stay with it |
 
 **The order.** The source lets go as soon as its migration **success** is final;
 it does not wait for central's commit (`Order = "afterSuccess"`, `HandoffSigned`).
@@ -666,6 +672,18 @@ again at any time too, and `reuseEnded` shows what happens without the rule. The
 on: the record before the credential, the client announcing the name of its
 credential, the block read back before the Fence answers, the generation taken from
 the record and not only from the caller, and a name that no two generations share.
+
+**R10. The end of a generation is one conditional write on the Host.** A host that was declared
+lost may be back before anything was cut off, and then it should go on under its name.
+Trace (`fenceBeforeEnd`, `ReadyCanWrite`): the host is lost, a Fence is sent, the host is back and
+its loss is cleared, the block lands, and every disk of a host that works is gone. So
+either the generation ends (`End`) or the loss is cleared (`ClearLoss`), both as a
+conditional write on the same object, and no Fence of a lost host is made before `End`,
+whoever makes it. Two cases cannot keep to that: central fences a cell that it cannot
+ask (`LoseCell`), and a restored cell forgot the write (`Restore`). There the refusal
+of the provider is the proof (`Refused`): the host lets go of everything, at every
+provider, and takes a new name. It costs one name and does not repeat, because nobody
+has a new name on record (`FreshIsUsable`).
 
 ### Lost serialized on the Lease (`HostLost.tla`)
 
@@ -1104,6 +1122,9 @@ corrected wording.
   once (contracts 13.16.19 says what that stands for). Signatures are perfect; keys and certificates are not
   modelled. `prov`, `p` is one record written in one step.
 - A reboot ends an attachment: the Machine goes on with a new epoch.
+- `HostRejoin`: a Stage is one step. Requests of a client that is gone are one value (`late`) and
+  may arrive at any time. A provider that refuses a name it never had on record is not
+  modelled: the contract forbids it.
 - `HostRejoin`: that no two generations share a name, and that a client announces
   the name of its credential, are assumptions. That an
   operator removes a block only on true evidence is one too.
@@ -1286,9 +1307,11 @@ computelet; `ColdStart` central's recovery.
 | `Want`, `Leave`, `Cancel`, `Next1` | central's lifecycle, 3.1 |
 | `Lost` (`AttachmentRelease`) | the lost host's Fence of an epoch, also one that is being released or deleted |
 | `Issue` | `AuthorizeHost`: the generation goes on record, then the credential out |
-| `Lose`, `Effect`, `Replace` | the lost host's Fence, its block at the backend, and the recovery |
-| `Return`, `Reboot`, `Clean`, `Ready` | the host comes back under a new generation |
-| `SignDead`, `BlockDead` | the unclean restart (HostRestarted): the statement names the dead generation |
+| `Lose`, `End`, `ClearLoss` | the hostwatch: `Lost`, and the conditional write on the Host that ends the generation or clears the loss |
+| `Fence`, `LoseCell`, `Effect`, `Replace` | the lost host's Fence, by the cell or by central; central's Fence of a lost cell; the block at the backend; the recovery |
+| `Return`, `Reboot`, `Clean`, `Refused`, `Rejoin` | the host comes back, or a provider refuses its name: it lets go and takes a new one |
+| `Settle`, `BlockDead` | an Unstage whose statement is settled; the release after an unclean restart, whose statement names the generation that is over |
+| `Restore` | the cell's API restored from a backup |
 
 ### HostLost.tla
 
