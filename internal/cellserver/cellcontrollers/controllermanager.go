@@ -33,7 +33,8 @@ var hostLossConditions = []string{runtimev1alpha1.ConditionLost, runtimev1alpha1
 
 // controllerManager admits the cell controller manager's writes (spec
 // §5.4, plan B D-B3): a Host's Lost and Drained conditions, lostAt and
-// quarantineUntil, forward only (hostLoss); an instance copy's
+// quarantineUntil, forward only, and the end of its generation (hostLoss); an
+// instance copy's
 // RecoveryRequested=True/HostLost, an upgrade over any other request for a
 // copy whose Host is gone or Lost, and MigrationRequested with reason Drain
 // (instanceRequests);
@@ -73,7 +74,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		}
 		switch {
 		case old.Spec.Role == runtimeapi.RoleAssignment:
-			return managerAssignment(a, old, cur)
+			return p.managerAssignment(ctx, a, old, cur)
 		case a.GetSubresource() == "status":
 			return p.instanceRequests(ctx, old, cur)
 		}
@@ -133,6 +134,9 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 // back in service is the operator's), never move lostAt earlier and never
 // lower or clear quarantineUntil (a later declaration under a shorter
 // quarantine keeps the earlier end, cell-controllers spec §6.3).
+//
+// It also marks the present generation as ended. That it is the present one, and
+// that no mark goes, holds for every writer (validation).
 func hostLoss(old, cur *runtimeapi.Host) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -152,11 +156,40 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, hostLossConditions...)
 	want.Status.LostAt = cur.Status.LostAt
 	want.Status.QuarantineUntil = cur.Status.QuarantineUntil
-	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt and its quarantineUntil"); err != nil {
+	want.Status.EndedHostGeneration = cur.Status.EndedHostGeneration
+	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt, its quarantineUntil and its endedHostGeneration"); err != nil {
 		return err
 	}
 	return ownership("the cell controller manager", old, cur,
-		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil")))
+		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil"), endedPath))
+}
+
+// endedPath is, on a Host, the mark that a generation is over, and on an instance the
+// answer to the order to end one.
+var endedPath = fieldallow.Path("status", "endedHostGeneration")
+
+// endAnswer: status.endedHostGeneration of an instance changes only to the generation
+// whose end the instance orders, and only once that is over by a fresh read of the
+// Host: a Fence that names the host as lost counts on it. ref is the host that the
+// order is about.
+func (p *Plugin) endAnswer(ctx context.Context, old, cur *runtimeapi.MachineInstance, ref *runtimeapi.HostReference) error {
+	x := cur.Status.EndedHostGeneration
+	switch {
+	case x == old.Status.EndedHostGeneration:
+		return nil
+	case x == "" || x != old.Labels[runtimeapi.LabelEndHostGeneration]:
+		return fmt.Errorf("the cell controller manager answers only the order to end a host's generation (%s)", runtimeapi.LabelEndHostGeneration)
+	case ref == nil:
+		return errors.New("the instance has no host whose generation could be over")
+	}
+	h, err := p.host(ctx, ref.Name, "an answer that a host's generation is over")
+	if err != nil {
+		return err
+	}
+	if h != nil && h.UID == ref.UID && h.Status.HostGeneration != nil && h.Status.HostGeneration.Name == x && h.Status.EndedHostGeneration != x {
+		return fmt.Errorf("generation %s of host %s is not over", x, ref.Name)
+	}
+	return nil
 }
 
 // earlier reports whether cur moves a stamped time back: cleared, or before
@@ -191,10 +224,14 @@ func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.Mach
 	types := []string{runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ConditionMigrationRequested}
 	want := old.DeepCopy()
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, types...)
-	if err := same(want, cur, "the cell controller manager reports only an instance's RecoveryRequested and MigrationRequested conditions"); err != nil {
+	want.Status.EndedHostGeneration = cur.Status.EndedHostGeneration
+	if err := same(want, cur, "the cell controller manager reports only an instance's RecoveryRequested and MigrationRequested conditions and its endedHostGeneration"); err != nil {
 		return err
 	}
-	if err := ownership("the cell controller manager", old, cur, fieldallow.ConditionPaths(types...)); err != nil {
+	if err := ownership("the cell controller manager", old, cur, append(fieldallow.ConditionPaths(types...), endedPath)); err != nil {
+		return err
+	}
+	if err := p.endAnswer(ctx, old, cur, old.Spec.HostRef); err != nil {
 		return err
 	}
 	if !upgrade {

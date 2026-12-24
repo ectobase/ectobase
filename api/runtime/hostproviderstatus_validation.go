@@ -138,6 +138,12 @@ func validateHostProviderStatus(o *HostProviderStatus) field.ErrorList {
 	if g := o.Status.ExclusionGuarantee; g != "" && !slices.Contains(ExclusionGuarantees, g) {
 		errs = append(errs, field.NotSupported(status.Child("exclusionGuarantee"), g, ExclusionGuarantees))
 	}
+	if g := o.Status.EndedHostGeneration; g != "" {
+		errs = append(errs, validateGenerationName(g, status.Child("endedHostGeneration"))...)
+		if o.Spec.ProviderRef.Kind == ProviderMachineRuntime {
+			errs = append(errs, field.Forbidden(status.Child("endedHostGeneration"), "a machine runtime is the host's own and ends no generation of it"))
+		}
+	}
 	ids := sets.New[string]()
 	scopes := []IncidentScope{IncidentScopeVolume, IncidentScopeHost, IncidentScopeProvider}
 	for i, in := range o.Status.Incidents {

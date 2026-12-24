@@ -52,20 +52,27 @@ var assignmentConditions = []string{runtimev1alpha1.ConditionLocalEpochsAvailabl
 
 // managerAssignment: on an assignment's copy, the finalizer that holds the
 // record, and in its status the record and the conditions of its own.
-func managerAssignment(a admission.Attributes, old, cur *runtimeapi.MachineInstance) error {
+func (p *Plugin) managerAssignment(ctx context.Context, a admission.Attributes, old, cur *runtimeapi.MachineInstance) error {
 	if a.GetSubresource() == "status" {
 		if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 			return err
 		}
 		want := old.DeepCopy()
-		want.Status.Execution = cur.Status.Execution
+		want.Status.Execution, want.Status.EndedHostGeneration = cur.Status.Execution, cur.Status.EndedHostGeneration
 		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, assignmentConditions...)
-		if err := same(want, cur, managerName+" writes only status.execution and the conditions "+
+		if err := same(want, cur, managerName+" writes only status.execution, status.endedHostGeneration and the conditions "+
 			strings.Join(assignmentConditions, " and ")+" of an assignment"); err != nil {
 			return err
 		}
+		var on *runtimeapi.HostReference
+		if e := old.Status.Execution; e != nil {
+			on = e.HostRef
+		}
+		if err := p.endAnswer(ctx, old, cur, on); err != nil {
+			return err
+		}
 		return ownership(managerName, old, cur,
-			append(fieldallow.ConditionPaths(assignmentConditions...), fieldallow.Path("status", "execution")))
+			append(fieldallow.ConditionPaths(assignmentConditions...), fieldallow.Path("status", "execution"), endedPath))
 	}
 	return onlyFinalizer(old, cur, runtimeapi.FinalizerDelegation, withFinalizers(old.DeepCopy(), cur))
 }

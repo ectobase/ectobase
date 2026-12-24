@@ -23,6 +23,9 @@ const (
 	// LabelHost, on a cell instance copy, carries the host the host
 	// scheduler bound it to; computelets select their instances by it.
 	LabelHost = runtimeapi.LabelHost
+	// LabelEndHostGeneration, on an instance, orders the end of a generation of
+	// its host.
+	LabelEndHostGeneration = runtimeapi.LabelEndHostGeneration
 )
 
 // FinalizerGrants holds a central MachineInstance being deleted, from its

@@ -135,6 +135,11 @@ type MachineInstanceStatus struct {
 	// report of its epoch and host, from which nothing is decided.
 	// +optional
 	Execution *InstanceExecution `json:"execution,omitempty"`
+	// EndedHostGeneration is the answer to LabelEndHostGeneration: this
+	// generation of the instance's host is over. Nothing starts under it any
+	// more, so a Fence may name the host as lost. The hostwatch writes it.
+	// +optional
+	EndedHostGeneration string `json:"endedHostGeneration,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

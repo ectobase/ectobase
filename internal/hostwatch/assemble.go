@@ -73,11 +73,11 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	return nil
 }
 
-// tracked is r, its every Reconcile recorded in r.Tracker if set, by the
-// wall clock the progress renewer reads too.
-func (r *Reconciler) tracked() reconcile.Reconciler {
+// tracked is one of r's controllers, its every Reconcile recorded in r.Tracker if
+// set, by the wall clock the progress renewer reads too.
+func (r *Reconciler) tracked(c reconcile.Reconciler) reconcile.Reconciler {
 	if r.Tracker == nil {
-		return r
+		return c
 	}
-	return progress.Wrap(r, r.Tracker, time.Now)
+	return progress.Wrap(c, r.Tracker, time.Now)
 }

@@ -99,8 +99,12 @@ type MachineInstanceStatus struct {
 	// On the cell's copy it is the authoritative record, written by the cell's
 	// controller manager alone; on the central assignment it is the broker's
 	// report of its epoch and host, from which nothing is decided.
-	Execution  *InstanceExecution
-	Conditions []metav1.Condition
+	Execution *InstanceExecution
+	// EndedHostGeneration is the answer to LabelEndHostGeneration: this
+	// generation of the instance's host is over. Nothing starts under it any
+	// more, so a Fence may name the host as lost. The hostwatch writes it.
+	EndedHostGeneration string
+	Conditions          []metav1.Condition
 }
 
 // HostCapabilityLiveMigration is the host capability, in a central

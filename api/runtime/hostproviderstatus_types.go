@@ -132,6 +132,11 @@ type HostProviderStatusStatus struct {
 	// provider. A provider with outstanding obligations or dependent grants
 	// cannot withdraw Provided.
 	ExclusionGuarantee ExclusionGuarantee
+	// EndedHostGeneration is the generation of spec.hostRef, once the provider
+	// has ended it: it refuses everything new under that name, for good. That
+	// proves that the generation is over, also if nobody in the cell ended it. A
+	// machine runtime ends none.
+	EndedHostGeneration string
 }
 
 // ExclusionGuarantee is what a provider declares about its fencing (user

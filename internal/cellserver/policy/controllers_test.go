@@ -31,7 +31,7 @@ func TestControllersMatrix(t *testing.T) {
 		// HostAllocations (cell allocation and fencing design §8): the
 		// scheduler writes them, the others read them.
 		// Provider reports (design §4.26, plan B PR.2): the broker reflects
-		// them, the scheduler reads them, the controller manager does neither.
+		// them, the scheduler and the controller manager read them.
 		{r(b, "get", rt, "hostproviderstatuses", "", "", "u.volumepool.a"), allow},
 		{r(b, "list", rt, "hostproviderstatuses", "", "", ""), allow},
 		{r(b, "create", rt, "hostproviderstatuses", "", "", ""), allow},
@@ -43,7 +43,7 @@ func TestControllersMatrix(t *testing.T) {
 		{r(s, "update", rt, "hostproviderstatuses", "", "", "u.volumepool.a"), deny},
 		{r(s, "patch", rt, "hostproviderstatuses", "status", "", "u.volumepool.a"), deny},
 		{r(s, "create", rt, "hostproviderstatuses", "", "", ""), deny},
-		{r(m, "get", rt, "hostproviderstatuses", "", "", "u.volumepool.a"), deny},
+		{r(m, "get", rt, "hostproviderstatuses", "", "", "u.volumepool.a"), allow},
 		{r(m, "update", rt, "hostproviderstatuses", "status", "", "u.volumepool.a"), deny},
 		{r(s, "get", rt, "hostallocations", "", "", "h"), allow},
 		{r(s, "list", rt, "hostallocations", "", "", ""), allow},

@@ -130,6 +130,12 @@ type HostProviderStatusStatus struct {
 	// withdraw Provided.
 	// +optional
 	ExclusionGuarantee ExclusionGuarantee `json:"exclusionGuarantee,omitempty"`
+	// EndedHostGeneration is the generation of spec.hostRef, once the provider
+	// has ended it: it refuses everything new under that name, for good. That
+	// proves that the generation is over, also if nobody in the cell ended it. A
+	// machine runtime ends none.
+	// +optional
+	EndedHostGeneration string `json:"endedHostGeneration,omitempty"`
 }
 
 // ExclusionGuarantee is what a provider declares about its fencing.

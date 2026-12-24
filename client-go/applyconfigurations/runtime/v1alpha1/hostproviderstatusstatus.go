@@ -34,6 +34,11 @@ type HostProviderStatusStatusApplyConfiguration struct {
 	// provider with outstanding obligations or dependent grants cannot
 	// withdraw Provided.
 	ExclusionGuarantee *runtimev1alpha1.ExclusionGuarantee `json:"exclusionGuarantee,omitempty"`
+	// EndedHostGeneration is the generation of spec.hostRef, once the provider
+	// has ended it: it refuses everything new under that name, for good. That
+	// proves that the generation is over, also if nobody in the cell ended it. A
+	// machine runtime ends none.
+	EndedHostGeneration *string `json:"endedHostGeneration,omitempty"`
 }
 
 // HostProviderStatusStatusApplyConfiguration constructs a declarative configuration of the HostProviderStatusStatus type for use with
@@ -89,5 +94,13 @@ func (b *HostProviderStatusStatusApplyConfiguration) WithIncidents(values ...*Pr
 // If called multiple times, the ExclusionGuarantee field is set to the value of the last call.
 func (b *HostProviderStatusStatusApplyConfiguration) WithExclusionGuarantee(value runtimev1alpha1.ExclusionGuarantee) *HostProviderStatusStatusApplyConfiguration {
 	b.ExclusionGuarantee = &value
+	return b
+}
+
+// WithEndedHostGeneration sets the EndedHostGeneration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the EndedHostGeneration field is set to the value of the last call.
+func (b *HostProviderStatusStatusApplyConfiguration) WithEndedHostGeneration(value string) *HostProviderStatusStatusApplyConfiguration {
+	b.EndedHostGeneration = &value
 	return b
 }

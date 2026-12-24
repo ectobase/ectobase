@@ -180,6 +180,9 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		errs = append(errs, validateLabelValue(g, status.Child("hostMigrationGroup"))...)
 	}
 	errs = append(errs, validateHostAddresses(inst.Status.HostAddresses, status.Child("hostAddresses"))...)
+	if g := inst.Status.EndedHostGeneration; g != "" {
+		errs = append(errs, validateGenerationName(g, status.Child("endedHostGeneration"))...)
+	}
 	if mig := inst.Spec.Class.Migration; mig != nil {
 		modes, seen := []MigrationMode{MigrationModeLive, MigrationModeOffline}, map[MigrationMode]bool{}
 		for i, mode := range mig.Modes {

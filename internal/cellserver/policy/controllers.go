@@ -74,6 +74,8 @@ var matrix = func() map[string][]rule {
 			rtRule("hosts", "", readVerbs),
 			rtRule("hostallocations", "", readVerbs),
 			rtRule("hosts", "status", writeVerbs),
+			// A provider's refusal of a host's generation shows there.
+			rtRule("hostproviderstatuses", "", readVerbs),
 			rtRule("cellconfigurations", "", readVerbs),
 			rtRule("machineinstances", "status", writeVerbs),
 			// It fences the executions it ends (M5 contracts, section 6).

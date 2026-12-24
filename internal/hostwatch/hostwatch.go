@@ -25,6 +25,8 @@
 //     (MigrationRequested=True/Drain), and reports Drained: False with how
 //     many copies are still bound, True once none is. Both are taken back
 //     once the drain is unset.
+//   - the end of a host's generation, by an order or because a provider refuses
+//     it, is decided here alone (see generation.go)
 //
 // Only declaring a host Lost needs the cell's CellConfiguration; without
 // one the rest goes on.
@@ -513,12 +515,15 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: host}}}
 	})
+	if err := r.setupGenerations(mgr); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("hostwatch").
 		For(&runtimev1alpha1.Host{}).
 		Watches(&coordinationv1.Lease{}, byLease).
 		Watches(&runtimev1alpha1.MachineInstance{}, byHostLabel).
-		Complete(r.tracked())
+		Complete(r.tracked(r))
 }
 
 // drain carries host's drain onto its copies and itself: while spec.drain is

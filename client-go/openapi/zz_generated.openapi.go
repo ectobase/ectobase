@@ -4850,6 +4850,13 @@ func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusStatus(ref common.Re
 							Format:      "",
 						},
 					},
+					"endedHostGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndedHostGeneration is the generation of spec.hostRef, once the provider has ended it: it refuses everything new under that name, for good. That proves that the generation is over, also if nobody in the cell ended it. A machine runtime ends none.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 			},
 		},
@@ -5872,6 +5879,13 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 						SchemaProps: spec.SchemaProps{
 							Description: "Execution is, on an assignment, the execution that runs its Machine. On the cell's copy it is the authoritative record, written by the cell's controller manager alone; on the central assignment it is the broker's report of its epoch and host, from which nothing is decided.",
 							Ref:         ref(runtimev1alpha1.InstanceExecution{}.OpenAPIModelName()),
+						},
+					},
+					"endedHostGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndedHostGeneration is the answer to LabelEndHostGeneration: this generation of the instance's host is over. Nothing starts under it any more, so a Fence may name the host as lost. The hostwatch writes it.",
+							Type:        []string{"string"},
+							Format:      "",
 						},
 					},
 					"conditions": {

@@ -53,8 +53,12 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// On the cell's copy it is the authoritative record, written by the cell's
 	// controller manager alone; on the central assignment it is the broker's
 	// report of its epoch and host, from which nothing is decided.
-	Execution  *InstanceExecutionApplyConfiguration `json:"execution,omitempty"`
-	Conditions []v1.ConditionApplyConfiguration     `json:"conditions,omitempty"`
+	Execution *InstanceExecutionApplyConfiguration `json:"execution,omitempty"`
+	// EndedHostGeneration is the answer to LabelEndHostGeneration: this
+	// generation of the instance's host is over. Nothing starts under it any
+	// more, so a Fence may name the host as lost. The hostwatch writes it.
+	EndedHostGeneration *string                          `json:"endedHostGeneration,omitempty"`
+	Conditions          []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // MachineInstanceStatusApplyConfiguration constructs a declarative configuration of the MachineInstanceStatus type for use with
@@ -144,6 +148,14 @@ func (b *MachineInstanceStatusApplyConfiguration) WithDelegation(value *Instance
 // If called multiple times, the Execution field is set to the value of the last call.
 func (b *MachineInstanceStatusApplyConfiguration) WithExecution(value *InstanceExecutionApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
 	b.Execution = value
+	return b
+}
+
+// WithEndedHostGeneration sets the EndedHostGeneration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the EndedHostGeneration field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithEndedHostGeneration(value string) *MachineInstanceStatusApplyConfiguration {
+	b.EndedHostGeneration = &value
 	return b
 }
 

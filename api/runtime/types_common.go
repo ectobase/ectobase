@@ -529,6 +529,12 @@ const LabelMachineUID = "runtime.ectobase.dev/machine-uid"
 // scheduler bound it to; on a grant copy, its owner's host.
 const LabelHost = "runtime.ectobase.dev/host"
 
+// LabelEndHostGeneration, on a MachineInstance, orders the end of a generation of
+// its host, by name: the instance is to be fenced, and the host is lost. The
+// hostwatch answers in status.endedHostGeneration. Until then no Fence may name the
+// host as lost.
+const LabelEndHostGeneration = "runtime.ectobase.dev/end-host-generation"
+
 // AnnotationHostUID, on a cell grant copy, carries the UID of the
 // Host incarnation its host label names (cell allocation and fencing design
 // §4.14).
