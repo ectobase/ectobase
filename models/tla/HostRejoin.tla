@@ -36,7 +36,7 @@ CONSTANTS
     CellLoss, Restores, Operator,   \* which of these happen
     Mutation
 MutationSet == {"none", "liftAndReuse", "keepGeneration", "grantBeforeRecord", "unnamedClient",
-                "replaceBeforeListed", "fenceByCaller", "deadNamesTheHost", "reuseEnded",
+                "replaceBeforeListed", "fenceByCaller", "recordWins", "deadNamesTheHost", "reuseEnded",
                 "fenceBeforeEnd", "ignoreRefusal", "closeWithoutBlock",
                 "readyUnclean", "issueAnyGeneration", "stageAnyGeneration"}   \* these three pass NoOldWriter: safety does not rest on them (README)
 ASSUME Mutation \in MutationSet /\ {Copies, Two, CellLoss, Restores, Operator} \subseteq BOOLEAN
@@ -62,19 +62,20 @@ VARIABLES
     blk,    \* the backends' blocklists
     repl,   \* attachments whose volume has another writer
     restored,     \* the cell was restored
+    forgot,       \* the names that it does not know since
     ended, out    \* names whose block an operator removed; the attachments that this settled
 host == <<st, gen, over, top, cur>>
 node == <<map, name, late>>
 prov == <<fen, owed, settled, repl>>
 backend == <<sent, blk>>
-odd == <<restored, ended, out>>
+odd == <<restored, forgot, ended, out>>
 vars == <<host, n, of, rec, node, prov, backend, odd>>
 
 Init ==
     /\ st = "ready" /\ gen = 1 /\ over = {} /\ top = 1 /\ cur = {1}
     /\ n = 0 /\ of = [a \in Atts |-> 0] /\ rec = of /\ name = of /\ map = [a \in Atts |-> "none"]
     /\ late = {} /\ fen = {} /\ owed = {} /\ settled = {} /\ sent = {} /\ blk = {} /\ repl = {}
-    /\ restored = FALSE /\ ended = {} /\ out = {}
+    /\ restored = FALSE /\ forgot = {} /\ ended = {} /\ out = {}
 
 \* AuthorizeHost: the record, then the credential. The caller may be restored and
 \* name an older generation g; the provider refuses one it owes a block, and one
@@ -127,14 +128,20 @@ End ==
 ClearLoss ==
     /\ st = "lost" /\ gen \notin over /\ gen \in cur /\ st' = "ready"
     /\ UNCHANGED <<gen, over, top, cur, n, of, rec, node, prov, backend, odd>>
-\* A Fence of a lost host, by the cell or by central, at any time once the generation is
-\* over: End, or the Host has another name. So it covers all that is not of the
-\* generation the host works under, and the record says which generations those are.
-Fence ==
-    LET ends == gen \in over \/ (Mut("fenceBeforeEnd") /\ st = "lost")
-        as == {a \in 1..n \ (settled \cup out) : of[a] # gen \/ ends} IN
+\* The hostwatch's answer: End, or the Host shows another name.
+Over(g) == g \in over \/ g # gen \/ (Mut("fenceBeforeEnd") /\ st = "lost")
+\* A Fence of a lost host, by the cell or by central, at any time once the generation g
+\* that it names is over. Its range covers whatever the host has, also under a name
+\* that the caller does not know of: the host may have come back and got work again. The
+\* provider ends g where its record says g. For an attachment under another name
+\* nothing is proven, and nothing changes here (the Fence of a live host).
+Fence(g) ==
+    LET open == 1..n \ (settled \cup out)
+        as == IF Mut("recordWins") \/ Mut("fenceByCaller") THEN open
+              ELSE {a \in open : rec[a] = g \/ (rec[a] = 0 /\ of[a] = g)} IN
+    /\ g <= top /\ Over(g)
     /\ ~ as \subseteq fen /\ fen' = fen \cup as
-    /\ Block(IF Mut("fenceByCaller") THEN {<<P(a), gen>> : a \in as} ELSE RecordOf(as))
+    /\ Block(IF Mut("fenceByCaller") THEN {<<P(a), g>> : a \in as} ELSE RecordOf(as))
     /\ UNCHANGED <<host, n, of, rec, node, settled, repl, blk, odd>>
 \* Central declares the whole cell lost and fences what it had there. Nobody can
 \* write on the Host, and its hosts may work.
@@ -142,12 +149,12 @@ LoseCell ==
     LET as == 1..n \ (settled \cup out) IN
     /\ CellLoss /\ ~ as \subseteq fen /\ fen' = fen \cup as
     /\ Block(RecordOf(as))
-    /\ UNCHANGED <<host, n, of, rec, node, settled, repl, blk, restored, ended, out>>
+    /\ UNCHANGED <<host, n, of, rec, node, settled, repl, blk, odd>>
 \* The cell is restored: its Host shows an earlier name, or forgot that it is over.
 \* A name of another boot is replaced before any work (see Rejoin).
 Restore(g) ==
     /\ Restores /\ ~restored /\ restored' = TRUE /\ g <= top
-    /\ gen' = g /\ over' = over \ {g}
+    /\ gen' = g /\ over' = over \ {g} /\ forgot' = (g + 1)..top
     /\ st' = IF g \in cur THEN "ready" ELSE "lost"
     /\ UNCHANGED <<top, cur, n, of, rec, node, prov, backend, ended, out>>
 
@@ -162,7 +169,7 @@ Replace(a) ==
        \/ <<P(a), rec[a]>> \in blk
        \/ Mut("replaceBeforeListed") /\ <<P(a), rec[a]>> \in owed
        \/ Mut("grantBeforeRecord") /\ rec[a] = 0
-       \/ Mut("fenceByCaller") /\ <<P(a), gen>> \in blk
+       \/ Mut("fenceByCaller") /\ \E g \in Gens : <<P(a), g>> \in blk
     /\ UNCHANGED <<host, n, of, rec, node, fen, owed, settled, backend, odd>>
 
 NewName == top < MaxGen /\ top' = top + 1 /\ gen' = top + 1
@@ -217,16 +224,17 @@ OperatorRemoves(x) ==
     /\ \A a \in as : map[a] = "none" /\ a \notin late
     /\ ended' = ended \cup {x} /\ out' = out \cup as
     /\ owed' = owed \ {x} /\ sent' = sent \cup {<<"rm", x>>}
-    /\ UNCHANGED <<host, n, of, rec, node, fen, settled, repl, blk, restored>>
+    /\ UNCHANGED <<host, n, of, rec, node, fen, settled, repl, blk, restored, forgot>>
 
 Next ==
-    \/ Lose \/ End \/ ClearLoss \/ Fence \/ LoseCell \/ Return \/ Reboot \/ Rejoin
-    \/ \E g \in Gens : Issue(g) \/ Restore(g)
+    \/ Lose \/ End \/ ClearLoss \/ LoseCell \/ Return \/ Reboot \/ Rejoin
+    \/ \E g \in Gens : Issue(g) \/ Restore(g) \/ Fence(g)
     \/ \E p \in Provs : Refused(p) \/ (\E g \in Gens : BlockDead(p, g))
     \/ \E x \in Names : Effect(<<"add", x>>) \/ Effect(<<"rm", x>>) \/ OperatorRemoves(x)
     \/ \E a \in Atts : Stage(a) \/ Clean(a) \/ Settle(a) \/ Replace(a)
 Fairness ==
     /\ WF_vars(Return) /\ SF_vars(Rejoin)
+    /\ \A g \in Gens : WF_vars(g \notin forgot /\ Fence(g))   \* a caller names what its grants say
     /\ \A p \in Provs : WF_vars(Refused(p))
     /\ \A x \in Names : WF_vars(<<"add", x>> \in sent /\ x \notin blk /\ Effect(<<"add", x>>))
     /\ \A a \in Atts : WF_vars(Clean(a)) /\ WF_vars(Replace(a))
@@ -246,6 +254,12 @@ FreshIsUsable == \A g \in Gens : g > top => Usable(g)
 OnlyOperator == [][blk \ blk' \subseteq ended]_vars
 \* A fenced volume always gets its next writer, and needs no operator for it.
 Replaced == \A a \in Atts : (a \in fen) ~> (a \in repl)
+\* What the host had under a name that is over is closed without an operator, unless the
+\* cell was restored and does not know the name. Then the host has to come back and say
+\* so, or an operator decides (ClosedAlways fails).
+Open(a) == a \in 1..n /\ rec[a] # 0 /\ Over(rec[a])
+Closed == \A a \in Atts : Open(a) ~> (a \in repl \cup settled \cup out \/ rec[a] \in forgot \/ ~Over(rec[a]))
+ClosedAlways == \A a \in Atts : Open(a) ~> (a \in repl \cup settled \cup out \/ ~Over(rec[a]))
 \* A host that is back gets work again, or is lost again.
 Rejoins == (st = "rejoining") ~> (st # "rejoining" \/ top = MaxGen)
 \* A host whose generation is refused does not stay with it.
