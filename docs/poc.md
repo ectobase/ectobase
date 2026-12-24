@@ -108,8 +108,8 @@ not advertise writer handoff unless an operator turns them on, and no
 provider combination is qualified ([Live migration
 capabilities](deployment.md#live-migration-capabilities)). An explicit
 `Live` request is `Blocked`; `Auto` moves offline. Every move, within a
-cell or across cells, stops the VM, fences its old epoch and starts it
-on the target. Scratch disks (`emptyDisk`) do not survive a move.
+cell or across cells, stops the VM, waits until its host let go of it and
+starts it on the target. Scratch disks (`emptyDisk`) do not survive a move.
 
 An experimental opt-in turns live migration on in the end-to-end
 environment (`make e2e-live-migration`). A VM with a Ceph volume and an

@@ -327,7 +327,8 @@ the provider fences the source's epochs and then connects the target. The
 deadline only sets how long the guest may stay paused; the target is never
 connected before the source is released or fenced. A provider that restarts in
 that time starts the deadline again, so the pause can then exceed it. An offline move, which has no
-paused guest, waits and fences nothing.
+paused guest, waits and fences nothing ([A Machine that waits for its last host to let
+go](operations.md#a-machine-that-waits-for-its-last-host-to-let-go)).
 
 ### The cell's processes
 
@@ -1090,8 +1091,8 @@ ended). Before central commits, `False` rolls the attempt back on the
 source's answer; a source that already reported success rolls it forward.
 After the commit, a target whose received guest is lost is never
 promoted: it asks central for recovery (`RecoveryRequested=True`, reason
-`Terminated`, message `ExecutionStateLost`), and central fences its epoch
-and recovers the Machine as its recovery policy says. Live migration
+`Terminated`, message `ExecutionStateLost`), and central recovers the
+Machine as its recovery policy says, once the host let go of its epoch. Live migration
 keeps a guest's memory only through a successful transfer; a target
 whose VMM dies afterwards restarts cold.
 

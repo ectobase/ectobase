@@ -290,6 +290,31 @@ causes clear on their own:
 
 A Machine that runs keeps its volumes, whatever the condition says.
 
+### A Machine that waits for its last host to let go
+
+An epoch whose host is alive is never fenced: its VM is stopped, everything the
+host had of it is deleted, and the Machine goes on to its next epoch once the
+host let go of all of it. That is how an offline move, a VM that terminated, a
+host that answered another network binding, and a deleted Machine end their
+epoch. From the moment `status.release` is set on the Machine, the end is
+final: an offline move can be taken back (remove its annotations) until then,
+also while its guest shuts down, which has no time limit.
+
+Meanwhile the Machine says which host it waits for, and for what:
+`Recovery=False/Releasing`, or the message of `Migration` for a move. No time
+ends this wait:
+
+- When the host is declared `Lost`, central fences the epoch by itself and goes
+  on, whatever the class's recovery policy is.
+- When the host is alive and does not let go, look at its computelet and at the
+  plugin of the volume or interface. To give up on it, order the recovery of the
+  Machine's current epoch (below), also for a Machine that is being deleted.
+
+A Machine whose guest's memory a live migration dropped (`Releasing`, reason
+`MemoryDropped` in the message) starts again from its volumes under every
+recovery policy, as nothing else can continue it. The Warning event
+`StartedAnew` on the Machine records it.
+
 ### A volume that its last host did not let go of
 
 A storage backend that needs its hosts' word (see "Release statements" in
@@ -305,15 +330,20 @@ one of:
   done may be missing in the volume.
 
 No time ends this wait. If the host does not come back, or you accept
-`ReleaseUnsure`, order the recovery of the Machine's current epoch:
+`ReleaseUnsure`, order the recovery of the current epoch (`status.epoch`) of the
+Machine that has the volume, or had it:
 
 ```sh
 kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
 ```
 
-It fences the epoch at the storage, and the Machine starts again on the next one.
-A Machine that is deleted already, or a volume that was detached from a running
-Machine, has no such order yet.
+It fences the whole Machine, at the storage and at the network: every grant of the
+epoch and of those before it, a grant that is being deleted too. The Machine then
+starts again on its next epoch, or goes if it is being deleted.
+
+There is no smaller order: to cut off a volume that was detached from a running
+Machine and that the host does not let go of, the running Machine is recovered
+too, so its guest restarts.
 
 Two cases never end by themselves, and need the order although the host is
 healthy:
