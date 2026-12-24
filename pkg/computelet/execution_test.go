@@ -400,10 +400,10 @@ func TestATerminatedExecutionAsksForItsRecovery(t *testing.T) {
 	}
 }
 
-// TestATerminatedMachineStagesNothing: a machine that died with its host asks
-// for its recovery, although its volumes cannot be staged again: the dead
-// client may still hold them.
-func TestATerminatedMachineStagesNothing(t *testing.T) {
+// TestATerminatedMachineAcquiresNothing: a machine that died with its host asks
+// for its recovery, although its volumes cannot be staged again (the dead client
+// may still hold them) and its network plugin does not answer.
+func TestATerminatedMachineAcquiresNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		start func(*testing.T) *harness
 		id    string
@@ -416,11 +416,15 @@ func TestATerminatedMachineStagesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := tc.start(t)
 			h.reconcileOK(t)
-			stages := h.calls.count(stageMethod)
-			if stages == 0 || !h.machines.SetTerminated(tc.id, true) {
+			acquired := func() [3]int {
+				return [3]int{h.calls.count(attachMethod), h.calls.count(stageMethod), h.calls.count(createMachine)}
+			}
+			before := acquired()
+			if before != [3]int{1, 1, 1} || !h.machines.SetTerminated(tc.id, true) {
 				t.Fatalf("nothing runs: calls %v", h.calls.methods())
 			}
 			h.calls.failWith(stageMethod, status.Error(codes.Unavailable, "the image is locked by a dead client"))
+			h.calls.failWith(attachMethod, status.Error(codes.Unavailable, "down"))
 			now := time.Now()
 			h.r.now = func() time.Time { return now }
 			h.reconcileOK(t)
@@ -429,8 +433,8 @@ func TestATerminatedMachineStagesNothing(t *testing.T) {
 			if c := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested); c == nil || *c.Reason != runtimev1alpha1.ReasonTerminated {
 				t.Fatalf("RecoveryRequested %+v, want True/Terminated", c)
 			}
-			if n := h.calls.count(stageMethod); n != stages {
-				t.Fatalf("%d Stage calls for a machine that never runs again", n-stages)
+			if after := acquired(); after != before {
+				t.Fatalf("Attach, Stage, CreateMachine: %v calls, want still %v, as the machine never runs again", after, before)
 			}
 		})
 	}
