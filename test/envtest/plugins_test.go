@@ -220,11 +220,15 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(central.Create(ctx, m)).To(Succeed())
 		return m
 	}
-	runningOn := func(g Gomega, name string) string {
+	// inState is the host of Machine name, which is in state.
+	inState := func(g Gomega, name string, state computev1alpha1.MachineState) string {
 		m := &computev1alpha1.Machine{}
 		g.Expect(central.Get(ctx, key(name), m)).To(Succeed())
-		g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+		g.Expect(m.Status.State).To(Equal(state))
 		return m.Status.Host
+	}
+	runningOn := func(g Gomega, name string) string {
+		return inState(g, name, computev1alpha1.MachineStateRunning)
 	}
 	grantUID := func(name string) string {
 		na := &runtimev1alpha1.NetworkAttachment{}
@@ -279,12 +283,12 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			}
 		}).Should(Succeed())
 	}
-	// expectUntouched checks, for a while, that Machine two keeps running on
+	// expectUntouched checks, for a while, that Machine two stays in state on
 	// the dual host with its routed NIC eth1, and that nothing was detached
 	// through any socket of the dual host.
-	expectUntouched := func(eth1 string, machines int) {
+	expectUntouched := func(eth1 string, machines int, state computev1alpha1.MachineState) {
 		Consistently(func(g Gomega) {
-			g.Expect(runningOn(g, "two")).To(Equal(dual.name))
+			g.Expect(inState(g, "two", state)).To(Equal(dual.name))
 			g.Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1), "the running Machine keeps its NIC")
 			g.Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
 			g.Expect(dual.machines()).To(HaveLen(machines))
@@ -404,7 +408,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		By("a new two-NIC Machine has no host to go to")
 		newMachine("later", "slice-evpn", "slice-routed")
 		expectUnschedulable("later")
-		expectUntouched(eth1, 1)
+		expectUntouched(eth1, 1, computev1alpha1.MachineStateRunning)
 
 		By("the running Machine is still corrected: its plugin keeps its slots, so a power-off it did not ask for is undone")
 		var ref *machinev1alpha1.MachineRef
@@ -451,7 +455,8 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		}).Should(Succeed())
 		Consistently(power).WithTimeout(2 * time.Second).Should(Equal(machinev1alpha1.Power_POWER_OFF))
 		expectKept(false)
-		expectUntouched(eth1, 1)
+		Eventually(inState).WithArguments("two", computev1alpha1.MachineStateStopped).Should(Equal(dual.name), "its host says what it sees, not what it was told")
+		expectUntouched(eth1, 1, computev1alpha1.MachineStateStopped)
 		expectUnschedulable("later")
 
 		By("giving it its routed socket back")
@@ -467,8 +472,8 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1, laterEth1))
 		Expect(dual.plugins["evpn.test"].AttachmentIDs()).To(ConsistOf(grantUID("two.e1.eth0"), laterEth0))
 		Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
-		Expect(runningOn(Default, "two")).To(Equal(dual.name))
 		Eventually(power).Should(Equal(machinev1alpha1.Power_POWER_ON), "powered on again once its record is within capacity")
+		Eventually(runningOn).WithArguments("two").Should(Equal(dual.name))
 	})
 
 	It("keeps what existing grants pinned when their class is edited; new grants pin the edit", func() {
