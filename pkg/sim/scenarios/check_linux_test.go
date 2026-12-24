@@ -14,8 +14,10 @@ import (
 
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
@@ -145,6 +147,44 @@ func TestLeaks(t *testing.T) {
 		if _, err := plugin.Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: "leaked", Subject: subject, Epoch: 1}); err != nil {
 			t.Fatal(err)
 		}
+	})
+	t.Run("a grant at a backend", func(t *testing.T) {
+		// The grant's finalizer goes without the provider, so the backend is never told.
+		fails(t, []string{"the backend of fake.network.ectobase.dev holds ["}, func(ctx context.Context, w *world) error {
+			w.patience = 20 * time.Second
+			m := w.machine("vm", w.cells)
+			if err := w.create(ctx, m); err != nil {
+				return err
+			}
+			class := &networkingv1alpha1.NetworkAttachmentClass{}
+			if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, class); err != nil {
+				return err
+			}
+			provider := env.Provider(class.Spec.Plugin)
+			w.atTheEnd(provider.Start)
+			if err := provider.Stop(ctx); err != nil {
+				return err
+			}
+			if err := w.central.Delete(ctx, m); err != nil {
+				return err
+			}
+			return w.await(ctx, "the grant is gone", func() error {
+				for _, api := range []client.Client{w.central, w.cells[0].api} {
+					grants := &runtimev1alpha1.NetworkAttachmentList{}
+					if err := api.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
+						return err
+					}
+					for i := range grants.Items {
+						if g := &grants.Items[i]; !g.DeletionTimestamp.IsZero() {
+							if err := api.Patch(ctx, g, client.RawPatch(mergePatch, []byte(`{"metadata":{"finalizers":null}}`))); client.IgnoreNotFound(err) != nil {
+								return err
+							}
+						}
+					}
+				}
+				return isGone(ctx, w.central, w.key("vm.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})
+			})
+		})
 	})
 	t.Run("a provider under test", func(t *testing.T) {
 		// Its class is the simulated one's: only what it says of itself counts here.
