@@ -30,7 +30,7 @@ func TestCentralAttacherRetriesUntilCentralAnswersThenAddsAndSetsUp(t *testing.T
 			return want, nil
 		},
 		Add:      func(r manager.Runnable) error { added = append(added, r); return nil },
-		Setup:    func(c cluster.Cluster) error { setUp = c; return nil },
+		Setup:    func(c cluster.Cluster) ([]manager.Runnable, error) { setUp = c; return nil, nil },
 		Interval: time.Millisecond,
 	}
 	if !a.NeedLeaderElection() {
@@ -54,9 +54,12 @@ func TestCentralAttacherStopsWithItsContextWhileCentralIsDown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	a := &CentralAttacher{
-		Attach:   func() (cluster.Cluster, error) { return nil, errors.New("down") },
-		Add:      func(manager.Runnable) error { t.Error("added a cluster that never attached"); return nil },
-		Setup:    func(cluster.Cluster) error { t.Error("set up controllers without central"); return nil },
+		Attach: func() (cluster.Cluster, error) { return nil, errors.New("down") },
+		Add:    func(manager.Runnable) error { t.Error("added a cluster that never attached"); return nil },
+		Setup: func(cluster.Cluster) ([]manager.Runnable, error) {
+			t.Error("set up controllers without central")
+			return nil, nil
+		},
 		Interval: 5 * time.Millisecond,
 	}
 	if err := a.Start(ctx); err != nil {
@@ -69,7 +72,7 @@ func TestCentralAttacherReturnsSetupErrors(t *testing.T) {
 	a := &CentralAttacher{
 		Attach:   func() (cluster.Cluster, error) { return &fakeCluster{}, nil },
 		Add:      func(manager.Runnable) error { return nil },
-		Setup:    func(cluster.Cluster) error { return boom },
+		Setup:    func(cluster.Cluster) ([]manager.Runnable, error) { return nil, boom },
 		Interval: time.Millisecond,
 	}
 	if err := a.Start(context.Background()); !errors.Is(err, boom) {
@@ -83,7 +86,7 @@ func TestCentralAttacherReturnsAddErrorsAndSkipsSetup(t *testing.T) {
 	a := &CentralAttacher{
 		Attach:   func() (cluster.Cluster, error) { return &fakeCluster{}, nil },
 		Add:      func(manager.Runnable) error { return boom },
-		Setup:    func(cluster.Cluster) error { setupCalled = true; return nil },
+		Setup:    func(cluster.Cluster) ([]manager.Runnable, error) { setupCalled = true; return nil, nil },
 		Interval: time.Millisecond,
 	}
 	if err := a.Start(context.Background()); !errors.Is(err, boom) {
@@ -114,7 +117,7 @@ func TestCentralAttacherNeverAttachesWithACancelledContext(t *testing.T) {
 			return nil, errors.New("down")
 		},
 		Add:   func(manager.Runnable) error { t.Error("Add was called"); return nil },
-		Setup: func(cluster.Cluster) error { t.Error("Setup was called"); return nil },
+		Setup: func(cluster.Cluster) ([]manager.Runnable, error) { t.Error("Setup was called"); return nil, nil },
 	}
 	if err := a.Start(ctx); err != nil {
 		t.Fatalf("Start = %v, want nil: a broker shutting down before its first attempt is not an error", err)
@@ -129,9 +132,46 @@ func TestCentralAttacherAddsNothingWhenShutDownDuringAnAttempt(t *testing.T) {
 		// the manager's runnable groups are stopping, and Add would fail.
 		Attach: func() (cluster.Cluster, error) { cancel(); return &fakeCluster{}, nil },
 		Add:    func(manager.Runnable) error { t.Error("Add was called after ctx ended"); return nil },
-		Setup:  func(cluster.Cluster) error { t.Error("Setup was called after ctx ended"); return nil },
+		Setup: func(cluster.Cluster) ([]manager.Runnable, error) {
+			t.Error("Setup was called after ctx ended")
+			return nil, nil
+		},
 	}
 	if err := a.Start(ctx); err != nil {
 		t.Fatalf("Start = %v, want nil: a broker shutting down is not an error", err)
+	}
+}
+
+// What Setup returns runs together: one that is done leaves the others
+// running, one that fails ends them, and its error is the broker's.
+func TestCentralAttacherEndsAllPartsWithOneThatFails(t *testing.T) {
+	boom := errors.New("one part failed")
+	fail, ended := make(chan struct{}), false
+	a := &CentralAttacher{
+		Attach: func() (cluster.Cluster, error) { return &fakeCluster{}, nil },
+		Add:    func(manager.Runnable) error { return nil },
+		Setup: func(cluster.Cluster) ([]manager.Runnable, error) {
+			return []manager.Runnable{
+				manager.RunnableFunc(func(context.Context) error { return nil }),
+				manager.RunnableFunc(func(ctx context.Context) error {
+					select {
+					case <-ctx.Done():
+						t.Error("ended by a part that was done")
+					case <-time.After(50 * time.Millisecond):
+					}
+					close(fail)
+					<-ctx.Done()
+					ended = true
+					return nil
+				}),
+				manager.RunnableFunc(func(context.Context) error { <-fail; return boom }),
+			}, nil
+		},
+	}
+	if err := a.Start(t.Context()); !errors.Is(err, boom) {
+		t.Errorf("Start = %v, want the failed part's error", err)
+	}
+	if !ended {
+		t.Error("Start returned before the other part had ended")
 	}
 }

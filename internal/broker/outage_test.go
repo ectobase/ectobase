@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -100,8 +101,8 @@ var _ = Describe("a broker attaching central after its manager started", func() 
 				return broker.AttachCentral(principal, scheme, attachedCell, 10*time.Second)
 			},
 			Add: mgr.Add,
-			Setup: func(c cluster.Cluster) error {
-				return (&broker.Reconciler{
+			Setup: func(c cluster.Cluster) ([]manager.Runnable, error) {
+				return nil, (&broker.Reconciler{
 					Central:       c.GetClient(),
 					CentralReader: c.GetAPIReader(),
 					Pool:          mgr.GetClient(),

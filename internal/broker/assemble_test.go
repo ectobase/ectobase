@@ -4,15 +4,22 @@
 package broker_test
 
 import (
+	"context"
+	"net/http"
 	"reflect"
+	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -121,5 +128,56 @@ func TestCellCacheOptions(t *testing.T) {
 	}
 	if len(o.ByObject) != 1 {
 		t.Errorf("%d kinds selected", len(o.ByObject))
+	}
+}
+
+// A broker that is stopped in the moment it sets up its controllers on
+// central ends by itself, and it adds none of them to its manager: one that is
+// stopped while runnables are added to it one after the other can block itself
+// for its whole grace period (controller-runtime 0.25.3).
+func TestBrokerStoppedWhileAttachingEnds(t *testing.T) {
+	cfg := &rest.Config{Host: "https://127.0.0.1:1"}
+	// Every kind is known without an answer; nothing listens on that address.
+	kinds := meta.NewDefaultRESTMapper(nil)
+	for kind := range testenv.Scheme().AllKnownTypes() {
+		kinds.Add(kind, meta.RESTScopeNamespace)
+	}
+	mapper := func(*rest.Config, *http.Client) (meta.RESTMapper, error) { return kinds, nil }
+	for i := range 20 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+				Scheme:         testenv.Scheme(),
+				Metrics:        metricsserver.Options{BindAddress: "0"},
+				Controller:     config.Controller{SkipNameValidation: new(true)},
+				MapperProvider: mapper,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := &recorder{Manager: mgr}
+			if _, err := broker.Assemble(rec, broker.Config{Cell: "cell-a", CentralConfig: cfg, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
+				HeartbeatDuration: 40 * time.Second}); err != nil {
+				t.Fatal(err)
+			}
+			at := slices.IndexFunc(rec.added, func(r manager.Runnable) bool { _, ok := r.(*broker.CentralAttacher); return ok })
+			attacher := rec.added[at].(*broker.CentralAttacher)
+			attacher.Attach = func() (cluster.Cluster, error) {
+				return cluster.New(cfg, func(o *cluster.Options) { o.Scheme, o.MapperProvider = testenv.Scheme(), mapper })
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			setup, before := attacher.Setup, 0
+			attacher.Setup = func(cc cluster.Cluster) ([]manager.Runnable, error) {
+				before = len(rec.added)
+				go func() { time.Sleep(time.Duration(i) * 15 * time.Microsecond); stop() }()
+				return setup(cc)
+			}
+			if err := mgr.Start(ctx); err != nil {
+				t.Error(err)
+			}
+			if more := len(rec.added) - before; more != 0 {
+				t.Errorf("%d runnables added to the running manager", more)
+			}
+		})
 	}
 }

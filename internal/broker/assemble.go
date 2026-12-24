@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
@@ -156,7 +157,8 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		},
 		Add:      mgr.Add,
 		Interval: c.AttachInterval,
-		Setup: func(cc cluster.Cluster) error {
+		Setup: func(cc cluster.Cluster) ([]manager.Runnable, error) {
+			to := &collector{Manager: mgr}
 			if err := (&Reconciler{
 				Central:       cc.GetClient(),
 				CentralReader: cc.GetAPIReader(),
@@ -165,19 +167,19 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				CellName:      c.Cell,
 				Refusals:      refusals,
 				Config:        cellConfig.Get,
-			}).SetupWithManager(mgr, cc); err != nil {
-				return fmt.Errorf("setting up the broker: %w", err)
+			}).SetupWithManager(to, cc); err != nil {
+				return nil, fmt.Errorf("setting up the broker: %w", err)
 			}
-			if err := mgr.Add(&RefusalRecompute{Refusals: refusals, Central: cc.GetCache(), Pool: mgr.GetCache()}); err != nil {
-				return err
+			if err := to.Add(&RefusalRecompute{Refusals: refusals, Central: cc.GetCache(), Pool: mgr.GetCache()}); err != nil {
+				return nil, err
 			}
 			if err := (&ReportReflector{
 				Central:       cc.GetClient(),
 				CentralReader: cc.GetAPIReader(),
 				Pool:          mgr.GetClient(),
 				CellName:      c.Cell,
-			}).SetupWithManager(mgr, cc); err != nil {
-				return fmt.Errorf("setting up the report reflector: %w", err)
+			}).SetupWithManager(to, cc); err != nil {
+				return nil, fmt.Errorf("setting up the report reflector: %w", err)
 			}
 			if err := (&CapacityReporter{
 				Central:        cc.GetClient(),
@@ -185,10 +187,10 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 				CellName:       c.Cell,
 				LeaseNamespace: c.LeaseNamespace,
 				Config:         cellConfig.Get,
-			}).SetupWithManager(mgr, cc); err != nil {
-				return fmt.Errorf("setting up the capacity reporter: %w", err)
+			}).SetupWithManager(to, cc); err != nil {
+				return nil, fmt.Errorf("setting up the capacity reporter: %w", err)
 			}
-			return nil
+			return to.parts, nil
 		},
 	}); err != nil {
 		return nil, err

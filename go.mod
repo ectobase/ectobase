@@ -21,6 +21,7 @@ require (
 	// fix/status-update-keeps-request-metadata-main): status updates keep the
 	// request's managedFields and uid. Move to the release that has it.
 	go.opendefense.cloud/kit v0.6.1-0.20261209113650-2d2d399a721e
+	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
@@ -114,7 +115,6 @@ require (
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
-	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
