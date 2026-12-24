@@ -18,7 +18,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
-| `HostRejoin.tla` | a lost host comes back and its storage Fence is lifted on a signed statement | M5 plan 10.20; the attachment retirement design 4 |
+| `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; blocks are only added | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 
 ## Running
 
@@ -139,13 +139,11 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs; the model was smaller, not run since) |
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
-| `HostRejoin` | quick | two attachments, two fences (the second at any step of the rejoin), one reboot; a removal takes effect late, one sender never heard of again; rule `ended`; liveness | pass | 56,386 | 2 s |
-| `HostRejoinThree` | quick | three attachments, three fences, two such senders (both names may be spoilt); safety | pass | 2,271,030 | 6 s |
-| `HostRejoinClients` | quick | the first with rule `clients`; removals take effect late and repeatedly; liveness | pass | 14,881 | 1 s |
-| `HostRejoinClientsThree` | full | the same with three attachments and three fences | pass | 906,756 | 19 s |
-| `HostRejoinLateRemoval` | quick | today's rule for a listed entry | fails (R8) | 3,920 (to the violation) | < 1 s |
-| `HostRejoinCopies` | quick | rule `ended`, and an answered removal takes effect once more | fails (R8) | 9,639 (to the violation) | < 1 s |
-| `HostRejoinSpoilt` | quick | the cost of `ended`: the last name is spoilt | fails (`Rejoins`, R8) | 94 | < 1 s |
+| `HostRejoin` | quick | two attachments, three generations: the host is lost, comes back, restarts and is lost again at any step; liveness | pass | 93,086 | 13 s |
+| `HostRejoinCopies` | quick | the same, and every command ever sent to the backend may take effect again at any later step; liveness | pass | 93,086 | 11 s |
+| `HostRejoinLift` | quick | the design before: the host keeps its name, and its block is lifted at the rejoin | fails (R8) | 1,008 (to the violation) | 1 s |
+| `HostRejoinThree` | full | three attachments, commands repeated; safety | pass | 1,186,314 | 27 s |
+| `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 1,361,640 | 15 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories | pass | 141,290 | < 1 s |
@@ -240,7 +238,7 @@ name the property; the table names the one the configuration checks.
 | `liftOnAnySign` / `liftWithoutSign`: an entry is lifted on another attachment's statement, or on none | [af] §4.25 | `HandoffSigned` / `ReleaseFaults` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail |
 | `skipVerify`, `noRevoke`, `incarnationIsEvidence`, `partialResume` on the deadline's Fence | as above | `HandoffSigned`, `HandoffSignedTwoSmall` | as above |
 | `noTombstone`: the release leaves no tombstone | design 3.1 | `Release` | `DoneIsFinal` fails |
-| `signBesideStage`: the plugin signs while a Stage of the attachment is in progress | R5 | `Release`, `HostRejoin` | `OnlyHolderWrites`, `NoOldWriter` fail |
+| `signBesideStage`: the plugin signs while a Stage of the attachment is in progress | R5 | `Release` | `OnlyHolderWrites` fails |
 | `letGoInUse`: a late request to let go is obeyed while the guest runs on the attachment | R6 | `Release` | `GuestHasDisk` fails |
 | `rebootSignsClean`: after a reboot an attachment that was mapped is reported as never staged | R2 | `ReleaseFaults` | `OnlyHolderWrites` fails |
 | `rebindUnchecked`, `rebindAnyRevision`, `rebindUnsure`: a newer binding revision is authorized without a statement, on one about another revision, or on one that says "unsure" | contracts 13.12, 1 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
@@ -250,16 +248,13 @@ name the property; the table names the one the configuration checks.
 | `endLeavesNoMark`: the end of a range leaves no mark, so that a delayed `Publish` in it is taken | contracts 13.12, 4 | `ReleaseRecordSmall` | `EndedStays` fails |
 | `releaseRaised`: a target whose promotion began and stopped is released without its host's word | contracts 13.12, 1 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
 | `nextBeforeDone`: central makes the next epoch before the release is answered | design 3.1 | `Release` | `WaitsVisibly` fails |
-| `rejoinOnIncarnation`: a new incarnation alone lifts the host's Fence | design 4 | `HostRejoin` | `NoOldWriter` fails |
-| `ignoreFenceId`: a statement that answered an older Fence lifts the newer one | design 4 | `HostRejoin` | `NoOldWriter` fails |
-| `keepUsers`: the fenced users are not deleted | design 4 | `HostRejoin` | `NoOldWriter` fails (a late Stage after a reboot) |
-| `signFromOwnState`: the plugin signs from its own records, not the kernel's list | design 4 | `HostRejoin` | `NoOldWriter` fails |
-| `liftWhilePending`: the lift does not wait for an entry that is still being added | S3 | `HostRejoin` | `ReadyCanWrite` fails |
-| `issueBeforeLift`: the host gets new attachments before the lift | design 4 | `HostRejoin` | `IssuedUnfenced` fails |
-| `reuseSpoilt`: a Fence rests on a name whose removal was sent and never answered | R8 | `HostRejoin` | `NoOldWriter` fails |
-| `readyWithoutName`: the host is ready although no unspoilt name is left | R8 | `HostRejoinThree` | `FenceNeverWaits` fails |
-| `useBeforeRecord`: the guest uses a client that the provider has not recorded | R8 | `HostRejoinClients` | `NoOldWriter` fails |
-| `ignoreIncarnation`, `ignoreBoot`: the statement's incarnation or boot is not compared | design 4 | `HostRejoin` | pass (note R7; not in `make models-mutations`) |
+| `keepGeneration`: the host gets work again under the generation that was blocked | R8 | `HostRejoinCopies` | `ReadyCanWrite` fails |
+| `grantBeforeRecord`: a credential goes out before its generation is on record | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
+| `unnamedClient`: a client does not announce its generation | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
+| `replaceBeforeListed`: the Fence answers before the block was read back | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
+| `fenceByCaller`: the Fence blocks only the generation that the caller names | R8 | `HostRejoinCopies` | `NoOldWriter` fails |
+| `deadNamesTheHost`: the statement after a restart names the host, not the dead generation | R8 | `HostRejoinCopies` | `ReadyCanWrite` fails (a late one blocks the running boot) |
+| `readyUnclean`, `issueAnyGeneration`, `stageAnyGeneration` | R7 | `HostRejoinThree` with two attachments and four generations | `NoOldWriter` holds (not in `make models-mutations`) |
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
@@ -638,10 +633,6 @@ deletion of its user does not stop it. Refusal and Stage take the same lock.
 move taken back leaves such a request behind. If the plugin had already refused,
 the guest cannot start on that attachment, and central makes a new epoch.
 
-**R7. Incarnation and boot in the rejoin's statement are defense in depth.** The
-id of the newest Fence, the kernel's list and the deleted users carry the proof;
-`HostRejoin` passes without comparing the other two.
-
 **R9. A migration may succeed only when the source has no request on its way.**
 Trace (`HandoffSignedUndrained`, `NoLostRequest`): `Issue`, `Freeze`, `Success`,
 `Land`: the memory that was sent waits for an answer that only the source got.
@@ -650,31 +641,26 @@ volumes cannot repair it, with a Fence or without. The ERI asks it of every
 runtime: `MIGRATION_PHASE_SUCCEEDED` says that no request is outstanding
 (contracts 13.15.8).
 
-**R8. A removal of an entry can take effect after a newer Fence.** `osd blocklist
-rm` names an address and nothing else: no condition, version or id. Trace
-(`HostRejoinLateRemoval`, `NoOldWriter`): the host rejoins, `Lift` sends the
-removal, its sender stalls (`Stall`), another one removes the entry, the host is
-ready and gets a new attachment, is lost again, the Fence sees its entry listed
-and is done, the volume gets its next writer, and the first removal lands. The
-old client writes beside the new one. A Fence also blocks every client the
-provider has seen, so the breach needs one that it has not. Two rules close it:
+**R7. Three checks of the rejoin are for order, not for safety.** `NoOldWriter`
+holds if a host gets work before its cleanup (`readyUnclean`), if the provider
+grants under a generation it owes a block (`issueAnyGeneration`), and if the
+plugin stages under a generation that is not its own (`stageAnyGeneration`): the
+block of the old name covers them all. Without them a host is less useful, or gets
+stuck; no old client writes. Nor does safety need the end of the fenced users.
 
-- **`ended`.** The removal is recorded before it is sent, in the write that a
-  Fence orders against, and its answer after. Without a recorded answer the name
-  is spoilt for good. A Fence rests on a name that is not spoilt; the host is
-  ready only while it has one, so a Fence never waits for a removal: if no name is
-  left, the accepted statement shows that nothing is left to exclude. Ceph has two
-  equivalent names for a host, `ip:0/0` and its /32 or /128 range. After the second
-  spoilt one the host stays without storage until an operator acts
-  (`HostRejoinSpoilt`). The rule rests on an answered removal not taking effect
-  again (`HostRejoinCopies` fails), **and Ceph does not guarantee that** (read,
-  v19.2.3): a client that changes its monitor sends the command again, and a
-  monitor accepts a forwarded first copy whenever it arrives.
-- **`clients`.** No Fence rests on a host-wide entry. The provider records each
-  client (`ip:port/nonce`) before the guest may use it, and a Fence blocks the
-  recorded ones. A client's name never comes back, so a removal may land at any
-  time and any number of times. This needs no guarantee from Ceph beyond unique
-  client names. It costs one more step between a mapping and its use.
+**R8. A block that is never removed cannot be removed late.** `osd blocklist rm`
+names an address and nothing else, and Ceph may apply an answered one again (read,
+v19.2.3: a client that changes its monitor sends it again, and a monitor accepts a
+forwarded first copy whenever it arrives). Trace (`HostRejoinLift`, `NoOldWriter`):
+the host is lost, its name blocked, the block lifted at the rejoin; the host is lost
+again and blocked under the same name; the first removal takes effect once more, and
+the old client writes beside the new one. With generations there is no such command:
+a Fence blocks the generations on the provider's record, and the host goes on under
+a new one. In `HostRejoinCopies` every command may take effect again at any time.
+All of them are additions, and adding a name twice changes nothing. The proof rests
+on: the record before the credential, the client announcing the name of its
+credential, the block read back before the Fence answers, the generation taken from
+the record and not only from the caller, and a name that no two generations share.
 
 ### Lost serialized on the Lease (`HostLost.tla`)
 
@@ -1109,13 +1095,13 @@ corrected wording.
 
 **AttachmentRelease.tla, HostRejoin.tla**
 
-- One volume, one host per epoch; the host's entry is one value, applied at
-  every OSD at once. Signatures are perfect; keys and certificates are not
+- One volume, one host per epoch; a block is one value, applied at every OSD at
+  once (contracts 13.16.19 says what that stands for). Signatures are perfect; keys and certificates are not
   modelled. `prov`, `p` is one record written in one step.
 - A reboot ends an attachment: the Machine goes on with a new epoch.
-- A late addition by a sender nobody hears of any more is not modelled: it blocks
-  a host that should work, never lets an old writer in.
-- An operator's way to clear a spoilt name is not modelled.
+- `HostRejoin`: that no two generations share a name, and that a client announces
+  the name of its credential, are assumptions. A Fence of a host that is not lost
+  (one client's entry) and an operator's removal of a block are not modelled.
 
 **HostLost.tla**
 
@@ -1291,10 +1277,10 @@ computelet; `ColdStart` central's recovery.
 | `StageBegin`, `StageEnd`, `Refuse`, `Flush`, `Unmap`, `Sign` | the node plugin's Stage and Unstage, 1.3 |
 | `Want`, `Leave`, `Cancel`, `Next1` | central's lifecycle, 3.1 |
 | `Lost` (`AttachmentRelease`) | the lost host's Fence of an epoch, also one that is being released or deleted |
-| `Lose`, `Apply`, `Replace` | the lost host's Fence and its recovery, 4 |
-| `Return`, `Tell`, `Clean`, `Sign`, `Lift` | the clean rejoin, 4 |
-| `Remove`, `Stall`, `Answer`, `Ready` | the removal of entries (Ceph provider, `entries.go`, `removeReleased`) |
-| `Record` | the provider learns a client before its use (rule `clients`; not in the code) |
+| `Issue` | `AuthorizeHost`: the generation goes on record, then the credential out |
+| `Lose`, `Effect`, `Replace` | the lost host's Fence, its block at the backend, and the recovery |
+| `Return`, `Reboot`, `Clean`, `Ready` | the host comes back under a new generation |
+| `SignDead`, `BlockDead` | the unclean restart (HostRestarted): the statement names the dead generation |
 
 ### HostLost.tla
 
