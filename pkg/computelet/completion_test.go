@@ -296,7 +296,7 @@ func TestLostPromoteOutlivesCompaction(t *testing.T) {
 	id, _ := j.BeginCompletion(JournalPromote, machineKey("t1", 2), false, "")
 	_ = j.EndCall(id, JournalFailed, ReasonExecutionStateLost, "EXECUTION_STATE_LOST")
 	j.now = time.Now
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(nil); err != nil {
 		t.Fatal(err)
 	}
 	if j.PromoteBarred(machineKey("t1", 2)) != ReasonExecutionStateLost {
@@ -305,7 +305,7 @@ func TestLostPromoteOutlivesCompaction(t *testing.T) {
 	if err := j.Forget("t1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(j.Entries()) != 0 {

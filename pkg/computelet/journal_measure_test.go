@@ -49,7 +49,7 @@ func aged(t *testing.T, vms, passes int, resync time.Duration) (dir string, j *J
 	j.boot = "3f0b1c52-6f0e-4d3b-9c69-111111111111"
 	// As a computelet wrote it that kept every repeat.
 	j.replaced = keepsRepeats
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(nil); err != nil {
 		t.Fatal(err)
 	}
 	j.replaced = replaced
@@ -106,7 +106,7 @@ func TestMeasureJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			j.SetBoot("3f0b1c52-6f0e-4d3b-9c69-111111111111")
-			compact := took(func() { err = j.Compact() })
+			compact := took(func() { err = j.Compact(nil) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +166,7 @@ func TestMeasureFirstLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		compact := took(func() { err = j.Compact() })
+		compact := took(func() { err = j.Compact(nil) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,5 +249,5 @@ func AgeJournal(dir string, passes int, resync time.Duration) (entries int, err 
 		at = at.Add(resync)
 	}
 	j.replaced = keepsRepeats
-	return len(j.entries), j.Compact()
+	return len(j.entries), j.Compact(nil)
 }

@@ -4,6 +4,7 @@
 package computelet
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -361,6 +365,66 @@ func TestAForgottenVolumeStaysHeld(t *testing.T) {
 				t.Fatalf("after a restart the Host would still name %v", f)
 			}
 		})
+	}
+}
+
+// The plugin let go of the volume, but the write that says so was lost, and the host asks
+// again only when the journal's entries have aged out. A plugin that lost its state
+// meanwhile says NEVER_STAGED, which is false. As long as the copy names the attachment, a
+// compaction keeps what tells so, and drops it once the copy is gone.
+func TestALateReleaseIsNotTakenForNeverStaged(t *testing.T) {
+	h := deletedWithRoot(t)
+	h.signs()
+	h.applyErr = func(obj runtime.ApplyConfiguration) error {
+		if _, ok := obj.(*runtimeac.VolumeAttachmentApplyConfiguration); ok {
+			return errors.New("injected")
+		}
+		return nil
+	}
+	if _, err := h.reconcile(t); err == nil {
+		t.Fatal("reconcile succeeded although the finalizer was not dropped")
+	}
+	h.applyErr = nil
+
+	// The same journal, now on disk.
+	j := h.r.journal
+	entries, next := j.entries, j.next
+	j.dir = initDir(t)
+	j.reload()
+	if err := j.Verify(""); err != nil {
+		t.Fatal(err)
+	}
+	j.entries, j.next = entries, next
+	j.now = func() time.Time { return time.Now().Add(journalRetention + time.Hour) }
+	beat := &heartbeat{reader: h.r.reader, journal: j, opts: Options{HostName: testHost, LeaseDuration: time.Minute}}
+	compact := func(reader client.Reader) (made bool, unstagedBy string) {
+		t.Helper()
+		beat.reader = reader
+		if err := beat.compact(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		made, _ = j.madeBy(JournalStage, "cv-web-root")
+		return made, j.UnstagedBy("cv-web-root")
+	}
+	failing := interceptor.NewClient(crfake.NewClientBuilder().Build(), interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("injected")
+		}})
+	for name, reader := range map[string]client.Reader{"the copies": h.r.reader, "copies that cannot be read": failing} {
+		if made, by := compact(reader); !made || by != fakeVolumes {
+			t.Fatalf("after a compaction with %s: staged %v, unstaged by %q; want both remembered", name, made, by)
+		}
+	}
+
+	h.forgets(t, true)
+	h.reconcileOK(t)
+	if st, dropped := h.said(t, "web.root", 1); st != nil || !dropped {
+		t.Fatalf("said %v, finalizer dropped %v; want nothing said, and dropped", st, dropped)
+	}
+
+	h.apiserver(t)
+	if made, by := compact(h.r.reader); made || by != "" {
+		t.Fatalf("without a copy: staged %v, unstaged by %q; want both dropped", made, by)
 	}
 }
 

@@ -351,7 +351,7 @@ func TestOnlyTheOriginalPluginReleasesItsAttachment(t *testing.T) {
 					t.Fatal(err)
 				}
 				journal = openVerified(t, journalDir, annotation)
-				if err := journal.Compact(); err != nil {
+				if err := journal.Compact(nil); err != nil {
 					t.Fatal(err)
 				}
 			}

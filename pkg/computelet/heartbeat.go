@@ -504,7 +504,7 @@ func (h *heartbeat) beat(ctx context.Context) error {
 	// A compaction raises the journal's generation; the next renewal names
 	// it on the Lease.
 	if h.journal.NeedsCompaction() {
-		if err := h.journal.Compact(); err != nil {
+		if err := h.compact(ctx); err != nil {
 			log.Error(err, "compacting the operation journal")
 		}
 	}
@@ -532,7 +532,18 @@ func (h *heartbeat) checkJournal(ctx context.Context) error {
 	if err := h.journal.Verify(lease.Annotations[AnnotationJournal]); err != nil {
 		return err
 	}
-	return h.journal.Compact()
+	return h.compact(ctx)
+}
+
+// compact compacts the journal. If the grant copies cannot be read, it keeps the more.
+func (h *heartbeat) compact(ctx context.Context) error {
+	lctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
+	defer cancel()
+	named, err := h.namedAttachments(lctx, client.MatchingLabels{runtimev1alpha1.LabelHost: h.opts.HostName})
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "compacting the operation journal without the host's grant copies")
+	}
+	return h.journal.Compact(named)
 }
 
 // migrationLabels returns the Host's migration labels for this beat, whose

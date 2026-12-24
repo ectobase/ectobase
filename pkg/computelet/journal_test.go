@@ -225,7 +225,7 @@ func TestJournalFailedWrite(t *testing.T) {
 		j := openVerified(t, dir, "")
 		ann := j.Annotation()
 		j.fault = torn(faultCompactRenamed)
-		if err := j.Compact(); err == nil {
+		if err := j.Compact(nil); err == nil {
 			t.Fatal("the compaction fails")
 		}
 		j.fault = nil
@@ -443,7 +443,7 @@ func TestJournalCompaction(t *testing.T) {
 				}
 				return nil
 			}
-			err := j.Compact()
+			err := j.Compact(nil)
 			if step != "" && err == nil {
 				t.Fatal("the injected crash fails the compaction")
 			}
@@ -668,7 +668,7 @@ func TestJournalDoesNotGrowWithRepeats(t *testing.T) {
 		}
 		most = max(most, len(j.entries))
 		if j.NeedsCompaction() {
-			if err := j.Compact(); err != nil {
+			if err := j.Compact(nil); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(j.entries); got != 3*machines {
@@ -679,7 +679,7 @@ func TestJournalDoesNotGrowWithRepeats(t *testing.T) {
 	if limit := 3*machines + journalCompactAfter/2 + 3*machines; most > limit {
 		t.Errorf("the journal held %d entries, want at most %d", most, limit)
 	}
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(nil); err != nil {
 		t.Fatal(err)
 	}
 	attach, stage, _ := passKeys(0)
@@ -710,7 +710,7 @@ func TestJournalCompactionKeepsAttemptsUntilRetired(t *testing.T) {
 	id, _ := j.BeginAttempt(JournalMigrate, "a1", ref, "fake://t")
 	_ = j.EndAttempt(id, JournalCompleted, machinev1alpha1.MigrationPhase_MIGRATION_PHASE_SUCCEEDED, "")
 	j.now = time.Now
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := j.AttemptCalls("a1"); !ok {
@@ -719,7 +719,7 @@ func TestJournalCompactionKeepsAttemptsUntilRetired(t *testing.T) {
 	if err := j.Forget("ci-web"); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(nil); err != nil {
 		t.Fatal(err)
 	}
 	if e := j.Entries(); len(e) != 0 {
@@ -738,7 +738,7 @@ func TestJournalCompactionKeepsTheMemoryDecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		j.now = time.Now
-		if err := j.Compact(); err != nil {
+		if err := j.Compact(nil); err != nil {
 			t.Fatal(err)
 		}
 		if !j.KeepsMemory(key) {
@@ -749,7 +749,7 @@ func TestJournalCompactionKeepsTheMemoryDecision(t *testing.T) {
 		if j.KeepsMemory(next) {
 			t.Fatalf("attempt %q: the decision holds for the next epoch", attempt)
 		}
-		if err := errors.Join(j.Forget("ci-web"), j.Compact()); err != nil {
+		if err := errors.Join(j.Forget("ci-web"), j.Compact(nil)); err != nil {
 			t.Fatal(err)
 		}
 		if e := j.Entries(); len(e) != 0 {

@@ -107,7 +107,7 @@ func (w *twins) compact(crash string) error {
 			return nil
 		}
 		defer func() { j.fault = nil }()
-		if err := j.Compact(); err != nil && crash == "" {
+		if err := j.Compact(map[string]bool{}); err != nil && crash == "" {
 			return err
 		}
 		w.ann[i] = cmpOr(j.Annotation(), w.ann[i])

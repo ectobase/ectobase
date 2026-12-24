@@ -322,7 +322,7 @@ func TestTheJournalKeepsTheHostsName(t *testing.T) {
 	dir := initDir(t)
 	j := openVerified(t, dir, "")
 	j.boot = "boot-1"
-	if err := errors.Join(j.TakeGeneration("x"), j.TakeGeneration("y"), j.Compact(), j.Close()); err != nil {
+	if err := errors.Join(j.TakeGeneration("x"), j.TakeGeneration("y"), j.Compact(nil), j.Close()); err != nil {
 		t.Fatal(err)
 	}
 	for boot, want := range map[string]string{"boot-1": "y", "boot-2": ""} {

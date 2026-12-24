@@ -1390,12 +1390,15 @@ func (j *Journal) NeedsCompaction() bool {
 
 // Compact rewrites the journal at the next generation with every entry but
 // the closed ones older than journalRetention and those that a newer one
-// replaces, and every audit record
+// replaces, and every audit record. A volume's Stage and Unstage do not age while
+// named, the attachments with a grant copy on this host, has it (nil: not known, so
+// none does): the host may be asked to release it again, and only they tell that a
+// plugin's NEVER_STAGED is false (madeBy), and which plugin had it (UnstagedBy).
 // (design §4.19, "Retention and crash-safe compaction"): a new file,
 // fsynced, renamed over the old one, the directory fsynced. A crash at any
 // step leaves the old file or the new one. The host Lease's annotation
 // follows (Annotation): a journal ahead of it is valid, one behind is not.
-func (j *Journal) Compact() error {
+func (j *Journal) Compact(named map[string]bool) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.dir == "" {
@@ -1411,7 +1414,8 @@ func (j *Journal) Compact() error {
 		if e.EndedAt != nil {
 			at = *e.EndedAt
 		}
-		if e.closed() && at.Before(cutoff) {
+		asked := (e.Op == JournalStage || e.Op == JournalUnstage) && (named == nil || named[e.Key.Attachment])
+		if e.closed() && at.Before(cutoff) && !asked {
 			continue
 		}
 		kept[id] = e

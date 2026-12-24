@@ -203,7 +203,7 @@ func TestARuntimeStaysOnRecordWhileItMayHaveAMachine(t *testing.T) {
 		t.Fatalf("a second runtime on record: %v, want it refused", err)
 	}
 
-	if err := j.Compact(); err != nil {
+	if err := j.Compact(nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Close(); err != nil {
