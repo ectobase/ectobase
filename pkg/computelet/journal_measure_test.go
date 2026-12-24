@@ -47,11 +47,16 @@ func aged(t *testing.T, vms, passes int, resync time.Duration) (dir string, j *J
 		at = at.Add(resync)
 	}
 	j.boot = "3f0b1c52-6f0e-4d3b-9c69-111111111111"
+	// As a computelet wrote it that kept every repeat.
+	j.replaced = keepsRepeats
 	if err := j.Compact(); err != nil {
 		t.Fatal(err)
 	}
+	j.replaced = replaced
 	return dir, j
 }
+
+func keepsRepeats(map[uint64]*JournalEntry) []uint64 { return nil }
 
 func heap() uint64 {
 	runtime.GC()
@@ -106,6 +111,7 @@ func TestMeasureJournal(t *testing.T) {
 				t.Fatal(err)
 			}
 			attach, stage, _ := passKeys(0)
+			left := len(j.entries)
 			staged := took(func() { _, _, err = j.StagedBy(stage.Attachment) })
 			if err != nil {
 				t.Fatal(err)
@@ -130,25 +136,86 @@ func TestMeasureJournal(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-			t.Logf("entries %d, file %.1f MB (%d bytes each), heap %.1f MB (%d bytes each), load %v, compact %v, StagedBy %v, one repeated Attach %v, one Detach %v (closes %d open entries)",
-				entries, float64(st.Size())/1e6, st.Size()/int64(entries), float64(held)/1e6, held/uint64(entries), load, compact, staged, call, release, open)
+			t.Logf("entries %d, file %.1f MB (%d bytes each), heap %.1f MB (%d bytes each), load %v, compact %v (to %d entries), StagedBy %v, one repeated Attach %v, one Detach %v (closes %d open entries)",
+				entries, float64(st.Size())/1e6, st.Size()/int64(entries), float64(held)/1e6, held/uint64(entries), load, compact, left, staged, call, release, open)
 		})
 	}
 }
 
-// TestMeasureJournalRetention: what is left of a machine that has run for 30 days,
-// three weeks after the retention of closed entries first applied.
-func TestMeasureJournalRetention(t *testing.T) {
+// TestMeasureFirstLoad measures the first start on the journal in
+// ECTOBASE_CELL_MEASURE_JOURNAL, which an older computelet wrote: all that comes before
+// the host's Lease is renewed. It works on a copy.
+func TestMeasureFirstLoad(t *testing.T) {
+	from := os.Getenv("ECTOBASE_CELL_MEASURE_JOURNAL")
+	if from == "" {
+		t.Skip("set ECTOBASE_CELL_MEASURE_JOURNAL to a journal's directory to measure")
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []string{"first", "second"} {
+		st, err := os.Stat(filepath.Join(dir, journalFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var j *Journal
+		open := took(func() { j = OpenJournal(dir) })
+		entries := len(j.entries)
+		verify := took(func() { err = j.Verify("") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		compact := took(func() { err = j.Compact() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s start: %d entries, %d bytes: open %v, verify %v, compact %v to %d entries", start, entries, st.Size(), open, verify, compact, len(j.entries))
+		_ = j.Close()
+	}
+}
+
+// TestMeasureReleaseOnASlowDisk measures the release that finds the most repeats, just
+// before a compaction, with 10 ms for each sync, by the number of machines on the host.
+func TestMeasureReleaseOnASlowDisk(t *testing.T) {
 	if os.Getenv("ECTOBASE_CELL_MEASURE") == "" {
 		t.Skip("set ECTOBASE_CELL_MEASURE=1 to measure")
 	}
-	const passes, resync = 30 * 24, time.Hour // an hour apart, to keep it small
-	_, j := aged(t, 1, passes, resync)
-	left := map[JournalOp]int{}
-	for _, e := range j.entries {
-		left[e.Op]++
+	for _, machines := range []int{1, 4, 50} {
+		j := openVerified(t, initDir(t), "")
+		for !j.NeedsCompaction() {
+			for n := range machines {
+				attach, stage, create := passKeys(n)
+				for op, key := range map[JournalOp]JournalKey{JournalAttach: attach, JournalStage: stage, JournalCreateMachine: create} {
+					id, err := j.Begin(op, key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := j.End(id, JournalCompleted, ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		j.fault = func(step string, _ *JournalEntry) error {
+			if step == faultAppend {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return nil
+		}
+		attach, _, _ := passKeys(0)
+		before := j.appended
+		release := took(func() {
+			id, err := j.Begin(JournalDetach, attach)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.End(id, JournalCompleted, ""); err != nil {
+				t.Fatal(err)
+			}
+		})
+		t.Logf("%d machines, %d entries: a Detach syncs %d lines in %v", machines, len(j.entries), j.appended-before, release)
 	}
-	t.Logf("of %d calls of each kind over 30 days, a compaction keeps: %v", passes, left)
 }
 
 // AgeJournal adds to the journal in dir, which no process has open, passes more of
@@ -181,5 +248,6 @@ func AgeJournal(dir string, passes int, resync time.Duration) (entries int, err 
 		}
 		at = at.Add(resync)
 	}
+	j.replaced = keepsRepeats
 	return len(j.entries), j.Compact()
 }

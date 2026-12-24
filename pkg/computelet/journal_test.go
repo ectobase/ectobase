@@ -641,6 +641,64 @@ func TestJournalAnsweredCallResolvesItsAttempt(t *testing.T) {
 	}
 }
 
+// A computelet repeats its calls for a machine that runs at each resync. However long
+// that goes on, the journal keeps one entry of each call and boot, and what was not yet
+// compacted. A release closes that one entry.
+func TestJournalDoesNotGrowWithRepeats(t *testing.T) {
+	const machines, passes = 3, 1000
+	dir := fastDir(t)
+	j := openVerified(t, dir, "")
+	j.SetBoot("boot-1")
+	calls := func(n int) map[JournalOp]JournalKey {
+		attach, stage, create := passKeys(n)
+		return map[JournalOp]JournalKey{JournalAttach: attach, JournalStage: stage, JournalCreateMachine: create}
+	}
+	most := 0
+	for range passes {
+		for n := range machines {
+			for op, key := range calls(n) {
+				id, err := j.Begin(op, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := j.End(id, JournalCompleted, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		most = max(most, len(j.entries))
+		if j.NeedsCompaction() {
+			if err := j.Compact(); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(j.entries); got != 3*machines {
+				t.Fatalf("%d entries after a compaction, want one of each call: %d", got, 3*machines)
+			}
+		}
+	}
+	if limit := 3*machines + journalCompactAfter/2 + 3*machines; most > limit {
+		t.Errorf("the journal held %d entries, want at most %d", most, limit)
+	}
+	if err := j.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	attach, stage, _ := passKeys(0)
+	for op, key := range map[JournalOp]JournalKey{JournalDetach: attach, JournalUnstage: stage} {
+		id, _ := j.Begin(op, key)
+		before := j.appended
+		if err := j.End(id, JournalCompleted, ""); err != nil {
+			t.Fatal(err)
+		}
+		if n := j.appended - before; n != 2 {
+			t.Errorf("%s wrote %d lines for its outcome and the entry that it closed, want 2", op, n)
+		}
+	}
+	k := openVerified(t, dir, j.Annotation())
+	if open := k.OpenAttachments(); len(open) != 2*(machines-1) {
+		t.Errorf("after a restart %d attachments are open, want those of the other machines: %+v", len(open), open)
+	}
+}
+
 // A migration call is kept by a compaction until its machine is retired:
 // it binds its attempt, however old; once retired it goes like any closed
 // entry.

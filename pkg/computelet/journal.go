@@ -261,6 +261,50 @@ func (e *JournalEntry) closed() bool {
 	return !e.Open && !e.unresolved() && e.State != JournalPending && (e.State != JournalCompletionPending || e.Resolved != "")
 }
 
+// answer is what an answered entry says: all that a reader of the journal looks at,
+// but not when, in which session and in which words.
+type answer struct {
+	op                    JournalOp
+	key                   JournalKey
+	hostUID, boot, reason string
+	state                 JournalState
+	open, notFound        bool
+}
+
+// answer is e's, if it may replace an older entry of the same, or be replaced: e was
+// answered, needed no resolution, and is no migration's call.
+func (e *JournalEntry) answer() (a answer, ok bool) {
+	switch e.Op {
+	case JournalPrepareMigration, JournalPromote, JournalMigrate, JournalCancelMigration, JournalKeepMemory:
+		return a, false
+	}
+	if e.State != JournalCompleted && e.State != JournalFailed || e.Resolved != "" || e.Key.Attempt != "" {
+		return a, false
+	}
+	return answer{op: e.Op, key: e.Key, hostUID: e.HostUID, boot: e.Boot, reason: e.Reason,
+		state: e.State, open: e.Open, notFound: e.Message == answeredNotFound}, true
+}
+
+// replaced are the IDs of the entries of which a newer one says the same. The computelet
+// repeats its calls for every running machine at each resync, and each repeat has an
+// entry of its own, as a crash may leave it without an answer (models/tla,
+// JournalResolution).
+func replaced(entries map[uint64]*JournalEntry) []uint64 {
+	newest := map[answer]uint64{}
+	for id, e := range entries {
+		if a, ok := e.answer(); ok {
+			newest[a] = max(newest[a], id)
+		}
+	}
+	var out []uint64
+	for id, e := range entries {
+		if a, ok := e.answer(); ok && id != newest[a] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // How the computelet resolves an uncertain call (design §4.19,
 // §4.22.1).
 const (
@@ -474,12 +518,14 @@ type Journal struct {
 	// entry (tests); now is the clock.
 	fault func(step string, e *JournalEntry) error
 	now   func() time.Time
+	// replaced is the function of that name, or what a test compares it with.
+	replaced func(map[uint64]*JournalEntry) []uint64
 }
 
 // OpenJournal reads the journal in dir for a new session. It never fails:
 // what it found is judged by Verify. "" keeps the journal in memory.
 func OpenJournal(dir string) *Journal {
-	j := &Journal{dir: dir, session: string(uuid.NewUUID()), entries: map[uint64]*JournalEntry{}, now: time.Now, next: 1}
+	j := &Journal{dir: dir, session: string(uuid.NewUUID()), entries: map[uint64]*JournalEntry{}, now: time.Now, replaced: replaced, next: 1}
 	if dir == "" {
 		j.id, j.gen, j.found = string(uuid.NewUUID()), 1, true
 		return j
@@ -1343,7 +1389,8 @@ func (j *Journal) NeedsCompaction() bool {
 }
 
 // Compact rewrites the journal at the next generation with every entry but
-// the closed ones older than journalRetention, and every audit record
+// the closed ones older than journalRetention and those that a newer one
+// replaces, and every audit record
 // (design §4.19, "Retention and crash-safe compaction"): a new file,
 // fsynced, renamed over the old one, the directory fsynced. A crash at any
 // step leaves the old file or the new one. The host Lease's annotation
@@ -1368,6 +1415,12 @@ func (j *Journal) Compact() error {
 			continue
 		}
 		kept[id] = e
+	}
+	// Only here, where they leave the memory and the file in one step: a release closes
+	// the entries it finds in memory, and one that was only in the file would be open
+	// again after a crash.
+	for _, id := range j.replaced(kept) {
+		delete(kept, id)
 	}
 	j.gen++
 	old := j.entries
