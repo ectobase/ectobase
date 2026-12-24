@@ -160,15 +160,12 @@ type computeletRun struct {
 	paused bool
 }
 
-// supervise waits for the end of the computelet, which only a kill or a crash
-// brings.
-func (h *host) supervise(ctx context.Context, r *computeletRun) {
+// supervise reports a computelet that ended though nothing stopped it.
+func (h *host) supervise(r *computeletRun) {
 	defer close(r.done)
 	defer harness.GinkgoRecover()
-	c := r.current()
-	<-c.Exited()
-	if !c.Killed() && ctx.Err() == nil {
-		succeed(fmt.Errorf("the computelet of %s ended by itself: %w", h.name, c.Err()))
+	if err := r.current().Supervise(); err != nil {
+		succeed(fmt.Errorf("the computelet of %s failed: %w", h.name, err))
 	}
 }
 
@@ -202,13 +199,12 @@ func (h *host) start() {
 	h.kill()
 	conn, err := socket.Dial("unix://" + wire.RuntimeSocket(h.socketDir, h.name))
 	succeed(err)
-	ctx, cancel := context.WithCancel(context.Background())
 	r := &computeletRun{options: h.options, faults: &testenv.JournalFaults{}, done: make(chan struct{})}
-	r.stop = func() { cancel(); r.current().Kill(); <-r.done; _ = conn.Close() }
+	r.stop = func() { r.current().Kill(); <-r.done; _ = conn.Close() }
 	r.options.MachineRuntime = conn
 	r.computelet = testenv.RunComputelet(r.options, r.faults)
 	h.run = r
-	go h.supervise(ctx, r)
+	go h.supervise(r)
 }
 
 // kill ends the computelet as a crash does: no request leaves it any more.

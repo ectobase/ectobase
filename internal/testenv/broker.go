@@ -55,8 +55,7 @@ func StartBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) (stop f
 	b := RunBroker(cellEnv, scheme, c)
 	go func() {
 		defer ginkgo.GinkgoRecover()
-		<-b.Exited()
-		gomega.Expect(b.Err()).To(gomega.Succeed(), "the broker stopped by itself")
+		gomega.Expect(b.Supervise()).To(gomega.Succeed(), "the broker failed")
 	}()
 	return b.Stop
 }

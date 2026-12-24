@@ -171,6 +171,12 @@ func TestFaults(t *testing.T) {
 			t.Fatal("Stop of an attached environment stopped it")
 		}
 		must(owner.Stop())
+		// The hosts were started again, and stopped now: that is no failure.
+		log, err := os.ReadFile(filepath.Join(dir, "sim.log"))
+		must(err)
+		if strings.Contains(string(log), "a component failed") {
+			t.Error("the log of an environment that was stopped tells a failure")
+		}
 		if err := env.Wait(); err == nil || !strings.Contains(err.Error(), "ended") {
 			t.Errorf("Wait returned %v", err)
 		}

@@ -6,6 +6,7 @@ package testenv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -36,7 +37,9 @@ type Process struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
-	once   sync.Once
+	// byItself: it ended before anything stopped it.
+	byItself bool
+	once     sync.Once
 
 	// dead: the process was killed (Kill, CrashAfter); no request of its
 	// leaves it any more.
@@ -66,6 +69,7 @@ func (p *Process) run(start func(context.Context) error) {
 	go func() {
 		defer close(p.done)
 		p.err = start(p.ctx)
+		p.byItself = p.ctx.Err() == nil
 	}()
 }
 
@@ -148,6 +152,22 @@ func (p *Process) Resume() {
 		close(p.paused)
 		p.paused = nil
 	}
+}
+
+// Supervise waits for the end of the process and returns why it failed: it
+// ended though nothing stopped or killed it, with an error or without one, or
+// it ended with an error when it was stopped (Stop).
+func (p *Process) Supervise() error {
+	<-p.done
+	switch {
+	case p.byItself && p.err == nil:
+		return errors.New("it ended by itself, without an error")
+	case p.byItself:
+		return fmt.Errorf("it ended by itself: %w", p.err)
+	case p.Killed():
+		return nil
+	}
+	return p.err
 }
 
 // Exited is closed once the process stopped, by Stop or by itself.
@@ -262,8 +282,7 @@ func StartCellControllers(cellEnv *Cell, scheme *runtime.Scheme) (stop func()) {
 	for _, p := range procs {
 		go func() {
 			defer ginkgo.GinkgoRecover()
-			<-p.Exited()
-			gomega.Expect(p.Err()).To(gomega.Succeed(), "a cell process stopped by itself")
+			gomega.Expect(p.Supervise()).To(gomega.Succeed(), "a cell process failed")
 		}()
 	}
 	return func() {
