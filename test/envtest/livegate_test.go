@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -19,6 +20,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
@@ -167,6 +169,54 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 		m = offlineUnderAuto(m, writerHandoff)
 		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
+	})
+
+	It("moves a Machine Offline whose guest lacks a disk that its target would have, and the disk is there after it", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		extra := teststorage.NewVolume(ctx, central, ns.Name, "extra")
+		m := waitRunning(liveMachine(ns.Name, "added", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, golden, goldenHosts)
+		disks := func(epoch int64) []string {
+			GinkgoHelper()
+			inst := &runtimev1alpha1.MachineInstance{}
+			Expect(central.Get(ctx, key(fmt.Sprintf("%s.e%d", m.Name, epoch)), inst)).To(Succeed())
+			for _, h := range hosts {
+				got, err := h.machines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: string(inst.UID)})
+				if err != nil {
+					continue
+				}
+				var names []string
+				for _, v := range got.GetMachine().GetVolumes() {
+					names = append(names, v.GetName())
+				}
+				return names
+			}
+			return nil
+		}
+		before := disks(1)
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			added := *m.Spec.Volumes[len(m.Spec.Volumes)-1].DeepCopy()
+			added.Name, added.VolumeRef = "extra", &computev1alpha1.LocalObjectReference{Name: extra.Name}
+			m.Spec.Volumes = append(m.Spec.Volumes, added)
+			g.Expect(central.Update(ctx, m)).To(Succeed())
+		}).Should(Succeed())
+		Eventually(func(g Gomega) {
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(central.Get(ctx, key("added.e1"), inst)).To(Succeed())
+			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonVolumeNotPlugged), c.Message)
+		}).Should(Succeed())
+		Expect(disks(1)).To(ConsistOf(before), "nothing is plugged into the running guest")
+
+		refusal := "the target would have a disk the guest lacks: "
+		blockedLive(m, refusal)
+		m = offlineUnderAuto(m, refusal)
+		Expect(disks(2)).To(ConsistOf(append(before, "extra")))
+		releaseMachine(m, 2, golden, hosts)
+		deleteVolume(vol)
+		deleteVolume(extra)
 	})
 
 	It("blocks Auto for a Machine whose class allows no Offline, over a provider without the writer handoff", func() {

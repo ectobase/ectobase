@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -139,12 +140,12 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 	if err := r.setFinalizer(ctx, inst, true); err != nil {
 		return ctrl.Result{}, ignoreErrGone(err)
 	}
-	nets, vols, ready, err := r.grants(ctx, inst)
+	nets, vols, waits, err := r.grants(ctx, inst)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !ready {
-		return ctrl.Result{}, r.waitForGrants(ctx, inst)
+	if waits != "" {
+		return ctrl.Result{}, r.waitForGrants(ctx, inst, waits)
 	}
 	// The runtime side of the capability gate (design §4.24): a target
 	// placed by a Host label that lagged its MachineRuntime is refused
@@ -500,7 +501,7 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		if why := r.eps.LiveMigrationRefusal(); why != "" {
 			return nil, fmt.Errorf("refusing to migrate to %s as attempt %s: %s", endpoint, attempt, why)
 		}
-		st, report, err := r.migrate(ctx, ref, attempt, endpoint)
+		st, report, err := r.migrate(ctx, ref, attempt, endpoint, disksDiffer(inst, machine))
 		if err != nil || report != nil {
 			return report, err
 		}
@@ -518,10 +519,32 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 	return inst.Status.Migration, nil
 }
 
+// disksDiffer says how the disks machine has differ from the volumes its
+// instance names, which the target of a migration has; "" if they do not. The
+// guest's memory knows the disks machine has, so it goes on only with those.
+func disksDiffer(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) string {
+	want, has := sets.New[string](), sets.New[string]()
+	for _, v := range inst.Spec.Volumes {
+		want.Insert(v.Name)
+	}
+	for _, v := range machine.GetVolumes() {
+		has.Insert(v.GetName())
+	}
+	if want.Equal(has) {
+		return ""
+	}
+	return fmt.Sprintf("the guest has the disks [%s], and its target would have [%s]", strings.Join(sets.List(has), " "), strings.Join(sets.List(want), " "))
+}
+
 // migrate calls Migrate of attempt to endpoint, journalled, and returns the
 // attempt's status, or, for a refusal, the report to write (see
-// migrateSource) with the error to return.
-func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.MachineRef, attempt, endpoint string) (*machinev1alpha1.MigrationStatus, *runtimev1alpha1.InstanceMigrationStatus, error) {
+// migrateSource) with the error to return. refused, unless "", is why this
+// host refuses the attempt itself: Migrate is not called.
+func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.MachineRef, attempt, endpoint, refused string) (*machinev1alpha1.MigrationStatus, *runtimev1alpha1.InstanceMigrationStatus, error) {
+	report := &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, AttemptID: attempt, Phase: runtimev1alpha1.InstanceMigrationFailed}
+	if refused != "" {
+		return r.refuseAttempt(ctx, ref, report, fmt.Errorf("migrating to %s as attempt %s: %s", endpoint, attempt, refused))
+	}
 	jid, err := r.journal.BeginAttempt(JournalMigrate, attempt, ref, endpoint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("journalling Migrate of attempt %s: %w", attempt, err)
@@ -535,7 +558,7 @@ func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.M
 		return resp.GetMigration(), nil, nil
 	}
 	err = fmt.Errorf("migrating to %s as attempt %s: %w", endpoint, attempt, err)
-	report := &runtimev1alpha1.InstanceMigrationStatus{TargetEndpoint: endpoint, AttemptID: attempt, Phase: runtimev1alpha1.InstanceMigrationFailed, Message: err.Error()}
+	report.Message = err.Error()
 	switch {
 	case errors.Is(err, errOtherAttempt):
 		// No answer for this attempt: asked again.
@@ -550,17 +573,22 @@ func (r *instanceReconciler) migrate(ctx context.Context, ref *machinev1alpha1.M
 		// controller holds on, and Superseded once it is written.
 		return nil, report, err
 	}
-	// A definite refusal: the attempt is tombstoned before it is reported,
-	// so a Migrate of it still on its way cannot start it after all.
-	st, cerr := r.cancelMigration(ctx, ref, attempt, endpoint)
-	if cerr != nil {
-		return nil, nil, fmt.Errorf("%w; tombstoning the attempt: %w", err, cerr)
+	return r.refuseAttempt(ctx, ref, report, err)
+}
+
+// refuseAttempt is migrate's answer for an attempt refused for good, for why,
+// which report is to say: the attempt is tombstoned before it is reported, so a
+// Migrate of it still on its way cannot start it after all.
+func (r *instanceReconciler) refuseAttempt(ctx context.Context, ref *machinev1alpha1.MachineRef, report *runtimev1alpha1.InstanceMigrationStatus, why error) (*machinev1alpha1.MigrationStatus, *runtimev1alpha1.InstanceMigrationStatus, error) {
+	st, err := r.cancelMigration(ctx, ref, report.AttemptID, report.TargetEndpoint)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w; tombstoning the attempt: %w", why, err)
 	}
 	if st.GetPhase() != machinev1alpha1.MigrationPhase_MIGRATION_PHASE_CANCELLED {
 		// A Migrate of the attempt started after all: report it.
 		return st, nil, nil
 	}
-	report.Durable = true
+	report.Durable, report.Message = true, why.Error()
 	return nil, report, nil
 }
 

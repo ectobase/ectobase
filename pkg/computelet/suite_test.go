@@ -266,6 +266,12 @@ func (l *callLog) all() []call {
 	return slices.Clone(l.calls)
 }
 
+// butReads are the calls but GetMachine, which every pass makes: it reads the
+// machine, and changes nothing on the host.
+func (l *callLog) butReads() []call {
+	return slices.DeleteFunc(l.all(), func(c call) bool { return c.Method == machinev1alpha1.MachineRuntime_GetMachine_FullMethodName })
+}
+
 // methods returns the methods called, in order.
 func (l *callLog) methods() []string {
 	var methods []string

@@ -33,6 +33,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
@@ -738,7 +739,7 @@ func TestARunningGuestKeepsTheDiskItsInstanceNames(t *testing.T) {
 	for name, state := range map[string]func(*harness, *testing.T){
 		"running": func(*harness, *testing.T) {},
 		"off, though it is to run": func(h *harness, t *testing.T) {
-			h.r.machines = offWhileOn{h.r.machines}
+			h.r.machines = machinesIn{h.r.machines, machinev1alpha1.MachineState_MACHINE_STATE_STOPPED}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -763,16 +764,25 @@ func TestARunningGuestKeepsTheDiskItsInstanceNames(t *testing.T) {
 	}
 }
 
-// offWhileOn is a MachineRuntime whose machines are STOPPED, though their
-// power is on: the runtime may be starting them.
-type offWhileOn struct {
+// machinesIn is a MachineRuntime that shows its machines in state, whatever
+// their power: a runtime that is starting or stopping them.
+type machinesIn struct {
 	machinev1alpha1.MachineRuntimeClient
+	state machinev1alpha1.MachineState
 }
 
-func (c offWhileOn) GetMachine(ctx context.Context, req *machinev1alpha1.GetMachineRequest, opts ...grpc.CallOption) (*machinev1alpha1.GetMachineResponse, error) {
+func (c machinesIn) GetMachine(ctx context.Context, req *machinev1alpha1.GetMachineRequest, opts ...grpc.CallOption) (*machinev1alpha1.GetMachineResponse, error) {
 	got, err := c.MachineRuntimeClient.GetMachine(ctx, req, opts...)
 	if m := got.GetMachine(); m != nil {
-		m.State = machinev1alpha1.MachineState_MACHINE_STATE_STOPPED
+		m.State = c.state
+	}
+	return got, err
+}
+
+func (c machinesIn) CreateMachine(ctx context.Context, req *machinev1alpha1.CreateMachineRequest, opts ...grpc.CallOption) (*machinev1alpha1.CreateMachineResponse, error) {
+	got, err := c.MachineRuntimeClient.CreateMachine(ctx, req, opts...)
+	if m := got.GetMachine(); m != nil {
+		m.State = c.state
 	}
 	return got, err
 }
@@ -849,6 +859,150 @@ func TestPowerOffWaitsForNothing(t *testing.T) {
 				t.Errorf("state %q, want Stopped", got)
 			}
 		})
+	}
+}
+
+// A volume that came while the machine was off, or that the guest ran without,
+// is plugged before the guest starts, whatever answer was lost.
+func TestAMachineIsPoweredOnWithEveryVolumeItsInstanceNames(t *testing.T) {
+	attachVolume := machinev1alpha1.MachineRuntime_AttachVolume_FullMethodName
+	off := func(t *testing.T, data ...func(*runtimev1alpha1.VolumeAttachment)) *harness {
+		h := newHarness(t, boundInstance(withVolumes("root", "data")), boundGrant(withFinalizer), volumeGrant("root", connected), volumeGrant("data", append(data, connected)...))
+		h.running(t, "root")
+		h.power(t, machinev1alpha1.Power_POWER_OFF)
+		return h
+	}
+
+	t.Run("the answer of AttachVolume is lost", func(t *testing.T) {
+		h := off(t)
+		h.r.machines = &answerLost{MachineRuntimeClient: h.r.machines}
+		if _, err := h.reconcile(t); err == nil {
+			t.Fatal("the pass succeeded without the answer of AttachVolume")
+		}
+		if n := h.calls.count(updatePower); n != 0 {
+			t.Fatal("the machine was powered on without the answer")
+		}
+		h.reconcileOK(t)
+		if got := h.plugged(t); !slices.Equal(got, []string{"data", "root"}) {
+			t.Fatalf("the machine has %v plugged, want data and root", got)
+		}
+		methods := h.calls.methods()
+		if on := slices.Index(methods, updatePower); on < 0 || on < slices.Index(methods, attachVolume) {
+			t.Fatalf("calls %v, want AttachVolume before UpdatePower", methods)
+		}
+		if got := h.readyReason(); got != runtimev1alpha1.ReasonReady {
+			t.Fatalf("Ready reason %q", got)
+		}
+	})
+
+	t.Run("the grant is not Ready", func(t *testing.T) {
+		h := off(t, func(va *runtimev1alpha1.VolumeAttachment) { va.Status.Phase = runtimev1alpha1.GrantPhasePending })
+		h.reconcileOK(t)
+		if h.calls.count(updatePower) != 0 || h.readyReason() != runtimev1alpha1.ReasonWaitingForGrants || !strings.Contains(h.readyMessage(), "volume data") {
+			t.Fatalf("%d UpdatePower calls, Ready %s %q; want none, and the volume it waits for", h.calls.count(updatePower), h.readyReason(), h.readyMessage())
+		}
+	})
+
+	t.Run("the machine is still being stopped", func(t *testing.T) {
+		h := off(t)
+		h.r.machines = machinesIn{h.r.machines, machinev1alpha1.MachineState_MACHINE_STATE_RUNNING}
+		h.reconcileOK(t)
+		if h.calls.count(updatePower)+h.calls.count(attachVolume) != 0 || h.readyReason() != runtimev1alpha1.ReasonPending {
+			t.Fatalf("calls %v, Ready %s; want the machine left alone", h.calls.methods(), h.readyReason())
+		}
+	})
+}
+
+// answerLost is a MachineRuntime whose first answer to AttachVolume is lost.
+type answerLost struct {
+	machinev1alpha1.MachineRuntimeClient
+	lost bool
+}
+
+func (c *answerLost) AttachVolume(ctx context.Context, req *machinev1alpha1.AttachVolumeRequest, opts ...grpc.CallOption) (*machinev1alpha1.AttachVolumeResponse, error) {
+	got, err := c.MachineRuntimeClient.AttachVolume(ctx, req, opts...)
+	if !c.lost {
+		c.lost = true
+		return nil, status.Error(codes.Unavailable, "the answer was lost")
+	}
+	return got, err
+}
+
+// A machine that cannot be read keeps nothing from being let go that does not
+// depend on it, and its instance does not say anew what nobody saw.
+func TestAnUnreadableMachineDoesNotKeepARemovedInterface(t *testing.T) {
+	getMachine := machinev1alpha1.MachineRuntime_GetMachine_FullMethodName
+	for _, unread := range []error{status.Error(codes.Unavailable, "down"), eristatus.Conflict("busy")} {
+		h := newHarness(t, boundInstance(), boundGrant(withFinalizer))
+		h.running(t)
+		h.reconcileOK(t)
+		want := h.readyReason()
+		if err := h.r.Delete(context.Background(), boundGrant()); err != nil {
+			t.Fatal(err)
+		}
+		h.setInstance(t, boundInstance(func(i *runtimev1alpha1.MachineInstance) { i.Spec.Interfaces = nil }))
+		h.calls.failWith(getMachine, unread)
+
+		if _, err := h.reconcile(t); err == nil {
+			t.Errorf("%v: the pass succeeded", unread)
+		}
+		if n := h.calls.count(networkpluginv1alpha1.NetworkPlugin_Detach_FullMethodName); n != 1 {
+			t.Errorf("%v: %d Detach calls, want the removed interface let go", unread, n)
+		}
+		if got := h.readyReason(); got != want {
+			t.Errorf("%v: Ready reason %q, want it left at %q", unread, got, want)
+		}
+	}
+}
+
+// The guest's memory goes on only with the disks it knows, no more and no
+// fewer.
+func TestDisksDiffer(t *testing.T) {
+	for _, tt := range []struct {
+		named, has []string
+		differ     bool
+	}{
+		{[]string{"root", "data"}, []string{"data", "root"}, false},
+		{nil, nil, false},
+		{[]string{"root", "data"}, []string{"root"}, true},
+		{[]string{"root"}, []string{"root", "data"}, true},
+		{[]string{"root", "logs"}, []string{"root", "data"}, true},
+	} {
+		inst, machine := &runtimev1alpha1.MachineInstance{}, &machinev1alpha1.Machine{}
+		for _, n := range tt.named {
+			inst.Spec.Volumes = append(inst.Spec.Volumes, runtimev1alpha1.InstanceVolume{Name: n})
+		}
+		for _, n := range tt.has {
+			machine.Volumes = append(machine.Volumes, &machinev1alpha1.Volume{Name: n})
+		}
+		if got := disksDiffer(inst, machine); (got != "") != tt.differ {
+			t.Errorf("named %v, has %v: %q", tt.named, tt.has, got)
+		}
+	}
+}
+
+// Nothing is plugged into a guest that runs. It says what it lacks, and does
+// not migrate live: its target would have a disk that its memory does not know.
+func TestAGuestThatLacksADiskSaysSoAndDoesNotMigrateLive(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root", "data")), boundGrant(withFinalizer), volumeGrant("root", connected), volumeGrant("data", connected))
+	h.running(t, "root")
+	h.reconcileOK(t)
+	if n := h.calls.count(machinev1alpha1.MachineRuntime_AttachVolume_FullMethodName); n != 0 {
+		t.Errorf("%d AttachVolume calls", n)
+	}
+	if got := h.readyReason(); got != runtimev1alpha1.ReasonVolumeNotPlugged || !strings.Contains(h.readyMessage(), "volume data, which arrives with the next power cycle") {
+		t.Errorf("Ready %s %q", got, h.readyMessage())
+	}
+
+	h.setInstance(t, boundInstance(withVolumes("root", "data"), migratingTo(testEndpoint)))
+	h.reconcileOK(t)
+	if n := h.calls.count(migrateMethod); n != 0 {
+		t.Errorf("%d Migrate calls", n)
+	}
+	report, _ := h.migrationReport()
+	if report == nil || *report.Phase != runtimev1alpha1.InstanceMigrationFailed || report.Durable == nil || !*report.Durable || report.TransferStarted != nil ||
+		!strings.Contains(*report.Message, "the guest has the disks [root], and its target would have [data root]") {
+		t.Errorf("migration report %+v, want it refused for good, before any transfer", report)
 	}
 }
 

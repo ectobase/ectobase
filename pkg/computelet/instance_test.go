@@ -206,7 +206,7 @@ var _ = Describe("instance reconciler", func() {
 
 		// Its machine is read first (an observation, ungated), to tell what
 		// the host has from what the allocation must allow (design §4.8).
-		calls := slices.DeleteFunc(h.calls.all(), func(c call) bool { return c.Method == machinev1alpha1.MachineRuntime_GetMachine_FullMethodName })
+		calls := h.calls.butReads()
 		Expect(len(calls)).To(BeNumerically(">=", 3))
 		Expect(calls[0].Method).To(Equal(networkpluginv1alpha1.NetworkPlugin_Attach_FullMethodName))
 		Expect(calls[1].Method).To(Equal(volumepluginv1alpha1.VolumePlugin_Stage_FullMethodName))
@@ -296,7 +296,7 @@ var _ = Describe("instance reconciler", func() {
 		h.start()
 		inst := newInstance("web", h.name)
 		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
-		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+		Consistently(h.calls.butReads).WithTimeout(2 * time.Second).Should(BeEmpty())
 
 		newGrants(inst, fakes.VolumeContext)
 		expectState("web", runtimev1alpha1.InstanceStateRunning)
@@ -327,7 +327,7 @@ var _ = Describe("instance reconciler", func() {
 		newGrants(volumes, fakes.VolumeContext)
 
 		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
-		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+		Consistently(h.calls.butReads).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 
 	It("waits, without calling the host, while a grant copy is being deleted, and keeps holding it", func() {
@@ -627,8 +627,10 @@ var _ = Describe("instance reconciler", func() {
 					g.Expect(va.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
 				}
 				g.Expect(plugged()).To(ConsistOf("root", "scratch", "data", "logs"))
+				got := &runtimev1alpha1.MachineInstance{}
+				g.Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+				g.Expect(got.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
 			}).WithTimeout(3 * time.Second).Should(Succeed())
-			expectState("web", runtimev1alpha1.InstanceStateRunning)
 		})
 		expectVolumesGone := func() {
 			GinkgoHelper()
@@ -656,7 +658,10 @@ var _ = Describe("instance reconciler", func() {
 				g.Expect(pool.Update(ctx, got)).To(Succeed())
 			}).Should(Succeed())
 			expectVolumesGone()
-			expectState("web", runtimev1alpha1.InstanceStateStopped)
+			expectReason("web", runtimev1alpha1.ReasonWaitingForGrants) // for the volumes to come again
+			got := &runtimev1alpha1.MachineInstance{}
+			Expect(pool.Get(ctx, key("web"), got)).To(Succeed())
+			Expect(got.Status.State).To(Equal(runtimev1alpha1.InstanceStateStopped))
 			Expect(plugged()).To(ConsistOf("root", "scratch"))
 			Expect(h.volumePlugin.AttachmentIDs()).To(ConsistOf("cv-web-root"))
 			methods := h.calls.methods()
@@ -707,10 +712,14 @@ var _ = Describe("instance reconciler", func() {
 		h.start()
 		inst := newInstance("web", h.name)
 		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
+		newGrants(inst, fakes.VolumeContext)
+		// The message names the grant it waits for, so it is settled only when
+		// all are there.
+		Eventually(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName) }).Should(BeNumerically(">=", 1))
+		expectReason("web", runtimev1alpha1.ReasonWaitingForGrants)
 		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
 		before := inst.Status.DeepCopy()
 
-		newGrants(inst, fakes.VolumeContext)
 		// Nothing changes the instance after its grants are Ready, so
 		// repeated creates come from the error's backoff.
 		Eventually(func() int { return h.calls.count(machinev1alpha1.MachineRuntime_CreateMachine_FullMethodName) }).Should(BeNumerically(">=", 3))
@@ -1097,7 +1106,7 @@ var _ = Describe("instance reconciler", func() {
 		newGrants(newInstance("web", h.name), func(string) []byte { return []byte("not a volume connection") })
 
 		expectReason("web", runtimev1alpha1.ReasonInvalid)
-		Consistently(h.calls.all).WithTimeout(2 * time.Second).Should(BeEmpty())
+		Consistently(h.calls.butReads).WithTimeout(2 * time.Second).Should(BeEmpty())
 	})
 
 	It("is never given an instance of a class without cpu: its reservation is refused, so the host is not called", func() {

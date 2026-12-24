@@ -96,7 +96,7 @@ func TestATransientErrorEchoingTheCredentialIsRedacted(t *testing.T) {
 
 func TestAMigrationReportEchoingTheCredentialIsRedacted(t *testing.T) {
 	h := newHarness(t, boundInstance(migratingTo(testEndpoint), withVolumes("root")), boundGrant(), volumeGrant("root", withCredential))
-	h.acquire(t)
+	h.running(t, "root")
 	h.calls.failWith(migrateMethod, eristatus.Fenced("the machine is fenced; key %s", testCredential))
 
 	if _, err := h.reconcile(t); err != nil {

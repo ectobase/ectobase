@@ -143,6 +143,8 @@ func ModeAllowed(inst *runtimev1alpha1.MachineInstance, mode computev1alpha1.Mig
 //   - the EmptyDisks of the instance and of m (host-local scratch, which no
 //     host can hold from two hosts; m's own catch one just hot-plugged that
 //     the cached instance does not show yet)
+//   - the disks of the guest, as its host compares them with the instance's
+//     (Ready with reason VolumeNotPlugged)
 //   - the source host's live-migration capability, as the broker reflects
 //     its label, which its computelet sets only for a runtime with the whole
 //     protocol (live migration, durable cancellation, paused receive)
@@ -177,6 +179,9 @@ func LiveEligibility(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineIn
 			empty[v.Name] = true
 			refused = append(refused, fmt.Sprintf("volume %s is an EmptyDisk, local to host %s", v.Name, inst.Status.Host))
 		}
+	}
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady); c != nil && c.Reason == runtimev1alpha1.ReasonVolumeNotPlugged {
+		refused = append(refused, "the target would have a disk the guest lacks: "+c.Message)
 	}
 	if !slices.Contains(inst.Status.HostCapabilities, runtimev1alpha1.HostCapabilityLiveMigration) {
 		refused = append(refused, fmt.Sprintf("host %s does not support live migration: its MachineRuntime lacks %s, %s or %s",

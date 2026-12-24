@@ -41,6 +41,10 @@ const (
 	// ReasonReady: the machine's state matches its desired power, the host's
 	// endpoints passed their checks, or the grant is published.
 	ReasonReady = "Ready"
+	// ReasonVolumeNotPlugged: the machine runs, and its guest lacks a volume
+	// the instance names, which arrives with the next power cycle. Ready is
+	// True; the machine does not migrate live meanwhile.
+	ReasonVolumeNotPlugged = "VolumeNotPlugged"
 	// ReasonPending: the machine has not reached its desired power state yet,
 	// or the grant waits to be placed.
 	ReasonPending = "Pending"

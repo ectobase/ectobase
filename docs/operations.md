@@ -381,8 +381,17 @@ Nothing does that for a grant copy that is deleted in the cell, or for a central
 grant whose finalizers were removed by force. The instance then stays
 `Ready=False/WaitingForGrants`, its message names the volume, and the guest runs
 on with the disk. Power the Machine off and on: the host lets the old grant go
-once the guest is stopped. The boot volume is the exception: its grant stays
-(`BootVolumeInUse`) until the epoch ends, by an offline move or a recovery.
+once the guest is stopped, and the guest starts with the volume again.
+The boot volume is the exception: its grant stays (`BootVolumeInUse`) until the
+epoch ends, by an offline move or a recovery.
+
+A disk is never plugged into a guest that runs. A volume that a running Machine
+got since, new or in place of another, is attached to its host, and the guest
+gets it with the next power cycle; until then the instance is
+`Ready=True/VolumeNotPlugged`, names it, and does not migrate live, only
+offline. At power on every volume the Machine names is plugged before the guest
+starts. One whose grant is not Ready holds the start back, and the instance
+names it (`WaitingForGrants`).
 
 ## A Machine that is Paused
 

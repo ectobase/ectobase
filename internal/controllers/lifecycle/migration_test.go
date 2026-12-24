@@ -211,6 +211,8 @@ func TestLiveRefusal(t *testing.T) {
 func TestLiveEligibility(t *testing.T) {
 	inst := sourceInstance([]runtimev1alpha1.MigrationMode{runtimev1alpha1.MigrationModeOffline})
 	inst.Status.HostCapabilities, inst.Status.HostMigrationGroup = nil, ""
+	inst.Status.Conditions = append(inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue,
+		Reason: runtimev1alpha1.ReasonVolumeNotPlugged, Message: "its guest does not have volume data"})
 	inst.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "scratch", EmptyDisk: &runtimev1alpha1.EmptyDiskSource{}}}
 	m := migratingMachine(nil)
 	// The same EmptyDisk on the Machine is one level, not two.
@@ -237,6 +239,7 @@ func TestLiveEligibility(t *testing.T) {
 		"volume attachment web.e2.logs: its volume pool is unknown, and so is its writer handoff (eri.ectobase.dev/volume-writer-handoff)",
 		"volume attachment web.e2.old cannot be held from two hosts",
 		"volume scratch is an EmptyDisk, local to host host-1",
+		"the target would have a disk the guest lacks: its guest does not have volume data",
 		"host host-1 does not support live migration: its MachineRuntime lacks eri.ectobase.dev/live-migration, " +
 			"eri.ectobase.dev/migration-durable-cancellation or eri.ectobase.dev/migration-paused-receive",
 		"host host-1 reports no migration group",

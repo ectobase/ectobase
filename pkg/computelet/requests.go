@@ -265,7 +265,11 @@ func machineVolume(v runtimev1alpha1.InstanceVolume, vols map[string]*runtimev1a
 		if err != nil {
 			return nil, err
 		}
-		return &machinev1alpha1.Volume{Name: v.Name, Device: &corev1alpha1.VolumeDevice{
+		id, err := attachmentID(va)
+		if err != nil {
+			return nil, err
+		}
+		return &machinev1alpha1.Volume{Name: v.Name, AttachmentId: id, Device: &corev1alpha1.VolumeDevice{
 			Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
 		}}, nil
 	case v.EmptyDisk != nil:

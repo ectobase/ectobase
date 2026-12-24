@@ -165,12 +165,12 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		if err := r.setFinalizer(ctx, inst, true); err != nil {
 			return ctrl.Result{}, ignoreErrGone(err)
 		}
-		nets, vols, ready, err := r.grants(ctx, inst)
+		nets, vols, waits, err := r.grants(ctx, inst)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if !ready {
-			return ctrl.Result{}, r.waitForGrants(ctx, inst)
+		if waits != "" {
+			return ctrl.Result{}, r.waitForGrants(ctx, inst, waits)
 		}
 		err = r.promote(ctx, inst, nets, vols)
 		switch {
@@ -189,15 +189,24 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 			return r.fail(ctx, inst, err)
 		}
 	}
-	if err := r.observe(ctx, inst); err != nil {
-		return r.fail(ctx, inst, err)
-	}
+	// What inst no longer names is let go all the same: that does not depend on
+	// what the machine does.
+	unobserved := r.observe(ctx, inst)
 	if err := r.letGoMigrated(ctx, inst); err != nil {
 		return ctrl.Result{}, err
 	}
 	gone, err := r.releaseRemoved(ctx, inst)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if unobserved != nil {
+		if err := r.setPlugins(ctx, inst, gone); err != nil {
+			return ctrl.Result{}, err
+		}
+		if errors.Is(unobserved, errMachineUnread) && Classify(unobserved) != Superseded {
+			return ctrl.Result{}, unobserved // backoff: the status would show a state nobody saw
+		}
+		return r.fail(ctx, inst, unobserved)
 	}
 	held, err := r.releaseRemovedVolumes(ctx, inst)
 	if err != nil {
@@ -222,11 +231,11 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, ignoreErrGone(err)
 	}
 
-	nets, vols, ready, err := r.grants(ctx, inst)
+	nets, vols, waits, err := r.grants(ctx, inst)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !ready {
+	if waits != "" {
 		if err := r.setPlugins(ctx, inst, gone); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -234,7 +243,7 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		if inst.Spec.Power == runtimev1alpha1.PowerOff {
 			res.RequeueAfter = r.resync // its machine may still be stopping
 		}
-		return res, r.waitForGrants(ctx, inst)
+		return res, r.waitForGrants(ctx, inst, waits)
 	}
 
 	machine, kept, err := r.realize(ctx, inst, nets, vols)
@@ -307,7 +316,16 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 	if still {
 		return ctrl.Result{RequeueAfter: again}, nil
 	}
-	return ctrl.Result{RequeueAfter: again}, r.setStatus(ctx, inst, state, ReadyFor(inst.Spec.Power, state))
+	volumes, err := Volumes(inst, vols)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	ready := ReadyFor(inst.Spec.Power, state)
+	if lacks := lacking(machine, volumes); state == runtimev1alpha1.InstanceStateRunning && ready.Status == metav1.ConditionTrue && len(lacks) > 0 {
+		ready.Reason = runtimev1alpha1.ReasonVolumeNotPlugged
+		ready.Message += fmt.Sprintf("; its guest does not have %s, which arrives with the next power cycle", volumeNames(lacks))
+	}
+	return ctrl.Result{RequeueAfter: again}, r.setStatus(ctx, inst, state, ready)
 }
 
 // watchTerminated asks central to recover inst once its machine has stayed
@@ -566,6 +584,9 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 				return nil, nil, err
 			}
 		}
+		if err := r.plug(pctx, ref, machine, create.Spec.Volumes); err != nil {
+			return nil, nil, err
+		}
 		if machine, err = r.updatePower(pctx, inst, ref, on); err != nil {
 			return nil, nil, err
 		}
@@ -585,6 +606,8 @@ func (r *instanceReconciler) realize(ctx context.Context, inst *runtimev1alpha1.
 // The machine is left as it is while a migration holds it (see
 // MigrationHolds), and a TERMINATED one, whose VM died, has nothing to stop. A
 // machine the host no longer has runs no guest, whatever inst still says.
+//
+// It fails with errMachineUnread if the machine could not be read.
 func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
 	if Held(inst) {
 		return nil
@@ -598,7 +621,7 @@ func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.
 	}
 	machine, err := r.existingMachine(ctx, ref)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMachineUnread, err)
 	}
 	if machine == nil {
 		if s := inst.Status.State; s != runtimev1alpha1.InstanceStateRunning && s != runtimev1alpha1.InstanceStatePaused {
@@ -612,9 +635,12 @@ func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.
 	}
 	if off := machinev1alpha1.Power_POWER_OFF; Power(inst.Spec.Power) == off && !MigrationHolds(inst, machine) &&
 		machine.GetState() != machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && machine.GetPower() != off {
-		if machine, err = r.updatePower(ctx, inst, ref, off); err != nil {
+		updated, err := r.updatePower(ctx, inst, ref, off)
+		if err != nil {
+			inst.Status.State = State(machine.GetState()) // what the error is reported with
 			return err
 		}
+		machine = updated
 	}
 	state := State(machine.GetState())
 	ready := ReadyFor(inst.Spec.Power, state)
@@ -627,6 +653,10 @@ func (r *instanceReconciler) observe(ctx context.Context, inst *runtimev1alpha1.
 	return r.setState(ctx, inst, state, ready)
 }
 
+// errMachineUnread is observe's failure to read the machine: nothing is known of
+// it in this pass.
+var errMachineUnread = errors.New("reading the machine")
+
 // setState is setStatus, and has inst show the state for the rest of the pass.
 func (r *instanceReconciler) setState(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, ready metav1.Condition) error {
 	if err := r.setStatus(ctx, inst, state, ready); err != nil {
@@ -634,6 +664,43 @@ func (r *instanceReconciler) setState(ctx context.Context, inst *runtimev1alpha1
 	}
 	inst.Status.State = state
 	return nil
+}
+
+// plug gives machine, of ref, which is about to be powered on, those of volumes
+// that it lacks: a guest starts with every volume its instance names, or not at
+// all. That is how a volume reaches a machine the host has already; nothing is
+// plugged into a guest that runs, nor into a machine that still stops. A repeat
+// after a lost answer, or by the next computelet, finds the volume plugged or
+// plugs it again, which is the same call.
+func (r *instanceReconciler) plug(ctx context.Context, ref *machinev1alpha1.MachineRef, machine *machinev1alpha1.Machine, volumes []*machinev1alpha1.Volume) error {
+	lacks := lacking(machine, volumes)
+	if len(lacks) > 0 && !stopped(machine) {
+		return &gateRefusal{Reason: runtimev1alpha1.ReasonPending, Waits: true,
+			Message: fmt.Sprintf("the machine is still being stopped; it starts again with %s", volumeNames(lacks))}
+	}
+	for _, v := range lacks {
+		if _, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.AttachVolume, &machinev1alpha1.AttachVolumeRequest{Ref: ref, Volume: v}); err != nil {
+			return fmt.Errorf("plugging volume %s: %w", v.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// lacking are those of volumes that machine does not have plugged, of that
+// attachment where machine says which.
+func lacking(machine *machinev1alpha1.Machine, volumes []*machinev1alpha1.Volume) []*machinev1alpha1.Volume {
+	return slices.DeleteFunc(slices.Clone(volumes), func(v *machinev1alpha1.Volume) bool {
+		return keepsVolume(machine, machine.GetRef(), v.GetName(), v.GetAttachmentId())
+	})
+}
+
+// volumeNames names volumes for a message.
+func volumeNames(volumes []*machinev1alpha1.Volume) string {
+	names := make([]string, 0, len(volumes))
+	for _, v := range volumes {
+		names = append(names, v.GetName())
+	}
+	return "volume " + strings.Join(names, ", ")
 }
 
 // updatePower sets the machine of ref, inst's, to power. The generation orders
@@ -903,12 +970,12 @@ func (r *instanceReconciler) migratedAway(ctx context.Context, inst *runtimev1al
 	return MigratedAway(inst, got.GetMachine()), nil
 }
 
-// waitForGrants reports Ready=False/WaitingForGrants. Grant copy changes
-// re-enqueue the instance.
-func (r *instanceReconciler) waitForGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+// waitForGrants reports Ready=False/WaitingForGrants, for the grant of what.
+// Grant copy changes re-enqueue the instance.
+func (r *instanceReconciler) waitForGrants(ctx context.Context, inst *runtimev1alpha1.MachineInstance, what string) error {
 	return r.setStatus(ctx, inst, inst.Status.State, metav1.Condition{
 		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonWaitingForGrants,
-		Message: "waiting for every grant copy to be Ready at the instance's epoch",
+		Message: fmt.Sprintf("waiting for the grant copy of %s to be Ready at the instance's epoch", what),
 	})
 }
 
@@ -1228,7 +1295,7 @@ func (r *instanceReconciler) releaseRemovedVolumes(ctx context.Context, inst *ru
 			continue
 		}
 		if isPlugged {
-			_, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DetachVolume, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: name})
+			_, err := eriCall(ctx, r, endpointMachineRuntime, r.machines.DetachVolume, &machinev1alpha1.DetachVolumeRequest{Ref: ref, Name: name, AttachmentId: disk.GetAttachmentId()})
 			if ignoreERINotFound(err) != nil {
 				failed = detachFailed(fmt.Errorf("unplugging volume %s: %w", name, err))
 				continue
@@ -1402,23 +1469,24 @@ func (r *instanceReconciler) detach(ctx context.Context, inst *runtimev1alpha1.M
 	return r.setFinalizer(ctx, na, false)
 }
 
-// grants loads the grant copies inst names, by name. ready is false while
-// any is missing, being deleted or not Ready, or is a network copy of another
-// epoch, or a copy of either kind of another instance.
-func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (map[string]*runtimev1alpha1.NetworkAttachment, map[string]*runtimev1alpha1.VolumeAttachment, bool, error) {
-	nets := map[string]*runtimev1alpha1.NetworkAttachment{}
+// grants loads the grant copies inst names, by name. waits names the first
+// interface or volume whose copy is missing, being deleted or not Ready, or is a
+// network copy of another epoch, or a copy of either kind of another instance;
+// "" when all are there.
+func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment, waits string, err error) {
+	nets = map[string]*runtimev1alpha1.NetworkAttachment{}
 	for _, iface := range inst.Spec.Interfaces {
 		na := &runtimev1alpha1.NetworkAttachment{}
 		found, err := r.lookup(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: iface.AttachmentName}, na)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, "", err
 		}
 		if !found || !readyAt(na, na.Status.Phase, na.Spec.Epoch, inst.Spec.Epoch) || !grantOf(na, inst) {
-			return nil, nil, false, nil
+			return nil, nil, "interface " + iface.Name, nil
 		}
 		nets[na.Name] = na
 	}
-	vols := map[string]*runtimev1alpha1.VolumeAttachment{}
+	vols = map[string]*runtimev1alpha1.VolumeAttachment{}
 	for _, vol := range inst.Spec.Volumes {
 		if vol.AttachmentName == "" {
 			continue
@@ -1426,14 +1494,14 @@ func (r *instanceReconciler) grants(ctx context.Context, inst *runtimev1alpha1.M
 		va := &runtimev1alpha1.VolumeAttachment{}
 		found, err := r.lookup(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: vol.AttachmentName}, va)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, "", err
 		}
 		if !found || !volumeReadyFor(va, inst) {
-			return nil, nil, false, nil
+			return nil, nil, "volume " + vol.Name, nil
 		}
 		vols[va.Name] = va
 	}
-	return nets, vols, true, nil
+	return nets, vols, "", nil
 }
 
 // readyAt reports whether a grant copy is usable for an instance at epoch. A

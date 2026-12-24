@@ -297,12 +297,31 @@ var _ = Describe("Volume handover", func() {
 				inst := &runtimev1alpha1.MachineInstance{}
 				g.Expect(central.Get(ctx, key("a.e1"), inst)).To(Succeed())
 				g.Expect(inst.Spec.Volumes).To(HaveLen(3))
-				g.Expect(meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
+				c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
+				g.Expect(c).NotTo(BeNil())
+				g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonVolumeNotPlugged), c.Message)
 			}).Should(Succeed())
-			Expect(plugged(h, a)).To(ContainElements("boot", "logs"))
+			Expect(plugged(h, a)).To(Equal([]string{"boot", "logs"}))
 			got, err := h.machines.GetMachine(ctx, &machinev1alpha1.GetMachineRequest{Id: string(old.Spec.InstanceUID)})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got.GetMachine().GetState()).To(Equal(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING), "the guest runs on")
+
+			By("powering it off and on, which plugs the volume in")
+			for _, p := range []computev1alpha1.Power{computev1alpha1.PowerOff, computev1alpha1.PowerOn} {
+				Eventually(func(g Gomega) {
+					g.Expect(central.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+					a.Spec.Power = p
+					g.Expect(central.Update(ctx, a)).To(Succeed())
+				}).Should(Succeed())
+				want := map[computev1alpha1.Power]computev1alpha1.MachineState{
+					computev1alpha1.PowerOff: computev1alpha1.MachineStateStopped, computev1alpha1.PowerOn: computev1alpha1.MachineStateRunning}[p]
+				Eventually(func(g Gomega) {
+					g.Expect(central.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+					g.Expect(a.Status.State).To(Equal(want))
+				}).Should(Succeed())
+			}
+			Expect(plugged(h, a)).To(Equal([]string{"boot", "data", "logs"}))
 
 			expectNothingFenced(a, vol, 1)
 			release(a)

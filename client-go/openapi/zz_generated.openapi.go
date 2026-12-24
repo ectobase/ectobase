@@ -1737,7 +1737,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineSpec(ref common.ReferenceCallba
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment. The first entry is the boot volume: it is booted from, and it may not be removed, replaced or moved, nor its source changed. Later entries may be added or removed; a removed one is hot-unplugged from a running machine.",
+							Description: "Volumes are the disks; each volumeRef names a Volume in the Machine's namespace, attached through a VolumeAttachment. The first entry is the boot volume: it is booted from, and it may not be removed, replaced or moved, nor its source changed. Later entries may be added or removed; a removed one is hot-unplugged from a running machine, and an added one reaches it with its next power cycle.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

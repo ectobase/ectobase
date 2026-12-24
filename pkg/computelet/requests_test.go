@@ -145,7 +145,7 @@ func TestVolumes(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d volumes, want 2", len(got))
 	}
-	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
+	expectProto(t, got[0], &machinev1alpha1.Volume{Name: "root", AttachmentId: "cv-uid", BootOrder: 1, Device: &corev1alpha1.VolumeDevice{
 		Kind: &corev1alpha1.VolumeDevice_Connection{Connection: conn},
 	}})
 	expectProto(t, got[1], &machinev1alpha1.Volume{Name: "scratch", Device: &corev1alpha1.VolumeDevice{
