@@ -37,6 +37,10 @@ type VolumePluginFixture struct {
 	// plugin that queues its work may, also over a restart. arrived is closed once
 	// it is kept, and release lets it go on. The row on it is skipped without it.
 	HoldStage func(t *testing.T, attachmentID string) (arrived <-chan struct{}, release func())
+	// LoseRecords restarts the plugin without its durable records, as if they were
+	// deleted, and returns once it answers again. back restarts it with the same
+	// records. A plugin that keeps none has no such func: its row is skipped.
+	LoseRecords func(t *testing.T) (back func())
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
 }
@@ -163,6 +167,52 @@ func VolumePlugin(t *testing.T, f VolumePluginFixture) {
 		stage: func(t *testing.T, req *volumepluginv1alpha1.StageRequest) error { _, err := stage(t, req); return err },
 	}
 	stated.rows(t)
+
+	restart := func(*testing.T) {}
+	if f.Statements != nil && f.Statements.Restart != nil {
+		restart = f.Statements.Restart
+	}
+	t.Run("Unstage is OK again, with the same outcome, and for an attachment that never was", func(t *testing.T) {
+		for _, req := range []*volumepluginv1alpha1.StageRequest{stated.staged(t), stated.newStage(t)} {
+			var first corev1alpha1.ReleaseOutcome
+			for i := range 3 {
+				if i == 2 {
+					restart(t)
+				}
+				if f.Statements == nil {
+					_, err := stated.unstage(t, req, 7)
+					expectOK(t, err, "Unstage")
+					continue
+				}
+				switch got := stated.said(t, req, "repeated").GetOutcome(); {
+				case i == 0:
+					first = got
+				case got != first:
+					t.Fatalf("a repeated Unstage says %v, the first said %v", got, first)
+				}
+			}
+		}
+	})
+
+	t.Run("without its records the plugin serves nothing", func(t *testing.T) {
+		staged := stated.staged(t)
+		withoutRecords(t, f.LoseRecords, restart, f.Dial, tm, func() {
+			for _, req := range []*volumepluginv1alpha1.StageRequest{staged, stated.newStage(t)} {
+				_, err := client(t).Stage(t.Context(), req)
+				expectNoRecords(t, err, "Stage")
+				_, err = client(t).Promote(t.Context(), &volumepluginv1alpha1.PromoteRequest{AttachmentId: req.GetAttachmentId(), VolumeId: req.GetVolumeId(), Epoch: req.GetEpoch()})
+				expectNoRecords(t, err, "Promote")
+				if _, err := stated.unstage(t, req, 7); err != nil || f.Statements == nil {
+					expectNoRecords(t, err, "Unstage")
+					continue
+				}
+				if st := stated.said(t, req, "without records"); st.GetOutcome() != unsure || st.GetUnsureReason() != noReason {
+					t.Fatalf("without its records the plugin says %v, %v; want UNSURE without a reason", st.GetOutcome(), st.GetUnsureReason())
+				}
+			}
+		})
+		expectOK(t, stated.stage(t, stated.newStage(t)), "Stage once the records are back")
+	})
 
 	grantRows(t, grants[*volume]{
 		tier:        nodeTier,

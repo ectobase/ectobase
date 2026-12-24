@@ -58,6 +58,8 @@ type NetworkPlugin struct {
 	tracker     *subject.Tracker
 	attachments map[string]*networkAttachment
 	released    map[string]released
+	// lost: see LoseRecords.
+	lost bool
 }
 
 type networkAttachment struct {
@@ -113,6 +115,9 @@ func (f *NetworkPlugin) Attach(ctx context.Context, req *networkpluginv1alpha1.A
 	f.await("Attach", req.GetAttachmentId())
 	f.mu.Lock()
 	err := f.boots.admit(req.GetHost(), f.boot)
+	if f.lost {
+		err = errNoRecords
+	}
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -197,6 +202,9 @@ func (f *NetworkPlugin) Promote(ctx context.Context, req *networkpluginv1alpha1.
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.lost {
+		return nil, errNoRecords
+	}
 	subj, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
 	if err != nil {
 		return nil, err
@@ -210,10 +218,14 @@ func (f *NetworkPlugin) Promote(ctx context.Context, req *networkpluginv1alpha1.
 	return &networkpluginv1alpha1.PromoteResponse{}, nil
 }
 
-// Detach removes an attachment. Like every cleanup verb it never fails.
+// Detach removes an attachment. Like every cleanup verb it never fails, but without
+// the fake's records (LoseRecords).
 func (f *NetworkPlugin) Detach(_ context.Context, req *networkpluginv1alpha1.DetachRequest) (*networkpluginv1alpha1.DetachResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.lost {
+		return nil, errNoRecords
+	}
 	if subj, epoch, ok := f.live(req.GetAttachmentId()); ok {
 		f.tracker.Release(subj, req.GetAttachmentId())
 		delete(f.attachments, req.GetAttachmentId())
@@ -225,12 +237,27 @@ func (f *NetworkPlugin) Detach(_ context.Context, req *networkpluginv1alpha1.Det
 }
 
 // Reboot is a reboot of the host: every device is gone, and the plugin still
-// knows which attachments were detached.
+// knows which attachments were detached, unless it lost its records: then it begins
+// empty ones.
 func (f *NetworkPlugin) Reboot() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.boot = rand.Text()
 	clear(f.attachments)
+	if f.lost {
+		f.lost, f.released, f.tracker = false, map[string]released{}, subject.NewTracker(subject.NodeTier)
+		f.SetUnready(false)
+	}
+	f.Restart()
+}
+
+// LoseRecords restarts the plugin without its records, or with them again: without
+// them it is not ready, and serves nothing.
+func (f *NetworkPlugin) LoseRecords(lost bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lost = lost
+	f.SetUnready(lost)
 	f.Restart()
 }
 

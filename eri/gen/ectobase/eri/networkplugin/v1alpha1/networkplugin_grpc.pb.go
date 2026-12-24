@@ -32,6 +32,13 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // NetworkPlugin plumbs a network grant into a host device. Node tier: it never fences.
+//
+// OK to a Detach means that nothing of the attachment is left on the host, also if the
+// plugin lost its durable records. A plugin that needs them to know that serves
+// nothing while they are missing or unreadable: it answers every call but Identity's
+// with FailedPrecondition and is not ready, or does not start. One that can see on the
+// host what is left may go on without them. In a new boot of the host any may begin
+// with empty records, as no device of an earlier one is left.
 type NetworkPluginClient interface {
 	// Attach plumbs a device of one of the accepted kinds. If it can plumb
 	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
@@ -42,9 +49,11 @@ type NetworkPluginClient interface {
 	Attach(ctx context.Context, in *AttachRequest, opts ...grpc.CallOption) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(ctx context.Context, in *PromoteRequest, opts ...grpc.CallOption) (*PromoteResponse, error)
-	// Detach lets go of an attachment. It is never refused for the host or its
-	// generation. It is OK only once no Attach of the attachment is kept anywhere
-	// to be taken up later, over a restart either.
+	// Detach lets go of an attachment. OK means that nothing of it is left on the
+	// host, and that no Attach of it is kept anywhere to be taken up later, over a
+	// restart either. A plugin that cannot tell does not answer OK. Repeated, it is OK,
+	// as is one for an attachment that the plugin never saw: it never answers NotFound.
+	// It is never refused for the host or its generation.
 	Detach(ctx context.Context, in *DetachRequest, opts ...grpc.CallOption) (*DetachResponse, error)
 }
 
@@ -91,6 +100,13 @@ func (c *networkPluginClient) Detach(ctx context.Context, in *DetachRequest, opt
 // for forward compatibility.
 //
 // NetworkPlugin plumbs a network grant into a host device. Node tier: it never fences.
+//
+// OK to a Detach means that nothing of the attachment is left on the host, also if the
+// plugin lost its durable records. A plugin that needs them to know that serves
+// nothing while they are missing or unreadable: it answers every call but Identity's
+// with FailedPrecondition and is not ready, or does not start. One that can see on the
+// host what is left may go on without them. In a new boot of the host any may begin
+// with empty records, as no device of an earlier one is left.
 type NetworkPluginServer interface {
 	// Attach plumbs a device of one of the accepted kinds. If it can plumb
 	// none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
@@ -101,9 +117,11 @@ type NetworkPluginServer interface {
 	Attach(context.Context, *AttachRequest) (*AttachResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active.
 	Promote(context.Context, *PromoteRequest) (*PromoteResponse, error)
-	// Detach lets go of an attachment. It is never refused for the host or its
-	// generation. It is OK only once no Attach of the attachment is kept anywhere
-	// to be taken up later, over a restart either.
+	// Detach lets go of an attachment. OK means that nothing of it is left on the
+	// host, and that no Attach of it is kept anywhere to be taken up later, over a
+	// restart either. A plugin that cannot tell does not answer OK. Repeated, it is OK,
+	// as is one for an attachment that the plugin never saw: it never answers NotFound.
+	// It is never refused for the host or its generation.
 	Detach(context.Context, *DetachRequest) (*DetachResponse, error)
 	mustEmbedUnimplementedNetworkPluginServer()
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,8 +50,8 @@ type NetworkPluginFixture struct {
 	UnsupportedDeviceKind corev1alpha1.DeviceKind
 	// CallTimeout is the deadline of each RPC. Default: DefaultCallTimeout.
 	CallTimeout time.Duration
-	// Restart, when set, restarts the provider's NetworkPlugin as a host
-	// reboot or an agent restart would, and returns once it serves again.
+	// Restart, when set, restarts the provider's NetworkPlugin, in the same boot of
+	// the host, and returns once it serves again.
 	// The binding an attachment was given must survive it. Optional: without
 	// it, the row checks a repeated Attach only.
 	Restart func(t *testing.T)
@@ -58,6 +59,11 @@ type NetworkPluginFixture struct {
 	// serves again. The plugin keeps what it has on disk. The rows on it are skipped
 	// without it.
 	Reboot func(t *testing.T)
+	// LoseRecords is VolumePluginFixture.LoseRecords, in the same boot of the host.
+	LoseRecords func(t *testing.T) (back func())
+	// DeviceLeft, when set, reports whether a device of the attachment is on the host,
+	// whatever the plugin says.
+	DeviceLeft func(t *testing.T, attachmentID string) bool
 	// HoldAttach is VolumePluginFixture.HoldStage, of an Attach.
 	HoldAttach func(t *testing.T, attachmentID string) (arrived <-chan struct{}, release func())
 }
@@ -182,6 +188,76 @@ func NetworkPlugin(t *testing.T, f NetworkPluginFixture) {
 		_, err = attach(t, req)
 		expectOK(t, err, "Attach accepting only "+kindsString(req.GetAcceptedDeviceKinds()))
 	})
+
+	detach := func(t *testing.T, req *networkpluginv1alpha1.AttachRequest) error {
+		_, err := client(t).Detach(t.Context(), &networkpluginv1alpha1.DetachRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
+		return err
+	}
+
+	t.Run("Detach is OK again, and for an attachment that never was", func(t *testing.T) {
+		attached, never := attachReq(newNetwork(t), unique("att"), 1, active), attachReq(newNetwork(t), unique("att"), 1, active)
+		_, err := attach(t, attached)
+		expectOK(t, err, "Attach")
+		for range 2 {
+			expectOK(t, detach(t, attached), "Detach")
+			expectOK(t, detach(t, never), "Detach of an attachment that never was")
+		}
+		if f.Restart != nil {
+			f.Restart(t)
+			expectOK(t, detach(t, attached), "Detach again, after a restart")
+		}
+	})
+
+	// A plugin without records may refuse, or go on; but its OK to a Detach has to be true.
+	for name, again := range map[string]func(*testing.T){"in the same boot": f.Restart, "over a reboot": f.Reboot} {
+		t.Run("without its records the plugin serves nothing, or lets go of what is there, "+name, func(t *testing.T) {
+			if f.LoseRecords == nil || again == nil {
+				t.Skip("NetworkPluginFixture.LoseRecords, or Restart or Reboot, is not set")
+			}
+			newAttach := func() *networkpluginv1alpha1.AttachRequest { return attachReq(newNetwork(t), unique("att"), 1, active) }
+			earlier := newAttach()
+			_, err := attach(t, earlier)
+			expectOK(t, err, "Attach")
+			back := sync.OnceFunc(f.LoseRecords(t))
+			defer back() // the other rows and the cleanups need them
+			served := false
+			for i := range 2 {
+				if i > 0 {
+					again(t)
+				}
+				if !isReady(t, f.Dial, tm) {
+					for _, req := range []*networkpluginv1alpha1.AttachRequest{earlier, newAttach()} {
+						_, err := client(t).Attach(t.Context(), req)
+						expectNoRecords(t, err, "Attach")
+						_, err = client(t).Promote(t.Context(), &networkpluginv1alpha1.PromoteRequest{AttachmentId: req.GetAttachmentId(), Subject: req.GetSubject(), Epoch: req.GetEpoch()})
+						expectNoRecords(t, err, "Promote")
+						expectNoRecords(t, detach(t, req), "Detach")
+					}
+					continue
+				}
+				served = true
+				fresh := newAttach()
+				_, err := attach(t, fresh)
+				expectOK(t, err, "Attach without earlier records")
+				for _, req := range []*networkpluginv1alpha1.AttachRequest{earlier, fresh} {
+					expectOK(t, detach(t, req), "Detach without earlier records")
+					if f.DeviceLeft != nil && f.DeviceLeft(t, req.GetAttachmentId()) {
+						t.Fatalf("Detach of %s is OK, and its device is still there", req.GetAttachmentId())
+					}
+				}
+			}
+			back()
+			if !isReady(t, f.Dial, tm) {
+				t.Fatal("the plugin is not ready with its records back")
+			}
+			if served {
+				expectOK(t, detach(t, earlier), "Detach once the records are back")
+				return
+			}
+			_, err = attach(t, earlier)
+			expectOK(t, err, "Attach once the records are back")
+		})
+	}
 
 	attachGenerationRows(t, f, client, func(t *testing.T) *networkpluginv1alpha1.AttachRequest {
 		return attachReq(newNetwork(t), unique("att"), 1, active)

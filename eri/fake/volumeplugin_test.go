@@ -26,6 +26,10 @@ func TestVolumePluginConformance(t *testing.T) {
 			// in its errors and devices: the suite checks none echoes it.
 			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte("key-of-" + attachmentID)}
 		},
+		LoseRecords: func(*testing.T) func() {
+			f.LoseRecords(true)
+			return func() { f.LoseRecords(false) }
+		},
 	})
 	expectClean(t, f)
 }
@@ -52,6 +56,10 @@ func statementsConformance(t *testing.T, final bool) {
 		Dial: dialer(fake.Serve(t, f.Register)),
 		NewConnection: func(_ *testing.T, volumeID, attachmentID string) *corev1alpha1.VolumeConnection {
 			return &corev1alpha1.VolumeConnection{Driver: "fake", Handle: volumeID, Credential: []byte("key-of-" + attachmentID)}
+		},
+		LoseRecords: func(*testing.T) func() {
+			f.LoseRecords(true)
+			return func() { f.LoseRecords(false) }
 		},
 		HoldStage: func(_ *testing.T, id string) (<-chan struct{}, func()) {
 			release := f.HoldCall("Stage", id)

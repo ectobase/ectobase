@@ -61,6 +61,8 @@ type VolumePlugin struct {
 	tracker  *subject.Tracker
 	staged   map[string]*volumeStage
 	released map[string]released
+	// lost: see LoseRecords.
+	lost bool
 }
 
 type volumeStage struct {
@@ -134,6 +136,9 @@ func (f *VolumePlugin) Stage(ctx context.Context, req *volumepluginv1alpha1.Stag
 	f.await("Stage", req.GetAttachmentId())
 	f.mu.Lock()
 	err := f.boots.admit(req.GetHost(), f.boot)
+	if f.lost {
+		err = errNoRecords
+	}
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -205,6 +210,9 @@ func (f *VolumePlugin) Promote(ctx context.Context, req *volumepluginv1alpha1.Pr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.lost {
+		return nil, errNoRecords
+	}
 	volumeID, epoch, err := holderOf(req.GetAttachmentId(), f.live, f.released)
 	if err != nil {
 		return nil, err
@@ -228,6 +236,9 @@ func (f *VolumePlugin) Promote(ctx context.Context, req *volumepluginv1alpha1.Pr
 func (f *VolumePlugin) Unstage(_ context.Context, req *volumepluginv1alpha1.UnstageRequest) (*volumepluginv1alpha1.UnstageResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.lost {
+		return nil, errNoRecords
+	}
 	id, volumeID := req.GetAttachmentId(), req.GetVolumeId()
 	if f.inUse[id] {
 		return nil, status.Errorf(codes.Unavailable, "a guest uses attachment %s", id)
@@ -314,6 +325,16 @@ func (f *VolumePlugin) Reboot() {
 		f.letGoOf(id, stage, stage.writable, stage.writable)
 	}
 	clear(f.inUse)
+	f.Restart()
+}
+
+// LoseRecords restarts the plugin without its records, or with them again: without
+// them it is not ready, and serves nothing.
+func (f *VolumePlugin) LoseRecords(lost bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lost = lost
+	f.SetUnready(lost)
 	f.Restart()
 }
 

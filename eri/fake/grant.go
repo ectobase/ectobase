@@ -19,6 +19,9 @@ const provider = "fake.ectobase.dev"
 // contractVersion is the ERI contract version every fake implements.
 const contractVersion = "v1alpha1"
 
+// errNoRecords is what a plugin without its records answers (LoseRecords).
+var errNoRecords = status.Error(codes.FailedPrecondition, "the plugin has no records of this host")
+
 // grantMode maps a wire GrantMode to a subject.Mode.
 func grantMode(m corev1alpha1.GrantMode) (subject.Mode, error) {
 	switch m {

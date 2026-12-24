@@ -8,6 +8,13 @@ package ectobase.eri.networkplugin.v1alpha1;
 import "ectobase/eri/core/v1alpha1/core.proto";
 
 // NetworkPlugin plumbs a network grant into a host device. Node tier: it never fences.
+//
+// OK to a Detach means that nothing of the attachment is left on the host, also if the
+// plugin lost its durable records. A plugin that needs them to know that serves
+// nothing while they are missing or unreadable: it answers every call but Identity's
+// with FailedPrecondition and is not ready, or does not start. One that can see on the
+// host what is left may go on without them. In a new boot of the host any may begin
+// with empty records, as no device of an earlier one is left.
 service NetworkPlugin {
   // Attach plumbs a device of one of the accepted kinds. If it can plumb
   // none of them, it fails with reason UNSUPPORTED (FailedPrecondition).
@@ -18,9 +25,11 @@ service NetworkPlugin {
   rpc Attach(AttachRequest) returns (AttachResponse);
   // Promote switches a MIGRATION_TARGET attachment to active.
   rpc Promote(PromoteRequest) returns (PromoteResponse);
-  // Detach lets go of an attachment. It is never refused for the host or its
-  // generation. It is OK only once no Attach of the attachment is kept anywhere
-  // to be taken up later, over a restart either.
+  // Detach lets go of an attachment. OK means that nothing of it is left on the
+  // host, and that no Attach of it is kept anywhere to be taken up later, over a
+  // restart either. A plugin that cannot tell does not answer OK. Repeated, it is OK,
+  // as is one for an attachment that the plugin never saw: it never answers NotFound.
+  // It is never refused for the host or its generation.
   rpc Detach(DetachRequest) returns (DetachResponse);
 }
 

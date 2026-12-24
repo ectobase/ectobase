@@ -6,6 +6,7 @@ package fake_test
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -29,6 +30,11 @@ func TestNetworkPluginConformance(t *testing.T) {
 		// persists them: a restart changes nothing it reports.
 		Restart: func(*testing.T) { restarts++ },
 		Reboot:  func(*testing.T) { f.Reboot() },
+		LoseRecords: func(*testing.T) func() {
+			f.LoseRecords(true)
+			return func() { f.LoseRecords(false) }
+		},
+		DeviceLeft: func(_ *testing.T, id string) bool { return slices.Contains(f.AttachmentIDs(), id) },
 		HoldAttach: func(_ *testing.T, id string) (<-chan struct{}, func()) {
 			release := f.HoldCall("Attach", id)
 			return f.Holding("Attach", id), release

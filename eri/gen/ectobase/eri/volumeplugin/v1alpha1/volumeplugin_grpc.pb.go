@@ -43,6 +43,14 @@ const (
 // StageResponse, other than in a connection device, which passes the
 // connection on as given. protobuf-go (v1.36) does not redact String()
 // itself, so Go code must not log a StageRequest as is.
+//
+// A plugin that keeps durable records serves nothing without them. If they are
+// missing or unreadable, it answers every call but Identity's with
+// FailedPrecondition, and is not ready, until an operator initialises them, once per
+// new host. It never begins an empty record by itself: that would say of every
+// earlier attachment that it was never here.
+// The one exception is an Unstage that answers a statement: it may be served, but says
+// UNSURE without a reason, whatever it finds on the host.
 type VolumePluginClient interface {
 	// Stage maps the volume on the host. The plugin records each host.generation
 	// with the boot it first staged under it in. Under a generation of another boot
@@ -91,7 +99,7 @@ type VolumePluginClient interface {
 	// generation that the attachment was staged under.
 	//
 	// Repeated, it answers the same outcome, signed again if the plugin's
-	// certificate changed.
+	// certificate changed. It never answers NotFound.
 	Unstage(ctx context.Context, in *UnstageRequest, opts ...grpc.CallOption) (*UnstageResponse, error)
 }
 
@@ -149,6 +157,14 @@ func (c *volumePluginClient) Unstage(ctx context.Context, in *UnstageRequest, op
 // StageResponse, other than in a connection device, which passes the
 // connection on as given. protobuf-go (v1.36) does not redact String()
 // itself, so Go code must not log a StageRequest as is.
+//
+// A plugin that keeps durable records serves nothing without them. If they are
+// missing or unreadable, it answers every call but Identity's with
+// FailedPrecondition, and is not ready, until an operator initialises them, once per
+// new host. It never begins an empty record by itself: that would say of every
+// earlier attachment that it was never here.
+// The one exception is an Unstage that answers a statement: it may be served, but says
+// UNSURE without a reason, whatever it finds on the host.
 type VolumePluginServer interface {
 	// Stage maps the volume on the host. The plugin records each host.generation
 	// with the boot it first staged under it in. Under a generation of another boot
@@ -197,7 +213,7 @@ type VolumePluginServer interface {
 	// generation that the attachment was staged under.
 	//
 	// Repeated, it answers the same outcome, signed again if the plugin's
-	// certificate changed.
+	// certificate changed. It never answers NotFound.
 	Unstage(context.Context, *UnstageRequest) (*UnstageResponse, error)
 	mustEmbedUnimplementedVolumePluginServer()
 }
