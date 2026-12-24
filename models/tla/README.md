@@ -23,9 +23,9 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 ## Running
 
 ```
-make models-quick      # the quick set (10 to 14 minutes on 16 cores)
+make models-quick      # the quick set (21 minutes beside other runs)
 make models            # every configuration (63 minutes on 16 cores before the plan 10.20 models, which add about 8)
-make models-mutations  # the mutation checks (about 5 minutes)
+make models-mutations  # the mutation checks (12 minutes on 6 cores)
 make models MODELS=quick|mutations   # the same, by name
 ```
 
@@ -118,27 +118,27 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `WriterHandoffOobBreach` | quick | the same: an out-of-band removal is a breach | fails (S2) | 673 (to the violation) | < 1 s |
 | `WriterHandoffExpiry` | quick | today's expiring fence, a partitioned old writer | fails (S1) | 329 (to the violation) | < 1 s |
 | `WriterHandoffRenew` | quick | fences renewed while the provider is up, lapsing in an outage | fails (S1) | 277 (to the violation) | < 1 s |
-| `HandoffSignedClean` | quick | the signed handover, A → B → C → A, one volume behind a cache, no deadline; 2 of: partition, provider downtime, host reuse, remap, a migration that fails and is tried again; liveness, and no exclusion at any time | pass | 28,652 | 3 s |
-| `HandoffSigned` | quick | the same over two hops with every fault and the deadline Fence; 2 of the above, reboot, failed flush, loss of the paused target; liveness | pass | 894,160 | 58 s |
-| `HandoffSignedTwoSmall` | quick | two volumes, one written through and one behind a cache, one hop, 1 fault | pass | 586,421 | 40 s |
-| `HandoffSignedTwo` | full | the same with 2 faults, also provider downtime and remap | pass | 2,399,613 | 6 min 00 s (beside other runs) |
-| `HandoffSignedAfterCommit` | full | the source lets go only after central's commit | pass | 345,112 | 27 s |
-| `HandoffSignedLie` | quick | a carrier reports a success that did not happen and asks to let go at any time | pass | 346,299 | 3 s |
-| `HandoffSignedDrop` | quick | a carrier drops every statement | pass | 142,097 | 11 s |
-| `HandoffSignedDrained` | quick | a runtime that writes through and drains its requests before the success, two hops, 2 of: partition, reboot, failed flush, cancel, loss of the paused target; liveness | pass (expected) | not run | |
-| `HandoffSignedUndrained` | quick | a runtime that reports the success while a request is on its way | fails (R9; expected) | not run | |
-| `HandoffSignedEarly` | quick | the source lets go after the freeze, before the success | fails (R1) | 155 (to the violation) | < 1 s |
-| `HandoffSignedRunRefusal` | quick | the plugin's refusal is on `/run` | fails (R2) | 396 (to the violation) | < 1 s |
-| `HandoffSignedReachMixed`, `HandoffSignedReachCold` | quick | reachability: the guest goes on after one release and one Fence; the cold start is needed | fails (as it must) | 33,167; 489 | < 1 s |
+| `HandoffSignedClean` | quick | the signed handover, A → B → C → A, one volume behind a cache, no deadline; 2 of: partition, provider downtime, host reuse, remap, a migration that fails and is tried again; liveness, and no exclusion at any time | pass | 92,460 | 6 s |
+| `HandoffSigned` | quick | the same over two hops with every fault and the deadline Fence; 2 of the above, reboot, failed flush, loss of the paused target; liveness | pass | 2,595,054 | 3 min 24 s (beside other runs) |
+| `HandoffSignedTwoSmall` | quick | two volumes, one written through and one behind a cache, one hop, 1 fault | pass | 1,803,880 | 2 min 59 s (beside other runs) |
+| `HandoffSignedTwo` | full | the same with 2 faults, also provider downtime and remap | pass | 2,399,613 | 6 min 00 s (beside other runs; the model was smaller, not run since) |
+| `HandoffSignedAfterCommit` | full | the source lets go only after central's commit | pass | 345,112 | 27 s (the model was smaller, not run since) |
+| `HandoffSignedLie` | quick | a carrier reports a success that did not happen and asks to let go at any time | pass | 690,388 | 7 s |
+| `HandoffSignedDrop` | quick | a carrier drops every statement | pass | 446,330 | 33 s |
+| `HandoffSignedDrained` | quick | a runtime that writes through and drains its requests before the success, two hops, 2 of: partition, reboot, failed flush, cancel, loss of the paused target; liveness | pass | 137,452 | 11 s |
+| `HandoffSignedUndrained` | quick | a runtime that reports the success while a request is on its way | fails (R9) | 116 (to the violation) | < 1 s |
+| `HandoffSignedEarly` | quick | the source lets go after the freeze, before the success | fails (R1) | 261 (to the violation) | < 1 s |
+| `HandoffSignedRunRefusal` | quick | the plugin's refusal is on `/run` | fails (R2) | 481 (to the violation) | < 1 s |
+| `HandoffSignedReachMixed`, `HandoffSignedReachCold` | quick | reachability: the guest goes on after one release and one Fence; the cold start is needed | fails (as it must) | 82,316; 817 | 1 s |
 | `Release` | quick | detach and offline moves over three epochs, cancelled and withdrawn; liveness, no exclusion | pass | 834 | < 1 s |
-| `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 23,385 | 1 s |
-| `ReleaseHostLost` | quick | the same with a host that is lost before or in the middle of a move, its guest perhaps running; it comes back later | pass (expected) | not run | |
-| `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass (expected) | not run | |
+| `ReleaseFaults` | quick | the same with failed flushes, reboots and an operator's Fence | pass | 24,615 | 1 s |
+| `ReleaseHostLost` | quick | the same with a host that is lost before or in the middle of a move, its guest perhaps running; it comes back later | pass | 12,401 | 1 s |
+| `ReleaseDelete` | quick | the Machine is deleted in the end, on a host that lives, reboots or is lost; liveness: nothing is left | pass | 4,630 | < 1 s |
 | `ReleaseStuck` | quick | the source never answers: the move waits and is taken back | pass | 16 | < 1 s |
 | `ReleaseOvertaken` | quick | the first `Unpublish` overtakes its `Publish` and stores nothing | fails (R3) | 108 (to the violation) | < 1 s |
-| `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs) |
-| `ReleaseRecordSmall` | quick | the same with two epochs | pass | 250,951 | 1 s |
-| `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 836,802 | 3 s |
+| `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | pass | 126,240,708 | 18 min 34 s (beside other runs; the model was smaller, not run since) |
+| `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
+| `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
 | `HostRejoin` | quick | two attachments, two fences (the second at any step of the rejoin), one reboot; a removal takes effect late, one sender never heard of again; rule `ended`; liveness | pass | 56,386 | 2 s |
 | `HostRejoinThree` | quick | three attachments, three fences, two such senders (both names may be spoilt); safety | pass | 2,271,030 | 6 s |
 | `HostRejoinClients` | quick | the first with rule `clients`; removals take effect late and repeatedly; liveness | pass | 14,881 | 1 s |
@@ -230,10 +230,10 @@ name the property; the table names the one the configuration checks.
 | `trustCarrier`: a carrier's word counts without a statement | design 1.3 | `HandoffSignedClean`, `Release` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail |
 | `acceptUnsure`: a statement after a failed flush counts as a release | plan 10.20 | `HandoffSigned`, `ReleaseFaults` | `OnlyAuthorizedWriter`, `OnlyHolderWrites` fail (a write already sent lands beside the new writer) |
 | `resumeUnsure`: the target resumes the guest's memory after an uncertain flush | plan 10.20 | `HandoffSigned` | `NoLostAck` fails |
-| `anyIsComplete`: the gate resumes the memory if one volume is complete, not every one | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
-| `unknownIsComplete`: a last writer that is not the source counts as complete | contracts 13.15 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
-| `durableExcusesUnknown`: a runtime that writes through excuses a last writer that is not the source | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails (expected, not run) |
-| `lostWithoutFence`: a release or a deletion on a lost host ends without a Fence | contracts 13.14 | `ReleaseHostLost`, `ReleaseDelete` | `OnlyHolderWrites` fails (expected, not run) |
+| `anyIsComplete`: the gate resumes the memory if one volume is complete, not every one | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails |
+| `unknownIsComplete`: a last writer that is not the source counts as complete | contracts 13.15 | `HandoffSignedTwoSmall` | `NoLostAck` fails |
+| `durableExcusesUnknown`: a runtime that writes through excuses a last writer that is not the source | contracts 13.7 | `HandoffSignedTwoSmall` | `NoLostAck` fails |
+| `lostWithoutFence`: a release or a deletion on a lost host ends without a Fence | contracts 13.14 | `ReleaseHostLost`, `ReleaseDelete` | `OnlyHolderWrites` fails |
 | `retryFlush`: a failed flush is repeated and the second answer believed | R4 | `HandoffSigned` | `NoLostAck` fails |
 | `releaseBlocks`: the release blocklists the client it released (today's `Unpublish`) | plan 10.20 | `HandoffSignedClean`, `Release` | `ZeroExclusions` fails |
 | `grantBeforeCommit`: the target is granted on the statement, without central's commit | [af] §4.24 | `HandoffSignedClean` | `MilestoneOrder` fails |
@@ -248,7 +248,7 @@ name the property; the table names the one the configuration checks.
 | `authorizeUnchecked`, `promoteUnchecked`: an ACTIVE holder is authorized, or a target promoted, beside an earlier holder | contracts 13.12, 5; 13.5 | `ReleaseRecordSmall` | `OneWriter` fails |
 | `endUnchecked`: the release of a base grant ends its range over a holder in it | contracts 13.12, 4 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
 | `endLeavesNoMark`: the end of a range leaves no mark, so that a delayed `Publish` in it is taken | contracts 13.12, 4 | `ReleaseRecordSmall` | `EndedStays` fails |
-| `releaseRaised`: a target whose promotion began and stopped is released without its host's word | contracts 13.12, 1 | `ReleaseRecordSmall` | `WriterOnRecord` should fail (not run yet) |
+| `releaseRaised`: a target whose promotion began and stopped is released without its host's word | contracts 13.12, 1 | `ReleaseRecordSmall` | `WriterOnRecord` fails |
 | `nextBeforeDone`: central makes the next epoch before the release is answered | design 3.1 | `Release` | `WaitsVisibly` fails |
 | `rejoinOnIncarnation`: a new incarnation alone lifts the host's Fence | design 4 | `HostRejoin` | `NoOldWriter` fails |
 | `ignoreFenceId`: a statement that answered an older Fence lifts the newer one | design 4 | `HostRejoin` | `NoOldWriter` fails |
