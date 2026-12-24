@@ -49,6 +49,11 @@
 // (M5 contracts, 12.4). That is a caller authorized for VerbConfirmExclusion on
 // the Fence, and neither a provider nor a cell. No role of the chart has the
 // verb, central's controllers' included.
+//
+// The order to recover a Machine (compute.AnnotationRecover) is an
+// operator's too, as it passes whatever holds a recovery back: setting or
+// changing it takes VerbRecover on the Machine. Whoever may edit the Machine
+// may leave it as it is, or remove it.
 package providerprincipal
 
 import (
@@ -70,6 +75,7 @@ import (
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
+	"github.com/ectobase/ectobase/api/compute"
 	"github.com/ectobase/ectobase/api/networking"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -88,6 +94,10 @@ const principalPrefix = "system:serviceaccount:" + runtimev1alpha1.ProviderNames
 // VerbConfirmExclusion is the RBAC verb on fences (runtime.ectobase.dev) that
 // lets an operator confirm a lost host's exclusion. A cluster admin has it.
 const VerbConfirmExclusion = "confirm-exclusion"
+
+// VerbRecover is the RBAC verb on machines (compute.ectobase.dev) that lets an
+// operator order the recovery of a Machine. A cluster admin has it.
+const VerbRecover = "recover"
 
 // PrincipalGroup is the group of the providers' ServiceAccounts.
 const PrincipalGroup = "system:serviceaccounts:" + runtimev1alpha1.ProviderNamespace
@@ -209,9 +219,15 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 			if err = createdBare(a.GetObject()); err == nil && registrations[gr.String()] && sub == "" {
 				err = p.mayRegister(ctx, a)
 			}
+			if err == nil {
+				err = w.recovery(a)
+			}
 		case admission.Update:
 			if err = w.update(sub, a.GetObject(), a.GetOldObject()); err == nil && sub == "" {
 				err = w.confirmation(a)
+			}
+			if err == nil {
+				err = w.recovery(a)
 			}
 		}
 	}
@@ -267,18 +283,43 @@ func (w write) confirmation(a admission.Attributes) error {
 	if w.provider || w.cell {
 		return fmt.Errorf("%s is an operator's word, never a provider's or a cell's", annotation)
 	}
+	return w.operator(a, VerbConfirmExclusion, annotation)
+}
+
+// recovery admits a new or changed order to recover a Machine only from an
+// operator. One that stays or goes is no order.
+func (w write) recovery(a admission.Attributes) error {
+	cur, ok := a.GetObject().(*compute.Machine)
+	if !ok {
+		return nil
+	}
+	asks, has := cur.Annotations[compute.AnnotationRecover]
+	if !has {
+		return nil
+	}
+	if old, ok := a.GetOldObject().(*compute.Machine); ok {
+		if asked, had := old.Annotations[compute.AnnotationRecover]; had && asked == asks {
+			return nil
+		}
+	}
+	return w.operator(a, VerbRecover, compute.AnnotationRecover)
+}
+
+// operator admits a write of annotation, an operator's word, from a caller
+// authorized for verb on the object.
+func (w write) operator(a admission.Attributes, verb, annotation string) error {
 	gvr := a.GetResource()
 	decision, _, err := w.p.authz.Authorize(w.ctx, authorizer.AttributesRecord{
-		User: a.GetUserInfo(), Verb: VerbConfirmExclusion, ResourceRequest: true, Namespace: a.GetNamespace(),
+		User: a.GetUserInfo(), Verb: verb, ResourceRequest: true, Namespace: a.GetNamespace(),
 		APIGroup: gvr.Group, APIVersion: gvr.Version, Resource: gvr.Resource, Name: a.GetName(),
 	})
 	switch {
 	case decision == authorizer.DecisionAllow:
 		return nil
 	case err != nil:
-		return apierrors.NewInternalError(fmt.Errorf("authorizing the confirmation on the Fence %s: %w", a.GetName(), err))
+		return apierrors.NewInternalError(fmt.Errorf("authorizing %s on %s %s: %w", verb, gvr.Resource, a.GetName(), err))
 	}
-	return fmt.Errorf("%s is an operator's word: it takes the verb %s on fences", annotation, VerbConfirmExclusion)
+	return fmt.Errorf("%s is an operator's word: it takes the verb %s on %s", annotation, verb, gvr.Resource)
 }
 
 func isCell(u user.Info) bool {

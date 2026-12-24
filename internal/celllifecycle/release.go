@@ -192,7 +192,7 @@ func (s *state) inUse() *metav1.Condition {
 
 // wayOut is the operator's, in central: a Fence of the whole range.
 func (s *state) wayOut() string {
-	return fmt.Sprintf(". If that cannot happen, annotate the Machine in central with %s=%d to cut it off", computev1alpha1.AnnotationRecover, s.asg.Spec.Epoch)
+	return fmt.Sprintf(". If that cannot happen, an operator can annotate the Machine in central with %s=%d to cut it off", computev1alpha1.AnnotationRecover, s.asg.Spec.Epoch)
 }
 
 // what names the subject of g for people.

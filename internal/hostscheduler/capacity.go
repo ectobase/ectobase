@@ -437,7 +437,7 @@ func RejectedHint(inst *runtimev1alpha1.MachineInstance, cell string) string {
 		return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to cell %s",
 			strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, cell)
 	}
-	return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to cell %s, or annotate the Machine %s=%d to move it to a new epoch",
+	return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to cell %s, or an operator can annotate the Machine %s=%d to move it to a new epoch",
 		strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, cell, computev1alpha1.AnnotationRecover, inst.Spec.Epoch)
 }
 

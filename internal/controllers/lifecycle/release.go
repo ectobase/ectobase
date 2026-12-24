@@ -241,7 +241,7 @@ func (r *Reconciler) grantsLeft(ctx context.Context, reader client.Reader, m *co
 	for _, s := range sets.List(said) {
 		msg += "; " + s
 	}
-	return fmt.Sprintf("%s. If that cannot happen, annotate %s=%d to cut it off%s", msg, computev1alpha1.AnnotationRecover, m.Status.Epoch, lost), nil
+	return fmt.Sprintf("%s. If that cannot happen, an operator can annotate %s=%d to cut it off%s", msg, computev1alpha1.AnnotationRecover, m.Status.Epoch, lost), nil
 }
 
 // showEnd shows c, how far the end of m's epoch is: on its attempt for a move,

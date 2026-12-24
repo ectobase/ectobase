@@ -16,6 +16,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 
+	"github.com/ectobase/ectobase/api/compute"
 	"github.com/ectobase/ectobase/api/networking"
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -33,7 +34,7 @@ var (
 	broker     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
 	admin      = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
 	// manager is central's controllers: RBAC lets them update Fences, and gives
-	// them no verb of an operator's. Every other user of these tests has it.
+	// them no verb of an operator's. Every other user of these tests has them.
 	manager = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-system:ectobase-controller-manager"}
 	// installer may update the registrations named "installed", and no other.
 	installer = &user.DefaultInfo{Name: "system:serviceaccount:installers:evpn"}
@@ -79,6 +80,9 @@ func plugin(l *lookup) *providerprincipal.Plugin {
 		if a.GetVerb() == providerprincipal.VerbConfirmExclusion && a.GetResource() == "fences" && a.GetNamespace() == "t" && a.GetUser().GetName() != manager.Name {
 			return authorizer.DecisionAllow, "", nil
 		}
+		if a.GetVerb() == providerprincipal.VerbRecover && a.GetResource() == "machines" && a.GetNamespace() == "t" && a.GetUser().GetName() != manager.Name {
+			return authorizer.DecisionAllow, "", nil
+		}
 		if a.GetVerb() == "update" && a.IsResourceRequest() && (a.GetUser().GetName() == admin.Name || a.GetName() == "installed" || a.GetResource() == "fences") {
 			return authorizer.DecisionAllow, "", nil
 		}
@@ -92,6 +96,8 @@ func plugin(l *lookup) *providerprincipal.Plugin {
 
 func resourceOf(obj runtime.Object) schema.GroupVersionResource {
 	switch obj.(type) {
+	case *compute.Machine:
+		return compute.SchemeGroupVersion.WithResource("machines")
 	case *runtimeapi.HostProviderStatus:
 		return runtimeapi.SchemeGroupVersion.WithResource("hostproviderstatuses")
 	case *runtimeapi.Fence:
@@ -368,6 +374,31 @@ func TestExclusionConfirmation(t *testing.T) {
 		{"a broker confirms", broker, admission.Update, "", says("off"), bare, false},
 		{"it is created confirmed", admin, admission.Create, "", says("off"), nil, false},
 		{"it is created without", manager, admission.Create, "", bare, nil, true},
+	})
+}
+
+// TestRecoveryOrder: only an operator orders the recovery of a Machine. Whoever
+// may edit one keeps the order through other edits, and may take it back.
+func TestRecoveryOrder(t *testing.T) {
+	bare := &compute.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web"}}
+	asks := func(epoch string) *compute.Machine {
+		m := bare.DeepCopy()
+		m.Annotations = map[string]string{compute.AnnotationRecover: epoch}
+		return m
+	}
+	edited := asks("3")
+	edited.Labels = map[string]string{"x": "y"}
+	check(t, plugin(newLookup()), []row{
+		{"an operator orders it", admin, admission.Update, "", asks("3"), bare, true},
+		{"an operator changes it", admin, admission.Update, "", asks("4"), asks("3"), true},
+		{"an operator creates a Machine with it", admin, admission.Create, "", asks("1"), nil, true},
+		{"another orders it", manager, admission.Update, "", asks("3"), bare, false},
+		{"another changes it", manager, admission.Update, "", asks("4"), asks("3"), false},
+		{"another creates a Machine with it", manager, admission.Create, "", asks("1"), nil, false},
+		{"another orders it in a status write", manager, admission.Update, "status", asks("3"), bare, false},
+		{"another leaves it", manager, admission.Update, "", edited, asks("3"), true},
+		{"another removes it", manager, admission.Update, "", bare, asks("3"), true},
+		{"another creates a Machine without", manager, admission.Create, "", bare, nil, true},
 	})
 }
 

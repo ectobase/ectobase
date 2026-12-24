@@ -432,6 +432,9 @@ Machine that has the volume, or had it:
 kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
 ```
 
+Only an operator can: it takes the verb `recover` on `machines`
+([RBAC](deployment.md#rbac)), and a tenant is refused.
+
 It fences the whole Machine, at the storage and at the network: every grant of the
 epoch and of those before it, a grant that is being deleted too. The Machine then
 starts again on its next epoch, or goes if it is being deleted.

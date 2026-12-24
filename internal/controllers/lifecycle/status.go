@@ -90,7 +90,7 @@ func Stopping(epoch int64, host string) metav1.Condition {
 		where = " on host " + host
 	}
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonStopping,
-		Message: fmt.Sprintf("the Machine is being deleted: stopping its guest%s, which its host ends if it does not shut down in time. If the host does not answer, annotate %s=%d to cut it off",
+		Message: fmt.Sprintf("the Machine is being deleted: stopping its guest%s, which its host ends if it does not shut down in time. If the host does not answer, an operator can annotate %s=%d to cut it off",
 			where, computev1alpha1.AnnotationRecover, epoch)}
 }
 
@@ -108,7 +108,7 @@ func AwaitingOperator(epoch int64, why Ending, policy runtimev1alpha1.RecoveryPo
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("epoch %d %s (%s); the recovery policy is %s: annotate %s=%d to recover",
+		Message: fmt.Sprintf("epoch %d %s (%s); the recovery policy is %s: an operator can annotate %s=%d to recover",
 			epoch, state, why, policy, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
@@ -131,7 +131,7 @@ func PlacedOnLostCell(epoch int64, cell string) metav1.Condition {
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("epoch %d was placed on cell %s after it was Lost, and stays there: annotate %s=%d to recover",
+		Message: fmt.Sprintf("epoch %d was placed on cell %s after it was Lost, and stays there: an operator can annotate %s=%d to recover",
 			epoch, cell, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
@@ -143,7 +143,7 @@ func InstanceGone(f *runtimev1alpha1.Fence) metav1.Condition {
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonInstanceGone,
-		Message: fmt.Sprintf("epoch %d is fenced (%s), but its instance is gone, and its recovery policy with it: annotate %s=%d to recover",
+		Message: fmt.Sprintf("epoch %d is fenced (%s), but its instance is gone, and its recovery policy with it: an operator can annotate %s=%d to recover",
 			f.Spec.Epoch, f.Spec.Reason, computev1alpha1.AnnotationRecover, f.Spec.Epoch),
 	}
 }
@@ -268,7 +268,7 @@ func AwaitingSourceAnswer(epoch int64, trigger Ending, source *runtimev1alpha1.M
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("epoch %d is not recovered (%s), and a migration's rollback waits for the source's answer, keeping its target; %s: annotate %s=%d to fence the epoch and the target and recover",
+		Message: fmt.Sprintf("epoch %d is not recovered (%s), and a migration's rollback waits for the source's answer, keeping its target; %s: an operator can annotate %s=%d to fence the epoch and the target and recover",
 			epoch, trigger, why, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
@@ -283,7 +283,7 @@ func NoHostFits(epoch int64, cell, why string) metav1.Condition {
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("no host of cell %s can fit epoch %d (%s): add capacity to the cell, or annotate %s=%d to move the Machine to a new epoch",
+		Message: fmt.Sprintf("no host of cell %s can fit epoch %d (%s): add capacity to the cell, or an operator can annotate %s=%d to move the Machine to a new epoch",
 			cell, epoch, why, computev1alpha1.AnnotationRecover, epoch),
 	}
 }

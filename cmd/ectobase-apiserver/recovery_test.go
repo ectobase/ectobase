@@ -5,11 +5,14 @@ package main_test
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"go.opendefense.cloud/kit/envtest"
@@ -61,6 +64,69 @@ var _ = Describe("recovery fields", func() {
 		got := &computev1alpha1.Machine{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		Expect(got.Status.Epoch).To(Equal(int64(3)))
+	})
+
+	It("takes the order to recover a Machine from an operator alone, not from whoever may edit it", func() {
+		// A tenant's rights on Machines, and an operator's: the verb recover beside them.
+		as := func(name string, verbs ...string) client.Client {
+			for _, o := range []client.Object{
+				&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}},
+				&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}, Rules: []rbacv1.PolicyRule{{
+					APIGroups: []string{computev1alpha1.GroupName}, Resources: []string{"machines", "machines/status"},
+					Verbs: append(verbs, "get", "list", "watch", "create", "update", "patch", "delete")}}},
+				&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+					Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: ns.Name, Name: name}},
+					RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}},
+			} {
+				Expect(k8sClient.Create(ctx, o)).To(Succeed())
+			}
+			cfg := rest.CopyConfig(testEnv.GetRESTConfig())
+			cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + ns.Name + ":" + name}
+			c, err := client.New(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			return c
+		}
+		tenant, operator := as("tenant"), as("operator", "recover")
+		machine := func(name string, annotations map[string]string) *computev1alpha1.Machine {
+			return &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name, Annotations: annotations},
+				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"}}}
+		}
+		order := func(c client.Client, epoch string) error {
+			return c.Patch(ctx, machine("web", nil), client.RawPatch(types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"`+computev1alpha1.AnnotationRecover+`":`+epoch+`}}}`)))
+		}
+		stored := func() *computev1alpha1.Machine {
+			m := &computev1alpha1.Machine{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "web"}, m)).To(Succeed())
+			return m
+		}
+		beForbidden := And(Satisfy(apierrors.IsForbidden), MatchError(ContainSubstring("it takes the verb recover on machines")))
+
+		Eventually(func() error { return tenant.Create(ctx, machine("web", nil)) }).Should(Succeed(), "a tenant makes Machines")
+
+		By("a tenant ordering it: on a change, on a create, and by an apply")
+		Expect(order(tenant, `"1"`)).To(beForbidden)
+		Expect(tenant.Create(ctx, machine("db", map[string]string{computev1alpha1.AnnotationRecover: "1"}))).To(beForbidden)
+		Expect(tenant.Apply(ctx, computeac.Machine("web", ns.Name).WithAnnotations(map[string]string{computev1alpha1.AnnotationRecover: "1"}),
+			client.FieldOwner("tenant"))).To(beForbidden)
+
+		By("a tenant's status write, which carries the metadata too")
+		m := stored()
+		m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
+		_ = tenant.Status().Update(ctx, m)
+		Expect(stored().Annotations).NotTo(HaveKey(computev1alpha1.AnnotationRecover))
+
+		By("an operator ordering it")
+		Eventually(func() error { return order(operator, `"1"`) }).Should(Succeed())
+
+		By("the tenant editing the Machine meanwhile, and taking the order back, but not changing it")
+		m = stored()
+		m.Labels = map[string]string{"x": "y"}
+		Expect(tenant.Update(ctx, m)).To(Succeed())
+		Expect(stored().Annotations).To(HaveKeyWithValue(computev1alpha1.AnnotationRecover, "1"))
+		Expect(order(tenant, `"2"`)).To(beForbidden)
+		Expect(order(tenant, `null`)).To(Succeed())
+		Expect(stored().Annotations).NotTo(HaveKey(computev1alpha1.AnnotationRecover))
 	})
 
 	It("keeps a ComputeCell's Lost condition through a whole-status update of its classes", func() {

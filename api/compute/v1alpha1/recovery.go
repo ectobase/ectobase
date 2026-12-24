@@ -92,7 +92,8 @@ const (
 
 	// AnnotationRecover on a Machine asks the lifecycle controller to recover
 	// it away from the epoch its value names, a positive integer without
-	// leading zeros, whatever the recovery policy.
+	// leading zeros, whatever the recovery policy. Setting or changing it takes
+	// the RBAC verb recover on the Machine, an operator's.
 	// It is ignored once status.epoch is past that epoch.
 	AnnotationRecover = compute.AnnotationRecover
 )

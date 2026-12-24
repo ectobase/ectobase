@@ -105,7 +105,7 @@ func forgotten(what, host string, err error) error {
 }
 
 // forgottenWayOut is what an operator does about an attachment that its plugin forgot.
-const forgottenWayOut = "Restart the host, which then lets it go. If the storage still waits for the host's word, or the host cannot be restarted, order the recovery of the Machine (" + computev1alpha1.AnnotationRecover + ")"
+const forgottenWayOut = "Restart the host, which then lets it go. If the storage still waits for the host's word, or the host cannot be restarted, an operator can order the recovery of the Machine (" + computev1alpha1.AnnotationRecover + ")"
 
 // unstagePlugins are the plugins va's Unstage goes to: the one that staged it,
 // now or before an earlier Unstage; else, if it was bound here, its driver's. A

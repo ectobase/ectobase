@@ -81,7 +81,7 @@ func SourceCannotAnswer(source *runtimev1alpha1.MachineInstance, epoch int64) st
 	default:
 		return ""
 	}
-	return fmt.Sprintf("%s, and only its report could tell whether the Machine was handed over: annotate %s=%d to recover the Machine",
+	return fmt.Sprintf("%s, and only its report could tell whether the Machine was handed over: an operator can annotate %s=%d to recover the Machine",
 		why, computev1alpha1.AnnotationRecover, epoch)
 }
 

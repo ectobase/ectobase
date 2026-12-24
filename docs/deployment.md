@@ -1531,7 +1531,8 @@ then take it out of the providers' values.
 ## RBAC
 
 In central, the controller manager gets the four ectobase API groups (all
-verbs but an operator's `confirm-exclusion` on Fences, [Cells](#cells)), Leases, events (create, patch) and namespaces (get, list, watch);
+verbs but an operator's `confirm-exclusion` on Fences, [Cells](#cells), and
+`recover` on Machines), Leases, events (create, patch) and namespaces (get, list, watch);
 it creates no namespaces. In `ectobase-cells` and `ectobase-cell-agents`
 it gets the rights to make each cell's objects ([Cells](#cells)). The
 cells' principals share the ClusterRole `<release>-cell`, bound once to
@@ -1540,6 +1541,18 @@ the group `system:serviceaccounts:ectobase-cells`
 rights kube-apiserver checks before it proxies a request to the ectobase
 apiserver, which then decides each request by cell and object. Its
 rules equal `centralcell.ClusterRoleRules()`.
+
+Two annotations are an operator's word and take a verb of their own, beside the
+right to edit the object. The chart gives them to nobody; a cluster admin has
+both:
+
+| Verb | On | For |
+|---|---|---|
+| `confirm-exclusion` | `fences` in `runtime.ectobase.dev` | `runtime.ectobase.dev/host-exclusion-confirmed` ([Cells](#cells)) |
+| `recover` | `machines` in `compute.ectobase.dev` | `compute.ectobase.dev/recover`, set or changed: it cuts a Machine's epoch off and starts the next one, whatever holds the recovery back |
+
+A tenant's role must list its verbs: `verbs: ["*"]` contains `recover` too. A
+tenant may leave the annotation as it is, or remove it.
 
 In a cell the chart grants nothing: the cell-apiserver authorizes its
 clients by their certificates (the broker as a cell controller, each

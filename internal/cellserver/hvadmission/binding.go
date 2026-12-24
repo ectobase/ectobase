@@ -126,7 +126,7 @@ func (p *Plugin) adminRelease(ctx context.Context, u user.Info, old, cur *runtim
 	if h != nil && h.UID == host.UID && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
 		return nil
 	}
-	return fmt.Errorf("network grant %s of epoch %s stays held for host %s (%s), which is gone or Lost and never let go of the interface: have it cut off instead, "+
+	return fmt.Errorf("network grant %s of epoch %s stays held for host %s (%s), which is gone or Lost and never let go of the interface: have an operator cut it off instead, "+
 		"by annotating the Machine %s in central with %s=<its epoch there>, and the hold goes once the Fence is Complete",
 		old.Name, old.Labels[runtimev1alpha1.LabelEpoch], host.Name, host.UID, old.Labels[runtimev1alpha1.LabelMachine], computev1alpha1.AnnotationRecover)
 }
