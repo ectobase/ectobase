@@ -227,13 +227,7 @@ func (d *delegated) fence(k int64, addresses ...string) *runtimev1alpha1.Fence {
 func (d *delegated) report(ctx context.Context, c client.Client, f *runtimev1alpha1.Fence, enforcer string, phase runtimev1alpha1.FenceEnforcerPhase) error {
 	GinkgoHelper()
 	return writeStatus(ctx, d, c, f, func(f *runtimev1alpha1.Fence) {
-		for i := range f.Status.Enforcers {
-			if f.Status.Enforcers[i].Name == enforcer {
-				f.Status.Enforcers[i].Phase = phase
-				return
-			}
-		}
-		f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: enforcer, Phase: phase})
+		testenv.SetEnforcement(f, enforcer, phase, "")
 	})
 }
 

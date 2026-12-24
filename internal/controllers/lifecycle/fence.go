@@ -255,11 +255,15 @@ func Covers(f *runtimev1alpha1.Fence, grant client.Object) bool {
 }
 
 // Unenforced returns the enforcers f requires that have not reported
-// Enforced: those without an entry (missing), and those whose entry is
-// Failed (failed). An entry of an enforcer f does not name does not count.
+// Enforced: those without an entry about f as it is (missing; see
+// runtimev1alpha1.Enforcement), and those whose entry is Failed (failed). An entry of
+// an enforcer f does not name does not count. A Complete Fence has none.
 func Unenforced(f *runtimev1alpha1.Fence) (missing []string, failed []runtimev1alpha1.FenceEnforcerStatus) {
+	if Complete(f) {
+		return nil, nil
+	}
 	for _, name := range f.Spec.Enforcers {
-		switch e := runtimev1alpha1.EnforcerStatus(f, name); {
+		switch e := runtimev1alpha1.Enforcement(f, name); {
 		case e == nil:
 			missing = append(missing, name)
 		case e.Phase == runtimev1alpha1.FenceEnforcerFailed:

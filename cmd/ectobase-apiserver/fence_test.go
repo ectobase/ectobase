@@ -13,6 +13,7 @@ import (
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"go.opendefense.cloud/kit/envtest"
 
@@ -106,7 +107,7 @@ var _ = Describe("fences", func() {
 	It("merges each enforcer's own entry and the Complete condition", func() {
 		report := func(enforcer string, phase runtimev1alpha1.FenceEnforcerPhase) {
 			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
-				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase))))
+				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase)).WithObservedGeneration(1)))
 			Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)),
 				client.ForceOwnership)).To(Succeed())
 		}
@@ -121,8 +122,8 @@ var _ = Describe("fences", func() {
 		got := &runtimev1alpha1.Fence{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
 		Expect(got.Status.Enforcers).To(ConsistOf(
-			runtimev1alpha1.FenceEnforcerStatus{Name: "evpn", Phase: runtimev1alpha1.FenceEnforcerEnforced, Message: "Enforced"},
-			runtimev1alpha1.FenceEnforcerStatus{Name: "volumepool/vpool-a", Phase: runtimev1alpha1.FenceEnforcerEnforced, Message: "Enforced"},
+			runtimev1alpha1.FenceEnforcerStatus{Name: "evpn", Phase: runtimev1alpha1.FenceEnforcerEnforced, Message: "Enforced", ObservedGeneration: 1},
+			runtimev1alpha1.FenceEnforcerStatus{Name: "volumepool/vpool-a", Phase: runtimev1alpha1.FenceEnforcerEnforced, Message: "Enforced", ObservedGeneration: 1},
 		))
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, runtimev1alpha1.ConditionComplete)).To(BeTrue())
 		Expect(got.Spec.Enforcers).To(HaveLen(2), "a status apply keeps the spec")
@@ -131,7 +132,7 @@ var _ = Describe("fences", func() {
 	It("refuses Complete until every enforcer it names reports Enforced, and keeps it so", func() {
 		report := func(enforcer string, phase runtimev1alpha1.FenceEnforcerPhase) error {
 			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
-				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase))))
+				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithMessage(string(phase)).WithObservedGeneration(1)))
 			return provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)
 		}
 		complete := func() error {
@@ -159,6 +160,70 @@ var _ = Describe("fences", func() {
 		got := &runtimev1alpha1.Fence{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), got)).To(Succeed())
 		Expect(runtimev1alpha1.EnforcerStatus(got, runtimev1alpha1.VolumePoolEnforcer("vpool-a")).Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
+	})
+
+	It("counts what an enforcer says for the spec it read, and takes nothing back once Complete, also while it is deleted", func() {
+		pool := runtimev1alpha1.VolumePoolEnforcer("vpool-a")
+		report := func(enforcer string, phase runtimev1alpha1.FenceEnforcerPhase, observed int64) error {
+			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
+				WithEnforcers(runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(phase).WithObservedGeneration(observed)))
+			return provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)
+		}
+		complete := func(message string) error {
+			obj := runtimeac.Fence(fence.Name, ns.Name).WithUID(fence.UID).WithStatus(runtimeac.FenceStatus().
+				WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).
+					WithReason(runtimev1alpha1.ReasonEnforced).WithMessage(message).WithLastTransitionTime(metav1.Now())))
+			return k8sClient.Status().Apply(ctx, obj, client.FieldOwner("test-lifecycle"), client.ForceOwnership)
+		}
+		update := func(change func(*runtimev1alpha1.Fence)) (*runtimev1alpha1.Fence, error) {
+			f := &runtimev1alpha1.Fence{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), f)).To(Succeed())
+			change(f)
+			return f, k8sClient.Update(ctx, f)
+		}
+		invalid := Satisfy(apierrors.IsInvalid)
+		enforced, failed := runtimev1alpha1.FenceEnforcerEnforced, runtimev1alpha1.FenceEnforcerFailed
+
+		Expect(fence.Generation).To(Equal(int64(1)))
+		Expect(report("evpn", enforced, 2)).To(invalid, "of a spec that is not there")
+		Expect(report("evpn", enforced, 1)).To(Succeed())
+
+		By("the Fence growing")
+		f, err := update(func(f *runtimev1alpha1.Fence) { f.Labels = map[string]string{"x": "y"} })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(f.Generation).To(Equal(int64(1)), "a label is not the spec")
+		f, err = update(func(f *runtimev1alpha1.Fence) { f.Spec.HostExclusionRequired = true })
+		Expect(err).NotTo(HaveOccurred())
+		Expect(f.Generation).To(Equal(int64(2)))
+
+		By("a pass that read the Fence before that, and reports only now")
+		Expect(report(pool, enforced, 1)).To(Succeed())
+		Expect(complete("early")).To(invalid, "both entries are about the older spec")
+
+		By("two passes that overlap: the older one reports last")
+		Expect(report("evpn", failed, 2)).To(Succeed())
+		Expect(report("evpn", enforced, 1)).To(invalid)
+		Expect(report("evpn", enforced, 2)).To(Succeed())
+		Expect(complete("early")).To(invalid, "one entry is about the older spec")
+		Expect(report(pool, enforced, 2)).To(Succeed())
+		Expect(complete("done")).To(Succeed())
+
+		By("growing once it is Complete")
+		_, err = update(func(f *runtimev1alpha1.Fence) { f.Spec.CellLost = true })
+		Expect(err).To(invalid)
+
+		By("a deletion, which raises the number too")
+		_, err = update(func(f *runtimev1alpha1.Fence) { controllerutil.AddFinalizer(f, "test.ectobase.dev/hold") })
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, err := update(func(f *runtimev1alpha1.Fence) { controllerutil.RemoveFinalizer(f, "test.ectobase.dev/hold") })
+			Expect(err).NotTo(HaveOccurred())
+		})
+		Expect(k8sClient.Delete(ctx, fence)).To(Succeed())
+		Expect(complete("later")).To(Succeed(), "a status write on a Complete Fence judges the entries no more")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fence), f)).To(Succeed())
+		Expect(f.Generation).To(Equal(int64(3)))
+		Expect(meta.FindStatusCondition(f.Status.Conditions, runtimev1alpha1.ConditionComplete)).To(HaveField("Message", "later"))
 	})
 
 	It("refuses a Fence not named after the epoch it fences", func() {

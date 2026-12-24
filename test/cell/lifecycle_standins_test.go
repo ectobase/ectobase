@@ -704,8 +704,8 @@ func (m *labMachine) waitsForExclusion(ctx context.Context, c client.Client, f *
 		return
 	}
 	err := writeStatus(ctx, m.delegated, c, f, func(f *runtimev1alpha1.Fence) {
-		f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: enforcer, Phase: runtimev1alpha1.FenceEnforcerFailed,
-			Message: "the lost host may still write: annotate this Fence " + runtimev1alpha1.AnnotationHostExclusionConfirmed + "=<your evidence>"})
+		testenv.SetEnforcement(f, enforcer, runtimev1alpha1.FenceEnforcerFailed,
+			"the lost host may still write: annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")
 	})
 	Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
 }

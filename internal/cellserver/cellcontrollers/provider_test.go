@@ -78,6 +78,10 @@ func TestProviderFences(t *testing.T) {
 	entry := func(name string, phase runtimeapi.FenceEnforcerPhase) runtimeapi.FenceEnforcerStatus {
 		return runtimeapi.FenceEnforcerStatus{Name: name, Phase: phase}
 	}
+	at := func(generation int64, e runtimeapi.FenceEnforcerStatus) runtimeapi.FenceEnforcerStatus {
+		e.ObservedGeneration = generation
+		return e
+	}
 	reported := func(es ...runtimeapi.FenceEnforcerStatus) *runtimeapi.Fence {
 		return with(cellFence(), func(f *runtimeapi.Fence) { f.Status.Enforcers = es })
 	}
@@ -88,6 +92,7 @@ func TestProviderFences(t *testing.T) {
 		{"it reports beside another", update(poolProvider, "status", reported(entry(pool, failed), entry(plugin, enforced)), reported(entry(plugin, enforced))), true},
 		{"it enforces after a failure", update(pluginProvider, "status", reported(entry(plugin, enforced)), reported(entry(plugin, failed))), true},
 		{"it fails after it enforced", update(poolProvider, "status", reported(entry(pool, failed)), reported(entry(pool, enforced))), false},
+		{"it fails for a later spec after it enforced", update(poolProvider, "status", reported(at(2, entry(pool, failed))), reported(at(1, entry(pool, enforced)))), true},
 		{"it withdraws what it enforced", update(poolProvider, "status", reported(), reported(entry(pool, enforced))), false},
 		{"it reports for another", update(poolProvider, "status", reported(entry(plugin, enforced)), cellFence()), false},
 		{"it changes another's entry beside its own", update(poolProvider, "status", reported(entry(pool, enforced), entry(plugin, enforced)), reported(entry(plugin, failed))), false},

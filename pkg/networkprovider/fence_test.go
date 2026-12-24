@@ -454,6 +454,27 @@ var _ = Describe("fences", func() {
 		}
 	})
 
+	It("never fences again for a Complete Fence that is deleted, and unfences it once it is gone", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		f := newFence(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
+		enforced(f, b.plugin)
+		complete(f)
+		calls := b.calls.count(fenceCall)
+
+		Expect(central.Delete(ctx, f)).To(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(entryOf(g, f, b.plugin).ObservedGeneration).To(BeNumerically("<", f.Generation), "the deletion raised the number")
+			g.Expect(b.calls.count(fenceCall)).To(Equal(calls))
+			g.Expect(b.calls.count(unfenceCall)).To(BeZero())
+		}).WithTimeout(3 * time.Second).Should(Succeed())
+
+		letGo(f)
+		Eventually(func() []string { return unfencedInterfaces(b, "m-web") }).Should(ContainElements("eth0", "eth1"))
+		Consistently(func() int { return b.calls.count(fenceCall) }).WithTimeout(2 * time.Second).Should(Equal(calls))
+	})
+
 	It("never lets an Unfence lift a Fence of the same Machine that arrives while it runs", func() {
 		b := newBackend()
 		ns := newNamespace()

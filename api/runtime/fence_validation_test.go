@@ -8,11 +8,12 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
 )
 
 func validFence() *Fence {
 	return &Fence{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1", Generation: 1},
 		Spec: FenceSpec{
 			MachineRef: MachineReference{Name: "web", UID: "m-uid"},
 			Epoch:      1,
@@ -22,8 +23,8 @@ func validFence() *Fence {
 			Enforcers:  []string{"evpn", "volumepool/vpool-a"},
 		},
 		Status: FenceStatus{Enforcers: []FenceEnforcerStatus{
-			{Name: "evpn", Phase: FenceEnforcerEnforced},
-			{Name: "volumepool/vpool-a", Phase: FenceEnforcerFailed, Message: "backend down"},
+			{Name: "evpn", Phase: FenceEnforcerEnforced, ObservedGeneration: 1},
+			{Name: "volumepool/vpool-a", Phase: FenceEnforcerFailed, Message: "backend down", ObservedGeneration: 1},
 		}},
 	}
 }
@@ -288,7 +289,7 @@ func TestValidateFence(t *testing.T) {
 			f := validFence()
 			tt.mutate(f)
 			old := validFence()
-			old.Spec = f.Spec // an update that keeps the spec checks the same fields
+			old.Spec, old.Status.Enforcers = f.Spec, nil // an update that keeps the spec checks the same fields
 			checkValidation(t, f.Validate(context.Background()), f.ValidateUpdate(context.Background(), old), tt.wantErr)
 		})
 	}
@@ -363,7 +364,7 @@ func TestValidateFenceComplete(t *testing.T) {
 		{
 			name:    "complete while an enforcer failed",
 			mutate:  func(f *Fence) { f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)} },
-			wantErr: "status.conditions[0]: Invalid value",
+			wantErr: "status.conditions: Invalid value",
 		},
 		{
 			name: "complete while an enforcer has not reported",
@@ -371,7 +372,7 @@ func TestValidateFenceComplete(t *testing.T) {
 				f.Status.Enforcers = f.Status.Enforcers[:1]
 				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
 			},
-			wantErr: "status.conditions[0]: Invalid value",
+			wantErr: "status.conditions: Invalid value",
 		},
 		{
 			name: "complete on an entry of an enforcer the Fence does not name",
@@ -380,7 +381,23 @@ func TestValidateFenceComplete(t *testing.T) {
 				f.Status.Enforcers[1].Phase = FenceEnforcerEnforced
 				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
 			},
-			wantErr: "status.conditions[0]: Invalid value",
+			wantErr: "status.conditions: Invalid value",
+		},
+		{
+			name: "complete on an entry about an older spec",
+			mutate: func(f *Fence) {
+				f.Generation, f.Status.Enforcers[1].Phase, f.Status.Enforcers[1].ObservedGeneration = 2, FenceEnforcerEnforced, 2
+				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
+			},
+			wantErr: "status.conditions: Invalid value",
+		},
+		{
+			name: "complete on an entry without a number",
+			mutate: func(f *Fence) {
+				f.Generation, f.Status.Enforcers = 0, []FenceEnforcerStatus{{Name: "evpn", Phase: FenceEnforcerEnforced}, {Name: "volumepool/vpool-a", Phase: FenceEnforcerEnforced}}
+				f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
+			},
+			wantErr: "status.conditions: Invalid value",
 		},
 		{
 			name: "complete with nothing to enforce",
@@ -395,8 +412,80 @@ func TestValidateFenceComplete(t *testing.T) {
 			f := validFence()
 			tt.mutate(f)
 			old := validFence()
-			old.Spec = f.Spec
+			old.Spec, old.Status.Enforcers = f.Spec, nil
 			checkValidation(t, f.Validate(context.Background()), f.ValidateUpdate(context.Background(), old), tt.wantErr)
+		})
+	}
+}
+
+// TestValidateFenceKeepsWhatWasSaid: an entry moves forward only, by the number of the
+// spec it is about, and a Complete Fence is over: its spec takes nothing more, and
+// Complete stays although a deletion raised the number past the entries'.
+func TestValidateFenceKeepsWhatWasSaid(t *testing.T) {
+	entry := func(phase FenceEnforcerPhase, observed int64) FenceEnforcerStatus {
+		return FenceEnforcerStatus{Name: "evpn", Phase: phase, ObservedGeneration: observed}
+	}
+	enforced, failed := FenceEnforcerEnforced, FenceEnforcerFailed
+	at := func(generation int64, done bool, entries ...FenceEnforcerStatus) *Fence {
+		f := validFence()
+		f.Generation, f.Status.Enforcers = generation, entries
+		f.Spec.Volumes, f.Spec.Enforcers = nil, []string{"evpn"}
+		if done {
+			f.Status.Conditions = []metav1.Condition{complete(metav1.ConditionTrue)}
+		}
+		return f
+	}
+	grown := func(f *Fence) *Fence {
+		f.Spec.HostExclusionRequired = true
+		return f
+	}
+	for name, tc := range map[string]struct {
+		old, cur *Fence
+		wantErr  string
+	}{
+		"enforced after a failure":                     {old: at(1, false, entry(failed, 1)), cur: at(1, false, entry(enforced, 1))},
+		"a failure after enforced":                     {old: at(1, false, entry(enforced, 1)), cur: at(1, false, entry(failed, 1)), wantErr: "status.enforcers[0]: Forbidden"},
+		"a failure for the next spec":                  {old: at(2, false, entry(enforced, 1)), cur: at(2, false, entry(failed, 2))},
+		"a late answer about the older spec":           {old: at(2, false, entry(failed, 2)), cur: at(2, false, entry(enforced, 1)), wantErr: "status.enforcers[0]: Forbidden"},
+		"an answer about the older spec, first":        {old: at(2, false), cur: at(2, false, entry(enforced, 1))},
+		"an answer about a spec that is not there":     {old: at(1, false), cur: at(1, false, entry(enforced, 2)), wantErr: "status.enforcers[0].observedGeneration: Invalid"},
+		"an entry taken away":                          {old: at(1, false, entry(failed, 1)), cur: at(1, false), wantErr: "status.enforcers: Forbidden"},
+		"complete":                                     {old: at(1, false, entry(enforced, 1)), cur: at(1, true, entry(enforced, 1))},
+		"complete by an older number":                  {old: at(2, false, entry(enforced, 1)), cur: at(2, true, entry(enforced, 1)), wantErr: "status.conditions: Invalid"},
+		"complete, and its deletion raised the number": {old: at(2, true, entry(enforced, 1)), cur: at(2, true, entry(enforced, 1))},
+		"complete no more":                             {old: at(1, true, entry(enforced, 1)), cur: at(1, false, entry(enforced, 1)), wantErr: "status.conditions: Forbidden"},
+		"complete, and it grows":                       {old: at(1, true, entry(enforced, 1)), cur: grown(at(2, true, entry(enforced, 1))), wantErr: "spec: Forbidden"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			errs := tc.cur.ValidateUpdate(context.Background(), tc.old)
+			checkValidation(t, errs, errs, tc.wantErr)
+		})
+	}
+}
+
+// TestFenceSpecChanged: an enforcer's entry counts only for the spec it was made for,
+// which holds only if whatever may be added to a Fence raises its metadata.generation.
+func TestFenceSpecChanged(t *testing.T) {
+	// The API server asks for it by this signature (apiserver-kit's GenerationTracker).
+	var _ interface{ SpecChanged(kruntime.Object) bool } = &Fence{}
+	for name, tc := range map[string]struct {
+		change func(*Fence)
+		want   bool
+	}{
+		"a further lost host": {func(f *Fence) {
+			f.Spec.LostHosts = append(f.Spec.LostHosts, HostReference{Name: "h9", UID: "h9-uid", Generation: "x9"})
+		}, true},
+		"the host's exclusion required": {func(f *Fence) { f.Spec.HostExclusionRequired = !f.Spec.HostExclusionRequired }, true},
+		"the whole cell lost":           {func(f *Fence) { f.Spec.CellLost = !f.Spec.CellLost }, true},
+		"its status":                    {func(f *Fence) { f.Status.Enforcers = nil }, false},
+		"its metadata":                  {func(f *Fence) { f.Annotations = map[string]string{"a": "b"} }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := validFence()
+			tc.change(f)
+			if got := f.SpecChanged(validFence()); got != tc.want {
+				t.Errorf("SpecChanged = %v, want %v", got, tc.want)
+			}
 		})
 	}
 }

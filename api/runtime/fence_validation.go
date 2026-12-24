@@ -32,18 +32,35 @@ const fenceAnnotationExclusion = "runtime.ectobase.dev/host-exclusion-confirmed"
 
 // Validate implements apiserver-kit's Validater (create).
 func (o *Fence) Validate(_ context.Context) field.ErrorList {
-	return validateFence(o)
+	return append(validateFence(o), validateFenceComplete(o)...)
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
 // status update). A Fence's spec is immutable: enforcers act on what it
 // said when it was created, and a Fence that could be widened afterwards
 // could fence an epoch that is still in use. Only the lost hosts it names may
-// become more, and their exclusion required: that widens no epoch.
+// become more, and their exclusion required: that widens no epoch, and is over once
+// the Fence is Complete. Complete is judged when it is set, and stays: the entries it
+// was judged by may be about an older number by then, as a deletion raises
+// metadata.generation too.
 func (o *Fence) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateFence(o)
 	prev, ok := old.(*Fence)
 	if !ok {
+		return errs
+	}
+	errs = append(errs, validateFenceEntries(o, prev)...)
+	complete := fenceComplete(prev)
+	switch {
+	case !complete:
+		errs = append(errs, validateFenceComplete(o)...)
+	case !fenceComplete(o):
+		errs = append(errs, field.Forbidden(field.NewPath("status", "conditions"), "a Complete Fence stays Complete"))
+	}
+	if complete {
+		if !apiequality.Semantic.DeepEqual(o.Spec, prev.Spec) {
+			errs = append(errs, field.Forbidden(field.NewPath("spec"), "a Complete Fence's spec is immutable: nobody enforces it again"))
+		}
 		return errs
 	}
 	spec := *o.Spec.DeepCopy()
@@ -185,7 +202,7 @@ func validateFence(f *Fence) field.ErrorList {
 			errs = append(errs, field.Invalid(p.Child("pool"), v.Pool, "spec.enforcers must name its enforcer, "+volumePoolEnforcerPrefix+v.Pool))
 		}
 	}
-	reported, enforced := sets.New[string](), sets.New[string]()
+	reported := sets.New[string]()
 	for i, e := range f.Status.Enforcers {
 		p := field.NewPath("status", "enforcers").Index(i)
 		switch {
@@ -199,25 +216,60 @@ func validateFence(f *Fence) field.ErrorList {
 			}
 		}
 		reported.Insert(e.Name)
-		if e.Phase == FenceEnforcerEnforced {
-			enforced.Insert(e.Name)
-		}
 		switch e.Phase {
 		case FenceEnforcerEnforced, FenceEnforcerFailed:
 		default:
 			errs = append(errs, field.NotSupported(p.Child("phase"), e.Phase,
 				[]FenceEnforcerPhase{FenceEnforcerEnforced, FenceEnforcerFailed}))
 		}
-	}
-	// Complete stands in for every enforcer's confirmation: it may be True
-	// only once each enforcer the Fence names reports Enforced.
-	for i, c := range f.Status.Conditions {
-		if c.Type != fenceConditionComplete || c.Status != metav1.ConditionTrue {
-			continue
+		if e.ObservedGeneration < 0 || e.ObservedGeneration > f.Generation {
+			errs = append(errs, field.Invalid(p.Child("observedGeneration"), e.ObservedGeneration, fmt.Sprintf("must be a metadata.generation that the Fence had, at most %d", f.Generation)))
 		}
-		if missing := sets.New(f.Spec.Enforcers...).Difference(enforced); missing.Len() > 0 {
-			errs = append(errs, field.Invalid(field.NewPath("status", "conditions").Index(i), c.Status,
-				fmt.Sprintf("a Fence is Complete only once every enforcer reports Enforced; not yet: %s", strings.Join(sets.List(missing), ", "))))
+	}
+	return errs
+}
+
+func fenceComplete(f *Fence) bool {
+	return slices.ContainsFunc(f.Status.Conditions, func(c metav1.Condition) bool {
+		return c.Type == fenceConditionComplete && c.Status == metav1.ConditionTrue
+	})
+}
+
+// validateFenceComplete: Complete stands in for every enforcer's confirmation. It may
+// be set only once each enforcer that the Fence names reports that it enforced the
+// present spec.
+func validateFenceComplete(f *Fence) field.ErrorList {
+	if !fenceComplete(f) {
+		return nil
+	}
+	missing := sets.New(f.Spec.Enforcers...)
+	for _, e := range f.Status.Enforcers {
+		if e.Phase == FenceEnforcerEnforced && EntryCounts(e.ObservedGeneration, f.Generation) {
+			missing.Delete(e.Name)
+		}
+	}
+	if missing.Len() == 0 {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(field.NewPath("status", "conditions"), fenceConditionComplete,
+		fmt.Sprintf("a Fence is Complete only once every enforcer reports Enforced for metadata.generation %d; not yet: %s", f.Generation, strings.Join(sets.List(missing), ", ")))}
+}
+
+// validateFenceEntries: of two overlapping passes of an enforcer, also in two
+// processes, the one that read the older spec says nothing after the other did, and
+// what was enforced for a spec stays so.
+func validateFenceEntries(f, old *Fence) field.ErrorList {
+	var errs field.ErrorList
+	p := field.NewPath("status", "enforcers")
+	for _, was := range old.Status.Enforcers {
+		i := slices.IndexFunc(f.Status.Enforcers, func(e FenceEnforcerStatus) bool { return e.Name == was.Name })
+		switch {
+		case i < 0:
+			errs = append(errs, field.Forbidden(p, "the entry of "+was.Name+" stays"))
+		case f.Status.Enforcers[i].ObservedGeneration < was.ObservedGeneration:
+			errs = append(errs, field.Forbidden(p.Index(i), fmt.Sprintf("%s reported for metadata.generation %d already", was.Name, was.ObservedGeneration)))
+		case f.Status.Enforcers[i].ObservedGeneration == was.ObservedGeneration && was.Phase == FenceEnforcerEnforced && f.Status.Enforcers[i].Phase != FenceEnforcerEnforced:
+			errs = append(errs, field.Forbidden(p.Index(i), fmt.Sprintf("%s reported Enforced for metadata.generation %d: that stays", was.Name, was.ObservedGeneration)))
 		}
 	}
 	return errs

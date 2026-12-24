@@ -166,7 +166,7 @@ var _ = Describe("provider identities", func() {
 
 		By("the provider enforces its entry; another provider cannot")
 		entry := fence.DeepCopy()
-		entry.Status.Enforcers = []runtimev1alpha1.FenceEnforcerStatus{{Name: runtimev1alpha1.VolumePoolEnforcer(poolA), Phase: runtimev1alpha1.FenceEnforcerEnforced}}
+		entry.Status.Enforcers = []runtimev1alpha1.FenceEnforcerStatus{{Name: runtimev1alpha1.VolumePoolEnforcer(poolA), Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: entry.Generation}}
 		Expect(apierrors.IsForbidden(asB.Status().Update(ctx, entry.DeepCopy()))).To(BeTrue(), "B writes A's Fence entry")
 		Expect(asA.Status().Update(ctx, entry)).To(Succeed())
 

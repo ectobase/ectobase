@@ -52,6 +52,8 @@ type Network struct {
 	// held are the Fences held unenforced, by name, each with the channel
 	// releasing it.
 	held map[client.ObjectKey]chan struct{}
+	// waiting counts the Fence calls that wait on such a channel.
+	waiting map[chan struct{}]int
 	// fenced are the Fence calls the backend accepted, in order.
 	fenced []*networkruntimev1alpha1.FenceRequest
 	// stalled holds every AssessHosts call, deadline or not, until closed;
@@ -68,7 +70,7 @@ type Network struct {
 // The networkprovider's finalizer holds every placed NetworkAttachment until
 // it withdrew it, so a suite that deletes placed grants needs it running.
 func Start(c client.Client, cfg *rest.Config, plugin string, setUp ...func(*fake.NetworkRuntime)) *Network {
-	n := &Network{Plugin: plugin, Backend: fake.NewNetworkRuntime(), c: c, hooks: &hooks{plugin: plugin}, held: map[client.ObjectKey]chan struct{}{}}
+	n := &Network{Plugin: plugin, Backend: fake.NewNetworkRuntime(), c: c, hooks: &hooks{plugin: plugin}, held: map[client.ObjectKey]chan struct{}{}, waiting: map[chan struct{}]int{}}
 	for _, set := range setUp {
 		set(n.Backend)
 	}
@@ -156,6 +158,13 @@ func (n *Network) ReleaseFence(key client.ObjectKey) {
 	}
 }
 
+// Holds reports whether a Fence call waits for ReleaseFence of the Fence named key.
+func (n *Network) Holds(key client.ObjectKey) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.waiting[n.held[key]] > 0
+}
+
 // StallAssessments makes the backend's AssessHosts calls hang until
 // ResumeAssessments, whatever their deadline: the networkprovider keeps
 // running, and never learns that its assessments do not.
@@ -219,6 +228,12 @@ func (n *Network) holdFor(ctx context.Context, machine string) chan struct{} {
 	return nil
 }
 
+func (n *Network) wait(release chan struct{}, d int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.waiting[release] += d
+}
+
 // holdingConn makes the Fence calls of held Fences and stalled AssessHosts
 // calls wait, and records the Fence calls the backend accepted.
 type holdingConn struct {
@@ -230,9 +245,12 @@ func (h *holdingConn) Invoke(ctx context.Context, method string, args, reply any
 	fence, ok := args.(*networkruntimev1alpha1.FenceRequest)
 	if ok {
 		if release := h.n.holdFor(ctx, fence.GetSubject().GetMachineId()); release != nil {
+			h.n.wait(release, 1)
 			select {
 			case <-release:
+				h.n.wait(release, -1)
 			case <-ctx.Done():
+				h.n.wait(release, -1)
 				return ctx.Err()
 			}
 		}

@@ -90,8 +90,8 @@ func (l *machineLocks) lock(uid types.UID) func() {
 
 // Reconcile enforces one Fence naming the plugin, or unfences it once it is
 // let go (see LetGo) or deleted. Its entry only moves forward: once it is
-// Enforced, the Fence is only looked at to unfence it. Every call is bounded
-// by the call timeout; NotFound counts as done, but not for a delegated
+// Enforced for the Fence's present spec, or the Fence is Complete, the Fence is
+// only looked at to unfence it. Every call is bounded by the call timeout; NotFound counts as done, but not for a delegated
 // Machine (see done). A transient error retries with backoff and reports
 // nothing; any other refusal reports Failed with the error, and retries after
 // the resync interval. So does a Fence that covers a grant another
@@ -122,12 +122,14 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !r.eps.Ready() {
 		return ctrl.Result{RequeueAfter: min(endpointsRetry, r.resync)}, nil
 	}
-	if e := runtimev1alpha1.EnforcerStatus(f, r.plugin); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
-		if !LetGo(f) {
-			return res, nil
-		}
+	if LetGo(f) {
 		_, err := r.lift(ctx, f)
 		return res, err
+	}
+	// A Complete Fence is never enforced again, whatever number the entry has: it may
+	// be lifted already.
+	if lifecycle.Complete(f) || runtimev1alpha1.Enforced(f, r.plugin) {
+		return res, nil
 	}
 	if msg := cellconn.WholeInCell(f); r.inCell && msg != "" {
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, msg)
@@ -435,8 +437,8 @@ func (r *fenceReconciler) lift(ctx context.Context, f *runtimev1alpha1.Fence) (i
 	for i := range others {
 		if r.standing(&others[i]) {
 			_, _, err := r.fence(ctx, &others[i])
-			if e := runtimev1alpha1.EnforcerStatus(&others[i], r.plugin); eristatus.Reason(err) == eristatus.ReasonDelegatedRangeNotCovered &&
-				e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
+			if eristatus.Reason(err) == eristatus.ReasonDelegatedRangeNotCovered &&
+				(lifecycle.Complete(&others[i]) || runtimev1alpha1.Enforced(&others[i], r.plugin)) {
 				// A later delegation is active by now; what this Fence cut off
 				// stays cut off (M5 contracts, section 6).
 				continue
@@ -467,11 +469,13 @@ func (r *fenceReconciler) siblings(ctx context.Context, f *runtimev1alpha1.Fence
 
 // report applies the plugin's own entry of f's status, guarded by f's UID,
 // under the plugin's enforcer field manager. It writes nothing when f
-// already shows the entry; a Fence gone is done. Enforced stays: for a
-// delegated Machine another entry is conditional on f as it was read, because
-// a later answer may be about a later delegation (M5 contracts, section 6).
+// already shows the entry; a Fence gone is done. The entry is about f as it was
+// read, which its number says: an entry about an older spec counts for nobody,
+// and the Fence's validation lets it replace no newer one. For a delegated Machine
+// an entry other than Enforced is also conditional on f as it was read, because a
+// later answer may be about a later delegation (M5 contracts, section 6).
 func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, phase runtimev1alpha1.FenceEnforcerPhase, message string) error {
-	if e := runtimev1alpha1.EnforcerStatus(f, r.plugin); e != nil && e.Phase == phase && e.Message == message {
+	if e := runtimev1alpha1.EnforcerStatus(f, r.plugin); e != nil && e.Phase == phase && e.Message == message && e.ObservedGeneration == f.Generation {
 		return nil
 	}
 	obj := runtimeac.Fence(f.Name, f.Namespace).
@@ -479,7 +483,8 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 		WithStatus(runtimeac.FenceStatus().WithEnforcers(runtimeac.FenceEnforcerStatus().
 			WithName(r.plugin).
 			WithPhase(phase).
-			WithMessage(message)))
+			WithMessage(message).
+			WithObservedGeneration(f.Generation)))
 	if f.Spec.AssignmentRef != nil && phase != runtimev1alpha1.FenceEnforcerEnforced {
 		obj.WithResourceVersion(f.ResourceVersion)
 	}

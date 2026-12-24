@@ -176,9 +176,7 @@ func (w *world) recovered(ctx context.Context, m *computev1alpha1.Machine, volum
 		return w.unexpected("the Fence "+name+" waits for the storage provider ("+pool+"), so that epoch 1 can no longer use the volume", errors.New(line(fence)), 0, see)
 	}
 	for _, e := range fence.Spec.Enforcers {
-		if !slices.ContainsFunc(fence.Status.Enforcers, func(s runtimev1alpha1.FenceEnforcerStatus) bool {
-			return s.Name == e && s.Phase == runtimev1alpha1.FenceEnforcerEnforced
-		}) {
+		if !runtimev1alpha1.Enforced(fence, e) {
 			return w.unexpected("the provider "+e+" confirmed the Fence "+name, errors.New(line(fence)), 0, see)
 		}
 	}

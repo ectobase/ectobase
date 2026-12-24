@@ -289,11 +289,11 @@ func (d *Delegates) enforce(ctx context.Context, f *runtimev1alpha1.Fence, pools
 	changed := false
 	for _, name := range f.Spec.Enforcers {
 		mine := slices.Contains(plugins, name) || slices.ContainsFunc(pools, func(p string) bool { return runtimev1alpha1.VolumePoolEnforcer(p) == name })
-		done := slices.ContainsFunc(f.Status.Enforcers, func(e runtimev1alpha1.FenceEnforcerStatus) bool { return e.Name == name })
+		done := meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete) || runtimev1alpha1.Enforcement(f, name) != nil
 		if !mine || done || held(StepFence(name), f) {
 			continue
 		}
-		f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: name, Phase: runtimev1alpha1.FenceEnforcerEnforced})
+		SetEnforcement(f, name, runtimev1alpha1.FenceEnforcerEnforced, "")
 		changed = true
 	}
 	if !changed {
@@ -325,4 +325,15 @@ func ignoreRace(err error) error {
 		return nil
 	}
 	return err
+}
+
+// SetEnforcement has f say in memory what the enforcer name reports about f as it was
+// read.
+func SetEnforcement(f *runtimev1alpha1.Fence, name string, phase runtimev1alpha1.FenceEnforcerPhase, message string) {
+	entry := runtimev1alpha1.FenceEnforcerStatus{Name: name, Phase: phase, Message: message, ObservedGeneration: f.Generation}
+	if e := runtimev1alpha1.EnforcerStatus(f, name); e != nil {
+		*e = entry
+		return
+	}
+	f.Status.Enforcers = append(f.Status.Enforcers, entry)
 }

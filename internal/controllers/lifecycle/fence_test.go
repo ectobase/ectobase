@@ -108,16 +108,19 @@ func TestFenceForAnEpochWithoutGrants(t *testing.T) {
 
 func TestUnenforcedAndComplete(t *testing.T) {
 	f := &runtimev1alpha1.Fence{
-		Spec: runtimev1alpha1.FenceSpec{Enforcers: []string{"evpn", "volumepool/a", "volumepool/b"}},
+		ObjectMeta: metav1.ObjectMeta{Generation: 2},
+		Spec:       runtimev1alpha1.FenceSpec{Enforcers: []string{"evpn", "volumepool/a", "volumepool/b", "volumepool/c", "volumepool/d"}},
 		Status: runtimev1alpha1.FenceStatus{Enforcers: []runtimev1alpha1.FenceEnforcerStatus{
-			{Name: "evpn", Phase: runtimev1alpha1.FenceEnforcerEnforced},
-			{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed, Message: "backend down"},
-			{Name: "stranger", Phase: runtimev1alpha1.FenceEnforcerFailed},
+			{Name: "evpn", Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: 2},
+			{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed, Message: "backend down", ObservedGeneration: 2},
+			{Name: "volumepool/c", Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: 1},
+			{Name: "volumepool/d", Phase: runtimev1alpha1.FenceEnforcerEnforced},
+			{Name: "stranger", Phase: runtimev1alpha1.FenceEnforcerFailed, ObservedGeneration: 2},
 		}},
 	}
 	missing, failed := Unenforced(f)
-	if !reflect.DeepEqual(missing, []string{"volumepool/b"}) {
-		t.Errorf("missing = %v, want [volumepool/b]", missing)
+	if !reflect.DeepEqual(missing, []string{"volumepool/b", "volumepool/c", "volumepool/d"}) {
+		t.Errorf("missing = %v, want volumepool/b, the one that enforced an older spec, and the one that does not say which", missing)
 	}
 	if len(failed) != 1 || failed[0].Name != "volumepool/a" || failed[0].Message != "backend down" {
 		t.Errorf("failed = %+v, want volumepool/a with its message; an enforcer the Fence does not name does not count", failed)
@@ -128,6 +131,9 @@ func TestUnenforcedAndComplete(t *testing.T) {
 	f.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonEnforced}}
 	if !Complete(f) {
 		t.Fatal("a Fence with Complete=True is not complete")
+	}
+	if missing, failed := Unenforced(f); missing != nil || failed != nil {
+		t.Fatalf("a Complete Fence waits for %v, %v", missing, failed)
 	}
 }
 

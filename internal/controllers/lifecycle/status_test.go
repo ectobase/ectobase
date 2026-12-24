@@ -97,9 +97,10 @@ func TestAwaitingOperatorNamesThePolicy(t *testing.T) {
 
 func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 	f := &runtimev1alpha1.Fence{
-		Spec: runtimev1alpha1.FenceSpec{Epoch: 3, Reason: runtimev1alpha1.FenceReasonHostLost, Enforcers: []string{"evpn", "volumepool/a"}},
+		ObjectMeta: metav1.ObjectMeta{Generation: 1},
+		Spec:       runtimev1alpha1.FenceSpec{Epoch: 3, Reason: runtimev1alpha1.FenceReasonHostLost, Enforcers: []string{"evpn", "volumepool/a"}},
 		Status: runtimev1alpha1.FenceStatus{Enforcers: []runtimev1alpha1.FenceEnforcerStatus{
-			{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed, Message: "backend down"},
+			{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed, Message: "backend down", ObservedGeneration: 1},
 		}},
 	}
 	c := Fencing(f)
@@ -122,9 +123,9 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 func TestFencingNamesTheMissingExclusion(t *testing.T) {
 	fence := func(change func(*runtimev1alpha1.Fence)) *runtimev1alpha1.Fence {
 		f := &runtimev1alpha1.Fence{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e3", Generation: 1},
 			Spec:       runtimev1alpha1.FenceSpec{Epoch: 3, Reason: runtimev1alpha1.FenceReasonHostLost, HostExclusionRequired: true, Enforcers: []string{"volumepool/a"}},
-			Status: runtimev1alpha1.FenceStatus{Enforcers: []runtimev1alpha1.FenceEnforcerStatus{{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed,
+			Status: runtimev1alpha1.FenceStatus{Enforcers: []runtimev1alpha1.FenceEnforcerStatus{{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed, ObservedGeneration: 1,
 				Message: "the lost host may still write: annotate this Fence " + runtimev1alpha1.AnnotationHostExclusionConfirmed + "=<your evidence>"}}},
 		}
 		if change != nil {

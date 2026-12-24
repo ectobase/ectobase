@@ -10,10 +10,13 @@ import (
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
@@ -261,6 +264,54 @@ var _ = Describe("fence enforcement", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(entryOf(g, f, mine).Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
 		}).Should(Succeed())
+	})
+
+	It("fences again for a Fence whose spec grew, and never for a Complete one, though its deletion raises the number too", func() {
+		b := newBackend()
+		ns := newNamespace()
+		b.start()
+		vol := available(b, ns)
+		mine := runtimev1alpha1.VolumePoolEnforcer(b.pool)
+		f := newFence(ns, []runtimev1alpha1.FenceVolume{{VolumeUID: vol.UID, UpToEpoch: 2, Pool: b.pool}}, mine)
+		enforcedFor := func(generation int64) {
+			Eventually(func(g Gomega) {
+				e := entryOf(g, f, mine)
+				g.Expect(e).NotTo(BeNil())
+				g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerEnforced))
+				g.Expect(e.ObservedGeneration).To(Equal(generation))
+				g.Expect(f.Generation).To(Equal(generation))
+			}).Should(Succeed())
+		}
+		enforcedFor(1)
+		calls := b.calls.count(fenceCall)
+
+		const hold = "test.ectobase.dev/hold"
+		Eventually(func(g Gomega) {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
+			controllerutil.AddFinalizer(f, hold)
+			f.Spec.LostHosts = append(f.Spec.LostHosts, runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x1"})
+			g.Expect(central.Update(ctx, f)).To(Succeed())
+		}).Should(Succeed())
+		DeferCleanup(func() {
+			Eventually(func(g Gomega) {
+				if err := central.Get(ctx, client.ObjectKeyFromObject(f), f); err == nil && controllerutil.RemoveFinalizer(f, hold) {
+					g.Expect(central.Update(ctx, f)).To(Succeed())
+				}
+			}).Should(Succeed())
+		})
+		enforcedFor(2)
+		Expect(b.calls.count(fenceCall)).To(BeNumerically(">", calls))
+		calls = b.calls.count(fenceCall)
+
+		done := runtimeac.Fence(f.Name, f.Namespace).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithConditions(
+			metav1ac.Condition().WithType(runtimev1alpha1.ConditionComplete).WithStatus(metav1.ConditionTrue).
+				WithReason(runtimev1alpha1.ReasonEnforced).WithMessage("enforced").WithLastTransitionTime(metav1.Now())))
+		Expect(central.Status().Apply(ctx, done, client.FieldOwner("test-lifecycle"), client.ForceOwnership)).To(Succeed())
+		Expect(central.Delete(ctx, f)).To(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(entryOf(g, f, mine).ObservedGeneration).To(BeNumerically("<", f.Generation))
+			g.Expect(b.calls.count(fenceCall)).To(Equal(calls))
+		}).WithTimeout(3 * time.Second).Should(Succeed())
 	})
 
 	It("counts a volume its backend does not have as fenced", func() {

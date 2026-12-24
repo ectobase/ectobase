@@ -115,6 +115,16 @@ type FenceEnforcerStatus struct {
 	Name    string
 	Phase   FenceEnforcerPhase
 	Message string
+	// ObservedGeneration is the metadata.generation of the Fence that the enforcer
+	// read and acted on: the number of the Fence's spec, not a host's generation.
+	ObservedGeneration int64
+}
+
+// EntryCounts reports whether an enforcer's entry with observed is about the present
+// spec of a Fence whose metadata.generation is generation. An entry without a number
+// is about none.
+func EntryCounts(observed, generation int64) bool {
+	return observed != 0 && observed == generation
 }
 
 // +genclient

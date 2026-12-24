@@ -21,7 +21,7 @@ func TestEnforcedStays(t *testing.T) {
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	stored := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e5", UID: "f"},
+	stored := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e5", UID: "f", Generation: 1},
 		Spec: runtimev1alpha1.FenceSpec{AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: "a"}, DelegatedUpToEpoch: 1005}}
 	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).WithStatusSubresource(stored).Build()
 	name := "evpn"

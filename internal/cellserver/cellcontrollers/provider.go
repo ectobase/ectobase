@@ -122,9 +122,9 @@ func providerGrant(id policy.Provider, a admission.Attributes, old, cur metav1.O
 	return ownership("a provider", old, cur, []fieldpath.Path{fieldallow.FinalizerPath(finalizer)})
 }
 
-// providerFence: its own entry, once, on a cell's Fence that names it.
-// Enforced is a statement about its backend that a later answer does not
-// take back (M5 contracts, section 6).
+// providerFence: its own entry on a cell's Fence that names it. Enforced is a
+// statement about its backend that a later answer for the same spec does not take
+// back (M5 contracts, section 6; the Fence's validation).
 func providerFence(id policy.Provider, a admission.Attributes, cur *runtimeapi.Fence) error {
 	name := id.Enforcer()
 	old, ok := a.GetOldObject().(*runtimeapi.Fence)
@@ -136,7 +136,8 @@ func providerFence(id policy.Provider, a admission.Attributes, cur *runtimeapi.F
 	}
 	before, others := enforcerEntry(old.Status.Enforcers, name)
 	after, kept := enforcerEntry(cur.Status.Enforcers, name)
-	if len(before) == 1 && before[0].Phase == runtimeapi.FenceEnforcerEnforced && (len(after) != 1 || after[0].Phase != runtimeapi.FenceEnforcerEnforced) {
+	if len(before) == 1 && before[0].Phase == runtimeapi.FenceEnforcerEnforced && (len(after) != 1 ||
+		after[0].Phase != runtimeapi.FenceEnforcerEnforced && after[0].ObservedGeneration <= before[0].ObservedGeneration) {
 		return fmt.Errorf("%s reported Enforced: that stays", name)
 	}
 	if !apiequality.Semantic.DeepEqual(others, kept) {

@@ -3545,6 +3545,13 @@ func schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref common.Referen
 							Format: "",
 						},
 					},
+					"observedGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ObservedGeneration is the metadata.generation of the Fence that the enforcer read and made its calls from: the number of the Fence's spec, not the generation of a host. A Fence that takes a further lost host gets another number, and an entry with an older one no longer counts: the enforcer acts again. An entry never goes back to an older number.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 				},
 				Required: []string{"name", "phase"},
 			},

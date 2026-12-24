@@ -107,6 +107,13 @@ func (o *VolumeAttachment) SpecChanged(old kruntime.Object) bool {
 	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
 }
 
+// SpecChanged opts Fence into generation tracking, so an enforcer's entry tells which
+// spec it acted on.
+func (o *Fence) SpecChanged(old kruntime.Object) bool {
+	p, ok := old.(*Fence)
+	return !ok || !apiequality.Semantic.DeepEqual(o.Spec, p.Spec)
+}
+
 func (o *Fence) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
 func (o *Fence) NamespaceScoped() bool             { return true }
 func (o *Fence) New() kruntime.Object              { return &Fence{} }

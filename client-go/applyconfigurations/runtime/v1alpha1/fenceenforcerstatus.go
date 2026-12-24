@@ -17,6 +17,12 @@ type FenceEnforcerStatusApplyConfiguration struct {
 	Name    *string                             `json:"name,omitempty"`
 	Phase   *runtimev1alpha1.FenceEnforcerPhase `json:"phase,omitempty"`
 	Message *string                             `json:"message,omitempty"`
+	// ObservedGeneration is the metadata.generation of the Fence that the enforcer
+	// read and made its calls from: the number of the Fence's spec, not the
+	// generation of a host. A Fence that takes a further lost host gets another
+	// number, and an entry with an older one no longer counts: the enforcer acts
+	// again. An entry never goes back to an older number.
+	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
 }
 
 // FenceEnforcerStatusApplyConfiguration constructs a declarative configuration of the FenceEnforcerStatus type for use with
@@ -46,5 +52,13 @@ func (b *FenceEnforcerStatusApplyConfiguration) WithPhase(value runtimev1alpha1.
 // If called multiple times, the Message field is set to the value of the last call.
 func (b *FenceEnforcerStatusApplyConfiguration) WithMessage(value string) *FenceEnforcerStatusApplyConfiguration {
 	b.Message = &value
+	return b
+}
+
+// WithObservedGeneration sets the ObservedGeneration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ObservedGeneration field is set to the value of the last call.
+func (b *FenceEnforcerStatusApplyConfiguration) WithObservedGeneration(value int64) *FenceEnforcerStatusApplyConfiguration {
+	b.ObservedGeneration = &value
 	return b
 }

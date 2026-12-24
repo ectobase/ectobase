@@ -175,6 +175,13 @@ type FenceEnforcerStatus struct {
 	Phase FenceEnforcerPhase `json:"phase"`
 	// +optional
 	Message string `json:"message,omitempty"`
+	// ObservedGeneration is the metadata.generation of the Fence that the enforcer
+	// read and made its calls from: the number of the Fence's spec, not the
+	// generation of a host. A Fence that takes a further lost host gets another
+	// number, and an entry with an older one no longer counts: the enforcer acts
+	// again. An entry never goes back to an older number.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // +genclient

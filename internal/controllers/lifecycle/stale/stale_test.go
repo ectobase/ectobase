@@ -303,7 +303,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		f := &runtimev1alpha1.Fence{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
 		obj := runtimeac.Fence(f.Name, ns.Name).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
-			runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test")))
+			runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test").WithObservedGeneration(f.Generation)))
 		Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
 	}
 

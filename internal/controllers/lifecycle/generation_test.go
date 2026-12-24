@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -71,6 +72,30 @@ var _ = Describe("a lost host's generation", func() {
 	}
 	lost := func(n int) runtimev1alpha1.HostReference {
 		return runtimev1alpha1.HostReference{Name: host(n), UID: types.UID("uid-" + host(n)), Generation: "x"}
+	}
+	// exclusionOpen: the enforcer answered for the Fence as it grew, and nobody vouched
+	// for the host yet, so the next epoch waits.
+	exclusionOpen := func(m *computev1alpha1.Machine, enforcer, cause string) {
+		GinkgoHelper()
+		held := func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Generation).To(Equal(int64(2)))
+			g.Expect(runtimev1alpha1.EnforcerStatus(f, enforcer)).To(HaveValue(And(
+				HaveField("Phase", runtimev1alpha1.FenceEnforcerFailed), HaveField("ObservedGeneration", int64(2)),
+				HaveField("Message", ContainSubstring(cause)))))
+			g.Expect(meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete)).To(BeFalse())
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}
+		Eventually(held).Should(Succeed())
+		Consistently(held).WithTimeout(2 * time.Second).Should(Succeed())
+	}
+	vouch := func() {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			metav1.SetMetaDataAnnotation(&f.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off")
+			g.Expect(k8sClient.Update(ctx, f)).To(Succeed())
+		}).Should(Succeed())
 	}
 	nothingOrdered := func(m *computev1alpha1.Machine) {
 		GinkgoHelper()
@@ -176,7 +201,7 @@ var _ = Describe("a lost host's generation", func() {
 		}),
 	)
 
-	It("is named by a Fence that stands already, once it is lost and over", func() {
+	It("is named by a Fence that stands already, once it is lost and over, and what an enforcer did before does not count", func() {
 		network.HoldFence(key("web.e1"))
 		m := newMachine("small")
 		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
@@ -185,6 +210,7 @@ var _ = Describe("a lost host's generation", func() {
 			g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(BeEmpty(), "the host is alive")
 			g.Expect(order(g, "web.e1")).To(BeEmpty())
 		}).Should(Succeed())
+		Eventually(func() bool { return network.Holds(key("web.e1")) }).Should(BeTrue(), "the call for the Fence as it is before the loss is under way")
 		By("the host's loss before the network provider could fence it")
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) {
@@ -193,6 +219,15 @@ var _ = Describe("a lost host's generation", func() {
 			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(1)))
 		}).Should(Succeed())
 		network.ReleaseFence(key("web.e1"))
+		exclusionOpen(m, network.Plugin, "names no address")
+		calls := 0
+		for _, r := range network.Fenced() {
+			if r.GetSubject().GetMachineId() == string(m.UID) {
+				calls++
+			}
+		}
+		Expect(calls).To(BeNumerically(">=", 2), "the held call was answered, for the older spec, and the network was asked again")
+		vouch()
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 	})
 
@@ -221,21 +256,8 @@ var _ = Describe("a lost host's generation", func() {
 				g.Expect(f.Spec.HostAddresses).To(BeEmpty())
 			}).Should(Succeed())
 			backend.FailCall("Fence", "", nil)
-			held := func(g Gomega) {
-				e := runtimev1alpha1.EnforcerStatus(fenceOf(g, "web.e1"), class)
-				g.Expect(e).NotTo(BeNil())
-				g.Expect(e.Phase).To(Equal(runtimev1alpha1.FenceEnforcerFailed))
-				g.Expect(e.Message).To(ContainSubstring(cause))
-				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-			}
-			Eventually(held).Should(Succeed())
-			Consistently(held).WithTimeout(2 * time.Second).Should(Succeed())
-
-			Eventually(func(g Gomega) {
-				f := fenceOf(g, "web.e1")
-				metav1.SetMetaDataAnnotation(&f.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off")
-				g.Expect(k8sClient.Update(ctx, f)).To(Succeed())
-			}).Should(Succeed())
+			exclusionOpen(m, class, cause)
+			vouch()
 			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 		},
 		Entry("as the backend has another generation on record", func() *testnetwork.Network { return byName }, "missed it"),

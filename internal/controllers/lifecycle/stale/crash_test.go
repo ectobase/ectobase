@@ -249,7 +249,7 @@ func (w *world) play(ctx context.Context) {
 	if f := w.fence(ctx); f != nil {
 		for _, enforcer := range f.Spec.Enforcers {
 			obj := runtimeac.Fence(f.Name, w.ns).WithUID(f.UID).WithStatus(runtimeac.FenceStatus().WithEnforcers(
-				runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test")))
+				runtimeac.FenceEnforcerStatus().WithName(enforcer).WithPhase(runtimev1alpha1.FenceEnforcerEnforced).WithMessage("test").WithObservedGeneration(f.Generation)))
 			Expect(provider.Status().Apply(ctx, obj, client.FieldOwner(runtimev1alpha1.FenceEnforcerFieldManager(enforcer)), client.ForceOwnership)).To(Succeed())
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -47,7 +48,8 @@ type fenceReconciler struct {
 }
 
 // Reconcile enforces one Fence. Its entry only moves forward: once it is
-// Enforced, the Fence is left alone. Every call is bounded by the call
+// Enforced for the Fence's present spec, or the Fence is Complete, the Fence is
+// left alone. Every call is bounded by the call
 // timeout; NotFound counts as done (a volume the backend does not have has
 // no holder to cut off). A transient error retries with backoff and reports
 // nothing; any other refusal reports Failed with the error, and retries
@@ -67,7 +69,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !slices.Contains(f.Spec.Enforcers, name) || !cellconn.OursToFence(f, r.inCell) {
 		return ctrl.Result{}, nil
 	}
-	if e := runtimev1alpha1.EnforcerStatus(f, name); e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
+	if meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete) || runtimev1alpha1.Enforced(f, name) {
 		return ctrl.Result{}, nil
 	}
 	if !r.eps.Ready() {
@@ -118,12 +120,14 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // report applies the volumeprovider's own entry of f's status, guarded by f's
 // UID, under its own field manager: an apply removes what its manager owned
 // and left out, and every volumeprovider shares FieldManager. It writes
-// nothing when f already shows the entry; a Fence gone is done. Enforced
-// stays: for a delegated Machine another entry is conditional on f as it was
-// read, because a later answer may be about a later delegation (M5 contracts,
+// nothing when f already shows the entry; a Fence gone is done. The entry is
+// about f as it was read, which its number says: an entry about an older spec
+// counts for nobody, and the Fence's validation lets it replace no newer one. For
+// a delegated Machine an entry other than Enforced is also conditional on f as it
+// was read, because a later answer may be about a later delegation (M5 contracts,
 // section 6).
 func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, name string, phase runtimev1alpha1.FenceEnforcerPhase, message string) error {
-	if e := runtimev1alpha1.EnforcerStatus(f, name); e != nil && e.Phase == phase && e.Message == message {
+	if e := runtimev1alpha1.EnforcerStatus(f, name); e != nil && e.Phase == phase && e.Message == message && e.ObservedGeneration == f.Generation {
 		return nil
 	}
 	obj := runtimeac.Fence(f.Name, f.Namespace).
@@ -131,7 +135,8 @@ func (r *fenceReconciler) report(ctx context.Context, f *runtimev1alpha1.Fence, 
 		WithStatus(runtimeac.FenceStatus().WithEnforcers(runtimeac.FenceEnforcerStatus().
 			WithName(name).
 			WithPhase(phase).
-			WithMessage(message)))
+			WithMessage(message).
+			WithObservedGeneration(f.Generation)))
 	if f.Spec.AssignmentRef != nil && phase != runtimev1alpha1.FenceEnforcerEnforced {
 		obj.WithResourceVersion(f.ResourceVersion)
 	}

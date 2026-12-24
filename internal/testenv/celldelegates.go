@@ -197,14 +197,14 @@ func (d *CellDelegates) grant(ctx context.Context, g client.Object, phase *runti
 // enforce has every enforcer of f report it, each as itself.
 func (d *CellDelegates) enforce(ctx context.Context, f *runtimev1alpha1.Fence) error {
 	for _, enforcer := range f.Spec.Enforcers {
-		if runtimev1alpha1.EnforcerStatus(f, enforcer) != nil {
+		if runtimev1alpha1.Enforcement(f, enforcer) != nil {
 			continue
 		}
 		provider, err := d.provider(enforcer)
 		if err != nil {
 			return err
 		}
-		f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: enforcer, Phase: runtimev1alpha1.FenceEnforcerEnforced})
+		SetEnforcement(f, enforcer, runtimev1alpha1.FenceEnforcerEnforced, "")
 		if err := provider.Status().Update(ctx, f); err != nil {
 			return err
 		}
