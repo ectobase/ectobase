@@ -11,7 +11,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `Allocation.tla` | fencing tokens, `HostAllocation` reserve / bind / confirm / void / remove, capacity, Host incarnations, quarantine and inventory, the computelet's activation gate | [af] §3, §4.4–4.8, §4.14–4.19 |
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
 | `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones; and the signed handover, in which the source lets go and no fence is made | [af] §4.24, §4.25; M5 plan 10.20 |
-| `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
+| `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease: its return, and the end of its generation; the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72 |
 | `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release, or a release after a reboot) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
 | `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
@@ -146,8 +146,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `HostRejoin` | full | as `HostRejoinCopies`, each command once; liveness | pass | 668,544 | 2 min |
 | `HostRejoinThree` | full | three attachments, commands repeated; safety | pass | 19,093,826 | 4 min 27 s |
 | `HostRejoinAnyStage` | full | the same, and Stages of any generation land at any time | pass (R7) | 19,093,826 | 4 min 22 s |
-| `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, two failovers; safety and liveness (`DeadHostDeclaredLost`) | pass | 2,676 | < 1 s |
-| `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 2,676 | < 1 s |
+| `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the end of the generation, the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 40,258 | 5 s |
+| `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 40,258 | 2 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step,656 | 3 s |
 | `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 169,886 | 3 s |
 | `Delegation` | quick | two assignments, each delegated or undelegated, in either cell; every message delayed and repeated, partial delegation and partial revocation | pass | 147,521 | 6 s |
@@ -264,6 +264,10 @@ name the property; the table names the one the configuration checks.
 | `lostWithoutMarker`: Lost admitted on the Lease resourceVersion, without the marker (the rule before B7.4b.17) | [af] §4.21 "Lost serialized on the Lease" | `HostLostSkew` | `LostSerialized` fails (a renewal commits between admission and the Host write) |
 | `renewMarked`: renewals (and a restarted session) of a marked Lease admitted | the same, step 2 | `HostLostSkew` | `LostSerialized` fails |
 | `restartRemarks`: the next leader marks a marked Lease again instead of completing it | the same, completion by the next leader | `HostLost` | liveness (`DeadHostDeclaredLost`) fails: the second marker write is refused forever |
+| `blindHostWrites`: the hostwatch writes Lost, its end or the clearing without the version of the Host it decided on | contracts 13.17 | `HostLost` | `LostSerialized` fails (a deposed leader declares a host lost that is back) |
+| `leaseFirst`: the marker goes from the Lease before Lost goes from the Host | contracts 13.17 | `HostLost` | `LostStaysLost` fails |
+| `completesReturned`: the next leader completes a declaration although the host returned from it | contracts 13.17 | `HostLost` | `LostSerialized` fails |
+| `clearsEnded`: Lost is cleared although the generation has ended | contracts 13.17 | `HostLost` | `EndedIsLost` fails |
 | `resolveWithoutGuarantee`, `releaseWithoutGuarantee`: a repeat, or a detach, resolves the entry without the provider's promise | [af] §4.19 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails |
 | `noTombstone`: the provider promises safe retry and keeps no tombstone | identity.proto `safe-retry` | `MCJournalResolution` | `NoUnaccountedDevice` fails |
 | `rebootResolves`: the reboot alone settles an uncertain attach | contracts 13.17 | `MCJournalResolutionNoPromise` | `NoUnaccountedDevice` fails (the plugin takes up a call that it kept on disk) |
@@ -691,8 +695,9 @@ has a new name on record (`FreshIsUsable`).
 
 One host name: its Host object (incarnations 1 and 2), its host Lease
 (holder `<hostUID>/<session>`, a resourceVersion, the lost marker), the
-host's computelet (renewals, a restarted session, death), and the controller
-manager's hostwatch with cellcontrollers' admission, which fails over.
+host's computelet (renewals, a restarted session, death, the
+return), and the controller manager's hostwatch with cellcontrollers' admission, which
+fails over and may leave one write on its way.
 
 | Property | Meaning |
 |---|---|
@@ -700,11 +705,19 @@ manager's hostwatch with cellcontrollers' admission, which fails over.
 | `MarkedNeverRenewed` | a marked Lease is never renewed: its incarnation's sessions are never live again (B7.4b.17's deviation: a restarted session of the same incarnation is refused too) |
 | `LostStaysLost` | a Lost incarnation has not renewed since the Lease state Lost was decided on |
 | `DeadHostDeclaredLost` (liveness) | a host that stops renewing while it holds its incarnation's Lease is declared Lost or recreated, also across a failover between the marker and the Lost write |
+| `EndedIsLost` | only a lost host's generation ends, and Lost goes only once the host has another one |
+| `ReturnedComesBack` (liveness) | a host that asked to come back may renew again, or its generation ended |
 
 **Result.** With the marker (`HostLost`), every property holds. Without it
 (`lostWithoutMarker`, the rule before B7.4b.17), TLC finds the write skew:
 `Observe` (the Lease at rv 1), `AdmitRead` (held by the current UID at rv 1),
 `Renew` (rv 2), `Commit`: a live host is declared Lost.
+
+The return is two writes: first the Host (`DecideClear`), then the Lease (`DecideDrop`).
+The host asks for it by echoing the marker of this very loss. So a leader that finds a
+marked Lease and no Lost can tell a declaration that it has to complete from a return
+that it has to complete. Every write of the hostwatch on the Host needs the version it
+decided on (`blindHostWrites`): today Lost is applied with the UID alone.
 
 ### Delegation to a cell (`Delegation.tla`, `SubjectRecord.tla`, `CellAnswers.tla`)
 
@@ -1140,11 +1153,14 @@ corrected wording.
   Lease it reads. The observation window decides when a proposal is right,
   not whether the serialization holds.
 - One host name; resourceVersions are one counter of the Lease; the Host
-  write's `metadata.uid` precondition is the Host's incarnation. The fencing
-  token on the marker and the Lost write (FI6) is not modelled: a deposed
-  controller manager is a crash here, its in-flight writes are not.
+  write's preconditions are the Host's incarnation and its version. A deposed
+  controller manager is a crash that may leave one write on its way. The fencing
+  token on the marker and the Lost write (FI6) is not modelled.
 - A new incarnation's takeover removes the marker (B7.4b.17 leaves it inert);
   readmission (§4.27) and an admin's removal of the marker are not modelled.
+- The order that ends a generation is not modelled: `DecideEnd` may come at any
+  time while the host is lost, so a late or repeated order is among them. The
+  order names the generation, which only keeps a later one from being ended.
 
 **Delegation.tla**
 
@@ -1323,8 +1339,11 @@ computelet; `ColdStart` central's recovery.
 | `RecreateHost`, `TakeOver` | a cell admin recreates the Host; the new incarnation's first session takes the Lease |
 | `Observe` | the hostwatch's read past its cache (step 3); a Lease already marked for the incarnation is completed |
 | `Mark` | the lost-marker CAS at the resourceVersion seen unrenewed |
-| `AdmitRead`, `Commit` | cellcontrollers' quorum read of the Lease, then the Host write with its `metadata.uid` precondition |
-| `Crash` | a controller manager failover |
+| `AdmitRead`, `Commit` | cellcontrollers' quorum read of the Lease, then the Host write with its `metadata.uid` precondition and the Host's version |
+| `Return` | the refused host echoes the marker on its Host, with a new name if its generation has ended |
+| `DecideEnd` | the mark `ended` on the Host (13.17) |
+| `DecideClear`, `DecideDrop` | the hostwatch clears Lost on the Host, then takes the marker from the Lease |
+| `Crash` | a controller manager failover; `LandLate`: its last write arrives after it |
 
 ### Delegation.tla
 

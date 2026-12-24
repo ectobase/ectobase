@@ -119,7 +119,8 @@ RecordOf(as) == {<<P(a), rec[a]>> : a \in {b \in as : rec[b] # 0}}
 
 \* The hostwatch declares the host lost, also during a rejoin.
 Lose == st # "lost" /\ st' = "lost" /\ UNCHANGED <<gen, over, top, cur, n, of, rec, node, prov, backend, odd>>
-\* The two conditional writes on the Host, of which only one succeeds.
+\* The two conditional writes on the Host, of which only one succeeds (HostLost.tla
+\* has their steps). An order to end the generation may be late: End needs none.
 End ==
     /\ st = "lost" /\ gen \notin over /\ over' = over \cup {gen}
     /\ UNCHANGED <<st, gen, top, cur, n, of, rec, node, prov, backend, odd>>
