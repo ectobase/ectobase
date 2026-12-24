@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -246,6 +247,57 @@ func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
 		if reads <= after {
 			return // nothing went before the Fence was made
 		}
+	}
+}
+
+// TestAFenceForAnEarlierEpochsCellNamesNoHealthyHost: a deleted Machine fences its
+// present epoch for the lost cell of an earlier one. A backend that ends a host's
+// generation, or goes by its addresses, cuts off whatever runs there: the Fence says
+// neither of the present epoch's host, which is alive in another cell.
+func TestAFenceForAnEarlierEpochsCellNamesNoHealthyHost(t *testing.T) {
+	ctx := context.Background()
+	labels := func(epoch string) map[string]string {
+		return map[string]string{runtimev1alpha1.LabelMachineUID: "m1", runtimev1alpha1.LabelEpoch: epoch, runtimev1alpha1.LabelProvider: "evpn"}
+	}
+	cellA, cellB := &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}, &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}
+	inst := func(epoch int64, cell *runtimev1alpha1.CellObjectReference, host, address string) *runtimev1alpha1.MachineInstance {
+		n := strconv.FormatInt(epoch, 10)
+		return &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e" + n, UID: types.UID("i" + n), Labels: labels(n)},
+			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"}, Epoch: epoch, CellRef: cell},
+			Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: []string{address},
+				HostRef: &runtimev1alpha1.HostReference{Name: host, UID: types.UID("uid-" + host), Generation: "x"}}}
+	}
+	grant := func(epoch int64, cell *runtimev1alpha1.CellObjectReference) *runtimev1alpha1.NetworkAttachment {
+		n := strconv.FormatInt(epoch, 10)
+		return &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e" + n + ".eth0", UID: types.UID("n" + n), Labels: labels(n)},
+			Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", InstanceName: "web.e" + n, InstanceUID: types.UID("i" + n), Epoch: epoch, CellRef: cell}}
+	}
+	m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "m1", Finalizers: []string{FinalizerRelease}, DeletionTimestamp: new(metav1.Now())},
+		Status: computev1alpha1.MachineStatus{Epoch: 2}}
+	lost := inst(1, cellA, "a", "10.0.0.1")
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(m, lost, grant(1, cellA), inst(2, cellB, "b", "11.0.0.1"), grant(2, cellB),
+		&computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1", Annotations: map[string]string{computev1alpha1.AnnotationExclusionConfirmed: "loss-1"}},
+			Spec:   computev1alpha1.ComputeCellSpec{HostRanges: []string{"10.0.0.0/24"}},
+			Status: computev1alpha1.ComputeCellStatus{Conditions: []metav1.Condition{{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, LastTransitionTime: metav1.Now(), Message: computev1alpha1.LostMessage("loss-1", "expired")}}}},
+		&computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-b", UID: "c2"}, Spec: computev1alpha1.ComputeCellSpec{HostRanges: []string{"11.0.0.0/24"}}}).Build()
+	r := &Reconciler{Client: c, APIReader: c}
+	insts := &runtimev1alpha1.MachineInstanceList{}
+	if err := c.List(ctx, insts); err != nil {
+		t.Fatal(err)
+	}
+	why, err := r.lossOf(ctx, m, insts.Items)
+	if why != EndingHostLost || err != nil {
+		t.Fatalf("lossOf = %q, %v; want %q", why, err, EndingHostLost)
+	}
+	f, err := r.createFence(ctx, m, 2, runtimev1alpha1.FenceReason(why))
+	if f == nil || err != nil {
+		t.Fatalf("createFence = %v, %v", f, err)
+	}
+	if !slices.Equal(f.Spec.LostHosts, []runtimev1alpha1.HostReference{*lost.Status.HostRef}) || !slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) {
+		t.Errorf("the Fence names the hosts %v and the addresses %v, want those of the lost cell's host alone", f.Spec.LostHosts, f.Spec.HostAddresses)
+	}
+	if f.Spec.CellLost || f.Spec.HostExclusionRequired {
+		t.Errorf("cellLost %v, hostExclusionRequired %v: the host of epoch 2 is alive, and the operator vouched for the other", f.Spec.CellLost, f.Spec.HostExclusionRequired)
 	}
 }
 
