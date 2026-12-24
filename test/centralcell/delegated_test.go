@@ -231,9 +231,9 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		c := copyOf(Default, m)
 		Expect(c.Status.Delegation).To(Equal(&runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseActive}), "the phase alone")
 
-		By("its host asks for a drain and says that the VM is gone, in one write with Ready; the backends do not cut the epoch off yet")
+		By("its host asks for a drain and says that the VM is gone, in one write with Ready; the providers do not let go of the epoch's grants yet")
 		first := execution(Default, m, 1)
-		s.runs.Hold(func(g client.Object) bool { _, ok := g.(*runtimev1alpha1.Fence); return ok })
+		s.runs.Hold(func(client.Object) bool { return true })
 		Eventually(func() error {
 			x := execution(Default, m, 1)
 			for t, reason := range map[string]string{runtimev1alpha1.ConditionReady: runtimev1alpha1.ReasonReady,
@@ -249,7 +249,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		Eventually(func(g Gomega) {
 			waits := says(g, runtimev1alpha1.ConditionLocalRecovery)
 			g.Expect(waits).NotTo(BeNil())
-			g.Expect(waits.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForFence))
+			g.Expect(waits.Reason).To(Equal(runtimev1alpha1.ReasonReleasing))
 			g.Expect(meta.IsStatusConditionTrue(m.asg.Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
 			g.Expect(meta.IsStatusConditionTrue(m.asg.Status.Conditions, runtimev1alpha1.ConditionLocalEpochsAvailable)).To(BeTrue())
 		}).WithTimeout(30 * time.Second).Should(Succeed())
@@ -257,7 +257,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 			Expect(meta.FindStatusCondition(m.asg.Status.Conditions, t)).To(BeNil(), "%s is the cell's own business", t)
 		}
 
-		By("the epoch cut off: the next runs, and a broker that starts while it does judges neither execution a copy")
+		By("the epoch over: the next runs, and a broker that starts while it does judges neither execution a copy")
 		s.runs.Hold(nil)
 		shows(m, 2, runtimev1alpha1.InstanceStateRunning)
 		Eventually(func(g Gomega) *metav1.Condition { return says(g, runtimev1alpha1.ConditionLocalRecovery) }).Should(BeNil())

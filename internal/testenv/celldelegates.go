@@ -31,8 +31,8 @@ import (
 // CellDelegates plays, for the delegated Machines of one cell, what Delegates
 // plays in central, and a host: the providers in the cell, which accept and
 // release the executions' grants and enforce the cell's Fences, and the
-// computelet that runs the executions. The cell's own controllers are not
-// part of it (StartCellControllers). The scheduler places no execution
+// computelet that runs the executions and lets go of their volumes. The cell's
+// own controllers are not part of it (StartCellControllers). The scheduler places no execution
 // without the providers' reports, which nobody writes here, so CellDelegates
 // binds them too. No backend is behind it and no VM runs: a state it reports
 // is made up.
@@ -170,10 +170,15 @@ func (d *CellDelegates) renew(ctx context.Context) error {
 }
 
 // grant is what the provider that enforces as enforcer does with the grant g:
-// it accepts it, and releases it once it is being deleted.
+// it accepts it, and releases it once it is being deleted. The scheduler holds a
+// volume for the host, which lets go of it before that.
 func (d *CellDelegates) grant(ctx context.Context, g client.Object, phase *runtimev1alpha1.GrantPhase, finalizer, enforcer string) error {
 	if !g.GetDeletionTimestamp().IsZero() {
-		if d.holds(g) || !controllerutil.RemoveFinalizer(g, finalizer) {
+		if d.holds(g) {
+			return nil
+		}
+		host, backend := controllerutil.RemoveFinalizer(g, runtimev1alpha1.FinalizerComputelet), controllerutil.RemoveFinalizer(g, finalizer)
+		if !host && !backend {
 			return nil
 		}
 		return d.c.Update(ctx, g)
