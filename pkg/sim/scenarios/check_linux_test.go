@@ -5,6 +5,7 @@ package scenarios
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +124,34 @@ func TestLeaks(t *testing.T) {
 	})
 	t.Run("a Fence that came and went", func(t *testing.T) {
 		fails(t, []string{"cleaning up after the scenario", "1 Fences: central: Fence vm.e1: Manual"}, func(ctx context.Context, w *world) error {
+			f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "vm.e1"},
+				Spec: runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "vm", UID: "vm"}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonManual}}
+			if err := w.central.Create(ctx, f); err != nil {
+				return err
+			}
+			return w.central.Delete(ctx, f)
+		})
+	})
+	t.Run("a Fence after central was away", func(t *testing.T) {
+		fails(t, []string{"cleaning up after the scenario", "1 Fences: central: Fence vm.e1: Manual"}, func(ctx context.Context, w *world) error {
+			sees := func(expected string, sees bool) error {
+				return w.await(ctx, expected, func() error {
+					w.books.mu.Lock()
+					defer w.books.mu.Unlock()
+					if err := w.books.blind["central"]; (err == nil) != sees {
+						return fmt.Errorf("the watch says: %v", err)
+					}
+					return nil
+				})
+			}
+			for _, step := range []func() error{
+				func() error { return w.env.Central().Stop(ctx) }, func() error { return sees("the watch ended with central", false) },
+				func() error { return w.env.Central().Start(ctx) }, func() error { return sees("the watch goes on", true) },
+			} {
+				if err := step(); err != nil {
+					return err
+				}
+			}
 			f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: "vm.e1"},
 				Spec: runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "vm", UID: "vm"}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonManual}}
 			if err := w.central.Create(ctx, f); err != nil {

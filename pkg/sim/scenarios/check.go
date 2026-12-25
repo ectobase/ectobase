@@ -9,11 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -35,8 +39,8 @@ type books struct {
 	fences []string
 	// closing: the watches end now because the scenario does.
 	closing bool
-	// blind says why the Fences are not known.
-	blind error
+	// blind says why the Fences of central or of a cell are not known, by its name.
+	blind map[string]error
 	// stop ends the watches; nil without any.
 	stop func()
 }
@@ -48,7 +52,7 @@ func (w *world) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	b := &books{before: map[string]sim.Holdings{}}
+	b := &books{before: map[string]sim.Holdings{}, blind: map[string]error{}}
 	for _, h := range now {
 		b.before[h.Part] = h
 	}
@@ -75,26 +79,59 @@ func (w *world) open(ctx context.Context) error {
 	return nil
 }
 
+// watchFences follows the Fences in api until ctx ends. A scenario may stop central: then it
+// looks at those that are there once the API is back, and goes on.
 func (w *world) watchFences(ctx context.Context, b *books, where string, api client.WithWatch) error {
-	events, err := api.Watch(ctx, &runtimev1alpha1.FenceList{}, client.InNamespace(w.ns))
+	seen := map[types.UID]bool{}
+	appeared := func(f *runtimev1alpha1.Fence) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !seen[f.UID] {
+			seen[f.UID] = true
+			b.fences = append(b.fences, where+": "+line(f))
+		}
+	}
+	follow := func() (watch.Interface, error) {
+		now := &runtimev1alpha1.FenceList{}
+		if err := api.List(ctx, now, client.InNamespace(w.ns)); err != nil {
+			return nil, err
+		}
+		for i := range now.Items {
+			appeared(&now.Items[i])
+		}
+		return api.Watch(ctx, &runtimev1alpha1.FenceList{}, client.InNamespace(w.ns),
+			&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: now.ResourceVersion}})
+	}
+	blind := func(why error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !b.closing {
+			b.blind[where] = why
+		}
+	}
+	events, err := follow()
 	if err != nil {
 		return err
 	}
 	go func() {
-		defer events.Stop()
-		seen := map[string]bool{}
-		for e := range events.ResultChan() {
-			if f, ok := e.Object.(*runtimev1alpha1.Fence); ok && !seen[string(f.UID)] {
-				seen[string(f.UID)] = true
-				b.mu.Lock()
-				b.fences = append(b.fences, where+": "+line(f))
-				b.mu.Unlock()
+		for {
+			for e := range events.ResultChan() {
+				if f, ok := e.Object.(*runtimev1alpha1.Fence); ok {
+					appeared(f)
+				}
 			}
-		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if !b.closing {
-			b.blind = errors.Join(b.blind, errors.New("the watch of the Fences in "+where+" ended"))
+			events.Stop()
+			err := errors.New("the watch of the Fences in " + where + " ended")
+			for err != nil {
+				blind(err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(poll):
+				}
+				events, err = follow()
+			}
+			blind(nil)
 		}
 	}()
 	return nil
@@ -191,8 +228,8 @@ func (b *books) nobodyCutOff(blocks []string, blocked int, w *world) error {
 	if len(blocks) > 0 || blocked > 0 {
 		seen = append(seen, fmt.Sprintf("the providers made %d blocks, and keep %q", blocked, blocks))
 	}
-	if b.blind != nil {
-		seen = append(seen, b.blind.Error())
+	if err := errors.Join(slices.Collect(maps.Values(b.blind))...); err != nil {
+		seen = append(seen, err.Error())
 	}
 	if len(seen) == 0 {
 		return nil
