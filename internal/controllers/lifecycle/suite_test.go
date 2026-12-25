@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,7 +221,12 @@ func connectedCell(name string, ranges ...string) (cc *computev1alpha1.ComputeCe
 	GinkgoHelper()
 	cc = testenv.CreateCell(ctx, k8sClient, name, nil, ranges...)
 	testenv.RegisterCell(ctx, k8sClient, cc, "identity-"+name)
-	away = testenv.StartCellHeartbeat(ctx, k8sClient, name, "identity-"+name, 5)
+	stop := testenv.StartCellHeartbeat(ctx, k8sClient, name, "identity-"+name, 5)
+	away = sync.OnceFunc(func() {
+		stop()
+		// The last Lease is short: what a spec looks at may end after prepareTimeout.
+		testenv.RenewCellLease(ctx, k8sClient, name, "identity-"+name, 1, time.Now())
+	})
 	Eventually(func(g Gomega) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
 		g.Expect(lifecycle.SourceNotTrusted(cc)).To(BeEmpty())
