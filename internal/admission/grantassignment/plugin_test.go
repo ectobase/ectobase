@@ -173,9 +173,20 @@ func cellRef(s string) *runtime.CellObjectReference {
 // subject its assignment has on record, with the recorded epochs.
 func TestDelegatedGrants(t *testing.T) {
 	const w = int64(runtime.DelegatedEpochs)
+	// An assignment that is being deleted, whose record is being released or not.
+	ends := func(releasing bool) grantassignment.Instance {
+		return grantassignment.Instance{UID: "i", Deleted: true, Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w, Releasing: releasing,
+			Subjects: &runtime.DelegatedSubjects{
+				Volumes: []runtime.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + w}},
+				Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
+			}}}
+	}
 	instances := map[string]grantassignment.Instance{
-		"active": {UID: "i"},
-		"bare":   {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w}},
+		"released": ends(true),
+		"ended":    ends(false), // Active still, Revoking with a reason, or Revoked
+		"deleted":  {UID: "i", Deleted: true},
+		"active":   {UID: "i"},
+		"bare":     {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w}},
 		"web": {UID: "i", Delegation: &grantassignment.Delegation{Epoch: 3, UpToEpoch: 3 + w, Subjects: &runtime.DelegatedSubjects{
 			Volumes: []runtime.FenceVolume{{VolumeUID: "v1", Pool: "ssd", UpToEpoch: 7 + w}},
 			Plugins: []runtime.FenceNetworkPlugin{{Plugin: "evpn", Interfaces: []string{"eth0"}}},
@@ -219,6 +230,13 @@ func TestDelegatedGrants(t *testing.T) {
 		{"an assignment's grant that delegates nothing", na("web", "eth0", "evpn", 3, 0), "whose grants all delegate"},
 		{"an active instance's grant that delegates", va("active", "v1", "ssd", 7, 7+w), "it is no assignment"},
 		{"an active instance's grant", va("active", "v1", "ssd", 7, 0), ""},
+		{"a recorded interface, to release it", na("released", "eth0", "evpn", 3, 3+w), ""},
+		{"a recorded volume, to release it", va("released", "v1", "ssd", 7, 7+w), ""},
+		{"an interface not recorded, of a record being released", na("released", "eth1", "evpn", 3, 3+w), "is not in its record"},
+		{"a volume not recorded, of a record being released", va("released", "v2", "ssd", 7, 7+w), "is not in its record"},
+		{"an interface of an assignment being deleted", na("ended", "eth0", "evpn", 3, 3+w), "is being deleted"},
+		{"a volume of an assignment being deleted", va("ended", "v1", "ssd", 7, 7+w), "is being deleted"},
+		{"a volume of an instance being deleted", va("deleted", "v1", "ssd", 7, 0), "is being deleted"},
 	} {
 		kind, resource := "NetworkAttachment", "networkattachments"
 		if _, ok := tc.obj.(*runtime.VolumeAttachment); ok {

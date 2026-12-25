@@ -828,6 +828,36 @@ var _ = Describe("a delegated Machine", func() {
 			gone(name)
 		})
 
+		It("releases what is on record without a grant once the assignment is being deleted", func() {
+			m, vol := machine()
+			active(1)
+			hold(testenv.StepRelease)
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			Expect(inPhase(1, runtimev1alpha1.DelegationPhaseRevoking).DeletionTimestamp).NotTo(BeNil())
+			// The grants go without a release, so their entries are all there is of them.
+			lost := map[string]client.Object{"web.e1.root": &runtimev1alpha1.VolumeAttachment{}, "web.e1.eth0": &runtimev1alpha1.NetworkAttachment{}}
+			for name, g := range lost {
+				Eventually(func(g2 Gomega) {
+					g2.Expect(k8sClient.Get(ctx, key(name), g)).To(Succeed())
+					g2.Expect(g.GetDeletionTimestamp()).NotTo(BeNil())
+					g.SetFinalizers(nil)
+					g2.Expect(k8sClient.Update(ctx, g)).To(Succeed())
+				}).Should(Succeed())
+			}
+
+			again := map[string]client.Object{"web.e1." + string(vol.UID): &runtimev1alpha1.VolumeAttachment{}, "web.e1.eth0": &runtimev1alpha1.NetworkAttachment{}}
+			for name, g := range again {
+				Eventually(func(g2 Gomega) {
+					g2.Expect(k8sClient.Get(ctx, key(name), g)).To(Succeed())
+					g2.Expect(g.GetUID()).NotTo(Equal(lost["web.e1.eth0"].GetUID()))
+					g2.Expect(g.GetDeletionTimestamp()).NotTo(BeNil(), "it is made only to be released")
+				}).Should(Succeed(), name)
+			}
+			Expect(instance.RecordOf(assignment(Default, 1))).To(HaveLen(2), "an entry goes only with a release")
+			release()
+			gone("web.e1." + string(vol.UID))
+		})
+
 		It("fences what is left once the cell is Lost and its exclusion confirmed", func() {
 			m, vol := machine()
 			active(1)

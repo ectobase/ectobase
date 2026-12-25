@@ -11,7 +11,10 @@
 // once (validation), a grant never reaches a cell its instance is not on.
 // An instance is deleted once its epoch has ended: a grant that a controller
 // without the leadership still creates would be one more to wait for, or one
-// that nobody waits for any more.
+// that nobody waits for any more. Only an assignment whose record is being
+// released gets one for what the record names: an entry goes only once a grant
+// of it was released, so without one it is made for that (instance.Records). The
+// record is frozen then, and whoever made the grant, it is released too.
 //
 // A grant that delegates epochs (spec.delegation) is created only for a
 // subject its assignment has on record (status.delegation.subjects), at the
@@ -156,7 +159,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return admission.NewForbidden(a, fmt.Errorf("instance %s does not exist", name))
 	case inst.UID != uid:
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is %s now, not %s: the grant names another incarnation", name, inst.UID, uid))
-	case create && inst.Deleted:
+	case create && inst.Deleted && (inst.Delegation == nil || !inst.Delegation.Releasing): // what is not on record was refused above
 		return admission.NewForbidden(a, fmt.Errorf("instance %s is being deleted: nothing more is granted to it", name))
 	case create && inst.Reserved:
 		return admission.NewForbidden(a, fmt.Errorf("instance %s only holds a place yet (spec.reservation): nothing is granted to it", name))
