@@ -108,6 +108,34 @@ func TestWhatWasGivenBackNeverStartsAgain(t *testing.T) {
 	}
 }
 
+// TestARestoredCellGivesNothingBack: until the restore procedure is over the cell does not
+// know that the execution never ran, whatever the backup says.
+func TestARestoredCellGivesNothingBack(t *testing.T) {
+	r := reconciler(assignment(6), base(), unplaced(runtimev1alpha1.ReasonNoFit), executionGrant(6, "base"), host(false))
+	restore := func(marker *runtimev1alpha1.CellRestore) {
+		cfg := &runtimev1alpha1.CellConfiguration{}
+		if err := r.Get(context.Background(), client.ObjectKey{Name: runtimev1alpha1.CellConfigurationName}, cfg); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Spec.Restore = marker
+		if err := r.Update(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore(&runtimev1alpha1.CellRestore{Phase: runtimev1alpha1.CellRestoreEstablished, StartedAt: metav1.Now()})
+	got, res := pass(t, r)
+	if got.Status.Execution.Release != nil || res.RequeueAfter == 0 {
+		t.Fatalf("it is looked at again: %+v, %+v", got.Status.Execution, res)
+	}
+	if err := r.Get(context.Background(), client.ObjectKeyFromObject(unplaced("")), &runtimev1alpha1.MachineInstance{}); err != nil {
+		t.Fatalf("the execution stays: %v", err)
+	}
+	restore(nil)
+	if got, _ := pass(t, r); got.Status.Execution.Release == nil {
+		t.Fatal("it is given back once the restore is over")
+	}
+}
+
 // TestAPlaceFoundAfterAllIsTaken: the scheduler binds the execution between the read and
 // the give-back. The execution stays, and so does the Machine.
 func TestAPlaceFoundAfterAllIsTaken(t *testing.T) {

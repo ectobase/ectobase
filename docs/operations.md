@@ -1057,6 +1057,10 @@ then restart the host. Without its journal the computelet does not see that the
 restored name is an old one, and would work under it.
 
 A restored record admits no reservation, NIC grow or bind until step 5.
+Until then the cell also gives no delegated Machine back to central for want of room, as
+the Machine may run on one of its hosts without the restored cell knowing it. Such a
+Machine waits, with `HostScheduled=False/AllocationQuarantined` on its execution. If the
+cell still has no room after step 5, it gives the Machine back.
 Skipping step 1 leaves the cell placing against records that may miss
 running machines until the next sweep and inventory.
 

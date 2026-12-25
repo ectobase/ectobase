@@ -53,8 +53,8 @@ func brokerReport(ctx context.Context, g Gomega, c client.Client, class string) 
 	for _, i := range insts.Items {
 		classes[i.Spec.Class.Name] = i.Spec.Class.Resources
 	}
-	live := hostscheduler.LiveHosts(hosts.Items, leases.Items, nil, func(*coordinationv1.Lease) bool { return true })
-	roomy, _ := hostscheduler.FromRecords(live, records, "")
+	roomy, err := hostscheduler.Offering(ctx, c, hosts.Items, leases.Items, records, func(*coordinationv1.Lease) bool { return true })
+	g.Expect(err).NotTo(HaveOccurred())
 	for _, c := range hostscheduler.Capacity(roomy, insts.Items, classes) {
 		if c.Name == class {
 			return c.Allocatable, c.Allocated

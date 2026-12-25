@@ -25,6 +25,7 @@ import (
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/binding"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
@@ -74,6 +75,15 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		return next, err
 	}
 	if noRoom(x) && s.phase() == runtimev1alpha1.DelegationPhaseActive {
+		cfg, err := cellconfig.NewReader(r.APIReader).Get(ctx)
+		if err != nil {
+			return waits, err
+		}
+		if cfg.Restore != nil {
+			// The word is the backup's, or older than the restore. The scheduler
+			// replaces it, and says no such word before the restore is over.
+			return outcome{after: cellconfig.Retry}, nil
+		}
 		return r.giveBack(ctx, s, x)
 	}
 	if next, err := r.arrive(ctx, s, x); err != nil || next != waits {

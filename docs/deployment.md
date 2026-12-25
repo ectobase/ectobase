@@ -691,7 +691,9 @@ quarantined, has no usable allocation record, or still lets go of something afte
 For a Machine that needs them, it is also one on which a volume plugin, a network plugin
 or a provider fails. So a short outage of one of these can move a VM that is about to
 start to another cell. It touches none that runs. After a start of the cell's scheduler,
-the word waits until each host had the time of one Lease to renew it.
+the word waits until each host had the time of one Lease to renew it. After a
+[restore of the cell's etcd](operations.md#restoring-a-cells-etcd) it waits until that
+procedure is over: before, the cell does not know that the Machine never ran there.
 
 While central is away, a Machine that was given back waits for central. That is the case
 if a host is lost, and the healthy ones that are left are full, or a provider or plugin
@@ -703,7 +705,8 @@ it, for example not that a volume plugin fails. If every cell in which it sees r
 the Machine back, it asks them all once more, and then backs off before each further
 round, by the `--advance-backoff` and `--max-advance-backoff` of a Machine that keeps
 getting lost (10 seconds, doubled up to 5 minutes). The Machine says so in
-`Recovery=False/BackingOff`. Room that appears meanwhile is used when that wait ends.
+`Recovery=False/BackingOff`. Room that appears meanwhile is used only when that wait
+ends, so at most 5 minutes later.
 
 An assignment has 1000 epochs. From 900 on it
 says `LocalEpochsLow`, and at the last one the cell no longer moves the

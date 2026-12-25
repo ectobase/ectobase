@@ -92,6 +92,27 @@ func TestUnsettled(t *testing.T) {
 	}
 }
 
+// TestRestoring: the barrier stands from the first step of the restore to the last.
+func TestRestoring(t *testing.T) {
+	pending := record("h-b", 0)
+	pending.Spec.RestorePending = true
+	for name, tc := range map[string]struct {
+		restore *runtimev1alpha1.CellRestore
+		more    *runtimev1alpha1.HostAllocation
+		want    bool
+	}{
+		"no restore":                      {nil, record("h-b", 0), false},
+		"the barrier is being set":        {&runtimev1alpha1.CellRestore{Phase: runtimev1alpha1.CellRestoreEstablishing}, record("h-b", 0), true},
+		"every record is cleared already": {&runtimev1alpha1.CellRestore{Phase: runtimev1alpha1.CellRestoreEstablished}, record("h-b", 0), true},
+		"a record is not cleared yet":     {nil, pending, true},
+	} {
+		records := map[string]*runtimev1alpha1.HostAllocation{"h-a": record("h-a", 0), "h-b": tc.more}
+		if got := restoring(runtimev1alpha1.CellConfigurationSpec{Restore: tc.restore}, records); got != tc.want {
+			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		}
+	}
+}
+
 // TestOffering: what the scheduler places on, and the broker reports the room of.
 func TestOffering(t *testing.T) {
 	var hosts []runtimev1alpha1.Host

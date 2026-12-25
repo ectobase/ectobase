@@ -135,19 +135,12 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 	}
 }
 
-// LiveHosts returns the cell's hosts that are eligible (hosteligibility.Eligible:
-// Lease live, not Lost, not draining, Ready), each with its Lease the Lease
-// named after it, and with their usage from used. live is a liveness.Observer's
-// Live at the local time: a Lease's renewTime is never compared with the local
-// clock.
-func LiveHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool) []HostInfo {
-	return slices.DeleteFunc(inServiceHosts(hosts, leases, used, live), func(h HostInfo) bool { return h.NotReady })
-}
-
-// inServiceHosts is LiveHosts with the hosts that are not Ready, so marked
-// (hosteligibility.InService): the scheduler tells of one that would take an
-// instance but for its machine runtime.
-func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool) []HostInfo {
+// inServiceHosts returns the cell's hosts that are in service (hosteligibility.InService:
+// Lease live, not Lost, not draining), each with its Lease the Lease named after it. One
+// that is not Ready is among them, so marked: the scheduler tells of one that would take
+// an instance but for its machine runtime. live is a liveness.Observer's Renewed at the
+// local time: a Lease's renewTime is never compared with the local clock.
+func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, live func(*coordinationv1.Lease) bool) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
 		byName[leases[i].Name] = &leases[i]
@@ -158,7 +151,7 @@ func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease,
 		if !hosteligibility.InService(h, byName[h.Name], live) {
 			continue
 		}
-		info := HostInfo{Name: h.Name, UID: h.UID, NotReady: !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady), Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}
+		info := HostInfo{Name: h.Name, UID: h.UID, NotReady: !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady), Capacity: h.Spec.Resources, Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}
 		for _, p := range h.Status.NetworkPlugins {
 			info.NetworkPlugins = append(info.NetworkPlugins, netclass.FromHost(p))
 			if !p.Ready {

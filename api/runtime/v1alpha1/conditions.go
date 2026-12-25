@@ -133,7 +133,9 @@ const (
 	ReasonAllocationMissing = "AllocationMissing"
 	// ReasonAllocationQuarantined (Ready False): a gated operation is not
 	// made while the host's record is under an inventory quarantine or
-	// restorePending.
+	// restorePending. (HostScheduled False on an execution: no host takes it,
+	// and the cell does not give its Machine back, until the restore of the
+	// cell's etcd is over.)
 	ReasonAllocationQuarantined = "AllocationQuarantined"
 	// ReasonAuthorityUnavailable (Ready False on an instance copy,
 	// HostScheduled False): a gated operation, or a reservation or binding,

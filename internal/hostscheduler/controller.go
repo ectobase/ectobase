@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -164,7 +165,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			fmt.Sprintf("the copy carries no %s label equal to its spec.machineRef.uid: it is reserved on no host", runtimev1alpha1.LabelMachineUID))
 	}
 
-	_, err = r.config(ctx)
+	cfg, err := r.config(ctx)
 	if errors.Is(err, cellconfig.ErrMissing) {
 		return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
 	}
@@ -212,6 +213,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		if !ok {
+			if inst.Spec.AssignmentRef != nil && restoring(cfg, records) {
+				// Said in place of what the backup says; the end of the restore
+				// enqueues it again.
+				return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, runtimev1alpha1.ReasonAllocationQuarantined,
+					"no host takes it yet: the cell's etcd was restored, and the restore procedure is not over (CellConfiguration spec.restore, HostAllocation spec.restorePending)")
+			}
 			if wait, err := r.unsettled(ctx, inst, hosts, records, excluded.Len() > 0); err != nil || wait > 0 {
 				return ctrl.Result{RequeueAfter: wait}, err
 			}
@@ -755,7 +762,7 @@ func (r *Reconciler) candidates(ctx context.Context, own ...types.UID) ([]HostIn
 }
 
 // Offering are the cell's healthy hosts, which alone take a placement: in service and Ready
-// (LiveHosts), with nothing to let go of first (lettingGo), and with an allocation record
+// (inServiceHosts), with nothing to let go of first (lettingGo), and with an allocation record
 // that takes one (FromRecords), whose capacity and usage each has. The host scheduler
 // places on them, and the broker reports their room to central. What only some placements
 // need, a plugin or a provider, is not looked at here.
@@ -765,7 +772,7 @@ func Offering(ctx context.Context, c client.Reader, hosts []runtimev1alpha1.Host
 }
 
 func offering(ctx context.Context, c client.Reader, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation, renewed func(*coordinationv1.Lease) bool, own ...types.UID) ([]HostInfo, []HostMisfit, error) {
-	inService, busy, err := withoutLettingGo(ctx, c, inServiceHosts(hosts, leases, nil, renewed), hosts)
+	inService, busy, err := withoutLettingGo(ctx, c, inServiceHosts(hosts, leases, renewed), hosts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -829,6 +836,14 @@ func (r *Reconciler) unsettled(ctx context.Context, inst *runtimev1alpha1.Machin
 		}
 	}
 	return wait, nil
+}
+
+// restoring: the cell's etcd was restored, and an admin has not ended the procedure yet
+// (docs/operations.md). Until then an execution without a host may run on one all the
+// same: it was bound after the backup. So its cell cannot say that it never ran, which
+// giving the Machine back does.
+func restoring(cfg runtimev1alpha1.CellConfigurationSpec, records map[string]*runtimev1alpha1.HostAllocation) bool {
+	return cfg.Restore != nil || slices.ContainsFunc(slices.Collect(maps.Values(records)), func(rec *runtimev1alpha1.HostAllocation) bool { return rec.Spec.RestorePending })
 }
 
 // PluginUsageOf is, per host, the NIC slots its record holds per plugin:
