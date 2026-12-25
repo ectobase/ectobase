@@ -22,17 +22,31 @@ import (
 )
 
 // TestRun runs every scenario in one environment. Each has to run, except those that need
-// other timings than this environment has.
+// other timings, or a third cell (TestRunWithThreeCells).
 func TestRun(t *testing.T) {
 	env := simtest.Start(t, sim.Options{Binary: build(t)})
 	t.Run("fixtures", func(t *testing.T) { fixtures(t, env) })
-	var mandatory []string
+	simtest.Run(t, env, scenarios.Options{Mandatory: named(func(needs []scenarios.Need) bool {
+		return !slices.Contains(needs, scenarios.DefaultTimings) && !slices.Contains(needs, scenarios.ThreeCells)
+	})})
+}
+
+// TestRunWithThreeCells runs the scenarios that need a third cell. The others know only two.
+func TestRunWithThreeCells(t *testing.T) {
+	env := simtest.Start(t, sim.Options{Cells: 3, HostsPerCell: 1, Binary: build(t)})
+	three := named(func(needs []scenarios.Need) bool { return slices.Contains(needs, scenarios.ThreeCells) })
+	simtest.Run(t, env, scenarios.Options{Scenarios: three, Mandatory: three})
+}
+
+// named are the names of the scenarios whose needs are as wanted.
+func named(wanted func([]scenarios.Need) bool) []string {
+	var names []string
 	for _, s := range scenarios.All() {
-		if !slices.Contains(s.Needs, scenarios.DefaultTimings) {
-			mandatory = append(mandatory, s.Name)
+		if wanted(s.Needs) {
+			names = append(names, s.Name)
 		}
 	}
-	simtest.Run(t, env, scenarios.Options{Mandatory: mandatory})
+	return names
 }
 
 // fixtures: what a scenario makes of a fixture that it cannot use.
