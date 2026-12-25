@@ -840,6 +840,11 @@ func (m *labMachine) enforced(ctx context.Context, c client.Client, f *runtimev1
 // names, the volumes' with the computelet's hold. It lets go of a place that is given up.
 func (l *lab) schedule(ctx context.Context, m *labMachine) {
 	GinkgoHelper()
+	for _, x := range m.executions(ctx) { // also once the assignment is being deleted
+		if x.Spec.Reservation != nil && !x.DeletionTimestamp.IsZero() {
+			Expect(applyutil.DropFinalizer(ctx, l.admin, l.admin, x, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+		}
+	}
 	asg := m.assignment(ctx)
 	if asg == nil || !asg.DeletionTimestamp.IsZero() || asg.Status.Delegation.Phase != runtimev1alpha1.DelegationPhaseActive || asg.Status.Execution == nil {
 		return
@@ -851,9 +856,6 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 		}
 		if x.Spec.Reservation != nil {
 			epoch = asg.Status.Execution.Used() + 1 // it holds a place for the next one
-			if !x.DeletionTimestamp.IsZero() {
-				Expect(applyutil.DropFinalizer(ctx, l.admin, l.admin, x, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
-			}
 		}
 		if !x.DeletionTimestamp.IsZero() || x.Spec.Epoch != epoch || asg.Status.Execution.FenceReason != "" || asg.Status.Execution.Release != nil {
 			continue
