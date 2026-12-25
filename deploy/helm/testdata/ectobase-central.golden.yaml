@@ -915,6 +915,10 @@ spec:
         object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
       message: a cell renews its heartbeat Lease, and changes no annotation, label, owner or finalizer of it
       reason: Forbidden
+    # It is a UID. A Lease that a cell filled up would leave no room for central's marks.
+    - expression: "!has(object.spec.holderIdentity) || size(object.spec.holderIdentity) <= 128"
+      message: the holder of a cell's heartbeat Lease has at most 128 characters
+      reason: Forbidden
 
 ---
 # Source: ectobase/templates/providers.yaml

@@ -6,6 +6,7 @@ package centralcell_test
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -306,6 +307,25 @@ var _ = Describe("central isolation of cell principals", func() {
 		withUID := other.DeepCopy()
 		err = a.C.Delete(ctx, withUID, client.Preconditions{UID: ptr.To(types.UID("x"))})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a delete: %v", err)
+	})
+
+	It("cannot fill an object of central's, so that central could not write to it any more", func(ctx SpecContext) {
+		a := newCell(ctx, "a")
+		By("its ComputeCell, where central writes that it is Lost")
+		cell := &computev1alpha1.ComputeCell{}
+		Expect(a.C.Get(ctx, client.ObjectKey{Name: a.Name}, cell)).To(Succeed())
+		cell.Status.Hosts = []computev1alpha1.CellHost{{Name: "h1", UID: types.UID(strings.Repeat("x", 520<<10))}}
+		err := a.C.Status().Update(ctx, cell)
+		Expect(err).To(Satisfy(apierrors.IsForbidden))
+		Expect(err.Error()).To(ContainSubstring("a cell may not write one larger than 524288"))
+
+		By("an assignment, where central ends it")
+		inst := &runtimev1alpha1.MachineInstance{}
+		Expect(a.C.Get(ctx, client.ObjectKeyFromObject(placed(ctx, a, uniq("web"))), inst)).To(Succeed())
+		meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: strings.Repeat("x", 520<<10)})
+		err = a.C.Status().Update(ctx, inst)
+		Expect(err).To(Satisfy(apierrors.IsForbidden))
+		Expect(err.Error()).To(ContainSubstring("a cell may not write one larger than 524288"))
 	})
 
 	It("verifies a grant's instance by UID", func(ctx SpecContext) {

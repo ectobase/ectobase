@@ -123,7 +123,7 @@ func (r *Reconciler) lapse(cc *computev1alpha1.ComputeCell, lease *coordinationv
 	silent := lease.DeepCopy()
 	silent.Spec = coordinationv1.LeaseSpec{HolderIdentity: ptr.To(string(cc.Status.Registration.CellIdentityUID)),
 		LeaseDurationSeconds: ptr.To(int32(r.leaseDurationMax() / time.Second)), RenewTime: &metav1.MicroTime{}}
-	return fmt.Sprintf("the cell's heartbeat Lease shows no renewal by the registered cell for %s, by this clock; its holder is %q",
+	return fmt.Sprintf("the cell's heartbeat Lease shows no renewal by the registered cell for %s, by this clock; its holder is %.64q",
 		r.leaseDurationMax()+r.cellGrace(), ptr.Deref(lease.Spec.HolderIdentity, "")), r.unrenewed.Next(silent, now, r.cellGrace())
 }
 
@@ -179,19 +179,30 @@ func (r *Reconciler) freshLease(ctx context.Context, lease *coordinationv1.Lease
 	return fresh, nil
 }
 
+// writeLease writes what central says on a heartbeat Lease, by an update conditional on
+// the resourceVersion it was read at. The managedFields start anew: nobody goes by them
+// here, and a cell can fill them. With some thousands of entries, kube-apiserver takes
+// longer for an update that keeps them than a request may.
+func (r *Reconciler) writeLease(ctx context.Context, lease *coordinationv1.Lease) error {
+	lease.ManagedFields = []metav1.ManagedFieldsEntry{{}}
+	return r.Update(ctx, lease, client.FieldOwner(FieldManager))
+}
+
 // markLost writes a new loss marker, a UUID, and the declaration time onto
 // lease, by an update conditional on its resourceVersion: "" and no
 // decision when the Lease was written since it was read (a renewal: the
-// next pass observes it) or is gone.
+// next pass observes it) or is gone. The spec goes, as nothing that a cell wrote there may
+// keep central from it. A Lease without a holder is not renewed, as the one that lapsed,
+// and the cell's next heartbeat fills it in.
 func (r *Reconciler) markLost(ctx context.Context, lease *coordinationv1.Lease, now time.Time) (string, error) {
-	marked := lease.DeepCopy()
+	marked := &coordinationv1.Lease{ObjectMeta: *lease.ObjectMeta.DeepCopy()}
 	if marked.Annotations == nil {
 		marked.Annotations = map[string]string{}
 	}
 	id := string(uuid.NewUUID())
 	marked.Annotations[computev1alpha1.AnnotationCellLost] = id
 	marked.Annotations[computev1alpha1.AnnotationCellLostAt] = now.UTC().Format(time.RFC3339)
-	switch err := r.Update(ctx, marked, client.FieldOwner(FieldManager)); {
+	switch err := r.writeLease(ctx, marked); {
 	case err == nil:
 		return id, nil
 	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
@@ -215,7 +226,7 @@ func (r *Reconciler) readmit(ctx context.Context, lease *coordinationv1.Lease, i
 	delete(fresh.Annotations, computev1alpha1.AnnotationCellLost)
 	delete(fresh.Annotations, computev1alpha1.AnnotationCellLostAt)
 	fresh.Annotations[computev1alpha1.AnnotationCellReadmitted] = id
-	switch err := r.Update(ctx, fresh, client.FieldOwner(FieldManager)); {
+	switch err := r.writeLease(ctx, fresh); {
 	case err == nil:
 		return true, nil
 	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
@@ -281,7 +292,7 @@ func (r *Reconciler) publishLeaseDurationMax(ctx context.Context, lease *coordin
 		fresh.Annotations = map[string]string{}
 	}
 	fresh.Annotations[computev1alpha1.AnnotationCellLeaseDurationMax] = want
-	if err := r.Update(ctx, fresh, client.FieldOwner(FieldManager)); err != nil {
+	if err := r.writeLease(ctx, fresh); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return nil // the change behind it is an event of the Lease: the next pass tries again
 		}

@@ -30,10 +30,14 @@
 //     execution status, nothing else.
 //   - Nothing else: no create, no delete, no spec, label or annotation but
 //     those.
+//
+// And no write by which an object of central's gets larger than MaxObjectBytes:
+// central has to be able to write to it whatever the cell put there.
 package cellprincipal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +63,11 @@ import (
 
 // PluginName is the admission plugin's name.
 const PluginName = "CellPrincipalWrites"
+
+// MaxObjectBytes is how large an object of central's may get by a cell's write, as it is
+// stored, with its managedFields: a third of what etcd takes in one write (1.5 MiB). What
+// central adds, that a cell is Lost or a delegation Revoking, always has room above it.
+const MaxObjectBytes = 512 << 10
 
 // Classify is the fenced classification of a cell's principal
 // (centralcell.Index.Classify): decided after the barrier.
@@ -124,6 +133,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		return admission.NewForbidden(a, fmt.Errorf("cell %s may only update its objects in central", cell))
 	}
 	err = p.update(scope, uid, a.GetSubresource(), a.GetObject(), a.GetOldObject())
+	if err == nil {
+		err = size(a.GetObject(), a.GetOldObject())
+	}
 	if err != nil {
 		return admission.NewForbidden(a, fmt.Errorf("cell %s: %w", cell, err))
 	}
@@ -183,6 +195,46 @@ func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur,
 		}
 	}
 	return fmt.Errorf("may not write this %T", cur)
+}
+
+// size refuses a write by which the object gets larger than MaxObjectBytes. One that is
+// larger already may shrink, or stay as it is: central or a provider may have made it so.
+func size(cur, old runtime.Object) error {
+	n, err := storedBytes(cur)
+	if err != nil || n <= MaxObjectBytes {
+		return err
+	}
+	if was, err := storedBytes(old); err != nil || n <= was {
+		return err
+	}
+	return fmt.Errorf("the object would have %d bytes, and a cell may not write one larger than %d", n, MaxObjectBytes)
+}
+
+// storedBytes is the size of obj as it is stored (v1alpha1, JSON).
+func storedBytes(obj runtime.Object) (int, error) {
+	var out any
+	var err error
+	switch o := obj.(type) {
+	case *compute.ComputeCell:
+		v := &computev1alpha1.ComputeCell{}
+		out, err = v, computev1alpha1.Convert_compute_ComputeCell_To_v1alpha1_ComputeCell(o, v, nil)
+	case *runtimeapi.MachineInstance:
+		v := &runtimev1alpha1.MachineInstance{}
+		out, err = v, runtimev1alpha1.Convert_runtime_MachineInstance_To_v1alpha1_MachineInstance(o, v, nil)
+	case *runtimeapi.NetworkAttachment:
+		v := &runtimev1alpha1.NetworkAttachment{}
+		out, err = v, runtimev1alpha1.Convert_runtime_NetworkAttachment_To_v1alpha1_NetworkAttachment(o, v, nil)
+	case *runtimeapi.VolumeAttachment:
+		v := &runtimev1alpha1.VolumeAttachment{}
+		out, err = v, runtimev1alpha1.Convert_runtime_VolumeAttachment_To_v1alpha1_VolumeAttachment(o, v, nil)
+	default:
+		err = fmt.Errorf("the size of a %T is not known", obj)
+	}
+	if err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(out)
+	return len(raw), err
 }
 
 // hostBinding admits a cell's write of a grant's status.hostBinding, cur in

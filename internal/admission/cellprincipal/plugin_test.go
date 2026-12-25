@@ -5,7 +5,9 @@ package cellprincipal_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -568,5 +570,81 @@ func TestNotSyncedIsRetryable(t *testing.T) {
 	s, ok := err.(apierrors.APIStatus)
 	if !ok || s.Status().Code != http.StatusServiceUnavailable || s.Status().Details == nil || s.Status().Details.RetryAfterSeconds == 0 {
 		t.Fatalf("not synced: %v", err)
+	}
+}
+
+// A cell can keep central from writing to none of the objects it writes itself, by the
+// room that it takes there.
+func TestObjectSize(t *testing.T) {
+	p := plugin(valid)
+	long := func(n int) string { return strings.Repeat("x", n) }
+	ready := func(n int) metav1.Condition {
+		return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Message: long(n)}
+	}
+	managed := func(n int) []metav1.ManagedFieldsEntry {
+		return []metav1.ManagedFieldsEntry{{Manager: long(n), Operation: metav1.ManagedFieldsOperationUpdate}}
+	}
+	na := &runtimeapi.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: "g", UID: "n1"}}
+	va := &runtimeapi.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "g", UID: "v1"}}
+	for _, tc := range []struct {
+		name, sub string
+		old       runtime.Object
+		grow      func(runtime.Object, int)
+	}{
+		{"the hosts of a ComputeCell", "status", cell(), func(o runtime.Object, n int) {
+			o.(*compute.ComputeCell).Status.Hosts = []compute.CellHost{{Name: "h1", UID: types.UID(long(n))}}
+		}},
+		{"a condition of a ComputeCell", "status", cell(), func(o runtime.Object, n int) {
+			o.(*compute.ComputeCell).Status.Conditions[1].Message = long(n)
+		}},
+		{"a condition of an instance", "status", instance(), func(o runtime.Object, n int) {
+			meta.SetStatusCondition(&o.(*runtimeapi.MachineInstance).Status.Conditions, ready(n))
+		}},
+		{"the binding of an interface", "status", na, func(o runtime.Object, n int) {
+			o.(*runtimeapi.NetworkAttachment).Status.Binding = &runtimeapi.NetworkBinding{Data: []byte(long(n))}
+		}},
+		{"the managed fields of a volume grant", "", va, func(o runtime.Object, n int) { o.(*runtimeapi.VolumeAttachment).ManagedFields = managed(n) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sized := func(n int) runtime.Object {
+				o := tc.old.DeepCopyObject()
+				tc.grow(o, n)
+				return o
+			}
+			if err := validate(p, attrs(cellA, tc.sub, sized(300<<10), tc.old)); err != nil {
+				t.Errorf("300 KiB: %v", err)
+			}
+			err := validate(p, attrs(cellA, tc.sub, sized(520<<10), tc.old))
+			if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "larger than 524288") {
+				t.Errorf("520 KiB: %v, want it refused with the limit", err)
+			}
+			if err := validate(p, attrs(cellA, tc.sub, sized(520<<10), sized(530<<10))); err != nil {
+				t.Errorf("an object over the limit does not shrink: %v", err)
+			}
+			if err := validate(p, attrs(admin, tc.sub, sized(520<<10), tc.old)); err != nil {
+				t.Errorf("the limit is the cells': %v", err)
+			}
+		})
+	}
+}
+
+// An honest cell of 1000 hosts, with two IPv6 addresses each, is far below the limit.
+func TestObjectSizeOfALargeCell(t *testing.T) {
+	old, c := cell(), cell()
+	for i := range 1000 {
+		c.Status.Hosts = append(c.Status.Hosts, compute.CellHost{Name: fmt.Sprintf("rack-%03d-host-%04d.compute.example.org", i/40, i), UID: types.UID(fmt.Sprintf("6f1c2b7a-0d5e-4a3b-9c8d-%012d", i)),
+			Addresses:  []string{fmt.Sprintf("2001:0db8:85a3:0000:0000:8a2e:0370:%04x", i), fmt.Sprintf("2001:0db8:85a4:0000:0000:8a2e:0370:%04x", i)},
+			Generation: fmt.Sprintf("0b7e4f2a-1c3d-4e5f-8a9b-%012d", i)})
+	}
+	raw, err := json.Marshal(c.Status.Hosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d hosts take %d bytes of %d", len(c.Status.Hosts), len(raw), cellprincipal.MaxObjectBytes)
+	if 2*len(raw) > cellprincipal.MaxObjectBytes {
+		t.Errorf("1000 hosts take %d bytes, more than half of the limit", len(raw))
+	}
+	if err := validate(plugin(valid), attrs(cellA, "status", c, old)); err != nil {
+		t.Error(err)
 	}
 }

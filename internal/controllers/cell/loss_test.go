@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -182,6 +183,74 @@ var _ = Describe("a cell's loss marker", func() {
 		Entry("no duration", "cell-s4", func(s *coordinationv1.LeaseSpec) { s.LeaseDurationSeconds = nil }),
 	)
 
+	// longHolder makes the cell's Lease as large as etcd takes it: central's mark has no
+	// room beside it.
+	longHolder := func(ctx context.Context, name string) {
+		GinkgoHelper()
+		fits := func(size int) bool {
+			l := leaseOf(ctx, name)
+			l.Spec.HolderIdentity = ptr.To(strings.Repeat("x", size))
+			err := central.Update(ctx, l)
+			if err != nil {
+				Expect(err.Error()).To(ContainSubstring("too large"))
+			}
+			return err == nil
+		}
+		low, high := 1<<20, 2<<20
+		Expect(fits(low)).To(BeTrue())
+		for high-low > 16 {
+			if mid := (low + high) / 2; fits(mid) {
+				low = mid
+			} else {
+				high = mid
+			}
+		}
+	}
+
+	// manyManagers gives the Lease so many managed fields that an update which keeps them
+	// takes longer than kube-apiserver gives a request.
+	manyManagers := func(ctx context.Context, name string) {
+		GinkgoHelper()
+		l := leaseOf(ctx, name)
+		for i := range 6000 {
+			l.ManagedFields = append(l.ManagedFields, metav1.ManagedFieldsEntry{Manager: strconv.Itoa(i), Operation: metav1.ManagedFieldsOperationApply,
+				APIVersion: "coordination.k8s.io/v1", FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:holderIdentity":{}}}`)})
+		}
+		Expect(central.Update(ctx, l)).To(Succeed())
+		Expect(len(leaseOf(ctx, name).ManagedFields)).To(BeNumerically(">=", 6000))
+	}
+
+	DescribeTable("is written whatever the cell filled the Lease with", func(ctx SpecContext, name string, fill func(context.Context, string)) {
+		cc := newCell(ctx, name)
+		register(ctx, cc, "identity-of-"+name)
+		testenv.RenewCellLease(ctx, central, name, "identity-of-"+name, 30, time.Now())
+		Eventually(func() string {
+			return leaseOf(ctx, name).Annotations[computev1alpha1.AnnotationCellLeaseDurationMax]
+		}).ShouldNot(BeEmpty())
+		fill(ctx, name)
+		started := time.Now()
+		now := started
+		Expect(passes(ctx, direct(central, &now), cc, &now, started, 0, silentFor)).To(Equal(silentFor))
+		id := leaseOf(ctx, name).Annotations[computev1alpha1.AnnotationCellLost]
+		got := cellOf(ctx, name)
+		Expect(computev1alpha1.LossID(got)).To(Equal(id))
+		Expect(len(meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionLost).Message)).To(BeNumerically("<", 1024), "it quotes little of what the cell wrote")
+
+		By("the cell renewing again: it is heard, and stays Lost until an operator readmits it")
+		renewals := testenv.StartCellHeartbeat(ctx, central, name, "identity-of-"+name, 4)
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionTrue))
+		Expect(computev1alpha1.LossID(cellOf(ctx, name))).To(Equal(id))
+		testenv.AnnotateCell(ctx, central, cc, computev1alpha1.AnnotationReadmit, id)
+		Eventually(func() string { return computev1alpha1.LossID(cellOf(ctx, name)) }).Should(BeEmpty())
+		l := leaseOf(ctx, name)
+		Expect(l.Annotations).To(HaveKeyWithValue(computev1alpha1.AnnotationCellReadmitted, id))
+		Expect(l.Annotations).To(HaveKey(computev1alpha1.AnnotationCellLeaseDurationMax))
+		renewals()
+	},
+		Entry("a holder that leaves no room", "cell-f1", longHolder),
+		Entry("the managed fields of thousands of names", "cell-f2", manyManagers),
+	)
+
 	It("is written for no cell that has yet to renew before a silent one would be lost", func(ctx SpecContext) {
 		cc := newCell(ctx, "cell-s5")
 		register(ctx, cc, "identity-s5")
@@ -257,6 +326,10 @@ var _ = Describe("a cell's loss marker", func() {
 		} {
 			refused(Default, patch(metadata), what)
 		}
+		l := leaseOf(ctx, "cell-s7")
+		err = asCell.Patch(ctx, l, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"holderIdentity":"`+strings.Repeat("x", 129)+`"}}`)))
+		Expect(err).To(Satisfy(apierrors.IsForbidden), "a holder that leaves no room on the Lease")
+		Expect(err.Error()).To(ContainSubstring("at most 128 characters"))
 
 		By("the broker's own heartbeat")
 		before := leaseOf(ctx, "cell-s7")
