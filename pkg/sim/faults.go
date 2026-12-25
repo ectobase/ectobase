@@ -112,6 +112,12 @@ func (h *Host) KeepsADisk(ctx context.Context, keeps bool) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsADisk, Name: h.name, On: keeps})
 }
 
+// KeepsCAs says whether the host keeps the CAs that it has for live migration, whatever new
+// ones its cell gets, as one does whose files are not updated.
+func (h *Host) KeepsCAs(ctx context.Context, keeps bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsCAs, Name: h.name, On: keeps})
+}
+
 // CrashAt makes the computelet crash the next time it comes to point, in
 // whatever call. Start waits for that.
 func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {
@@ -199,7 +205,8 @@ func (h *Host) ask(ctx context.Context, do string) error {
 }
 
 // AddCell starts one more cell, with as many hosts as the others, while they run, and
-// returns once central places Machines on it. It is not for use beside Cells.
+// returns once they run. Central places Machines on it once it is Trusted, which takes the
+// hosts of all cells. It is not for use beside Cells.
 func (e *Env) AddCell(ctx context.Context) (*Cell, error) {
 	answer, err := e.query(ctx, wire.Request{Do: wire.CellAdd})
 	if err != nil {
@@ -209,6 +216,17 @@ func (e *Env) AddCell(ctx context.Context) (*Cell, error) {
 		return nil, err
 	}
 	return e.cells[len(e.cells)-1], nil
+}
+
+// AddCA gives the cell a second CA beside its own, the first step of a change of its key.
+func (c *Cell) AddCA(ctx context.Context) error {
+	return c.env.ask(ctx, wire.Request{Do: wire.CellAddCA, Name: c.name})
+}
+
+// UseNewCA has the new CA sign what the cell's hosts show each other in a live migration.
+// As in a deployment, it is refused until every connected cell has the CA.
+func (c *Cell) UseNewCA(ctx context.Context) error {
+	return c.env.ask(ctx, wire.Request{Do: wire.CellUseCA, Name: c.name})
 }
 
 // Disconnect cuts the cell off from central. Its own control plane and its

@@ -455,9 +455,12 @@ func CellScheme() *runtime.Scheme {
 }
 
 // BrokerConfig is the broker's identity: ectobase:cell-broker, CN = O
-// (cell-controllers spec §5.2).
+// (cell-controllers spec §5.2). It has the cell's CAs from the file that WriteClientCA
+// writes, and tells central of them.
 func (c *Cell) BrokerConfig() *rest.Config {
-	return c.Config(policy.GroupCellBroker, policy.GroupCellBroker)
+	cfg := c.Config(policy.GroupCellBroker, policy.GroupCellBroker)
+	cfg.CAData, cfg.CAFile = nil, filepath.Join(c.tlsDir, "ca.crt")
+	return cfg
 }
 
 // SchedulerConfig is the cell scheduler's identity: ectobase:cell-scheduler.

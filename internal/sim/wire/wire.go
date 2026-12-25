@@ -214,7 +214,7 @@ type Request struct {
 	Method string `json:",omitempty"` // HostLoseAnswers
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt
-	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, ProviderHalfPromotes
+	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, ProviderHalfPromotes
 	// Delay is of HostLateStatements.
 	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
@@ -247,12 +247,17 @@ const (
 	HostKeepsDisks  = "host keeps-disks"
 	// HostKeepsADisk is Host.KeepsADisk of pkg/sim.
 	HostKeepsADisk = "host keeps-a-disk"
+	// HostKeepsCAs is Host.KeepsCAs of pkg/sim.
+	HostKeepsCAs   = "host keeps-cas"
 	HostStall      = "host stall"
 	HostRuns       = "host runs"
 	HostDevices    = "host devices"
 	HostEndMachine = "host end-machine"
 	// CellAdd is answered with the new cell.
-	CellAdd       = "cell add"
+	CellAdd = "cell add"
+	// CellAddCA and CellUseCA are Cell.AddCA and Cell.UseNewCA of pkg/sim.
+	CellAddCA     = "cell add-ca"
+	CellUseCA     = "cell use-ca"
 	CellCut       = "cell cut"
 	CellJoin      = "cell join"
 	CellStall     = "cell stall"

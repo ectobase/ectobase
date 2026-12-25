@@ -67,6 +67,8 @@ type builder struct {
 	storage       *teststorage.Storage
 	// migrations carries the live migrations between the hosts.
 	migrations *fake.MigrationLink
+	// prepared has what the targets among them know the other hosts by.
+	prepared *preparedTrust
 	// signing has the CAs of the cells, whose hosts tell the storage backend that
 	// they let go of a volume.
 	signing *fake.CellCAs
@@ -78,6 +80,8 @@ type simulatedCell struct {
 	index  int
 	env    *testenv.Cell
 	client client.Client
+	// newCA is the CA beside env.CA that addCA made.
+	newCA *testenv.CA
 }
 
 func (b *builder) fast() bool { return b.Timings != wire.DefaultTimings }
@@ -131,12 +135,11 @@ func (b *builder) startWhole(index int, step func(string, func(context.Context))
 	return c, step("the hosts of "+name, func(context.Context) { b.startHosts(c) })
 }
 
-// addCell starts one more cell while the others run, and returns once central places
-// Machines on it.
+// addCell starts one more cell while the others run. Central places Machines on it once
+// it is Trusted, which can need the caller: a host may keep its CAs.
 func (b *builder) addCell(ctx context.Context) wire.Cell {
 	c, _ := b.startWhole(b.Cells, func(_ string, f func(context.Context)) error { f(ctx); return nil })
 	b.Cells++
-	b.waitPlaceable(ctx, c)
 	return c.Cell
 }
 
@@ -161,6 +164,7 @@ func (b *builder) startControllers(ctx context.Context) {
 	b.env.central.startControllers()
 
 	b.migrations, b.signing = fake.NewMigrationLink(), fake.NewCellCAs()
+	b.prepared = &preparedTrust{sides: map[string]side{}}
 	b.network = testnetwork.Start(b.central, b.config, wire.NetworkPlugin)
 	b.env.providers[wire.NetworkPlugin], b.env.backends[wire.NetworkPlugin] = b.network, b.network.Backend
 	testenv.CreateNetworkClass(ctx, b.central, wire.NetworkClass, wire.NetworkPlugin, networkingv1alpha1.HostFencingRequired)
@@ -243,7 +247,7 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	succeed(writeKubeconfig(c.env.AdminConfig(), name, wire.CellKubeconfig(b.Dir, name)))
 
 	link := &testenv.Link{}
-	b.env.links[name] = link
+	b.env.links[name], b.env.simulated[name] = link, c
 	bc := broker.Config{Cell: name, Credential: b.join(ctx, cc, link)}
 	if b.fast() {
 		spec := testenv.DefaultCellConfiguration()
@@ -251,10 +255,12 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		testenv.SetCellConfiguration(ctx, c.client, spec)
 		bc.HeartbeatDuration, bc.Health = 12*time.Second, broker.Cadence{Interval: 2 * time.Second}
+		bc.TrustPatience = 30 * time.Second
 	} else {
 		bc.HeartbeatDuration = broker.DefaultHeartbeatDuration
 		bc.Health = broker.Cadence{Interval: broker.DefaultHealthInterval, Jitter: broker.DefaultHealthJitter}
 		bc.RegistrationInterval, bc.AttachInterval = broker.DefaultRegistrationInterval, broker.DefaultAttachInterval
+		bc.TrustInterval = broker.DefaultTrustInterval
 	}
 	harness.DeferCleanup(testenv.StartBroker(c.env, b.scheme, bc))
 	harness.DeferCleanup(testenv.StartCellControllers(c.env, b.scheme))

@@ -113,7 +113,7 @@ func run(ctx context.Context, end context.CancelCauseFunc, c wire.Config, log lo
 		log.Info("stopped")
 	}()
 	parts := &environment{program: program, log: log, broken: end,
-		links: map[string]*testenv.Link{}, hosts: map[string]*host{}, providers: map[string]provider{}, backends: map[string]backend{}, external: map[string]bool{}}
+		links: map[string]*testenv.Link{}, simulated: map[string]*simulatedCell{}, hosts: map[string]*host{}, providers: map[string]provider{}, backends: map[string]backend{}, external: map[string]bool{}}
 	b := &builder{Config: c, program: program, log: log, env: parts}
 	cells, err := b.build(ctx)
 	parts.cells, parts.add = cells, b.addCell

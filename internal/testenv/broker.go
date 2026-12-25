@@ -193,6 +193,13 @@ func (c *cellTrust) Get(_ context.Context, name string, _ metav1.GetOptions) (*c
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: maps.Clone(c.data)}, nil
 }
 
+// TrustBundle is what the cell's copy of central's trust bundle has, which its hosts mount.
+func (c *Cell) TrustBundle() map[string]string {
+	c.trust.mu.Lock()
+	defer c.trust.mu.Unlock()
+	return maps.Clone(c.trust.data)
+}
+
 // Update replaces what is in it.
 func (c *cellTrust) Update(_ context.Context, cm *corev1.ConfigMap, _ metav1.UpdateOptions) (*corev1.ConfigMap, error) {
 	c.mu.Lock()

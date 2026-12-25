@@ -51,6 +51,7 @@ type host struct {
 	// late is how long the volume plugin takes to begin to let go of a volume.
 	late        atomic.Int64
 	stopServers []func()
+	trust       *hostTrust
 	run         *computeletRun
 	// link has the computelet's connections to the cell.
 	link *testenv.Link
@@ -70,6 +71,7 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	link := &testenv.Link{}
 	config.Dial = link.Dial
 	h := &host{name: name, link: link, cell: c.client, socketDir: b.SocketDir, migrations: b.migrations,
+		trust:   &hostTrust{cell: c.env.TrustBundle, ca: c.env.CA.PEM, all: b.prepared},
 		network: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(),
 		options: computelet.Options{
 			HostName:         name,
@@ -109,13 +111,16 @@ func (h *host) boot() {
 	h.volumes.SetBoot(h.options.BootID)
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
-		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.UnaryInterceptor(h.runs.see)),
+		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.ChainUnaryInterceptor(h.runs.see, h.trust.handshake)),
 		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register),
 		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register, grpc.UnaryInterceptor(h.letsGoLate)),
 	}
 	for i, n := range h.more {
 		h.stopServers = append(h.stopServers, serve(filepath.Join(plugins, wire.MoreNetworkSocket(i)), n.Register))
 	}
+	ctx, stop := context.WithCancel(context.Background())
+	h.stopServers = append(h.stopServers, stop)
+	go h.trust.follow(ctx, h.machines.SetTrustNumber)
 }
 
 // letsGoLate has an Unstage wait for h.late first.

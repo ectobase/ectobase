@@ -41,7 +41,8 @@ type environment struct {
 	// backends are what the simulated providers drive, by provider.
 	backends map[string]backend
 	// external are the providers that the caller runs.
-	external map[string]bool
+	external  map[string]bool
+	simulated map[string]*simulatedCell
 	// cells are those that run, for a caller that attaches; add starts one more.
 	cells []wire.Cell
 	add   func(context.Context) wire.Cell
@@ -243,6 +244,20 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 	case wire.CellAdd:
 		return func() { e.cells = append(e.cells, e.add(ctx)) }, nil
 
+	case wire.CellAddCA, wire.CellUseCA:
+		c, ok := e.simulated[r.Name]
+		if !ok {
+			return nil, fmt.Errorf("no cell %q", r.Name)
+		}
+		if r.Do == wire.CellAddCA {
+			return c.addCA, nil
+		}
+		return func() {
+			for _, h := range c.Hosts {
+				e.hosts[h].trust.use(c.newCA.PEM)
+			}
+		}, c.mayUseCA()
+
 	case wire.CellCut, wire.CellJoin, wire.CellStall:
 		link, ok := e.links[r.Name]
 		if !ok {
@@ -322,6 +337,8 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 				h.volumes.SetInUse(id, r.On)
 			}
 		}, nil
+	case wire.HostKeepsCAs:
+		return func() { h.trust.hold(r.On) }, nil
 	case wire.HostKeepsADisk:
 		return func() {
 			ids := h.volumes.AttachmentIDs()
