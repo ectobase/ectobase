@@ -15,8 +15,8 @@ type MachineClassRecovery struct {
 	// hosts by itself, with or without central. Every persistent volume and
 	// every network of the Machine must support delegation, and at least one
 	// volume be persistent; otherwise the Machine does not start and says
-	// why (DelegationReady). Inside its cell such a Machine migrates like any
-	// other, between cells only offline.
+	// why (DelegationReady). Such a Machine migrates like any other, inside its
+	// cell and between cells.
 	Delegated bool
 }
 
