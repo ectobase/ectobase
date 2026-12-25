@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/pflag"
@@ -65,6 +66,8 @@ func run(args []string) int {
 func up(args []string) int {
 	fs := pflag.NewFlagSet("ectobase-sim up", pflag.ContinueOnError)
 	options := environmentFlags(fs)
+	external := fs.StringArray("external", nil, `"network/PLUGIN": you run the provider of this NetworkPlugin, with provider-PLUGIN.kubeconfig in the environment's directory. `+
+		`",simulated-host-plugin" after it gives each host a plugin that makes no device, ",capability=KEY=VALUE" adds to what that plugin says of itself, and ",service-account=NAME" names its identity (PLUGIN if left out). May be repeated.`)
 	if done, code := parse(fs, args); done {
 		return code
 	}
@@ -74,6 +77,13 @@ func up(args []string) int {
 	o, err := options()
 	if err != nil {
 		return fail(2, err)
+	}
+	for _, e := range *external {
+		n, err := network(e)
+		if err != nil {
+			return fail(2, err)
+		}
+		o.Networks = append(o.Networks, n)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -132,6 +142,31 @@ func environmentFlags(fs *pflag.FlagSet) func() (sim.Options, error) {
 		o.Binary, err = os.Executable()
 		return o, err
 	}
+}
+
+// network is what a value of --external says.
+func network(external string) (sim.Network, error) {
+	parts := strings.Split(external, ",")
+	n, ok := sim.Network{}, false
+	if n.Plugin, ok = strings.CutPrefix(parts[0], "network/"); !ok {
+		return n, fmt.Errorf("--external %q: only a network provider can be external: network/PLUGIN", external)
+	}
+	for _, p := range parts[1:] {
+		if name, ok := strings.CutPrefix(p, "service-account="); ok {
+			n.ServiceAccount = name
+		} else if p == "simulated-host-plugin" {
+			n.SimulatedHostPlugin = true
+		} else if c, ok := strings.CutPrefix(p, "capability="); ok {
+			key, value, _ := strings.Cut(c, "=")
+			if n.Capabilities == nil {
+				n.Capabilities = map[string]string{}
+			}
+			n.Capabilities[key] = value
+		} else {
+			return n, fmt.Errorf("--external %q: there is no %q", external, p)
+		}
+	}
+	return n, nil
 }
 
 func describe(w io.Writer, env *sim.Env) {

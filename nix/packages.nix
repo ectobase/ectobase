@@ -1,5 +1,5 @@
 # The binaries and their images (dockerTools). rev tags the images.
-{ pkgs, rev }:
+{ pkgs, rev, simKubernetes }:
 let
   lib = pkgs.lib;
   binaries = [
@@ -66,6 +66,16 @@ lib.genAttrs binaries bin
 // lib.listToAttrs (map (b: lib.nameValuePair "image-${b}" (image b)) binaries)
 // {
   inherit ectobase;
+  # The simulator, for providers that are not in Go (docs/simulator.md).
+  ectobase-sim = ectobase.overrideAttrs (old: {
+    pname = "ectobase-sim";
+    subPackages = [ "cmd/ectobase-sim" ];
+    nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+    postInstall = ''
+      wrapProgram $out/bin/ectobase-sim --set-default ECTOBASE_SIM_KUBERNETES_BINARIES ${simKubernetes}
+    '';
+    meta.mainProgram = "ectobase-sim";
+  });
   # The chart's etcd (etcd.enabled).
   image-ectobase-etcd = pkgs.dockerTools.buildLayeredImage {
     name = "ghcr.io/ectobase/ectobase-etcd";

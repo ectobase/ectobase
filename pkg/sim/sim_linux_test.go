@@ -18,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/sim/logs"
@@ -130,7 +133,8 @@ func gone(t *testing.T, dir string) {
 func newClient(t *testing.T, cfg *rest.Config) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{computev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme, storagev1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{computev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme, storagev1alpha1.AddToScheme,
+		networkingv1alpha1.AddToScheme, rbacv1.AddToScheme, coordinationv1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -146,6 +150,13 @@ func newClient(t *testing.T, cfg *rest.Config) client.Client {
 // until it runs.
 func run(t *testing.T, central client.Client, cell *sim.Cell, name, class string) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
 	t.Helper()
+	machine, volume := create(t, central, cell, name, class, sim.NetworkClass)
+	becomes(t, central, machine, "run", func() bool { return machine.Status.State == computev1alpha1.MachineStateRunning })
+	return machine, volume
+}
+
+func create(t *testing.T, central client.Client, cell *sim.Cell, name, class, network string) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
+	t.Helper()
 	meta := metav1.ObjectMeta{Namespace: "default", Name: name}
 	volume := &storagev1alpha1.Volume{ObjectMeta: meta, Spec: storagev1alpha1.VolumeSpec{
 		VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: sim.VolumeClass}, Size: resource.MustParse("1Gi")}}
@@ -153,7 +164,7 @@ func run(t *testing.T, central client.Client, cell *sim.Cell, name, class string
 		Power:           computev1alpha1.PowerOn,
 		MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
 		CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"cell": cell.Name()}},
-		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}}},
+		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: network}}},
 		Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: meta.Name}}},
 	}}
 	for _, o := range []client.Object{volume, machine} {
@@ -161,7 +172,6 @@ func run(t *testing.T, central client.Client, cell *sim.Cell, name, class string
 			t.Fatal(err)
 		}
 	}
-	becomes(t, central, machine, "run", func() bool { return machine.Status.State == computev1alpha1.MachineStateRunning })
 	return machine, volume
 }
 
@@ -177,6 +187,18 @@ func becomes(t *testing.T, central client.Client, machine *computev1alpha1.Machi
 		}
 		return ""
 	})
+}
+
+// delegating creates a MachineClass whose Machines their cell recovers, and returns its name.
+func delegating(t *testing.T, central client.Client) string {
+	t.Helper()
+	class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "delegated"}, Spec: computev1alpha1.MachineClassSpec{
+		Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+		Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true}}}
+	if err := central.Create(t.Context(), class); err != nil {
+		t.Fatal(err)
+	}
+	return class.Name
 }
 
 // TestMoves: what every environment can do for a Machine that moves. One moves live, and
@@ -207,13 +229,7 @@ func TestMoves(t *testing.T) {
 		})
 	})
 	t.Run("delegated", func(t *testing.T) {
-		class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "delegated"}, Spec: computev1alpha1.MachineClassSpec{
-			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-			Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true}}}
-		if err := central.Create(t.Context(), class); err != nil {
-			t.Fatal(err)
-		}
-		m, _ := run(t, central, cell, "delegated", class.Name)
+		m, _ := run(t, central, cell, "delegated", delegating(t, central))
 		if m.Status.DelegatedUpToEpoch <= m.Status.Epoch {
 			t.Errorf("its cell has no epochs of its own: %+v", m.Status)
 		}
@@ -531,12 +547,15 @@ func TestOptions(t *testing.T) {
 		o    sim.Options
 		want string
 	}{
-		"cells":      {sim.Options{Cells: -1}, "must not be negative"},
-		"hosts":      {sim.Options{HostsPerCell: 501}, "more than 1000 hosts"},
-		"timings":    {sim.Options{Timings: "slow"}, `unknown timings "slow"`},
-		"kubernetes": {sim.Options{KubernetesBinaries: foreign}, "the Kubernetes binaries"},
-		"directory":  {sim.Options{Dir: foreign}, "is neither empty nor an environment's directory"},
-		"binary":     {sim.Options{Binary: filepath.Join(foreign, "missing")}, "no such file"},
+		"cells":           {sim.Options{Cells: -1}, "must not be negative"},
+		"hosts":           {sim.Options{HostsPerCell: 501}, "more than 1000 hosts"},
+		"timings":         {sim.Options{Timings: "slow"}, `unknown timings "slow"`},
+		"a plugin":        {sim.Options{Networks: []sim.Network{{Plugin: "a/b"}}}, `the network provider "a/b"`},
+		"a second plugin": {sim.Options{Networks: []sim.Network{{Plugin: "a.example"}, {Plugin: "a.example"}}}, `two network providers "a.example"`},
+		"an identity":     {sim.Options{Networks: []sim.Network{{Plugin: "a.example", ServiceAccount: sim.FlatNetworkPlugin}}}, "is a simulated provider's"},
+		"kubernetes":      {sim.Options{KubernetesBinaries: foreign}, "the Kubernetes binaries"},
+		"directory":       {sim.Options{Dir: foreign}, "is neither empty nor an environment's directory"},
+		"binary":          {sim.Options{Binary: filepath.Join(foreign, "missing")}, "no such file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tmp := temporary(t)

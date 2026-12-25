@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
@@ -201,7 +202,8 @@ func (c *Central) Start(ctx context.Context) error {
 	return c.env.ask(ctx, wire.Request{Do: wire.CentralStart})
 }
 
-// Provider is a provider's controller at central.
+// Provider is a provider's controller at central. One that the caller runs has no faults
+// here (ErrExternal).
 type Provider struct {
 	env  *Env
 	name string
@@ -210,6 +212,11 @@ type Provider struct {
 // Provider is the provider of the NetworkPlugin or VolumePool name. Its
 // methods fail if there is none.
 func (e *Env) Provider(name string) *Provider { return &Provider{env: e, name: name} }
+
+// Config reaches central as the identity of a provider of Options.Networks.
+func (p *Provider) Config() (*rest.Config, error) {
+	return load(wire.ProviderKubeconfig(p.env.dir, p.name))
+}
 
 // Stop stops the provider's controller. What it did in its backend stays,
 // and so do its plugins on the hosts.

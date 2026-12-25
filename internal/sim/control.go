@@ -40,9 +40,13 @@ type environment struct {
 	providers map[string]provider
 	// backends are what the simulated providers drive, by provider.
 	backends map[string]backend
+	// external are the providers that the caller runs.
+	external map[string]bool
 	// silences are in the order in which they began.
 	silences []wire.Silence
 }
+
+var errExternal = errors.New("the caller runs it")
 
 // provider is a simulated provider's controller. Its backend stays.
 type provider interface {
@@ -125,7 +129,7 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 		e.mu.Unlock()
 	default:
 		if err := e.act(ctx, r); err != nil {
-			answer.Error = err.Error()
+			answer.Error, answer.External = err.Error(), errors.Is(err, errExternal)
 		}
 		e.log.Info("fault", "do", r.Do, "name", r.Name, "error", answer.Error)
 	}
@@ -241,6 +245,9 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 
 	case wire.ProviderStop, wire.ProviderStart:
 		p, ok := e.providers[r.Name]
+		if e.external[r.Name] {
+			return nil, errExternal
+		}
 		if !ok {
 			return nil, fmt.Errorf("no provider %q", r.Name)
 		}

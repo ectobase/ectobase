@@ -63,6 +63,13 @@ const (
 
 	FlatNetworkClass  = "flat"
 	FlatNetworkPlugin = "flat.network.ectobase.dev"
+
+	// NetworkPlugin is the plugin of NetworkClass.
+	NetworkPlugin = "fake.network.ectobase.dev"
+
+	// VolumePool is the simulated storage's. Each simulated provider's ServiceAccount has
+	// the name of its plugin or pool.
+	VolumePool = "simulated"
 )
 
 // CellLabel is on every ComputeCell, with the name of the cell.
@@ -87,6 +94,14 @@ type Config struct {
 	KubernetesBinaries  string
 	Cells, HostsPerCell int
 	Timings             string
+	Networks            []Network
+}
+
+// Network is a network provider that the caller runs (pkg/sim, Network).
+type Network struct {
+	Plugin, ServiceAccount string
+	SimulatedHostPlugin    bool
+	Capabilities           map[string]string `json:",omitempty"`
 }
 
 // Status is the simulator's answer: Error, or the environment.
@@ -150,6 +165,12 @@ func PrincipalKubeconfig(dir, cell string) string {
 }
 func HostKubeconfig(dir, host string) string { return filepath.Join(dir, host+kubeconfigSuffix) }
 
+// ProviderKubeconfig is the kubeconfig in dir with which the caller's provider of the
+// NetworkPlugin plugin reaches central.
+func ProviderKubeconfig(dir, plugin string) string {
+	return filepath.Join(dir, "provider-"+plugin+kubeconfigSuffix)
+}
+
 // PrincipalToken is the file in dir with the token of PrincipalKubeconfig. It is
 // replaced before the token expires.
 func PrincipalToken(dir, cell string) string { return filepath.Join(dir, Credentials, cell+".token") }
@@ -170,10 +191,12 @@ func PluginDir(socketDir, host string) string { return filepath.Join(socketDir, 
 
 // The sockets of the simulated plugins in a PluginDir.
 const (
-	NetworkSocket     = "network.sock"
-	FlatNetworkSocket = "flat.sock"
-	VolumeSocket      = "volume.sock"
+	NetworkSocket = "network.sock"
+	VolumeSocket  = "volume.sock"
 )
+
+// MoreNetworkSocket is the socket of the i-th simulated network plugin beside NetworkSocket.
+func MoreNetworkSocket(i int) string { return "network-" + strconv.Itoa(i) + ".sock" }
 
 // IsKubeconfig reports whether name is a kubeconfig's of the directory.
 func IsKubeconfig(name string) bool { return strings.HasSuffix(name, kubeconfigSuffix) }

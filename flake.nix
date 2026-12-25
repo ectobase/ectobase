@@ -23,7 +23,7 @@
         # The binaries and their images (nix/packages.nix), x86_64-linux
         # only, tagged with the revision; a dirty tree's ends in -dirty.
         packages = lib.optionalAttrs (system == "x86_64-linux") (import ./nix/packages.nix {
-          inherit pkgs;
+          inherit pkgs simKubernetes;
           rev = self.shortRev or self.dirtyShortRev or "unknown";
         });
 

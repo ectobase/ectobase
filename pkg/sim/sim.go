@@ -30,6 +30,7 @@
 package sim
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,7 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -119,8 +121,33 @@ type Options struct {
 
 	Timings Timings
 
+	// Networks are network providers that the caller runs, beside the simulated ones.
+	Networks []Network
+
 	// StartTimeout limits the start; zero means 3 minutes.
 	StartTimeout time.Duration
+}
+
+// Network is a network provider that the caller runs against the environment. Its
+// NetworkPlugin is registered with an identity of its own (Provider.Config), which has only
+// the rights that the caller gives it, as the provider's chart does. The caller makes the
+// NetworkAttachmentClass, and what else the provider needs.
+//
+// It reaches central only, and no cell: a Machine whose class sets spec.recovery.delegated
+// does not start with an interface of it. Leave out the backend's delegation capability:
+// then the Machine says why (DelegationReady=False, ProviderDoesNotSupportDelegation), and
+// otherwise it waits for its cell's grant without a word.
+type Network struct {
+	// Plugin is the name of its NetworkPlugin.
+	Plugin string
+	// ServiceAccount is the name of its identity; empty means that of Plugin.
+	ServiceAccount string
+	// SimulatedHostPlugin: every host has a simulated plugin for it, which makes no
+	// device. Without it the caller serves one in Host.PluginDir.
+	SimulatedHostPlugin bool
+	// Capabilities are what the simulated host plugin says of itself beside what every one
+	// says, as the provider's own would: the attributes by which it chooses among hosts.
+	Capabilities map[string]string
 }
 
 // Env is a running environment.
@@ -207,6 +234,24 @@ func (o *Options) complete(ctx context.Context) error {
 	case o.Timings != FastTimings && o.Timings != DefaultTimings:
 		return fmt.Errorf("unknown timings %q", o.Timings)
 	}
+	names := map[string]bool{FlatNetworkPlugin: true, wire.NetworkPlugin: true}
+	o.Networks = slices.Clone(o.Networks)
+	for i := range o.Networks {
+		n := &o.Networks[i]
+		n.ServiceAccount = cmp.Or(n.ServiceAccount, n.Plugin)
+		for _, name := range []string{n.Plugin, n.ServiceAccount} {
+			if wrong := validation.IsDNS1123Subdomain(name); len(wrong) > 0 {
+				return fmt.Errorf("the network provider %q: %q: %s", n.Plugin, name, strings.Join(wrong, "; "))
+			}
+		}
+		if names[n.Plugin] {
+			return fmt.Errorf("there are two network providers %q", n.Plugin)
+		}
+		if slices.Contains([]string{wire.NetworkPlugin, FlatNetworkPlugin, wire.VolumePool}, n.ServiceAccount) {
+			return fmt.Errorf("the network provider %q: the ServiceAccount %q is a simulated provider's", n.Plugin, n.ServiceAccount)
+		}
+		names[n.Plugin] = true
+	}
 
 	if o.KubernetesBinaries == "" {
 		o.KubernetesBinaries = os.Getenv(envKubernetesBinaries)
@@ -261,6 +306,10 @@ func (e *Env) launch(o Options) error {
 	}
 	defer func() { _ = logFile.Close() }()
 
+	var networks []wire.Network
+	for _, n := range o.Networks {
+		networks = append(networks, wire.Network(n))
+	}
 	config, err := json.Marshal(wire.Config{
 		Dir:                e.dir,
 		SocketDir:          sockets,
@@ -270,6 +319,7 @@ func (e *Env) launch(o Options) error {
 		Cells:              o.Cells,
 		HostsPerCell:       o.HostsPerCell,
 		Timings:            string(o.Timings),
+		Networks:           networks,
 	})
 	if err != nil {
 		return err
@@ -376,7 +426,7 @@ func (e *Env) socketDirs(o Options) (hosts, control string, err error) {
 	host := wire.HostName(wire.CellName(o.Cells), o.HostsPerCell)
 	fits := func(dir string) bool {
 		return max(len(wire.RuntimeSocket(dir, host)),
-			len(filepath.Join(wire.PluginDir(dir, host), wire.NetworkSocket)),
+			len(filepath.Join(wire.PluginDir(dir, host), wire.MoreNetworkSocket(len(o.Networks)))),
 			len(filepath.Join(wire.PluginDir(dir, host), wire.VolumeSocket))) <= maxSocketPath
 	}
 	if dir := filepath.Join(e.dir, wire.Hosts); fits(dir) {
@@ -567,6 +617,10 @@ func (c *Cell) Config() *rest.Config { return rest.CopyConfig(c.config) }
 func (c *Cell) Principal() (*rest.Config, error) {
 	return load(wire.PrincipalKubeconfig(c.env.dir, c.name))
 }
+
+// PluginDir is the directory in which the host's computelet looks for the sockets of its
+// plugins, at every heartbeat.
+func (h *Host) PluginDir() string { return wire.PluginDir(h.env.sockets, h.name) }
 
 // Hosts are the cell's hosts.
 func (c *Cell) Hosts() []*Host { return slices.Clone(c.hosts) }

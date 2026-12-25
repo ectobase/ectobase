@@ -27,9 +27,11 @@ func (e *environment) holdings() []wire.Holding {
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.hosts)) {
 		h := e.hosts[name]
+		for _, n := range h.more {
+			all = append(all, wire.Holding{Part: "the plugin of " + n.Provider + " on " + name, Attachments: n.AttachmentIDs()})
+		}
 		all = append(all,
 			wire.Holding{Part: "the network plugin of " + name, Attachments: h.network.AttachmentIDs()},
-			wire.Holding{Part: "the flat network plugin of " + name, Attachments: h.flat.AttachmentIDs()},
 			wire.Holding{Part: "the volume plugin of " + name, Attachments: h.volumes.AttachmentIDs()})
 	}
 	return all
