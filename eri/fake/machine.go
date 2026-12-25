@@ -187,8 +187,8 @@ type machineEntry struct {
 	settle          time.Time
 	// ignoresStop: its guest does not follow the shutdown that it was asked for.
 	ignoresStop bool
-	interfaces      map[string]*machinev1alpha1.Interface
-	volumes         map[string]*machinev1alpha1.Volume
+	interfaces  map[string]*machinev1alpha1.Interface
+	volumes     map[string]*machinev1alpha1.Volume
 	// ejecting holds the devices being removed from a running guest, keyed
 	// by ejectKey, with the time of their first Detach.
 	ejecting map[string]time.Time
