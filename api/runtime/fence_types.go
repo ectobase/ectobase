@@ -16,7 +16,7 @@ const (
 	FenceReasonCellLost FenceReason = "CellLost"
 	FenceReasonManual   FenceReason = "Manual"
 	// FenceReasonReleaseUnsure: the epoch was given up, and its living host does not know
-	// whether every write arrived.
+	// whether every write arrived, or where its guest is.
 	FenceReasonReleaseUnsure FenceReason = "ReleaseUnsure"
 )
 

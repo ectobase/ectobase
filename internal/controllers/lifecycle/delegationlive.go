@@ -169,7 +169,7 @@ func (r *Reconciler) followHandOff(ctx context.Context, m *computev1alpha1.Machi
 		return r.undoLive(ctx, m, a, recovery)
 	}
 	if why := undecided(a, st.AttemptID, at, recovery); why != "" {
-		return r.decide(ctx, m, a, p, why, recovery)
+		return r.decide(ctx, m, a, p, why, decisionReason(a, at, recovery))
 	}
 	if st.Phase != computev1alpha1.MigrationPhaseRollingBack {
 		if cause, ok := RollbackCause(at); ok && !LeftItsCell(a) {
@@ -206,6 +206,34 @@ func undecided(a *runtimev1alpha1.MachineInstance, attempt string, at Attempt, r
 		return at.TargetRefused
 	}
 	return ""
+}
+
+// decisionReason is the reason of the Fence of decide: the recovery's, or the loss of the
+// source's or the target's host. With both alive only the epoch is cut off.
+func decisionReason(a *runtimev1alpha1.MachineInstance, at Attempt, recovery Ending) runtimev1alpha1.FenceReason {
+	switch {
+	case recovery != "":
+		return runtimev1alpha1.FenceReason(recovery)
+	case at.TargetLost != "" || a.Status.Execution.FenceReason == runtimev1alpha1.FenceReasonHostLost:
+		return runtimev1alpha1.FenceReasonHostLost
+	}
+	return runtimev1alpha1.FenceReasonReleaseUnsure
+}
+
+// hostAlive reports whether a's cell is there and lists the host that it last had the
+// Machine on, and not as lost. That host may have rebooted since: whatever ran there is
+// over then, and the host is alive all the same.
+func (r *Reconciler) hostAlive(ctx context.Context, a *runtimev1alpha1.MachineInstance) (bool, error) {
+	ref := a.Status.Execution.HostRef
+	if ref == nil || a.Spec.CellRef == nil {
+		return false, nil
+	}
+	cell := &computev1alpha1.ComputeCell{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: a.Spec.CellRef.Name}, cell); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return cell.UID == a.Spec.CellRef.UID && !meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost) &&
+		slices.ContainsFunc(cell.Status.Hosts, func(h computev1alpha1.CellHost) bool { return h.Name == ref.Name && h.UID == ref.UID && !h.Lost }), nil
 }
 
 // giveUpLive takes the attempt back for cause. After the hand-off the order is withdrawn,
@@ -295,14 +323,14 @@ func (r *Reconciler) tookOverUnasked(ctx context.Context, m *computev1alpha1.Mac
 // refuses to end that range in the middle, and the Machine goes on there. Otherwise both
 // ranges are over, and the attempt with them: the Machine starts anew, from its disks, at
 // an epoch above both.
-func (r *Reconciler) decide(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, why string, recovery Ending) (ctrl.Result, error) {
+func (r *Reconciler) decide(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, why string, reason runtimev1alpha1.FenceReason) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if p == nil {
 		return ctrl.Result{RequeueAfter: staleRetry}, fmt.Errorf("the prepared assignment of epoch %d is gone, and the guest may have left for it", instance.PreparedEpoch(m))
 	}
 	f, err := r.fencePastCache(ctx, m, p.Spec.Epoch)
 	if err == nil && f == nil {
-		f, err = r.createDecision(ctx, m, a, p, recovery)
+		f, err = r.createDecision(ctx, m, a, p, reason)
 	}
 	if end, ok := awaitsEnd(err); ok {
 		return r.showEnding(ctx, m, end)
@@ -524,15 +552,26 @@ func yielded(f *runtimev1alpha1.Fence) bool {
 
 // createDecision creates the Fence of decide, or returns the one created meanwhile. It
 // says of the lost hosts what a Fence of a's range would.
-func (r *Reconciler) createDecision(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, recovery Ending) (*runtimev1alpha1.Fence, error) {
+func (r *Reconciler) createDecision(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, error) {
 	cut, err := r.delegationCut(ctx, m, a)
-	if err == nil {
-		err = nameable(a, cut)
-	}
 	if err != nil {
 		return nil, err
 	}
-	f, err := r.decisionFor(ctx, m, p, cut, recovery)
+	if reason == runtimev1alpha1.FenceReasonReleaseUnsure {
+		alive, err := r.hostAlive(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		if alive {
+			cut = HostCut{} // also of one that rebooted: nothing else on it is to be cut off
+		} else {
+			reason = runtimev1alpha1.FenceReasonHostLost // since its cell spoke
+		}
+	}
+	if err := nameable(a, cut); err != nil {
+		return nil, err
+	}
+	f, err := r.decisionFor(ctx, m, p, cut, reason)
 	if err != nil {
 		return nil, err
 	}
@@ -547,7 +586,7 @@ func (r *Reconciler) createDecision(ctx context.Context, m *computev1alpha1.Mach
 
 // decisionFor is the Fence of decide, of p's first disk, or of its first interface if it has
 // none: the subject by which the Machine changes hands.
-func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine, p *runtimev1alpha1.MachineInstance, cut HostCut, recovery Ending) (*runtimev1alpha1.Fence, error) {
+func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine, p *runtimev1alpha1.MachineInstance, cut HostCut, reason runtimev1alpha1.FenceReason) (*runtimev1alpha1.Fence, error) {
 	grants, err := r.records().BaseGrants(ctx, p)
 	if err != nil {
 		return nil, err
@@ -561,10 +600,6 @@ func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine
 	s := slices.IndexFunc(record, func(s instance.Subject) bool { return s.Of(p, grants[i]) })
 	if s < 0 {
 		return nil, fmt.Errorf("grant %s is not in the record of assignment %s", first, p.Name)
-	}
-	reason := runtimev1alpha1.FenceReasonHostLost
-	if recovery != "" {
-		reason = runtimev1alpha1.FenceReason(recovery)
 	}
 	f := &runtimev1alpha1.Fence{
 		ObjectMeta: metav1.ObjectMeta{Namespace: m.Namespace, Name: FenceName(m, p.Spec.Epoch),

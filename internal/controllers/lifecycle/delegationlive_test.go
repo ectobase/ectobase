@@ -970,11 +970,30 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			Eventually(func(g Gomega) { f = fenceOf(g, fenceOfNext) }).Should(Succeed())
 			return f
 		}
+		// lists has the source's cell list its host, under another generation than the guest's.
+		lists := func(lost bool) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(from), from)).To(Succeed())
+				from.Status.Hosts = []computev1alpha1.CellHost{{Name: host(1), UID: "uid-1", Generation: "later", Lost: lost, Addresses: []string{address(1)}}}
+				g.Expect(k8sClient.Status().Update(ctx, from)).To(Succeed())
+			}).Should(Succeed())
+		}
 		BeforeEach(holdTheDecision)
+
+		It("is asked for with the source's host cut off, if that is lost", func() {
+			ordered()
+			lists(true)
+			theSource(handover(runtimev1alpha1.HandoverLost, "", "nobody can say where its guest is"))
+			f := decision()
+			Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
+			Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+		})
 
 		It("is asked for at the backend of its first disk, and starts anew if nobody had taken over", func() {
 			ordered()
-			theSource(handover(runtimev1alpha1.HandoverLost, "", "its host is lost"))
+			lists(false) // it rebooted
+			theSource(handover(runtimev1alpha1.HandoverLost, "", "nobody can say where its guest is"))
 			f := decision()
 			vol := &storagev1alpha1.Volume{}
 			Expect(k8sClient.Get(ctx, key("web-root"), vol)).To(Succeed())
@@ -983,6 +1002,10 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			Expect(f.Spec.Network).To(BeNil())
 			Expect(f.Spec.Volumes).To(HaveLen(1))
 			Expect(f.Spec.Volumes[0].VolumeUID).To(Equal(vol.UID))
+			Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonReleaseUnsure), "its host is alive")
+			Expect(f.Spec.HostExclusionRequired).To(BeFalse())
+			Expect(f.Spec.HostAddresses).To(BeEmpty())
+			Expect(f.Spec.CellLost).To(BeFalse())
 			noFence(Default, "web.e1")
 			Consistently(epochIs(1)).WithTimeout(time.Second).Should(Succeed())
 

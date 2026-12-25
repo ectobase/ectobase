@@ -10,7 +10,7 @@ import (
 
 // FenceReason is why an epoch is fenced. An epoch whose host is alive is
 // released by that host, and gets no Fence unless that host cannot say that every write
-// arrived (ReleaseUnsure), or an operator asks for one.
+// arrived, or what became of its guest (ReleaseUnsure), or an operator asks for one.
 type FenceReason string
 
 const (
@@ -21,8 +21,9 @@ const (
 	// FenceReasonManual: an operator asked, by annotation.
 	FenceReasonManual FenceReason = "Manual"
 	// FenceReasonReleaseUnsure: the epoch was given up, and its host let go of a volume
-	// without knowing whether every write arrived. That host is alive: only the epoch
-	// is cut off, not the host.
+	// without knowing whether every write arrived. Or a live migration to another cell
+	// was given up, and nobody can say whether its guest left, or it has no target to go on
+	// in. That host is alive: only the epoch is cut off, not the host.
 	FenceReasonReleaseUnsure FenceReason = "ReleaseUnsure"
 )
 
