@@ -243,10 +243,12 @@ spec:
   activationMargin: 10s    # >= 0
 ```
 
-The lost-host quarantine must exceed the storage backends' address
-blocklist duration: a host Lost and fenced at its storage addresses must
-not take instances again before the backends could let it reach their
-volumes. The cell cannot check this; the installer must.
+A host that was declared Lost takes no new instance for `lostHostQuarantine`,
+also once it is back and Ready. No storage or network depends on this time: a
+backend that cut a host's run off keeps it cut off until there is evidence, and a
+host that returns works under a new generation, which nothing blocks. So the time
+may be short, as long as it exceeds `maxClockSkew`. Where a VM can run on few
+hosts only, a long one leaves it without a place although its host is back.
 
 A host that has returned is healthy in every condition while its quarantine
 goes on. `kubectl get hosts` shows the end of it as `QUARANTINE UNTIL`, the
