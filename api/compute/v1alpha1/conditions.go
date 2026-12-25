@@ -51,12 +51,14 @@ const (
 	// epoch is created or changed until it does, or the class changes.
 	ReasonHostFencingUnavailable = "HostFencingUnavailable"
 
-	// ConditionHostScheduled reports, while it is False, that no host of its
-	// cell takes the Machine's current epoch; it is absent otherwise. Its
-	// reason and message are those of the epoch's instance
-	// (HostScheduled=False), unchanged: ProviderIneligible names the
-	// provider whose readiness blocks it, and NoProvider, of a delegated
-	// Machine, the one that does not serve its cell.
+	// ConditionHostScheduled reports, while it is False, that no host takes the
+	// Machine's current epoch: none of its cell, or there is no cell for it. It is
+	// absent otherwise. Its reason and message are those of the epoch's instance,
+	// unchanged. Before it has a cell they are of Scheduled=False: Unschedulable
+	// says how many cells central looked at and what each lacks. In its cell they
+	// are of HostScheduled=False: ProviderIneligible names the provider whose
+	// readiness blocks it, and NoProvider, of a delegated Machine, the one that
+	// does not serve its cell.
 	ConditionHostScheduled = "HostScheduled"
 	// ConditionInstanceReady reports, while it is not True, why the machine of
 	// the Machine's current epoch has not reached what it should do; it is

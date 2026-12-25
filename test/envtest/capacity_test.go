@@ -227,6 +227,51 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		restarted = true
 	})
 
+	// One host is full and the other one takes nothing: no cell has room for a second
+	// Machine. The Machine itself says so, and no longer once it has a place.
+	It("says on the Machine that no cell has room for it, and what its hosts are up to", func() {
+		expectPlaceable()
+		noMachines()
+		class := &computev1alpha1.MachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "whole-host"},
+			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
+			}},
+		}
+		Expect(central.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
+		first := createMachine(ns.Name, "first", class.Name, goldenOnly)
+		DeferCleanup(func() { releaseMachine(first, 1, golden, hosts) })
+		on := waitRunning(first, 1).Status.Host
+		other := hosts[0]
+		if other.name == on {
+			other = hosts[1]
+		}
+		setDrain(other, true)
+		DeferCleanup(func() { undrain(other) })
+		Eventually(func(g Gomega) {
+			cc := goldenCell(g)
+			g.Expect(cc.Status.Health.Hosts.Schedulable).To(BeEquivalentTo(1))
+			g.Expect(cc.Status.Classes).To(ContainElement(And(HaveField("Name", class.Name), HaveField("Allocatable", int64(0)))))
+		}).Should(Succeed(), "central knows that the cell is full")
+
+		second := createMachine(ns.Name, "second", class.Name, goldenOnly)
+		DeferCleanup(func() { releaseMachine(second, 1, golden, hosts) })
+		noRoom := func(g Gomega) *metav1.Condition {
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(second), got)).To(Succeed())
+			return meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionHostScheduled)
+		}
+		Eventually(noRoom).Should(And(Not(BeNil()),
+			HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", runtimev1alpha1.ReasonUnschedulable),
+			HaveField("Message", And(ContainSubstring("no cell fits, of "), ContainSubstring("1 without capacity; 1 of 2 hosts schedulable, 1 draining")))))
+
+		setDrain(other, false)
+		Expect(waitRunning(second, 1).Status.Host).To(Equal(other.name))
+		Eventually(noRoom).Should(BeNil(), "it has a place")
+	})
+
 	// §7 #9: the fake runtime checks no capacity (like Cloud Hypervisor,
 	// §5): three Machines of a class that fills a host, on two hosts. Two
 	// are created, one per host; the third is placed nowhere (NoFit in the

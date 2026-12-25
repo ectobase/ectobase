@@ -5,6 +5,7 @@ package cell
 
 import (
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 )
@@ -30,9 +31,15 @@ func Placeable(cell *computev1alpha1.ComputeCell) (bool, string) {
 		return false, "cell " + cell.Name + " is " + string(cell.Spec.Lifecycle)
 	}
 	for _, t := range PlaceableConditions {
-		if !meta.IsStatusConditionTrue(cell.Status.Conditions, t) {
-			return false, "cell " + cell.Name + " is not " + t
+		c := meta.FindStatusCondition(cell.Status.Conditions, t)
+		if c != nil && c.Status == metav1.ConditionTrue {
+			continue
 		}
+		why := "cell " + cell.Name + " is not " + t
+		if c != nil && c.Message != "" {
+			why += ": " + c.Message
+		}
+		return false, why
 	}
 	return true, ""
 }

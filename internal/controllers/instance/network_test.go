@@ -221,6 +221,19 @@ func TestProjectStatusMirrorsHostScheduled(t *testing.T) {
 		}
 	}
 
+	// Before it has a cell, the word is that of central's scheduler.
+	noCell := &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Conditions: []metav1.Condition{{
+		Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonUnschedulable, Message: "no cell fits"}}}}
+	if got := ProjectStatusWith(shown, noCell, VolumesReady(nil), nil, nil, now); got == nil || len(got.Status.Conditions) != 2 ||
+		*got.Status.Conditions[1].Type != computev1alpha1.ConditionHostScheduled || *got.Status.Conditions[1].Status != metav1.ConditionFalse ||
+		*got.Status.Conditions[1].Reason != runtimev1alpha1.ReasonUnschedulable || *got.Status.Conditions[1].Message != "no cell fits" {
+		t.Errorf("projectStatus without a cell = %+v", got)
+	}
+	noCell.Status.Conditions[0].Status = metav1.ConditionTrue
+	if got := ProjectStatusWith(shown, noCell, VolumesReady(nil), nil, nil, now); got == nil || len(got.Status.Conditions) != 1 {
+		t.Errorf("projectStatus once it has a cell = %+v, want HostScheduled left out", got)
+	}
+
 	shown.Status.State, shown.Status.Host = computev1alpha1.MachineStateRunning, "host-1"
 	if got := ProjectFenced(shown, nil); got == nil || len(got.Status.Conditions) != 2 {
 		t.Errorf("ProjectFenced = %+v, want HostScheduled kept as shown", got)

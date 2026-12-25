@@ -21,8 +21,8 @@ import (
 //   - the state of the current-epoch instance (nil while it does not
 //     exist), Pending until the instance reports one
 //   - its host
-//   - HostScheduled, copied from the instance while it is False there, and
-//     absent otherwise
+//   - HostScheduled, False while the instance has no cell or no host that takes
+//     it (see hostUnscheduled), and absent otherwise
 //   - InstanceReady, the instance's Ready while it is not True there, and
 //     absent otherwise
 //   - volumesReady, stamped with m's generation, keeping its
@@ -158,14 +158,17 @@ func ProjectFenced(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInst
 		WithStatus(status)
 }
 
-// hostUnscheduled is inst's HostScheduled condition for its Machine while no
-// host of its cell takes it (False): reason and message unchanged. Nil
-// otherwise.
+// hostUnscheduled is HostScheduled=False for the Machine of inst while no host of
+// its cell takes it (its HostScheduled), or no cell (its Scheduled), which has no
+// host for it then either: reason and message unchanged. Nil otherwise.
 func hostUnscheduled(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
 	if inst == nil {
 		return nil
 	}
 	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+	if c == nil {
+		c = meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+	}
 	if c == nil || c.Status != metav1.ConditionFalse {
 		return nil
 	}

@@ -4,6 +4,7 @@
 package cell_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -57,5 +58,11 @@ func TestPlaceable(t *testing.T) {
 		if ok, why := cell.Placeable(cc); ok || why == "" {
 			t.Errorf("%s: placeable (%q)", name, why)
 		}
+	}
+
+	cc := good()
+	meta.SetStatusCondition(&cc.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionFalse, Reason: "x", Message: "none of 2 hosts is eligible"})
+	if _, why := cell.Placeable(cc); !strings.HasSuffix(why, " is not SchedulingReady: none of 2 hosts is eligible") {
+		t.Errorf("why = %q, want what the condition says", why)
 	}
 }

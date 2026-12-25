@@ -1310,14 +1310,15 @@ advances at least every 90s (the assessments make progress). When either
 stops, central makes all of the provider's reports stale until it has
 assessed the hosts again.
 
-A Machine that waits says why in its conditions. The first two rows show
-before central has placed it in a cell: a provider that is out as a whole
+A Machine that waits says why in its conditions. The first three rows show
+before central has placed it in a cell. A provider that is out as a whole
 serves no new grant.
 
 | Condition of the Machine | Meaning |
 |---|---|
 | `VolumesReady=False` or `NetworkReady=False`, `NoProvider` | no provider process serves the pool or the plugin; the message names it and the volume or interface |
 | the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
+| `HostScheduled=False`, `Unschedulable` | no cell takes the Machine; the message says how many cells central looked at, what ruled them out, and of those without room, how many hosts are schedulable, in quarantine or draining |
 | `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider serves central but not this cell; the message names the cell, the volume or interface and the pool or plugin. Add the cell to the provider's `cells`, or start the provider |
 | `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why |
 | `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers |

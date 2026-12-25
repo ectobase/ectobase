@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -103,13 +104,48 @@ type Rejections struct {
 	// NetworkCell is the first cell by name that no network profile fits,
 	// and NetworkReason why (see ProfileMisfit).
 	NetworkCell, NetworkReason string
+	// Hosts are the hosts of the cells without capacity and of those without a host
+	// that takes anything, as the cells last reported them.
+	Hosts computev1alpha1.CellHostCounts
 }
 
+// String says how many cells were looked at, and of each reason that was found, how
+// many of them it ruled out.
 func (r Rejections) String() string {
-	msg := fmt.Sprintf("no cell fits: %d lost, %d take no placement, %d excluded by cell selector, %d outside grant topology, %d without a network profile that realizes every interface, %d do not offer class, %d without capacity",
-		r.Lost, r.Cell, r.Selector, r.Topology, r.Network, r.Class, r.Full)
-	if r.NoPlace > 0 {
-		msg += "; the Machine's own cell has no place for it on another host"
+	looked := 0
+	var found []string
+	for _, why := range []struct {
+		cells int
+		what  string
+	}{
+		{r.Lost, "lost"},
+		{r.Cell, "take no placement"},
+		{r.NoPlace, "the Machine's own, which has no place for it on another host"},
+		{r.Selector, "excluded by cell selector"},
+		{r.Topology, "outside grant topology"},
+		{r.Network, "without a network profile that realizes every interface"},
+		{r.Class, "do not offer class"},
+		{r.Full, "without capacity"},
+	} {
+		looked += why.cells
+		if why.cells > 0 {
+			found = append(found, fmt.Sprintf("%d %s", why.cells, why.what))
+		}
+	}
+	if looked == 0 {
+		return "no cell fits: there is none"
+	}
+	msg := fmt.Sprintf("no cell fits, of %d looked at: %s", looked, strings.Join(found, ", "))
+	if h := r.Hosts; h.Total > 0 {
+		msg += fmt.Sprintf("; %d of %d hosts schedulable", h.Schedulable, h.Total)
+		for _, why := range []struct {
+			hosts int32
+			what  string
+		}{{h.Quarantined, "in quarantine"}, {h.Draining, "draining"}, {h.Lost, "lost"}, {h.Unavailable, "unavailable"}} {
+			if why.hosts > 0 {
+				msg += fmt.Sprintf(", %d %s", why.hosts, why.what)
+			}
+		}
 	}
 	if r.CellName != "" {
 		msg += fmt.Sprintf("; %s", r.CellReason)
@@ -118,6 +154,20 @@ func (r Rejections) String() string {
 		msg += fmt.Sprintf("; cell %s: %s", r.NetworkCell, r.NetworkReason)
 	}
 	return msg
+}
+
+func (r *Rejections) addHosts(c *computev1alpha1.ComputeCell) {
+	if c.Status.Health == nil {
+		return
+	}
+	h := c.Status.Health.Hosts
+	r.Hosts.Total += h.Total
+	r.Hosts.Ready += h.Ready
+	r.Hosts.Lost += h.Lost
+	r.Hosts.Unavailable += h.Unavailable
+	r.Hosts.Draining += h.Draining
+	r.Hosts.Quarantined += h.Quarantined
+	r.Hosts.Schedulable += h.Schedulable
 }
 
 // Feasible returns the cells that can take req. placed maps a cell's UID to
@@ -141,6 +191,9 @@ func Feasible(req Request, cells []computev1alpha1.ComputeCell, placed map[types
 			rejections.Cell++
 			if rejections.CellName == "" || c.Name < rejections.CellName {
 				rejections.CellName, rejections.CellReason = c.Name, why
+			}
+			if s := meta.FindStatusCondition(c.Status.Conditions, computev1alpha1.ConditionSchedulingReady); s != nil && s.Reason == computev1alpha1.ReasonNoEligibleHosts {
+				rejections.addHosts(c)
 			}
 			continue
 		}
@@ -173,6 +226,7 @@ func Feasible(req Request, cells []computev1alpha1.ComputeCell, placed map[types
 			rejections.Class++
 		case available <= 0:
 			rejections.Full++
+			rejections.addHosts(c)
 		default:
 			candidates = append(candidates, Candidate{Cell: runtimev1alpha1.CellObjectReference{Name: c.Name, UID: c.UID}, Available: available})
 		}

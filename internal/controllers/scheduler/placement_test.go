@@ -156,8 +156,45 @@ func TestFeasibleLeavesOutTheCellThatAsked(t *testing.T) {
 		t.Fatalf("candidates %+v, want b alone", got)
 	}
 	_, rejections := Feasible(req, cells[:1], nil, everyCell)
-	if msg := rejections.String(); rejections != (Rejections{NoPlace: 1}) || !strings.Contains(msg, "own cell has no place") {
+	if msg := rejections.String(); rejections != (Rejections{NoPlace: 1}) || !strings.Contains(msg, "the Machine's own, which has no place for it on another host") {
 		t.Fatalf("rejections %+v: %s", rejections, msg)
+	}
+}
+
+// The message says how many cells were looked at and what ruled them out, and, where room
+// is missing, what the hosts of those cells are up to. It names nothing that was not found.
+func TestRejectionsSay(t *testing.T) {
+	with := func(c computev1alpha1.ComputeCell, hosts computev1alpha1.CellHostCounts, conditions ...metav1.Condition) computev1alpha1.ComputeCell {
+		c.Status.Health, c.Status.Conditions = &computev1alpha1.CellHealth{Hosts: hosts}, conditions
+		return c
+	}
+	active := func(c *computev1alpha1.ComputeCell) (bool, string) {
+		if s := c.Status.Conditions; len(s) > 0 && s[0].Status == metav1.ConditionFalse {
+			return false, "cell " + c.Name + " is not SchedulingReady"
+		}
+		return true, ""
+	}
+	noHosts := metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonNoEligibleHosts}
+	stalled := metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonSchedulerStalled}
+	full := with(computeCell("full", nil, small(0, 1)), computev1alpha1.CellHostCounts{Total: 2, Ready: 2, Quarantined: 1, Schedulable: 1})
+	for name, tt := range map[string]struct {
+		cells []computev1alpha1.ComputeCell
+		want  string
+	}{
+		"no cell": {nil, "no cell fits: there is none"},
+		"no room, a host in quarantine": {[]computev1alpha1.ComputeCell{full},
+			"no cell fits, of 1 looked at: 1 without capacity; 1 of 2 hosts schedulable, 1 in quarantine"},
+		"no host at all": {[]computev1alpha1.ComputeCell{full, with(computeCell("none", nil, small(5, 0)),
+			computev1alpha1.CellHostCounts{Total: 3, Quarantined: 1, Draining: 1, Lost: 1, Unavailable: 1}, noHosts)},
+			"no cell fits, of 2 looked at: 1 take no placement, 1 without capacity; 1 of 5 hosts schedulable, 2 in quarantine, 1 draining, 1 lost, 1 unavailable; cell none is not SchedulingReady"},
+		"its hosts are not why": {[]computev1alpha1.ComputeCell{with(computeCell("stalled", nil, small(5, 0)), computev1alpha1.CellHostCounts{Total: 2, Schedulable: 2}, stalled),
+			with(computeCell("large", nil), computev1alpha1.CellHostCounts{Total: 2, Schedulable: 2})},
+			"no cell fits, of 2 looked at: 1 take no placement, 1 do not offer class; cell stalled is not SchedulingReady"},
+	} {
+		_, rejections := Feasible(Request{Class: "small", CellSelector: labels.Everything()}, tt.cells, nil, active)
+		if got := rejections.String(); got != tt.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, tt.want)
+		}
 	}
 }
 
