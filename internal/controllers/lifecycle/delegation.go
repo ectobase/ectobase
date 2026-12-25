@@ -39,7 +39,8 @@ import (
 //
 // Every step reads the assignment past the cache, and every write of its
 // phase is guarded by the resourceVersion of that read. So a pass resumes
-// after any write, and a deposed controller's late write loses.
+// after any write, and a deposed controller's late write loses. A pass that has
+// nothing to do is told by the cache (see atRest).
 
 func (r *Reconciler) records() instance.Records {
 	return instance.Records{Client: r.Client, Reader: r.APIReader, Owner: client.FieldOwner(FieldManager)}
@@ -64,6 +65,13 @@ func (r *Reconciler) assignmentOf(ctx context.Context, m *computev1alpha1.Machin
 // reconcileDelegated drives the delegated Machine m at its epoch. earlier is what a range
 // beside or below m's waits for (releaseEnded).
 func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.Machine, earlier endState) (ctrl.Result, error) {
+	if r.atRest(ctx, m, earlier) {
+		return ctrl.Result{}, nil
+	}
+	return r.passDelegated(ctx, m, earlier)
+}
+
+func (r *Reconciler) passDelegated(ctx context.Context, m *computev1alpha1.Machine, earlier endState) (ctrl.Result, error) {
 	a, err := r.assignmentOf(ctx, m, m.Status.Epoch)
 	if err != nil || a == nil {
 		// The instance controller creates it, which enqueues m.
