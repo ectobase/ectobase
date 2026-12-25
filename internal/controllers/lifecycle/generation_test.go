@@ -251,7 +251,11 @@ var _ = Describe("a lost host's generation", func() {
 			Expect(err).NotTo(HaveOccurred())
 			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
 			annotate(m, "1")
-			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeFalse()) }).Should(Succeed())
+			Eventually(func(g Gomega) {
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.LostHosts).To(BeEmpty(), "the host is alive")
+				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue(), "neither network cuts off the interface itself")
+			}).Should(Succeed())
 
 			requestRecovery("web.e1")
 			Eventually(func(g Gomega) {
@@ -318,10 +322,11 @@ var _ = Describe("a lost host's generation", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 		}
-		By("epoch 1, fenced while its host is alive under x")
+		By("epoch 1, fenced while its host is alive under x, on the operator's word that the VM is off")
 		commit("-1", 1, "x")
 		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithState(runtimev1alpha1.InstanceStateRunning))
 		annotate(m, "1")
+		vouch() // nobody knows of a loss, so the network has no ended generation to cut off
 		Eventually(func(g Gomega) {
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			g.Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
