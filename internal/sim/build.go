@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"time"
 
@@ -186,12 +187,28 @@ func (b *builder) startControllers(ctx context.Context) {
 	b.findCells(ctx)
 	b.chartRights(ctx)
 	b.withdrawRights(ctx)
+	for _, n := range b.Networks {
+		b.showCells(ctx, n)
+	}
 	succeed(b.central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: wire.MachineClass},
 		Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
 			corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 			Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}},
 	}))
+}
+
+// showCells gives the caller's provider of n what it needs to find the cells and serve them:
+// its certificate, and the ConfigMap of the cells that it knows.
+func (b *builder) showCells(ctx context.Context, n wire.Network) {
+	dir := wire.ProviderCells(b.Dir, n.Plugin)
+	succeed(os.Mkdir(dir, 0o700))
+	testenv.ProviderCellsIn(ctx, b.central, n.Plugin, n.Plugin, dir)
+	meta := metav1.ObjectMeta{Namespace: runtimev1alpha1.ProviderNamespace, Name: wire.ProviderKnownCells(n.Plugin)}
+	succeed(b.central.Create(ctx, &rbacv1.Role{ObjectMeta: meta, Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{meta.Name}, Verbs: []string{"get", "update"}}}}))
+	succeed(b.central.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: meta, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: meta.Name},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: runtimev1alpha1.ProviderNamespace, Name: n.ServiceAccount}}}))
 }
 
 // chartRights installs central's side of the providers as the chart does: the ClusterRoles

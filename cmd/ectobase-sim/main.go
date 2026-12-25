@@ -66,7 +66,7 @@ func run(args []string) int {
 func up(args []string) int {
 	fs := pflag.NewFlagSet("ectobase-sim up", pflag.ContinueOnError)
 	options := environmentFlags(fs)
-	external := fs.StringArray("external", nil, `"network/PLUGIN": you run the provider of this NetworkPlugin, with provider-PLUGIN.kubeconfig in the environment's directory. `+
+	external := fs.StringArray("external", nil, `"network/PLUGIN": you run the provider of this NetworkPlugin, with provider-PLUGIN.kubeconfig for central and provider-PLUGIN-cells for the cells in the environment's directory. `+
 		`",simulated-host-plugin" after it gives each host a plugin that makes no device, ",capability=KEY=VALUE" adds to what that plugin says of itself, and ",service-account=NAME" names its identity (PLUGIN if left out). May be repeated.`)
 	if done, code := parse(fs, args); done {
 		return code

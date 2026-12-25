@@ -41,6 +41,13 @@ type ProviderCells struct {
 func NewProviderCells(ctx context.Context, central client.Client, name, enforcer string) *ProviderCells {
 	dir, err := os.MkdirTemp("", "provider-cells-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	ginkgo.DeferCleanup(func() { _ = os.RemoveAll(dir) })
+	return ProviderCellsIn(ctx, central, name, enforcer, dir)
+}
+
+// ProviderCellsIn is NewProviderCells with the certificate and the volume in dir, an empty
+// directory of the caller's, as certificate and known.
+func ProviderCellsIn(ctx context.Context, central client.Client, name, enforcer, dir string) *ProviderCells {
 	certificate, known := filepath.Join(dir, "certificate"), filepath.Join(dir, "known")
 	crt, private := ProviderCA().ClientCert(policy.ProviderPrefix+enforcer, policy.GroupCellProviders)
 	WriteSecret(certificate, map[string][]byte{"tls.crt": crt, "tls.key": private})
@@ -70,7 +77,6 @@ func NewProviderCells(ctx context.Context, central client.Client, name, enforcer
 	ginkgo.DeferCleanup(func() {
 		cancel()
 		<-done
-		_ = os.RemoveAll(dir)
 	})
 	return p
 }

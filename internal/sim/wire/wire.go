@@ -178,6 +178,14 @@ func ProviderKubeconfig(dir, plugin string) string {
 	return filepath.Join(dir, "provider-"+plugin+kubeconfigSuffix)
 }
 
+// ProviderCells is the directory in dir with what the caller's provider of the NetworkPlugin
+// plugin needs to serve the cells: in certificate its certificate for them, and in known the
+// cells it knows, as they are in the ConfigMap ProviderKnownCells of the providers' namespace.
+func ProviderCells(dir, plugin string) string { return filepath.Join(dir, "provider-"+plugin+"-cells") }
+
+// ProviderKnownCells is the name of that ConfigMap.
+func ProviderKnownCells(plugin string) string { return plugin + "-known-cells" }
+
 // CellName is the name of the i-th cell, from 1.
 func CellName(i int) string { return "cell-" + strconv.Itoa(i) }
 

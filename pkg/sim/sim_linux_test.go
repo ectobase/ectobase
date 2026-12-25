@@ -19,7 +19,6 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -188,18 +187,6 @@ func becomes(t *testing.T, central client.Client, machine *computev1alpha1.Machi
 		}
 		return ""
 	})
-}
-
-// delegating creates a MachineClass whose Machines their cell recovers, and returns its name.
-func delegating(t *testing.T, central client.Client) string {
-	t.Helper()
-	class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "delegated"}, Spec: computev1alpha1.MachineClassSpec{
-		Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-		Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true}}}
-	if err := central.Create(t.Context(), class); err != nil {
-		t.Fatal(err)
-	}
-	return class.Name
 }
 
 // TestMoves: a cell may move and recover a Machine by itself, in every environment.

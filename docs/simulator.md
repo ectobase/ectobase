@@ -22,9 +22,16 @@ Ctrl-C stops it. `go tool ectobase-sim` runs it in [another module](#in-a-go-tes
 
 These kubeconfigs are an administrator's. The directory also has those of the parts themselves, with no more than their own rights: `cell-1-principal.kubeconfig` reaches central as the broker of `cell-1` does, with its certificate, and the file gets each new one, and `cell-1-host-1.kubeconfig` reaches the cell as the computelet of that host does.
 
-A Machine needs only the classes that every environment has:
+A Machine needs a Volume, and the classes that every environment has:
 
 ```yaml
+apiVersion: storage.ectobase.dev/v1alpha1
+kind: Volume
+metadata: {name: vm, namespace: default}
+spec:
+  volumeClassRef: {name: standard}
+  size: 1Gi
+---
 apiVersion: compute.ectobase.dev/v1alpha1
 kind: Machine
 metadata: {name: vm, namespace: default}
@@ -37,12 +44,12 @@ spec:
       attachment: {className: standard}
   volumes:
     - name: boot
-      emptyDisk: {size: 1Gi}
+      volumeRef: {name: vm}
 ```
 
-A persistent Volume uses the VolumeClass `standard`. A Volume of the class `local-ephemeral` is a disk on the VM's own host: it keeps its content while the VM is powered off and on, and each new run of the VM, on whatever host, begins with a new one. The network class `flat` is of a second provider, which cannot cut off a lost host.
+The disk of a Volume of the class `standard` is persistent. A Volume of the class `local-ephemeral` is a disk on the VM's own host: it keeps its content while the VM is powered off and on, and each new run of the VM, on whatever host, begins with a new one. The network class `flat` is of a second provider, which cannot cut off a lost host.
 
-A Machine without an `emptyDisk` can migrate live. A MachineClass with `spec.recovery.delegated: true` lets the cell recover its Machines without central; such a Machine needs a persistent Volume, and moves live, inside its cell and between cells. Deployments have delegation switched off, the simulator does not.
+The class `small` sets `spec.recovery.delegated: true`: central picks the cell, and the cell runs the Machine, recovers it and moves it off a drained host, also without central. A Machine of a class of your own needs that too. It needs a Volume, and can migrate live, inside its cell and between cells, unless that is a local ephemeral disk.
 
 ## In a Go test
 
@@ -88,10 +95,18 @@ With `SimulatedHostPlugin`, each host has a plugin for it that makes no device, 
 
 On the command line this is `up --external network/net.example.com,service-account=net-controller,simulated-host-plugin,capability=net.example.com/uplink=eth1`, and the kubeconfig is `provider-net.example.com.kubeconfig` in the environment's directory. A storage provider cannot be replaced yet.
 
-Your provider reaches central, and no cell: the simulator gives it neither a kubeconfig nor a certificate for one. So a delegated Machine (a MachineClass with `spec.recovery.delegated: true`) does not start with an interface of your network. What it says depends on your backend:
+A cell runs each Machine, so your provider has to [serve the cells](deployment.md#a-provider-that-serves-cells-directly) as well, and finds them in central. The simulator gives it a certificate for them and the ConfigMap of the cells that it knows:
 
-- Without the capability `eri.ectobase.dev/delegation`, the Machine shows `DelegationReady=False` with the reason `ProviderDoesNotSupportDelegation`, and names the interface and the plugin.
-- With it, central delegates the Machine, and finds no cell for it, as your provider serves none. The Machine stays `Pending` with `HostScheduled=False/Unschedulable`, and the message names a cell and the plugin. Leave the capability out here.
+```go
+opts.Cells = providercell.New(env.Provider("bridge.ectobase.dev").Cells())
+```
+
+For a provider that runs as a program, the same is in the environment's directory: `--cell-certificate-dir=provider-bridge.ectobase.dev-cells/certificate`, `--known-cells=provider-bridge.ectobase.dev-cells/known` and `--known-cells-configmap=ectobase-providers/bridge.ectobase.dev-known-cells`.
+
+If something is missing, a Machine with an interface of your network does not start, and says why:
+
+- Without the capability `eri.ectobase.dev/delegation` of your backend, it shows `DelegationReady=False` with the reason `ProviderDoesNotSupportDelegation`, and names the interface and the plugin.
+- If your provider serves no cell, the Machine stays `Pending` with `HostScheduled=False/Unschedulable`, and the message names a cell and the plugin.
 
 `ectobase-sim run` has no such flag, because the scenarios must know how a Machine uses your network. Run them from Go, with `simtest.Run` and a `scenarios.Fixture`: its `Network` makes your network in the scenario's namespace and returns the attachment of an interface. In a program, use `scenarios.Run`.
 

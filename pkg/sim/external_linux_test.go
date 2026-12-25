@@ -24,6 +24,7 @@ import (
 	"github.com/ectobase/ectobase/internal/sim/logs"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
+	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -127,13 +128,13 @@ func TestNetworks(t *testing.T) {
 		return ""
 	})
 
-	// The provider itself, which serves no cell.
+	// The provider itself. At first its backend does not take delegations.
 	backend := fake.NewNetworkRuntime()
 	backend.SetCapability(capability.Delegation, "")
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		done <- networkprovider.Run(runCtx, networkprovider.Options{Plugin: plugin, Hooks: anyGrant{}, Config: cfg,
+		done <- networkprovider.Run(runCtx, networkprovider.Options{Plugin: plugin, Hooks: anyGrant{}, Config: cfg, Cells: providercell.New(env.Provider(plugin).Cells()),
 			NetworkRuntime: fake.Serve(t, backend.Register), ResyncInterval: time.Second, DisableLeaderElection: true})
 	}()
 	t.Cleanup(func() {
@@ -147,12 +148,15 @@ func TestNetworks(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := create(t, central, cell, "own", sim.MachineClass, "own")
-	becomes(t, central, m, "run", func() bool { return m.Status.State == computev1alpha1.MachineStateRunning })
+	becomes(t, central, m, "say that its network cannot be delegated", func() bool {
+		c := apimeta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionDelegationReady)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == computev1alpha1.ReasonProviderDoesNotSupportDelegation && m.Status.Epoch == 0
+	})
 
-	// Its backend does not take delegations, and a delegated Machine says so.
-	d, _ := create(t, central, cell, "delegated", delegating(t, central), "own")
-	becomes(t, central, d, "say that its network cannot be delegated", func() bool {
-		c := apimeta.FindStatusCondition(d.Status.Conditions, computev1alpha1.ConditionDelegationReady)
-		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == computev1alpha1.ReasonProviderDoesNotSupportDelegation && d.Status.Epoch == 0
+	// Now it does, and the provider serves the cell. The cell runs the Machine, and gets the
+	// grant of its interface from the provider itself.
+	backend.SetCapability(capability.Delegation, "true")
+	becomes(t, central, m, "run", func() bool {
+		return m.Status.State == computev1alpha1.MachineStateRunning && m.Status.ExecutionEpoch > m.Status.Epoch
 	})
 }

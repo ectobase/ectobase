@@ -19,9 +19,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
 	"github.com/ectobase/ectobase/internal/sim/wire"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 // The faults act on the simulated parts and on the processes around them,
@@ -295,6 +297,16 @@ func (e *Env) Provider(name string) *Provider { return &Provider{env: e, name: n
 // Config reaches central as the identity of a provider of Options.Networks.
 func (p *Provider) Config() (*rest.Config, error) {
 	return load(wire.ProviderKubeconfig(p.env.dir, p.name))
+}
+
+// Cells is what a provider of Options.Networks finds and serves the cells with, by its
+// certificate for them: networkprovider.Options.Cells is providercell.New of it. The
+// environment made the ConfigMap in it, lets the provider use it, and keeps KnownCells as it
+// is.
+func (p *Provider) Cells() providercell.Config {
+	dir := wire.ProviderCells(p.env.dir, p.name)
+	return providercell.Config{CertificateDir: filepath.Join(dir, "certificate"), KnownCells: filepath.Join(dir, "known"),
+		ConfigMap: types.NamespacedName{Namespace: runtimev1alpha1.ProviderNamespace, Name: wire.ProviderKnownCells(p.name)}}
 }
 
 // Stop stops the provider's controller. What it did in its backend stays,

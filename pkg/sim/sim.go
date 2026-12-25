@@ -134,10 +134,10 @@ type Options struct {
 // the rights that the caller gives it, as the provider's chart does. The caller makes the
 // NetworkAttachmentClass, and what else the provider needs.
 //
-// It reaches central only, and no cell: a Machine whose class sets spec.recovery.delegated
-// does not start with an interface of it. Leave out the backend's delegation capability:
-// then the Machine says why (DelegationReady=False, ProviderDoesNotSupportDelegation), and
-// otherwise it waits for its cell's grant without a word.
+// It has to serve the cells too (Provider.Cells), and its backend has to declare delegation:
+// a cell runs the Machines of MachineClass, and gets their grants from the provider itself.
+// Without the capability a Machine says so (DelegationReady=False,
+// ProviderDoesNotSupportDelegation), and does not start.
 type Network struct {
 	// Plugin is the name of its NetworkPlugin.
 	Plugin string
