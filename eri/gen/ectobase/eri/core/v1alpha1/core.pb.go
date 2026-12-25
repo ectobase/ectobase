@@ -278,7 +278,7 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // from its own connection to that cell, never from what the cell states, but
 // for assignment_uid, which the backend compares with its record.
 //
-// A cell's call (Publish, AuthorizeHost, Commit, Unpublish, Withdraw, Fence,
+// A cell's call (Publish, AuthorizeHost, Commit, Promote, Unpublish, Withdraw, Fence,
 // a VolumeRuntime's Unfence) is answered by the subject's record, before any other rule:
 //   - no delegation on record: NOT_DELEGATED;
 //   - an active one of another cell or assignment: DELEGATED_TO_ANOTHER,
@@ -294,9 +294,7 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 //     InvalidArgument, so a cell names no other cell's attachment;
 //   - a Commit whose context is not the delegation's: InvalidArgument, also of
 //     an attachment that is committed. The context says which network the
-//     interface joins, and the cell could send any;
-//   - GRANT_MODE_MIGRATION_TARGET, and every Promote: MODE_CONFLICT. A
-//     delegated subject is never migrated live.
+//     interface joins, and the cell could send any.
 //
 // Unpublish and Withdraw of an attachment that is the ended delegation's own
 // succeed. Then the rules of every call apply (ERI spec §3), with one more
@@ -305,6 +303,12 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // neither released nor fenced. A cell's higher epoch never supersedes a holder:
 // the cell may have forgotten it (restored from a backup), and has to fence it
 // first.
+//
+// Inside its range a cell migrates its Machine live, as central does without a
+// delegation: a GRANT_MODE_MIGRATION_TARGET comes beside the subject's active
+// holder at a lower epoch. IN_USE is the answer beside any other one. The calls
+// of an attachment that was admitted this way are not refused for its source, and
+// Promote answers what it answers central.
 //
 // A cell's Unpublish or Withdraw under its active delegation always leaves the
 // attachment released for good, also one the backend never saw: a Publish or

@@ -391,7 +391,7 @@ func (r *Record) covers(d *DelegationState, req GrantRequest) error {
 // CheckDelegation answers the delegation's rules for req alone and changes
 // nothing. Acquire, Authorize and Promote ask it themselves; a backend with
 // checks of its own before them asks it first, as it goes before every other
-// rule. A request without a mode is a Promote.
+// rule.
 func (r *Record) CheckDelegation(req GrantRequest) error {
 	ref := req.GetDelegation()
 	if ref == nil {
@@ -413,22 +413,27 @@ func (r *Record) CheckDelegation(req GrantRequest) error {
 	if c, has := req.(interface{ GetContext() []byte }); has && contextSum(c.GetContext()) != d.ContextSHA256 {
 		return status.Errorf(codes.InvalidArgument, "the context is not the one subject %s was delegated with", r.name)
 	}
-	if m, takes := req.(AcquireRequest); !takes || m.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
-		return eristatus.ModeConflict("subject %s is delegated: it is not migrated live", r.name)
-	}
 	return nil
 }
 
-// alone refuses a cell's call at epoch while a holder at a lower one is neither
-// released nor fenced. A higher epoch supersedes a holder of central's, which
-// knows them all; a cell may have forgotten one (restored from a backup).
-func (r *Record) alone(epoch int64) error {
+// alone refuses a cell's call in mode at epoch while a holder at a lower one is
+// neither released nor fenced. A higher epoch supersedes a holder of central's,
+// which knows them all; a cell may have forgotten one (restored from a backup).
+//
+// A migration target comes beside the active holder, its source, and beside no
+// other. It was admitted that way, so neither its source stands in the way of its
+// later calls, nor does what is left of it once the target is promoted: who may
+// write by then is what Promote and released say.
+func (r *Record) alone(attachment string, epoch int64, mode Mode) error {
 	s := r.t.state(r.name)
 	if err := s.admit(r.name, epoch); err != nil {
 		return err
 	}
+	if own, held := s.holders[attachment]; held && own.epoch == epoch && (own.mode == MigrationTarget || own.promoted) {
+		return nil
+	}
 	for id, h := range s.holders {
-		if h.epoch < epoch && s.left(id, h) {
+		if h.epoch < epoch && s.left(id, h) && (mode != MigrationTarget || id != s.activeID) {
 			return eristatus.InUse("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, id, h.epoch)
 		}
 	}
@@ -450,7 +455,7 @@ func (r *Record) Acquire(req AcquireRequest) error {
 		return status.Errorf(codes.InvalidArgument, "grant mode %v is not allowed", req.GetMode())
 	}
 	if req.GetDelegation() != nil {
-		if err := r.alone(req.GetEpoch()); err != nil {
+		if err := r.alone(req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
 			return err
 		}
 	}
@@ -469,7 +474,7 @@ func (r *Record) Authorize(req AuthorizeRequest) error {
 		if req.GetCellUid() != ref.GetCellUid() {
 			return status.Errorf(codes.InvalidArgument, "a cell's AuthorizeHost names cell_uid %q, and its delegation %q", req.GetCellUid(), ref.GetCellUid())
 		}
-		if err := r.alone(req.GetEpoch()); err != nil {
+		if err := r.alone(req.GetAttachmentId(), req.GetEpoch(), Active); err != nil {
 			return err
 		}
 	}

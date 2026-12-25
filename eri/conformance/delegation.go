@@ -688,17 +688,7 @@ func cellRows(t *testing.T, s delegationSuite) {
 		sub.serves(held, "after the refused calls")
 	})
 
-	t.Run("a cell's "+acq+" as MIGRATION_TARGET and Promote are MODE_CONFLICT", func(t *testing.T) {
-		sub := s.subject(t)
-		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
-		held := at(d, 11)
-		sub.serves(held, "of the cell")
-		next := at(d, 12)
-		next.mode = target
-		sub.allRefused(sub.taking(next), eristatus.ReasonModeConflict, "of a migration target")
-		expectRefused(t, sub.promote(t.Context(), held), eristatus.ReasonModeConflict, "Promote of the cell's holder")
-		sub.serves(held, "after the refused calls")
-	})
+	migrationRows(t, s)
 
 	t.Run("a cell's "+acq+" beside a holder at a lower epoch is IN_USE until that is fenced or released", func(t *testing.T) {
 		for how, end := range map[string]func(sub *delegated, held grantCall) (next int64){
@@ -783,6 +773,108 @@ func cellRows(t *testing.T, s delegationSuite) {
 		expectCode(t, sub.release(t.Context(), both), codes.InvalidArgument, rel+" with both")
 		expectCode(t, sub.fence(t.Context(), fenceCall{upTo: delegatedEnd, cell: ref(d), ends: ended(d)}), codes.InvalidArgument, "Fence with both")
 		sub.serves(held, "after the refused calls")
+	})
+}
+
+// targetAt is the call of d's cell on its attachment at epoch as a migration target.
+func targetAt(d *corev1alpha1.Delegation, epoch int64) grantCall {
+	c := at(d, epoch)
+	c.mode = target
+	return c
+}
+
+// migrationRows checks a live migration by a cell, inside its range.
+func migrationRows(t *testing.T, s delegationSuite) {
+	acq, rel := s.acquireVerb, s.releaseVerb
+	// migrating is a subject that the cell holds at 11, with a target at 12.
+	migrating := func(t *testing.T) (sub *delegated, d *corev1alpha1.Delegation, source, dst grantCall) {
+		t.Helper()
+		sub = s.subject(t)
+		d = sub.give(newDelegation(delegatedBase, delegatedEnd))
+		source, dst = at(d, 11), targetAt(d, 12)
+		sub.serves(source, "of the cell")
+		sub.serves(dst, "of the cell's migration target")
+		sub.restart()
+		return sub, d, source, dst
+	}
+
+	t.Run("a cell's MIGRATION_TARGET comes beside its active holder, and its Promote ends the migration", func(t *testing.T) {
+		sub, d, source, dst := migrating(t)
+		sub.serves(source, "beside its migration target")
+		sub.serves(dst, "of the target, repeated")
+		if s.writer {
+			expectRefused(t, sub.promote(t.Context(), dst), eristatus.ReasonReleaseRequired, "Promote before the source is released")
+			sub.serves(source, "after the refused Promote")
+			sub.mustRelease(source)
+		}
+		for range 2 {
+			expectOK(t, sub.promote(t.Context(), dst), "Promote")
+			expectOK(t, sub.tryAcquire(dst), "the promoted target's "+acq+" as MIGRATION_TARGET")
+			sub.serves(at(d, 12), "of the promoted target, as ACTIVE")
+			expectRefused(t, sub.tryAcquire(source), eristatus.ReasonStaleEpoch, "the source's "+acq+" after the Promote")
+		}
+		if !s.writer {
+			// The source still holds what is left of it: nobody comes beside both.
+			expectRefused(t, sub.tryAcquire(targetAt(d, 13)), eristatus.ReasonInUse, "the next target's "+acq+" before the source is released")
+			sub.mustRelease(source)
+		}
+		sub.serves(targetAt(d, 13), "of the next migration's target")
+		sub.serves(at(d, 12), "beside the next target")
+	})
+
+	t.Run("a cell's MIGRATION_TARGET whose source is fenced is promoted", func(t *testing.T) {
+		sub, d, source, dst := migrating(t)
+		sub.mustFence(fenceCall{upTo: 11, cell: ref(d)})
+		expectRefused(t, sub.tryAcquire(source), eristatus.ReasonFenced, "the fenced source's "+acq)
+		expectOK(t, sub.promote(t.Context(), dst), "Promote")
+		sub.serves(at(d, 12), "of the promoted target")
+	})
+
+	t.Run("a cell's "+acq+" as ACTIVE beside a migration target is IN_USE until both are gone", func(t *testing.T) {
+		sub, d, source, dst := migrating(t)
+		expectRefused(t, sub.tryAcquire(at(d, 13)), eristatus.ReasonInUse, acq+" beside the source and the target")
+		sub.mustRelease(source)
+		expectRefused(t, sub.tryAcquire(at(d, 13)), eristatus.ReasonInUse, acq+" beside the target")
+		sub.mustRelease(dst)
+		sub.serves(at(d, 13), "after the target's "+rel)
+	})
+
+	t.Run("a cell's target that was released is gone for good, and the source goes on", func(t *testing.T) {
+		sub, d, source, dst := migrating(t)
+		sub.mustRelease(dst)
+		expectReason(t, sub.tryAcquire(dst), eristatus.ReasonConflict, acq+" of the released target")
+		expectRefused(t, sub.promote(t.Context(), dst), eristatus.ReasonModeConflict, "Promote of the released target")
+		sub.serves(source, "after the migration that failed")
+		sub.serves(targetAt(d, 13), "of the target of the next attempt")
+	})
+
+	t.Run("a cell's MIGRATION_TARGET without an active holder is MODE_CONFLICT", func(t *testing.T) {
+		sub := s.subject(t)
+		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+		expectRefused(t, sub.tryAcquire(targetAt(d, 11)), eristatus.ReasonModeConflict, acq+" of a target on a new subject")
+		held := at(d, 11)
+		sub.serves(held, "of the cell")
+		sub.mustRelease(held)
+		expectRefused(t, sub.tryAcquire(targetAt(d, 12)), eristatus.ReasonModeConflict, acq+" of a target beside a released holder")
+		sub.serves(at(d, 12), "after the refused calls")
+	})
+
+	t.Run("a migration target's calls are judged by the delegation first", func(t *testing.T) {
+		sub, d, source, dst := migrating(t)
+		other := newDelegation(delegatedBase, delegatedEnd)
+		foreign := dst
+		foreign.cell = ref(other)
+		for _, v := range sub.taking(foreign) {
+			expectAnother(t, v.call(), d, "another cell's "+v.name+" of the target")
+		}
+		sub.allRefused(sub.taking(targetAt(d, delegatedBase)), eristatus.ReasonStaleEpoch, "of a target at the base")
+		for _, v := range sub.taking(targetAt(d, delegatedEnd+1)) {
+			expectEnd(t, v.call(), eristatus.ReasonDelegatedRangeExceeded, v.name+" of a target above the range")
+		}
+		sub.serves(source, "after the refused calls")
+		sub.mustFence(fenceCall{upTo: delegatedEnd})
+		sub.allRefused(sub.taking(dst), eristatus.ReasonDelegationEnded, "of the target, after central ended the delegation")
+		expectOK(t, sub.release(t.Context(), dst), rel+" of the target after the end")
 	})
 }
 
