@@ -21,8 +21,8 @@ func (o *NetworkAttachment) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update). The pinned selectors, device kinds, liveMigration and hostFencing are
-// immutable, and spec.pluginRef and spec.cellRef are set once.
+// status update). The epoch and the pinned selectors, device kinds, liveMigration and
+// hostFencing are immutable, and spec.pluginRef and spec.cellRef are set once.
 func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := o.validate()
 	prev, ok := old.(*NetworkAttachment)
@@ -30,6 +30,7 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 		return errs
 	}
 	spec := field.NewPath("spec")
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Selectors, prev.Spec.Selectors, spec.Child("selectors"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.DeviceKinds, prev.Spec.DeviceKinds, spec.Child("deviceKinds"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.LiveMigration, prev.Spec.LiveMigration, spec.Child("liveMigration"))...)
@@ -42,9 +43,8 @@ func (o *NetworkAttachment) ValidateUpdate(_ context.Context, old kruntime.Objec
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
 	errs = append(errs, validateGrantDelegationUpdate(o.Spec.Delegation, prev.Spec.Delegation, o.Spec.AssignmentRef, prev.Spec.AssignmentRef, o.Spec.Mode, prev.Spec.Mode)...)
 	if o.Spec.Delegation != nil || o.Spec.AssignmentRef != nil {
-		// Its epoch and interface name what is delegated, and its attachment
-		// at the backend.
-		errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Epoch, prev.Spec.Epoch, spec.Child("epoch"))...)
+		// Its interface names what is delegated, and its attachment at the
+		// backend.
 		errs = append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.Interface, prev.Spec.Interface, spec.Child("interface"))...)
 	}
 	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)

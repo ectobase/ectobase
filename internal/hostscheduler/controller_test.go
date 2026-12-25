@@ -262,10 +262,9 @@ var _ = Describe("host scheduler", func() {
 		Expect(pool.Status().Update(ctx, na)).To(Succeed())
 		Consistently(hostOf).WithArguments("web").WithTimeout(2*time.Second).Should(BeEmpty(), "grant of another epoch")
 
-		By("moving the grant to the instance's epoch")
-		Expect(pool.Get(ctx, key(na.Name), na)).To(Succeed())
-		na.Spec.Epoch = 1
-		Expect(pool.Update(ctx, na)).To(Succeed())
+		By("replacing the grant by one of the instance's epoch")
+		Expect(pool.Delete(ctx, na)).To(Succeed())
+		newGrant(inst, 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostOf).WithArguments("web").Should(Equal(h))
 	})
 

@@ -644,6 +644,7 @@ func TestValidateNetworkAttachmentPins(t *testing.T) {
 		"spec.deviceKinds":   func(na *NetworkAttachment) { na.Spec.DeviceKinds = []DeviceKind{DeviceKindVF} },
 		"spec.liveMigration": func(na *NetworkAttachment) { na.Spec.LiveMigration = false },
 		"spec.hostFencing":   func(na *NetworkAttachment) { na.Spec.HostFencing = HostFencingRequired },
+		"spec.epoch":         func(na *NetworkAttachment) { na.Spec.Epoch = 2 },
 	} {
 		na := grant()
 		mutate(na)
