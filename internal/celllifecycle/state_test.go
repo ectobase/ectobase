@@ -5,6 +5,7 @@ package celllifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -116,25 +117,26 @@ func pass(t *testing.T, r *Reconciler) (*runtimev1alpha1.MachineInstance, ctrl.R
 	return a, res
 }
 
-// passToFreeze is a pass that orders the end of the generation x of the lost host h
-// and freezes nothing yet, and one after the hostwatch's answer.
+// passToFreeze is the pass that freezes the epoch of the lost host h: at once, and its
+// execution goes with it, whatever becomes of the Fence.
 func passToFreeze(t *testing.T, r *Reconciler) *runtimev1alpha1.MachineInstance {
 	t.Helper()
 	a, _ := pass(t, r)
-	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
-	if e := a.Status.Execution; !e.EndHostGeneration || e.FenceReason != "" || e.HostRef == nil || *e.HostRef != (runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}) ||
-		a.DeletionTimestamp.IsZero() && (c == nil || c.Reason != runtimev1alpha1.ReasonWaitingForFence || !strings.Contains(c.Message, "generation x")) {
-		t.Fatalf("a lost host: record %+v, LocalRecovery %+v, want the end of its generation ordered, and nothing frozen", e, c)
+	e := a.Status.Execution
+	if e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.HostRef == nil || *e.HostRef != (runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}) {
+		t.Fatalf("a lost host: record %+v, want it frozen", e)
 	}
-	// An answer about an earlier binding is none.
-	for _, answer := range []string{"w", "x"} {
-		a.Status.EndedHostGeneration = answer
-		if err := r.Status().Update(context.Background(), a); err != nil {
-			t.Fatal(err)
+	insts, fences := &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.FenceList{}
+	if err := errors.Join(r.List(context.Background(), insts), r.List(context.Background(), fences)); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range insts.Items {
+		if x.Spec.Role == runtimev1alpha1.RoleExecution && x.DeletionTimestamp.IsZero() {
+			t.Errorf("the execution %s of the frozen epoch stays", x.Name)
 		}
-		if a, _ = pass(t, r); answer == "w" && a.Status.Execution.FenceReason != "" {
-			t.Fatalf("frozen on the answer about another generation: %+v", a.Status.Execution)
-		}
+	}
+	if len(fences.Items) != 1 || lifecycle.Complete(&fences.Items[0]) {
+		t.Errorf("fences %+v, want one that is open", fences.Items)
 	}
 	return a
 }
@@ -293,22 +295,6 @@ func TestAReleasedEpochOfALostHostIsCutOff(t *testing.T) {
 	r := reconciler(a, base(), x, executionGrant(6, "base"), host(true))
 	if e := passToFreeze(t, r).Status.Execution; e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.Release == nil || e.Epoch != 6 {
 		t.Errorf("record %+v, want it released and frozen for a lost host", e)
-	}
-}
-
-// The cell takes its order back once the host is not lost any more: it would end
-// the generation at the next loss.
-func TestAnOrderWithoutALostHostIsTakenBack(t *testing.T) {
-	for name, release := range map[string]*runtimev1alpha1.ExecutionRelease{
-		"running": nil, "released": {Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()},
-	} {
-		a, x := assignment(6), execution(6)
-		a.Status.Execution.HostRef, a.Status.Execution.EndHostGeneration, a.Status.Execution.Release = x.Spec.HostRef, true, release
-		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
-		got, _ := pass(t, reconciler(a, base(), x, executionGrant(6, "base"), host(false)))
-		if e := got.Status.Execution; e.EndHostGeneration || e.FenceReason != "" || e.Epoch != 6 {
-			t.Errorf("%s: record %+v, want no order", name, e)
-		}
 	}
 }
 
@@ -885,8 +871,7 @@ func TestANetworkThatCannotCutOffAHostWaitsForIt(t *testing.T) {
 			g.Spec.InstanceName, g.Spec.InstanceUID = "web.e6", "uid-web.e6"
 			g.Spec.AssignmentRef = &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "central", GrantUID: "net-base"}
 			if tc.over {
-				h.Status.EndedHostGeneration = "x"
-				a.Status.EndedHostGeneration = "x"
+				h.Status.HostGeneration = &runtimev1alpha1.HostGeneration{Name: "y", BootID: "2"}
 			}
 			if tc.released {
 				a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
@@ -906,13 +891,13 @@ func TestANetworkThatCannotCutOffAHostWaitsForIt(t *testing.T) {
 			}
 			e, c := got.Status.Execution, meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 			if tc.orders {
-				if !e.EndHostGeneration && e.FenceReason == "" {
+				if e.FenceReason == "" {
 					t.Fatalf("record %+v, LocalRecovery %+v, want the recovery to begin", e, c)
 				}
 				return
 			}
-			if e.EndHostGeneration || e.FenceReason != "" || e.Epoch != 6 {
-				t.Fatalf("record %+v, want nothing ordered and nothing frozen", e)
+			if e.FenceReason != "" || e.Epoch != 6 {
+				t.Fatalf("record %+v, want nothing frozen", e)
 			}
 			if c == nil || c.Reason != runtimev1alpha1.ReasonHostFencingUnavailable {
 				t.Fatalf("LocalRecovery %+v, want HostFencingUnavailable", c)

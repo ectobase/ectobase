@@ -81,7 +81,7 @@ type lab struct {
 	// full: the scheduler finds no room.
 	full bool
 	// watch is the hostwatch beside the leader, and never dies. In every round it
-	// answers the orders, and looks at the host watched, if set.
+	// looks at the host watched, if set.
 	watch   *hostwatch.Reconciler
 	watched string
 	// cas sign what the hosts' plugins say (word). wordless: the volume backends of the
@@ -238,42 +238,23 @@ func (l *lab) lose(ctx context.Context, h *labHost) {
 	l.setLost(ctx, h, metav1.ConditionTrue)
 }
 
-// setLost: a host that is Lost no more works under a new generation if its old one
-// was ended, as its computelet takes one once it let go.
+// setLost has h be Lost, or not any more.
 func (l *lab) setLost(ctx context.Context, h *labHost, lost metav1.ConditionStatus) {
 	GinkgoHelper()
 	obj := &runtimev1alpha1.Host{}
-	if lost == metav1.ConditionFalse && l.ended(ctx, h) {
-		Expect(h.vms).To(BeEmpty())
-		Expect(h.c.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
-		obj.Status.HostGeneration.Name = "g-" + uuidShort()
-		Expect(h.c.Status().Update(ctx, obj)).To(Succeed())
-	}
 	Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
 	meta.SetStatusCondition(&obj.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: lost, Reason: runtimev1alpha1.ReasonLeaseExpired})
 	Expect(l.admin.Status().Update(ctx, obj)).To(Succeed())
 }
 
-// ended says whether the present generation of h was ended.
-func (l *lab) ended(ctx context.Context, h *labHost) bool {
-	GinkgoHelper()
-	obj := &runtimev1alpha1.Host{}
-	Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
-	g := obj.Status.HostGeneration
-	return g != nil && obj.Status.EndedHostGeneration == g.Name
-}
-
-// waitsForTheHost: m's epoch is lost with its host old, and nobody orders the end of
-// that host's generation, however long, as more than half of the hosts are Lost. The
-// assignment says so, and what an operator can do.
-func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost) {
+// waitsForTheHost: m's epoch is lost with its host, and nobody ends it, however long, as
+// more than half of the hosts are Lost. The assignment says so, and what an operator can do.
+func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine) {
 	GinkgoHelper()
 	l.settle(ctx)
 	e := m.assignment(ctx).Status.Execution
-	Expect(e.EndHostGeneration).To(BeFalse())
 	Expect(e.FenceReason).To(BeEmpty())
 	Expect(e.Subjects).NotTo(BeNil(), "the lost host still has them")
-	Expect(l.ended(ctx, old)).To(BeFalse())
 	Expect(m.fences(ctx)).To(BeEmpty())
 	c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 	Expect(c).NotTo(BeNil())
@@ -461,9 +442,6 @@ func (l *lab) round(ctx context.Context) {
 		if !*l.dead {
 			Expect(err).NotTo(HaveOccurred())
 		}
-		// The hostwatch answers the order to end a lost host's generation.
-		_, err = l.watch.ReconcileOrder(ctx, m.request())
-		Expect(err).NotTo(HaveOccurred())
 		if l.watched != "" {
 			_, err := l.watch.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: l.watched}})
 			Expect(err).NotTo(HaveOccurred())
@@ -1045,21 +1023,6 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 		}
 		if !controllerutil.ContainsFinalizer(x, runtimev1alpha1.FinalizerComputelet) {
 			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
-		}
-		if l.ended(ctx, h) {
-			// What ran under the generation ends with it. The copies stay held. The host asks
-			// for the recovery of what is to run (computelet's reconcileOver).
-			delete(h.vms, x.UID)
-			asks := x.Spec.Role == runtimev1alpha1.RoleExecution && x.Spec.Power != runtimev1alpha1.PowerOff
-			if x.Status.State != runtimev1alpha1.InstanceStateTerminated || asks && !meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) {
-				Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) {
-					x.Status.State = runtimev1alpha1.InstanceStateTerminated
-					if asks {
-						meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated, ObservedGeneration: x.Generation})
-					}
-				})).To(Succeed())
-			}
-			continue
 		}
 		vm := h.vms[x.UID]
 		if vm == nil && l.usable(ctx, x, grants) && !slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool { return !g.of(h) }) {

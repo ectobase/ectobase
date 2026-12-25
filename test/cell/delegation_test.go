@@ -214,36 +214,16 @@ func (d *delegated) bind(ctx context.Context, x *runtimev1alpha1.MachineInstance
 		client.FieldOwner(runtimev1alpha1.FieldManagerHostScheduler), client.ForceOwnership)
 }
 
-// hostOver has the hostwatch end the generation of the lost host, if there is such a
-// Host. Before, no Fence may name it.
-func (d *delegated) hostOver(ctx context.Context, host runtimev1alpha1.HostReference) {
-	GinkgoHelper()
-	h := &runtimev1alpha1.Host{}
-	if err := d.admin.Get(ctx, client.ObjectKey{Name: host.Name}, h); apierrors.IsNotFound(err) {
-		return
-	}
-	// Its computelet, if it runs, writes the Host too.
-	Eventually(func() error {
-		return writeStatus(ctx, d, d.manager, h, func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = host.Generation })
-	}).Should(Succeed())
-}
-
 // fence k is the Fence of execution k, whose host, as recorded, is lost, with addresses.
 func (d *delegated) fence(ctx context.Context, k int64, addresses ...string) *runtimev1alpha1.Fence {
 	GinkgoHelper()
 	r := record(k)
-	asg := &runtimev1alpha1.MachineInstance{}
-	Expect(d.admin.Get(ctx, client.ObjectKeyFromObject(d.asg), asg)).To(Succeed())
-	var lost []runtimev1alpha1.HostReference
-	if e := asg.Status.Execution; e != nil && e.HostRef != nil {
-		lost = append(lost, *e.HostRef)
-	}
 	return &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: fmt.Sprintf("web.e%d", 5+k), Labels: d.labels(5 + k), OwnerReferences: controllerRef(d.asg)},
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: d.asg.Spec.MachineRef, Epoch: 5 + k, Reason: runtimev1alpha1.FenceReasonHostLost, HostAddresses: addresses,
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(d.central)},
 			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(d.machineUID), UpToEpoch: 5 + k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
 			Volumes:       r.Subjects.Volumes, Enforcers: []string{evpn, ssd},
-			LostHosts: lost, HostExclusionRequired: true}}
+			HostExclusionRequired: true}}
 }
 
 // report has c write the entry of enforcer on f.
@@ -351,10 +331,6 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		refused(d.manager.Create(ctx, again), "is frozen")
 		refused(d.advance(ctx, d.manager, 2), "has no Fence")
 
-		By("the Fence before the lost host's generation is over")
-		refused(d.manager.Create(ctx, d.fence(ctx, 1)), "is not over")
-		d.hostOver(ctx, host)
-
 		By("the Fence: the frozen record, and nothing else")
 		other := d.fence(ctx, 1)
 		other.Spec.Volumes = append(other.Spec.Volumes, runtimev1alpha1.FenceVolume{VolumeUID: "v-other", Pool: "ssd", UpToEpoch: 99})
@@ -412,8 +388,6 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		Expect(testenv.Reserve(ctx, admin, x, h)).To(Succeed())
 		Expect(d.bind(ctx, x, h)).To(Succeed())
 		Expect(d.freeze(ctx, d.manager, runtimev1alpha1.HostReference{Name: h, UID: hostObj.UID, Generation: testenv.GenerationOf(hostObj.UID)})).To(Succeed())
-
-		d.hostOver(ctx, *d.asg.Status.Execution.HostRef)
 
 		By("while the host is not Lost")
 		refused(d.manager.Create(ctx, d.fence(ctx, 1, "10.9.0.1", "10.9.0.2")), "spec.hostAddresses")
@@ -507,7 +481,6 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		for who, c := range everyone {
 			notAllowed(c.Create(ctx, d.fence(ctx, 1)), who+" creates a Fence")
 		}
-		d.hostOver(ctx, host)
 		f := d.fence(ctx, 1)
 		Expect(d.manager.Create(ctx, f)).To(Succeed())
 		for who, c := range everyone {

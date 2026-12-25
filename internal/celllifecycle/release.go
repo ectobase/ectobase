@@ -100,7 +100,7 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 // released goes on with a released epoch: its execution and grants are deleted,
 // and the next epoch begins once nothing is left of them. Nothing but that ends
 // the wait: no time does. A host that is lost before it let go is cut off as in a
-// recovery, with the brake: it takes every other Machine of the host with it (see lose).
+// recovery, with the brake (see lose).
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
 	var left []*grant

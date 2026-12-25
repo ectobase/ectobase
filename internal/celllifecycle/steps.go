@@ -160,8 +160,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 // binding on Authorized, and of all else on Ready. Behind it is an execution that
 // was created again, or a cell that was restored from a backup and forgot what it
 // had started. Another holder at an earlier epoch (InUse) is none of them: see
-// refused. Nor is GenerationEnded: the next epoch would get the same answer while the
-// host has that name, and the hostwatch ends every instance under it.
+// refused.
 var useless = []string{runtimev1alpha1.ReasonConflict, runtimev1alpha1.ReasonBindingConflict, runtimev1alpha1.ReasonBindingRevisionConflict,
 	runtimev1alpha1.ReasonStaleBindingRevision, runtimev1alpha1.ReasonSuperseded}
 
@@ -203,15 +202,12 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 // BrakeEnds is when the brake on mass loss (Brake) lets a recovery go on.
 const BrakeEnds = "no recovery starts until at least half of the hosts work. If hosts do not come back, a cell admin can delete their Host objects"
 
-// lose takes the epoch of the lost host to its freeze. A Machine whose network
-// cannot cut off that host does not go there: it waits for the host (uncut). Then
-// the brake: too many hosts are lost (Brake). It protects what still runs on this
-// host: nothing any more once its generation is over, by the order of another
-// Machine or of central. Then the cell orders the end of the host's generation,
-// which ends every Machine on it, and waits for the hostwatch's answer: a Fence
-// names a host as lost only once its generation is over (M5 contracts, 13.17.12).
-// wait says why the brake holds: the caller goes on without the epoch's end, and
-// takes back an order that is still open (see kept).
+// lose freezes the epoch of the lost host, and no other Machine's of that host. Whatever
+// may keep the Machine there is asked first, as there is no way back: a network that
+// cannot cut off that host has it wait for the host (uncut), and so does the brake, while
+// too many hosts are lost (Brake). That protects what still runs on this host: nothing any
+// more if its generation is over, as the host started again or is gone.
+// wait says why it waits: the caller goes on without the epoch's end.
 func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (next outcome, wait *metav1.Condition, err error) {
 	switch uncut, err := r.uncut(ctx, s); {
 	case err != nil:
@@ -231,25 +227,18 @@ func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.H
 			return waits, nil, err
 		}
 		if held != "" {
-			return outcome{after: brakePoll}, waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost with its host %s, and %s: %s. Or an operator can annotate the Machine in central with a new value of %s, which cuts its host off",
+			return outcome{after: brakePoll}, waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost with its host %s, and %s: %s. Or an operator can annotate the Machine in central with a new value of %s, which cuts it off there",
 				s.record().Epoch, host.Name, held, BrakeEnds, computev1alpha1.AnnotationReschedule), nil
 		}
 	}
-	if hosteligibility.Ended(s.asg, *host) {
-		next, err = r.freeze(ctx, s, host)
-		return next, nil, err
-	}
-	e := s.record().DeepCopy()
-	e.HostRef, e.EndHostGeneration = host.DeepCopy(), true
-	next, err = r.write(ctx, s, e, waiting(runtimev1alpha1.ReasonWaitingForFence, "epoch %d is lost with its host %s: waiting for the end of the host's generation %s",
-		e.Epoch, host.Name, host.Generation))
+	next, err = r.freeze(ctx, s, host)
 	return next, nil, err
 }
 
 // uncut says which networks of the recorded epoch cannot cut off a lost host although
 // their class requires it (lifecycle.Uncut): that epoch does not end for the loss of its
-// host, whatever became of the host's generation (see lifecycle's hostfencing.go). An
-// interface with neither a grant nor the assignment's has nothing that excuses it.
+// host (see lifecycle's hostfencing.go). An interface with neither a grant nor the
+// assignment's has nothing that excuses it.
 func (r *Reconciler) uncut(ctx context.Context, s *state) ([]string, error) {
 	var why []string
 	var reports *runtimev1alpha1.HostProviderStatusList
@@ -284,15 +273,8 @@ func (r *Reconciler) uncut(ctx context.Context, s *state) ([]string, error) {
 	return why, nil
 }
 
-// kept is the record as it stands, without an order to end the generation of its
-// host: a pass that does not come to lose has none. The host is back, or the brake
-// holds, and the order would end the generation at the next loss without a word of
-// the brake. One that is answered already changes nothing any more.
-func (s *state) kept() *runtimev1alpha1.InstanceExecution {
-	e := s.record().DeepCopy()
-	e.EndHostGeneration = false
-	return e
-}
+// kept is a copy of the record, to go on with.
+func (s *state) kept() *runtimev1alpha1.InstanceExecution { return s.record().DeepCopy() }
 
 func waiting(reason, format string, args ...any) *metav1.Condition {
 	return &metav1.Condition{Type: runtimev1alpha1.ConditionLocalRecovery, Status: metav1.ConditionFalse, Reason: reason, Message: fmt.Sprintf(format, args...)}
@@ -460,8 +442,13 @@ func bindable(g *runtimev1alpha1.VolumeAttachment, x *runtimev1alpha1.MachineIns
 }
 
 // recover takes a frozen epoch to its end: its Fence, Complete once every
-// enforcer cut the epoch off, and then the next epoch.
+// enforcer cut the epoch off, and then the next epoch. The execution goes at once, as
+// the epoch is over: a host that is back lets go of it on that word, also while the
+// Fence waits for an enforcer that is away.
 func (r *Reconciler) recover(ctx context.Context, s *state) (outcome, error) {
+	if x := s.current(); x != nil && x.DeletionTimestamp.IsZero() {
+		return done(r.delete(ctx, x), "deleting the execution "+x.Name)
+	}
 	next, f, why, err := r.cutOff(ctx, s)
 	if err != nil || next != waits {
 		return next, err
@@ -630,7 +617,7 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 			}
 		}
 	}
-	if !lost && (s.record().EndHostGeneration || s.said() != nil) {
+	if !lost && s.said() != nil {
 		next, err = r.write(ctx, s, s.kept(), nil)
 		return next, 0, err
 	}

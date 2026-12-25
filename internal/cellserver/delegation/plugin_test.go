@@ -181,7 +181,6 @@ func fence() *runtimeapi.Fence {
 			AssignmentRef: &runtimeapi.AssignmentReference{Name: "web.e5", UID: "c-asg"},
 			Network:       &runtimeapi.FenceNetwork{MachineUID: machineUID, UpToEpoch: 6, Interfaces: []string{"eth0"}, Plugins: subjects(1).Plugins},
 			Volumes:       subjects(1).Volumes, Enforcers: []string{"volumepool/ssd", "evpn"},
-			LostHosts:     []runtimeapi.HostReference{{Name: "a", UID: "a-uid", Generation: "x"}},
 			HostAddresses: []string{"10.0.0.2", "10.0.0.1"}, HostExclusionRequired: true},
 	}
 }
@@ -200,8 +199,8 @@ func runningWorld(e *runtimeapi.InstanceExecution) *world {
 	v.Status.Phase, n.Status.Phase = runtimeapi.GrantPhaseReady, runtimeapi.GrantPhaseReady
 	return &world{
 		hosts: map[string]*runtimeapi.Host{"a": {ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "a-uid"}, Status: runtimeapi.HostStatus{
-			HostGeneration: &runtimeapi.HostGeneration{Name: "x", BootID: "1"}, EndedHostGeneration: "x",
-			Addresses: []string{"10.0.0.1", "10.0.0.2"}, Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue}}}}},
+			HostGeneration: &runtimeapi.HostGeneration{Name: "x", BootID: "1"},
+			Addresses:      []string{"10.0.0.1", "10.0.0.2"}, Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue}}}}},
 		instances: map[string]*runtimeapi.MachineInstance{"web.e5": assignment(e), "web.e6": x},
 		networks:  map[string]*runtimeapi.NetworkAttachment{"web.e5.eth0": baseNetwork(), "web.e6.eth0": n},
 		volumes:   map[string]*runtimeapi.VolumeAttachment{"web.e5.disk": baseVolume(), "web.e6.disk": v},
@@ -736,12 +735,6 @@ func TestFenceCreate(t *testing.T) {
 		"with the operator's confirmation": {func(_ *world, f *runtimeapi.Fence) {
 			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
 		}, "an administrator of the cell sets it"},
-		"without the lost host": {func(_ *world, f *runtimeapi.Fence) { f.Spec.LostHosts = nil }, "spec.lostHosts"},
-		"of another host":       {func(_ *world, f *runtimeapi.Fence) { f.Spec.LostHosts[0].Name = "b" }, "spec.lostHosts"},
-		"of two hosts": {func(_ *world, f *runtimeapi.Fence) {
-			f.Spec.LostHosts = append(f.Spec.LostHosts, runtimeapi.HostReference{Name: "b", UID: "b-uid", Generation: "x"})
-		}, "spec.lostHosts"},
-		"before the generation is over":     {func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].Status.EndedHostGeneration = "" }, "is not over"},
 		"the host has a new generation":     {func(w *world, _ *runtimeapi.Fence) { w.hosts["a"].Status.HostGeneration.Name = "y" }, ""},
 		"another host's addresses":          {func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = []string{"10.0.0.9"} }, "spec.hostAddresses"},
 		"more than its addresses":           {func(_ *world, f *runtimeapi.Fence) { f.Spec.HostAddresses = append(f.Spec.HostAddresses, "10.0.0.9") }, "spec.hostAddresses"},

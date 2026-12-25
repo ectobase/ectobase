@@ -276,7 +276,7 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 				l.lose(ctx, h)
 			}
 		}
-		l.waitsForTheHost(ctx, m, old)
+		l.waitsForTheHost(ctx, m)
 		Expect(m.assignment(ctx).Status.Execution.Epoch).To(BeEquivalentTo(6))
 
 		By("the operator ordering the recovery in central")

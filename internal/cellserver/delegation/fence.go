@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,7 +21,7 @@ import (
 
 // fenceCreate: a cell's Fence is the frozen record of the current execution
 // as a Fence, and nothing else: it cuts off only what the cell itself was
-// delegated, only the epoch it gave up, and as a whole only the host it lost.
+// delegated, only the epoch it gave up, and by address only the host it lost.
 // It never changes afterwards (fenceUpdate). It is made whatever the phase: under
 // Revoking, and while the copy is being deleted, for what has no grant any
 // more (M5 contracts, 2.5).
@@ -65,12 +64,10 @@ func (p *Plugin) fenceCreate(ctx context.Context, cur *runtimeapi.Fence) error {
 	if err := ownedBy(cur, asg.Name, asg.UID); err != nil {
 		return err
 	}
-	return p.lostHost(ctx, cur, e)
+	return p.hostAddresses(ctx, cur, e)
 }
 
-// fenceUpdate: a cell's Fence keeps its spec. A Fence may take further lost hosts
-// (validation), but an epoch in a cell has one host, which the Fence names from
-// the start.
+// fenceUpdate: a cell's Fence keeps its spec.
 func fenceUpdate(old, cur *runtimeapi.Fence) error {
 	if !apiequality.Semantic.DeepEqual(old.Spec, cur.Spec) {
 		return errors.New("the spec of a cell's Fence is immutable")
@@ -112,14 +109,13 @@ func asRecorded(f *runtimeapi.Fence, s *runtimeapi.DelegatedSubjects) error {
 	return nil
 }
 
-// lostHost: the Fence names the host it is made for as lost, whose generation is
-// over by a fresh read, and no other: a provider ends that generation, for every
-// Machine of the host. By address it names only those of that incarnation, only
-// while it is Lost, and none that a healthy host has too: cutting an address off
-// cuts off every workload behind it. The controller makes the addresses with the
+// hostAddresses: by address the Fence names only those of the recorded incarnation, only
+// while that is Lost, and none that a healthy host has too: cutting an address off
+// cuts off every workload behind it. So a host that is back is not cut off as a whole,
+// and the Fence is of the epoch alone. The controller makes the addresses with the
 // same function on its own read of the Hosts; if a report came between the two
 // reads, the Fence is refused here and tried again.
-func (p *Plugin) lostHost(ctx context.Context, f *runtimeapi.Fence, e *runtimeapi.InstanceExecution) error {
+func (p *Plugin) hostAddresses(ctx context.Context, f *runtimeapi.Fence, e *runtimeapi.InstanceExecution) error {
 	if e.HostRef == nil {
 		return errors.New("the frozen record names no lost host (status.execution.hostRef)")
 	}
@@ -134,18 +130,7 @@ func (p *Plugin) lostHost(ctx context.Context, f *runtimeapi.Fence, e *runtimeap
 	if err := runtimev1alpha1.Convert_runtime_HostList_To_v1alpha1_HostList(&runtimeapi.HostList{Items: list}, hosts, nil); err != nil {
 		return refusal.ReadFailed("the hosts", err)
 	}
-	ref := runtimev1alpha1.HostReference(*e.HostRef)
-	if len(f.Spec.LostHosts) != 1 || f.Spec.LostHosts[0] != *e.HostRef {
-		return fmt.Errorf("spec.lostHosts must be the frozen record's host alone, %s (%s) in generation %s", ref.Name, ref.UID, ref.Generation)
-	}
-	var host *runtimev1alpha1.Host
-	if i := slices.IndexFunc(hosts.Items, func(h runtimev1alpha1.Host) bool { return h.Name == ref.Name }); i >= 0 {
-		host = &hosts.Items[i]
-	}
-	if !hosteligibility.Over(host, ref) {
-		return fmt.Errorf("spec.lostHosts names host %s, whose generation %s is not over", ref.Name, ref.Generation)
-	}
-	if lost := hosteligibility.FenceAddresses(ref, hosts.Items); !sets.New(lost...).Equal(sets.New(f.Spec.HostAddresses...)) {
+	if lost := hosteligibility.FenceAddresses(runtimev1alpha1.HostReference(*e.HostRef), hosts.Items); !sets.New(lost...).Equal(sets.New(f.Spec.HostAddresses...)) {
 		return fmt.Errorf("spec.hostAddresses must be the storage addresses of the lost host that no healthy host reports, %v: none unless that Host is Lost", lost)
 	}
 	return nil

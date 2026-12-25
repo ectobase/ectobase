@@ -285,7 +285,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(c.Message).To(And(ContainSubstring("delete their Host objects"), ContainSubstring(computev1alpha1.AnnotationReschedule)))
 			Expect(m.fences(ctx)).To(BeEmpty())
 			Expect(m.networkGrants(ctx)).To(HaveLen(1))
-			Expect(l.ended(ctx, old)).To(BeFalse())
 
 			By("a cell admin deleting the Host, while the others are Lost still")
 			deletes(ctx, l, old)
@@ -295,11 +294,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			l.settle(ctx)
 			Expect(m.executions(ctx)).To(HaveLen(1), "nothing holds the first epoch any more")
 			Expect(m.current(ctx).Spec.HostRef).To(BeNil(), "no host is left to run it")
-			for _, h := range l.hosts {
-				if h != old {
-					Expect(l.ended(ctx, h)).To(BeFalse(), "the brake holds for the others")
-				}
-			}
 		})
 
 		It("is cut off when the Machine is deleted, and goes", func(ctx SpecContext) {
@@ -405,94 +399,69 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(m.why(ctx)).To(BeEmpty())
 	})
 
-	// Central's label on one assignment is an operator's go-ahead (reschedule). It ends the
-	// host's generation, and so every Machine there: the brake protects them no longer.
-	It("recovers every Machine of a host whose generation was ordered to end, and no other one, while more than half of the hosts are Lost", func(ctx SpecContext) {
+	It("has a host that is back drop the one VM that was recovered, and keep the others", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 3)
-		on := map[*labHost][]*labMachine{}
-		var shared *labHost
-		for range 4 {
+		var ms []*labMachine
+		var old *labHost
+		for old == nil {
 			l.deliver(ctx)
-		}
-		for _, m := range l.machines {
-			h := l.starts(ctx, m, 6)
-			if on[h] = append(on[h], m); len(on[h]) == 2 {
-				shared = h
+			on := map[*labHost][]*labMachine{}
+			for _, m := range l.machines {
+				h := l.starts(ctx, m, 6)
+				if on[h] = append(on[h], m); len(on[h]) == 2 {
+					old, ms = h, on[h]
+				}
 			}
 		}
-		Expect(shared).NotTo(BeNil(), "two of four Machines on one of three hosts")
-		var other *labHost
-		for _, h := range l.hosts {
-			if h != shared && other == nil {
-				other = h
-			}
-		}
-		l.lose(ctx, shared)
-		l.lose(ctx, other)
+		// The brake holds for the second one, as if an operator had one recovered alone.
+		cut, stays := ms[0], ms[1]
+		l.lose(ctx, old)
+		all := l.machines
+		l.machines = []*labMachine{cut}
+		l.until(ctx, "the first one is closed", func() bool {
+			return cut.assignment(ctx).Status.Execution.FenceReason == runtimev1alpha1.FenceReasonHostLost
+		})
+		brake := l.leader.Brake
+		l.leader.Brake = func(context.Context) (string, error) { return "held for this spec", nil }
+		l.machines = all
+		l.starts(ctx, cut, 7)
 		l.settle(ctx)
-		for _, m := range append(slices.Clone(on[shared]), on[other]...) {
-			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
-		}
+		Expect(l.runs(cut, 6)).To(Equal(old), "nobody can stop it there yet")
+		Expect(stays.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
+		Expect(stays.fences(ctx)).To(BeEmpty())
 
-		ordered := on[shared][0]
-		asg := ordered.assignment(ctx)
-		Expect(ordered.broker.Patch(ctx, asg, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"labels":{%q:%q}}}`,
-			runtimev1alpha1.LabelEndHostGeneration, asg.Status.Execution.HostRef.Generation)))).To(Succeed())
-		for _, m := range on[shared] {
-			Expect(l.starts(ctx, m, 7)).NotTo(Equal(shared))
-		}
+		By("the host coming back")
+		was := l.vm(stays, 6)
+		old.away = false
+		l.setLost(ctx, old, metav1.ConditionFalse)
+		l.leader.Brake = brake
 		l.settle(ctx)
-		Expect(l.ended(ctx, other)).To(BeFalse())
-		for _, m := range on[other] {
-			Expect(l.runs(m, 6)).To(Equal(other))
-			Expect(m.fences(ctx)).To(BeEmpty())
-			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
-		}
+		Expect(l.runs(cut, 6)).To(BeNil())
+		Expect(l.runs(stays, 6)).To(Equal(old))
+		Expect(l.vm(stays, 6)).To(BeIdenticalTo(was), "it never stopped")
+		Expect(stays.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
+		Expect(stays.why(ctx)).To(BeEmpty())
 	})
 
-	It("waits for a lost host that the network cannot cut off, also once its generation is over, and starts again when the host let go", func(ctx SpecContext) {
+	It("waits for a lost host that the network cannot cut off, and goes on there when it is back", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 3)
 		l.declares(ctx, runtimev1alpha1.ExclusionNotProvided, metav1.ConditionTrue)
 		m := l.deliver(ctx)
 		old := l.starts(ctx, m, 6)
-		waits := func() {
-			GinkgoHelper()
-			l.settle(ctx)
-			e := m.assignment(ctx).Status.Execution
-			Expect(e.Epoch).To(Equal(int64(6)))
-			Expect(e.FenceReason).To(BeEmpty())
-			Expect(e.EndHostGeneration).To(BeFalse())
-			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostFencingUnavailable))
-			Expect(m.fences(ctx)).To(BeEmpty())
-			Expect(l.runs(m, 6)).To(Equal(old))
-		}
-
-		By("the host being only away: its VM runs on")
 		l.lose(ctx, old)
-		waits()
-		Expect(l.ended(ctx, old)).To(BeFalse())
+		l.settle(ctx)
+		e := m.assignment(ctx).Status.Execution
+		Expect(e.Epoch).To(Equal(int64(6)))
+		Expect(e.FenceReason).To(BeEmpty())
+		Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostFencingUnavailable))
+		Expect(m.fences(ctx)).To(BeEmpty())
+		Expect(l.runs(m, 6)).To(Equal(old))
+
 		old.away = false
 		l.setLost(ctx, old, metav1.ConditionFalse)
 		l.settle(ctx)
 		Expect(m.why(ctx)).To(BeEmpty())
 		Expect(l.runs(m, 6)).To(Equal(old))
-
-		By("its generation being ended for another reason")
-		l.lose(ctx, old)
-		waits()
-		asg := m.assignment(ctx)
-		Expect(m.broker.Patch(ctx, asg, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"labels":{%q:%q}}}`,
-			runtimev1alpha1.LabelEndHostGeneration, asg.Status.Execution.HostRef.Generation)))).To(Succeed())
-		waits()
-		Expect(l.ended(ctx, old)).To(BeTrue())
-		old.away = false
-		l.settle(ctx)
-		Expect(m.fences(ctx)).To(BeEmpty())
-		l.setLost(ctx, old, metav1.ConditionFalse)
-		l.starts(ctx, m, 7)
-		l.settle(ctx)
-		Expect(m.why(ctx)).To(BeEmpty())
-		Expect(m.assignment(ctx).Status.Execution.FenceReason).To(BeEmpty())
 	})
 
 	It("recovers a Machine whose network can cut off a lost host, also while nobody hears of that provider", func(ctx SpecContext) {
@@ -533,9 +502,12 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForFence))
 		Expect(c.Message).To(And(ContainSubstring(ssd), Not(ContainSubstring(evpn))))
 
-		By("the host coming back meanwhile, and letting go: the epoch stays over")
+		By("the host coming back meanwhile, and letting go, as the Fence is still open: the epoch stays over")
+		Expect(l.runs(m, 6)).To(Equal(old))
 		old.away = false
 		l.settle(ctx)
+		Expect(l.runs(m, 6)).To(BeNil())
+		Expect(m.executions(ctx)).To(BeEmpty())
 		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
 		l.setLost(ctx, old, metav1.ConditionFalse)
 		l.settle(ctx)
@@ -624,8 +596,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 					break
 				}
 				Expect(<-done).To(Succeed())
-				_, err := l.watch.ReconcileOrder(ctx, m.request())
-				Expect(err).NotTo(HaveOccurred())
 				l.others(ctx, m)
 			}
 			Expect(pause.Paused()).To(BeTrue(), "the leader never created %s", held)
@@ -1064,9 +1034,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			})
 			Expect(m.fencedUpTo).To(BeEmpty())
 			Expect(m.lifted).To(BeEmpty())
-			for _, h := range l.hosts {
-				Expect(l.ended(ctx, h)).To(BeFalse())
-			}
 		}
 		recovered := func(ctx context.Context, l *lab, m *labMachine) {
 			GinkgoHelper()
@@ -1080,13 +1047,13 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			func(ctx SpecContext, goesOn func(context.Context, *lab, *labMachine)) {
 				l := newLab(ctx, cc, 3)
 				m := l.deliver(ctx)
-				old := l.starts(ctx, m, 6)
+				l.starts(ctx, m, 6)
 				for _, h := range l.hosts {
 					l.lose(ctx, h)
 				}
 				m.revoke(ctx)
 				Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
-				l.waitsForTheHost(ctx, m, old)
+				l.waitsForTheHost(ctx, m)
 				Expect(m.assignment(ctx).Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 				Expect(m.executions(ctx)[0].DeletionTimestamp.IsZero()).To(BeFalse(), "its end waits for no brake")
 				goesOn(ctx, l, m)

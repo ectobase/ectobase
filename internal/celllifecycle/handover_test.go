@@ -119,7 +119,7 @@ func TestAGuestOnItsWayWaitsForTheBrake(t *testing.T) {
 	r.Brake = func(context.Context) (string, error) { return "3 of 4 hosts are lost", nil }
 	a, res := pass(t, r)
 	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
-	if e := a.Status.Execution; c == nil || c.Reason != runtimev1alpha1.ReasonHostsLost || e.EndHostGeneration || e.Handover.State != runtimev1alpha1.HandoverSending {
+	if e := a.Status.Execution; c == nil || c.Reason != runtimev1alpha1.ReasonHostsLost || e.Release != nil || e.FenceReason != "" || e.Handover.State != runtimev1alpha1.HandoverSending {
 		t.Fatalf("record %+v, LocalRecovery %+v, want nothing decided while the brake holds", e, c)
 	}
 	if res.RequeueAfter != brakePoll {

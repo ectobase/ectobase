@@ -211,7 +211,6 @@ func (d *delegated) condition(ctx context.Context, x *runtimev1alpha1.MachineIns
 func (d *delegated) end(ctx context.Context, b *backend, k int64, host runtimev1alpha1.HostReference) {
 	GinkgoHelper()
 	Expect(d.freeze(ctx, d.manager, host)).To(Succeed())
-	d.hostOver(ctx, host)
 	f := d.fence(ctx, k)
 	Expect(d.manager.Create(ctx, f)).To(Succeed())
 	_, err := b.c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "v1", UpToEpoch: f.Spec.Volumes[0].UpToEpoch,
