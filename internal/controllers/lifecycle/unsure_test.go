@@ -27,7 +27,7 @@ import (
 
 // The host of an epoch that was given up let go of a volume, and does not know whether
 // every write arrived. Its provider, which the specs play here, says so of the old grant,
-// and nothing but a Fence lifts that. The Machine's own move makes it.
+// and nothing but a Fence lifts that. Central makes it, whatever ended the epoch.
 var _ = Describe("lifecycle controller: a source that is not sure of its last writes", func() {
 	const pool, enforcer = "upool", runtimev1alpha1.VolumePoolEnforcerPrefix + "upool"
 
@@ -47,9 +47,8 @@ var _ = Describe("lifecycle controller: a source that is not sure of its last wr
 			g.Expect(k8sClient.Status().Update(ctx, va)).To(Succeed())
 		}).Should(Succeed())
 	}
-	// moving is web, which moves offline and whose guest has stopped on host(1), which has
-	// yet to say how it let go of the disk.
-	moving := func() *computev1alpha1.Machine {
+	// running is web, which runs on host(1) with a disk of the pool.
+	running := func() *computev1alpha1.Machine {
 		GinkgoHelper()
 		vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web-disk"},
 			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: "standard"}, Size: resource.MustParse("1Gi")}}
@@ -65,6 +64,13 @@ var _ = Describe("lifecycle controller: a source that is not sure of its last wr
 			g.Expect(k8sClient.Update(ctx, va)).To(Succeed())
 		}).Should(Succeed())
 		source("web.e1")
+		return m
+	}
+	// moving is running, but web moves offline and its guest has stopped on host(1), which
+	// has yet to say how it let go of the disk.
+	moving := func() *computev1alpha1.Machine {
+		GinkgoHelper()
+		m := running()
 		annotateMigrate(m, "1", nil)
 		place("web.e2")
 		expectMigration(m, computev1alpha1.ReasonStopping, "")
@@ -119,18 +125,61 @@ var _ = Describe("lifecycle controller: a source that is not sure of its last wr
 		Expect(applyutil.DropFinalizer(ctx, k8sClient, k8sClient, disk(Default), storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
 	}
 
+	// warned waits for the event that says what may be missing.
+	warned := func(says string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			events := &corev1.EventList{}
+			g.Expect(k8sClient.List(ctx, events, client.InNamespace(ns.Name))).To(Succeed())
+			g.Expect(events.Items).To(ContainElement(And(HaveField("Type", corev1.EventTypeWarning), HaveField("Reason", runtimev1alpha1.ReasonReleaseUnsure),
+				HaveField("Message", ContainSubstring(says)))))
+		}).Should(Succeed())
+	}
+	// fenced has the host say that it is not sure, and the Fence that follows take effect.
+	fenced := func() {
+		GinkgoHelper()
+		says(runtimev1alpha1.ReasonReleaseRequired)
+		Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(time.Second).Should(Succeed())
+		says(runtimev1alpha1.ReasonReleaseUnsure)
+		var f *runtimev1alpha1.Fence
+		Eventually(func(g Gomega) { f = fenceOf(g, "web.e1") }).Should(Succeed())
+		Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonReleaseUnsure))
+		answers(f, runtimev1alpha1.FenceEnforcerEnforced)
+		Expect(applyutil.DropFinalizer(ctx, k8sClient, k8sClient, disk(Default), storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
+	}
+
+	It("is cut off after a VM that ended by itself, which then starts again and says what may be missing", func() {
+		m := running()
+		requestRecoveryFor("web.e1", host(1), runtimev1alpha1.ReasonTerminated, hostAddress)
+		Eventually(func(g Gomega) { releaseOf(g, m) }).Should(Succeed())
+		fenced()
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		Expect(recoveryOf(Default, m).Message).To(ContainSubstring(lifecycle.CutOffMessage(host(1))))
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
+		Eventually(func(g Gomega) {
+			g.Expect(recoveryOf(g, m)).To(HaveValue(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", ContainSubstring("may be missing")))))
+		}).Should(Succeed())
+		warned(lifecycle.CutOffMessage(host(1)))
+	})
+
+	It("is cut off for a Machine that is deleted, which goes, and its volume stays", func() {
+		m := running()
+		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+		stops("web.e1")
+		fenced()
+		gone("web", m)
+		gone("web.e1.disk", &runtimev1alpha1.VolumeAttachment{})
+		Expect(k8sClient.Get(ctx, key("web-disk"), &storagev1alpha1.Volume{})).To(Succeed())
+		warned(lifecycle.CutOffForGoodMessage(host(1)))
+	})
+
 	It("is cut off once its host let go of everything, and the Machine starts at its place and says what may be missing", func() {
 		m := moving()
 		cutOff(m)
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2)), "the attempt's target") }).Should(Succeed())
 		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		expectMigration(m, computev1alpha1.ReasonSucceeded, lifecycle.CutOffMessage(host(1)))
-		Eventually(func(g Gomega) {
-			events := &corev1.EventList{}
-			g.Expect(k8sClient.List(ctx, events, client.InNamespace(ns.Name))).To(Succeed())
-			g.Expect(events.Items).To(ContainElement(And(HaveField("Type", corev1.EventTypeWarning), HaveField("Reason", runtimev1alpha1.ReasonReleaseUnsure),
-				HaveField("Message", ContainSubstring("host "+host(1))))))
-		}).Should(Succeed())
+		warned(lifecycle.CutOffMessage(host(1)))
 	})
 
 	It("is cut off too when its place is lost meanwhile, and the Machine gets another", func() {

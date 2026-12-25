@@ -352,7 +352,11 @@ func (s *state) lost(e *runtimev1alpha1.InstanceExecution) *metav1.Condition {
 	c := &metav1.Condition{Type: runtimev1alpha1.ConditionLocalRecovery, Status: metav1.ConditionTrue}
 	switch {
 	case e.FenceReason == runtimev1alpha1.FenceReasonReleaseUnsure && !s.left():
-		c.Reason, c.Message = runtimev1alpha1.ReasonReleaseUnsure, lifecycle.CutOffMessage(name(e.HostRef))
+		says := lifecycle.CutOffMessage
+		if !s.asg.DeletionTimestamp.IsZero() {
+			says = lifecycle.CutOffForGoodMessage // only its Machine's deletion deletes an assignment
+		}
+		c.Reason, c.Message = runtimev1alpha1.ReasonReleaseUnsure, says(name(e.HostRef))
 	case e.Release != nil && e.Release.Reason == runtimev1alpha1.ExecutionMemoryDropped:
 		from := ""
 		if p := e.Previous; p != nil && p.Reason == runtimev1alpha1.ExecutionMigration {
@@ -659,8 +663,8 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 		return next, 0, err
 	}
 	missing := slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil })
-	if !lost && !missing && !s.lastEpoch() && s.asg.DeletionTimestamp.IsZero() && s.unsure(s.unreleased()) {
-		// Central moves the Machine to another cell, and nothing comes after the host's word.
+	if !lost && !missing && !s.lastEpoch() && s.unsure(s.unreleased()) {
+		// The Machine goes to another cell or is deleted, and nothing comes after the host's word.
 		next, err = r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
 		return next, poll, err
 	}

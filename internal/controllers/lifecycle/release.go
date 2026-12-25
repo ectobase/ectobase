@@ -100,14 +100,20 @@ func (r *Reconciler) released(ctx context.Context, m *computev1alpha1.Machine, f
 			return ended, false, res, err
 		}
 		if why == EndingReleaseUnsure && r.Recorder != nil {
-			r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, runtimev1alpha1.ReasonReleaseUnsure, "Fence", "epoch %d: %s", rel.Epoch, CutOffMessage(hostOf(m, insts.Items)))
+			says := CutOffMessage
+			if !m.DeletionTimestamp.IsZero() {
+				says = CutOffForGoodMessage
+			}
+			r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, runtimev1alpha1.ReasonReleaseUnsure, "Fence", "epoch %d: %s", rel.Epoch, says(hostOf(m, insts.Items)))
 		}
 	}
 	fence, res, err = r.enforced(ctx, m, fence)
 	if fence == nil || err != nil {
 		return ended, false, res, err
 	}
-	return fencedBy(fence), true, res, nil
+	ended = fencedBy(fence)
+	ended.Host = hostOf(m, insts.Items)
+	return ended, true, res, nil
 }
 
 // lossOf is why m's released epoch has to be fenced, "" for nothing. A lost host
@@ -143,14 +149,12 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 			return EndingHostLost, nil // CellLost is said of the epoch's own cell
 		}
 	}
-	if rel := m.Status.Release; rel != nil && rel.Reason == computev1alpha1.ReleaseReasonMigration {
-		grants, err := listGrants(ctx, r.Client, m)
-		if err != nil {
-			return "", err
-		}
-		if unsure(grants) {
-			return EndingReleaseUnsure, nil
-		}
+	grants, err := listGrants(ctx, r.Client, m)
+	if err != nil {
+		return "", err
+	}
+	if unsure(grants) {
+		return EndingReleaseUnsure, nil
 	}
 	return "", nil
 }

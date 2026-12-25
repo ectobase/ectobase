@@ -911,7 +911,31 @@ func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, ins
 	if !Reached(inst) {
 		return ctrl.Result{}, nil
 	}
-	return r.setRecovery(ctx, m, m.Status.Epoch, Recovered(m.Status.Epoch))
+	now := Recovered(m.Status.Epoch)
+	unsure, err := r.startedUnsure(ctx, m)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if unsure {
+		now.Message += "; " + CutOffMessage("")
+	}
+	return r.setRecovery(ctx, m, m.Status.Epoch, now)
+}
+
+// startedUnsure reports whether m's last recovery followed an epoch whose host did not
+// know whether every write arrived. The Fence of that stays as long as m.
+func (r *Reconciler) startedUnsure(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
+	last := m.Status.LastRecovery
+	if last == nil {
+		return false, nil
+	}
+	fences := &runtimev1alpha1.FenceList{}
+	if err := r.List(ctx, fences, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
+		return false, fmt.Errorf("listing the Fences of %s: %w", m.Name, err)
+	}
+	return slices.ContainsFunc(fences.Items, func(f runtimev1alpha1.Fence) bool {
+		return f.Spec.Reason == runtimev1alpha1.FenceReasonReleaseUnsure && f.Spec.Epoch < m.Status.Epoch && f.CreationTimestamp.Equal(&last.EndedAt)
+	}), nil
 }
 
 // showHeld shows on m that the cell of its epoch's instance inst recovers nobody from

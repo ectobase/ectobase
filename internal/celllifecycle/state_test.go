@@ -265,11 +265,11 @@ func TestAReleasedEpochWaitsForItsHost(t *testing.T) {
 	if err := r.Get(ctx, client.ObjectKeyFromObject(g), g); err != nil || g.DeletionTimestamp.IsZero() {
 		t.Fatalf("the grant is not being deleted: %v", err)
 	}
-	g.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonReleaseUnsure, Message: "the flush failed"}}
+	g.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonReleaseRequired, Message: "no statement yet"}}
 	if err := r.Status().Update(ctx, g); err != nil {
 		t.Fatal(err)
 	}
-	released("the backend waits for its word", "host h", "the flush failed")
+	released("the backend waits for its word", "host h", "no statement yet")
 	g.Finalizers = []string{runtimev1alpha1.FinalizerDelegation}
 	if err := r.Update(ctx, g); err != nil {
 		t.Fatal(err)

@@ -127,12 +127,20 @@ const lastWrites = "The Machine starts from its volumes, and the last writes tha
 
 // CutOffMessage says what became of an epoch that was given up on host, which did not know
 // whether every write arrived (FenceReasonReleaseUnsure). host is "" if it is not known.
-func CutOffMessage(host string) string {
+func CutOffMessage(host string) string { return cutOff(host) + lastWrites }
+
+// CutOffForGoodMessage is CutOffMessage of a Machine that is being deleted: nothing starts
+// from its volumes, but those that are kept may be used by another one.
+func CutOffForGoodMessage(host string) string {
+	return cutOff(host) + "The last writes that its guest was told are done may be missing in the volumes that are kept"
+}
+
+func cutOff(host string) string {
 	who := "its host"
 	if host != "" {
 		who = "host " + host
 	}
-	return who + " let go of the volumes without knowing whether every write arrived, so it was cut off from them. " + lastWrites
+	return who + " let go of the volumes without knowing whether every write arrived, so it was cut off from them. "
 }
 
 // NotLiveMessage says what became of a live migration whose guest does not go on at its
@@ -195,6 +203,16 @@ type Ended struct {
 	At    metav1.Time
 	// Unsure: it was fenced as its host did not know whether every write arrived.
 	Unsure bool
+	// Host is that host, "" if it is not known any more.
+	Host string
+}
+
+// lost is what is to be said of e beside how it ended, "" for nothing.
+func (e Ended) lost() string {
+	if !e.Unsure {
+		return ""
+	}
+	return "; " + CutOffMessage(e.Host)
 }
 
 func fencedBy(f *runtimev1alpha1.Fence) Ended {
@@ -210,7 +228,7 @@ func releasedBy(rel *computev1alpha1.MachineRelease) Ended {
 // moved to epoch to: the next one an attempt has not burned (see NextEpoch).
 func AdvancingTo(e Ended, to int64) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAdvancing,
-		Message: fmt.Sprintf("epoch %d is %s; the Machine moved to epoch %d", e.Epoch, e.How, to)}
+		Message: fmt.Sprintf("epoch %d is %s; the Machine moved to epoch %d%s", e.Epoch, e.How, to, e.lost())}
 }
 
 // BackingOff is the Recovery condition while the Machine, whose epoch ended,
@@ -218,8 +236,8 @@ func AdvancingTo(e Ended, to int64) metav1.Condition {
 // epoch the advance sets (see NextEpoch), past any an attempt burned.
 func BackingOff(e Ended, next time.Time, to int64) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonBackingOff,
-		Message: fmt.Sprintf("epoch %d is %s; the Machine advanced moments ago and backs off: it moves to epoch %d at %s",
-			e.Epoch, e.How, to, next.UTC().Format(time.RFC3339))}
+		Message: fmt.Sprintf("epoch %d is %s; the Machine advanced moments ago and backs off: it moves to epoch %d at %s%s",
+			e.Epoch, e.How, to, next.UTC().Format(time.RFC3339), e.lost())}
 }
 
 // Recovered is the Recovery condition once the Machine runs at epoch.

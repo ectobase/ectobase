@@ -12,16 +12,18 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
 var unsureSource = withLoss("unsure-source",
-	"A cell moves its VMs, live and offline, away from a host that lets go of the disks without knowing whether every write arrived. The cell cuts each old epoch off by itself, also without central, and the VM starts from its disks where it moved to. Between cells it is the same. The host of the last move even reboots before it says anything. The Machine says each time what may be missing.",
+	"A cell moves its VMs, live and offline, away from a host that lets go of the disks without knowing whether every write arrived. The cell cuts each old epoch off by itself, also without central, and the VM starts from its disks where it moved to. Between cells it is the same. The host of the last move even reboots before it says anything. Then a VM's process dies on such a host, and starts again, and its Machine is deleted, and goes. Each time somebody says what may be missing.",
 	func(ctx context.Context, w *world) error { return w.unsure(ctx, true) }, TwoCells, TwoHosts, Delegation)
 
 var unsureSourceByCentral = withLoss("unsure-source-by-central",
@@ -104,9 +106,15 @@ func (w *world) unsure(ctx context.Context, byCell bool) error {
 		if m != live {
 			continue
 		}
-		// The disks are only gone with the host's generation, which nobody can vouch for.
+		// The disks are only gone with the old boot of the host, which nobody can vouch for.
 		if err := w.movesUnsure(ctx, m, here, moves(here), (*sim.Host).KeepsDisks, func(h *sim.Host) error { return nil }); err != nil {
 			return fmt.Errorf("the VM of %s moves to %s, and its old host reboots:\n%w", m.Name, here.Name(), err)
+		}
+		if err := w.movesUnsure(ctx, m, here, nil, (*sim.Host).LosesWrites, nil); err != nil {
+			return fmt.Errorf("the VM of %s ends by itself:\n%w", m.Name, err)
+		}
+		if err := w.goesUnsure(ctx, m, here); err != nil {
+			return fmt.Errorf("the Machine %s is deleted:\n%w", m.Name, err)
 		}
 	}
 	return writers()
@@ -114,7 +122,8 @@ func (w *world) unsure(ctx context.Context, byCell bool) error {
 
 // movesUnsure has m leave its host by order, after fault has begun there, and waits until
 // its VM runs on another host of the cell to and the Machine says what it may have lost.
-// A host that keeps its disks reboots once it was told to let go of them.
+// A host that keeps its disks reboots once it was told to let go of them. Without an order
+// the VM's process dies, and may start again on the same host.
 func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to *cell, order func(*sim.Host) error, fault func(*sim.Host, context.Context, bool) error, after func(*sim.Host) error) error {
 	if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
 		return err
@@ -130,6 +139,10 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 	look := w.lookBetween(from, to)
 	if err := fault(host, ctx, true); err != nil {
 		return err
+	}
+	ends := order == nil
+	if ends {
+		order = func(h *sim.Host) error { return h.EndMachine(ctx, m.UID) }
 	}
 	begun := time.Now()
 	if err := order(host); err != nil {
@@ -155,7 +168,7 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 		}
 	}
 	var x *runtimev1alpha1.MachineInstance
-	if err := w.await(ctx, "the VM of "+m.Name+" runs in "+to.Name()+", away from host "+host.Name(), func() error {
+	if err := w.await(ctx, "the VM of "+m.Name+" runs in "+to.Name()+", at a new epoch", func() error {
 		var err error
 		if _, x, err = w.placesOf(ctx, to, m); err != nil {
 			return err
@@ -172,10 +185,10 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 		return err
 	}
 	took := time.Since(begun)
-	if to == from && x.Spec.HostRef.Name == host.Name() {
+	if to == from && x.Spec.HostRef.Name == host.Name() && !ends {
 		return w.unexpected("the VM of "+m.Name+" left host "+host.Name(), errors.New(line(x)), 0, look...)
 	}
-	if t := x.Spec.TargetHostRef; m.Name == "live" && (t == nil || t.Name != x.Spec.HostRef.Name) {
+	if t := x.Spec.TargetHostRef; m.Name == "live" && !ends && (t == nil || t.Name != x.Spec.HostRef.Name) {
 		return w.unexpected("the VM of "+m.Name+" starts again on the host that it moved to", errors.New(line(x)), 0, look...)
 	}
 	if err := fault(host, ctx, false); err != nil {
@@ -198,7 +211,9 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 				continue
 			}
 			said = append(said, fmt.Sprintf("%s=%s/%s: %s", kind, c.Status, c.Reason, c.Message))
-			found = found || strings.Contains(c.Message, "host "+host.Name()+" ") && strings.Contains(c.Message, "may be missing")
+			// After a VM that ended by itself central names the epoch that runs, and the event the host.
+			fresh := strings.Contains(c.Message, "host "+host.Name()+" ") || ends && kind == computev1alpha1.ConditionRecovery && strings.Contains(c.Message, fmt.Sprintf("epoch %d;", m.Status.Epoch))
+			found = found || fresh && c.Reason != computev1alpha1.ReasonAdvancing && strings.Contains(c.Message, "may be missing")
 			if m.Name == "live" && kind == computev1alpha1.ConditionMigration && c.Reason == computev1alpha1.ReasonSucceeded {
 				return errors.New("a live migration without the guest's memory is no success:\n" + c.Message)
 			}
@@ -212,6 +227,59 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 	}
 	note(ctx, "%s, %s -> %s: the VM runs again after %.0f s", m.Name, host.Name(), x.Spec.HostRef.Name, took.Seconds())
 	return w.nothingOf(ctx, old.Name, from)
+}
+
+// goesUnsure deletes m, whose host in c is not sure of the last writes. It goes with all that
+// it had, but for its volumes, and an event says what they may miss.
+func (w *world) goesUnsure(ctx context.Context, m *computev1alpha1.Machine, c *cell) error {
+	_, host, err := w.cellOf(ctx, m)
+	if err != nil {
+		return err
+	}
+	if err := host.LosesWrites(ctx, true); err != nil {
+		return err
+	}
+	if err := w.central.Delete(ctx, m); err != nil {
+		return err
+	}
+	if err := w.await(ctx, "the deleted Machine "+m.Name+" is gone, and so are its copies", func() error {
+		for _, api := range []client.Client{w.central, c.api} {
+			for _, l := range []client.ObjectList{&runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.FenceList{}} {
+				left, err := w.objects(ctx, api, l)
+				if err != nil {
+					return err
+				}
+				for _, o := range left {
+					if o.GetLabels()[runtimev1alpha1.LabelMachineUID] == string(m.UID) {
+						return errors.New(line(o) + " is there")
+					}
+				}
+			}
+		}
+		return isGone(ctx, w.central, w.key(m.Name), &computev1alpha1.Machine{})
+	}, w.lookBetween(c, c)...); err != nil {
+		return err
+	}
+	for _, v := range m.Spec.Volumes {
+		if err := w.central.Get(ctx, w.key(v.VolumeRef.Name), &storagev1alpha1.Volume{}); err != nil {
+			return err
+		}
+	}
+	if err := w.await(ctx, "an event says that the volumes of "+m.Name+" may miss writes from host "+host.Name(), func() error {
+		events := &corev1.EventList{}
+		if err := w.central.List(ctx, events, client.InNamespace(w.ns)); err != nil {
+			return err
+		}
+		for _, e := range events.Items {
+			if e.InvolvedObject.UID == m.UID && e.Reason == runtimev1alpha1.ReasonReleaseUnsure && strings.Contains(e.Message, "host "+host.Name()+" ") && strings.Contains(e.Message, "volumes that are kept") {
+				return nil
+			}
+		}
+		return fmt.Errorf("none of %d events does", len(events.Items))
+	}, w.inCentral("get events -o yaml")); err != nil {
+		return err
+	}
+	return host.LosesWrites(ctx, false)
 }
 
 // watchWriters looks all the while that no storage lets two attachments write to one

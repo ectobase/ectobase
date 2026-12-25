@@ -132,7 +132,7 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		}
 		return next, err
 	}
-	if e.Release.Reason == runtimev1alpha1.ExecutionMigration && s.unsure(left) {
+	if s.unsure(left) {
 		return r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
 	}
 	if x != nil && x.DeletionTimestamp.IsZero() {

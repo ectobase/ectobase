@@ -468,41 +468,47 @@ ends this wait:
 
 - When the host is declared `Lost`, central fences the epoch by itself and goes
   on.
-- When the Machine moves, and the host let go of everything but
-  [does not know whether every write arrived](#a-move-whose-old-host-is-not-sure-of-the-last-writes),
+- When the host let go of everything but
+  [does not know whether every write arrived](#a-host-that-is-not-sure-of-the-last-writes),
   central fences the epoch by itself as well.
 - When the host is alive and does not let go, look at its computelet and at the
   plugin of the volume or interface. To give up on it, order the recovery of the
   Machine's current epoch (below), also for a Machine that is being deleted.
 
-### A move whose old host is not sure of the last writes
+### A host that is not sure of the last writes
 
 A volume plugin can let go of a volume and still not know whether every write that the
 guest was told is done has arrived, for example because the last flush failed. It says so
-(`ReleaseUnsure`), and will never know more. A move does not wait for anything better,
-live or offline, inside a cell and between cells:
+(`ReleaseUnsure`), and will never know more. The Machine does not wait for anything better
+when it moves, live or offline, inside a cell and between cells, when its VM ended by
+itself, and when it is deleted:
 
 1. Once the host let go of the rest too, whoever manages the Machine, central or its
    cell, fences the old epoch by itself (a Fence with the reason `ReleaseUnsure`). So no
    late write can come any more. The host stays in service.
-2. The VM starts from its volumes at the place that it was moving to. If that is gone, it
-   gets another. A live migration has failed then: the guest's memory is not used.
+2. The VM starts from its volumes, after a move at the place that it was moving to. If that
+   is gone, it gets another. A live migration has failed then: the guest's memory is not
+   used. A deleted Machine goes.
 
 **The last writes that the guest was told are done may be missing in its volumes.** The
-Machine names the host and says so:
+Machine says so:
 
-| The move | Where it shows |
+| What happened | Where it shows |
 |---|---|
-| offline, between cells or by central | in the message of `Migration`, which is `Succeeded` or, if the VM got another place, `RolledBack` |
-| live, between cells or by central | `Migration=False/RolledBack`, though the VM runs where it moved to |
-| inside the cell of a delegated Machine | in the message of `Recovery=True/Recovered`, and as `LocalRecovery=True` on the assignment |
+| an offline move, between cells or by central | in the message of `Migration`, which is `Succeeded` or, if the VM got another place, `RolledBack` |
+| a live move, between cells or by central | `Migration=False/RolledBack`, though the VM runs where it moved to |
+| a move or a VM that ended, inside the cell of a delegated Machine | in the message of `Recovery=True/Recovered`, and as `LocalRecovery=True` on the assignment |
+| a VM that ended, of a Machine that central manages | in the message of `Recovery=True/Recovered` |
+| a deleted Machine | only in the event. A Volume that is kept does not say it, so look for the event before you use that Volume again |
 
-A Warning event on the Machine, `ReleaseUnsure` or `StartedAnew`, says the same. Check the
-guest's data, and look on the host why the flush failed. While the Fence waits for a
+A Warning event on the Machine, `ReleaseUnsure` or `StartedAnew`, says the same and names
+the host. Kubernetes keeps it for an hour by default. Check the guest's data, and look on
+the host why the flush failed. While the Fence waits for a
 backend, the Machine waits as well, and nothing of the new epoch can write.
 
 A host that says nothing at all although it is alive is different: it may still write, so
-an offline move waits for it, as above.
+the Machine waits for it, as above. So does a volume that is detached from a VM that runs
+on ([below](#a-volume-that-its-last-host-did-not-let-go-of)).
 
 ### A delegated Machine that waits in its cell
 
@@ -599,8 +605,9 @@ one of:
 - **`ReleaseRequired`**: the host has not said it yet. It says so by itself once
   its computelet and its volume plugin run and the storage answers.
 - **`ReleaseUnsure`**: the host let go, but writes that the guest was told are
-  done may be missing in the volume. A Machine that moves
-  [goes on by itself](#a-move-whose-old-host-is-not-sure-of-the-last-writes).
+  done may be missing in the volume. If the volume's Machine moved, ended or is being
+  deleted, it [goes on by itself](#a-host-that-is-not-sure-of-the-last-writes). A volume that
+  was detached from a running VM stays.
 
 No time ends this wait. If the host does not come back, or you accept
 `ReleaseUnsure`, order the recovery of the current epoch (`status.epoch`) of the

@@ -814,6 +814,9 @@ func (r *Reconciler) endAssignment(ctx context.Context, m *computev1alpha1.Machi
 		}
 	}
 	gone, err := r.letAssignmentGo(ctx, a)
+	if unsure := cellSaid(a, runtimev1alpha1.ReasonReleaseUnsure); gone && err == nil && unsure != nil && r.Recorder != nil {
+		r.Recorder.Eventf(m, a, corev1.EventTypeWarning, unsure.Reason, "Fence", "in cell %s: %s", cellName(a), unsure.Message)
+	}
 	return gone, endState{}, err
 }
 

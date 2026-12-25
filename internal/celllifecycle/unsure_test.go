@@ -58,9 +58,10 @@ func letGo(volume, said, ready string) *runtimev1alpha1.VolumeAttachment {
 	return g
 }
 
-// A Machine that moves is waited for by nobody but its own host. Once that let go of every
-// volume and does not know of one whether every write arrived, the cell cuts the epoch off:
-// only a Fence ends that. Until then nothing is fenced, as the host may still write.
+// An epoch that was given up waits for nobody but its own host, whatever ended it. Once that
+// let go of every volume and does not know of one whether every write arrived, the cell cuts
+// the epoch off: only a Fence ends that. Until then nothing is fenced, as the host may still
+// write.
 func TestWhenAnUnsureEpochIsCutOff(t *testing.T) {
 	const unsure, waitsForHost = runtimev1alpha1.ReasonReleaseUnsure, runtimev1alpha1.ReasonReleaseRequired
 	for name, tt := range map[string]struct {
@@ -73,6 +74,19 @@ func TestWhenAnUnsureEpochIsCutOff(t *testing.T) {
 		"nothing said":                      {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", waitsForHost)}},
 		"one disk, and the other is silent": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", unsure), letGo("v2", "", waitsForHost)}},
 		"one disk, and the other is clean and on its way": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", unsure), letGo("v2", "{}", "")}},
+		"its disk, of a VM that ended by itself": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", unsure)}, cut: true, change: func(a *runtimev1alpha1.MachineInstance) {
+			a.Status.Execution.Release.Reason = runtimev1alpha1.ExecutionTerminated
+		}},
+		"the Machine is deleted": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", unsure)}, cut: true, change: func(a *runtimev1alpha1.MachineInstance) {
+			now := metav1.Now()
+			a.Status.Execution.Release, a.DeletionTimestamp = nil, &now
+			a.Finalizers = append(a.Finalizers, runtimev1alpha1.FinalizerDelegation)
+		}},
+		"the Machine is deleted, and nothing is said": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", waitsForHost)}, change: func(a *runtimev1alpha1.MachineInstance) {
+			now := metav1.Now()
+			a.Status.Execution.Release, a.DeletionTimestamp = nil, &now
+			a.Finalizers = append(a.Finalizers, runtimev1alpha1.FinalizerDelegation)
+		}},
 		"the assignment ends too": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", unsure)}, cut: true, change: func(a *runtimev1alpha1.MachineInstance) {
 			a.Status.Execution.Release, a.Status.Delegation.Phase = nil, runtimev1alpha1.DelegationPhaseRevoking
 		}},
@@ -105,6 +119,13 @@ func TestWhenAnUnsureEpochIsCutOff(t *testing.T) {
 			}
 			if !tt.cut {
 				return
+			}
+			says := lifecycle.CutOffMessage("h")
+			if !got.DeletionTimestamp.IsZero() {
+				says = lifecycle.CutOffForGoodMessage("h")
+			}
+			if c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); name == "the Machine is deleted" && (c == nil || c.Status != metav1.ConditionTrue || c.Message != says) {
+				t.Errorf("LocalRecovery %+v, want %q", c, says)
 			}
 			f := fences.Items[0]
 			if f.Spec.Reason != runtimev1alpha1.FenceReasonReleaseUnsure || f.Spec.HostExclusionRequired || len(f.Spec.HostAddresses) > 0 || len(f.Spec.Volumes) != len(tt.grants) {
