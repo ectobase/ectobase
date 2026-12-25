@@ -332,6 +332,17 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 // Used is the last epoch that the cell used: the next one is above it.
 func (e *InstanceExecution) Used() int64 { return max(e.Epoch, e.LastEpoch) }
 
+// inactive is why asg gives its cell no more epochs, "" while it does.
+func inactive(asg *MachineInstance) string {
+	switch d := asg.Status.Delegation; {
+	case !asg.DeletionTimestamp.IsZero():
+		return "the assignment is being deleted"
+	case d == nil || d.Phase != DelegationPhaseActive:
+		return "the delegation is not Active"
+	}
+	return ""
+}
+
 // handoverStates are those of the cell that a live migration leaves (false), and of the
 // one that it goes to (true).
 var handoverStates = map[HandoverState]bool{HandoverSending: false, HandoverStayed: false, HandoverLeft: false, HandoverLost: false,
@@ -339,6 +350,15 @@ var handoverStates = map[HandoverState]bool{HandoverSending: false, HandoverStay
 
 // validateHandover checks a cell's part in a live migration between cells. While it is
 // not settled whose the Machine is, the epoch neither ends nor migrates inside the cell.
+// Once the assignment ends, a target without a guest has nothing to wait for: if its host is
+// lost, the cell cuts it off like any other, or its interfaces would be held until the host
+// is back. That such an end is final is what makes it safe: neither the deletion nor the
+// phase is ever undone, and no epoch follows (validateDelegationStatusUpdate,
+// validateExecutionRecordUpdate). A phase that is not Active is Revoking or Revoked here, as
+// the first execution needs an Active one: a handover never meets Preparing.
+// So no execution starts here any more, also if a promotion that was on its way arrives
+// later. The backend settles that against the end of the range, by its own record, and central
+// starts the Machine anew only after that end.
 func validateHandover(inst *MachineInstance, p *field.Path) field.ErrorList {
 	e := inst.Status.Execution
 	h := e.Handover
@@ -355,7 +375,7 @@ func validateHandover(inst *MachineInstance, p *field.Path) field.ErrorList {
 	}
 	switch h.State {
 	case HandoverSending, HandoverReceiving, HandoverNoGuest:
-		if e.Release != nil || e.FenceReason != "" {
+		if e.Release != nil || e.FenceReason != "" && (h.State != HandoverNoGuest || inactive(inst) == "") {
 			errs = append(errs, field.Forbidden(p.Child("state"), fmt.Sprintf("is %s: the epoch does not end meanwhile (release, fenceReason)", h.State)))
 		}
 		if e.Migration != nil {
@@ -490,13 +510,7 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 	case was == nil:
 		was = &InstanceExecution{Epoch: cur.Spec.Epoch}
 	}
-	inactive := ""
-	switch d := cur.Status.Delegation; {
-	case !cur.DeletionTimestamp.IsZero():
-		inactive = "the assignment is being deleted"
-	case d == nil || d.Phase != DelegationPhaseActive:
-		inactive = "the delegation is not Active"
-	}
+	inactive := inactive(cur)
 	errs := validateHandoverUpdate(cur, now, was, old.Status.Execution == nil, inactive, p.Child("handover"))
 	added, changed := subjectChanges(now.Subjects, was.Subjects)
 	epoch, why, subjects := p.Child("epoch"), p.Child("fenceReason"), p.Child("subjects")

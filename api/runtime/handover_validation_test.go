@@ -47,6 +47,7 @@ func TestHandover(t *testing.T) {
 	}
 	deleted := func(i *MachineInstance) { now := metav1.Now(); i.DeletionTimestamp = &now }
 	revoking := func(i *MachineInstance) { i.Status.Delegation.Phase = DelegationPhaseRevoking }
+	preparing := func(i *MachineInstance) { i.Status.Delegation.Phase = DelegationPhasePreparing }
 	empty := func(i *MachineInstance) { i.Status.Execution.Subjects = nil }
 	next := func(i *MachineInstance) {
 		i.Status.Execution.Epoch++
@@ -113,6 +114,13 @@ func TestHandover(t *testing.T) {
 		{"no subject goes", nothing, empty, "handover: Forbidden"},
 		{"no subject goes without a guest", is(HandoverNoGuest), empty, "handover: Forbidden"},
 		{"they go with the assignment", all(is(HandoverNoGuest), deleted), empty, ""},
+		{"its lost host is not cut off while it may take over", is(HandoverNoGuest), frozen, "handover.state: Forbidden"},
+		{"nor by a phase before Active, which never comes back", is(HandoverNoGuest), all(preparing, frozen), "status.delegation.phase: Forbidden"},
+		{"its lost host is cut off as the assignment is deleted", all(is(HandoverNoGuest), deleted), frozen, ""},
+		{"its lost host is cut off as the delegation is revoked", all(is(HandoverNoGuest), revoking), frozen, ""},
+		{"not while it still expects the guest", revoking, frozen, "handover.state: Forbidden"},
+		{"it is never released without a guest", all(is(HandoverNoGuest), revoking), released, "handover.state: Forbidden"},
+		{"no epoch follows its end", all(is(HandoverNoGuest), revoking, frozen), next, "handover: Forbidden"},
 		{"no epoch follows", is(HandoverNoGuest), next, "handover: Forbidden"},
 		{"an epoch follows once it took over", all(is(HandoverTookOver), released), next, ""},
 		{"which forgets it", all(is(HandoverTookOver), released), all(next, func(i *MachineInstance) { i.Status.Execution.Handover = nil }), "handover: Forbidden"},
@@ -129,6 +137,11 @@ func TestHandover(t *testing.T) {
 	old := first.DeepCopy()
 	old.Status.Execution = nil
 	wantErrs(t, first.ValidateUpdate(context.Background(), old))
+	early := first.DeepCopy()
+	preparing(early)
+	before := old.DeepCopy()
+	preparing(before)
+	wantErrs(t, early.ValidateUpdate(context.Background(), before), "status.execution.epoch: Forbidden")
 	first.Status.Execution.Handover = nil
 	wantErrs(t, first.ValidateUpdate(context.Background(), old), "handover: Invalid")
 
