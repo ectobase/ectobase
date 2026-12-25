@@ -200,7 +200,7 @@ func (r *Reconciler) grantsLeft(ctx context.Context, reader client.Reader, m *co
 	hosts, lost := map[int64]string{}, ""
 	for i := range insts {
 		if h := insts[i].Status.Host; h != "" {
-			if HostLossRequested(&insts[i]) {
+			if HostLost(&insts[i]) {
 				h += ", which is lost,"
 				lost = "; that ends every other Machine on the lost host too"
 			}

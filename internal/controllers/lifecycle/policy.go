@@ -156,6 +156,29 @@ func HostLossRequested(inst *runtimev1alpha1.MachineInstance) bool {
 		RequestedReason(inst) == EndingHostLost
 }
 
+// RecoveryHeld is why inst's cell starts no recovery although inst's host is lost, nil
+// if it does not say so: too many of its hosts are lost (HostsLost). The cell says it of
+// an assignment too, which it recovers itself.
+func RecoveryHeld(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
+	if inst == nil {
+		return nil
+	}
+	by := runtimev1alpha1.ConditionRecoveryRequested
+	if inst.Spec.Role == runtimev1alpha1.RoleAssignment {
+		by = runtimev1alpha1.ConditionLocalRecovery
+	}
+	if c := meta.FindStatusCondition(inst.Status.Conditions, by); c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonHostsLost {
+		return c
+	}
+	return nil
+}
+
+// HostLost reports whether inst's cell says that its host is lost, whether or not it
+// asks for the recovery already.
+func HostLost(inst *runtimev1alpha1.MachineInstance) bool {
+	return HostLossRequested(inst) || RecoveryHeld(inst) != nil
+}
+
 // RecoveryAsked reports whether m's compute.ectobase.dev/recover annotation
 // names its current epoch. Once the epoch moved past it, it means nothing.
 func RecoveryAsked(m *computev1alpha1.Machine) bool {

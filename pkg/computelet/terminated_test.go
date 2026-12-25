@@ -135,6 +135,14 @@ func TestRecoveryRequest(t *testing.T) {
 			t.Errorf("a copy that shows RecoveryRequested=True/%s at its generation is asked again: %+v", reason, got)
 		}
 	}
+	// The host was lost and is back: the hostwatch's word is no request, and replaced one.
+	held := inst.DeepCopy()
+	meta.SetStatusCondition(&held.Status.Conditions, metav1.Condition{
+		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonHostsLost, ObservedGeneration: 3,
+	})
+	if RecoveryRequest(held, testHost, 30*time.Second, now) == nil || BindingChangedRequest(held, "changed", now) == nil {
+		t.Error("nothing is asked over RecoveryRequested=False/HostsLost")
+	}
 	stale := inst.DeepCopy()
 	meta.SetStatusCondition(&stale.Status.Conditions, metav1.Condition{
 		Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated, ObservedGeneration: 2,

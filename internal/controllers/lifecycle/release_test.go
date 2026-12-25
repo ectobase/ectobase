@@ -203,6 +203,32 @@ var _ = Describe("lifecycle controller: a machine that ended on a host that is a
 		gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
 	})
 
+	// The cell's word replaces the request (hostwatch.Reconciler).
+	It("goes on with the release of an epoch whose host is lost with too many others, and fences only on the operator's order", func() {
+		m := newMachine("small")
+		holdGrant("web.e1.eth0")
+		terminated("web.e1", runtimev1alpha1.ReasonTerminated)
+		Eventually(func(g Gomega) { g.Expect(releaseOf(g, m)).NotTo(BeNil()) }).Should(Succeed())
+		heldBack("web.e1")
+		waits := func(g Gomega) {
+			g.Expect(releaseOf(g, m).Reason).To(Equal(computev1alpha1.ReleaseReasonTerminated))
+			c := recoveryOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonReleasing))
+			g.Expect(c.Message).To(And(ContainSubstring(host(1)+", which is lost"), ContainSubstring(computev1alpha1.AnnotationRecover+"=1")))
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			noFence(g, "web.e1")
+		}
+		Eventually(waits).Should(Succeed())
+		Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.LostHosts).NotTo(BeEmpty())
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+	})
+
 	It("fences a released epoch on the operator's order, and so lets go of the grants being deleted", func() {
 		m := newMachine("small")
 		holdGrant("web.e1.eth0")

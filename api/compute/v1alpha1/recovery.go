@@ -18,6 +18,11 @@ const (
 	// ReasonAwaitingOperator: the recovery policy waits for the
 	// compute.ectobase.dev/recover annotation.
 	ReasonAwaitingOperator = "AwaitingOperator"
+	// ReasonHostsLost: the Machine's host is lost, and with it more than half of the
+	// cell's hosts, so the cell recovers nothing: that looks more like a fault of its
+	// network. It goes on by itself when hosts come back, and the message names the
+	// operator's ways out.
+	ReasonHostsLost = "HostsLost"
 	// ReasonReleasing: the epoch has ended for good (status.release), and the
 	// Machine waits until its hosts let go of its volumes and interfaces.
 	ReasonReleasing = "Releasing"

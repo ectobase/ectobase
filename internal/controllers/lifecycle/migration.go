@@ -552,13 +552,13 @@ func rollbackCause(a Attempt) (Cause, bool) {
 }
 
 // TargetLost says why a target, whose ComputeCell is cell (nil if
-// unplaced or unknown), is lost, or returns "": its cell asks for its
-// recovery from a lost host (HostLossRequested), or its cell is Lost.
+// unplaced or unknown), is lost, or returns "": its cell says that its
+// host is lost (HostLost), or its cell is Lost.
 func TargetLost(target *runtimev1alpha1.MachineInstance, cell *computev1alpha1.ComputeCell) string {
 	if target == nil {
 		return ""
 	}
-	if HostLossRequested(target) {
+	if HostLost(target) {
 		return fmt.Sprintf("the target's host %s is lost", target.Status.Host)
 	}
 	if cell != nil && meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost) {

@@ -8,6 +8,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -123,6 +124,47 @@ var _ = Describe("lifecycle controller: offline migration", func() {
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
+	})
+
+	// The cell recovers nobody now (hostwatch.Brake). Nothing is fenced, and the source
+	// may still answer.
+	It("keeps an attempt whose source's host is lost with too many others, and goes on once the host is back", func() {
+		m := newMachine("offline")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		place("web.e2")
+		expectMigration(m, computev1alpha1.ReasonStopping, "")
+		heldBack("web.e1")
+		waits := func(g Gomega) {
+			g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			noFence(g, "web.e1")
+			g.Expect(k8sClient.Get(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{})).To(Succeed())
+		}
+		Eventually(waits).Should(Succeed())
+		Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
+
+		stops("web.e1")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		noFence(Default, "web.e1")
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
+		expectMigration(m, computev1alpha1.ReasonSucceeded, "offline")
+		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Status).To(Equal(metav1.ConditionTrue)) }).Should(Succeed())
+	})
+
+	It("starts no attempt from a host that is lost with too many others", func() {
+		m := newMachine("offline")
+		source("web.e1")
+		heldBack("web.e1")
+		Eventually(func(g Gomega) {
+			g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
+		}).Should(Succeed())
+		annotateMigrate(m, "1", nil)
+		Consistently(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.Migration).To(BeNil())
+		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
 	It("rolls an offline migration back at once when its cell hint names no cell", func() {

@@ -111,6 +111,12 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 	// What its cell gave away, and no other one has, starts anew: there is nothing to move.
 	left := LeftItsCell(a) && !computev1alpha1.MigrationActive(m.Status.Migration)
 	if a.DeletionTimestamp.IsZero() && !left {
+		if reason == "" {
+			held, res, err := r.showHeld(ctx, m, a)
+			if err != nil || !res.IsZero() || held && !computev1alpha1.MigrationActive(m.Status.Migration) {
+				return res, false, err
+			}
+		}
 		stopped, res, handled, err := r.moveDelegated(ctx, m, a, reason)
 		if err != nil || handled {
 			return res, false, err
@@ -410,7 +416,7 @@ func (r *Reconciler) delegationCut(ctx context.Context, m *computev1alpha1.Machi
 	if err != nil {
 		return HostCut{}, err
 	}
-	cut, _, err := r.hostCut(ctx, m, a.Spec.Epoch, excluded, instances)
+	cut, _, err := r.hostCut(ctx, m, a.Spec.Epoch, a.Status.Delegation.RevokeReason, excluded, instances)
 	return cut, err
 }
 

@@ -349,6 +349,34 @@ var _ = Describe("a lost host's generation", func() {
 		}).Should(Succeed())
 	})
 
+	It("is not ordered while the cell holds the recovery back, which the Machine says, but on the operator's word", func() {
+		m := newMachine("small")
+		heldBack("web.e1")
+		waits := func(g Gomega) {
+			c := recoveryOf(g, m)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonHostsLost))
+			g.Expect(c.Message).To(And(ContainSubstring("3 of the cell's 4 hosts"), ContainSubstring(computev1alpha1.AnnotationRecover+"=1")))
+			inst := &runtimev1alpha1.MachineInstance{}
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
+			g.Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelEndHostGeneration))
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.Fence{})).To(MatchError(apierrors.IsNotFound, "IsNotFound"))
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}
+		Eventually(waits).Should(Succeed())
+		Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
+
+		annotate(m, "1")
+		Eventually(func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.LostHosts).To(HaveExactElements(lost(1)), "the host is lost, whether or not the cell asks for the recovery")
+			g.Expect(f.Spec.HostAddresses).To(ConsistOf(hostAddress))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+		}).Should(Succeed())
+	})
+
 	It("is waited for also if central never learned which host it was", func() {
 		network.Backend.FailCall("Fence", "", status.Error(codes.Unavailable, "down"))
 		DeferCleanup(func() { network.Backend.FailCall("Fence", "", nil) })

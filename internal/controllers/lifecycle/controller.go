@@ -224,6 +224,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	trigger := Trigger(m, inst, fence, cellLost)
+	if trigger == "" {
+		// Said beside an attempt in progress too, which goes on as far as it can. No
+		// new one starts from a lost host.
+		held, res, err := r.showHeld(ctx, m, inst)
+		if err != nil || !res.IsZero() || held && !computev1alpha1.MigrationActive(m.Status.Migration) {
+			return res, err
+		}
+	}
 	if res, handled, err := r.migrate(ctx, m, inst, fence, trigger); handled || err != nil {
 		return res, err
 	}
@@ -583,7 +591,7 @@ func PlacedAt(inst *runtimev1alpha1.MachineInstance) time.Time {
 // included (they may still be published), and, for a lost host, its own
 // addresses and whether it still has to be excluded (hostCut). The host is lost
 // for reason HostLost or CellLost, and for Manual when the instance shows its
-// host's loss (HostLossRequested) or is on a Lost cell whose exclusion is
+// host's loss (HostLost) or is on a Lost cell whose exclusion is
 // confirmed: the operator's order cuts off a lost host as an automatic recovery
 // does. It returns nil, and creates nothing, when
 // the Machine moved on or is gone, or when reason is CellLost and the cell is
@@ -666,7 +674,7 @@ func (r *Reconciler) deriveFence(ctx context.Context, m *computev1alpha1.Machine
 		// the Machine.
 		return nil, HostCut{}, nil
 	}
-	cut, lost, err := r.hostCut(ctx, live, epoch, excluded, instances)
+	cut, lost, err := r.hostCut(ctx, live, epoch, reason, excluded, instances)
 	if err != nil {
 		return nil, HostCut{}, err
 	}
@@ -719,7 +727,9 @@ func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.Machin
 //
 // A host whose loss its cell reports is named under the generation that the instance
 // is bound to, once the hostwatch answered that this one is over. Until then its end
-// is ordered, and the answer is an *awaitingHost.
+// is ordered, and the answer is an *awaitingHost. While the cell holds recoveries back
+// (RecoveryHeld), only the operator's word, for reason Manual, orders it: the end takes
+// every other Machine of that host with it. Anybody else waits for the cell.
 //
 // Its addresses are those the lost hosts' central instances state (the broker's
 // reflection, status.hostAddresses, kept once the Host is gone), none without
@@ -730,7 +740,7 @@ func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.Machin
 //
 // Required is set even if no address is left. That is when it matters: nothing
 // else then tells the enforcers that a host may still write.
-func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, excluded exclusion,
+func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, excluded exclusion,
 	instances []runtimev1alpha1.MachineInstance) (cut HostCut, isLost bool, err error) {
 	cut.CellLost = excluded.all
 	left, err := epochsLeft(ctx, r.APIReader, m)
@@ -760,7 +770,7 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 				cut.LostHosts = append(cut.LostHosts, *ref)
 			}
 		} else {
-			if ref = lostHost(inst, cellIn(cells.Items, on.UID)); ref == nil && !HostLossRequested(inst) {
+			if ref = lostHost(inst, cellIn(cells.Items, on.UID)); ref == nil && !HostLost(inst) {
 				continue
 			}
 			cut.Required = true
@@ -768,6 +778,8 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 			case ref == nil: // its cell never said which one it was
 			case hosteligibility.Ended(inst, *ref):
 				cut.LostHosts = append(cut.LostHosts, *ref)
+			case RecoveryHeld(inst) != nil && reason != runtimev1alpha1.FenceReasonManual && !RecoveryAsked(m):
+				awaits.hosts = append(awaits.hosts, fmt.Sprintf("cell %s to recover from the loss of host %s (%s)", on.Name, ref.Name, RecoveryHeld(inst).Message))
 			default:
 				if err := r.orderEnd(ctx, inst, *ref); err != nil {
 					return cut, true, err
@@ -860,6 +872,21 @@ func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, ins
 		return ctrl.Result{}, nil
 	}
 	return r.setRecovery(ctx, m, m.Status.Epoch, Recovered(m.Status.Epoch))
+}
+
+// showHeld shows on m that the cell of its epoch's instance inst recovers nobody from
+// its lost host now (RecoveryHeld), and reports whether that is so. Once it is not any
+// more, and the machine runs, the word goes.
+func (r *Reconciler) showHeld(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (bool, ctrl.Result, error) {
+	if held := RecoveryHeld(inst); held != nil {
+		res, err := r.setRecovery(ctx, m, m.Status.Epoch, HostsLost(m.Status.Epoch, held.Message))
+		return true, res, err
+	}
+	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c == nil || c.Reason != computev1alpha1.ReasonHostsLost {
+		return false, ctrl.Result{}, nil
+	}
+	res, err := r.settle(ctx, m, inst)
+	return false, res, err
 }
 
 // setRecovery writes the lifecycle controller's Machine status: epoch and

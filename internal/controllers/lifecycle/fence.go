@@ -331,7 +331,7 @@ func OwnAddresses(stated []string, cell types.UID, cells []computev1alpha1.Compu
 // host may be lost before its computelet reported the instance (status.host).
 // Self's is the lost one, and an instance bound to no host shows none. A host is
 // lost when one of its instances asks for recovery from a lost host
-// (HostLossRequested, which its cell sets for every instance of a lost host; a
+// (HostLost, which its cell says of every instance of a lost host; a
 // machine that terminated on a live host says nothing of its host), and every
 // host is when the cell is (cellLost). Another instance on self's host counts as
 // that host whatever it shows, so a lost host whose other instances are not
@@ -351,7 +351,7 @@ func SharedHostAddresses(addrs []string, self *runtimev1alpha1.MachineInstance, 
 	}
 	lost := sets.New(hostOf(self))
 	for i := range instances {
-		if inst := &instances[i]; inCell(inst) && HostLossRequested(inst) {
+		if inst := &instances[i]; inCell(inst) && HostLost(inst) {
 			lost.Insert(hostOf(inst))
 		}
 	}

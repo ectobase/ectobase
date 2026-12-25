@@ -42,7 +42,7 @@ func (a *awaitingHost) Error() string { return "waiting for " + strings.Join(a.h
 // lostHost is the binding of inst to a host that is lost, as central knows it, nil if
 // that is alive or none is known. cell is inst's ComputeCell, nil if that is gone.
 //
-// An instance's copy says itself that its host is lost (HostLossRequested). The cell
+// An instance's copy says itself that its host is lost (HostLost). The cell
 // of an assignment does not, as it recovers the Machine itself: the host of its
 // execution is alive while the cell lists it under the generation bound, and not as
 // lost. The list is a report, and may be old. So it only chooses the way: the word that
@@ -53,7 +53,7 @@ func (a *awaitingHost) Error() string { return "waiting for " + strings.Join(a.h
 // the cell stands for its hosts (exclusionHold).
 func lostHost(inst *runtimev1alpha1.MachineInstance, cell *computev1alpha1.ComputeCell) *runtimev1alpha1.HostReference {
 	if inst.Spec.Role != runtimev1alpha1.RoleAssignment {
-		if !HostLossRequested(inst) {
+		if !HostLost(inst) {
 			return nil
 		}
 		return inst.Status.HostRef
@@ -157,7 +157,7 @@ func (r *Reconciler) saysTooLittle(ctx context.Context, m *computev1alpha1.Machi
 		switch {
 		case cell == nil || !meta.IsStatusConditionTrue(cell.Status.Conditions, computev1alpha1.ConditionLost):
 			others = true
-			required = ref != nil || HostLossRequested(inst)
+			required = ref != nil || HostLost(inst)
 		case !computev1alpha1.ExclusionConfirmed(cell):
 			others = true
 			continue // nobody there answers

@@ -113,6 +113,17 @@ func AwaitingOperator(epoch int64, why Ending, policy runtimev1alpha1.RecoveryPo
 	}
 }
 
+// HostsLost is the Recovery condition of an epoch whose host is lost while the cell
+// holds every recovery back, as too many of its hosts are. why is the cell's own word.
+func HostsLost(epoch int64, why string) metav1.Condition {
+	recovers := fmt.Sprintf("%s=%d", computev1alpha1.AnnotationRecover, epoch)
+	if !strings.Contains(why, recovers) {
+		why += fmt.Sprintf(", or an operator can annotate the Machine %s to cut its host off", recovers)
+	}
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonHostsLost,
+		Message: fmt.Sprintf("epoch %d is not recovered: %s", epoch, why)}
+}
+
 // WasOff says, for a Machine that waits for its lost host, that the last word of the
 // host was that the guest is off; "" if it was not. That is no proof: a start may have
 // reached the host before it was lost.

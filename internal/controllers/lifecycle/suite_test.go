@@ -336,6 +336,16 @@ func requestRecoveryFor(name, host, reason string, addrs ...string) {
 		WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now())))
 }
 
+// heldBack says of the central instance name, as the broker reflects its cell's word,
+// that host(1) is lost, and that no recovery starts, as too many hosts are
+// (hostwatch.Brake).
+func heldBack(name string) {
+	GinkgoHelper()
+	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
+		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonHostsLost).
+		WithMessage("host a is lost, and 3 of the cell's 4 hosts are lost").WithLastTransitionTime(metav1.Now())))
+}
+
 // runs reports the central instance name Running on host(2).
 func runs(name string) {
 	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(2)).WithState(runtimev1alpha1.InstanceStateRunning))
