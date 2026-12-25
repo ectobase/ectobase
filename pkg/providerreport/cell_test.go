@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 )
 
@@ -54,17 +53,17 @@ func TestHeld(t *testing.T) {
 
 // cellReporter is a Reporter as in a cell: no provider UID, held while held
 // says so, and 10.2.0.9 refused. It returns what was assessed and written.
-func cellReporter(t *testing.T, held func() bool, reports ...client.Object) (*Reporter, *[]*corev1alpha1.HostTarget, *[]*runtimeac.HostProviderStatusApplyConfiguration) {
+func cellReporter(t *testing.T, held func() bool, reports ...client.Object) (*Reporter, *[]*corev1alpha1.HostTarget, *[]*runtimev1alpha1.HostProviderStatus) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := runtimev1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	var assessed []*corev1alpha1.HostTarget
-	var written []*runtimeac.HostProviderStatusApplyConfiguration
+	var written []*runtimev1alpha1.HostProviderStatus
 	c := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(reports...).WithInterceptorFuncs(interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-			written = append(written, obj.(*runtimeac.HostProviderStatusApplyConfiguration))
+		SubResourceUpdate: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+			written = append(written, obj.(*runtimev1alpha1.HostProviderStatus).DeepCopy())
 			return nil
 		}}).Build()
 	return &Reporter{Client: c, Kind: runtimev1alpha1.ProviderVolumePool, Name: "ceph-a", Selector: labels.Everything(), Held: held,
@@ -106,10 +105,10 @@ func TestCellRound(t *testing.T) {
 	}
 	ready := map[string]metav1.ConditionStatus{}
 	for _, w := range *written {
-		if w.ResourceVersion == nil || *w.ResourceVersion == "" {
-			t.Errorf("%s was written unconditionally", *w.Name)
+		if w.ResourceVersion == "" {
+			t.Errorf("%s was written unconditionally", w.Name)
 		}
-		ready[*w.Name] = *w.Status.Conditions[0].Status
+		ready[w.Name] = w.Status.Conditions[0].Status
 	}
 	if len(ready) != 3 || ready["ceph-a.h1.p1"] != metav1.ConditionTrue || ready["ceph-a.h1.p0"] != metav1.ConditionTrue || ready["ceph-a.h2.p1"] != metav1.ConditionUnknown {
 		t.Errorf("reports: %v", ready)
@@ -135,7 +134,7 @@ func TestTwoReportsTooManyAddresses(t *testing.T) {
 	}
 	ready := map[metav1.ConditionStatus]int{}
 	for _, w := range *written {
-		ready[*w.Status.Conditions[0].Status]++
+		ready[w.Status.Conditions[0].Status]++
 	}
 	if ready[metav1.ConditionTrue] != 2 || ready[metav1.ConditionUnknown] != 1 {
 		t.Errorf("reports: %v, want two True and one Unknown", ready)

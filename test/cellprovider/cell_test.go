@@ -19,6 +19,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -386,6 +387,22 @@ var _ = Describe("a cell's own grants and Fences", func() {
 				g.Expect(c).NotTo(BeNil())
 				g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 				g.Expect(r.Status.ObservedHostUID).To(Equal(r.Spec.HostRef.UID))
+			}).Should(Succeed(), "%s in cell %s", r.Name, s.name)
+		}
+
+		By("the broker having written them over, as it does while no provider has the Lease")
+		for n, r := range reports {
+			s := []*site{siteA, siteB}[n/2]
+			want := r.DeepCopy().Status
+			writeStatus(s, s.broker, r, func(r *runtimev1alpha1.HostProviderStatus) {
+				r.Status = broker.ReflectionLost(r.Status, metav1.Now())
+				r.Status.Incidents = append(r.Status.Incidents, runtimev1alpha1.ProviderIncident{ID: "closed-since", Scope: runtimev1alpha1.IncidentScopeHost})
+			})
+			Eventually(func(g Gomega) {
+				c := s.condition(g, r, runtimev1alpha1.ConditionProviderReady)
+				g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(r.Status.ExclusionGuarantee).To(Equal(want.ExclusionGuarantee))
+				g.Expect(r.Status.Incidents).To(Equal(want.Incidents))
 			}).Should(Succeed(), "%s in cell %s", r.Name, s.name)
 		}
 		for uid, host := range uids {

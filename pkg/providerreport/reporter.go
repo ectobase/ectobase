@@ -5,28 +5,32 @@
 // reports (cell allocation and fencing design §4.26, plan B PR.3): the
 // provider's backend assesses each host incarnation through the ERI
 // (AssessHosts), and the reporter writes the assessment on the host's
-// report as given, under the provider's identity. It computes nothing: a
-// failed assessment is Ready=Unknown/ProviderUnavailable, and one the
-// provider does not implement Ready=False/AssessmentUnimplemented; each
-// blocks every placement needing the provider, as an undeclared exclusion
-// guarantee does.
+// report as given, under the provider's identity, and only if the report does
+// not say it already. It computes nothing: a failed assessment is
+// Ready=Unknown/ProviderUnavailable, and one the provider does not implement
+// Ready=False/AssessmentUnimplemented; each blocks every placement needing the
+// provider, as an undeclared exclusion guarantee does.
 //
 // It also keeps the provider's Lease (Lease), by which central tells three
 // facts apart: the Lease is renewed (a process runs), its assessment
 // sequence advances (its assessments progress), and a report is Ready (the
-// backend serves the host).
+// backend serves the host). A report is no sign of life: one that has not been
+// written for a week is as good as a new one while the other two hold.
 package providerreport
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -47,7 +51,8 @@ import (
 )
 
 // FieldManager is the reporter's field manager: the whole status of its
-// provider's reports, which no one else writes.
+// provider's reports, which no one else writes in central, and in a cell only the
+// broker while the provider does not hold its Lease there.
 const FieldManager = "ectobase-provider-report"
 
 // Reporter keeps the status of one provider's reports.
@@ -81,6 +86,10 @@ type Reporter struct {
 	// CallTimeout bounds one assessment, by MaxCallTimeout at most.
 	CallTimeout time.Duration
 	Now         func() metav1.Time
+
+	// asked is the status that this process last tried to write on each report,
+	// by its UID. One worker reconciles, so it needs no lock.
+	asked map[types.UID]runtimev1alpha1.HostProviderStatusStatus
 }
 
 // heldRetry is how soon a Reporter that may not write looks again.
@@ -96,9 +105,9 @@ func (r *Reporter) now() metav1.Time {
 }
 
 // Reconcile runs one round: it assesses every report of the provider and
-// writes each status, then, when the round is complete, advances the
-// provider's assessment sequence. A round is complete once every report was
-// assessed and written. That the backend is unavailable is an answer; a
+// writes each status that is not there yet, then, when the round is complete,
+// advances the provider's assessment sequence. A round is complete once every
+// report was assessed and says so. That the backend is unavailable is an answer; a
 // call that got none in time, one the provider does not implement, and a
 // write that failed are not. An incomplete round is logged and tried again
 // after Resync, without backoff: the sequence shows how long that lasts.
@@ -116,9 +125,9 @@ func (r *Reporter) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, 
 	return ctrl.Result{RequeueAfter: min(r.Resync, MaxResync)}, nil
 }
 
-// round assesses and writes every report of the provider, and reports
-// whether it did both for each. One report's failed write leaves the
-// others' alone.
+// round assesses every report of the provider and writes those that say something
+// else, and reports whether all were assessed and say so. One report's failed
+// write leaves the others' alone.
 func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 	var uid types.UID
 	if r.UID != nil {
@@ -187,6 +196,13 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 		return found
 	}
 	now := r.now()
+	asked := map[types.UID]runtimev1alpha1.HostProviderStatusStatus{} // those of reports that are gone go
+	for _, rep := range reports {
+		if last, ok := r.asked[rep.UID]; ok {
+			asked[rep.UID] = last
+		}
+	}
+	r.asked = asked
 	var errs []error
 	if unanswered {
 		errs = append(errs, fmt.Errorf("no answer to the assessment: %w", err))
@@ -205,17 +221,56 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 			errs = append(errs, fmt.Errorf("the provider did not assess host %s", rep.Spec.HostRef.Name))
 			continue
 		}
-		obj := runtimeac.HostProviderStatus(rep.Name).WithUID(rep.UID).WithStatus(Status(rep, a, err, now))
-		if r.Held != nil {
-			// A write under way when the Lease is lost must not replace what
-			// the broker wrote since.
-			obj.WithResourceVersion(rep.ResourceVersion)
+		say := Status(rep, a, err, now)
+		want, err := written(say)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("reporting on host %s: %w", rep.Spec.HostRef.Name, err))
+			continue
 		}
-		if werr := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); client.IgnoreNotFound(werr) != nil {
+		// The list may be older than this process's own last write. It is then not
+		// known what the report says, unless that write was the same.
+		if last, ok := asked[rep.UID]; says(rep.Status, want) && (!ok || says(last, want)) {
+			continue
+		}
+		asked[rep.UID] = want
+		var werr error
+		if r.Held != nil {
+			// In a cell the broker writes the status too, while the Lease is not
+			// held. So it is replaced as a whole: an apply would leave an incident
+			// that the broker wrote. And it is conditional on the report as read: a
+			// write under way when the Lease is lost must not replace what the
+			// broker wrote since.
+			rep.Status = want
+			werr = r.Status().Update(ctx, rep, client.FieldOwner(FieldManager))
+		} else {
+			werr = r.Status().Apply(ctx, runtimeac.HostProviderStatus(rep.Name).WithUID(rep.UID).WithStatus(say), client.FieldOwner(FieldManager), client.ForceOwnership)
+		}
+		if client.IgnoreNotFound(werr) != nil {
 			errs = append(errs, fmt.Errorf("reporting on host %s: %w", rep.Spec.HostRef.Name, werr))
 		}
 	}
 	return len(errs) == 0, errors.Join(errs...)
+}
+
+// written is status as the API returns it once it is written.
+func written(status *runtimeac.HostProviderStatusStatusApplyConfiguration) (s runtimev1alpha1.HostProviderStatusStatus, err error) {
+	raw, err := json.Marshal(status)
+	if err != nil {
+		return s, err
+	}
+	return s, json.Unmarshal(raw, &s)
+}
+
+// says reports whether a report with the status have says all of want, and
+// nothing else. The order of the conditions and of the incidents says nothing.
+func says(have, want runtimev1alpha1.HostProviderStatusStatus) bool {
+	inOrder := func(s runtimev1alpha1.HostProviderStatusStatus) *runtimev1alpha1.HostProviderStatusStatus {
+		o := s.DeepCopy()
+		slices.SortFunc(o.Conditions, func(a, b metav1.Condition) int { return strings.Compare(a.Type, b.Type) })
+		slices.SortFunc(o.Incidents, func(a, b runtimev1alpha1.ProviderIncident) int { return strings.Compare(a.ID, b.ID) })
+		return o
+	}
+	return equality.Semantic.DeepEqual(inOrder(have), inOrder(want))
 }
 
 // Status is rep's status for the assessment a, or for the failed

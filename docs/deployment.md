@@ -1644,6 +1644,12 @@ advances at least every 90s (the assessments make progress). When either
 stops, central makes all of the provider's reports stale until it has
 assessed the hosts again.
 
+The provider assesses every host at least every 10 s, but writes a report only
+when it says something else than before, or when central made it stale. So the
+age of a report means nothing: one written days ago is current as long as the
+Lease is renewed and its sequence advances. To see whether a provider is alive,
+look at its Lease. The same holds in a cell that a provider serves directly.
+
 A Machine that waits says why in its conditions. The first three rows show
 before central has placed it in a cell. A provider that is out as a whole
 serves no new grant.
