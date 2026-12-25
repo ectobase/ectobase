@@ -607,14 +607,17 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 	})
 
 	// quiet holds H's computelet until H's record follows the Host as it
-	// is: the scheduler's next write of the record is then the spec's.
+	// is, and has no entry of a copy that an earlier spec removed: the
+	// scheduler's next write of the record is then the spec's.
 	quiet := func(ctx context.Context) {
 		GinkgoHelper()
 		comp.Pause()
 		Eventually(func(g Gomega) {
 			h := &runtimev1alpha1.Host{}
 			g.Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
-			g.Expect(record(ctx, g).Spec.Capacity.HostResourceVersion).To(Equal(h.ResourceVersion), "no write of the record is due")
+			rec := record(ctx, g)
+			g.Expect(rec.Spec.Capacity.HostResourceVersion).To(Equal(h.ResourceVersion), "no write of the record is due")
+			g.Expect(rec.Spec.Entries).To(BeEmpty(), "nor one that clears an entry")
 		}).Should(Succeed())
 	}
 	labelled := func(ctx context.Context, g Gomega, name string) bool {
