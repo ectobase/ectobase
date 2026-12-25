@@ -139,7 +139,7 @@ var ephemeralDiskMoves = scenario("ephemeral-disk-moves",
 	}, TwoHosts, Delegation)
 
 var ephemeralDiskNoRoom = scenario("ephemeral-disk-no-room",
-	"The host that the cell chooses for a VM has no room for the VM's local ephemeral disk, which the cell cannot know. The host gives the VM back with all that it had for it, and the VM runs on the next one, at the same epoch. Once there is room, the host takes VMs again.",
+	"The host that the cell chooses for a VM has no room for the VM's local ephemeral disk, which the cell cannot know. The host gives the VM back to its cell with all that it had for it, and the VM runs on the next one, at the same epoch. Once there is room, the host takes VMs again.",
 	func(ctx context.Context, w *world) error {
 		c := w.cells[0]
 		_, first, err := w.ephemeral(ctx, "first", c)
@@ -194,6 +194,51 @@ var ephemeralDiskNoRoom = scenario("ephemeral-disk-no-room",
 		}
 		return nil
 	}, TwoHosts, Delegation)
+
+var ephemeralDiskCellFull = scenario("ephemeral-disk-cell-full",
+	"No host of a cell has room for a VM's local ephemeral disk, which neither the cell nor central can know. Every host refuses the disk, so the cell gives the VM back to central, and it starts in another cell, without a Fence. Nothing of it stays behind.",
+	func(ctx context.Context, w *world) error {
+		here, there := w.cells[0], w.cells[1]
+		for _, h := range here.Hosts() {
+			w.atTheEnd(func(ctx context.Context) error { return h.FullOfDisks(ctx, false) })
+			if err := h.FullOfDisks(ctx, true); err != nil {
+				return err
+			}
+		}
+		givenBack, err := w.on(ctx, here.api, &runtimev1alpha1.MachineInstanceList{}, here.Name()+" gives the VM back, as none of its hosts has room for the disk",
+			func(o client.Object) bool {
+				i, ok := o.(*runtimev1alpha1.MachineInstance)
+				return ok && i.Namespace == w.ns && i.Status.Execution != nil && i.Status.Execution.GivenBack()
+			}, func(client.Object) error { return nil })
+		if err != nil {
+			return err
+		}
+		m, err := w.createEphemeral(ctx, "vm", here)
+		if err != nil {
+			return err
+		}
+		if err := givenBack(); err != nil {
+			return err
+		}
+		if err := w.allow(ctx, m, w.cells...); err != nil {
+			return err
+		}
+		r, err := w.onDisk(ctx, m, "runs in another cell after "+here.Name()+" gave it back", func(ephemeralRun) error { return nil })
+		if err != nil {
+			return err
+		}
+		if r.cell != there {
+			return w.unexpected("the VM runs in "+there.Name(), errors.New(r.String()), 0, w.inCentral("get machineinstances -o yaml"))
+		}
+		if err := w.neverRanIn(ctx, m, here); err != nil {
+			return err
+		}
+		if err := w.await(ctx, "nothing of the VM is left in "+here.Name(), func() error { return w.nothingLeftIn(ctx, here) },
+			w.in(here, "get machineinstances,volumeattachments,networkattachments,hostallocations -o yaml")); err != nil {
+			return err
+		}
+		return w.fencedNothing(ctx)
+	}, TwoCells, Delegation)
 
 var ephemeralDiskHostLost = withLoss("ephemeral-disk-host-lost",
 	"The host of a VM with a local ephemeral disk is lost, and its disk with it. The VM runs on another host with a new disk, though nobody can say what became of the old one: that is on the lost host only, and goes when the host is back.",
@@ -278,24 +323,65 @@ func (r ephemeralRun) String() string {
 // ephemeral starts a Machine in the cell c, which moves and recovers it by itself, with a
 // local ephemeral disk as its only one. It waits until the VM runs.
 func (w *world) ephemeral(ctx context.Context, name string, c *cell) (*computev1alpha1.Machine, ephemeralRun, error) {
-	if err := w.delegation(ctx); err != nil {
-		return nil, ephemeralRun{}, err
-	}
-	class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
-		Spec: computev1alpha1.MachineClassSpec{Resources: smallVM, Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}}
-	if err := w.central.Create(ctx, class); err != nil {
-		return nil, ephemeralRun{}, err
-	}
-	w.classes, w.volumeClass = append(w.classes, class), sim.LocalEphemeralVolumeClass
-	if err := w.volume(ctx, name); err != nil {
-		return nil, ephemeralRun{}, err
-	}
-	m := w.machine(name, []*cell{c}, withVolume(name), ofClass(class.Name))
-	if err := w.central.Create(ctx, m); err != nil {
+	m, err := w.createEphemeral(ctx, name, c)
+	if err != nil {
 		return nil, ephemeralRun{}, err
 	}
 	r, err := w.onDisk(ctx, m, "runs", func(ephemeralRun) error { return nil })
 	return m, r, err
+}
+
+// createEphemeral is ephemeral without the wait.
+func (w *world) createEphemeral(ctx context.Context, name string, c *cell) (*computev1alpha1.Machine, error) {
+	if err := w.delegation(ctx); err != nil {
+		return nil, err
+	}
+	class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
+		Spec: computev1alpha1.MachineClassSpec{Resources: smallVM, Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}}
+	if err := w.central.Create(ctx, class); err != nil {
+		return nil, err
+	}
+	w.classes, w.volumeClass = append(w.classes, class), sim.LocalEphemeralVolumeClass
+	if err := w.volume(ctx, name); err != nil {
+		return nil, err
+	}
+	m := w.machine(name, []*cell{c}, withVolume(name), ofClass(class.Name))
+	return m, w.central.Create(ctx, m)
+}
+
+// nothingLeftIn: c has no execution and no grant of the scenario's, holds no room for one,
+// and has no local ephemeral disk.
+func (w *world) nothingLeftIn(ctx context.Context, c *cell) error {
+	var left []error
+	for _, l := range []client.ObjectList{&runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}} {
+		if err := c.api.List(ctx, l, client.InNamespace(w.ns)); err != nil {
+			return err
+		}
+		if n := meta.LenList(l); n > 0 {
+			left = append(left, fmt.Errorf("a %T of %d", l, n))
+		}
+	}
+	records := &runtimev1alpha1.HostAllocationList{}
+	if err := c.api.List(ctx, records); err != nil {
+		return err
+	}
+	for _, r := range records.Items {
+		for _, e := range r.Spec.Entries {
+			if e.Instance.Namespace == w.ns {
+				left = append(left, fmt.Errorf("the HostAllocation %s still holds room for %s", r.Name, e.Instance.Name))
+			}
+		}
+	}
+	for _, h := range c.Hosts() {
+		disks, err := h.EphemeralDisks(ctx)
+		if err != nil {
+			return err
+		}
+		if len(disks) > 0 {
+			left = append(left, fmt.Errorf("the host %s has the disks %+v", h.Name(), disks))
+		}
+	}
+	return errors.Join(left...)
 }
 
 // onDisk waits until the VM of m runs as check wants it, and has exactly the disk that its

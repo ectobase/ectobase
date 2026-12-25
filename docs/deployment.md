@@ -677,9 +677,10 @@ What to do about `Stopping`, `Releasing`, `InUse` and `DelegationEnded` is in
 
 **A cell without room gives the Machine back.** That is for a Machine that does not run:
 at its first start, or once its lost host is cut off. The cell looks at all its hosts
-once. If no healthy one takes the execution, the cell deletes that, says so in
-`status.execution.release` (reason `NoRoom`), and never starts the Machine by itself
-again, whatever becomes free. Only central looks for a place from then on: it ends the
+once. A host's room for local ephemeral disks shows only when it is asked for one: if it
+refuses, the cell tries the next. If no healthy one takes the execution, the cell deletes
+that, says so in `status.execution.release` (reason `NoRoom`), and never starts the
+Machine by itself again, whatever becomes free. Only central looks for a place from then on: it ends the
 range, without a Fence, and places the Machine like a new one. A cell that gave it back
 is chosen again only if no other one fits, and among those the first to have done so. If
 no cell has room, the Machine waits in central, and starts as soon as one reports some.

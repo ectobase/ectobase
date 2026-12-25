@@ -547,8 +547,8 @@ them, or let the Machine's selector allow more cells. It then starts by itself.
 
 If it says `Recovery=False/BackingOff` with `NoRoom` while it is `Pending`, central counts
 room in cells that do not take it, for example because the plugin of its volume fails or
-is missing on the hosts there. Look at `VolumePluginsReady` of the cells' `Host`s. Once
-that is well, the VM starts when the wait ends, at most 5 minutes later. To have it at
+is missing on the hosts there (look at `VolumePluginsReady` of the cells' `Host`s), or
+because they have no room for its local ephemeral disk. Once that is well, the VM starts when the wait ends, at most 5 minutes later. To have it at
 once, order the recovery of its epoch (`compute.ectobase.dev/recover=<epoch>`).
 
 ### A delegated Machine that waits in its cell
