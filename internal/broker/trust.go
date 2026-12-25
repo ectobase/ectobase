@@ -17,9 +17,9 @@ import (
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
-// trustPatience is how long the cell waits for a host to take a new bundle of CAs. Then
-// it goes on without that host, which is not Ready until it has the bundle.
-const trustPatience = 10 * time.Minute
+// DefaultTrustPatience is how long the cell waits for a host to take a new bundle of CAs.
+// Then it goes on without that host, which is not Ready until it has the bundle.
+const DefaultTrustPatience = 10 * time.Minute
 
 // Trust decides which bundle of CAs the cell counts on: the newest one that every host
 // has that can migrate live. A new CA is used elsewhere only once every cell counts on a
@@ -29,6 +29,8 @@ type Trust struct {
 	Cell client.Client
 	// Now is the time, time.Now if nil.
 	Now func() time.Time
+	// Patience is zero for DefaultTrustPatience.
+	Patience time.Duration
 
 	// written is when this broker first found each bundle in the cell that is newer than
 	// the one the cell counts on. A broker that starts waits anew.
@@ -63,9 +65,13 @@ func (t *Trust) Confirm(ctx context.Context, number int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	patience := t.Patience
+	if patience <= 0 {
+		patience = DefaultTrustPatience
+	}
 	next := confirmed
 	for n, at := range t.written {
-		if n > next && (n <= lowest || now.Sub(at) >= trustPatience) {
+		if n > next && (n <= lowest || now.Sub(at) >= patience) {
 			next = n
 		}
 	}

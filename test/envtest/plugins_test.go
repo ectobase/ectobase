@@ -103,7 +103,9 @@ func newSliceHost(cell *testenv.Cell, name string, plugins ...string) *sliceHost
 	n := hostSeq.Add(1)
 	h := &sliceHost{name: name, cell: cell, plugins: map[string]*fake.NetworkPlugin{}, sockets: map[string]*pluginRecorder{},
 		address: fmt.Sprintf("10.9.%d.%d", n/250, n%250+1)}
-	h.machineConn = fake.Serve(GinkgoT(), fake.NewMachineRuntime().Register)
+	machines := fake.NewMachineRuntime()
+	machines.SetTrustNumber(fakeHostTrust)
+	h.machineConn = fake.Serve(GinkgoT(), machines.Register)
 	for _, p := range plugins {
 		np := fake.NewNetworkPlugin()
 		np.Provider = p

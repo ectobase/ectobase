@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -51,6 +52,7 @@ type host struct {
 
 func newHost(name, address string) *host {
 	h := &host{name: name, vms: fake.NewMachineRuntime()}
+	h.vms.SetTrustNumber(math.MaxInt64) // it has every bundle of CAs that the cell gets
 	nics, disks := fake.NewNetworkPlugin(), fake.NewVolumePlugin()
 	nics.Provider = plugin
 	// The storage backend decides which host may use a disk.

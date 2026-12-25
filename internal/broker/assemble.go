@@ -65,6 +65,9 @@ type Config struct {
 	ConfigMaps ConfigMaps
 	// TrustInterval paces the copy; zero means DefaultTrustInterval.
 	TrustInterval time.Duration
+	// TrustPatience is how long a new bundle waits for each host of the cell to
+	// have it; zero means DefaultTrustPatience.
+	TrustPatience time.Duration
 	// SyncCheckInterval paces the central synchronization check that
 	// execution authority waits for; zero means the heartbeat's renewal
 	// interval (a quarter of its duration), at most
@@ -124,8 +127,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	if c.ConfigMaps != nil {
 		if err := mgr.Add(&TrustCopy{Central: central, CellName: c.Cell, Cell: mgr.GetConfig(), Local: c.ConfigMaps,
 			Confirmed: loop.Confirmed, Interval: c.TrustInterval,
-			// No host migrates live between cells yet: every bundle counts at once.
-			Confirm: func(_ context.Context, number int64) (int64, error) { return number, nil }}); err != nil {
+			Confirm: (&Trust{Cell: local, Patience: c.TrustPatience}).Confirm}); err != nil {
 			return nil, err
 		}
 	}
