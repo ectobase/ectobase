@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -170,8 +169,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 
 		By("the cell scheduler binding to a Host that is gone, or Lost")
 		Expect(manager.Status().Apply(ctx, runtimeac.Host(lost).WithStatus(runtimeac.HostStatus().
-			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
+			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired))),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
 		bind := func(host string) error {
 			uid := types.UID("gone")
@@ -198,12 +196,9 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 
 		By("the cell controller manager declaring the host Lost")
 		lease := expireLease(ctx, h)
-		lostAt := metav1.NewTime(time.Now().Truncate(time.Second))
-		until := metav1.NewTime(lostAt.Add(3 * time.Hour))
-		declare := func(at, end metav1.Time) error {
+		declare := func() error {
 			return manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
-				WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-				WithLostAt(at).WithQuarantineUntil(end)),
+				WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired))),
 				client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
 		}
 		requestRecovery := func(c client.Client, owner string, status metav1.ConditionStatus, reason string) error {
@@ -218,9 +213,9 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))).To(BeTrue(), "the host is live")
 		By("refusing a declaration while the Lease carries no lost marker (design §4.21, §4.28)")
-		Expect(refusedByAdmission(declare(lostAt, until))).To(BeTrue(), "Lost without the marker")
+		Expect(refusedByAdmission(declare())).To(BeTrue(), "Lost without the marker")
 		Expect(markLost(ctx, manager, lease)).To(Succeed())
-		Expect(declare(lostAt, until)).To(Succeed())
+		Expect(declare()).To(Succeed())
 		Expect(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost)).To(Succeed(), "the upgrade on a Lost host")
 		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated))).To(BeTrue(), "HostLost turned back")
 		Expect(refusedByAdmission(requestRecovery(manager, "ectobase-hostwatch", metav1.ConditionFalse, runtimev1alpha1.ReasonHostLost))).To(BeTrue(), "HostLost turned False")
@@ -230,15 +225,11 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		Expect(refusedByAdmission(release(ctx, inst.DeepCopy()))).To(BeTrue(), "the instance")
 		Expect(finalizersOf(ctx, inst)).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
 
-		By("refusing to move its stamps back or to clear Lost")
-		Expect(refusedByAdmission(declare(lostAt, metav1.NewTime(until.Add(-time.Hour))))).To(BeTrue(), "a shorter quarantine")
-		Expect(refusedByAdmission(declare(metav1.NewTime(lostAt.Add(-time.Hour)), until))).To(BeTrue(), "an earlier lostAt")
+		By("refusing to clear Lost")
 		err = manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
-			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionFalse, "Returned")).
-			WithLostAt(lostAt).WithQuarantineUntil(until)),
+			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionFalse, "Returned"))),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)
 		Expect(refusedByAdmission(err)).To(BeTrue(), "Lost cleared by the controller manager: %v", err)
-		Expect(declare(lostAt, metav1.NewTime(until.Add(time.Hour)))).To(Succeed(), "a longer quarantine")
 
 		By("a cell admin clearing Lost, and the controller manager declaring it Lost again later")
 		Expect(admin.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
@@ -247,7 +238,7 @@ var _ = Describe("the cell's controller identities (cell-controllers spec §5.4)
 		got := &runtimev1alpha1.Host{}
 		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, got)).To(Succeed())
 		Expect(got.Status.Conditions).To(ContainElement(And(HaveField("Type", runtimev1alpha1.ConditionLost), HaveField("Status", metav1.ConditionFalse))))
-		Expect(declare(metav1.NewTime(lostAt.Add(time.Minute)), metav1.NewTime(until.Add(time.Hour)))).To(Succeed())
+		Expect(declare()).To(Succeed())
 
 		By("the operator deleting the Host, the trusted trigger")
 		Expect(admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h}})).To(Succeed())

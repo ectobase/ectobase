@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -46,29 +45,6 @@ func AllocationBytes(obj any) int {
 		return math.MaxInt
 	}
 	return len(raw)
-}
-
-// AnnotationQuarantineReleaseReason, on a HostAllocation, is why a cell
-// admin lowered its spec.lostQuarantineUntil: the only write that may lower
-// it carries it, and the record keeps it for audit (design §4.21).
-const AnnotationQuarantineReleaseReason = "runtime.ectobase.dev/quarantine-release-reason"
-
-// AnnotationQuarantineReleasedUntil, on a HostAllocation, is the latest
-// spec.lostQuarantineUntil a cell admin's release lowered (RFC 3339). The
-// server writes it, never a client: a write that lowers the quarantine
-// records the deadline it lowered, and every other write keeps the stored
-// value. The scheduler raises the quarantine again only from a deadline
-// later than it (a new loss), so an admin's release stays released.
-const AnnotationQuarantineReleasedUntil = "runtime.ectobase.dev/quarantine-released-until"
-
-// ReleasedUntil is the deadline a cell admin's release lowered, from a
-// record's annotations (AnnotationQuarantineReleasedUntil), if any.
-func ReleasedUntil(annotations map[string]string) *metav1.Time {
-	t, err := time.Parse(time.RFC3339, annotations[AnnotationQuarantineReleasedUntil])
-	if err != nil {
-		return nil
-	}
-	return &metav1.Time{Time: t}
 }
 
 // QuarantineReason is why a HostAllocation is quarantined (design §4.17).
@@ -176,9 +152,6 @@ type HostAllocationSpec struct {
 	// Quarantine, when set, keeps the record from admitting reservations,
 	// NIC grows and binds.
 	Quarantine *AllocationQuarantine
-	// LostQuarantineUntil is the lost-host quarantine of the name, carried
-	// across incarnations; never lowered but by a cell admin's release.
-	LostQuarantineUntil *metav1.Time
 	// RestorePending is the restore barrier, independent of the quarantine:
 	// set by the restore procedure, cleared only by a cell admin.
 	RestorePending bool

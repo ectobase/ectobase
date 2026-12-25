@@ -95,7 +95,6 @@ func TestParseFlagsNamesWhatReplacedTheRemovedFlags(t *testing.T) {
 		"--pool=pool-a":                      "a broker serves one ComputeCell",
 		"--central-credential-status=/x":     "beside the token file of --central-kubeconfig",
 		"--host-grace=2m":                    "moved to CellConfiguration",
-		"--lost-host-quarantine=3h":          "moved to CellConfiguration",
 	} {
 		_, err := parseFlags(with(flag))
 		if err == nil || !strings.Contains(err.Error(), want) {

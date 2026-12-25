@@ -64,12 +64,11 @@ import (
 // Timings, short so that a host is given up in seconds. They are configuration
 // everywhere.
 const (
-	hostLease          = 6 * time.Second
-	hostGrace          = 2 * time.Second
-	lostHostQuarantine = 3 * time.Second
-	cellLease          = 12 * time.Second
-	cellGrace          = 4 * time.Second
-	maxClockSkew       = 500 * time.Millisecond
+	hostLease    = 6 * time.Second
+	hostGrace    = 2 * time.Second
+	cellLease    = 12 * time.Second
+	cellGrace    = 4 * time.Second
+	maxClockSkew = 500 * time.Millisecond
 
 	// recoveryTimeout bounds a recovery on a busy machine.
 	recoveryTimeout = 90 * time.Second
@@ -144,7 +143,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	By("starting the cell")
 	admin, cell = testenv.StartCellClient(testenv.CellScheme())
 	config := testenv.DefaultCellConfiguration()
-	config.HostGracePeriod.Duration, config.LostHostQuarantine.Duration, config.MaxClockSkew.Duration = hostGrace, lostHostQuarantine, maxClockSkew
+	config.HostGracePeriod.Duration, config.MaxClockSkew.Duration = hostGrace, maxClockSkew
 	testenv.SetCellConfiguration(ctx, admin, config)
 
 	By("starting the backends, and both provider libraries on them")

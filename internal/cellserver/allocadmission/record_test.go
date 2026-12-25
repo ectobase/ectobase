@@ -120,11 +120,10 @@ func testHost() *runtimeapi.Host {
 	}
 }
 
-// testConfig is the cell's configuration: a three-hour lost-host quarantine.
+// testConfig is the cell's configuration.
 func testConfig() *runtimeapi.CellConfiguration {
 	return &runtimeapi.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: runtimeapi.CellConfigurationName},
-		Spec: runtimeapi.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour},
-			HostGracePeriod: metav1.Duration{Duration: time.Minute}, MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}}}
+		Spec: runtimeapi.CellConfigurationSpec{HostGracePeriod: metav1.Duration{Duration: time.Minute}, MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}}}
 }
 
 // testCell is a cell with Host h1 and its configuration.
@@ -262,26 +261,10 @@ func TestRecordCreate(t *testing.T) {
 		{"restorePending set by an admin", testCell(), admin, with(func(r *runtimeapi.HostAllocation) { r.Spec.RestorePending = true }), ""},
 		{"no configuration: no restore is known", withCell(func(c *cell) { c.config = nil }), scheduler, newRecord(), ""},
 
-		// The lost-host quarantine carried across incarnations (§4.21, T7).
-		{"no lost-host quarantine while a binding to an earlier incarnation exists", withCell(func(c *cell) {
+		// What is still bound to an earlier incarnation is that record's.
+		{"a binding to an earlier incarnation", withCell(func(c *cell) {
 			c.instances = append(c.instances, boundInstance("1", "h1", "hu0"))
-		}), scheduler, newRecord(), "lostQuarantineUntil"},
-		{"too short a lost-host quarantine", withCell(func(c *cell) {
-			c.instances = append(c.instances, boundInstance("1", "h1", "hu0"))
-		}), scheduler, with(func(r *runtimeapi.HostAllocation) {
-			r.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow.Add(time.Hour)}
-		}), "lostQuarantineUntil"},
-		{"a conservative lost-host quarantine", withCell(func(c *cell) {
-			c.instances = append(c.instances, boundInstance("1", "h1", "hu0"))
-		}), scheduler, with(func(r *runtimeapi.HostAllocation) {
-			r.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow.Add(3 * time.Hour)}
-		}), ""},
-		{"a binding to an earlier incarnation, and no configuration", withCell(func(c *cell) {
-			c.instances = append(c.instances, boundInstance("1", "h1", "hu0"))
-			c.config = nil
-		}), scheduler, with(func(r *runtimeapi.HostAllocation) {
-			r.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow.Add(3 * time.Hour)}
-		}), "configuration"},
+		}), scheduler, newRecord(), ""},
 
 		// Entries on a create are an admin's repair: adopted, each for an
 		// instance bound to the incarnation with its demand.
@@ -434,37 +417,7 @@ func TestRecordDelete(t *testing.T) {
 		{"empty, the Host gone", withCell(func(c *cell) { delete(c.hosts, "h1") }), scheduler, empty, ""},
 		{"empty, the Host recreated", withCell(func(c *cell) { c.hosts["h1"].UID = "hu2" }), scheduler, empty, ""},
 		{"a Host read error", withCell(func(c *cell) { c.err = errors.New("etcd down") }), admin, empty, "could not read"},
-		// The record is the one place the lost-host quarantine lives, and
-		// its replacement has the same name: it is not deleted while the
-		// quarantine runs (review minor 4).
-		{"empty, the Host gone, a lost-host quarantine running", withCell(func(c *cell) { delete(c.hosts, "h1") }), scheduler, quarantinedUntil(empty, time.Minute), "lostQuarantineUntil"},
-		{"empty, the Host recreated, a lost-host quarantine running", withCell(func(c *cell) { c.hosts["h1"].UID = "hu2" }), admin, quarantinedUntil(empty, time.Minute), "lostQuarantineUntil"},
-		{"empty, the Host there, by an admin, a lost-host quarantine running", testCell(), admin, quarantinedUntil(empty, time.Minute), "lostQuarantineUntil"},
-		{"empty, the Host gone, a lost-host quarantine over", withCell(func(c *cell) { delete(c.hosts, "h1") }), scheduler, quarantinedUntil(empty, -time.Second), ""},
 	} {
 		check(t, tc.name, tc.c, del(tc.u, tc.old), tc.want)
 	}
-}
-
-// TestLostQuarantineRelease: only a cell admin lowers a record's
-// lostQuarantineUntil (with the reason validation asks for); anyone may
-// raise it (§4.21, T7).
-func TestLostQuarantineRelease(t *testing.T) {
-	stored := newRecord()
-	stored.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow.Add(2 * time.Hour)}
-	lowered := stored.DeepCopy()
-	lowered.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow}
-	lowered.Annotations = map[string]string{runtimeapi.AnnotationQuarantineReleaseReason: "fenced: ticket 42"}
-	raised := stored.DeepCopy()
-	raised.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow.Add(4 * time.Hour)}
-	check(t, "lowered by the scheduler", testCell(), update(scheduler, "", lowered, stored), "cell admin")
-	check(t, "lowered by an admin", testCell(), update(admin, "", lowered, stored), "")
-	check(t, "raised by the scheduler", testCell(), update(scheduler, "", raised, stored), "")
-}
-
-// quarantinedUntil is rec with a lost-host quarantine until testNow + d.
-func quarantinedUntil(rec *runtimeapi.HostAllocation, d time.Duration) *runtimeapi.HostAllocation {
-	r := rec.DeepCopy()
-	r.Spec.LostQuarantineUntil = &metav1.Time{Time: testNow.Add(d)}
-	return r
 }

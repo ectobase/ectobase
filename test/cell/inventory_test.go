@@ -371,14 +371,13 @@ var _ = Describe("inventory and journal", Ordered, func() {
 	})
 
 	// recreation runs what both §7 #23 specs need: the controller manager, so that
-	// the old incarnation's copy is force-released and its retired record goes, with a
-	// short quarantine of a lost host, and host on rt, clear. recreate has an admin
+	// the old incarnation's copy is force-released and its retired record goes, and
+	// host on rt, clear. recreate has an admin
 	// recreate the Host and returns the new session's inventory.
 	recreation := func(ctx context.Context, host string, ip net.IP, rt *fake.MachineRuntime) (p *testenv.Computelet, recreate func() func(Gomega) *runtimev1alpha1.HostInventory) {
 		GinkgoHelper()
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration = 4 * time.Second
-		spec.LostHostQuarantine.Duration = 5 * time.Second
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		testenv.SetCellConfiguration(ctx, c, spec)
 		cm := testenv.RunCellControllerManager(cc, testenv.CellScheme(), testenv.CellProcessOptions{})

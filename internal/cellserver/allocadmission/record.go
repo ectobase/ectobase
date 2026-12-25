@@ -27,9 +27,8 @@ import (
 // current incarnation of its Host, with the Host's capacity and its
 // inventory's foreign usage, always quarantined (InventoryPending, or
 // MissingRecord while instances are bound to the incarnation), behind the
-// restore barrier while the cell restores, with a lost-host quarantine at
-// least as long as the cell's while a binding to another incarnation of
-// the name exists, and with no entries but an admin's adopted ones.
+// restore barrier while the cell restores, and with no entries but an
+// admin's adopted ones.
 func (p *Plugin) recordCreate(ctx context.Context, a admission.Attributes, rec *runtimeapi.HostAllocation) error {
 	h, err := p.host(ctx, rec.Name)
 	if err != nil {
@@ -55,14 +54,10 @@ func (p *Plugin) recordCreate(ctx context.Context, a admission.Attributes, rec *
 	if err != nil {
 		return err
 	}
-	current, other := 0, 0
+	current := 0
 	for i := range bound {
-		switch ref := bound[i].Spec.HostRef; {
-		case ref == nil || ref.Name != h.Name:
-		case ref.UID == h.UID:
+		if ref := bound[i].Spec.HostRef; ref != nil && ref.Name == h.Name && ref.UID == h.UID {
 			current++
-		default:
-			other++
 		}
 	}
 	switch {
@@ -80,16 +75,6 @@ func (p *Plugin) recordCreate(ctx context.Context, a admission.Attributes, rec *
 		return errors.New("while the cell restores (CellConfiguration spec.restore), every record is created restorePending")
 	case !restoring && rec.Spec.RestorePending && !isAdmin(a.GetUserInfo()):
 		return errors.New("only a cell admin sets restorePending outside a restore")
-	}
-	if other > 0 {
-		if cfg == nil {
-			return errors.New("an earlier incarnation of the host has bindings, and the cell has no configuration to tell its lost-host quarantine")
-		}
-		least := p.now().Add(cfg.Spec.LostHostQuarantine.Duration - cfg.Spec.MaxClockSkew.Duration)
-		if u := rec.Spec.LostQuarantineUntil; u == nil || u.Time.Before(least) {
-			return fmt.Errorf("an earlier incarnation of host %s still has %d bindings: lostQuarantineUntil must be at least the cell's lost-host quarantine (%s) from now",
-				h.Name, other, cfg.Spec.LostHostQuarantine.Duration)
-		}
 	}
 	if len(rec.Spec.Entries) > 0 {
 		if !isAdmin(a.GetUserInfo()) {
@@ -111,11 +96,6 @@ func (p *Plugin) recordUpdate(ctx context.Context, a admission.Attributes, old, 
 	if cur.Spec.RestorePending != old.Spec.RestorePending && !isAdmin(u) {
 		return errors.New("only a cell admin changes restorePending")
 	}
-	if was := old.Spec.LostQuarantineUntil; was != nil {
-		if now := cur.Spec.LostQuarantineUntil; (now == nil || now.Before(was)) && !isAdmin(u) {
-			return errors.New("only a cell admin lowers lostQuarantineUntil, once the previous incarnation's effects are fenced")
-		}
-	}
 	if !apiequality.Semantic.DeepEqual(cur.Spec.Capacity, old.Spec.Capacity) || !apiequality.Semantic.DeepEqual(cur.Spec.ForeignUsage, old.Spec.ForeignUsage) {
 		h, err := p.host(ctx, cur.Name)
 		if err != nil {
@@ -135,22 +115,11 @@ func (p *Plugin) recordUpdate(ctx context.Context, a admission.Attributes, old, 
 }
 
 // recordDelete: the Delete row. An empty record of a retired incarnation
-// (its Host gone, or recreated) is deleted once its lost-host quarantine
-// (lostQuarantineUntil) has passed; a cell admin may also delete an empty
+// (its Host gone, or recreated) is deleted by the scheduler; a cell admin may also delete an empty
 // record of the current one, whose replacement is created quarantined.
 func (p *Plugin) recordDelete(ctx context.Context, a admission.Attributes, old *runtimeapi.HostAllocation) error {
 	if n := len(old.Spec.Entries); n > 0 {
 		return fmt.Errorf("a record is deleted only once it has no entries: it has %d", n)
-	}
-	// The record is the one place the name's lost-host quarantine lives,
-	// and its replacement has the same name, so no create could check a
-	// value carried from it once it is gone (review minor 4). It stays
-	// until the quarantine ends: the name gets no record, so no placement,
-	// for exactly that long. A cell admin releases it early by lowering
-	// lostQuarantineUntil first.
-	if u := old.Spec.LostQuarantineUntil; u != nil && p.now().Before(u.Time) {
-		return fmt.Errorf("a record is deleted only once its lostQuarantineUntil (%s) has passed: lower it first, as a cell admin, to release the name early",
-			u.UTC().Format(time.RFC3339))
 	}
 	h, err := p.host(ctx, old.Name)
 	if err != nil {

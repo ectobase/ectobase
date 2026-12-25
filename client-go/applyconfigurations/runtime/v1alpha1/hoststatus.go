@@ -6,8 +6,7 @@
 package v1alpha1
 
 import (
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	metav1 "k8s.io/client-go/applyconfigurations/meta/v1"
+	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // HostStatusApplyConfiguration represents a declarative configuration of the HostStatus type for use
@@ -50,28 +49,11 @@ type HostStatusApplyConfiguration struct {
 	// report. The host serves a driver when exactly one entry supports it,
 	// is Ready and does not list it ambiguous.
 	VolumePlugins []VolumePluginApplyConfiguration `json:"volumePlugins,omitempty"`
-	// LostAt is when the hostwatch last declared the host Lost, by its clock.
-	// It outlives the Lost condition: the host scheduler binds nothing to the
-	// host until LostAt plus the lost-host quarantine (the cell's
-	// CellConfiguration spec.lostHostQuarantine), even once the host has
-	// returned and is Ready again. A storage backend may still
-	// blocklist the lost host's addresses until then, and fencing does not
-	// lift that.
-	LostAt *v1.Time `json:"lostAt,omitempty"`
-	// QuarantineUntil is the end of the host's quarantine as the hostwatch
-	// stamped it when it last declared the host Lost, by its clock: LostAt
-	// plus the quarantine then in force, never earlier than a stamp before.
-	// The host stays in quarantine until the later of QuarantineUntil and
-	// LostAt plus the quarantine now in force, so a cell admin shortening
-	// the quarantine never shortens the protection of a host already in it,
-	// and lengthening it extends that protection. Only the hostwatch writes
-	// it.
-	QuarantineUntil *v1.Time `json:"quarantineUntil,omitempty"`
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.
-	Inventory  *HostInventoryApplyConfiguration     `json:"inventory,omitempty"`
-	Conditions []metav1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	Inventory  *HostInventoryApplyConfiguration `json:"inventory,omitempty"`
+	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // HostStatusApplyConfiguration constructs a declarative configuration of the HostStatus type for use with
@@ -140,22 +122,6 @@ func (b *HostStatusApplyConfiguration) WithVolumePlugins(values ...*VolumePlugin
 	return b
 }
 
-// WithLostAt sets the LostAt field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the LostAt field is set to the value of the last call.
-func (b *HostStatusApplyConfiguration) WithLostAt(value v1.Time) *HostStatusApplyConfiguration {
-	b.LostAt = &value
-	return b
-}
-
-// WithQuarantineUntil sets the QuarantineUntil field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the QuarantineUntil field is set to the value of the last call.
-func (b *HostStatusApplyConfiguration) WithQuarantineUntil(value v1.Time) *HostStatusApplyConfiguration {
-	b.QuarantineUntil = &value
-	return b
-}
-
 // WithInventory sets the Inventory field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Inventory field is set to the value of the last call.
@@ -167,7 +133,7 @@ func (b *HostStatusApplyConfiguration) WithInventory(value *HostInventoryApplyCo
 // WithConditions adds the given value to the Conditions field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
 // If called multiple times, values provided by each call will be appended to the Conditions field.
-func (b *HostStatusApplyConfiguration) WithConditions(values ...*metav1.ConditionApplyConfiguration) *HostStatusApplyConfiguration {
+func (b *HostStatusApplyConfiguration) WithConditions(values ...*v1.ConditionApplyConfiguration) *HostStatusApplyConfiguration {
 	for i := range values {
 		if values[i] == nil {
 			panic("nil value passed to WithConditions")

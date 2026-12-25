@@ -296,9 +296,6 @@ var _ = Describe("recovery", func() {
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name), "a Lost host gets nothing")
-		lost := &runtimev1alpha1.Host{}
-		Expect(lostHost.client.Get(ctx, client.ObjectKey{Name: lostHost.name}, lost)).To(Succeed())
-		Expect(lost.Status.LostAt).NotTo(BeNil(), "the cell records when it declared the host Lost, for its quarantine")
 		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the volume backend got the lost host's addresses")
 		Expect(network.Fenced()).To(ContainElement(SatisfyAll(

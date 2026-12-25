@@ -34,19 +34,6 @@ func AllocationFull(rec *HostAllocation) bool {
 	return len(rec.Spec.Entries) >= MaxAllocationEntries || runtimeapi.AllocationBytes(rec) > MaxAllocationBytes-MaxEntryBytes
 }
 
-// AnnotationQuarantineReleaseReason, on a HostAllocation, is why a cell
-// admin lowered its spec.lostQuarantineUntil.
-const AnnotationQuarantineReleaseReason = runtimeapi.AnnotationQuarantineReleaseReason
-
-// AnnotationQuarantineReleasedUntil, on a HostAllocation, is the latest
-// spec.lostQuarantineUntil a cell admin's release lowered; the server's.
-const AnnotationQuarantineReleasedUntil = runtimeapi.AnnotationQuarantineReleasedUntil
-
-// ReleasedUntil is the deadline a cell admin's release lowered, if any.
-func ReleasedUntil(rec *HostAllocation) *metav1.Time {
-	return runtimeapi.ReleasedUntil(rec.Annotations)
-}
-
 // QuarantineReason is why a HostAllocation is quarantined.
 type QuarantineReason string
 
@@ -117,10 +104,6 @@ type HostAllocationSpec struct {
 	// NIC grows and binds.
 	// +optional
 	Quarantine *AllocationQuarantine `json:"quarantine,omitempty"`
-	// LostQuarantineUntil is the lost-host quarantine of the name, carried
-	// across incarnations; never lowered but by a cell admin's release.
-	// +optional
-	LostQuarantineUntil *metav1.Time `json:"lostQuarantineUntil,omitempty"`
 	// RestorePending is the restore barrier, independent of the
 	// quarantine: set by the restore procedure, cleared only by a cell
 	// admin.

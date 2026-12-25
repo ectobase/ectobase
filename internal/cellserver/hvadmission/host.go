@@ -36,7 +36,7 @@ import (
 // letting go, and whoever wants a disk or an interface of the host still needs the
 // host's word, or a Complete Fence. After a restore of the cell only the host knows
 // that it does not work under the name shown.
-// spec.drain, Lost, Drained, lostAt and everything else are protected.
+// spec.drain, Lost, Drained and everything else are protected.
 func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, cur *runtimeapi.Host) error {
 	if cur.Name != host {
 		return fmt.Errorf("host %s writes only its own Host", host)

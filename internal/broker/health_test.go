@@ -57,9 +57,8 @@ func ready(ok bool) hostOpt {
 
 func draining() hostOpt { return func(h *runtimev1alpha1.Host) { h.Spec.Drain = true } }
 
-func lost(at time.Time) hostOpt {
+func lost() hostOpt {
 	return func(h *runtimev1alpha1.Host) {
-		h.Status.LostAt = &metav1.Time{Time: at}
 		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: "Test"})
 	}
 }
@@ -67,14 +66,14 @@ func lost(at time.Time) hostOpt {
 func TestCountsAndExecutionHealthy(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	hosts := []runtimev1alpha1.Host{
-		host("h1", ready(true)),                             // live, ready
-		host("h2", ready(true), draining()),                 // draining
-		host("h3", ready(false)),                            // live, not ready
-		host("h4", lost(now.Add(-time.Hour)), ready(false)), // lost, quarantined
+		host("h1", ready(true)),             // live, ready
+		host("h2", ready(true), draining()), // draining
+		host("h3", ready(false)),            // live, not ready
+		host("h4", lost(), ready(false)),    // lost
 	}
 	live := map[string]bool{"h1": true, "h2": true, "h3": true}
-	r := report(hosts, live, now, 3*time.Hour, true)
-	want := computev1alpha1.CellHostCounts{Total: 4, Ready: 2, Lost: 1, Unavailable: 1, Draining: 1, Quarantined: 1, Schedulable: 1}
+	r := report(hosts, live, now, true)
+	want := computev1alpha1.CellHostCounts{Total: 4, Ready: 2, Lost: 1, Unavailable: 1, Draining: 1, Schedulable: 1}
 	if r.Hosts != want {
 		t.Fatalf("counts %+v, want %+v", r.Hosts, want)
 	}
@@ -84,19 +83,19 @@ func TestCountsAndExecutionHealthy(t *testing.T) {
 	if r.SchedulingReady.Status != metav1.ConditionTrue || r.RecoveryControllerReady.Status != metav1.ConditionTrue {
 		t.Fatalf("operational processes and a schedulable host: %s, %s", r.SchedulingReady.Status, r.RecoveryControllerReady.Status)
 	}
-	r = report(hosts[:2], live, now, 3*time.Hour, true)
+	r = report(hosts[:2], live, now, true)
 	if r.ExecutionHealthy.Status != metav1.ConditionTrue {
 		t.Fatalf("every in-service host healthy: %s", r.ExecutionHealthy.Status)
 	}
-	if r = report(hosts, live, now, 3*time.Hour, false); r.ExecutionHealthy.Status != metav1.ConditionUnknown {
+	if r = report(hosts, live, now, false); r.ExecutionHealthy.Status != metav1.ConditionUnknown {
 		t.Fatalf("insufficient observation: %s", r.ExecutionHealthy.Status)
 	}
-	r = report(hosts[1:2], live, now, 3*time.Hour, true)
+	r = report(hosts[1:2], live, now, true)
 	if r.ExecutionHealthy.Status != metav1.ConditionFalse || r.SchedulingReady.Status != metav1.ConditionFalse {
 		t.Fatalf("no host in service, none schedulable: %s, %s", r.ExecutionHealthy.Status, r.SchedulingReady.Status)
 	}
 	// A stale Ready never compensates for an expired host Lease.
-	if r = report(hosts[:1], map[string]bool{}, now, 3*time.Hour, true); r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 ||
+	if r = report(hosts[:1], map[string]bool{}, now, true); r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 ||
 		r.ExecutionHealthy.Status != metav1.ConditionFalse {
 		t.Fatalf("a Ready host whose Lease expired: %+v, %s", r.Hosts, r.ExecutionHealthy.Status)
 	}
@@ -174,7 +173,7 @@ func TestSequenceNeverRegresses(t *testing.T) {
 		return &broker.HealthReporter{Central: central, Reader: central, CellName: regCell}
 	}
 	a, b := reporter(), reporter()
-	rep := report(nil, nil, time.Now(), time.Hour, true)
+	rep := report(nil, nil, time.Now(), true)
 	errs := make([]error, 2)
 	var done sync.WaitGroup
 	for i, r := range []*broker.HealthReporter{a, b} {
@@ -279,7 +278,7 @@ func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 		},
 	})
 	r := &broker.HealthReporter{Central: central, Reader: central, CellName: regCell}
-	if err := r.Write(ctx, report(nil, nil, time.Now(), time.Hour, true)); err != nil {
+	if err := r.Write(ctx, report(nil, nil, time.Now(), true)); err != nil {
 		t.Fatal(err)
 	}
 	if v, _, _ := unstructured.NestedInt64(sent.Object, "status", "future", "epoch"); v != 7 {
@@ -305,14 +304,14 @@ func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 }
 
 // report is broker.Report with each host of live holding a Lease that is
-// live as live says, and a lost-host quarantine of quarantine.
-func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, quarantine time.Duration, observed bool) broker.HealthReport {
+// live as live says.
+func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, observed bool) broker.HealthReport {
 	leases := map[string]*coordinationv1.Lease{}
 	for name := range live {
 		leases[name] = heldLease(name)
 	}
 	isLive := func(l *coordinationv1.Lease) bool { return live[l.Name] }
-	return broker.Report(hosts, leases, nil, isLive, now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: quarantine}}, observed, allLive)
+	return broker.Report(hosts, leases, nil, isLive, now, true, observed, allLive)
 }
 
 // TestSchedulableIsEligible: the health report's schedulable count is the
@@ -326,17 +325,16 @@ func TestSchedulableIsEligible(t *testing.T) {
 		host("stale", ready(true)),
 		host("no-lease", ready(true)),
 		host("draining", ready(true), draining()),
-		host("quarantined", ready(true), func(h *runtimev1alpha1.Host) { h.Status.LostAt = &metav1.Time{Time: now.Add(-time.Hour)} }),
 	}
-	live := map[string]bool{"ready": true, "not-ready": true, "stale": false, "draining": true, "quarantined": true}
-	r := report(hosts, live, now, 3*time.Hour, true)
+	live := map[string]bool{"ready": true, "not-ready": true, "stale": false, "draining": true}
+	r := report(hosts, live, now, true)
 	if r.Hosts.Schedulable != 1 {
 		t.Fatalf("schedulable = %d, want only the live, Ready host", r.Hosts.Schedulable)
 	}
 	if r.SchedulingReady.Status != metav1.ConditionTrue {
 		t.Fatalf("SchedulingReady %s with a schedulable host", r.SchedulingReady.Status)
 	}
-	r = report(hosts[1:], live, now, 3*time.Hour, true)
+	r = report(hosts[1:], live, now, true)
 	if r.Hosts.Schedulable != 0 || r.SchedulingReady.Status != metav1.ConditionFalse {
 		t.Fatalf("without the live, Ready host: schedulable %d, SchedulingReady %s", r.Hosts.Schedulable, r.SchedulingReady.Status)
 	}
@@ -354,7 +352,7 @@ func TestReportWithoutConfiguration(t *testing.T) {
 		"h2": heldLease("h2"),
 	}
 	live := func(*coordinationv1.Lease) bool { return true }
-	r := broker.Report(hosts, leases, nil, live, now, nil, true, allLive)
+	r := broker.Report(hosts, leases, nil, live, now, false, true, allLive)
 	if r.Hosts.Schedulable != 0 || r.Hosts.Total != 2 || r.Hosts.Ready != 2 {
 		t.Fatalf("counts %+v, want 2 hosts, 2 Ready, none schedulable", r.Hosts)
 	}
@@ -400,7 +398,7 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 		if !configured.Load() {
 			return runtimev1alpha1.CellConfigurationSpec{}, cellconfig.ErrMissing
 		}
-		return runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}, HostGracePeriod: metav1.Duration{Duration: time.Minute}}, nil
+		return runtimev1alpha1.CellConfigurationSpec{HostGracePeriod: metav1.Duration{Duration: time.Minute}}, nil
 	}
 	r := &broker.HealthReporter{
 		Central: central, Reader: central, Cell: cell, CellName: regCell,
@@ -477,7 +475,6 @@ var allLive = broker.Controllers{SchedulerElected: true, SchedulerProgressing: t
 // manager's are (cell-controllers spec §4, plan B D-B7).
 func TestControllerConditions(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	cfg := &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}}
 	one := []runtimev1alpha1.Host{host("h1", ready(true))}
 	leases := map[string]*coordinationv1.Lease{"h1": heldLease("h1")}
 	live := func(*coordinationv1.Lease) bool { return true }
@@ -489,34 +486,34 @@ func TestControllerConditions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		hosts      []runtimev1alpha1.Host
-		cfg        *runtimev1alpha1.CellConfigurationSpec
+		configured bool
 		ctl        broker.Controllers
 		sched, rec metav1.ConditionStatus
 		schedWhy   string
 		recWhy     string
 	}{
-		{"operational, a host schedulable", one, cfg, allLive, metav1.ConditionTrue, metav1.ConditionTrue, computev1alpha1.ReasonReady, computev1alpha1.ReasonReady},
-		{"scheduler's progress expired", one, cfg, with(func(c *broker.Controllers) { c.SchedulerProgressing = false }),
+		{"operational, a host schedulable", one, true, allLive, metav1.ConditionTrue, metav1.ConditionTrue, computev1alpha1.ReasonReady, computev1alpha1.ReasonReady},
+		{"scheduler's progress expired", one, true, with(func(c *broker.Controllers) { c.SchedulerProgressing = false }),
 			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerStalled, computev1alpha1.ReasonReady},
-		{"scheduler's election missing", one, cfg, with(func(c *broker.Controllers) { c.SchedulerElected = false }),
+		{"scheduler's election missing", one, true, with(func(c *broker.Controllers) { c.SchedulerElected = false }),
 			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerUnavailable, computev1alpha1.ReasonReady},
-		{"scheduler gone entirely", one, cfg, with(func(c *broker.Controllers) { c.SchedulerElected, c.SchedulerProgressing = false, false }),
+		{"scheduler gone entirely", one, true, with(func(c *broker.Controllers) { c.SchedulerElected, c.SchedulerProgressing = false, false }),
 			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerUnavailable, computev1alpha1.ReasonReady},
-		{"no schedulable host", nil, cfg, allLive, metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonNoEligibleHosts, computev1alpha1.ReasonReady},
-		{"no configuration", one, nil, allLive, metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonCellConfigurationMissing, computev1alpha1.ReasonReady},
-		{"no scheduler and no configuration", one, nil, with(func(c *broker.Controllers) { c.SchedulerElected = false }),
+		{"no schedulable host", nil, true, allLive, metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonNoEligibleHosts, computev1alpha1.ReasonReady},
+		{"no configuration", one, false, allLive, metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonCellConfigurationMissing, computev1alpha1.ReasonReady},
+		{"no scheduler and no configuration", one, false, with(func(c *broker.Controllers) { c.SchedulerElected = false }),
 			metav1.ConditionFalse, metav1.ConditionTrue, computev1alpha1.ReasonSchedulerUnavailable, computev1alpha1.ReasonReady},
-		{"controller manager's progress expired", one, cfg, with(func(c *broker.Controllers) { c.ControllerManagerProgressing = false }),
+		{"controller manager's progress expired", one, true, with(func(c *broker.Controllers) { c.ControllerManagerProgressing = false }),
 			metav1.ConditionTrue, metav1.ConditionFalse, computev1alpha1.ReasonReady, computev1alpha1.ReasonControllerManagerStalled},
-		{"controller manager's election missing", one, cfg, with(func(c *broker.Controllers) { c.ControllerManagerElected = false }),
+		{"controller manager's election missing", one, true, with(func(c *broker.Controllers) { c.ControllerManagerElected = false }),
 			metav1.ConditionTrue, metav1.ConditionFalse, computev1alpha1.ReasonReady, computev1alpha1.ReasonControllerManagerUnavailable},
 		// A broker that just started has no evidence either way.
-		{"neither process observed yet", one, cfg, broker.Controllers{SchedulerUnobserved: true, ControllerManagerUnobserved: true},
+		{"neither process observed yet", one, true, broker.Controllers{SchedulerUnobserved: true, ControllerManagerUnobserved: true},
 			metav1.ConditionUnknown, metav1.ConditionUnknown, computev1alpha1.ReasonInsufficientObservation, computev1alpha1.ReasonInsufficientObservation},
-		{"scheduler's progress not observed yet", one, cfg, with(func(c *broker.Controllers) { c.SchedulerProgressing, c.SchedulerUnobserved = false, true }),
+		{"scheduler's progress not observed yet", one, true, with(func(c *broker.Controllers) { c.SchedulerProgressing, c.SchedulerUnobserved = false, true }),
 			metav1.ConditionUnknown, metav1.ConditionTrue, computev1alpha1.ReasonInsufficientObservation, computev1alpha1.ReasonReady},
 	} {
-		r := broker.Report(tc.hosts, leases, nil, live, now, tc.cfg, true, tc.ctl)
+		r := broker.Report(tc.hosts, leases, nil, live, now, tc.configured, true, tc.ctl)
 		if r.SchedulingReady.Status != tc.sched || r.SchedulingReady.Reason != tc.schedWhy {
 			t.Errorf("%s: SchedulingReady %s/%s, want %s/%s", tc.name, r.SchedulingReady.Status, r.SchedulingReady.Reason, tc.sched, tc.schedWhy)
 		}
@@ -684,7 +681,7 @@ func TestLeaseOfAnotherIncarnation(t *testing.T) {
 	old := heldLease("h1")
 	old.Spec.HolderIdentity = ptr.To(hostlease.Holder("uid-h1-old", "0f6c1e2a-8a3b-4c5d-9e7f-102030405060"))
 	r := broker.Report([]runtimev1alpha1.Host{h}, map[string]*coordinationv1.Lease{"h1": old}, nil, func(*coordinationv1.Lease) bool { return true },
-		now, &runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: time.Hour}}, true, allLive)
+		now, true, true, allLive)
 	if r.Hosts.Schedulable != 0 || r.Hosts.Unavailable != 1 {
 		t.Fatalf("counts %+v, want the host unavailable and not schedulable", r.Hosts)
 	}
@@ -699,7 +696,7 @@ func TestReportNamesItsIncarnations(t *testing.T) {
 	h1.UID, h2.UID = "u1", "u2"
 	h1.Status.Addresses = []string{"192.0.2.1"}
 	live := func(*coordinationv1.Lease) bool { return true }
-	r := broker.Report([]runtimev1alpha1.Host{h2, h1}, map[string]*coordinationv1.Lease{}, nil, live, now, nil, true, allLive)
+	r := broker.Report([]runtimev1alpha1.Host{h2, h1}, map[string]*coordinationv1.Lease{}, nil, live, now, false, true, allLive)
 	want := []computev1alpha1.CellHost{{Name: "h1", UID: "u1", Generation: "x", Addresses: []string{"192.0.2.1"}}, {Name: "h2", UID: "u2", Generation: "x"}}
 	if !reflect.DeepEqual(r.Incarnations, want) {
 		t.Fatalf("incarnations %+v, want %+v", r.Incarnations, want)
@@ -713,14 +710,13 @@ func TestReportNamesItsIncarnations(t *testing.T) {
 }
 
 // TestRecordQuarantineIsReported: a host whose allocation record is
-// quarantined (its journal shows unresolved operations, say) or runs a
-// lost-host quarantine counts quarantined and is not schedulable, as the
-// capacity report leaves it out; a record of an earlier incarnation of the
-// name carries only its lost-host quarantine. Central sees the journal's
+// quarantined (its journal shows unresolved operations, say) counts
+// quarantined and is not schedulable, as the capacity report leaves it out;
+// a record of an earlier incarnation of the name says nothing about it. Central sees the journal's
 // effect in the report, never the journal.
 func TestRecordQuarantineIsReported(t *testing.T) {
 	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	hosts := []runtimev1alpha1.Host{host("journal", ready(true)), host("lost", ready(true)), host("earlier", ready(true)), host("clean", ready(true))}
+	hosts := []runtimev1alpha1.Host{host("journal", ready(true)), host("earlier", ready(true)), host("clean", ready(true))}
 	leases := map[string]*coordinationv1.Lease{}
 	for _, h := range hosts {
 		leases[h.Name] = heldLease(h.Name)
@@ -733,21 +729,17 @@ func TestRecordQuarantineIsReported(t *testing.T) {
 	unresolved := &runtimev1alpha1.AllocationQuarantine{Reason: runtimev1alpha1.QuarantineUnresolvedOperations}
 	records := map[string]*runtimev1alpha1.HostAllocation{
 		"journal": record(hosts[0], func(r *runtimev1alpha1.HostAllocation) { r.Spec.Quarantine = unresolved }),
-		"lost": record(hosts[1], func(r *runtimev1alpha1.HostAllocation) {
-			r.Spec.LostQuarantineUntil = &metav1.Time{Time: now.Add(time.Hour)}
-		}),
-		"earlier": record(hosts[2], func(r *runtimev1alpha1.HostAllocation) {
+		"earlier": record(hosts[1], func(r *runtimev1alpha1.HostAllocation) {
 			r.Spec.HostUID, r.Spec.Quarantine = "an-earlier-incarnation", unresolved
 		}),
-		"clean": record(hosts[3], func(*runtimev1alpha1.HostAllocation) {}),
+		"clean": record(hosts[2], func(*runtimev1alpha1.HostAllocation) {}),
 	}
 	live := func(*coordinationv1.Lease) bool { return true }
-	cfg := &runtimev1alpha1.CellConfigurationSpec{}
-	r := broker.Report(hosts, leases, records, live, now, cfg, true, allLive)
-	if r.Hosts.Quarantined != 2 || r.Hosts.Schedulable != 2 {
-		t.Fatalf("counts %+v, want 2 quarantined (journal, lost), 2 schedulable (earlier, clean)", r.Hosts)
+	r := broker.Report(hosts, leases, records, live, now, true, true, allLive)
+	if r.Hosts.Quarantined != 1 || r.Hosts.Schedulable != 2 {
+		t.Fatalf("counts %+v, want 1 quarantined (journal), 2 schedulable (earlier, clean)", r.Hosts)
 	}
-	r = broker.Report(hosts[:2], leases, records, live, now, cfg, true, allLive)
+	r = broker.Report(hosts[:1], leases, records, live, now, true, true, allLive)
 	if r.Hosts.Schedulable != 0 || r.SchedulingReady.Status != metav1.ConditionFalse || r.SchedulingReady.Reason != computev1alpha1.ReasonNoEligibleHosts {
 		t.Fatalf("every host's record quarantined: schedulable %d, SchedulingReady %s/%s", r.Hosts.Schedulable, r.SchedulingReady.Status, r.SchedulingReady.Reason)
 	}

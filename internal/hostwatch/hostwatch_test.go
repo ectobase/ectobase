@@ -143,16 +143,6 @@ var _ = Describe("hostwatch", func() {
 		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
 		return meta.FindStatusCondition(h.Status.Conditions, runtimev1alpha1.ConditionLost)
 	}
-	lostAtOf := func(g Gomega, host string) *metav1.Time {
-		h := &runtimev1alpha1.Host{}
-		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
-		return h.Status.LostAt
-	}
-	quarantineUntilOf := func(g Gomega, host string) *metav1.Time {
-		h := &runtimev1alpha1.Host{}
-		g.Expect(pool.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
-		return h.Status.QuarantineUntil
-	}
 	isLost := func(g Gomega, host string) bool {
 		c := lostOf(g, host)
 		return c != nil && c.Status == metav1.ConditionTrue
@@ -219,19 +209,12 @@ var _ = Describe("hostwatch", func() {
 		newCopy("web.e1", h)
 		newCopy("db.e1", other)
 		renew(h, 10*time.Second, 5)
-		before := metav1.Now().Rfc3339Copy()
 
 		Eventually(func(g Gomega) {
 			c := lostOf(g, h)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonLeaseExpired))
-			g.Expect(lostAtOf(g, h)).NotTo(BeNil(), "when it was declared Lost is recorded")
-			g.Expect(lostAtOf(g, h).Before(&before)).To(BeFalse())
-			until := quarantineUntilOf(g, h)
-			g.Expect(until).NotTo(BeNil(), "the quarantine's end is stamped")
-			g.Expect(until.Time).To(BeTemporally("==", lostAtOf(g, h).Add(testenv.DefaultCellConfiguration().LostHostQuarantine.Duration)),
-				"under the quarantine in force")
 			r, generation := recoveryOf(g, "web.e1")
 			g.Expect(r).NotTo(BeNil())
 			g.Expect(r.Status).To(Equal(metav1.ConditionTrue))
@@ -278,8 +261,6 @@ var _ = Describe("hostwatch", func() {
 			c, _ := recoveryOf(g, mine.Name)
 			g.Expect(c).To(HaveValue(HaveField("Reason", runtimev1alpha1.ReasonHostLost)))
 		}).Should(Succeed())
-		before := hostOf(Default, h)
-		Expect(before.Status.LostAt).NotTo(BeNil())
 
 		stays := func(why string) {
 			GinkgoHelper()
@@ -301,10 +282,7 @@ var _ = Describe("hostwatch", func() {
 			g.Expect(c).To(BeNil())
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
-			after := hostOf(g, h)
 			g.Expect(isLost(g, h)).To(BeFalse())
-			g.Expect(after.Status.LostAt).To(Equal(before.Status.LostAt))
-			g.Expect(after.Status.QuarantineUntil).To(Equal(before.Status.QuarantineUntil), "the quarantine stays")
 		}).WithTimeout(2 * grace).Should(Succeed())
 	})
 
@@ -404,16 +382,12 @@ var _ = Describe("hostwatch", func() {
 		}).Should(Succeed())
 
 		By("the new incarnation taking a copy while the old one's is still bound")
-		// No placement reaches the name while a binding to the old
-		// incarnation exists (the lost-host quarantine, design §4.21): the
-		// old record is retired, and a cell admin releases the new record's
-		// quarantine, as an operator who verified the old incarnation fenced.
+		// No placement reaches the name before the old record is retired.
 		Expect(testenv.RetireRecord(ctx, pool, h)).To(Succeed())
 		host := &runtimev1alpha1.Host{}
 		Expect(pool.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
 		_, err := testenv.EnsureRecord(ctx, pool, host)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(testenv.ReleaseLostQuarantine(ctx, pool, h, "testenv: the old incarnation is gone")).To(Succeed())
 		current := newCopy("db.e1", h)
 		Consistently(func(g Gomega) {
 			c, _ := recoveryOf(g, "db.e1")
@@ -568,54 +542,6 @@ var _ = Describe("hostwatch", func() {
 		now = started.Add(65 * time.Second)
 		Expect(reconcile().RequeueAfter).To(BeZero())
 		Expect(isLost(Default, h)).To(BeTrue(), "unrenewed for a whole duration plus grace since it was first seen")
-	})
-
-	It("stamps the quarantine's end when it declares a host Lost, and never moves a stamp earlier", func() {
-		h := newHost("q")
-		renewIn(frozenLeases, h, time.Hour, 5)
-		// Whole seconds: lostAt and quarantineUntil are stored at second precision.
-		started := time.Now().Truncate(time.Second)
-		now, quarantine := started, 3*time.Hour
-		config := func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
-			spec := cellConfiguration(time.Minute)
-			spec.LostHostQuarantine.Duration = quarantine
-			return spec, nil
-		}
-		r := &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: config, Now: func() time.Time { return now }}
-		declare := func(at time.Time) {
-			now = at
-			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(isLost(Default, h)).To(BeTrue())
-			Expect(lostAtOf(Default, h).Time).To(BeTemporally("==", at))
-		}
-		clear := func() {
-			returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
-				WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
-				WithMessage("back in service").WithLastTransitionTime(metav1.Now())))
-			Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-operator"), client.ForceOwnership)).To(Succeed())
-		}
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
-		Expect(err).NotTo(HaveOccurred())
-
-		By("declaring it Lost under a 3h quarantine")
-		first := started.Add(65 * time.Second)
-		declare(first)
-		Expect(quarantineUntilOf(Default, h).Time).To(BeTemporally("==", first.Add(3*time.Hour)))
-
-		By("an operator clearing Lost, a cell admin shortening the quarantine to 30m, and the host lost again")
-		clear()
-		quarantine = 30 * time.Minute
-		declare(started.Add(10 * time.Minute))
-		Expect(quarantineUntilOf(Default, h).Time).To(BeTemporally("==", first.Add(3*time.Hour)),
-			"a shorter quarantine never moves the end stamped before earlier")
-
-		By("an operator clearing Lost, a cell admin lengthening the quarantine to 5h, and the host lost again")
-		clear()
-		quarantine = 5 * time.Hour
-		again := started.Add(20 * time.Minute)
-		declare(again)
-		Expect(quarantineUntilOf(Default, h).Time).To(BeTemporally("==", again.Add(5*time.Hour)))
 	})
 
 	It("declares a host Lost at its Lease's expiry plus grace, with no further event", func() {

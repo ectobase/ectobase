@@ -14,10 +14,6 @@ import (
 //
 // CellConfigurationSpec is the cell's configuration.
 type CellConfigurationSpecApplyConfiguration struct {
-	// LostHostQuarantine is how long after it was declared Lost a host
-	// binds nothing; it must exceed MaxClockSkew. No storage fence depends
-	// on it: a backend excludes a fenced host until released on evidence.
-	LostHostQuarantine *v1.Duration `json:"lostHostQuarantine,omitempty"`
 	// HostGracePeriod is how long a host's Lease must stay expired before
 	// the host is Lost; it must exceed MaxClockSkew.
 	HostGracePeriod *v1.Duration `json:"hostGracePeriod,omitempty"`
@@ -37,14 +33,6 @@ type CellConfigurationSpecApplyConfiguration struct {
 // apply.
 func CellConfigurationSpec() *CellConfigurationSpecApplyConfiguration {
 	return &CellConfigurationSpecApplyConfiguration{}
-}
-
-// WithLostHostQuarantine sets the LostHostQuarantine field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the LostHostQuarantine field is set to the value of the last call.
-func (b *CellConfigurationSpecApplyConfiguration) WithLostHostQuarantine(value v1.Duration) *CellConfigurationSpecApplyConfiguration {
-	b.LostHostQuarantine = &value
-	return b
 }
 
 // WithHostGracePeriod sets the HostGracePeriod field in the declarative configuration to the given value

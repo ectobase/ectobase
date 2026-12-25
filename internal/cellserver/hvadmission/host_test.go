@@ -5,7 +5,6 @@ package hvadmission
 
 import (
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -19,16 +18,12 @@ import (
 )
 
 func storedHost() *runtimeapi.Host {
-	lostAt := metav1.NewTime(time.Unix(1000, 0))
-	quarantineUntil := metav1.NewTime(time.Unix(2000, 0))
 	return &runtimeapi.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "host-uid", ResourceVersion: "10", Generation: 2,
 			Labels: map[string]string{"zone": "z1"}},
 		Spec: runtimeapi.HostSpec{Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("8Gi")}},
 		Status: runtimeapi.HostStatus{
-			Addresses:       []string{"2001:db8::1"},
-			LostAt:          &lostAt,
-			QuarantineUntil: &quarantineUntil,
+			Addresses: []string{"2001:db8::1"},
 			Conditions: []metav1.Condition{
 				{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady},
 				{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonLeaseExpired},
@@ -125,14 +120,7 @@ func TestHost(t *testing.T) {
 		{"say that another host's generation has ended", hypervisor("b"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.EndedHostGeneration = "x"
 		}), false},
-		{"change lostAt", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) { h.Status.LostAt = nil }), false},
-		{"change quarantineUntil", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
-			h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(1, 0)}
-		}), false},
-		{"clear quarantineUntil", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) { h.Status.QuarantineUntil = nil }), false},
-		{"create with quarantineUntil", hypervisor("a"), admission.Create, "", create(func(h *runtimeapi.Host) {
-			h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(1, 0)}
-		}), false},
+		{"clear Lost", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) { h.Status.Conditions[1].Status = metav1.ConditionFalse }), false},
 		{"report an address its certificate does not name", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.Addresses = []string{"2001:db8::1", "2001:db8::3"}
 		}), false},

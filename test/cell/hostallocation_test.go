@@ -5,7 +5,6 @@ package cell_test
 
 import (
 	"encoding/json"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -108,9 +107,7 @@ var _ = Describe("HostAllocation on a cell", func() {
 // Review minor 9: the record rules hold for every write form the
 // apiserver turns into an admission UPDATE or DELETE (design §4.18): a
 // clear of a quarantine no inventory backs, by merge patch, JSON patch and
-// a dry run; a reservation on a quarantined record by server-side apply;
-// the deletion of a record whose lost-host quarantine runs, also by a
-// deletecollection.
+// a dry run; a reservation on a quarantined record by server-side apply.
 var _ = Describe("HostAllocation admission covers every verb", func() {
 	It("refuses a cell admin's record writes the rules refuse, whatever the verb", func(ctx SpecContext) {
 		h := "h-" + uuidShort()
@@ -118,15 +115,10 @@ var _ = Describe("HostAllocation admission covers every verb", func() {
 		host := &runtimev1alpha1.Host{}
 		Expect(admin.Get(ctx, client.ObjectKey{Name: h}, host)).To(Succeed())
 		rec := newRecord(host)
-		rec.Labels = map[string]string{"test.ectobase.dev/verbs": h}
-		rec.Spec.LostQuarantineUntil = &metav1.Time{Time: time.Now().Add(time.Hour)}
 		Expect(admin.Create(ctx, rec)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) {
 			got := &runtimev1alpha1.HostAllocation{}
 			if admin.Get(ctx, client.ObjectKeyFromObject(rec), got) == nil {
-				got.Spec.LostQuarantineUntil = nil
-				got.Annotations = map[string]string{runtimev1alpha1.AnnotationQuarantineReleaseReason: "test cleanup"}
-				Expect(admin.Update(ctx, got)).To(Succeed())
 				Expect(client.IgnoreNotFound(admin.Delete(ctx, got))).To(Succeed())
 			}
 		})
@@ -154,12 +146,6 @@ var _ = Describe("HostAllocation admission covers every verb", func() {
 			{"a server-side apply reserving on the quarantined record", "quarantined", func() error {
 				return rc.Patch(types.ApplyPatchType).Resource("hostallocations").Name(h).Param("fieldManager", "repair").Param("force", "true").
 					Body(apply).Do(ctx).Error()
-			}},
-			{"a delete while the lost-host quarantine runs", "lostQuarantineUntil", func() error {
-				return rc.Delete().Resource("hostallocations").Name(h).Do(ctx).Error()
-			}},
-			{"a deletecollection while the lost-host quarantine runs", "lostQuarantineUntil", func() error {
-				return rc.Delete().Resource("hostallocations").Param("labelSelector", "test.ectobase.dev/verbs="+h).Do(ctx).Error()
 			}},
 		} {
 			err := tc.do()

@@ -448,21 +448,20 @@ func (c *Cell) Metrics() string {
 	return string(b)
 }
 
-// DefaultCellConfiguration is the configuration StartCell creates: a 3h
-// lost-host quarantine, a 2m host grace period, 2s clock skew and a 10s
+// DefaultCellConfiguration is the configuration StartCell creates: a 2m
+// host grace period, 2s clock skew and a 10s
 // activation margin (cell-controllers spec §5.5).
 func DefaultCellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 	return runtimev1alpha1.CellConfigurationSpec{
-		LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour},
-		HostGracePeriod:    metav1.Duration{Duration: 2 * time.Minute},
-		MaxClockSkew:       metav1.Duration{Duration: 2 * time.Second},
-		ActivationMargin:   metav1.Duration{Duration: 10 * time.Second},
+		HostGracePeriod:  metav1.Duration{Duration: 2 * time.Minute},
+		MaxClockSkew:     metav1.Duration{Duration: 2 * time.Second},
+		ActivationMargin: metav1.Duration{Duration: 10 * time.Second},
 	}
 }
 
 // SetCellConfiguration sets the cell's CellConfiguration to spec through c
 // (a cell admin's client), creating it if there is none: a suite tunes the
-// quarantine or the host grace period this way.
+// host grace period this way.
 func SetCellConfiguration(ctx context.Context, c client.Client, spec runtimev1alpha1.CellConfigurationSpec) {
 	gomega.Eventually(func(ctx context.Context) error {
 		cc := &runtimev1alpha1.CellConfiguration{}

@@ -444,53 +444,34 @@ var _ = Describe("host scheduler", func() {
 		Expect(hostOf("web")).To(Equal(h))
 	})
 
-	It("keeps a returned lost host in quarantine until lostAt plus the quarantine, Lost cleared or not", func() {
+	It("binds to a lost host as soon as it has returned", func() {
 		h := newHost("returned", "2", "2Gi")
 		renew(h)
-		By("a host the hostwatch declared lost just now, whose Lost an operator cleared")
-		lostAt := metav1.Now().Rfc3339Copy()
-		returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithLostAt(lostAt).WithConditions(metav1ac.Condition().
-			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
-			WithMessage("back in service").WithLastTransitionTime(lostAt)))
-		Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
-
-		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
-
-		By("binding it, without any event, only once the quarantine ended")
-		// Judged by the scheduler's own record, not by how long this spec
-		// watched: under load the spec may see NoFit late, or not at all.
-		end := lostAt.Add(lostHostQuarantine)
-		Eventually(hostOf).WithArguments("web").WithTimeout(time.Until(end) + 30*time.Second).Should(Equal(h))
-		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(pool.Get(ctx, key("web"), inst)).To(Succeed())
-		c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-		Expect(c).NotTo(BeNil())
-		Expect(c.Status).To(Equal(metav1.ConditionTrue))
-		// lostAt and lastTransitionTime both have second precision.
-		Expect(c.LastTransitionTime.Time).NotTo(BeTemporally("<", end.Add(-time.Second)), "a host in quarantine bound the instance")
-	})
-
-	It("looks again at once when a cell admin changes the configuration", func() {
-		h := newHost("tuned", "2", "2Gi")
-		renew(h)
-		By("a cell admin setting the quarantine to an hour, and a host declared lost ten seconds ago whose Lost an operator cleared")
-		long := suiteConfiguration()
-		long.LostHostQuarantine.Duration = time.Hour
-		testenv.SetCellConfiguration(ctx, pool, long)
-		DeferCleanup(testenv.SetCellConfiguration, ctx, pool, suiteConfiguration())
-		lostAt := metav1.NewTime(time.Now().Add(-10 * time.Second)).Rfc3339Copy()
-		returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithLostAt(lostAt).WithConditions(metav1ac.Condition().
-			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
-			WithMessage("back in service").WithLastTransitionTime(lostAt)))
-		Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
+		lost := func(status metav1.ConditionStatus, reason string) {
+			GinkgoHelper()
+			Expect(pool.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
+				WithType(runtimev1alpha1.ConditionLost).WithStatus(status).WithReason(reason).
+				WithMessage("").WithLastTransitionTime(metav1.Now()))), client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
+		}
+		lost(metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
-		Consistently(hostOf).WithArguments("web").WithTimeout(time.Second).Should(BeEmpty())
+		Consistently(hostOf).WithArguments("web").WithTimeout(time.Second).Should(BeEmpty(), "it is Lost")
 
-		By("setting the quarantine back to seconds: nothing but the configuration changes, and the instance is bound")
-		testenv.SetCellConfiguration(ctx, pool, suiteConfiguration())
-		Eventually(hostOf).WithArguments("web").WithTimeout(10*time.Second).Should(Equal(h),
-			"without looking again, the scheduler would wait for the hour's end")
+		lost(metav1.ConditionFalse, runtimev1alpha1.ReasonHostReturned)
+		Eventually(hostOf).WithArguments("web").Should(Equal(h))
+	})
+
+	It("binds nothing while the cell has no configuration, and goes on once a cell admin created it", func() {
+		h := newHost("a", "2", "2Gi")
+		renew(h)
+		DeferCleanup(testenv.SetCellConfiguration, ctx, pool, testenv.DefaultCellConfiguration())
+		Expect(pool.Delete(ctx, &runtimev1alpha1.CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellConfigurationName}})).To(Succeed())
+		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
+
+		testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration())
+		Eventually(hostOf).WithArguments("web").WithTimeout(10 * time.Second).Should(Equal(h))
 	})
 
 	It("binds to a host whose computelet's clock lags far behind, as long as it renews", func() {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -31,37 +30,17 @@ func (o *HostAllocation) GetGroupResource() schema.GroupResource {
 // whatever a client sent is overwritten.
 func (o *HostAllocation) PrepareForCreate(_ context.Context) {
 	o.Status = o.Spec.derive(nil)
-	delete(o.Annotations, AnnotationQuarantineReleasedUntil)
 }
 
 // PrepareForUpdate derives the status anew (apiserver-kit's
 // PrepareForUpdater), keeping a condition's transition time while its
-// status holds, and records a release of the lost-host quarantine
-// (AnnotationQuarantineReleasedUntil): whatever a client sent for it is
-// replaced by the stored value, raised to the deadline this write lowers.
-// Who may lower it is allocadmission's.
+// status holds.
 func (o *HostAllocation) PrepareForUpdate(_ context.Context, old kruntime.Object) {
 	var conditions []metav1.Condition
-	prev, ok := old.(*HostAllocation)
-	if ok {
+	if prev, ok := old.(*HostAllocation); ok {
 		conditions = prev.Status.Conditions
 	}
 	o.Status = o.Spec.derive(conditions)
-	if !ok {
-		return
-	}
-	released := ReleasedUntil(prev.Annotations)
-	if was, cur := prev.Spec.LostQuarantineUntil, o.Spec.LostQuarantineUntil; was != nil && (cur == nil || cur.Before(was)) &&
-		(released == nil || released.Before(was)) {
-		released = was
-	}
-	delete(o.Annotations, AnnotationQuarantineReleasedUntil)
-	if released != nil {
-		if o.Annotations == nil {
-			o.Annotations = map[string]string{}
-		}
-		o.Annotations[AnnotationQuarantineReleasedUntil] = released.UTC().Format(time.RFC3339)
-	}
 }
 
 // derive is the status of s, its conditions set over prev.

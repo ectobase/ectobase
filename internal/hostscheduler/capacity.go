@@ -10,7 +10,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -136,30 +135,19 @@ func AddUsage(used map[string]corev1.ResourceList, host string, resources corev1
 	}
 }
 
-// LiveHosts returns the cell's hosts that are eligible at now
-// (hosteligibility.Eligible: Lease live, not Lost, not quarantined, not
-// draining, Ready), each with its Lease the Lease named after it, and with
-// their usage from used. live is a liveness.Observer's Live at the local
-// time, now: a Lease's renewTime is never compared with the local clock.
-// cfg is the cell's configuration.
-func LiveHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool,
-	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
-	return LiveRecordedHosts(hosts, leases, nil, used, live, now, cfg)
+// LiveHosts returns the cell's hosts that are eligible (hosteligibility.Eligible:
+// Lease live, not Lost, not draining, Ready), each with its Lease the Lease
+// named after it, and with their usage from used. live is a liveness.Observer's
+// Live at the local time: a Lease's renewTime is never compared with the local
+// clock.
+func LiveHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool) []HostInfo {
+	return slices.DeleteFunc(inServiceHosts(hosts, leases, used, live), func(h HostInfo) bool { return h.NotReady })
 }
 
-// LiveRecordedHosts is LiveHosts that also leaves out a host whose
-// allocation record, in records by host name, runs a lost-host quarantine
-// (lostQuarantineUntil; hosteligibility.Eligible).
-func LiveRecordedHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation,
-	used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
-	return slices.DeleteFunc(inServiceHosts(hosts, leases, records, used, live, now, cfg), func(h HostInfo) bool { return h.NotReady })
-}
-
-// inServiceHosts is LiveRecordedHosts with the hosts that are not Ready, so
-// marked (hosteligibility.InService): the scheduler tells of one that would
-// take an instance but for its machine runtime.
-func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation,
-	used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) []HostInfo {
+// inServiceHosts is LiveHosts with the hosts that are not Ready, so marked
+// (hosteligibility.InService): the scheduler tells of one that would take an
+// instance but for its machine runtime.
+func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, used map[string]corev1.ResourceList, live func(*coordinationv1.Lease) bool) []HostInfo {
 	byName := make(map[string]*coordinationv1.Lease, len(leases))
 	for i := range leases {
 		byName[leases[i].Name] = &leases[i]
@@ -167,7 +155,7 @@ func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease,
 	var infos []HostInfo
 	for i := range hosts {
 		h := &hosts[i]
-		if !hosteligibility.InService(h, byName[h.Name], records[h.Name], live, now, cfg) {
+		if !hosteligibility.InService(h, byName[h.Name], live) {
 			continue
 		}
 		info := HostInfo{Name: h.Name, UID: h.UID, NotReady: !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady), Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}

@@ -132,7 +132,6 @@ var _ = Describe("capacity, demand and consistency", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration = 4 * time.Second
-		spec.LostHostQuarantine.Duration = 5 * time.Second
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		testenv.SetCellConfiguration(ctx, admin, spec)
 		schedLog, answers = &writeRecorder{fragment: "/hostallocations/"}, &answerRecorder{name: "b14"}

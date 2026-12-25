@@ -142,7 +142,6 @@ func TestCellProcessesRefuse(t *testing.T) {
 		"another election namespace":          {cell("--set", "cellScheduler.flags.leader-election-namespace=kube-system"), "must be ectobase-election"},
 		"the broker elsewhere":                {cell("--set", "broker.flags.leader-election-namespace=kube-system"), "must be ectobase-election"},
 		"the broker's host grace":             {cell("--set", "broker.flags.host-grace=2m"), "broker.flags.host-grace moved to CellConfiguration"},
-		"the broker's quarantine":             {cell("--set", "broker.flags.lost-host-quarantine=3h"), "broker.flags.lost-host-quarantine moved to CellConfiguration"},
 	} {
 		if msg := charttest.RenderError(t, chart, tt.args...); !strings.Contains(msg, tt.want) {
 			t.Errorf("%s: render error %q lacks %q", name, msg, tt.want)

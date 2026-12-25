@@ -65,7 +65,6 @@ var removed = map[string]string{
 	"pool-lease-namespace":      "--pool-lease-namespace was removed: the heartbeat Lease is ectobase-cells/cell-<cell>",
 	"central-credential-status": "--central-credential-status was removed: the credential status is read beside the token file of --central-kubeconfig (<tokenFile>.status.json)",
 	"host-grace":                "--host-grace moved to CellConfiguration: a cell admin sets spec.hostGracePeriod of the cell's CellConfiguration local",
-	"lost-host-quarantine":      "--lost-host-quarantine moved to CellConfiguration: a cell admin sets spec.lostHostQuarantine of the cell's CellConfiguration local",
 }
 
 // newFlagSet returns the binary's flags, and a function that checks them

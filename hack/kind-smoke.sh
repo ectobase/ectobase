@@ -214,7 +214,6 @@ apiVersion: runtime.ectobase.dev/v1alpha1
 kind: CellConfiguration
 metadata: {name: local}
 spec:
-  lostHostQuarantine: 3h
   hostGracePeriod: 2m
   maxClockSkew: 2s
   activationMargin: 10s

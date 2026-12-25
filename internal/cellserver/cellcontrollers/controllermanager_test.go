@@ -38,8 +38,6 @@ func storedHost(name string) *runtimeapi.Host {
 func lostHost(name string) *runtimeapi.Host {
 	h := storedHost(name)
 	h.Status.Conditions = append(h.Status.Conditions, cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired))
-	h.Status.LostAt = &metav1.Time{}
-	h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(3*3600, 0)}
 	return h
 }
 
@@ -119,40 +117,21 @@ func TestControllerManager(t *testing.T) {
 	}
 	bl, bg := bound("lost"), bound("gone")
 	check(t, p, []row{
-		// Hosts: Lost, lostAt, Drained.
-		{"declare a Host Lost, with lostAt", update(controllerManager, "status", lostHost("live"), h), true},
-		{"extend the quarantine", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
-			x.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
-		}), lostHost("lost")), true},
-		{"declare it Lost, owning the fields", update(controllerManager, "status", with(lostHost("live"), func(x *runtimeapi.Host) {
+		// Hosts: Lost, Drained.
+		{"declare a Host Lost", update(controllerManager, "status", lostHost("live"), h), true},
+		{"declare it Lost, owning the field", update(controllerManager, "status", with(lostHost("live"), func(x *runtimeapi.Host) {
 			x.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-hostwatch", "status",
-				`{"f:status":{"f:conditions":{"k:{\"type\":\"Lost\"}":{".":{},"f:status":{}}},"f:lostAt":{},"f:quarantineUntil":{}}}`)}
+				`{"f:status":{"f:conditions":{"k:{\"type\":\"Lost\"}":{".":{},"f:status":{}}}}}`)}
 		}), h), true},
-		// Never backwards: Lost is cleared by a cell admin alone, and a
-		// stamped lostAt or quarantine end never moves earlier.
+		// Lost is cleared once the host has returned, or by a cell admin.
 		{"clear Lost", update(controllerManager, "status", storedHost("lost"), lostHost("lost")), false},
 		{"set Lost False", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
 			x.Status.Conditions[1].Status = metav1.ConditionFalse
 		}), lostHost("lost")), false},
-		{"drop the Lost condition, keeping the stamps", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
+		{"drop the Lost condition", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
 			x.Status.Conditions = x.Status.Conditions[:1]
 		}), lostHost("lost")), false},
-		{"shorten the quarantine", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
-			x.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(2*3600, 0)}
-		}), lostHost("lost")), false},
-		{"clear the quarantine end", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
-			x.Status.QuarantineUntil = nil
-		}), lostHost("lost")), false},
-		{"move lostAt earlier", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
-			x.Status.LostAt = &metav1.Time{Time: time.Unix(-60, 0)}
-		}), with(lostHost("lost"), func(x *runtimeapi.Host) { x.Status.LostAt = &metav1.Time{Time: time.Unix(0, 0)} })), false},
-		{"clear lostAt", update(controllerManager, "status", with(lostHost("lost"), func(x *runtimeapi.Host) {
-			x.Status.LostAt = nil
-		}), lostHost("lost")), false},
-		{"declare a cleared Host Lost again, later", update(controllerManager, "status", with(lostHost("recovered"), func(x *runtimeapi.Host) {
-			x.Status.LostAt = &metav1.Time{Time: time.Unix(3600, 0)}
-			x.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
-		}), with(lostHost("recovered"), func(x *runtimeapi.Host) { x.Status.Conditions[1].Status = metav1.ConditionFalse })), true},
+		{"declare a cleared Host Lost again", update(controllerManager, "status", lostHost("recovered"), with(lostHost("recovered"), func(x *runtimeapi.Host) { x.Status.Conditions[1].Status = metav1.ConditionFalse })), true},
 		{"Drained", update(controllerManager, "status", with(h, func(x *runtimeapi.Host) {
 			x.Status.Conditions = append(x.Status.Conditions, cond(runtimev1alpha1.ConditionDrained, metav1.ConditionFalse, runtimev1alpha1.ReasonDraining))
 		}), h), true},
@@ -501,11 +480,11 @@ func TestLostRevalidated(t *testing.T) {
 			l.Spec.HolderIdentity = ptr.To(hostlease.Holder("h-old", testSession))
 		})}, declare, false},
 		{"no Lease", stored{}, declare, false},
-		// A Host already Lost is not declared again: its stamps go forward,
-		// whatever its Lease does meanwhile.
-		{"a Host already Lost, its quarantine extended", stored{lease: unmarkedLeaseOf("live", testNow)},
+		// A Host already Lost is not declared again, whatever its Lease does
+		// meanwhile.
+		{"a Host already Lost, another message", stored{lease: unmarkedLeaseOf("live", testNow)},
 			update(controllerManager, "status", with(lostHost("live"), func(h *runtimeapi.Host) {
-				h.Status.QuarantineUntil = &metav1.Time{Time: time.Unix(4*3600, 0)}
+				meta.FindStatusCondition(h.Status.Conditions, runtimev1alpha1.ConditionLost).Message = "still"
 			}), lostHost("live")), true},
 	} {
 		if got := admitted(t, plugin(tc.s), tc.a); got != tc.admit {

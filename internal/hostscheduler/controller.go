@@ -159,7 +159,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			fmt.Sprintf("the copy carries no %s label equal to its spec.machineRef.uid: it is reserved on no host", runtimev1alpha1.LabelMachineUID))
 	}
 
-	cfg, err := r.config(ctx)
+	_, err = r.config(ctx)
 	if errors.Is(err, cellconfig.ErrMissing) {
 		return ctrl.Result{RequeueAfter: cellconfig.Retry}, nil
 	}
@@ -173,7 +173,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	for range placeAttempts {
-		hosts, records, misfits, quarantineEnd, err := r.candidates(ctx, cfg, inst.UID, held)
+		hosts, records, misfits, err := r.candidates(ctx, inst.UID, held)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -209,8 +209,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if !ok {
 			// Host and record changes, a Lease going live, instance
 			// deletions in the cell and configuration changes re-enqueue its
-			// bindable unbound instances. A quarantine ending makes no event:
-			// look again when the first ends.
+			// bindable unbound instances.
 			reason := runtimev1alpha1.ReasonNoFit
 			unfit = append(unfit, misfits...)
 			if _, fits := Place(fit, inst, siblings); fits {
@@ -232,7 +231,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					msg += "; " + hint
 				}
 			}
-			return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
+			return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
 		}
 		placed, err := r.place(ctx, inst, name, nets, held)
 		if refused, ok := errors.AsType[*placementRefusal](err); ok {
@@ -710,22 +709,20 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 // renewed; one that is not Ready is marked, for ProviderFit to refuse) that
 // their allocation records, as the cache shows them, give room
 // (FromRecords), with each record's capacity and usage; the records by host
-// name; why the others were left out; and how long until the first of the
-// hosts in quarantine leaves it (see
-// hosteligibility.NextQuarantineEnd). The cache only proposes: each
+// name; and why the others were left out. The cache only proposes: each
 // placement reads its host's record and Host again (place).
-func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellConfigurationSpec, own ...types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, time.Duration, error) {
+func (r *Reconciler) candidates(ctx context.Context, own ...types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts); err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("listing hosts: %w", err)
+		return nil, nil, nil, fmt.Errorf("listing hosts: %w", err)
 	}
 	leases := &coordinationv1.LeaseList{}
 	if err := r.List(ctx, leases, client.InNamespace(r.LeaseNamespace)); err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("listing host leases: %w", err)
+		return nil, nil, nil, fmt.Errorf("listing host leases: %w", err)
 	}
 	list := &runtimev1alpha1.HostAllocationList{}
 	if err := r.List(ctx, list); err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("listing allocation records: %w", err)
+		return nil, nil, nil, fmt.Errorf("listing allocation records: %w", err)
 	}
 	records := make(map[string]*runtimev1alpha1.HostAllocation, len(list.Items))
 	for i := range list.Items {
@@ -736,10 +733,9 @@ func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellCon
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-	inService := inServiceHosts(hosts.Items, leases.Items, records, nil, live, now, cfg)
+	inService := inServiceHosts(hosts.Items, leases.Items, nil, live)
 	roomy, misfits := FromRecords(inService, records, own...)
-	next := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now))
-	return roomy, records, misfits, next, nil
+	return roomy, records, misfits, nil
 }
 
 // PluginUsageOf is, per host, the NIC slots its record holds per plugin:
@@ -1186,8 +1182,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// A change that may make room wakes the cell's instances waiting for
 	// room: a Host added, changed or removed, a Lease going live, a record
 	// changing, an instance deleted, a provider's report changing, or a
-	// change of the cell's configuration (a quarantine shortened or
-	// lengthened, the configuration created at last).
+	// change of the cell's configuration (created at last).
 	waiting := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		return r.unbound(ctx)
 	})

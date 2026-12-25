@@ -43,14 +43,6 @@ type HostStatus struct {
 	// report. The host serves a driver when exactly one entry supports it,
 	// is Ready and does not list it ambiguous.
 	VolumePlugins []VolumePlugin
-	// LostAt is when the hostwatch last declared the host Lost. The host
-	// scheduler binds nothing to it until LostAt plus the lost-host
-	// quarantine.
-	LostAt *metav1.Time
-	// QuarantineUntil is the quarantine's end the hostwatch stamped when it
-	// last declared the host Lost; the host stays in quarantine until the
-	// later of it and LostAt plus the quarantine now in force.
-	QuarantineUntil *metav1.Time
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.

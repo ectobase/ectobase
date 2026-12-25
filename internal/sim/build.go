@@ -171,7 +171,7 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	bc.CentralConfig.Dial = link.Dial
 	if b.fast() {
 		spec := testenv.DefaultCellConfiguration()
-		spec.HostGracePeriod.Duration, spec.LostHostQuarantine.Duration = 2*time.Second, 5*time.Second
+		spec.HostGracePeriod.Duration = 2 * time.Second
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		testenv.SetCellConfiguration(ctx, c.client, spec)
 		bc.HeartbeatDuration, bc.Health = 12*time.Second, broker.Cadence{Interval: 2 * time.Second}

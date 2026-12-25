@@ -27,7 +27,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
-	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
@@ -74,7 +73,7 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if r.Config == nil {
 		return ctrl.Result{}, errors.New("the capacity reporter has no configuration reader")
 	}
-	cfg, err := r.Config(ctx)
+	_, err := r.Config(ctx)
 	configured := err == nil
 	if err != nil && !errors.Is(err, cellconfig.ErrMissing) {
 		return ctrl.Result{}, err
@@ -125,20 +124,18 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 		isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-		live = hostscheduler.LiveRecordedHosts(hosts.Items, leases.Items, records, nil, isLive, now, cfg)
+		live = hostscheduler.LiveHosts(hosts.Items, leases.Items, nil, isLive)
 		roomy, _ = hostscheduler.FromRecords(live, records, "")
 	}
 	report := hostscheduler.Capacity(roomy, onCell, classes)
 	profiles := NetworkProfiles(live)
 
-	// A host going stale, or leaving quarantine, makes no event; look again
-	// when the next live Lease expires or the next quarantine ends. Without
+	// A host going stale makes no event; look again when the next live Lease
+	// expires. Without
 	// a configuration, look for one again every cellconfig.Retry.
 	result := ctrl.Result{RequeueAfter: r.nextExpiry(hosts.Items, leases.Items, now)}
 	if !configured {
 		result.RequeueAfter = cellconfig.Retry
-	} else if end := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now)); end > 0 && (result.RequeueAfter == 0 || end < result.RequeueAfter) {
-		result.RequeueAfter = end
 	}
 	if sameCapacity(cc.Status.Classes, report) && apiequality.Semantic.DeepEqual(cc.Status.NetworkProfiles, profiles) {
 		return result, nil

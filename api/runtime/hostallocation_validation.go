@@ -34,7 +34,7 @@ func (o *HostAllocation) Validate(_ context.Context) field.ErrorList {
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater: the create
 // rules, and what may change of the stored record. Who may make a change
-// (an admin's lowering of lostQuarantineUntil, of restorePending) is the
+// (an admin's lowering of restorePending) is the
 // cell's allocadmission's.
 func (o *HostAllocation) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateHostAllocation(o)
@@ -47,14 +47,6 @@ func (o *HostAllocation) ValidateUpdate(_ context.Context, old kruntime.Object) 
 	if cur, was := parseRV(o.Spec.Capacity.HostResourceVersion), parseRV(prev.Spec.Capacity.HostResourceVersion); cur >= 0 && was >= 0 && cur < was {
 		errs = append(errs, field.Forbidden(spec.Child("capacity", "hostResourceVersion"),
 			"never decreases: a capacity read from an older Host revision never replaces a newer one"))
-	}
-	if was := prev.Spec.LostQuarantineUntil; was != nil {
-		cur := o.Spec.LostQuarantineUntil
-		if (cur == nil || cur.Before(was)) && o.Annotations[AnnotationQuarantineReleaseReason] == "" {
-			errs = append(errs, field.Forbidden(spec.Child("lostQuarantineUntil"),
-				"is never lowered or cleared, but by a cell admin's release, which names its reason in the "+
-					AnnotationQuarantineReleaseReason+" annotation"))
-		}
 	}
 	if fu, was := o.Spec.ForeignUsage, prev.Spec.ForeignUsage; fu.InventorySession == was.InventorySession && fu.InventorySequence < was.InventorySequence {
 		errs = append(errs, field.Forbidden(spec.Child("foreignUsage", "inventorySequence"),

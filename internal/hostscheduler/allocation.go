@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -19,11 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
-	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -43,12 +40,9 @@ import (
 //     incarnation, quarantined (InventoryPending, or MissingRecord while
 //     instances are bound to the incarnation) under a fresh nonce, behind
 //     the restore barrier while the cell restores, with the Host's
-//     capacity and its inventory's foreign usage, and a lost-host
-//     quarantine at least the cell's while an earlier incarnation of the
-//     name still has bindings;
+//     capacity and its inventory's foreign usage;
 //   - for a current record it writes, in one update conditional on the
-//     record's revision, the Host's capacity and foreign usage, the Host's
-//     quarantine mirrored into lostQuarantineUntil (never lowered), and
+//     record's revision, the Host's capacity and foreign usage, and
 //     the clear of an inventory quarantine once the evidence holds (the
 //     liveness note of the review of B7.4b (1–9): one write, so a clear
 //     never waits on a capacity write of its own), never on a
@@ -56,8 +50,7 @@ import (
 //     clear ends;
 //   - for a retired record (its Host gone, or recreated) it voids the
 //     Reserved entries, removes the Bound ones once their copies are
-//     released, and deletes the record once it is empty and its lost-host
-//     quarantine has passed; the next reconcile creates the replacement.
+//     released, and deletes the record once it is empty; the next reconcile creates the replacement.
 //
 // Every read it decides on is uncached, every write carries the fencing
 // token of the client it is given, and admission (allocadmission) checks
@@ -80,13 +73,6 @@ type AllocationReconciler struct {
 	// Records, when set, serializes its pass over a host's record with the
 	// Reconciler's writes of it (RecordLocks).
 	Records *RecordLocks
-
-	mu sync.Mutex
-	// final is, per host name, the last object of a Host incarnation whose
-	// deletion this process saw with the object (a DELETED event, not a
-	// tombstone of unknown state): what establishes a retired record's
-	// lost-host quarantine (§4.21).
-	final map[string]*runtimev1alpha1.Host
 }
 
 // Reconcile keeps the record of the Host named req.Name.
@@ -113,7 +99,7 @@ func (r *AllocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	switch {
 	case rec != nil && (h == nil || h.UID != rec.Spec.HostUID):
-		return r.retire(ctx, rec, h != nil, cfg)
+		return r.retire(ctx, rec, h != nil)
 	case h == nil:
 		return ctrl.Result{}, nil
 	case rec == nil:
@@ -124,7 +110,7 @@ func (r *AllocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 // create creates h's record (the Create row of design §4.5).
 func (r *AllocationReconciler) create(ctx context.Context, h *runtimev1alpha1.Host, cfg runtimev1alpha1.CellConfigurationSpec) error {
-	current, other, err := r.bindings(ctx, h.Name, h.UID)
+	current, err := r.bindings(ctx, h.Name, h.UID)
 	if err != nil {
 		return err
 	}
@@ -144,27 +130,18 @@ func (r *AllocationReconciler) create(ctx context.Context, h *runtimev1alpha1.Ho
 			RestorePending: cfg.Restore != nil,
 		},
 	}
-	rec.Spec.LostQuarantineUntil = later(nil, h.Status.QuarantineUntil)
-	if other > 0 {
-		// An earlier incarnation of the name still has bindings: its
-		// effects may outlive it, and its own deadline is gone with its
-		// record (§4.21).
-		rec.Spec.LostQuarantineUntil = later(rec.Spec.LostQuarantineUntil, upToSecond(now.Add(cfg.LostHostQuarantine.Duration)))
-	}
 	if err := r.Create(ctx, rec, client.FieldOwner(FieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("creating the allocation record of host %s: %w", h.Name, err)
 	}
 	return nil
 }
 
-// keep writes h's capacity, its foreign usage, its quarantine mirrored,
-// and the clear of an inventory quarantine the evidence allows, into rec
+// keep writes h's capacity, its foreign usage, and the clear of an inventory quarantine the evidence allows, into rec
 // in one update conditional on rec's revision.
 func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation) (ctrl.Result, error) {
 	want := rec.DeepCopy()
 	want.Spec.Capacity = capacityOf(h)
 	want.Spec.ForeignUsage = foreignOf(h)
-	want.Spec.LostQuarantineUntil = raise(rec, h.Status.QuarantineUntil)
 	entries, err := r.settle(ctx, rec)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -200,7 +177,7 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 		relaxing = slices.ContainsFunc(rec.Spec.Quarantine.All(), func(reason runtimev1alpha1.QuarantineReason) bool { return !q.Has(reason) })
 	}
 	if apiequality.Semantic.DeepEqual(want.Spec, rec.Spec) {
-		return r.untilQuarantineEnds(rec), nil
+		return ctrl.Result{}, nil
 	}
 	err = r.Update(ctx, want, client.FieldOwner(FieldManager))
 	if relaxing && apierrors.IsForbidden(err) {
@@ -224,7 +201,7 @@ func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("writing the allocation record of host %s: %w", h.Name, err)
 	}
-	return r.untilQuarantineEnds(want), nil
+	return ctrl.Result{}, nil
 }
 
 // clearRetry is how soon a refused clear is tried again without an event.
@@ -399,34 +376,10 @@ var reasonOrder = []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineF
 
 // retire releases a retired record (design §4.14): it voids each Reserved
 // entry, removes each Bound entry whose copy is gone or released, and
-// deletes the record once it is empty and its lost-host quarantine has
-// passed. recreated says the name has a Host of another incarnation now,
+// deletes the record once it is empty. recreated says the name has a Host of another incarnation now,
 // whose record the next reconcile creates.
-func (r *AllocationReconciler) retire(ctx context.Context, rec *runtimev1alpha1.HostAllocation, recreated bool, cfg runtimev1alpha1.CellConfigurationSpec) (ctrl.Result, error) {
+func (r *AllocationReconciler) retire(ctx context.Context, rec *runtimev1alpha1.HostAllocation, recreated bool) (ctrl.Result, error) {
 	want := rec.DeepCopy()
-	active := len(rec.Spec.Entries) > 0
-	if final := r.finalOf(rec.Name); final != nil && final.UID == rec.Spec.HostUID {
-		// The old incarnation's final state was seen: its quarantine is
-		// established.
-		want.Spec.LostQuarantineUntil = raise(want, final.Status.QuarantineUntil)
-	} else {
-		held, err := r.held(ctx, rec)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if (active || held) && runtimev1alpha1.ReleasedUntil(rec) == nil {
-			// It cannot be established, and the incarnation was active:
-			// conservative (§4.21). Raised while it stays active, by the
-			// minute, so it ends a full quarantine after the last sign of
-			// work. Not once a cell admin released it: the release says
-			// the incarnation's effects are fenced, and nothing of the
-			// retired incarnation is lost anew.
-			floor := r.now().Add(cfg.LostHostQuarantine.Duration)
-			if u := want.Spec.LostQuarantineUntil; u == nil || u.Add(time.Minute).Before(floor) {
-				want.Spec.LostQuarantineUntil = upToSecond(floor)
-			}
-		}
-	}
 	entries := want.Spec.Entries[:0:0]
 	for _, e := range want.Spec.Entries {
 		keep, err := r.release(ctx, rec, &e)
@@ -447,14 +400,10 @@ func (r *AllocationReconciler) retire(ctx context.Context, rec *runtimev1alpha1.
 		// The forced release of each held copy enqueues the record again.
 		return ctrl.Result{}, nil
 	}
-	if res := r.untilQuarantineEnds(want); res.RequeueAfter > 0 {
-		return res, nil
-	}
 	err := r.Delete(ctx, want, client.Preconditions{UID: &want.UID, ResourceVersion: &want.ResourceVersion})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("deleting the retired allocation record of host %s: %w", rec.Name, err)
 	}
-	r.forget(rec.Name, rec.Spec.HostUID)
 	if recreated {
 		// The name's next incarnation gets its record now.
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
@@ -513,47 +462,19 @@ func (r *AllocationReconciler) void(ctx context.Context, inst *runtimev1alpha1.M
 	return nil
 }
 
-// held reports whether a copy bound to rec's incarnation still carries the
-// computelet's finalizer: the incarnation still had work.
-func (r *AllocationReconciler) held(ctx context.Context, rec *runtimev1alpha1.HostAllocation) (bool, error) {
-	list := &runtimev1alpha1.MachineInstanceList{}
-	if err := r.reader().List(ctx, list, client.MatchingLabels{runtimev1alpha1.LabelHost: rec.Name}); err != nil {
-		return false, fmt.Errorf("listing the instances bound to host %s: %w", rec.Name, err)
-	}
-	return slices.ContainsFunc(list.Items, func(inst runtimev1alpha1.MachineInstance) bool {
-		ref := inst.Spec.HostRef
-		return ref != nil && ref.UID == rec.Spec.HostUID && slices.Contains(inst.Finalizers, runtimev1alpha1.FinalizerComputelet)
-	}), nil
-}
-
-// bindings counts the instances bound to the incarnation {host, uid}
-// (current) and to another incarnation of host (other).
-func (r *AllocationReconciler) bindings(ctx context.Context, host string, uid types.UID) (current, other int, err error) {
+// bindings counts the instances bound to the incarnation {host, uid}.
+func (r *AllocationReconciler) bindings(ctx context.Context, host string, uid types.UID) (int, error) {
 	list := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.reader().List(ctx, list, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
-		return 0, 0, fmt.Errorf("listing the instances bound to host %s: %w", host, err)
+		return 0, fmt.Errorf("listing the instances bound to host %s: %w", host, err)
 	}
+	bound := 0
 	for i := range list.Items {
-		switch ref := list.Items[i].Spec.HostRef; {
-		case ref == nil || ref.Name != host:
-		case ref.UID == uid:
-			current++
-		default:
-			other++
+		if ref := list.Items[i].Spec.HostRef; ref != nil && ref.Name == host && ref.UID == uid {
+			bound++
 		}
 	}
-	return current, other, nil
-}
-
-// untilQuarantineEnds asks to look at rec again when its lost-host
-// quarantine ends, if it runs.
-func (r *AllocationReconciler) untilQuarantineEnds(rec *runtimev1alpha1.HostAllocation) ctrl.Result {
-	if u := rec.Spec.LostQuarantineUntil; u != nil {
-		if d := u.Sub(r.now()); d > 0 {
-			return ctrl.Result{RequeueAfter: d + time.Second}
-		}
-	}
-	return ctrl.Result{}
+	return bound, nil
 }
 
 // capacityOf is h's reported capacity at its revision (design §4.15): cpu,
@@ -599,38 +520,6 @@ func foreignOf(h *runtimev1alpha1.Host) runtimev1alpha1.ForeignUsage {
 	return out
 }
 
-// later is the later of a and b, nil if both are.
-func later(a, b *metav1.Time) *metav1.Time {
-	switch {
-	case b == nil:
-		return a
-	case a == nil || a.Before(b):
-		return b.DeepCopy()
-	}
-	return a
-}
-
-// raise is rec's lost-host quarantine raised to deadline, unless a cell
-// admin's release already lowered a deadline as late (the annotation the
-// server records): a release stays released, and only a later deadline,
-// a new loss, quarantines the name again.
-func raise(rec *runtimev1alpha1.HostAllocation, deadline *metav1.Time) *metav1.Time {
-	if released := runtimev1alpha1.ReleasedUntil(rec); released != nil && deadline != nil && !deadline.After(released.Time) {
-		return rec.Spec.LostQuarantineUntil
-	}
-	return later(rec.Spec.LostQuarantineUntil, deadline)
-}
-
-// upToSecond is t rounded up to a second, the precision the API stores: a
-// quarantine never ends before t, and admission, which allows only for the
-// clock skew, never finds it too short.
-func upToSecond(t time.Time) *metav1.Time {
-	if s := t.Truncate(time.Second); s.Before(t) {
-		t = s.Add(time.Second)
-	}
-	return &metav1.Time{Time: t}
-}
-
 // nonce returns a new quarantine nonce, never the one h's inventory echoes
 // already (review I1).
 func (r *AllocationReconciler) nonce(h *runtimev1alpha1.Host) string {
@@ -642,22 +531,6 @@ func (r *AllocationReconciler) nonce(h *runtimev1alpha1.Host) string {
 		if h.Status.Inventory == nil || h.Status.Inventory.AllocationNonce != n {
 			return n
 		}
-	}
-}
-
-func (r *AllocationReconciler) finalOf(name string) *runtimev1alpha1.Host {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.final[name]
-}
-
-// forget drops the final object of incarnation uid of host name once its
-// record is gone.
-func (r *AllocationReconciler) forget(name string, uid types.UID) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if f := r.final[name]; f != nil && f.UID == uid {
-		delete(r.final, name)
 	}
 }
 
@@ -676,7 +549,7 @@ func (r *AllocationReconciler) now() time.Time {
 }
 
 // SetupWithManager registers the reconciler with a single worker, on the
-// records, the Hosts (whose final objects it keeps), the instances bound
+// records, the Hosts, the instances bound
 // to a host (their release lets a retired record go) and the hosts'
 // Leases (the session an inventory must be of).
 func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -735,7 +608,7 @@ func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("host-allocation").
 		For(&runtimev1alpha1.HostAllocation{}).
-		Watches(&runtimev1alpha1.Host{}, &hostEvents{r: r}).
+		Watches(&runtimev1alpha1.Host{}, &handler.EnqueueRequestForObject{}).
 		Watches(&runtimev1alpha1.MachineInstance{}, byHost).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, byGrant).
 		Watches(&coordinationv1.Lease{}, byLease).
@@ -774,40 +647,6 @@ func (r *AllocationReconciler) tracked() reconcile.Reconciler {
 		return r
 	}
 	return progress.Wrap(r, r.Tracker, time.Now)
-}
-
-// hostEvents enqueues a Host's name on every event, and keeps the final
-// object of a deletion seen with it (not a tombstone of unknown state).
-type hostEvents struct{ r *AllocationReconciler }
-
-var _ handler.EventHandler = &hostEvents{}
-
-func (e *hostEvents) enqueue(q workqueue.TypedRateLimitingInterface[reconcile.Request], name string) {
-	q.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
-}
-
-func (e *hostEvents) Create(_ context.Context, ev event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	e.enqueue(q, ev.Object.GetName())
-}
-
-func (e *hostEvents) Update(_ context.Context, ev event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	e.enqueue(q, ev.ObjectNew.GetName())
-}
-
-func (e *hostEvents) Delete(_ context.Context, ev event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	if h, ok := ev.Object.(*runtimev1alpha1.Host); ok && !ev.DeleteStateUnknown {
-		e.r.mu.Lock()
-		if e.r.final == nil {
-			e.r.final = map[string]*runtimev1alpha1.Host{}
-		}
-		e.r.final[h.Name] = h.DeepCopy()
-		e.r.mu.Unlock()
-	}
-	e.enqueue(q, ev.Object.GetName())
-}
-
-func (e *hostEvents) Generic(_ context.Context, ev event.GenericEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	e.enqueue(q, ev.Object.GetName())
 }
 
 // settle is rec's entries with the releasable ones removed and the

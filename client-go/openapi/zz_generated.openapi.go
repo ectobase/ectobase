@@ -3075,12 +3075,6 @@ func schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref common.Refer
 				Description: "CellConfigurationSpec is the cell's configuration.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"lostHostQuarantine": {
-						SchemaProps: spec.SchemaProps{
-							Description: "LostHostQuarantine is how long after it was declared Lost a host binds nothing; it must exceed MaxClockSkew. No storage fence depends on it: a backend excludes a fenced host until released on evidence.",
-							Ref:         ref(metav1.Duration{}.OpenAPIModelName()),
-						},
-					},
 					"hostGracePeriod": {
 						SchemaProps: spec.SchemaProps{
 							Description: "HostGracePeriod is how long a host's Lease must stay expired before the host is Lost; it must exceed MaxClockSkew.",
@@ -3106,7 +3100,7 @@ func schema_ectobase_api_runtime_v1alpha1_CellConfigurationSpec(ref common.Refer
 						},
 					},
 				},
-				Required: []string{"lostHostQuarantine", "hostGracePeriod", "maxClockSkew", "activationMargin"},
+				Required: []string{"hostGracePeriod", "maxClockSkew", "activationMargin"},
 			},
 		},
 		Dependencies: []string{
@@ -4541,12 +4535,6 @@ func schema_ectobase_api_runtime_v1alpha1_HostAllocationSpec(ref common.Referenc
 							Ref:         ref(runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName()),
 						},
 					},
-					"lostQuarantineUntil": {
-						SchemaProps: spec.SchemaProps{
-							Description: "LostQuarantineUntil is the lost-host quarantine of the name, carried across incarnations; never lowered but by a cell admin's release.",
-							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
-						},
-					},
 					"restorePending": {
 						SchemaProps: spec.SchemaProps{
 							Description: "RestorePending is the restore barrier, independent of the quarantine: set by the restore procedure, cleared only by a cell admin.",
@@ -4584,7 +4572,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostAllocationSpec(ref common.Referenc
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.AllocationCapacity{}.OpenAPIModelName(), runtimev1alpha1.AllocationEntry{}.OpenAPIModelName(), runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName(), runtimev1alpha1.ForeignUsage{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.AllocationCapacity{}.OpenAPIModelName(), runtimev1alpha1.AllocationEntry{}.OpenAPIModelName(), runtimev1alpha1.AllocationQuarantine{}.OpenAPIModelName(), runtimev1alpha1.ForeignUsage{}.OpenAPIModelName()},
 	}
 }
 
@@ -5309,18 +5297,6 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 							},
 						},
 					},
-					"lostAt": {
-						SchemaProps: spec.SchemaProps{
-							Description: "LostAt is when the hostwatch last declared the host Lost, by its clock. It outlives the Lost condition: the host scheduler binds nothing to the host until LostAt plus the lost-host quarantine (the cell's CellConfiguration spec.lostHostQuarantine), even once the host has returned and is Ready again. A storage backend may still blocklist the lost host's addresses until then, and fencing does not lift that.",
-							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
-						},
-					},
-					"quarantineUntil": {
-						SchemaProps: spec.SchemaProps{
-							Description: "QuarantineUntil is the end of the host's quarantine as the hostwatch stamped it when it last declared the host Lost, by its clock: LostAt plus the quarantine then in force, never earlier than a stamp before. The host stays in quarantine until the later of QuarantineUntil and LostAt plus the quarantine now in force, so a cell admin shortening the quarantine never shortens the protection of a host already in it, and lengthening it extends that protection. Only the hostwatch writes it.",
-							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
-						},
-					},
 					"inventory": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Inventory is the runtime inventory of the host's current session, written by its computelet (cell allocation and fencing design §4.19): the evidence that clears an inventory quarantine of its record.",
@@ -5351,7 +5327,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostGeneration{}.OpenAPIModelName(), runtimev1alpha1.HostInventory{}.OpenAPIModelName(), runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), runtimev1alpha1.VolumePlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.HostGeneration{}.OpenAPIModelName(), runtimev1alpha1.HostInventory{}.OpenAPIModelName(), runtimev1alpha1.NetworkPlugin{}.OpenAPIModelName(), runtimev1alpha1.VolumePlugin{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

@@ -166,9 +166,9 @@ func (rw *recordWatch) of(uid types.UID) []runtimev1alpha1.HostAllocation {
 }
 
 // Host incarnations (cell allocation and fencing design §7 #11, 12a,
-// 12b, 12r, 12d and 40; B7.4c.4), on a cell of their own: one host, H,
+// 12b, 12r and 12d; B7.4c.4), on a cell of their own: one host, H,
 // run by a computelet on a fake runtime, the cell scheduler and the cell
-// controller manager, a 5 s lost-host quarantine. A Host deleted while
+// controller manager. A Host deleted while
 // its computelet runs is recreated by its next heartbeat (a new UID), and
 // a new session serves it.
 var _ = Describe("host incarnations", Ordered, func() {
@@ -193,7 +193,6 @@ var _ = Describe("host incarnations", Ordered, func() {
 	cellConfig := func() runtimev1alpha1.CellConfigurationSpec {
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration = 2 * time.Second
-		spec.LostHostQuarantine.Duration = 5 * time.Second
 		spec.MaxClockSkew.Duration = 500 * time.Millisecond
 		return spec
 	}
@@ -741,145 +740,5 @@ var _ = Describe("host incarnations", Ordered, func() {
 			g.Expect(recovery(g, "n26")).To(BeNil())
 		}).WithTimeout(5 * time.Second).Should(Succeed())
 		remove(ctx, "o26", "n26")
-	})
-
-	// lose kills H's computelet and waits until the hostwatch declares the
-	// incarnation Lost; it returns the Host as declared, with its
-	// quarantine's end.
-	lose := func(ctx context.Context) *runtimev1alpha1.Host {
-		GinkgoHelper()
-		comp.Kill()
-		h := &runtimev1alpha1.Host{}
-		Eventually(func(g Gomega) {
-			g.Expect(admin.Get(ctx, client.ObjectKey{Name: host}, h)).To(Succeed())
-			g.Expect(hosteligibility.Lost(h)).To(BeTrue())
-			g.Expect(h.Status.QuarantineUntil).NotTo(BeNil())
-		}).WithTimeout(time.Minute).Should(Succeed())
-		return h
-	}
-	// deleteHost deletes h as a cell admin.
-	deleteHost := func(ctx context.Context, h *runtimev1alpha1.Host) {
-		GinkgoHelper()
-		Expect(admin.Delete(ctx, h, client.Preconditions{UID: &h.UID})).To(Succeed())
-		Eventually(admin.Get).WithArguments(ctx, client.ObjectKey{Name: host}, &runtimev1alpha1.Host{}).Should(Satisfy(apierrors.IsNotFound))
-	}
-	// returnToService has an operator remove the Lease's lost marker and
-	// run H's computelet again: its heartbeat registers a new incarnation.
-	returnToService := func(ctx context.Context) {
-		GinkgoHelper()
-		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: host}}
-		Expect(client.IgnoreNotFound(admin.Patch(ctx, lease, client.RawPatch(types.MergePatchType,
-			[]byte(`{"metadata":{"annotations":{"`+runtimev1alpha1.AnnotationLost+`":null}}}`))))).To(Succeed())
-		runComputelet()
-	}
-	retiredUntil := func(ctx context.Context, old types.UID) func(g Gomega) *metav1.Time {
-		return func(g Gomega) *metav1.Time {
-			rec := record(ctx, g)
-			g.Expect(rec.Spec.HostUID).To(Equal(old))
-			return rec.Spec.LostQuarantineUntil
-		}
-	}
-
-	// §7 #40: a Lost incarnation's quarantine outlives it in its retired
-	// record: (a) its own deadline, when the scheduler saw the Host's last
-	// state; (b) a full quarantine from now, when it saw only a tombstone;
-	// (c) a cell admin releases it with a reason; (d) the scheduler cannot
-	// lower it.
-	It("carries a Lost incarnation's quarantine in its retired record, conservatively when its deadline is unknown, released only by an admin (§7 #40)", func(ctx SpecContext) {
-		const quarantine = 20 * time.Second
-		spec := cellConfig()
-		spec.LostHostQuarantine.Duration = quarantine
-		testenv.SetCellConfiguration(ctx, admin, spec)
-		DeferCleanup(func(ctx context.Context) { testenv.SetCellConfiguration(ctx, admin, cellConfig()) })
-		placeable(ctx)
-		newCopy(ctx, "l40")
-		running(ctx, "l40")
-
-		By("(a) H Lost, then deleted while the scheduler runs: the retired record carries its deadline")
-		lost := lose(ctx)
-		deleteHost(ctx, lost)
-		Eventually(retiredUntil(ctx, lost.UID)).WithTimeout(time.Minute).Should(
-			HaveField("Time", BeTemporally("~", lost.Status.QuarantineUntil.Time, time.Second)))
-
-		By("(d) the scheduler cannot lower it")
-		l := &coordinationv1.Lease{}
-		Expect(admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: policy.LeaseScheduler}, l)).To(Succeed())
-		token := fencingtoken.Of(l).String()
-		cfg := cc.SchedulerConfig()
-		cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
-			return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-				r = r.Clone(r.Context())
-				r.Header.Set(fencingtoken.Header, token)
-				return rt.RoundTrip(r)
-			})
-		})
-		sc, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
-		Expect(err).NotTo(HaveOccurred())
-		rec := record(ctx, Default)
-		rec.Spec.LostQuarantineUntil = &metav1.Time{Time: time.Now().Add(-time.Minute)}
-		err = sc.Update(ctx, rec)
-		// Two layers refuse it: the record's validation (422) and allocadmission (403).
-		Expect(apierrors.IsInvalid(err) || apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
-		Expect(err.Error()).To(ContainSubstring("cell admin"))
-
-		By("(c) a cell admin releases it with a reason: lowered, the reason kept")
-		const reason = "fenced by the operator (§7 #40)"
-		records := watchRecords(ctx, admin)
-		var releasedAt string
-		Eventually(func(g Gomega) {
-			rec := record(ctx, g)
-			g.Expect(rec.Spec.HostUID).To(Equal(lost.UID))
-			if rec.Annotations == nil {
-				rec.Annotations = map[string]string{}
-			}
-			rec.Annotations[runtimev1alpha1.AnnotationQuarantineReleaseReason] = reason
-			rec.Spec.LostQuarantineUntil = nil
-			g.Expect(admin.Update(ctx, rec)).To(Succeed())
-			// The write as stored.
-			g.Expect(rec.Spec.LostQuarantineUntil).To(BeNil())
-			g.Expect(rec.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationQuarantineReleaseReason, reason))
-			releasedAt = rec.ResourceVersion
-		}).Should(Succeed())
-		By("(c) the release is durable: no later version of the retired record raises it again, and the record goes before the old deadline")
-		Eventually(admin.Get).WithArguments(ctx, client.ObjectKey{Name: host}, &runtimev1alpha1.HostAllocation{}).
-			WithTimeout(time.Until(lost.Status.QuarantineUntil.Time)).Should(Satisfy(apierrors.IsNotFound), "the retired record drains and goes")
-		after := false
-		for _, rec := range records.of(lost.UID) {
-			after = after || rec.ResourceVersion == releasedAt
-			if after {
-				Expect(rec.Spec.LostQuarantineUntil).To(BeNil(), "revision %s raised the released quarantine again", rec.ResourceVersion)
-				Expect(rec.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationQuarantineReleaseReason, reason))
-			}
-		}
-		Expect(after).To(BeTrue(), "the watch saw the release")
-		returnToService(ctx)
-		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "l40"}}
-		Expect(admin.Delete(ctx, inst)).To(Succeed())
-		removeMachine(ctx, "l40")
-		Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), inst).WithTimeout(time.Minute).Should(Satisfy(apierrors.IsNotFound))
-		placeable(ctx)
-
-		By("(b) H Lost and deleted while the scheduler is stopped: a full quarantine from when the scheduler sees the tombstone")
-		newCopy(ctx, "l40b")
-		running(ctx, "l40b")
-		// Stopped before the loss: the record never mirrored the Host's deadline.
-		sched.Stop()
-		lost = lose(ctx)
-		deleteHost(ctx, lost)
-		// The two candidate deadlines, seconds apart on the record: the old
-		// one and a quarantine from the tombstone, at least 3 s later.
-		Eventually(time.Now).WithTimeout(10 * time.Second).Should(BeTemporally(">", lost.Status.QuarantineUntil.Add(3*time.Second-quarantine)))
-		started := time.Now()
-		runScheduler()
-		Eventually(retiredUntil(ctx, lost.UID)).WithTimeout(time.Minute).Should(
-			HaveField("Time", BeTemporally(">=", started.Add(quarantine-time.Second))))
-		Expect(retiredUntil(ctx, lost.UID)(Default).Time).To(BeTemporally(">", lost.Status.QuarantineUntil.Time),
-			"not the old deadline, which the scheduler never saw")
-		returnToService(ctx)
-		inst = &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "l40b"}}
-		Expect(admin.Delete(ctx, inst)).To(Succeed())
-		removeMachine(ctx, "l40b")
-		Eventually(admin.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), inst).WithTimeout(time.Minute).Should(Satisfy(apierrors.IsNotFound))
-		placeable(ctx)
 	})
 })

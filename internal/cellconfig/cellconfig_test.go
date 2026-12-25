@@ -28,8 +28,8 @@ func scheme() *runtime.Scheme {
 }
 
 var spec = runtimev1alpha1.CellConfigurationSpec{
-	LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour}, HostGracePeriod: metav1.Duration{Duration: 2 * time.Minute},
-	MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}, ActivationMargin: metav1.Duration{Duration: 10 * time.Second},
+	HostGracePeriod: metav1.Duration{Duration: 2 * time.Minute},
+	MaxClockSkew:    metav1.Duration{Duration: 2 * time.Second}, ActivationMargin: metav1.Duration{Duration: 10 * time.Second},
 }
 
 func TestReader(t *testing.T) {

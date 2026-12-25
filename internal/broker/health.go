@@ -191,29 +191,24 @@ func recoveryControllerReady(ctl Controllers) metav1.Condition {
 // Report computes the health of a cell's hosts (plan A D-A15): hosts are
 // the cell's Hosts, leases their Leases by host name, live
 // whether a Lease was seen renewed by the local clock
-// (liveness.Observer.Renewed), cfg the cell's configuration, nil while the
-// cell has none, and observed is false while the broker has not watched
+// (liveness.Observer.Renewed), configured whether the cell has a
+// configuration, and observed is false while the broker has not watched
 // its hosts' Leases for long enough to tell (ExecutionHealthy Unknown). The
 // counts overlap; schedulable counts the hosts hosteligibility.Eligible
 // admits, the one predicate the host scheduler and the capacity reporter
 // use too, with the host's allocation record (records, by host name).
 // A record of the incarnation that is quarantined (its journal or
-// inventory: unresolved operations, a missing journal, foreign machines),
-// or that runs a lost-host quarantine, counts its host quarantined and
+// inventory: unresolved operations, a missing journal, foreign machines)
+// counts its host quarantined and
 // unschedulable: the capacity report already leaves such a host out, and
 // central sees the journal's effect here, never the journal.
 // Without a configuration nothing is schedulable: SchedulingReady is
-// False and ExecutionHealthy Unknown, both CellConfigurationMissing, and
-// quarantined counts only the quarantines the hostwatch stamped.
+// False and ExecutionHealthy Unknown, both CellConfigurationMissing.
 // SchedulingReady also needs the cell scheduler operational, and
 // RecoveryControllerReady is the cell controller manager's (ctl).
 func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation, live func(*coordinationv1.Lease) bool,
-	now time.Time, cfg *runtimev1alpha1.CellConfigurationSpec, observed bool, ctl Controllers) HealthReport {
+	now time.Time, configured, observed bool, ctl Controllers) HealthReport {
 	var c computev1alpha1.CellHostCounts
-	var spec runtimev1alpha1.CellConfigurationSpec
-	if cfg != nil {
-		spec = *cfg
-	}
 	inService, healthy := 0, 0
 	var incarnations []computev1alpha1.CellHost
 	for i := range hosts {
@@ -222,8 +217,8 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		lease := hostlease.Of(h.UID, leases[h.Name])
 		isLost, isReady := hosteligibility.Lost(h), meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
 		rec := records[h.Name]
-		recQuarantined := RecordQuarantined(h, rec, now)
-		isQuarantined, isLive := hosteligibility.Quarantined(h, now, spec) || recQuarantined, lease != nil && live(lease)
+		recQuarantined := RecordQuarantined(h, rec)
+		isLive := lease != nil && live(lease)
 		c.Total++
 		if isReady {
 			c.Ready++
@@ -237,10 +232,10 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		if h.Spec.Drain {
 			c.Draining++
 		}
-		if isQuarantined {
+		if recQuarantined {
 			c.Quarantined++
 		}
-		if cfg != nil && !recQuarantined && hosteligibility.Eligible(h, lease, rec, live, now, spec) {
+		if configured && !recQuarantined && hosteligibility.Eligible(h, lease, live) {
 			c.Schedulable++
 		}
 		listed := computev1alpha1.CellHost{Name: h.Name, UID: h.UID, Addresses: slices.Clone(h.Status.Addresses), Lost: isLost}
@@ -259,14 +254,14 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 	rep := HealthReport{
 		Hosts:                   c,
 		Incarnations:            incarnations,
-		SchedulingReady:         schedulingReady(ctl, cfg != nil, c),
+		SchedulingReady:         schedulingReady(ctl, configured, c),
 		RecoveryControllerReady: recoveryControllerReady(ctl),
 		// The reporter sets it from the credential agent's status.
 		Credential: CredentialCondition(nil, now),
 	}
 	eh := metav1.Condition{Type: computev1alpha1.ConditionExecutionHealthy}
 	switch {
-	case cfg == nil:
+	case !configured:
 		eh.Status, eh.Reason, eh.Message = metav1.ConditionUnknown, computev1alpha1.ReasonCellConfigurationMissing,
 			"the cell has no CellConfiguration: it declares no host Lost"
 	case !observed:
@@ -423,7 +418,7 @@ func (r *HealthReporter) pass(ctx context.Context) error {
 	if r.Config == nil {
 		return errors.New("the health reporter has no configuration reader")
 	}
-	cfg, err := r.Config(ctx)
+	_, err := r.Config(ctx)
 	switch {
 	case errors.Is(err, cellconfig.ErrMissing):
 		// Reported all the same (Report without a configuration), so
@@ -433,11 +428,7 @@ func (r *HealthReporter) pass(ctx context.Context) error {
 		r.logConfigError(ctx, err)
 		return nil
 	}
-	var spec *runtimev1alpha1.CellConfigurationSpec
-	if err == nil {
-		spec = &cfg
-	}
-	rep, err := r.observe(ctx, spec)
+	rep, err := r.observe(ctx, err == nil)
 	if err != nil {
 		return err
 	}
@@ -462,9 +453,9 @@ func (r *HealthReporter) logConfigError(ctx context.Context, err error) {
 	}
 }
 
-// observe computes the report from the cell's cache, with cfg, the cell's
-// configuration, nil while it has none.
-func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellConfigurationSpec) (HealthReport, error) {
+// observe computes the report from the cell's cache; configured says
+// whether the cell has a configuration.
+func (r *HealthReporter) observe(ctx context.Context, configured bool) (HealthReport, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.Cell.List(ctx, hosts); err != nil {
 		return HealthReport{}, fmt.Errorf("listing hosts: %w", err)
@@ -504,7 +495,7 @@ func (r *HealthReporter) observe(ctx context.Context, cfg *runtimev1alpha1.CellC
 	for i := range allocations.Items {
 		records[allocations.Items[i].Name] = &allocations.Items[i]
 	}
-	rep := Report(hosts.Items, byName, records, live, now, cfg, observed, ctl)
+	rep := Report(hosts.Items, byName, records, live, now, configured, observed, ctl)
 	st, err := ReadCredentialStatus(r.CredentialToken)
 	if err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
@@ -608,15 +599,8 @@ func (r *HealthReporter) now() time.Time {
 }
 
 // RecordQuarantined reports whether h's allocation record rec (nil: none)
-// keeps h quarantined at now: a record of h's incarnation with a quarantine
-// (spec.quarantine), or a lost-host quarantine (spec.lostQuarantineUntil,
-// which the name carries across incarnations) that has not ended.
-func RecordQuarantined(h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation, now time.Time) bool {
-	if rec == nil {
-		return false
-	}
-	if u := rec.Spec.LostQuarantineUntil; u != nil && now.Before(u.Time) {
-		return true
-	}
-	return rec.Spec.HostUID == h.UID && rec.Spec.Quarantine != nil
+// keeps h quarantined: a record of h's incarnation with a quarantine
+// (spec.quarantine).
+func RecordQuarantined(h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation) bool {
+	return rec != nil && rec.Spec.HostUID == h.UID && rec.Spec.Quarantine != nil
 }

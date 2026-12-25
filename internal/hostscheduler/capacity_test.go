@@ -23,9 +23,6 @@ import (
 
 var now = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 
-// cfg is the cell configuration the tests decide with.
-var cfg = runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour}}
-
 func res(cpu, mem string) corev1.ResourceList {
 	return corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(cpu),
@@ -193,12 +190,12 @@ func TestLiveHosts(t *testing.T) {
 		return func(l *coordinationv1.Lease) bool { return o.Renewed(l, at) }
 	}
 
-	if got := LiveHosts(hosts, leases(now), used, renewedAt(now), now, cfg); len(got) != 0 {
+	if got := LiveHosts(hosts, leases(now), used, renewedAt(now)); len(got) != 0 {
 		t.Fatalf("LiveHosts at the first look = %v, want none: a renewTime only found is no renewal seen", hostNames(got))
 	}
 
 	later := now.Add(10 * time.Second)
-	got := LiveHosts(hosts, leases(later), used, renewedAt(later), later, cfg)
+	got := LiveHosts(hosts, leases(later), used, renewedAt(later))
 	if names := hostNames(got); !reflect.DeepEqual(names, []string{"live", "skewed", "ahead"}) {
 		t.Fatalf("LiveHosts after a renewal = %v, want the hosts seen renewed, the skewed ones included", names)
 	}
@@ -207,7 +204,7 @@ func TestLiveHosts(t *testing.T) {
 	}
 
 	muchLater := now.Add(time.Hour)
-	got = LiveHosts(hosts, leases(later), used, renewedAt(muchLater), muchLater, cfg)
+	got = LiveHosts(hosts, leases(later), used, renewedAt(muchLater))
 	if len(got) != 0 {
 		t.Fatalf("LiveHosts an hour after the last renewal = %v, want none", hostNames(got))
 	}
@@ -359,7 +356,7 @@ func TestLiveHostsLeavesLostHostsOut(t *testing.T) {
 	returned.Status.Conditions = append(returned.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"})
 	leases := []coordinationv1.Lease{lease("h-lost", now, 40), lease("h-returned", now, 40)}
 
-	live := LiveHosts([]runtimev1alpha1.Host{lost, returned}, leases, nil, func(*coordinationv1.Lease) bool { return true }, now, cfg)
+	live := LiveHosts([]runtimev1alpha1.Host{lost, returned}, leases, nil, func(*coordinationv1.Lease) bool { return true })
 	if len(live) != 1 || live[0].Name != "h-returned" {
 		t.Fatalf("live hosts = %+v, want only h-returned: a Lost host is out whatever its Lease says", live)
 	}
@@ -372,7 +369,7 @@ func TestLiveHostsLeavesDrainingHostsOut(t *testing.T) {
 	open.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1"
 	leases := []coordinationv1.Lease{lease("h-draining", now, 40), lease("h-open", now, 40)}
 
-	live := LiveHosts([]runtimev1alpha1.Host{draining, open}, leases, nil, func(*coordinationv1.Lease) bool { return true }, now, cfg)
+	live := LiveHosts([]runtimev1alpha1.Host{draining, open}, leases, nil, func(*coordinationv1.Lease) bool { return true })
 	if len(live) != 1 || live[0].Name != "h-open" {
 		t.Fatalf("live hosts = %+v, want only h-open: a draining host binds nothing new", live)
 	}
@@ -482,34 +479,6 @@ func TestPlace(t *testing.T) {
 	}
 }
 
-// TestLiveHostsQuarantinesReturnedLostHosts: a host declared Lost stays out
-// until lostAt plus the quarantine, even once an operator cleared Lost and
-// its Lease is live again: a storage backend may still blocklist its
-// addresses.
-func TestLiveHostsQuarantinesReturnedLostHosts(t *testing.T) {
-	returned := func(name string, lostAt time.Time) runtimev1alpha1.Host {
-		h := host(name, res("4", "8Gi"))
-		h.Status.LostAt = &metav1.Time{Time: lostAt}
-		h.Status.Conditions = append(h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: "Returned"})
-		return h
-	}
-	hosts := []runtimev1alpha1.Host{
-		returned("h-recent", now.Add(-time.Hour)),
-		returned("h-served", now.Add(-cfg.LostHostQuarantine.Duration)),
-		host("h-never", res("4", "8Gi")),
-	}
-	leases := []coordinationv1.Lease{lease("h-recent", now, 40), lease("h-served", now, 40), lease("h-never", now, 40)}
-	always := func(*coordinationv1.Lease) bool { return true }
-
-	if names := hostNames(LiveHosts(hosts, leases, nil, always, now, cfg)); !reflect.DeepEqual(names, []string{"h-served", "h-never"}) {
-		t.Fatalf("live hosts = %v, want h-recent left out until its quarantine ends", names)
-	}
-	later := now.Add(2 * time.Hour)
-	if names := hostNames(LiveHosts(hosts, leases, nil, always, later, cfg)); !reflect.DeepEqual(names, []string{"h-recent", "h-served", "h-never"}) {
-		t.Fatalf("live hosts two hours later = %v, want h-recent back once lostAt plus the quarantine passed", names)
-	}
-}
-
 // TestLiveHostsLeavesHostsThatAreNotReadyOut: a live Lease does not make a
 // host eligible while its computelet reports it not Ready (cell-controllers
 // spec §4, the shared predicate).
@@ -521,7 +490,7 @@ func TestLiveHostsLeavesHostsThatAreNotReadyOut(t *testing.T) {
 	ready := host("h-ready", res("4", "8Gi"))
 	leases := []coordinationv1.Lease{lease("h-not-ready", now, 40), lease("h-unreported", now, 40), lease("h-ready", now, 40)}
 	always := func(*coordinationv1.Lease) bool { return true }
-	if names := hostNames(LiveHosts([]runtimev1alpha1.Host{notReady, unreported, ready}, leases, nil, always, now, cfg)); !reflect.DeepEqual(names, []string{"h-ready"}) {
+	if names := hostNames(LiveHosts([]runtimev1alpha1.Host{notReady, unreported, ready}, leases, nil, always)); !reflect.DeepEqual(names, []string{"h-ready"}) {
 		t.Fatalf("live hosts = %v, want only h-ready", names)
 	}
 }

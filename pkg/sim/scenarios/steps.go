@@ -336,8 +336,6 @@ func (w *world) inService(ctx context.Context, c *cell, h *sim.Host) error {
 			return errors.New("its Lease says that it is lost")
 		case !live:
 			return errors.New("its Lease is not renewed")
-		case host.Status.QuarantineUntil != nil && time.Now().Before(host.Status.QuarantineUntil.Time):
-			return fmt.Errorf("it is quarantined until %s", host.Status.QuarantineUntil)
 		case record.Spec.Quarantine != nil:
 			return fmt.Errorf("its HostAllocation is quarantined: %+v", *record.Spec.Quarantine)
 		}

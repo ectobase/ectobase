@@ -11,11 +11,6 @@
 //     An operator removes the Lease's lost marker (runtime.ectobase.dev/lost,
 //     which the hostwatch set when it decided the loss) and clears the
 //     condition to put it back in service.
-//     Its status.lostAt records when it was declared Lost, and
-//     status.quarantineUntil the quarantine's end under the configuration
-//     then in force (never moved earlier); the host scheduler keeps it in
-//     quarantine until then, cleared or not (see
-//     hosteligibility.Quarantined).
 //   - deleting a Host is the operator's "this host is gone": every instance
 //     copy bound to it asks for recovery as if it were Lost, then the computelet
 //     finalizers of the copies are released, since their computelet can never
@@ -66,9 +61,7 @@ import (
 )
 
 // FieldManager is the server-side-apply field manager of the hostwatch: it
-// owns a Host's Lost condition, lostAt and quarantineUntil, and an
-// instance copy's
-// RecoveryRequested.
+// owns a Host's Lost condition and an instance copy's RecoveryRequested.
 const FieldManager = "ectobase-hostwatch"
 
 // DrainFieldManager is the field manager under which the hostwatch carries a
@@ -84,9 +77,8 @@ type Reconciler struct {
 	// LeaseNamespace holds the hosts' Leases.
 	LeaseNamespace string
 	// Config reads the cell's configuration (cellconfig.Reader.Get), whose
-	// hostGracePeriod is the host grace period and lostHostQuarantine the
-	// quarantine a host declared Lost gets stamped; it is read anew before
-	// every loss decision, and only there. While the cell has none
+	// hostGracePeriod is the host grace period; it is read anew before every
+	// loss decision, and only there. While the cell has none
 	// (cellconfig.ErrMissing) no host is declared Lost: the Host is looked
 	// at again every cellconfig.Retry. Everything else (a deleted Host's
 	// recovery and release, a Lost Host's recovery requests, the drain)
@@ -256,8 +248,8 @@ func (r *Reconciler) markLost(ctx context.Context, lease *coordinationv1.Lease) 
 // read past the cache, is marked with, and which has another generation if the lost
 // one has ended (M5 contracts, 13.17.11; models/tla, HostLost, DecideClear). It lands
 // only on the version of host that was read: if its generation ends at the same
-// moment, one of the two writes wins, and the other is decided anew. lostAt and the
-// quarantine stay, and so does a Lost that somebody else set. The marker goes off the
+// moment, one of the two writes wins, and the other is decided anew. A Lost that
+// somebody else set stays. The marker goes off the
 // Lease only after that (unmark): the other way round, the next loss would find
 // neither. cleared: nothing else is to be done now, as the Host's change brings the
 // next look.
@@ -281,12 +273,6 @@ func (r *Reconciler) clearLost(ctx context.Context, host *runtimev1alpha1.Host, 
 		WithMessage("the host was lost and works again, under generation " + g.Name).
 		WithObservedGeneration(host.Generation).
 		WithLastTransitionTime(metav1.Now()))
-	if at := host.Status.LostAt; at != nil {
-		status.WithLostAt(*at)
-	}
-	if until := host.Status.QuarantineUntil; until != nil {
-		status.WithQuarantineUntil(*until)
-	}
 	if err := r.Status().Apply(ctx, r.onHost(host).WithStatus(status), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) || otherIncarnation(err) {
 			return true, nil
@@ -387,16 +373,9 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 	return false, nil
 }
 
-// setLost applies the Host's Lost condition, its lostAt, now, and the end of
-// its quarantine, at the version of the Host it was decided on (onHost). A write
-// refused for that is decided again: the change of the Host enqueues it. lostAt
-// outlives the condition, so the host scheduler keeps the host in quarantine after
-// it has returned. The quarantine's end (quarantineUntil) is now plus the quarantine
-// cfg sets, but never earlier than an end stamped before: a cell admin
-// shortening the quarantine never shortens the protection of a host already
-// in it (cell-controllers spec §6.3). host shows any earlier stamp: a host
-// is declared Lost again only once the cache shows that Lost was cleared,
-// which came after it. A Host gone meanwhile is done: its deletion is
+// setLost applies the Host's Lost condition at the version of the Host it was
+// decided on (onHost). A write refused for that is decided again: the change of the
+// Host enqueues it. A Host gone meanwhile is done: its deletion is
 // reconciled on its own. It publishes the decision markLost recorded on
 // lease: the cell admits it only while the Lease carries the marker for
 // the Host's incarnation (cell allocation and fencing design §4.21, §4.28).
@@ -410,12 +389,7 @@ func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, le
 		WithMessage(fmt.Sprintf("the host's Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), grace)).
 		WithObservedGeneration(host.Generation).
 		WithLastTransitionTime(metav1.Now())
-	until := now.Add(cfg.LostHostQuarantine.Duration)
-	if prev := host.Status.QuarantineUntil; prev != nil && prev.After(until) {
-		until = prev.Time
-	}
-	obj := r.onHost(host).WithStatus(runtimeac.HostStatus().WithConditions(lost).
-		WithLostAt(metav1.NewTime(now)).WithQuarantineUntil(metav1.NewTime(until)))
+	obj := r.onHost(host).WithStatus(runtimeac.HostStatus().WithConditions(lost))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		if apierrors.IsNotFound(err) || apierrors.IsConflict(err) || otherIncarnation(err) {
 			return false, nil

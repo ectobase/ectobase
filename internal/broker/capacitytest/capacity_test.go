@@ -406,28 +406,4 @@ var _ = Describe("capacity reporter", func() {
 		testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration())
 		Eventually(allocatable).WithTimeout(10 * time.Second).Should(BeNumerically(">", 0))
 	})
-
-	It("reports again at once when a cell admin changes the configuration", func() {
-		allocatable := func() int64 { return capacity("small").Allocatable }
-		Eventually(allocatable).Should(BeZero())
-		h := newHost("2", "2Gi")
-		renew(h)
-		Eventually(allocatable).Should(BeNumerically(">", 0))
-
-		By("the host declared lost ten seconds ago, its Lost cleared: in the 3h quarantine")
-		lostAt := metav1.NewTime(time.Now().Add(-10 * time.Second)).Rfc3339Copy()
-		returned := runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithLostAt(lostAt).WithConditions(metav1ac.Condition().
-			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason("Returned").
-			WithMessage("back in service").WithLastTransitionTime(lostAt)))
-		Expect(pool.Status().Apply(ctx, returned, client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
-		Eventually(allocatable).Should(BeZero())
-
-		By("a cell admin shortening the quarantine to five seconds: nothing but the configuration changes")
-		short := testenv.DefaultCellConfiguration()
-		short.LostHostQuarantine.Duration = 5 * time.Second
-		testenv.SetCellConfiguration(ctx, pool, short)
-		DeferCleanup(func(ctx SpecContext) { testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration()) })
-		Eventually(allocatable).WithTimeout(10*time.Second).Should(BeNumerically(">", 0),
-			"without looking again, the reporter would wait for the Lease's expiry")
-	})
 })

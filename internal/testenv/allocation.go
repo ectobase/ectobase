@@ -151,8 +151,7 @@ func advertise(ctx context.Context, c client.Client, host string, plugins []stri
 // there is none: h's capacity and foreign usage, quarantined
 // InventoryPending (MissingRecord while instances are bound to h's
 // incarnation) under a fresh nonce, behind the restore barrier during a
-// restore, with the cell's lost-host quarantine while an earlier
-// incarnation of h still has bindings.
+// restore.
 func EnsureRecord(ctx context.Context, c client.Client, h *runtimev1alpha1.Host) (*runtimev1alpha1.HostAllocation, error) {
 	rec := &runtimev1alpha1.HostAllocation{}
 	err := c.Get(ctx, client.ObjectKey{Name: h.Name}, rec)
@@ -168,14 +167,10 @@ func EnsureRecord(ctx context.Context, c client.Client, h *runtimev1alpha1.Host)
 	if err := c.List(ctx, bound, client.MatchingLabels{runtimev1alpha1.LabelHost: h.Name}); err != nil {
 		return nil, err
 	}
-	current, other := 0, 0
+	current := 0
 	for i := range bound.Items {
-		switch ref := bound.Items[i].Spec.HostRef; {
-		case ref == nil || ref.Name != h.Name:
-		case ref.UID == h.UID:
+		if ref := bound.Items[i].Spec.HostRef; ref != nil && ref.Name == h.Name && ref.UID == h.UID {
 			current++
-		default:
-			other++
 		}
 	}
 	reason := runtimev1alpha1.QuarantineInventoryPending
@@ -196,9 +191,6 @@ func EnsureRecord(ctx context.Context, c client.Client, h *runtimev1alpha1.Host)
 			Quarantine:     &runtimev1alpha1.AllocationQuarantine{Reason: reason, Message: "testenv", Since: metav1.Now(), InventoryNonce: nonce},
 			RestorePending: cfg.Spec.Restore != nil,
 		},
-	}
-	if other > 0 {
-		rec.Spec.LostQuarantineUntil = &metav1.Time{Time: time.Now().Add(cfg.Spec.LostHostQuarantine.Duration).Truncate(time.Second).Add(time.Second)}
 	}
 	if err := c.Create(ctx, rec); err != nil {
 		return nil, err
@@ -717,8 +709,7 @@ func Release(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 // RetireRecord does, as a cell admin through c, what the scheduler's
 // retire does for a suite that runs no scheduler (design §4.14): host's
 // record, of an incarnation the Host no longer has, loses its entries (the
-// cell admits each removal only once its copy is released) and is deleted
-// (only once its lost-host quarantine has passed). A record of the current
+// cell admits each removal only once its copy is released) and is deleted. A record of the current
 // incarnation is an error.
 func RetireRecord(ctx context.Context, c client.Client, host string) error {
 	return retry(ctx, func(ctx context.Context) error {
@@ -740,28 +731,6 @@ func RetireRecord(ctx context.Context, c client.Client, host string) error {
 			}
 		}
 		return c.Delete(ctx, rec, client.Preconditions{UID: &rec.UID, ResourceVersion: &rec.ResourceVersion})
-	})
-}
-
-// ReleaseLostQuarantine lowers host's record's lost-host quarantine
-// (spec.lostQuarantineUntil) to none, as a cell admin through c who verified
-// that the previous incarnation's effects are fenced (design §4.21,
-// "Explicit operator release"), with reason as the audit annotation.
-func ReleaseLostQuarantine(ctx context.Context, c client.Client, host, reason string) error {
-	return retry(ctx, func(ctx context.Context) error {
-		rec := &runtimev1alpha1.HostAllocation{}
-		if err := c.Get(ctx, client.ObjectKey{Name: host}, rec); err != nil {
-			return err
-		}
-		if rec.Spec.LostQuarantineUntil == nil {
-			return nil
-		}
-		if rec.Annotations == nil {
-			rec.Annotations = map[string]string{}
-		}
-		rec.Annotations[runtimev1alpha1.AnnotationQuarantineReleaseReason] = reason
-		rec.Spec.LostQuarantineUntil = nil
-		return c.Update(ctx, rec)
 	})
 }
 

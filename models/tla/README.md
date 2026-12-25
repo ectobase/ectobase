@@ -1230,7 +1230,7 @@ corrected wording.
 
 - One resource (CPU), demand 1 per copy. No NICs (NIC grow, shrink, the
   Attach gate, foreign NIC usage), no sibling exclusion, no entry cap, no
-  `restorePending`, no `lostQuarantineUntil`, no takeBack.
+  `restorePending`, no takeBack.
 - Quarantine is one flag; its reasons are collapsed. Allocation quarantines
   (`MissingRecord`, `MissingReservation`, `EntryMismatch`) arise only out of
   band and are not modelled; the admin's Adopt is not modelled.

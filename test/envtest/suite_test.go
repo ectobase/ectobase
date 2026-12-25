@@ -75,14 +75,12 @@ const goldenName = "cell-a"
 // execution authority, of which consumers leave 3s for skew and margin
 // (cellauthority): it is renewed every quarter, and long enough that a late
 // renewal on a busy machine leaves no gap, in which a migration target
-// refuses its attempt. A host declared Lost binds nothing
-// for lostHostQuarantine after, even once it is back in service.
+// refuses its attempt.
 const (
-	hostLease          = 8 * time.Second
-	hostGrace          = 2 * time.Second
-	cellLease          = 12 * time.Second
-	cellGrace          = 4 * time.Second
-	lostHostQuarantine = 5 * time.Second
+	hostLease = 8 * time.Second
+	hostGrace = 2 * time.Second
+	cellLease = 12 * time.Second
+	cellGrace = 4 * time.Second
 	// A cell's broker reports its health every healthInterval; central
 	// turns HealthReported False once the sequence stood still for
 	// healthDeadline.
@@ -273,11 +271,10 @@ func startGoldenControllerManager() {
 }
 
 // cellConfiguration is every suite cell's CellConfiguration: the default
-// with the suite's host grace period and lost-host quarantine.
+// with the suite's host grace period.
 func cellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 	spec := testenv.DefaultCellConfiguration()
 	spec.HostGracePeriod.Duration = hostGrace
-	spec.LostHostQuarantine.Duration = lostHostQuarantine
 	// Below the grace period, which must exceed it.
 	spec.MaxClockSkew.Duration = 500 * time.Millisecond
 	return spec
@@ -430,8 +427,8 @@ func (h *fakeHost) start() {
 }
 
 // returnToService runs h's computelet again, and waits until its Host takes
-// instances again: its Lease live, a loss declared while the computelet was away
-// taken back by the hostwatch as the host has returned, and its quarantine over.
+// instances again: its Lease live, and a loss declared while the computelet was away
+// taken back by the hostwatch as the host has returned.
 func (h *fakeHost) returnToService() {
 	ctx := context.Background()
 	h.start()
@@ -442,11 +439,6 @@ func (h *fakeHost) returnToService() {
 		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
 		g.Expect(hostLost(g, h)).To(BeFalse())
 	}).WithTimeout(30 * time.Second).Should(Succeed())
-	Eventually(func(g Gomega) {
-		host := &runtimev1alpha1.Host{}
-		g.Expect(h.client.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
-		g.Expect(hosteligibility.Quarantined(host, time.Now(), cellConfiguration())).To(BeFalse())
-	}).WithTimeout(lostHostQuarantine+5*time.Second).Should(Succeed(), "a returned lost host binds nothing until its quarantine ended")
 }
 
 // hostLost reports whether h's Host is Lost.

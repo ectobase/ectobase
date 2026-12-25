@@ -33,8 +33,7 @@ import (
 var hostLossConditions = []string{runtimev1alpha1.ConditionLost, runtimev1alpha1.ConditionDrained}
 
 // controllerManager admits the cell controller manager's writes (spec
-// §5.4, plan B D-B3): a Host's Lost and Drained conditions, lostAt and
-// quarantineUntil, forward only, and the end of its generation (hostLoss); an
+// §5.4, plan B D-B3): a Host's Lost and Drained conditions, and the end of its generation (hostLoss); an
 // instance copy's
 // RecoveryRequested=True/HostLost, an upgrade over any other request for a
 // copy whose Host is gone or Lost, and MigrationRequested with reason Drain
@@ -133,13 +132,9 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 	return fmt.Errorf("the cell controller manager writes no %s", what(a))
 }
 
-// hostLoss: a Host's Lost and Drained conditions, its lostAt and its
-// quarantineUntil (the quarantine end stamped when it was declared Lost),
-// forward only: it may declare a Host Lost (Lost=True, lostAt,
-// quarantineUntil), and clear a Lost that it declared once the host has
-// returned (lostRevalidated), but never move lostAt earlier and never
-// lower or clear quarantineUntil (a later declaration under a shorter
-// quarantine keeps the earlier end, cell-controllers spec §6.3).
+// hostLoss: a Host's Lost and Drained conditions. It may declare a Host
+// Lost, and clear a Lost that it declared once the host has returned
+// (lostRevalidated).
 //
 // It also marks the present generation as ended. That it is the present one, and
 // that no mark goes, holds for every writer (validation).
@@ -157,22 +152,14 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 			return errors.New("the cell controller manager clears only a Lost that it declared (LeaseExpired)")
 		}
 	}
-	if earlier(cur.Status.LostAt, old.Status.LostAt) {
-		return errors.New("the cell controller manager never moves a Host's lostAt earlier, nor clears it")
-	}
-	if earlier(cur.Status.QuarantineUntil, old.Status.QuarantineUntil) {
-		return errors.New("the cell controller manager never shortens a Host's quarantine (quarantineUntil), nor clears it")
-	}
 	want := old.DeepCopy()
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, hostLossConditions...)
-	want.Status.LostAt = cur.Status.LostAt
-	want.Status.QuarantineUntil = cur.Status.QuarantineUntil
 	want.Status.EndedHostGeneration = cur.Status.EndedHostGeneration
-	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions, its lostAt, its quarantineUntil and its endedHostGeneration"); err != nil {
+	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions and its endedHostGeneration"); err != nil {
 		return err
 	}
 	return ownership("the cell controller manager", old, cur,
-		append(fieldallow.ConditionPaths(hostLossConditions...), fieldallow.Path("status", "lostAt"), fieldallow.Path("status", "quarantineUntil"), endedPath))
+		append(fieldallow.ConditionPaths(hostLossConditions...), endedPath))
 }
 
 // endedPath is, on a Host, the mark that a generation is over, and on an instance the
@@ -214,10 +201,6 @@ func (p *Plugin) endAnswer(ctx context.Context, old, cur *runtimeapi.MachineInst
 
 // earlier reports whether cur moves a stamped time back: cleared, or before
 // old.
-func earlier(cur, old *metav1.Time) bool {
-	return old != nil && (cur == nil || cur.Before(old))
-}
-
 // instanceRequests: RecoveryRequested=True/HostLost and MigrationRequested
 // with reason Drain. A RecoveryRequested write is a monotonic upgrade to
 // True/HostLost: it may replace a request of any other reason or status

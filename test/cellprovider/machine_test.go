@@ -97,7 +97,6 @@ func (s *site) lose(h *runtimev1alpha1.Host) {
 	lease.Annotations = map[string]string{runtimev1alpha1.AnnotationLost: hostlease.Marker(*lease.Spec.HolderIdentity, lease.ResourceVersion)}
 	Expect(s.manager.Update(ctx, lease, client.FieldOwner("ectobase-hostwatch"))).To(Succeed())
 	writeStatus(s, s.manager, h, func(h *runtimev1alpha1.Host) {
-		h.Status.LostAt, h.Status.QuarantineUntil = ptr.To(metav1.Now()), ptr.To(metav1.NewTime(time.Now().Add(3*time.Hour)))
 		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonLeaseExpired})
 	})
 }

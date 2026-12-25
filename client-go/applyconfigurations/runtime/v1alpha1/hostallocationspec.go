@@ -6,7 +6,6 @@
 package v1alpha1
 
 import (
-	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	types "k8s.io/apimachinery/pkg/types"
 )
 
@@ -23,9 +22,6 @@ type HostAllocationSpecApplyConfiguration struct {
 	// Quarantine, when set, keeps the record from admitting reservations,
 	// NIC grows and binds.
 	Quarantine *AllocationQuarantineApplyConfiguration `json:"quarantine,omitempty"`
-	// LostQuarantineUntil is the lost-host quarantine of the name, carried
-	// across incarnations; never lowered but by a cell admin's release.
-	LostQuarantineUntil *v1.Time `json:"lostQuarantineUntil,omitempty"`
 	// RestorePending is the restore barrier, independent of the
 	// quarantine: set by the restore procedure, cleared only by a cell
 	// admin.
@@ -69,14 +65,6 @@ func (b *HostAllocationSpecApplyConfiguration) WithCapacity(value *AllocationCap
 // If called multiple times, the Quarantine field is set to the value of the last call.
 func (b *HostAllocationSpecApplyConfiguration) WithQuarantine(value *AllocationQuarantineApplyConfiguration) *HostAllocationSpecApplyConfiguration {
 	b.Quarantine = value
-	return b
-}
-
-// WithLostQuarantineUntil sets the LostQuarantineUntil field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the LostQuarantineUntil field is set to the value of the last call.
-func (b *HostAllocationSpecApplyConfiguration) WithLostQuarantineUntil(value v1.Time) *HostAllocationSpecApplyConfiguration {
-	b.LostQuarantineUntil = &value
 	return b
 }
 

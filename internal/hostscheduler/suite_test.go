@@ -37,10 +37,6 @@ import (
 // for specs that drive a scheduler of their own.
 const hiddenLeases = "hidden-leases"
 
-// lostHostQuarantine is the host scheduler's lost-host quarantine, short
-// enough that a spec sees a quarantined host bound again.
-const lostHostQuarantine = 4 * time.Second
-
 var pool client.Client
 
 // cellEnv is the suite's cell: its hosts' identities hold copies (Hold).
@@ -115,7 +111,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		Cache:                  testenv.LeaseCache(runtimev1alpha1.DefaultHostLeaseNamespace, runtimev1alpha1.DefaultElectionNamespace)})
 	Expect(err).NotTo(HaveOccurred())
 	late.Reader = mgr.GetAPIReader()
-	testenv.SetCellConfiguration(ctx, pool, suiteConfiguration())
+	testenv.SetCellConfiguration(ctx, pool, testenv.DefaultCellConfiguration())
 	Expect(hostscheduler.Assemble(mgr, hostscheduler.Options{
 		LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
 		APIReader:      late,
@@ -149,14 +145,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}).Should(Succeed())
 	Expect(pool.Delete(ctx, probe)).To(Succeed())
 })
-
-// suiteConfiguration is the suite's CellConfiguration: the default with
-// the quarantine lostHostQuarantine.
-func suiteConfiguration() runtimev1alpha1.CellConfigurationSpec {
-	cfg := testenv.DefaultCellConfiguration()
-	cfg.LostHostQuarantine.Duration = lostHostQuarantine
-	return cfg
-}
 
 // late runs a function right after the host scheduler's next uncached read
 // at a point (afterGrants, afterInstance) in a namespace, before the

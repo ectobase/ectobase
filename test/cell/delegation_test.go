@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -422,8 +421,7 @@ var _ = Describe("a delegated Machine in its cell (M5 contracts, sections 5 to 7
 		By("once it is")
 		Expect(markLost(ctx, d.manager, expireLease(ctx, h))).To(Succeed())
 		Expect(d.manager.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().
-			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired)).
-			WithLostAt(metav1.Now()).WithQuarantineUntil(metav1.NewTime(time.Now().Add(3*time.Hour)))),
+			WithConditions(cond(runtimev1alpha1.ConditionLost, metav1.ConditionTrue, runtimev1alpha1.ReasonLeaseExpired))),
 			client.FieldOwner("ectobase-hostwatch"), client.ForceOwnership)).To(Succeed())
 		refused(d.manager.Create(ctx, d.fence(ctx, 1)), "spec.hostAddresses")
 		refused(d.manager.Create(ctx, d.fence(ctx, 1, "10.9.0.1", "10.9.0.2", "10.9.0.3")), "spec.hostAddresses")

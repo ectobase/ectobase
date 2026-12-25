@@ -70,11 +70,6 @@ var _ = Describe("the hypervisor boundary on two cell-apiservers (a B7.5 gate)",
 		uid := register(ctx, h)
 		Expect(uid).NotTo(Equal(old.UID))
 		// No scheduler runs: retire the old incarnation's record as it would.
-		// (An earlier incarnation's bindings gave it a lost-host quarantine:
-		// released as the operator does, who fenced that incarnation.)
-		if err := adm.Get(ctx, client.ObjectKey{Name: h}, &runtimev1alpha1.HostAllocation{}); err == nil {
-			Expect(testenv.ReleaseLostQuarantine(ctx, adm, h, "the earlier incarnation is fenced")).To(Succeed())
-		}
 		Expect(testenv.RetireRecord(ctx, adm, h)).To(Succeed())
 		return uid
 	}

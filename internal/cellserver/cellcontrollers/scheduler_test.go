@@ -257,7 +257,7 @@ func TestSchedulerAllocation(t *testing.T) {
 		{"delete a record", del(scheduler, record()), true},
 		{"a record's label", update(scheduler, "", with(record(), func(r *runtimeapi.HostAllocation) { r.Labels = map[string]string{"x": "y"} }), record()), false},
 		{"a record's annotation", update(scheduler, "", with(record(), func(r *runtimeapi.HostAllocation) {
-			r.Annotations = map[string]string{runtimev1alpha1.AnnotationQuarantineReleaseReason: "mine"}
+			r.Annotations = map[string]string{"x": "y"}
 		}), record()), false},
 		{"a record's finalizer", update(scheduler, "", with(record(), func(r *runtimeapi.HostAllocation) { r.Finalizers = []string{"x/y"} }), record()), false},
 		{"the controller manager writes a record", update(controllerManager, "", with(record(), quarantine), record()), false},

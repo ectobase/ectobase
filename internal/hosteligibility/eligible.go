@@ -9,7 +9,6 @@ package hosteligibility
 
 import (
 	"slices"
-	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -22,9 +21,8 @@ import (
 // Eligible reports whether h may take new work at now: it is InService and
 // Ready. A Ready condition never compensates for an expired Lease: the
 // computelet that wrote it may be gone.
-func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, rec *runtimev1alpha1.HostAllocation, renewed func(*coordinationv1.Lease) bool,
-	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
-	return InService(h, lease, rec, renewed, now, cfg) &&
+func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, renewed func(*coordinationv1.Lease) bool) bool {
+	return InService(h, lease, renewed) &&
 		meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady)
 }
 
@@ -33,20 +31,14 @@ func Eligible(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, rec *runtime
 // renewed (renewed, the caller's liveness.Observer.Renewed at the local
 // time: a Lease's renewTime is another process's clock, and a renewTime
 // only found at a start may have been written long ago by a computelet
-// that is gone; a Lease that is missing is not renewed) and h is not Lost,
-// not in its lost-host quarantine and not draining. The Lease counts only
-// when its holder names h's current incarnation (hostlease.Of, cell
-// allocation and fencing design §4.21), and the lost-host quarantine is the
-// later of h's own and the one its allocation record rec carries across
-// incarnations (lostQuarantineUntil); rec may be nil. A host without a
-// generation to work under takes nothing (Reference).
-func InService(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, rec *runtimev1alpha1.HostAllocation, renewed func(*coordinationv1.Lease) bool,
-	now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
+// that is gone; a Lease that is missing is not renewed) and h is neither Lost
+// nor draining. The Lease counts only when its holder names h's current
+// incarnation (hostlease.Of, cell allocation and fencing design §4.21). A
+// host without a generation to work under takes nothing (Reference).
+func InService(h *runtimev1alpha1.Host, lease *coordinationv1.Lease, renewed func(*coordinationv1.Lease) bool) bool {
 	lease = hostlease.Of(h.UID, lease)
 	return lease != nil && renewed(lease) && Reference(h) != nil &&
 		!Lost(h) &&
-		!Quarantined(h, now, cfg) &&
-		(rec == nil || rec.Spec.LostQuarantineUntil == nil || !now.Before(rec.Spec.LostQuarantineUntil.Time)) &&
 		!h.Spec.Drain
 }
 
@@ -103,73 +95,6 @@ func Ended(inst *runtimev1alpha1.MachineInstance, ref runtimev1alpha1.HostRefere
 // returned since.
 func Lost(h *runtimev1alpha1.Host) bool {
 	return meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost)
-}
-
-// Quarantined reports whether h is in quarantine at now: before
-// QuarantineEnd. A host in quarantine binds nothing, even once it has returned
-// and is Ready again: fencing its storage addresses (a lost
-// host's Fence) may have blocklisted them for that long, and unfencing does
-// not lift that.
-func Quarantined(h *runtimev1alpha1.Host, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) bool {
-	end, ok := QuarantineEnd(h, cfg)
-	return ok && now.Before(end)
-}
-
-// QuarantineEnd returns when h's quarantine ends: the later of the end the
-// hostwatch stamped when it declared h Lost (status.quarantineUntil, under
-// the quarantine then in force) and status.lostAt plus cfg's quarantine. A
-// cell admin shortening the quarantine never shortens the protection of a
-// host already in it; lengthening it extends that protection
-// (cell-controllers spec §6.3). ok is false for a host never declared Lost.
-func QuarantineEnd(h *runtimev1alpha1.Host, cfg runtimev1alpha1.CellConfigurationSpec) (time.Time, bool) {
-	var end time.Time
-	if h.Status.LostAt != nil {
-		end = h.Status.LostAt.Add(cfg.LostHostQuarantine.Duration)
-	}
-	if u := h.Status.QuarantineUntil; u != nil && u.After(end) {
-		end = u.Time
-	}
-	return end, h.Status.LostAt != nil || h.Status.QuarantineUntil != nil
-}
-
-// NextQuarantineEnd returns how long after now the first of hosts in
-// quarantine leaves it, so a controller can look again then without any
-// event; 0 when none is in quarantine.
-func NextQuarantineEnd(hosts []runtimev1alpha1.Host, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) time.Duration {
-	var next time.Duration
-	for i := range hosts {
-		if end, ok := QuarantineEnd(&hosts[i], cfg); ok && now.Before(end) {
-			if left := end.Sub(now); next == 0 || left < next {
-				next = left
-			}
-		}
-	}
-	return next
-}
-
-// NextRecordQuarantineEnd returns how long after now the first of records'
-// lost-host quarantines (lostQuarantineUntil, which Eligible honours as
-// its Host's own) ends; 0 when none runs. NextQuarantineEnd sees only the
-// Hosts': a name whose record carries an earlier incarnation's quarantine
-// makes no event when it ends either.
-func NextRecordQuarantineEnd(records map[string]*runtimev1alpha1.HostAllocation, now time.Time) time.Duration {
-	var next time.Duration
-	for _, rec := range records {
-		if u := rec.Spec.LostQuarantineUntil; u != nil && now.Before(u.Time) {
-			if left := u.Sub(now); next == 0 || left < next {
-				next = left
-			}
-		}
-	}
-	return next
-}
-
-// Sooner is the sooner of two waits, 0 being none.
-func Sooner(a, b time.Duration) time.Duration {
-	if a == 0 || (b != 0 && b < a) {
-		return b
-	}
-	return a
 }
 
 // FenceAddresses returns the storage addresses that the Fence of a lost host

@@ -13,8 +13,8 @@ import (
 
 func validCellConfiguration() *CellConfiguration {
 	return &CellConfiguration{ObjectMeta: metav1.ObjectMeta{Name: CellConfigurationName}, Spec: CellConfigurationSpec{
-		LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour}, HostGracePeriod: metav1.Duration{Duration: 2 * time.Minute},
-		MaxClockSkew: metav1.Duration{Duration: 2 * time.Second}, ActivationMargin: metav1.Duration{Duration: 10 * time.Second},
+		HostGracePeriod: metav1.Duration{Duration: 2 * time.Minute},
+		MaxClockSkew:    metav1.Duration{Duration: 2 * time.Second}, ActivationMargin: metav1.Duration{Duration: 10 * time.Second},
 	}}
 }
 
@@ -29,17 +29,13 @@ func TestCellConfigurationValidation(t *testing.T) {
 		t.Fatalf("a skew of exactly 1m and no margin: %v", errs)
 	}
 	for name, spoil := range map[string]func(*CellConfiguration){
-		"not local":           func(c *CellConfiguration) { c.Name = "other" },
-		"no quarantine":       func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = 0 },
-		"negative quarantine": func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = -time.Hour },
-		"no grace":            func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = 0 },
-		"no skew":             func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 0 },
-		"skew over 1m":        func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 61 * time.Second },
-		"negative margin":     func(c *CellConfiguration) { c.Spec.ActivationMargin.Duration = -time.Second },
-		// A loss or quarantine decision compares times of two processes'
-		// clocks (lostAt, quarantineUntil): each must outlast their skew.
-		"quarantine at the skew":     func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = c.Spec.MaxClockSkew.Duration },
-		"quarantine below the skew":  func(c *CellConfiguration) { c.Spec.LostHostQuarantine.Duration = time.Second },
+		"not local":       func(c *CellConfiguration) { c.Name = "other" },
+		"no grace":        func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = 0 },
+		"no skew":         func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 0 },
+		"skew over 1m":    func(c *CellConfiguration) { c.Spec.MaxClockSkew.Duration = 61 * time.Second },
+		"negative margin": func(c *CellConfiguration) { c.Spec.ActivationMargin.Duration = -time.Second },
+		// A loss is decided by another clock than the one that renews the
+		// Lease: the grace period must outlast their skew.
 		"grace at the skew":          func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = c.Spec.MaxClockSkew.Duration },
 		"grace below the skew":       func(c *CellConfiguration) { c.Spec.HostGracePeriod.Duration = time.Second },
 		"a restore of no phase":      func(c *CellConfiguration) { c.Spec.Restore = &CellRestore{StartedAt: metav1.Now()} },

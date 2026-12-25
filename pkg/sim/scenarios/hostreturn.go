@@ -20,7 +20,7 @@ import (
 )
 
 var hostReturn = withLoss("host-return",
-	"A host whose computelet only restarts keeps its VM. A host that nobody hears of for longer loses it to another host, while the old VM still runs and is cut off; back without a reboot, the host ends the old VM, and then takes the same Machine again.",
+	"A host whose computelet only restarts keeps its VM. A host that nobody hears of for longer loses it to another host, while the old VM still runs and is cut off; back without a reboot, the host ends the old VM, and then takes the same Machine again. A VM that no other host takes starts again as soon as its lost host is back.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
@@ -135,7 +135,27 @@ var hostReturn = withLoss("host-return",
 		if err := w.leave(ctx, c, now, h, m); err != nil {
 			return fmt.Errorf("the Machine goes back to the host %s, which it was cut off from:\n%w", h.Name(), err)
 		}
-		return w.holds(ctx, m, "vm", 3)
+		if err := w.holds(ctx, m, "vm", 3); err != nil {
+			return err
+		}
+
+		// Now no other host takes it. The host is lost again, and the VM waits for it.
+		if err := h.Pause(ctx); err != nil {
+			return err
+		}
+		if err := w.await(ctx, "the host "+h.Name()+" is Lost", func() error { return w.lost(ctx, c, h) }, w.in(c, "get host "+h.Name()+" -o yaml")); err != nil {
+			return err
+		}
+		if err := h.Resume(ctx); err != nil {
+			return err
+		}
+		if err := w.runs(ctx, m, 4); err != nil {
+			return fmt.Errorf("only the host %s takes the Machine, and it is back:\n%w", h.Name(), err)
+		}
+		if m.Status.Host != h.Name() {
+			return w.unexpected("the Machine is on "+h.Name()+" again, as the other hosts are drained", errors.New(machineLine(m)), 0)
+		}
+		return w.holds(ctx, m, "vm", 4)
 	}, TwoHosts)
 
 // grantIDs are the names that the grants of m's epoch have at their providers.

@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"slices"
 	"testing"
-	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,8 +19,6 @@ import (
 )
 
 func TestEligible(t *testing.T) {
-	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	cfg := runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour}}
 	lease := &coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("hu/0f6c1e2a-8a3b-4c5d-9e7f-102030405060")}}
 	live := func(*coordinationv1.Lease) bool { return true }
 	dead := func(*coordinationv1.Lease) bool { return false }
@@ -35,149 +32,43 @@ func TestEligible(t *testing.T) {
 		lease *coordinationv1.Lease
 		live  func(*coordinationv1.Lease) bool
 		want  bool
-		rec   *runtimev1alpha1.HostAllocation
 	}{
-		{"live and ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, true, nil},
-		{"no lease", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), nil, live, false, nil},
-		{"expired lease, stale Ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, dead, false, nil},
-		{"not ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionFalse), lease, live, false, nil},
-		{"no Ready condition", &runtimev1alpha1.Host{}, lease, live, false, nil},
-		{"draining", ready(&runtimev1alpha1.Host{Spec: runtimev1alpha1.HostSpec{Drain: true}}, metav1.ConditionTrue), lease, live, false, nil},
+		{"live and ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, true},
+		{"no lease", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), nil, live, false},
+		{"expired lease, stale Ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, dead, false},
+		{"not ready", ready(&runtimev1alpha1.Host{}, metav1.ConditionFalse), lease, live, false},
+		{"no Ready condition", &runtimev1alpha1.Host{}, lease, live, false},
+		{"draining", ready(&runtimev1alpha1.Host{Spec: runtimev1alpha1.HostSpec{Drain: true}}, metav1.ConditionTrue), lease, live, false},
 		{"its generation is over, and it took no other yet", ready(&runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
-			EndedHostGeneration: "x"}}, metav1.ConditionTrue), lease, live, false, nil},
+			EndedHostGeneration: "x"}}, metav1.ConditionTrue), lease, live, false},
 		{"it is under another than the ended one", ready(&runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
-			EndedHostGeneration: "w"}}, metav1.ConditionTrue), lease, live, true, nil},
+			EndedHostGeneration: "w"}}, metav1.ConditionTrue), lease, live, true},
 		{"no generation", ready(&runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
-			HostGeneration: &runtimev1alpha1.HostGeneration{}}}, metav1.ConditionTrue), lease, live, false, nil},
+			HostGeneration: &runtimev1alpha1.HostGeneration{}}}, metav1.ConditionTrue), lease, live, false},
 		{"lost", func() *runtimev1alpha1.Host {
 			h := ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue)
 			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: "x"})
 			return h
-		}(), lease, live, false, nil},
-		{"quarantined", func() *runtimev1alpha1.Host {
+		}(), lease, live, false},
+		{"returned from a loss", func() *runtimev1alpha1.Host {
 			h := ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue)
-			h.Status.LostAt = &metav1.Time{Time: now.Add(-time.Hour)}
+			meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonHostReturned})
 			return h
-		}(), lease, live, false, nil},
-		{"quarantine over", func() *runtimev1alpha1.Host {
-			h := ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue)
-			h.Status.LostAt = &metav1.Time{Time: now.Add(-4 * time.Hour)}
-			return h
-		}(), lease, live, true, nil},
+		}(), lease, live, true},
 		// A Lease is evidence only for the incarnation its holder names
 		// (cell allocation and fencing design §4.21).
 		{"a live Lease of another incarnation", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue),
-			&coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("hu-old/0f6c1e2a-8a3b-4c5d-9e7f-102030405060")}}, live, false, nil},
+			&coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("hu-old/0f6c1e2a-8a3b-4c5d-9e7f-102030405060")}}, live, false},
 		{"a live Lease naming the host only", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue),
-			&coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("h")}}, live, false, nil},
-		// The lost-host quarantine the record carries across incarnations.
-		{"the record's lost-host quarantine", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, false,
-			&runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{LostQuarantineUntil: &metav1.Time{Time: now.Add(time.Minute)}}}},
-		{"the record's lost-host quarantine over", ready(&runtimev1alpha1.Host{}, metav1.ConditionTrue), lease, live, true,
-			&runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{LostQuarantineUntil: &metav1.Time{Time: now}}}},
+			&coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("h")}}, live, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.host.UID = "hu"
 			tc.host.Status.HostGeneration = cmp.Or(tc.host.Status.HostGeneration, &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"})
-			if got := hosteligibility.Eligible(tc.host, tc.lease, tc.rec, tc.live, now, cfg); got != tc.want {
+			if got := hosteligibility.Eligible(tc.host, tc.lease, tc.live); got != tc.want {
 				t.Fatalf("got %v", got)
 			}
 		})
-	}
-}
-
-// TestQuarantined: a host is in quarantine from lostAt for the configured
-// quarantine, and NextQuarantineEnd tells when the first leaves it.
-func TestQuarantined(t *testing.T) {
-	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	cfg := runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: 3 * time.Hour}}
-	lostAt := func(d time.Duration) runtimev1alpha1.Host {
-		return runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{LostAt: &metav1.Time{Time: now.Add(-d)}}}
-	}
-	hosts := []runtimev1alpha1.Host{lostAt(time.Hour), lostAt(2 * time.Hour), lostAt(4 * time.Hour), {}}
-	for i, want := range []bool{true, true, false, false} {
-		if got := hosteligibility.Quarantined(&hosts[i], now, cfg); got != want {
-			t.Errorf("host %d: quarantined %v, want %v", i, got, want)
-		}
-	}
-	if got := hosteligibility.NextQuarantineEnd(hosts, now, cfg); got != time.Hour {
-		t.Fatalf("NextQuarantineEnd = %v, want the hour the second host has left", got)
-	}
-	if got := hosteligibility.NextQuarantineEnd(hosts[2:], now, cfg); got != 0 {
-		t.Fatalf("NextQuarantineEnd with none in quarantine = %v", got)
-	}
-}
-
-// TestQuarantineNeverShortens: a host's quarantine lasts until the later of
-// the end the hostwatch stamped when it declared the host lost
-// (status.quarantineUntil, under the quarantine then in force) and lostAt
-// plus the quarantine now in force. A cell admin shortening the quarantine
-// never shortens the protection of a host already in it (cell-controllers
-// spec §6.3: timing changes never shorten outstanding protection), while
-// lengthening it extends that protection.
-func TestQuarantineNeverShortens(t *testing.T) {
-	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	quarantine := func(d time.Duration) runtimev1alpha1.CellConfigurationSpec {
-		return runtimev1alpha1.CellConfigurationSpec{LostHostQuarantine: metav1.Duration{Duration: d}}
-	}
-	// Declared lost an hour ago under a 3h quarantine: stamped until 2h from now.
-	stamped := runtimev1alpha1.Host{Status: runtimev1alpha1.HostStatus{
-		HostGeneration:  &runtimev1alpha1.HostGeneration{Name: "x", BootID: "boot-1"},
-		LostAt:          &metav1.Time{Time: now.Add(-time.Hour)},
-		QuarantineUntil: &metav1.Time{Time: now.Add(2 * time.Hour)},
-	}}
-	for _, tc := range []struct {
-		name       string
-		at         time.Duration
-		quarantine time.Duration
-		want       bool
-		next       time.Duration
-	}{
-		{"as stamped", 0, 3 * time.Hour, true, 2 * time.Hour},
-		{"shortened to 30m: the stamp still holds", 0, 30 * time.Minute, true, 2 * time.Hour},
-		{"shortened to nothing: the stamp still holds", 0, time.Nanosecond, true, 2 * time.Hour},
-		{"shortened, once the stamp passed", 2 * time.Hour, 30 * time.Minute, false, 0},
-		{"lengthened to 5h: lostAt plus 5h", 0, 5 * time.Hour, true, 4 * time.Hour},
-		{"lengthened, past the stamp", 3 * time.Hour, 5 * time.Hour, true, time.Hour},
-		{"lengthened, past both", 4 * time.Hour, 5 * time.Hour, false, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			at := now.Add(tc.at)
-			if got := hosteligibility.Quarantined(&stamped, at, quarantine(tc.quarantine)); got != tc.want {
-				t.Fatalf("quarantined %v, want %v", got, tc.want)
-			}
-			if got := hosteligibility.NextQuarantineEnd([]runtimev1alpha1.Host{stamped}, at, quarantine(tc.quarantine)); got != tc.next {
-				t.Fatalf("NextQuarantineEnd = %v, want %v", got, tc.next)
-			}
-			ready := stamped.DeepCopy()
-			ready.UID = "hu"
-			meta.SetStatusCondition(&ready.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "x"})
-			live := func(*coordinationv1.Lease) bool { return true }
-			if got := hosteligibility.Eligible(ready, &coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("hu/0f6c1e2a-8a3b-4c5d-9e7f-102030405060")}}, nil, live, at, quarantine(tc.quarantine)); got == tc.want {
-				t.Fatalf("eligible %v while quarantined %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestNextRecordQuarantineEnd: a record's lost-host quarantine ends make
-// a controller look again, as a Host's do; the sooner of two waits wins.
-func TestNextRecordQuarantineEnd(t *testing.T) {
-	now := time.Now()
-	at := func(d time.Duration) *runtimev1alpha1.HostAllocation {
-		return &runtimev1alpha1.HostAllocation{Spec: runtimev1alpha1.HostAllocationSpec{LostQuarantineUntil: &metav1.Time{Time: now.Add(d)}}}
-	}
-	records := map[string]*runtimev1alpha1.HostAllocation{"a": at(time.Hour), "b": at(5 * time.Second), "c": at(-time.Minute), "d": {}}
-	if got := hosteligibility.NextRecordQuarantineEnd(records, now); got != 5*time.Second {
-		t.Errorf("next record quarantine end: %s, want 5s", got)
-	}
-	if got := hosteligibility.NextRecordQuarantineEnd(nil, now); got != 0 {
-		t.Errorf("no records: %s", got)
-	}
-	for _, tc := range []struct{ a, b, want time.Duration }{{0, 0, 0}, {0, 3, 3}, {3, 0, 3}, {2, 3, 2}, {3, 2, 2}} {
-		if got := hosteligibility.Sooner(tc.a, tc.b); got != tc.want {
-			t.Errorf("Sooner(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
-		}
 	}
 }
 

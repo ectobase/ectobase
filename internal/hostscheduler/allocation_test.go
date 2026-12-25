@@ -16,13 +16,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/storage/names"
 	coordinationv1ac "k8s.io/client-go/applyconfigurations/coordination/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostlease"
-	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -132,11 +130,6 @@ var _ = Describe("allocation records", func() {
 		renew(h)
 		report(h, 1, nil)
 		Eventually(quarantine).WithArguments(h.Name).Should(BeEmpty())
-	}
-	setQuarantineUntil := func(h *runtimev1alpha1.Host, until time.Time) {
-		Expect(pool.Get(ctx, client.ObjectKeyFromObject(h), h)).To(Succeed())
-		h.Status.QuarantineUntil = &metav1.Time{Time: until}
-		Expect(pool.Status().Update(ctx, h)).To(Succeed())
 	}
 
 	// newInstance creates an unbound instance of 1 cpu and 1Gi.
@@ -450,39 +443,6 @@ var _ = Describe("allocation records", func() {
 		}).Should(Succeed())
 	})
 
-	It("mirrors the Host's quarantine into the record, and never lowers it", func() {
-		h := newHost("a", "4", "8Gi")
-		Eventually(recordOf(h)).Should(Succeed())
-		until := time.Now().Add(time.Hour).Truncate(time.Second)
-		setQuarantineUntil(h, until)
-		lqu := func() time.Time {
-			if rec := record(h.Name); rec != nil && rec.Spec.LostQuarantineUntil != nil {
-				return rec.Spec.LostQuarantineUntil.Time
-			}
-			return time.Time{}
-		}
-		Eventually(lqu).Should(BeTemporally("==", until))
-		setQuarantineUntil(h, until.Add(-30*time.Minute))
-		Consistently(lqu).WithTimeout(time.Second).Should(BeTemporally("==", until))
-	})
-
-	It("keeps a cell admin's release of the mirrored quarantine, and quarantines the name again for a later loss", func() {
-		h := newHost("a", "4", "8Gi")
-		Eventually(recordOf(h)).Should(Succeed())
-		until := time.Now().Add(time.Hour).Truncate(time.Second)
-		setQuarantineUntil(h, until)
-		lqu := func() *metav1.Time { return record(h.Name).Spec.LostQuarantineUntil }
-		Eventually(lqu).ShouldNot(BeNil())
-		Expect(testenv.ReleaseLostQuarantine(ctx, pool, h.Name, "fenced by the operator")).To(Succeed())
-		Expect(runtimev1alpha1.ReleasedUntil(record(h.Name))).To(HaveField("Time", BeTemporally("==", until)), "the server records the deadline released")
-		// The Host still carries that deadline: the scheduler's resyncs
-		// must not raise it back, on a Host event or else.
-		Expect(pool.Patch(ctx, h, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"poke":"1"}}}`)))).To(Succeed())
-		Consistently(lqu).WithTimeout(2 * time.Second).Should(BeNil())
-		setQuarantineUntil(h, until.Add(time.Minute))
-		Eventually(lqu).Should(HaveField("Time", BeTemporally("==", until.Add(time.Minute))), "a later deadline is a new loss")
-	})
-
 	It("retires the record of a deleted Host: voids its reservations, releases its bindings once released, deletes it, and starts the next incarnation's", func() {
 		h := newHost("a", "4", "8Gi")
 		cleared(h)
@@ -521,57 +481,7 @@ var _ = Describe("allocation records", func() {
 			g.Expect(rec).NotTo(BeNil())
 			g.Expect(rec.Spec.HostUID).To(Equal(again.UID))
 			g.Expect(rec.Spec.Quarantine.Reason).To(Equal(runtimev1alpha1.QuarantineInventoryPending))
-			// An instance is still bound to the old incarnation: the
-			// name's lost-host quarantine is the cell's from now.
-			g.Expect(rec.Spec.LostQuarantineUntil).NotTo(BeNil())
 		}).Should(Succeed())
-	})
-
-	It("keeps a retired record while its lost-host quarantine runs, and only then starts the next incarnation's", func() {
-		h := newHost("a", "4", "8Gi")
-		Eventually(recordOf(h)).Should(Succeed())
-		until := time.Now().Add(4 * time.Second)
-		setQuarantineUntil(h, until)
-		Eventually(func() *metav1.Time { return record(h.Name).Spec.LostQuarantineUntil }).ShouldNot(BeNil())
-		Expect(pool.Delete(ctx, h)).To(Succeed())
-		again := newHost("a", "2", "2Gi")
-		Consistently(func() types.UID { return record(h.Name).Spec.HostUID }).WithTimeout(2 * time.Second).Should(Equal(h.UID))
-		Eventually(func(g Gomega) {
-			rec := record(h.Name)
-			g.Expect(rec).NotTo(BeNil())
-			g.Expect(rec.Spec.HostUID).To(Equal(again.UID))
-		}).WithTimeout(15 * time.Second).Should(Succeed())
-		Expect(time.Now()).To(BeTemporally(">=", until))
-	})
-
-	It("gives a retired record whose quarantine it cannot establish, and whose incarnation was active, a full quarantine", func() {
-		h := newHost("a", "4", "8Gi")
-		cleared(h)
-		held := newInstance("held")
-		reserve(h.Name, held)
-		Expect(testenv.Bind(ctx, pool, held, h.Name)).To(Succeed())
-		Expect(cellEnv.Hold(ctx, pool, testenv.Scheme(), held)).To(Succeed())
-		Expect(pool.Delete(ctx, h)).To(Succeed())
-		// The suite's scheduler saw the deletion; a scheduler that did not
-		// (one started after it) cannot establish the old quarantine. It
-		// runs here as the cell admin, outside any manager.
-		Eventually(entries).WithArguments(h.Name).Should(Equal([]runtimev1alpha1.AllocationState{runtimev1alpha1.AllocationBound}))
-		Expect(record(h.Name).Spec.LostQuarantineUntil).To(BeNil(), "the Host had no quarantine of its own")
-		fresh := &hostscheduler.AllocationReconciler{Client: pool, APIReader: pool, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
-			Config: func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) { return suiteConfiguration(), nil }}
-		start := time.Now()
-		_, err := fresh.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: h.Name}})
-		Expect(err).NotTo(HaveOccurred())
-		lqu := record(h.Name).Spec.LostQuarantineUntil
-		Expect(lqu).NotTo(BeNil())
-		Expect(lqu.Time).To(BeTemporally("~", start.Add(lostHostQuarantine), 2*time.Second))
-
-		// Released, the record goes once that quarantine is over.
-		Expect(pool.Get(ctx, client.ObjectKeyFromObject(held), held)).To(Succeed())
-		held.Finalizers = nil
-		Expect(pool.Update(ctx, held)).To(Succeed())
-		Consistently(record).WithArguments(h.Name).WithTimeout(time.Until(lqu.Time) - time.Second).ShouldNot(BeNil())
-		Eventually(record).WithArguments(h.Name).Should(BeNil())
 	})
 
 	It("never creates a record for a Host that is gone", func() {

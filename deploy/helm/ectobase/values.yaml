@@ -100,9 +100,8 @@ broker:
   image: ectobase-broker
   # The flags of ectobase-broker, by name, with its defaults
   # (--central-kubeconfig, --cell-kubeconfig and --cell come from the cell).
-  # The election Lease is in the cell. The host grace period and the
-  # lost-host quarantine are the cell's CellConfiguration, which its
-  # installer creates.
+  # The election Lease is in the cell. The host grace period is in the
+  # cell's CellConfiguration, which its installer creates.
   flags:
     cell-api-burst: 100
     cell-api-qps: 50

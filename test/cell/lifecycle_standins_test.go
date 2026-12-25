@@ -211,9 +211,6 @@ func (l *lab) setLost(ctx context.Context, h *labHost, lost metav1.ConditionStat
 	}
 	Expect(l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj)).To(Succeed())
 	meta.SetStatusCondition(&obj.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLost, Status: lost, Reason: runtimev1alpha1.ReasonLeaseExpired})
-	if lost == metav1.ConditionTrue {
-		obj.Status.LostAt, obj.Status.QuarantineUntil = &metav1.Time{Time: time.Now()}, &metav1.Time{Time: time.Now().Add(3 * time.Hour)}
-	}
 	Expect(l.admin.Status().Update(ctx, obj)).To(Succeed())
 }
 
