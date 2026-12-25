@@ -22,8 +22,8 @@ import (
 const ctlUsage = `ectobase-sim ctl --dir DIR breaks parts of the environment that runs in DIR, and
 repairs them:
 
-  host kill|start|pause|resume|reboot HOST
-  cell cut|join CELL
+  host kill|start|pause|resume|reboot|stall HOST
+  cell cut|join|stall CELL
   central stop|start
   provider stop|start NETWORKPLUGIN|VOLUMEPOOL
 
@@ -78,14 +78,14 @@ func action(env *sim.Env, args []string) (func(context.Context) error, error) {
 	case "cell":
 		for _, c := range env.Cells() {
 			if c.Name() == name {
-				verbs = map[string]func(context.Context) error{"cut": c.Disconnect, "join": c.Connect}
+				verbs = map[string]func(context.Context) error{"cut": c.Disconnect, "join": c.Connect, "stall": c.Stall}
 			}
 		}
 	case "host":
 		for _, c := range env.Cells() {
 			for _, h := range c.Hosts() {
 				if h.Name() == name {
-					verbs = map[string]func(context.Context) error{"kill": h.Kill, "start": h.Start, "pause": h.Pause, "resume": h.Resume, "reboot": h.Reboot}
+					verbs = map[string]func(context.Context) error{"kill": h.Kill, "start": h.Start, "pause": h.Pause, "resume": h.Resume, "reboot": h.Reboot, "stall": h.Stall}
 				}
 			}
 		}

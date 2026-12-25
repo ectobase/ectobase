@@ -164,6 +164,7 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	bc.CentralConfig = b.keepPrincipal(ctx, name, bc.CredentialToken, link)
 	succeed(writeKubeconfig(bc.CentralConfig, name, wire.PrincipalKubeconfig(b.Dir, name)))
 	bc.CentralConfig.Wrap(link.Wrap)
+	bc.CentralConfig.Dial = link.Dial
 	if b.fast() {
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration, spec.LostHostQuarantine.Duration = 2*time.Second, 5*time.Second

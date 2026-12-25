@@ -64,6 +64,8 @@ const (
 	// HostFencing: the provider of the network can cut off a lost host, or
 	// the class of the network does not ask for it (hostFencing).
 	HostFencing Need = "host-fencing"
+	// DefaultTimings: the environment has the timings of the deployed binaries.
+	DefaultTimings Need = "default-timings"
 )
 
 // Fixture makes what the Machines of a scenario need of the providers under
@@ -130,6 +132,8 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 	// LeftOut are steps that a scenario did without, and why.
 	LeftOut []string `json:"leftOut,omitempty"`
+	// Notes are what a scenario measured.
+	Notes []string `json:"notes,omitempty"`
 	// Blocks are those that providers keep since a scenario with a Loss, though
 	// everything of it is deleted and the host or cell is back.
 	Blocks  []string `json:"blocks,omitempty"`
@@ -140,7 +144,7 @@ type Result struct {
 
 // All are the scenarios, in the order in which they run.
 func All() []Scenario {
-	return []Scenario{placement, lifecycle, change, drain, betweenCells, noRoom, lastPlace, cellDrain, cellLive, cellFull, deletion, isolation, providerIndependence, vmEnds, hostLoss, targetLost, placeLost, hostReturn, hostReboot, centralDisconnection, cellLoss, cleanup}
+	return []Scenario{placement, lifecycle, change, drain, betweenCells, noRoom, lastPlace, cellDrain, cellLive, cellFull, deletion, isolation, providerIndependence, vmEnds, hostLoss, targetLost, placeLost, hostReturn, hostReboot, centralDisconnection, cellLoss, silentConnection, cleanup}
 }
 
 // Selected are the scenarios to run. It is an error if the options name
@@ -194,7 +198,7 @@ func (s Scenario) check(ctx context.Context, env *sim.Env, f Fixture) Result {
 		err = s.Run(context.WithValue(ctx, leftOutKey{}, out), env, f)
 	}
 	r.Seconds = time.Since(start).Round(10 * time.Millisecond).Seconds()
-	r.LeftOut, r.Blocks = out.steps, out.blocks
+	r.LeftOut, r.Notes, r.Blocks = out.steps, out.notes, out.blocks
 	if err == nil {
 		return r
 	}
@@ -218,12 +222,16 @@ type unmet struct {
 
 func (u *unmet) Error() string { return fmt.Sprintf("it needs %s: %s", u.need, u.why) }
 
-// unmet checks the needs that the size of env decides. The others show when
+// unmet checks the needs that env decides. The others show when
 // the scenario has its classes.
 func (s Scenario) unmet(env *sim.Env) error {
 	cells := env.Cells()
 	for _, n := range s.Needs {
 		switch n {
+		case DefaultTimings:
+			if env.Timings() != sim.DefaultTimings {
+				return &unmet{n, Skipped, "the environment has others"}
+			}
 		case TwoCells:
 			if len(cells) < 2 {
 				return &unmet{n, Skipped, "the environment has one cell"}
@@ -338,11 +346,11 @@ func (r Report) MarshalJSON() ([]byte, error) {
 	}{r.OK(), counts, fields(r)})
 }
 
-// leftOut collects a scenario's Result.LeftOut and Result.Blocks. It travels in the context,
+// leftOut collects a scenario's Result.LeftOut, Notes and Blocks. It travels in the context,
 // because a scenario returns only an error.
 type leftOut struct {
-	mu            sync.Mutex
-	steps, blocks []string
+	mu                   sync.Mutex
+	steps, notes, blocks []string
 }
 
 type leftOutKey struct{}
@@ -352,6 +360,14 @@ func leaveOut(ctx context.Context, format string, args ...any) {
 		out.mu.Lock()
 		defer out.mu.Unlock()
 		out.steps = append(out.steps, fmt.Sprintf(format, args...))
+	}
+}
+
+func note(ctx context.Context, format string, args ...any) {
+	if out, ok := ctx.Value(leftOutKey{}).(*leftOut); ok {
+		out.mu.Lock()
+		defer out.mu.Unlock()
+		out.notes = append(out.notes, fmt.Sprintf(format, args...))
 	}
 }
 

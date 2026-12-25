@@ -117,7 +117,7 @@ func run(ctx context.Context, end context.CancelCauseFunc, c wire.Config, log lo
 	b := &builder{Config: c, program: program, log: log, env: parts}
 	cells, err := b.build(ctx)
 	if err == nil {
-		err = parts.operate(ctx, c, wire.Status{Cells: cells}, ready)
+		err = parts.operate(ctx, c, wire.Status{Cells: cells, Timings: c.Timings}, ready)
 	}
 	// What ended the environment says more than the step it interrupted.
 	if cause := context.Cause(ctx); cause != nil {

@@ -65,7 +65,6 @@ func run(args []string) int {
 func up(args []string) int {
 	fs := pflag.NewFlagSet("ectobase-sim up", pflag.ContinueOnError)
 	options := environmentFlags(fs)
-	timings := fs.String("timings", "fast", `"fast" loses a silent host after seconds; "default" has the timings of the deployed binaries.`)
 	if done, code := parse(fs, args); done {
 		return code
 	}
@@ -75,13 +74,6 @@ func up(args []string) int {
 	o, err := options()
 	if err != nil {
 		return fail(2, err)
-	}
-	switch *timings {
-	case "fast":
-	case "default":
-		o.Timings = sim.DefaultTimings
-	default:
-		return fail(2, fmt.Errorf(`--timings must be "fast" or "default", not %q`, *timings))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -127,7 +119,15 @@ func environmentFlags(fs *pflag.FlagSet) func() (sim.Options, error) {
 	fs.StringVar(&o.Dir, "dir", "", "The environment's directory, kept with its log when it ends. A temporary one if empty.")
 	fs.StringVar(&o.KubernetesBinaries, "kubernetes-binaries", "", "A directory with etcd, kube-apiserver and kube-controller-manager ($ECTOBASE_SIM_KUBERNETES_BINARIES if empty).")
 	fs.DurationVar(&o.StartTimeout, "start-timeout", 0, "The limit for the start (3m if 0).")
+	timings := fs.String("timings", "fast", `"fast" loses a silent host after seconds; "default" has the timings of the deployed binaries.`)
 	return func() (sim.Options, error) {
+		switch *timings {
+		case "fast":
+		case "default":
+			o.Timings = sim.DefaultTimings
+		default:
+			return o, fmt.Errorf(`--timings must be "fast" or "default", not %q`, *timings)
+		}
 		var err error
 		o.Binary, err = os.Executable()
 		return o, err

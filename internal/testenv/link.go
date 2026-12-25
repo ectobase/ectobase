@@ -7,8 +7,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"os"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // ErrCut is the error of every request over a Link that is cut.
@@ -17,11 +21,14 @@ var ErrCut = errors.New("testenv: the connection is cut")
 // Link is a connection that can be cut and joined again: the transport
 // wrapper Wrap of every client that uses it. Unlike Process.Pause, a cut
 // also ends what is under way, a watch included. The zero value is joined.
+// Its Dial is for another fault, Stall.
 type Link struct {
 	mu sync.Mutex
 	// up ends when the link is cut.
 	up  context.Context
 	cut context.CancelFunc
+	// conns are the open connections of Dial.
+	conns map[*linkConn]struct{}
 }
 
 // state is l.up, made at the first use. The caller holds l.mu.
@@ -95,4 +102,76 @@ func (b *linkBody) Read(p []byte) (int, error) {
 func (b *linkBody) Close() error {
 	defer b.end()
 	return b.ReadCloser.Close()
+}
+
+// Dial is a rest.Config's Dial, for the clients whose connections Stall is to reach.
+func (l *Link) Dial(ctx context.Context, network, address string) (net.Conn, error) {
+	// As client-go dials without one.
+	c, err := (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	s := &linkConn{Conn: c, link: l, closed: make(chan struct{})}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conns == nil {
+		l.conns = map[*linkConn]struct{}{}
+	}
+	l.conns[s] = struct{}{}
+	return s, nil
+}
+
+// Stall makes the connections that there are dead without closing them, as when a machine
+// between their ends dies: they take what is written, and nothing comes back. New ones
+// work. It returns how many it reached.
+func (l *Link) Stall() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for c := range l.conns {
+		c.dead.Store(true)
+	}
+	return len(l.conns)
+}
+
+// linkConn is a connection that Stall can reach.
+type linkConn struct {
+	net.Conn
+	link   *Link
+	dead   atomic.Bool
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *linkConn) Read(p []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(p)
+		if !c.dead.Load() {
+			return n, err
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return 0, err
+		}
+		if err != nil {
+			// The other end closed it, and nobody hears of that.
+			<-c.closed
+			return 0, net.ErrClosed
+		}
+	}
+}
+
+func (c *linkConn) Write(p []byte) (int, error) {
+	if c.dead.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *linkConn) Close() error {
+	c.once.Do(func() {
+		close(c.closed)
+		c.link.mu.Lock()
+		defer c.link.mu.Unlock()
+		delete(c.link.conns, c)
+	})
+	return c.Conn.Close()
 }

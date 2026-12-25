@@ -92,6 +92,8 @@ type Status struct {
 	// External: the part is not simulated, so it has no faults.
 	External bool   `json:",omitempty"`
 	Cells    []Cell `json:",omitempty"`
+	// Timings are the environment's (Config.Timings).
+	Timings string `json:",omitempty"`
 	// Runs answers HostRuns.
 	Runs []Run `json:",omitempty"`
 	// Devices answers HostDevices.
@@ -211,11 +213,13 @@ const (
 	HostLoseAnswers = "host lose-answers"
 	HostCrashAt     = "host crash-at"
 	HostIgnoreStops = "host ignore-stops"
+	HostStall       = "host stall"
 	HostRuns        = "host runs"
 	HostDevices     = "host devices"
 	HostEndMachine  = "host end-machine"
 	CellCut         = "cell cut"
 	CellJoin        = "cell join"
+	CellStall       = "cell stall"
 	CentralStop     = "central stop"
 	CentralStart    = "central start"
 	ProviderStop    = "provider stop"

@@ -226,13 +226,16 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 	case wire.CentralStart:
 		return e.central.start, nil
 
-	case wire.CellCut, wire.CellJoin:
+	case wire.CellCut, wire.CellJoin, wire.CellStall:
 		link, ok := e.links[r.Name]
 		if !ok {
 			return nil, fmt.Errorf("no cell %q", r.Name)
 		}
-		if r.Do == wire.CellCut {
+		switch r.Do {
+		case wire.CellCut:
 			return link.Cut, nil
+		case wire.CellStall:
+			return func() { e.stall(r.Name, link) }, nil
 		}
 		return link.Join, nil
 
@@ -283,6 +286,8 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 		return nil, fmt.Errorf("the host %q does not run", r.Name)
 	}
 	switch r.Do {
+	case wire.HostStall:
+		return func() { e.stall(r.Name, h.link) }, nil
 	case wire.HostPause:
 		return func() { h.run.pause(true) }, nil
 	case wire.HostResume:
@@ -295,6 +300,11 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 		return func() { h.run.crashAt(point) }, nil
 	}
 	return nil, fmt.Errorf("unknown request %q", r.Do)
+}
+
+// stall is no silence of who: that is still to be heard.
+func (e *environment) stall(who string, link *testenv.Link) {
+	e.log.Info("connections go silent", "of", who, "connections", link.Stall())
 }
 
 // awaitCrash waits until the host's computelet reached the point where it is

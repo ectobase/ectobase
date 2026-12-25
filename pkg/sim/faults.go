@@ -62,6 +62,11 @@ func (h *Host) Pause(ctx context.Context) error { return h.ask(ctx, wire.HostPau
 // Resume sends the requests that Pause held.
 func (h *Host) Resume(ctx context.Context) error { return h.ask(ctx, wire.HostResume) }
 
+// Stall makes the connections of the computelet to the cell dead without closing them, as
+// when a machine between the two dies: what goes in is lost, and nothing comes out. New
+// connections work, so there is nothing to undo: the computelet has to notice.
+func (h *Host) Stall(ctx context.Context) error { return h.ask(ctx, wire.HostStall) }
+
 // Reboot is Kill and Start of a host that rebooted in between: of what was
 // on it, only the computelet's journal is left.
 func (h *Host) Reboot(ctx context.Context) error { return h.ask(ctx, wire.HostReboot) }
@@ -154,6 +159,11 @@ func (c *Cell) Disconnect(ctx context.Context) error {
 // Connect undoes Disconnect.
 func (c *Cell) Connect(ctx context.Context) error {
 	return c.env.ask(ctx, wire.Request{Do: wire.CellJoin, Name: c.name})
+}
+
+// Stall makes the connections of the cell's broker to central dead, as Host.Stall does.
+func (c *Cell) Stall(ctx context.Context) error {
+	return c.env.ask(ctx, wire.Request{Do: wire.CellStall, Name: c.name})
 }
 
 // Stop stops central's API servers and controllers. What central stored

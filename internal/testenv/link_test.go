@@ -4,11 +4,13 @@
 package testenv
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // TestLink: a cut fails new requests, one that waits for its answer, and one
@@ -69,4 +71,44 @@ func TestLink(t *testing.T) {
 		t.Error(err)
 	}
 	_ = resp.Body.Close()
+}
+
+// TestLinkStall: a request over a stalled connection gets no answer and no error, and one
+// over a new connection works.
+func TestLinkStall(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	l := &Link{}
+	transport := &http.Transport{DialContext: l.Dial}
+	defer transport.CloseIdleConnections()
+	c := &http.Client{Transport: transport}
+	get := func(limit time.Duration) error {
+		ctx, cancel := context.WithTimeout(t.Context(), limit)
+		defer cancel()
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := c.Do(r)
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	}
+	if err := get(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if n := l.Stall(); n != 1 {
+		t.Fatalf("it reached %d connections", n)
+	}
+	if err := get(200 * time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("over the stalled connection: %v", err)
+	}
+	// The client closed it with the request.
+	if err := get(time.Minute); err != nil {
+		t.Errorf("over a new connection: %v", err)
+	}
+	if n := l.Stall(); n != 1 {
+		t.Errorf("%d connections are left", n)
+	}
 }

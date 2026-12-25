@@ -45,6 +45,8 @@ type host struct {
 	runs        *runs
 	stopServers []func()
 	run         *computeletRun
+	// link has the computelet's connections to the cell.
+	link *testenv.Link
 }
 
 func (b *builder) startHost(c *simulatedCell, name, address string) *host {
@@ -58,7 +60,9 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	config := c.env.HostConfig(name, net.ParseIP(address))
 	succeed(writeKubeconfig(config, name, wire.HostKubeconfig(b.Dir, name)))
 
-	h := &host{name: name, cell: c.client, socketDir: b.SocketDir, migrations: b.migrations,
+	link := &testenv.Link{}
+	config.Dial = link.Dial
+	h := &host{name: name, link: link, cell: c.client, socketDir: b.SocketDir, migrations: b.migrations,
 		network: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(),
 		options: computelet.Options{
 			HostName:         name,

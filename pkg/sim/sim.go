@@ -124,6 +124,7 @@ type Env struct {
 	temporary []string
 	central   *Central
 	cells     []*Cell
+	timings   Timings
 
 	cmd    *exec.Cmd
 	answer *json.Decoder
@@ -488,7 +489,7 @@ func (e *Env) connect(s wire.Status) error {
 	if err != nil {
 		return err
 	}
-	e.central = &Central{env: e, config: config}
+	e.central, e.timings = &Central{env: e, config: config}, Timings(s.Timings)
 	for _, c := range s.Cells {
 		config, err := load(wire.CellKubeconfig(e.dir, c.Name))
 		if err != nil {
@@ -542,6 +543,9 @@ func (e *Env) Central() *Central { return e.central }
 
 // Cells are the environment's cells.
 func (e *Env) Cells() []*Cell { return slices.Clone(e.cells) }
+
+// Timings are those that the environment was started with.
+func (e *Env) Timings() Timings { return e.timings }
 
 // Config reaches central as its administrator.
 func (c *Central) Config() *rest.Config { return rest.CopyConfig(c.config) }
