@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -82,7 +81,7 @@ var ephemeralDisk = scenario("ephemeral-disk",
 			return err
 		}
 		return w.noDisk(ctx, next)
-	}, Delegation)
+	})
 
 var ephemeralDiskMoves = scenario("ephemeral-disk-moves",
 	"A VM with a local ephemeral disk does not move live: an operator who asks for that is told why, and the VM runs on. When its host is drained, it moves offline, is stopped only once its new place is held, and has a new disk there. The old one is gone.",
@@ -136,7 +135,7 @@ var ephemeralDiskMoves = scenario("ephemeral-disk-moves",
 			return err
 		}
 		return w.leftEmpty(ctx, c, first.host)
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
 var ephemeralDiskNoRoom = scenario("ephemeral-disk-no-room",
 	"The host that the cell chooses for a VM has no room for the VM's local ephemeral disk, which the cell cannot know. The host gives the VM back to its cell with all that it had for it, and the VM runs on the next one, at the same epoch. Once there is room, the host takes VMs again.",
@@ -193,7 +192,7 @@ var ephemeralDiskNoRoom = scenario("ephemeral-disk-no-room",
 			return w.unexpected("the host "+full.Name()+" takes the VM third, as it has room again", errors.New(third.String()), 0, w.in(c, "get hosts,hostallocations -o yaml"))
 		}
 		return nil
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
 var ephemeralDiskCellFull = scenario("ephemeral-disk-cell-full",
 	"No host of a cell has room for a VM's local ephemeral disk, which neither the cell nor central can know. Every host refuses the disk, so the cell gives the VM back to central, and it starts in another cell, without a Fence. Nothing of it stays behind.",
@@ -238,7 +237,7 @@ var ephemeralDiskCellFull = scenario("ephemeral-disk-cell-full",
 			return err
 		}
 		return w.fencedNothing(ctx)
-	}, TwoCells, Delegation)
+	}, TwoCells)
 
 var ephemeralDiskHostLost = withLoss("ephemeral-disk-host-lost",
 	"The host of a VM with a local ephemeral disk is lost, and its disk with it. The VM runs on another host with a new disk, though nobody can say what became of the old one: that is on the lost host only, and goes when the host is back.",
@@ -271,7 +270,7 @@ var ephemeralDiskHostLost = withLoss("ephemeral-disk-host-lost",
 			return fmt.Errorf("the host %s is back:\n%w", first.host.Name(), err)
 		}
 		return w.keepsDisk(ctx, m, next)
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
 var ephemeralDiskCellLost = withLoss("ephemeral-disk-cell-lost",
 	"The cell of a VM with a local ephemeral disk is lost, and an operator confirms that nothing of it runs. The VM runs in another cell with a new disk. The old one goes when the lost cell is back.",
@@ -305,7 +304,7 @@ var ephemeralDiskCellLost = withLoss("ephemeral-disk-cell-lost",
 			return fmt.Errorf("the cell %s is back:\n%w", c.Name(), err)
 		}
 		return w.keepsDisk(ctx, m, next)
-	}, TwoCells, Delegation)
+	}, TwoCells)
 
 // ephemeralRun is a VM that runs, and its local ephemeral disk.
 type ephemeralRun struct {
@@ -320,8 +319,8 @@ func (r ephemeralRun) String() string {
 	return fmt.Sprintf("%s on %s with the disk %s", r.instance, r.host.Name(), r.disk.Path)
 }
 
-// ephemeral starts a Machine in the cell c, which moves and recovers it by itself, with a
-// local ephemeral disk as its only one. It waits until the VM runs.
+// ephemeral starts a Machine in the cell c with a local ephemeral disk as its only one. It
+// waits until the VM runs.
 func (w *world) ephemeral(ctx context.Context, name string, c *cell) (*computev1alpha1.Machine, ephemeralRun, error) {
 	m, err := w.createEphemeral(ctx, name, c)
 	if err != nil {
@@ -333,20 +332,13 @@ func (w *world) ephemeral(ctx context.Context, name string, c *cell) (*computev1
 
 // createEphemeral is ephemeral without the wait.
 func (w *world) createEphemeral(ctx context.Context, name string, c *cell) (*computev1alpha1.Machine, error) {
-	if err := w.delegation(ctx); err != nil {
+	class, err := w.class(ctx, name, smallVM)
+	if err != nil {
 		return nil, err
 	}
-	class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
-		Spec: computev1alpha1.MachineClassSpec{Resources: smallVM, Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}}
-	if err := w.central.Create(ctx, class); err != nil {
-		return nil, err
-	}
-	w.classes, w.volumeClass = append(w.classes, class), sim.LocalEphemeralVolumeClass
-	if err := w.volume(ctx, name); err != nil {
-		return nil, err
-	}
-	m := w.machine(name, []*cell{c}, withVolume(name), ofClass(class.Name))
-	return m, w.central.Create(ctx, m)
+	w.volumeClass = sim.LocalEphemeralVolumeClass
+	m := w.machine(name, []*cell{c}, ofClass(class))
+	return m, w.add(ctx, m)
 }
 
 // nothingLeftIn: c has no execution and no grant of the scenario's, holds no room for one,
