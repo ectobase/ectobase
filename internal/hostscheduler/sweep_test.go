@@ -135,14 +135,14 @@ func TestClassify(t *testing.T) {
 				want(t, f.Unallocated, 1)
 				want(t, len(f.Implicated), 1)
 			}},
-		{"a place without an entry, which may still run there: MissingReservation", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
-			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleActive))}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
+		{"a place without an entry, which nobody took over: MissingReservation", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
+			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleReservation))}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
 			func(t *testing.T, f Finding) { want(t, f.Class, ClassMissingReservation) }},
 		{"the place of the next execution without an entry: MissingReservation", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
 			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleExecution)), after}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
 			func(t *testing.T, f Finding) { want(t, f.Class, ClassMissingReservation) }},
 		{"a place that the next assignment's run took over, which has left again: consistent", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
-			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleActive)), after}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
+			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleReservation)), after}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
 			func(t *testing.T, f Finding) { want(t, f.Class, ClassConsistent) }},
 		{"a place that is given up: consistent", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
 			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleExecution), func(i *runtimev1alpha1.MachineInstance) { i.DeletionTimestamp = new(metav1.Now()) })},

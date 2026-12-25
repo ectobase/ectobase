@@ -311,7 +311,7 @@ func TestAnAssignmentGoesWhereItsPlaceIsHeld(t *testing.T) {
 			full.Name, full.UID, full.Status.Classes[0].Allocatable = "cell-b", "c2", 0
 			full.Status.Classes[0].Allocated = 1
 			h := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2", UID: "i-held", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}},
-				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: a.Spec.MachineRef, Epoch: 2, Role: runtimev1alpha1.RoleActive, Class: a.Spec.Class,
+				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: a.Spec.MachineRef, Epoch: 2, Role: runtimev1alpha1.RoleReservation, Class: a.Spec.Class,
 					Reservation: &runtimev1alpha1.InstanceReservation{}, CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}},
 				Status: runtimev1alpha1.MachineInstanceStatus{HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: "u", Generation: "x"}}}
 			tc.change(h)
@@ -364,8 +364,8 @@ func TestTheCellThatAskedIsNotAsked(t *testing.T) {
 	}
 }
 
-// Only an assignment waits for the providers of its grants to serve the cell, one
-// that holds a place too.
+// A delegated Machine waits for the providers of its grants to serve the cell, and so
+// does what holds a place for it.
 func TestAnAssignmentNeedsItsProvidersInTheCell(t *testing.T) {
 	ctx := context.Background()
 	evpn := computev1alpha1.CellServingProvider{Kind: "NetworkPlugin", Name: "evpn"}
@@ -380,8 +380,8 @@ func TestAnAssignmentNeedsItsProvidersInTheCell(t *testing.T) {
 		"delegated, nobody serves":         {runtimev1alpha1.RoleAssignment, false, nil, false},
 		"delegated, only the plugin":       {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn}, false},
 		"delegated, both":                  {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
-		"holds a place, only the pool":     {runtimev1alpha1.RoleAssignment, true, []computev1alpha1.CellServingProvider{ssd}, false},
-		"holds a place, both":              {runtimev1alpha1.RoleAssignment, true, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
+		"holds a place, only the pool":     {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{ssd}, false},
+		"holds a place, both":              {runtimev1alpha1.RoleReservation, true, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
 		"holds a place, but not delegated": {runtimev1alpha1.RoleActive, true, nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {

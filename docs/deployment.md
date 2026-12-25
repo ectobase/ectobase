@@ -752,8 +752,8 @@ drained for good shows `Drained=True`.
 
 While an assignment says `NoPlaceInCell`, it also has `MigrationRequested=True`
 with that reason, and the broker reports it. Central then moves the Machine to
-another cell. An instance there only holds the place first, while the VM runs on. Once
-it has a host, the VM goes there: live if the same rules as for any migration allow
+another cell. An instance of role `Reservation` holds the place there first, while the
+VM runs on. It never runs itself. Once it has a host, the VM goes there: live if the same rules as for any migration allow
 that, otherwise offline.
 
 Live, central prepares the next range for the other cell at every backend, beside the

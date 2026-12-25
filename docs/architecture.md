@@ -438,7 +438,7 @@ Section 7.3 states the assignment contract. In the code, each concern has its ow
 | Desired configuration | `Machine.spec` | Tenant |
 | Epoch | `Machine.status.epoch` | Instance controller (first), then the central lifecycle controller |
 | Cell assignment | `MachineInstance.spec.cellRef` (name and UID), set once | Central scheduler |
-| Role | `MachineInstance.spec.role` (`Active`, `MigrationTarget`) | Central lifecycle and instance controllers |
+| Role | `MachineInstance.spec.role` (`Active`, `MigrationTarget`; for a delegated Machine `Assignment` and, for the place it moves to, `Reservation`) | Central lifecycle and instance controllers |
 | Cell execution authority | `CellIdentity.status.authority` in the cell | The cell's broker, renewed with its heartbeat while synchronized with central |
 | Host binding | `spec.hostRef` of the cell's copy; `status.hostBinding`, with a revision, on central's grants | Cell scheduler; the cell's broker reflects it |
 | Host authorization | `VolumeAttachment.status.authorization`, for one revision of the host binding | Volume provider |

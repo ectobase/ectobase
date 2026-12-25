@@ -179,7 +179,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if g.network {
 			request.NICs = append(request.NICs, g.nic)
 		}
-		if inst.Spec.Role == runtimev1alpha1.RoleAssignment && g.provider.Name != "" {
+		if (inst.Spec.Role == runtimev1alpha1.RoleAssignment || inst.Spec.Role == runtimev1alpha1.RoleReservation) && g.provider.Name != "" {
 			request.Providers = append(request.Providers, g.provider)
 		}
 	}

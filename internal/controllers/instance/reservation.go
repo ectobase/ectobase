@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"google.golang.org/protobuf/proto"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -56,6 +57,58 @@ func (r *Reconciler) reservation(ctx context.Context, m *computev1alpha1.Machine
 		out.Volumes = append(out.Volumes, v)
 	}
 	return out, nil
+}
+
+// expandPlace keeps the instance that holds the next place of the delegated Machine m, at
+// the epoch target of its move (role Reservation). a is m's assignment. What does not fit
+// anywhere is known before anything is done to the guest. The place never becomes a run:
+// the first one of the next assignment takes it over (see placeHeld).
+//
+// What its first expansion decided stays: what it asks for, the cell to prefer, which is
+// the one that the move names, the cells to take last, and for a live move the migration
+// group of the source's host. Nothing is expanded until that is known: its reflection
+// enqueues the Machine.
+func (r *Reconciler) expandPlace(ctx context.Context, m *computev1alpha1.Machine, target int64, a *runtimev1alpha1.MachineInstance) (*ctrl.Result, error) {
+	existing := &runtimev1alpha1.MachineInstance{}
+	found, err := r.lookup(ctx, existing, client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, target)})
+	if err != nil {
+		return nil, err
+	}
+	if found && !ownedBy(existing, m.UID) {
+		ctrl.LoggerFrom(ctx).Info("instance belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", existing.Name)
+		return &ctrl.Result{RequeueAfter: foreignRetry}, nil
+	}
+	if found && !existing.DeletionTimestamp.IsZero() {
+		return nil, nil
+	}
+	st, live := m.Status.Migration, m.Status.Migration.Mode == computev1alpha1.MigrationModeLive
+	opts := InstanceOptions{Role: runtimev1alpha1.RoleReservation}
+	switch {
+	case found:
+		opts.MigrationGroup, opts.PreviousCell = existing.Spec.MigrationGroup, existing.Spec.PreviousCellRef
+		opts.AvoidCells, opts.Reservation = existing.Spec.AvoidCells, existing.Spec.Reservation
+	case live && a.Status.HostMigrationGroup == "":
+		return nil, nil
+	default:
+		if live {
+			opts.MigrationGroup = a.Status.HostMigrationGroup
+		}
+		if st.Unplaced != nil {
+			opts.AvoidCells = st.Unplaced.AvoidCells
+		}
+		if opts.PreviousCell, err = r.cellNamed(ctx, st.TargetCell); err != nil {
+			return nil, err
+		}
+		if opts.PreviousCell == nil && st.Trigger != computev1alpha1.MigrationTriggerDrain {
+			// In a drain the cell has no place for it, and the scheduler does not ask it for one.
+			opts.PreviousCell = a.Spec.CellRef
+		}
+		if opts.Reservation, err = r.reservation(ctx, m); err != nil {
+			return nil, err
+		}
+	}
+	_, stop, err := r.expand(ctx, m, target, existing, found, opts)
+	return stop, err
 }
 
 // ReservedInterface is what the next run's grant of the interface name will ask for, as

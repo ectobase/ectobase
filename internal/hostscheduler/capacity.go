@@ -164,14 +164,14 @@ func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease,
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,
-// Active, a migration target or an execution (never an assignment), and not
+// Active, a migration target, an execution or a reservation (never an assignment), and not
 // terminating, and every grant it names must have a Ready copy: a network
 // grant at the instance's epoch and owned by the instance (see grantOf), a
 // volume grant for this instance (see volumeReadyFor). nets and vols hold the
 // grant copies by name.
 func Bindable(inst *runtimev1alpha1.MachineInstance, nets map[string]*runtimev1alpha1.NetworkAttachment, vols map[string]*runtimev1alpha1.VolumeAttachment) bool {
 	switch inst.Spec.Role {
-	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleMigrationTarget, runtimev1alpha1.RoleExecution:
+	case runtimev1alpha1.RoleActive, runtimev1alpha1.RoleMigrationTarget, runtimev1alpha1.RoleExecution, runtimev1alpha1.RoleReservation:
 	default:
 		return false
 	}
@@ -308,15 +308,21 @@ func SiblingHosts(inst *runtimev1alpha1.MachineInstance, instances []runtimev1al
 	return hosts
 }
 
+// receives reports whether inst's host has to receive a guest: it is a live migration's
+// target, or holds the place for one.
+func receives(inst *runtimev1alpha1.MachineInstance) bool {
+	return inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget || inst.Spec.Role == runtimev1alpha1.RoleReservation && inst.Spec.MigrationGroup != ""
+}
+
 // Eligible returns the hosts among hosts inst may be bound to (migration
 // spec §3.2): none of its siblings' hosts, nor a host that rejected it for
-// want of room (RejectedHosts); and, for a MigrationTarget, only a
+// want of room (RejectedHosts); and, for one that receives a guest, only a
 // host that can receive a live migration from its source's group (see
 // MigrationCompatible), and only the host its targetHostRef names, if it
 // names one. An Active instance's targetHostRef (an offline migration's
 // hint) is a preference, which Place honours.
 func Eligible(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance, siblings sets.Set[string]) []HostInfo {
-	target := inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget
+	target := receives(inst)
 	rejected := RejectedHosts(inst)
 	var out []HostInfo
 	for _, h := range hosts {
@@ -370,7 +376,7 @@ func LiveTargetMessage(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance) 
 	if ref := inst.Spec.TargetHostRef; ref != nil {
 		hosts = slices.DeleteFunc(slices.Clone(hosts), func(h HostInfo) bool { return h.Name != ref.Name })
 	}
-	if inst.Spec.Role != runtimev1alpha1.RoleMigrationTarget || slices.ContainsFunc(hosts, func(h HostInfo) bool {
+	if !receives(inst) || slices.ContainsFunc(hosts, func(h HostInfo) bool {
 		return MigrationCompatible(h, inst.Spec.MigrationGroup)
 	}) {
 		return ""
@@ -394,7 +400,7 @@ func LiveTargetMessage(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance) 
 // NoFitMessage says why no host of cell takes inst.
 func NoFitMessage(inst *runtimev1alpha1.MachineInstance, cell string) string {
 	msg := fmt.Sprintf("no live host of cell %s has room for class %s", cell, inst.Spec.Class.Name)
-	if inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
+	if receives(inst) {
 		msg += fmt.Sprintf(" among the live-migration hosts of migration group %q", inst.Spec.MigrationGroup)
 	}
 	if ref := inst.Spec.TargetHostRef; ref != nil && inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget {

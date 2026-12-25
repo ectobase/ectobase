@@ -25,6 +25,11 @@ const (
 	// RoleExecution is an instance a cell created of an assignment it holds,
 	// at one epoch of its range: it runs the Machine on a host of the cell.
 	RoleExecution Role = "Execution"
+	// RoleReservation is central's instance that holds a place in another cell for a
+	// delegated Machine that is to move there (spec.reservation). It never runs, gets no
+	// grants, and keeps its role: the first run of the next assignment takes its place.
+	// With a migrationGroup only a host that can receive a guest from that group takes it.
+	RoleReservation Role = "Reservation"
 )
 
 // GrantMode is the mode in which a grant is held.

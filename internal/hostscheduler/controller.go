@@ -444,7 +444,7 @@ func (r *Reconciler) setInterfacesReserved(ctx context.Context, inst *runtimev1a
 // place reserves inst on host's record and binds it there (design §4.4
 // steps 3 to 8), each of the two on what it runs on, read past the cache: the
 // cell's execution authority, or an execution's assignment and grants
-// (checkExecution). It reports false when host is to be left out for the
+// (checkExecution). A reservation runs on nothing. It reports false when host is to be left out for the
 // pass: its record or Host, read uncached, do not take the reservation, or
 // the cell refused it (403). A changed instance, or a bind the cell
 // refused for its revision (409), ends the pass without an error: the
@@ -453,8 +453,8 @@ func (r *Reconciler) setInterfacesReserved(ctx context.Context, inst *runtimev1a
 func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string, nets map[string]*runtimev1alpha1.NetworkAttachment, held types.UID) (bool, error) {
 	// The authority is read before the instance: a copy the broker deleted
 	// before it renewed the authority reads as deleted below.
-	execution := inst.Spec.AssignmentRef != nil
-	if !execution {
+	execution, runs := inst.Spec.AssignmentRef != nil, inst.Spec.Role != runtimev1alpha1.RoleReservation
+	if !execution && runs {
 		if err := r.checkAuthority(ctx); err != nil {
 			return true, err
 		}
@@ -497,10 +497,13 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 	// refused binding leaves the entry Reserved, for the next pass to
 	// refresh or the record's reconcile to release.
 	check := func() error {
-		if execution {
+		switch {
+		case execution:
 			return r.checkExecution(ctx, fresh)
+		case runs:
+			return r.checkAuthority(ctx)
 		}
-		return r.checkAuthority(ctx)
+		return nil
 	}
 	if err := check(); err != nil {
 		return true, err

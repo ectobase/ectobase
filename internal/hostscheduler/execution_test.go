@@ -258,8 +258,10 @@ func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
 	}{
 		"held for it":                      {func(_, _ *runtimev1alpha1.MachineInstance) {}, true},
 		"held for a guest of another cell": {func(_, run *runtimev1alpha1.MachineInstance) { run.Spec.Role = runtimev1alpha1.RoleMigrationTarget }, true},
-		"an instance that ran":             {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Reservation = nil }, false},
-		"held for a later one":             {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Epoch = 9 }, false},
+		"an instance that ran": {func(held, _ *runtimev1alpha1.MachineInstance) {
+			held.Spec.Role, held.Spec.Reservation = runtimev1alpha1.RoleActive, nil
+		}, false},
+		"held for a later one": {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Epoch = 9 }, false},
 		"another Machine": {func(_, run *runtimev1alpha1.MachineInstance) {
 			run.Spec.MachineRef.UID, run.Labels[runtimev1alpha1.LabelMachineUID] = "m-other", "m-other"
 		}, false},
@@ -273,7 +275,7 @@ func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
 			run := p.x
 			run.Labels, run.Spec.Class.Resources = map[string]string{runtimev1alpha1.LabelMachineUID: "m-uid"}, res("3", "1Gi")
 			held := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e4", UID: "held-uid", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-uid"}},
-				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: run.Spec.MachineRef, Epoch: 4, Role: runtimev1alpha1.RoleActive, Class: run.Spec.Class,
+				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: run.Spec.MachineRef, Epoch: 4, Role: runtimev1alpha1.RoleReservation, Class: run.Spec.Class,
 					Reservation: &runtimev1alpha1.InstanceReservation{}, HostRef: &runtimev1alpha1.HostReference{Name: "a", UID: "hu-a", Generation: "x"}}}
 			tc.change(held, run)
 			h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "hu-a"}, Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: "x"}}}

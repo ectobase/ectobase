@@ -283,7 +283,7 @@ func roomTaken(inst *runtimev1alpha1.MachineInstance, instances map[types.UID]*r
 	if !inst.DeletionTimestamp.IsZero() {
 		return true
 	}
-	if inst.Spec.Role != runtimev1alpha1.RoleActive {
+	if inst.Spec.Role != runtimev1alpha1.RoleReservation {
 		return false
 	}
 	for _, a := range instances {

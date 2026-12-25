@@ -162,12 +162,11 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 	}
 	a = p.assignment
 	why := Undelegated(a, p.grants)
-	// Its next place, for a move, is held as any Machine's is. What comes of that
-	// holds nothing back of the assignment's.
+	// What comes of its next place, for a move, holds nothing back of the assignment's.
 	var targetStop *ctrl.Result
 	var targetErr error
 	if target := MigrationTarget(m); target > 0 && !frozen {
-		targetStop, targetErr = r.expandTarget(ctx, m, target, a)
+		targetStop, targetErr = r.expandPlace(ctx, m, target, a)
 	}
 	placed, err := r.prepare(ctx, m, a, p.grants)
 	if retry, err := again(err); retry != nil || err != nil {

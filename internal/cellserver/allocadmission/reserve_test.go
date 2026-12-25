@@ -428,7 +428,7 @@ func TestTakeOver(t *testing.T) {
 	}
 	held := func() *runtimeapi.MachineInstance {
 		i := room(boundInstance("1", "h1", "hu1"))
-		i.Spec.Role = runtimeapi.RoleActive
+		i.Spec.Role = runtimeapi.RoleReservation
 		i.Spec.Reservation = &runtimeapi.InstanceReservation{Interfaces: []runtimeapi.ReservedInterface{{Name: "eth0", PluginRef: &runtimeapi.NetworkPluginReference{Name: "evpn"}}}}
 		return i
 	}
@@ -452,8 +452,8 @@ func TestTakeOver(t *testing.T) {
 			c.delegated = func(*runtimeapi.MachineInstance) error { return nil }
 		})
 	}
-	granted := held()
-	granted.Spec.Reservation = nil
+	runs := held()
+	runs.Spec.Role, runs.Spec.Reservation = runtimeapi.RoleActive, nil
 	for _, tc := range []struct {
 		name      string
 		held, run *runtimeapi.MachineInstance
@@ -462,7 +462,7 @@ func TestTakeOver(t *testing.T) {
 	}{
 		{name: "the next run of its Machine", held: held(), run: run()},
 		{name: "beside it", held: held(), run: run(), both: true, want: "Overcommitted"},
-		{name: "an instance that runs is not taken over", held: granted, run: run(), want: "bound"},
+		{name: "an instance that runs is not taken over", held: runs, run: run(), want: "bound"},
 		{name: "an earlier run", held: func() *runtimeapi.MachineInstance { i := held(); i.Spec.Epoch = 5; return i }(), run: run(), want: "bound"},
 		{name: "one that only holds a place itself", held: held(), run: run(func(i *runtimeapi.MachineInstance) {
 			i.Spec.Reservation = &runtimeapi.InstanceReservation{Interfaces: []runtimeapi.ReservedInterface{{Name: "eth0", PluginRef: &runtimeapi.NetworkPluginReference{Name: "evpn"}}}}

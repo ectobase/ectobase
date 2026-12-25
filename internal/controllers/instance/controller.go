@@ -459,8 +459,7 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 // touched. A live migration's target, of role MigrationTarget, gets its grants,
 // in that mode and at new volume epochs, once it has its host. An offline one's
 // is Active from the start, and gets them when the Machine's epoch reaches it
-// (see activeOptions): before, the source has them. That of a delegated Machine never
-// gets any: the first run of the next range takes its place (see prepare).
+// (see activeOptions): before, the source has them.
 //
 // Its first expansion records the source host's migration group for a live one,
 // which the host scheduler matches, the cell to prefer (the hint, else the
@@ -497,7 +496,7 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		if !live && existing.Spec.Reservation == nil {
 			return nil, nil // the epoch reached it, which the cache does not show yet
 		}
-		if !live || Delegated(m) || existing.Status.HostRef == nil {
+		if !live || existing.Status.HostRef == nil {
 			opts.Reservation = existing.Spec.Reservation
 		}
 	case source == nil || live && source.Status.HostMigrationGroup == "":
@@ -510,16 +509,10 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		if st.Unplaced != nil {
 			opts.AvoidCells = st.Unplaced.AvoidCells
 		}
-		hint, err := r.cellNamed(ctx, st.TargetCell)
-		if err != nil {
+		if opts.PreviousCell, err = r.cellNamed(ctx, st.TargetCell); err != nil {
 			return nil, err
 		}
-		opts.PreviousCell = hint
-		switch {
-		case hint != nil:
-		case st.Trigger == computev1alpha1.MigrationTriggerDrain && Delegated(m):
-			// Its cell has no place for it, and the scheduler does not ask it for one.
-		default:
+		if opts.PreviousCell == nil {
 			opts.PreviousCell = source.Spec.CellRef
 		}
 		if opts.Reservation, err = r.reservation(ctx, m); err != nil {

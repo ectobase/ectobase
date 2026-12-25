@@ -55,6 +55,11 @@ func validTarget() *MachineInstance {
 	return i
 }
 
+func validPlace() *MachineInstance {
+	return &MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "web.e7"},
+		Spec: MachineInstanceSpec{MachineRef: machineIn, Epoch: 7, Role: RoleReservation, CellRef: cellA.DeepCopy(), Reservation: &InstanceReservation{}}}
+}
+
 func validUndelegated(role Role) func() *MachineInstance {
 	return func() *MachineInstance {
 		return &MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "web.e7"},
@@ -157,6 +162,13 @@ func TestInstanceRoles(t *testing.T) {
 			{"an assignment without a name", func(i *MachineInstance) { i.Spec.AssignmentRef.Name = "" }, "spec.assignmentRef.name: Required"},
 			{"an assignment without a UID", func(i *MachineInstance) { i.Spec.AssignmentRef.UID = "" }, "spec.assignmentRef.uid: Required"},
 		}},
+		{"Reservation", validPlace, []mutation{
+			delegation, assignmentRef, phase, execution, targetHost, migration, name,
+			allowed(hostRef), allowed(hostLabel), allowed(group), allowed(selector), allowed(previous), allowed(avoid), allowed(noCell),
+			{"nothing it holds a place for", func(i *MachineInstance) { i.Spec.Reservation = nil }, "spec.reservation: Required"},
+			{"an attempt to receive", func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{ReceiveAttemptID: "a1"} }, "spec.migration: Forbidden"},
+			{"an endpoint", func(i *MachineInstance) { i.Status.Migration = &InstanceMigrationStatus{Endpoint: "tcp:x"} }, "status.migration: Forbidden"},
+		}},
 	} {
 		t.Run(role.name, func(t *testing.T) {
 			for _, tt := range append([]mutation{{"valid", func(*MachineInstance) {}, ""}}, role.cases...) {
@@ -232,14 +244,14 @@ func TestInstanceRoleUpdate(t *testing.T) {
 			}
 		})
 	}
-	// No instance becomes, or ceases to be, an assignment or an execution.
+	// No instance becomes, or ceases to be, an assignment, an execution or a reservation.
 	kinds := map[Role]func() *MachineInstance{RoleActive: validUndelegated(RoleActive), RoleMigrationTarget: validUndelegated(RoleMigrationTarget),
-		RoleAssignment: validAssignment, RoleExecution: validExecution}
+		RoleAssignment: validAssignment, RoleExecution: validExecution, RoleReservation: validPlace}
 	for from, old := range kinds {
 		for to, cur := range kinds {
 			errs := cur().ValidateUpdate(context.Background(), old())
 			fixed := errs != nil && strings.Contains(errs.ToAggregate().Error(), "spec.role: Forbidden")
-			delegated := func(r Role) bool { return r == RoleAssignment || r == RoleExecution }
+			delegated := func(r Role) bool { return r == RoleAssignment || r == RoleExecution || r == RoleReservation }
 			if want := from != to && (delegated(from) || delegated(to)); fixed != want {
 				t.Errorf("role %s to %s: refused %v, want %v (%v)", from, to, fixed, want, errs)
 			}

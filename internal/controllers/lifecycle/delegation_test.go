@@ -626,7 +626,7 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(k8sClient.Get(ctx, key("web.e1002"), h)).To(Succeed())
 				g.Expect(h.Spec.Reservation).NotTo(BeNil())
 			}).Should(Succeed())
-			Expect(h.Spec.Role).To(Equal(runtimev1alpha1.RoleActive))
+			Expect(h.Spec.Role).To(Equal(runtimev1alpha1.RoleReservation))
 			return h
 		}
 		placeIsGone := func() {

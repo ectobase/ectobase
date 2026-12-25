@@ -64,7 +64,7 @@ var _ admission.ValidationInterface = &Plugin{}
 // one after it. held runs nothing and never will.
 func TakesOver(run, held *runtimeapi.MachineInstance) bool {
 	return run.Spec.AssignmentRef != nil && run.Spec.Reservation == nil &&
-		held.Spec.AssignmentRef == nil && held.Spec.Role != runtimeapi.RoleAssignment && held.Spec.Reservation != nil &&
+		held.Spec.Role == runtimeapi.RoleReservation &&
 		run.Namespace == held.Namespace && run.Spec.MachineRef.UID != "" && run.Spec.MachineRef.UID == held.Spec.MachineRef.UID && held.Spec.Epoch < run.Spec.Epoch
 }
 

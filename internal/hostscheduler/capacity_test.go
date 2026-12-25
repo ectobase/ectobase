@@ -6,6 +6,7 @@ package hostscheduler
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -382,6 +383,27 @@ func TestBindableTakesMigrationTargets(t *testing.T) {
 	target.Spec.Role = runtimev1alpha1.RoleMigrationTarget
 	if !Bindable(&target, nil, nil) {
 		t.Fatal("a MigrationTarget instance without grants is bindable")
+	}
+}
+
+// A place for a live move is on a host that can receive the guest, any other on any host.
+func TestAPlaceForAGuestIsOnAHostThatReceives(t *testing.T) {
+	hosts := []HostInfo{{Name: "a"}, {Name: "b", Labels: map[string]string{runtimev1alpha1.LabelLiveMigration: "true", runtimev1alpha1.LabelMigrationGroup: "g1"}}}
+	place := instance("web.e2", "small", res("1", "1Gi"), "")
+	place.Spec.Role, place.Spec.Reservation = runtimev1alpha1.RoleReservation, &runtimev1alpha1.InstanceReservation{}
+	if !Bindable(&place, nil, nil) {
+		t.Error("a place is bindable")
+	}
+	if got := Eligible(hosts, &place, nil); len(got) != 2 {
+		t.Errorf("a place for an offline move: %+v, want both hosts", got)
+	}
+	place.Spec.MigrationGroup = "g1"
+	if got := Eligible(hosts, &place, nil); len(got) != 1 || got[0].Name != "b" {
+		t.Errorf("a place for a live move: %+v, want only the host that receives", got)
+	}
+	place.Spec.MigrationGroup = "g2"
+	if got := LiveTargetMessage(hosts, &place); !strings.Contains(got, `migration group "g1"`) {
+		t.Errorf("no word on why no host receives it: %q", got)
 	}
 }
 

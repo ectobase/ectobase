@@ -37,7 +37,7 @@ var _ = Describe("the host scheduler without execution authority", Serial, func(
 	// setup makes a live host of its own, and returns a client of the cell
 	// as its broker, the host, and create, which creates the bindable
 	// instance copy web in a namespace of its own.
-	setup := func() (client.Client, string, func() *runtimev1alpha1.MachineInstance) {
+	setup := func() (client.Client, string, func(...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance) {
 		ns := names.SimpleNameGenerator.GenerateName("hostauth-")
 		deleteInstances(ns)
 		broker, err := client.New(cellEnv.BrokerConfig(), client.Options{Scheme: testenv.CellScheme()})
@@ -58,7 +58,7 @@ var _ = Describe("the host scheduler without execution authority", Serial, func(
 			Expect(pool.Apply(ctx, lease, client.FieldOwner("test-computelet"), client.ForceOwnership)).To(Succeed())
 		}
 		Expect(testenv.ReadyHost(ctx, pool, host)).To(Succeed())
-		return broker, host, func() *runtimev1alpha1.MachineInstance {
+		return broker, host, func(change ...func(*runtimev1alpha1.MachineInstance)) *runtimev1alpha1.MachineInstance {
 			inst := &runtimev1alpha1.MachineInstance{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web", Labels: map[string]string{runtimev1alpha1.LabelCell: testCell, runtimev1alpha1.LabelMachineUID: "m-web"}},
 				Spec: runtimev1alpha1.MachineInstanceSpec{
@@ -69,7 +69,13 @@ var _ = Describe("the host scheduler without execution authority", Serial, func(
 					Interfaces: []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: "web.eth0"}},
 				},
 			}
+			for _, f := range change {
+				f(inst)
+			}
 			Expect(pool.Create(ctx, inst)).To(Succeed())
+			if len(inst.Spec.Interfaces) == 0 {
+				return inst
+			}
 			na := &runtimev1alpha1.NetworkAttachment{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web.eth0", OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: runtimev1alpha1.SchemeGroupVersion.String(), Kind: "MachineInstance", Name: inst.Name, UID: inst.UID, Controller: ptr.To(true),
@@ -129,6 +135,21 @@ var _ = Describe("the host scheduler without execution authority", Serial, func(
 		By("granting the authority")
 		testenv.GrantCellAuthority(ctx, broker, time.Now().Add(time.Hour))
 		Eventually(boundTo(inst, host)).Should(Succeed())
+	})
+
+	It("binds what only holds a place all the same, as nothing ever runs for it", func() {
+		broker, host, create := setup()
+		testenv.SetCellAuthority(ctx, broker, &runtimev1alpha1.CellAuthority{RevokedLoss: "loss-e2", Message: "test"})
+		place := create(func(i *runtimev1alpha1.MachineInstance) {
+			i.Name, i.Spec.Role, i.Spec.Reservation = "web.e1", runtimev1alpha1.RoleReservation, &runtimev1alpha1.InstanceReservation{}
+			i.Spec.Interfaces = nil
+		})
+		Eventually(boundTo(place, host)).Should(Succeed())
+		By("its role staying what it is, so that nothing runs for it later either")
+		got := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, client.ObjectKeyFromObject(place), got)).To(Succeed())
+		got.Spec.Role = runtimev1alpha1.RoleActive
+		Expect(pool.Update(ctx, got)).To(MatchError(ContainSubstring("for good")))
 	})
 
 	It("checks the authority again before it binds what it reserved", func() {

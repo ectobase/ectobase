@@ -354,7 +354,7 @@ func TestQuarantineReasons(t *testing.T) {
 		return func(c *cell) {
 			inconsistent(c)
 			i := c.instances[len(c.instances)-1]
-			i.Spec.Role, i.Spec.Reservation = runtimeapi.RoleActive, &runtimeapi.InstanceReservation{}
+			i.Spec.Role, i.Spec.Reservation = runtimeapi.RoleReservation, &runtimeapi.InstanceReservation{}
 			for _, f := range change {
 				f(i)
 			}
