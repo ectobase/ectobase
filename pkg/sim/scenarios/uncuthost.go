@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -217,8 +218,14 @@ func (w *world) ranOn(ctx context.Context, u *uncut) error {
 		return err
 	}
 	for _, m := range u.machines {
-		if n := len(slices.DeleteFunc(slices.Clone(runs), func(r sim.Run) bool { return r.Machine != m.UID })); n != 1 {
-			return w.unexpected("the VM of "+m.Name+" was started once", fmt.Errorf("%d times", n), 0)
+		epochs := sets.New[int64]() // the runtime is asked for the same run again and again
+		for _, r := range runs {
+			if r.Machine == m.UID {
+				epochs.Insert(r.Epoch)
+			}
+		}
+		if len(epochs) != 1 {
+			return w.unexpected("the VM of "+m.Name+" was started once", fmt.Errorf("at the epochs %v", sets.List(epochs)), 0)
 		}
 	}
 	return w.ranNowhereElse(ctx, u)

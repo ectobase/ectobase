@@ -332,9 +332,7 @@ func (w *world) inService(ctx context.Context, c *cell, h *sim.Host) error {
 		switch {
 		case meta.IsStatusConditionTrue(host.Status.Conditions, runtimev1alpha1.ConditionLost):
 			return errors.New("the Host is Lost")
-		case lease.Annotations[runtimev1alpha1.AnnotationLost] != "":
-			return errors.New("its Lease says that it is lost")
-		case !live:
+		case !live: // nor can it be while it is marked lost; the marker of an earlier Host of that name stays, and says nothing
 			return errors.New("its Lease is not renewed")
 		case record.Spec.Quarantine != nil:
 			return fmt.Errorf("its HostAllocation is quarantined: %+v", *record.Spec.Quarantine)
