@@ -1266,9 +1266,12 @@ spec:
 Every replica of a provider runs as that one ServiceAccount. Its facts
 are the pool's status, a plugin's status, its own entry of each Fence, its
 HostProviderStatus reports (whose `providerRef.uid` is the pool's or the
-plugin's UID) and, for a volume provider, its Volumes' `FenceIntegrity`
-condition. A provider identity writes no spec and creates or deletes none
-of these objects; of its VolumePool it may change the labels only.
+plugin's UID), the status of its grants and, for a volume provider, that of
+its Volumes. A provider identity writes no spec and creates or deletes none
+of these objects; of a grant or a Volume it may change its own finalizer
+beside the status, of its VolumePool the labels. A Volume and its grants
+are those of the pool of that name, a network grant is that of the plugin
+its `spec.pluginRef` names by name and UID.
 Recreating the ServiceAccount, or changing `identityRef`,
 replaces the identity, and central refuses the old one at once. A report's
 `status.exclusionGuarantee` (`Provided` or `NotProvided`) is the
@@ -1290,8 +1293,10 @@ that is deleted and created again under its name is another provider. The
 new network provider gets no call for its predecessor's grants: they show
 `Ready=False/NoProvider` and wait for an operator ([A network provider that
 was registered again](operations.md#a-network-provider-that-was-registered-again)).
-Volume grants are not checked that way yet, so do not recreate a
-VolumePool that has volumes.
+Volume grants are not checked that way yet, so do not delete a VolumePool
+that has volumes. Without its registration a provider writes nothing at
+all: delete it last, and if it is gone too early, see
+[Removing a provider](operations.md#removing-a-provider).
 
 **Provider Lease.** The leading replica of a provider renews
 `network-plugin.<plugin>` or `volume-pool.<pool>` every 10s, for 40s, in

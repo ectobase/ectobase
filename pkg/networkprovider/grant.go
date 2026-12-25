@@ -213,7 +213,7 @@ func (r *grantReconciler) showEndpoint(ctx context.Context, na *runtimev1alpha1.
 		return nil
 	}
 	show := notReady(runtimev1alpha1.ReasonPending, fmt.Sprintf("waiting for the provider of NetworkPlugin %s to serve the grant", r.plugin))
-	if !ready && !r.inCell {
+	if !r.inCell {
 		uid, err := registration(ctx, r.reader, r.plugin)
 		if err != nil {
 			return err

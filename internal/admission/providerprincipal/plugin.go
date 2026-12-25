@@ -27,9 +27,22 @@
 //     the pool's provider, any other the network plugin's;
 //   - a Volume's FenceIntegrity condition, its pool's provider's.
 //
-// A provider identity writes nothing else of these kinds: it creates and
-// deletes none, writes no spec, and of its VolumePool only the labels,
-// its topology. Nothing is created carrying a provider-owned fact.
+// A provider identity writes nothing else of these kinds, and nothing of
+// another provider's grants and Volumes: RBAC gives it every one of its kind.
+// It creates and deletes none and writes no spec. Beside the status it
+// changes of a grant and a Volume its own finalizer, and of its VolumePool the
+// labels, its topology. Nothing is created carrying a provider-owned fact. Who
+// else writes a grant or a Volume (central's controllers, a cell's broker, an
+// operator) is not decided here.
+//
+// Whose a grant is differs, as the libraries differ. A NetworkAttachment is the
+// provider's that its spec.pluginRef names by name and UID: a plugin registered
+// again under the name is another provider, and the networkprovider serves no
+// grant of the earlier one. It only says so on the grant, so that much is
+// admitted: Ready=False. A Volume and a VolumeAttachment are the provider's
+// that their pool, by name, registers now: the volumeprovider goes on serving
+// and releasing the volumes of a pool that was created again. Neither has a
+// provider while the object that registers it is gone.
 //
 // A VolumePool or NetworkPlugin is created only by a caller that may also
 // update the one of that name. RBAC cannot restrict a plain create by name
@@ -66,6 +79,7 @@ import (
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -189,10 +203,12 @@ func (i Initializer) Initialize(p admission.Interface) {
 	}
 }
 
-// guarded are the resources whose provider-owned facts the plugin guards;
-// a provider identity creates, deletes and writes the spec of none of them
-// (but a VolumePool's labels).
+// guarded are the resources that a provider identity writes under the rules of
+// providerWrite only.
 var guarded = map[string]bool{
+	storage.Resource("volumes").String():                 true,
+	runtimeapi.Resource("volumeattachments").String():    true,
+	runtimeapi.Resource("networkattachments").String():   true,
 	runtimeapi.Resource("hostproviderstatuses").String(): true,
 	storage.Resource("volumepools").String():             true,
 	networking.Resource("networkplugins").String():       true,
@@ -337,22 +353,91 @@ type write struct {
 }
 
 // providerWrite: a provider identity only updates the status of a guarded
-// resource, and of a VolumePool also its labels (its own, checked by
-// update).
+// resource, of a VolumePool also its labels, and of a grant and a Volume also
+// its own finalizer. A grant is judged here; update judges whose status any
+// other is.
 func (w write) providerWrite(gr, sub string, op admission.Operation, cur, old runtime.Object) error {
-	switch {
-	case op != admission.Update:
+	if op != admission.Update {
 		return fmt.Errorf("a provider identity does not %s %s", strings.ToLower(string(op)), gr)
-	case sub == "status":
-		return nil
-	case sub == "":
-		if c, ok := cur.(*storage.VolumePool); ok {
-			if o, ok := old.(*storage.VolumePool); ok {
-				return w.poolLabels(o, c)
-			}
+	}
+	var own error
+	var finalizer string
+	switch o := old.(type) {
+	case *runtimeapi.VolumeAttachment:
+		own, finalizer = w.volumeGrant(o), storagev1alpha1.FinalizerVolumeProvider
+	case *runtimeapi.NetworkAttachment:
+		own, finalizer = w.networkGrant(sub, o, cur), runtimev1alpha1.FinalizerNetworkProvider
+	case *storage.Volume:
+		own, finalizer = w.ownVolume(o), storagev1alpha1.FinalizerVolumeProvider
+	case *storage.VolumePool:
+		if c, ok := cur.(*storage.VolumePool); ok && sub == "" {
+			return w.poolLabels(o, c)
 		}
 	}
+	switch {
+	case own != nil:
+		return own
+	case sub == "status":
+		return nil
+	case sub == "" && finalizer != "":
+		return ownFinalizer(old, cur, finalizer)
+	}
 	return fmt.Errorf("a provider identity writes only the status of %s", gr)
+}
+
+// networkGrant admits the provider that na, as stored, names. The one registered now
+// under the name of another registration, or of the provider label if na names none, may
+// say that nobody serves na, and nothing else (networkprovider, refuse).
+func (w write) networkGrant(sub string, na *runtimeapi.NetworkAttachment, cur runtime.Object) error {
+	name, uid := na.Labels[runtimev1alpha1.LabelProvider], types.UID("")
+	if ref := na.Spec.PluginRef; ref != nil {
+		name, uid = ref.Name, ref.UID
+	}
+	what := "NetworkPlugin " + name
+	reg, err := w.p.lookup.NetworkPlugin(w.ctx, name)
+	if err != nil {
+		return err
+	}
+	if reg == nil {
+		return fmt.Errorf("%s does not exist: no provider writes its grants", what)
+	}
+	if err := w.is(reg, what); err != nil || reg.UID == uid {
+		return err
+	}
+	if c, ok := cur.(*runtimeapi.NetworkAttachment); ok && sub == "status" && meta.IsStatusConditionFalse(c.Status.Conditions, runtimev1alpha1.ConditionReady) {
+		want := na.DeepCopy()
+		want.Status.Conditions = fieldallow.WithConditions(na.Status.Conditions, c.Status.Conditions, runtimev1alpha1.ConditionReady)
+		if fieldallow.SameAfter(want, c) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is %s, not the provider %q that the grant names: it only reports %s=False on it", what, reg.UID, uid, runtimev1alpha1.ConditionReady)
+}
+
+// volumeGrant admits the provider of the pool that va, as stored, names, or that its
+// label does while the pool was not known yet when va was made.
+func (w write) volumeGrant(va *runtimeapi.VolumeAttachment) error {
+	pool := va.Labels[storagev1alpha1.LabelVolumePool]
+	if ref := va.Spec.StorageProviderRef; ref != nil {
+		pool = ref.Name
+	}
+	return w.ofPool(pool, "grant")
+}
+
+// ownFinalizer admits a write that adds or removes finalizer, and changes
+// nothing else of old.
+func ownFinalizer(old, cur runtime.Object, finalizer string) error {
+	want := old.DeepCopyObject()
+	w, o, c := want.(metav1.Object), old.(metav1.Object), cur.(metav1.Object)
+	if _, twice := fieldallow.Twice(c.GetFinalizers()); !twice {
+		if _, only := fieldallow.OnlyFinalizer(o.GetFinalizers(), c.GetFinalizers(), finalizer); only {
+			w.SetFinalizers(c.GetFinalizers())
+		}
+	}
+	if !fieldallow.SameAfter(want, cur) {
+		return fmt.Errorf("a provider identity changes only its own finalizer, %s, and the status", finalizer)
+	}
+	return fieldallow.Ownership(o, c, []fieldpath.Path{fieldallow.FinalizerPath(finalizer)})
 }
 
 // poolLabels admits a provider identity's write of its VolumePool's
@@ -558,27 +643,35 @@ func changedEnforcers(old, cur []runtimeapi.FenceEnforcerStatus) []string {
 	return changed
 }
 
-// volume admits a change of a Volume's FenceIntegrity condition only from
-// its pool's provider, and a provider identity's write of a Volume's status
-// only for a Volume of its own pool.
+// volume admits a change of a Volume's FenceIntegrity condition only from its
+// pool's provider. What else a provider writes of a Volume, providerWrite judges.
 func (w write) volume(old, cur *storage.Volume) error {
-	changed := !apiequality.Semantic.DeepEqual(integrity(old), integrity(cur))
-	if !changed && !w.provider {
+	if apiequality.Semantic.DeepEqual(integrity(old), integrity(cur)) {
 		return nil
 	}
-	pool := old.Labels[storagev1alpha1.LabelVolumePool]
-	if ref := old.Status.VolumePoolRef; ref != nil {
+	return w.ownVolume(old)
+}
+
+// ownVolume admits the provider of the pool that v, as stored, is on.
+func (w write) ownVolume(v *storage.Volume) error {
+	pool := v.Labels[storagev1alpha1.LabelVolumePool]
+	if ref := v.Status.VolumePoolRef; ref != nil {
 		pool = ref.Name
 	}
+	return w.ofPool(pool, "Volume")
+}
+
+// ofPool admits the identity that the VolumePool pool, which a what is on, registers now.
+func (w write) ofPool(pool, what string) error {
 	if pool == "" {
-		return errors.New("the Volume is on no pool: no provider writes its status")
+		return fmt.Errorf("the %s is on no pool: no provider writes it", what)
 	}
 	reg, err := w.p.lookup.VolumePool(w.ctx, pool)
 	if err != nil {
 		return err
 	}
 	if reg == nil {
-		return fmt.Errorf("VolumePool %s does not exist: no provider writes the status of its Volumes", pool)
+		return fmt.Errorf("VolumePool %s does not exist: no provider writes its Volumes and grants", pool)
 	}
 	return w.is(reg, "VolumePool "+pool)
 }

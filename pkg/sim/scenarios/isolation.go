@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -20,13 +21,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
 var isolation = scenario("isolation",
-	"The identity of each host and of each cell reads what it runs, the volumes' credentials included; it is refused what others run, and every change beyond its own report.",
+	"The identity of each host and of each cell reads what it runs, the volumes' credentials included; it is refused what others run, and every change beyond its own report. A provider's identity writes nothing of another provider's.",
 	func(ctx context.Context, w *world) error {
 		c := w.cells[0]
 		half, err := w.more(ctx, c, false)
@@ -74,7 +76,7 @@ var isolation = scenario("isolation",
 				return err
 			}
 		}
-		return nil
+		return w.providersAlone(ctx, all[0].instance, "vm-0")
 	}, TwoCells, TwoHosts)
 
 // placed is a Machine's instance and where it runs.
@@ -323,4 +325,71 @@ func (w *world) cellAlone(ctx context.Context, own, other *placed) error {
 			request{"the " + what + ", to bind", api.Status().Patch(ctx, o, patch(`{"status":{"hostBinding":{"revision":99,"hostRef":{"name":"breach","uid":"breach"},"instanceUID":"breach","machineEpoch":1}}}`)), []metav1.StatusReason{notFound, forbidden}})
 	}
 	return w.refusedAll(who, requests...)
+}
+
+// providersAlone checks that the two identities that serve instance's grants, one a
+// volume's and one a network's, write nothing of each other's. volume is instance's.
+func (w *world) providersAlone(ctx context.Context, instance, volume string) error {
+	grants := w.grantsOf(instance)
+	va, na := grants[0].(*runtimev1alpha1.VolumeAttachment), grants[1].(*runtimev1alpha1.NetworkAttachment)
+	for _, o := range grants {
+		if err := get(ctx, w.central, o); err != nil {
+			return err
+		}
+	}
+	if va.Spec.StorageProviderRef == nil {
+		return fmt.Errorf("the %s %s names no VolumePool (spec.storageProviderRef)", kindOf(va), va.Name)
+	}
+	if na.Spec.PluginRef == nil {
+		return fmt.Errorf("the %s %s names no NetworkPlugin (spec.pluginRef)", kindOf(na), na.Name)
+	}
+	pool, plugin := &storagev1alpha1.VolumePool{}, &networkingv1alpha1.NetworkPlugin{}
+	if err := w.central.Get(ctx, client.ObjectKey{Name: va.Spec.StorageProviderRef.Name}, pool); err != nil {
+		return err
+	}
+	if err := w.central.Get(ctx, client.ObjectKey{Name: na.Spec.PluginRef.Name}, plugin); err != nil {
+		return err
+	}
+	if pool.Spec.IdentityRef == nil {
+		return fmt.Errorf("the VolumePool %s registers no provider identity (spec.identityRef)", pool.Name)
+	}
+	vol := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: volume}}
+	for _, x := range []struct {
+		who, identity string
+		theirs        []client.Object
+	}{
+		{"the provider of VolumePool " + pool.Name, pool.Spec.IdentityRef.Name, []client.Object{na}},
+		{"the provider of NetworkPlugin " + plugin.Name, plugin.Spec.IdentityRef.Name, []client.Object{va, vol}},
+	} {
+		sa, token := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.ProviderNamespace, Name: x.identity}}, &authenticationv1.TokenRequest{}
+		if err := w.central.SubResource("token").Create(ctx, sa, token); err != nil {
+			return fmt.Errorf("a token of %s: %w", x.who, err)
+		}
+		cfg := rest.AnonymousClientConfig(w.env.Central().Config())
+		cfg.BearerToken = token.Status.Token
+		api, err := client.New(cfg, client.Options{Scheme: w.central.Scheme(), Mapper: w.central.RESTMapper()})
+		if err != nil {
+			return err
+		}
+		var requests []request
+		for _, o := range x.theirs {
+			what := "the " + kindOf(o) + " " + o.GetName()
+			write := func(status bool, body client.Patch) error {
+				if c := o.DeepCopyObject().(client.Object); status {
+					return api.Status().Patch(ctx, c, body)
+				} else {
+					return api.Patch(ctx, c, body)
+				}
+			}
+			requests = append(requests,
+				request{what + ", its phase", write(true, patch(`{"status":{"phase":"Pending"}}`)), []metav1.StatusReason{forbidden}},
+				request{what + ", its finalizers", write(false, patch(`{"metadata":{"finalizers":null}}`)), []metav1.StatusReason{forbidden}},
+				request{what + ", to write", write(false, patch(breach)), []metav1.StatusReason{forbidden}},
+				request{what + ", to delete", api.Delete(ctx, o.DeepCopyObject().(client.Object)), []metav1.StatusReason{forbidden}})
+		}
+		if err := w.refusedAll(x.who, requests...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

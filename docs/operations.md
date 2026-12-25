@@ -713,6 +713,20 @@ that their attachments are gone, so for each such grant:
 
 New Machines are served by the new provider.
 
+While no NetworkPlugin of the name exists, the provider can write nothing,
+this message included: it logs the refused write and tries again, at last
+every quarter of an hour or so.
+
+## Removing a provider
+
+Delete the Machines and Volumes it serves first, then uninstall it, and
+delete its VolumePool or NetworkPlugin last: without the registration
+central refuses the provider's writes, so its finalizer stays on every grant
+and Volume that is left. If the registration is gone too early, create a
+VolumePool again under its name with the same `identityRef`, and the
+provider goes on; for a NetworkPlugin see
+[above](#a-network-provider-that-was-registered-again).
+
 ## Restoring a cell's etcd
 
 The cell detects no restore by itself: a restored record may claim to be

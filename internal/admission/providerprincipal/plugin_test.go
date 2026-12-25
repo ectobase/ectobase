@@ -24,12 +24,14 @@ import (
 	"github.com/ectobase/ectobase/internal/admission/providerprincipal"
 )
 
-// The identities: ceph-a's provider, a ServiceAccount recreated under its
-// name, evpn's provider, a cell's broker, an operator.
+// The identities: the providers of ceph-a and ceph-b, a ServiceAccount recreated
+// under ceph-a's name, the providers of evpn and bridge, a cell's broker, an operator.
 var (
 	cephA      = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:ceph-a", UID: "sa-ceph-a"}
 	cephAAgain = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:ceph-a", UID: "sa-ceph-a-2"}
+	cephB      = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:ceph-b", UID: "sa-ceph-b"}
 	evpn       = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:evpn", UID: "sa-evpn"}
+	bridge     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:bridge", UID: "sa-bridge"}
 	groupOnly  = &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{providerprincipal.PrincipalGroup}}
 	broker     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
 	admin      = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
@@ -40,9 +42,9 @@ var (
 	installer = &user.DefaultInfo{Name: "system:serviceaccount:installers:evpn"}
 )
 
-// lookup is the stored provider objects: VolumePool ceph-a (UID pool-a)
-// registering ceph-a's identity, NetworkPlugin evpn (UID plugin-evpn)
-// registering evpn's, VolumePool bare (UID pool-bare) registering none.
+// lookup is the stored provider objects: the VolumePools ceph-a (UID pool-a) and
+// ceph-b, and the NetworkPlugins evpn (UID plugin-evpn) and bridge, each registering
+// the identity of its name, and VolumePool bare (UID pool-bare) registering none.
 type lookup struct {
 	pools       map[string]*providerprincipal.Registration
 	plugins     map[string]*providerprincipal.Registration
@@ -53,10 +55,12 @@ func newLookup() *lookup {
 	return &lookup{
 		pools: map[string]*providerprincipal.Registration{
 			"ceph-a": {UID: "pool-a", Identity: &providerprincipal.Identity{Name: "ceph-a", UID: "sa-ceph-a"}},
+			"ceph-b": {UID: "pool-b", Identity: &providerprincipal.Identity{Name: "ceph-b", UID: "sa-ceph-b"}},
 			"bare":   {UID: "pool-bare"},
 		},
 		plugins: map[string]*providerprincipal.Registration{
-			"evpn": {UID: "plugin-evpn", Identity: &providerprincipal.Identity{Name: "evpn", UID: "sa-evpn"}},
+			"evpn":   {UID: "plugin-evpn", Identity: &providerprincipal.Identity{Name: "evpn", UID: "sa-evpn"}},
+			"bridge": {UID: "plugin-bridge", Identity: &providerprincipal.Identity{Name: "bridge", UID: "sa-bridge"}},
 		},
 	}
 }
@@ -108,6 +112,10 @@ func resourceOf(obj runtime.Object) schema.GroupVersionResource {
 		return storage.SchemeGroupVersion.WithResource("volumes")
 	case *networking.NetworkPlugin:
 		return networking.SchemeGroupVersion.WithResource("networkplugins")
+	case *runtimeapi.VolumeAttachment:
+		return runtimeapi.SchemeGroupVersion.WithResource("volumeattachments")
+	case *runtimeapi.NetworkAttachment:
+		return runtimeapi.SchemeGroupVersion.WithResource("networkattachments")
 	}
 	return schema.GroupVersionResource{}
 }
@@ -422,4 +430,230 @@ func TestVolumeIntegrity(t *testing.T) {
 		{"another provider writes the volume's status", evpn, admission.Update, "status", ready, vol, false},
 		{"a Volume created restricted", admin, admission.Create, "", restricted, nil, false},
 	})
+}
+
+// TestOwnGrantsAndVolumes: a provider writes of its own grants and Volumes the
+// status and its own finalizer, of another provider's nothing, although RBAC
+// gives it every one of its kind. A pool's are those of its name, so that a pool
+// that was created again goes on serving them; a plugin's are those of its
+// registration (see TestEarlierRegistration). Who is no provider is not judged.
+func TestOwnGrantsAndVolumes(t *testing.T) {
+	p := plugin(newLookup())
+	type object interface {
+		runtime.Object
+		metav1.Object
+	}
+	edit := func(o object, f func(object)) object {
+		c := o.DeepCopyObject().(object)
+		f(c)
+		return c
+	}
+	meta := metav1.ObjectMeta{Namespace: "t", Name: "web.e1.data", UID: "u", Finalizers: []string{"x/other"}, Labels: map[string]string{"storage.ectobase.dev/volume-pool": "ceph-a", runtimev1alpha1.LabelProvider: "evpn"}}
+	va := func(ref *runtimeapi.StorageProviderReference) object {
+		return &runtimeapi.VolumeAttachment{ObjectMeta: meta, Spec: runtimeapi.VolumeAttachmentSpec{Epoch: 1, StorageProviderRef: ref}}
+	}
+	na := func(ref *runtimeapi.NetworkPluginReference) object {
+		return &runtimeapi.NetworkAttachment{ObjectMeta: meta, Spec: runtimeapi.NetworkAttachmentSpec{Epoch: 1, PluginRef: ref}}
+	}
+	vol := func(pool string) object {
+		v := &storage.Volume{ObjectMeta: meta}
+		if pool != "" {
+			v.Status.VolumePoolRef = &storage.LocalObjectReference{Name: pool}
+		} else {
+			v.Labels = nil
+		}
+		return v
+	}
+	const volumeFinalizer, networkFinalizer = "storage.ectobase.dev/volumeprovider", "runtime.ectobase.dev/networkprovider"
+	for _, k := range []struct {
+		kind       string
+		own        object
+		mine       user.Info
+		others     map[string]user.Info
+		served     map[string]object // also its own
+		foreign    map[string]object
+		finalizer  string
+		notMine    string
+		status     func(object)
+		spec       func(object)
+		takeOver   func(object) // names the other provider in the request
+		takingOver user.Info
+	}{
+		{
+			kind: "VolumeAttachment", own: va(&runtimeapi.StorageProviderReference{Name: "ceph-a", UID: "pool-a"}), mine: cephA,
+			others: map[string]user.Info{"another pool's provider": cephB, "a network's provider": evpn, "the recreated ServiceAccount": cephAAgain, "a member of the group": groupOnly},
+			foreign: map[string]object{
+				"another pool's, whatever its label": va(&runtimeapi.StorageProviderReference{Name: "ceph-b", UID: "pool-b"}),
+				"nobody's":                           edit(va(nil), func(o object) { o.SetLabels(nil) }),
+				"a deleted pool's":                   va(&runtimeapi.StorageProviderReference{Name: "ceph-gone", UID: "pool-gone"}),
+				"an unregistered pool's":             va(&runtimeapi.StorageProviderReference{Name: "bare", UID: "pool-bare"}),
+			},
+			served: map[string]object{
+				"its pool created again":           va(&runtimeapi.StorageProviderReference{Name: "ceph-a", UID: "pool-a-before"}),
+				"its pool that has only the label": va(nil),
+			},
+			finalizer: volumeFinalizer, notMine: networkFinalizer,
+			status: func(o object) { o.(*runtimeapi.VolumeAttachment).Status.Phase = runtimeapi.GrantPhaseReady },
+			spec:   func(o object) { o.(*runtimeapi.VolumeAttachment).Spec.Epoch = 2 },
+			takeOver: func(o object) {
+				o.(*runtimeapi.VolumeAttachment).Spec.StorageProviderRef = &runtimeapi.StorageProviderReference{Name: "ceph-b", UID: "pool-b"}
+			}, takingOver: cephB,
+		},
+		{
+			kind: "NetworkAttachment", own: na(&runtimeapi.NetworkPluginReference{Name: "evpn", UID: "plugin-evpn"}), mine: evpn,
+			others: map[string]user.Info{"another plugin's provider": bridge, "a pool's provider": cephA, "a member of the group": groupOnly},
+			foreign: map[string]object{
+				"another registration's":               na(&runtimeapi.NetworkPluginReference{Name: "evpn", UID: "plugin-evpn-before"}),
+				"nobody's":                             edit(na(nil), func(o object) { o.SetLabels(nil) }),
+				"another plugin's, whatever its label": na(&runtimeapi.NetworkPluginReference{Name: "bridge", UID: "plugin-bridge"}),
+				"a deleted plugin's":                   na(&runtimeapi.NetworkPluginReference{Name: "gone", UID: "plugin-gone"}),
+			},
+			finalizer: networkFinalizer, notMine: volumeFinalizer,
+			status: func(o object) { o.(*runtimeapi.NetworkAttachment).Status.Phase = runtimeapi.GrantPhaseReady },
+			spec:   func(o object) { o.(*runtimeapi.NetworkAttachment).Spec.Epoch = 2 },
+			takeOver: func(o object) {
+				o.(*runtimeapi.NetworkAttachment).Spec.PluginRef = &runtimeapi.NetworkPluginReference{Name: "bridge", UID: "plugin-bridge"}
+			}, takingOver: bridge,
+		},
+		{
+			kind: "Volume", own: vol("ceph-a"), mine: cephA,
+			others:    map[string]user.Info{"another pool's provider": cephB, "a network's provider": evpn, "the recreated ServiceAccount": cephAAgain, "a member of the group": groupOnly},
+			foreign:   map[string]object{"nobody's yet": vol(""), "a deleted pool's": vol("ceph-gone"), "an unregistered pool's": vol("bare")},
+			finalizer: volumeFinalizer, notMine: networkFinalizer,
+			status: func(o object) { o.(*storage.Volume).Status.Phase = storage.VolumePhaseAvailable },
+			spec:   func(o object) { o.(*storage.Volume).Spec.VolumeClassRef.Name = "other" },
+			takeOver: func(o object) {
+				o.(*storage.Volume).Status.VolumePoolRef = &storage.LocalObjectReference{Name: "ceph-b"}
+			}, takingOver: cephB,
+		},
+	} {
+		t.Run(k.kind, func(t *testing.T) {
+			withFinalizers := func(fs ...string) object { return edit(k.own, func(o object) { o.SetFinalizers(fs) }) }
+			held := withFinalizers("x/other", k.finalizer)
+			taken := edit(held, func(o object) {
+				o.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "mine", Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1",
+					FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{"v:\"` + k.finalizer + `\"":{}}}}`)}})
+			})
+			tooMuch := edit(held, func(o object) {
+				o.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "mine", Operation: metav1.ManagedFieldsOperationApply, APIVersion: "v1",
+					FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:x":{}}}}`)}})
+			})
+			rows := []row{
+				{"it writes the status of its own", k.mine, admission.Update, "status", edit(k.own, k.status), k.own, true},
+				{"it adds its finalizer", k.mine, admission.Update, "", taken, k.own, true},
+				{"it removes its finalizer", k.mine, admission.Update, "", k.own, held, true},
+				{"it writes nothing new", k.mine, admission.Update, "", k.own, k.own, true},
+				{"it adds its finalizer and takes a field", k.mine, admission.Update, "", tooMuch, k.own, false},
+				{"it adds its finalizer twice", k.mine, admission.Update, "", withFinalizers("x/other", k.finalizer, k.finalizer), k.own, false},
+				{"it adds the finalizer of the other kind of provider", k.mine, admission.Update, "", withFinalizers("x/other", k.notMine), k.own, false},
+				{"it removes another's finalizer", k.mine, admission.Update, "", withFinalizers(), k.own, false},
+				{"it removes another's finalizer with its own", k.mine, admission.Update, "", withFinalizers(), held, false},
+				{"it writes the spec", k.mine, admission.Update, "", edit(k.own, k.spec), k.own, false},
+				{"it adds its finalizer and writes the spec", k.mine, admission.Update, "", edit(held, k.spec), k.own, false},
+				{"it writes a label", k.mine, admission.Update, "", edit(k.own, func(o object) { o.SetLabels(map[string]string{"x": "y"}) }), k.own, false},
+				{"it writes an annotation", k.mine, admission.Update, "", edit(k.own, func(o object) { o.SetAnnotations(map[string]string{"x": "y"}) }), k.own, false},
+				{"it writes an owner", k.mine, admission.Update, "", edit(k.own, func(o object) { o.SetOwnerReferences([]metav1.OwnerReference{{Name: "x"}}) }), k.own, false},
+				{"it writes another subresource", k.mine, admission.Update, "scale", k.own, k.own, false},
+				{"it creates one", k.mine, admission.Create, "", k.own, nil, false},
+				{"it deletes its own", k.mine, admission.Delete, "", nil, k.own, false},
+				{"a provider that the request names, not the stored object, writes the status", k.takingOver, admission.Update, "status", edit(k.own, k.takeOver), k.own, false},
+				{"a provider that the request names, not the stored object, writes", k.takingOver, admission.Update, "", edit(k.own, k.takeOver), k.own, false},
+			}
+			for who, u := range k.others {
+				rows = append(rows,
+					row{who + " writes the status", u, admission.Update, "status", edit(k.own, k.status), k.own, false},
+					row{who + " adds the finalizer", u, admission.Update, "", held, k.own, false},
+					row{who + " removes the finalizer", u, admission.Update, "", k.own, held, false},
+					row{who + " writes the spec", u, admission.Update, "", edit(k.own, k.spec), k.own, false},
+					row{who + " deletes it", u, admission.Delete, "", nil, k.own, false},
+				)
+			}
+			for admit, grants := range map[bool]map[string]object{true: k.served, false: k.foreign} {
+				for whose, o := range grants {
+					held := edit(o, func(o object) { o.SetFinalizers([]string{"x/other", k.finalizer}) })
+					rows = append(rows,
+						row{"it writes the status of " + whose, k.mine, admission.Update, "status", edit(o, k.status), o, admit},
+						row{"it adds its finalizer to " + whose, k.mine, admission.Update, "", held, o, admit},
+						row{"it removes its finalizer from " + whose, k.mine, admission.Update, "", o, held, admit},
+					)
+				}
+			}
+			for who, u := range map[string]user.Info{"a controller": manager, "a cell's broker": broker, "an operator": admin} {
+				rows = append(rows,
+					row{who + " writes the status", u, admission.Update, "status", edit(k.own, k.status), k.own, true},
+					row{who + " writes the spec", u, admission.Update, "", edit(k.own, k.spec), k.own, true},
+					row{who + " removes the finalizer", u, admission.Update, "", k.own, held, true},
+					row{who + " creates one", u, admission.Create, "", k.own, nil, true},
+					row{who + " deletes it", u, admission.Delete, "", nil, k.own, true},
+				)
+			}
+			check(t, p, rows)
+		})
+	}
+}
+
+// TestEarlierRegistration: on a grant of an earlier registration of its plugin, or
+// of none, a provider says that nobody serves it, and writes nothing else.
+func TestEarlierRegistration(t *testing.T) {
+	cond := func(typ string, status metav1.ConditionStatus, reason string) metav1.Condition {
+		return metav1.Condition{Type: typ, Status: status, Reason: reason}
+	}
+	grant := func(ref *runtimeapi.NetworkPluginReference) *runtimeapi.NetworkAttachment {
+		return &runtimeapi.NetworkAttachment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0", Labels: map[string]string{runtimev1alpha1.LabelProvider: "evpn"},
+				Finalizers: []string{runtimev1alpha1.FinalizerNetworkProvider}},
+			Spec: runtimeapi.NetworkAttachmentSpec{Epoch: 1, PluginRef: ref},
+			Status: runtimeapi.NetworkAttachmentStatus{Phase: runtimeapi.GrantPhaseReady, Context: []byte("x"), CommittedEpoch: 1,
+				AllowedTopology: []metav1.LabelSelector{{MatchLabels: map[string]string{"zone": "a"}}}, HostBinding: &runtimeapi.HostBinding{},
+				Conditions: []metav1.Condition{cond("Ready", metav1.ConditionTrue, "Ready"), cond("Delegated", metav1.ConditionTrue, "Delegated")}},
+		}
+	}
+	says := func(o *runtimeapi.NetworkAttachment, fs ...func(*runtimeapi.NetworkAttachment)) *runtimeapi.NetworkAttachment {
+		c := o.DeepCopy()
+		c.Status.Conditions[0] = cond("Ready", metav1.ConditionFalse, runtimev1alpha1.ReasonNoProvider)
+		for _, f := range fs {
+			f(c)
+		}
+		return c
+	}
+	for whose, old := range map[string]*runtimeapi.NetworkAttachment{
+		"an earlier registration's": grant(&runtimeapi.NetworkPluginReference{Name: "evpn", UID: "plugin-evpn-before"}),
+		"no registration's":         grant(nil),
+	} {
+		t.Run(whose, func(t *testing.T) {
+			first := old.DeepCopy()
+			first.Status = runtimeapi.NetworkAttachmentStatus{}
+			said := first.DeepCopy()
+			said.Status.Conditions = []metav1.Condition{cond("Ready", metav1.ConditionFalse, runtimev1alpha1.ReasonNoProvider)}
+			gone := old.DeepCopy()
+			gone.Labels[runtimev1alpha1.LabelProvider] = "gone"
+			if gone.Spec.PluginRef != nil {
+				gone.Spec.PluginRef.Name = "gone"
+			}
+			rows := []row{
+				{"it says that nobody serves it", evpn, admission.Update, "status", says(old), old, true},
+				{"it says so on one without a status", evpn, admission.Update, "status", said, first, true},
+				{"another plugin's provider says so", bridge, admission.Update, "status", says(old), old, false},
+				{"a pool's provider says so", cephA, admission.Update, "status", says(old), old, false},
+				{"it says so while no plugin of the name is registered", evpn, admission.Update, "status", says(gone), gone, false},
+				{"it says so on the main resource", evpn, admission.Update, "", says(old), old, false},
+				{"it removes its finalizer", evpn, admission.Update, "", func() runtime.Object { c := old.DeepCopy(); c.Finalizers = nil; return c }(), old, false},
+				{"it writes nothing new", evpn, admission.Update, "status", old, old, false},
+				{"it says Ready", evpn, admission.Update, "status", old, says(old), false},
+				{"it takes Ready away", evpn, admission.Update, "status", says(old, func(c *runtimeapi.NetworkAttachment) { c.Status.Conditions = c.Status.Conditions[1:] }), old, false},
+			}
+			for what, f := range map[string]func(*runtimeapi.NetworkAttachment){
+				"another condition":     func(c *runtimeapi.NetworkAttachment) { c.Status.Conditions[1].Status = metav1.ConditionFalse },
+				"no other condition":    func(c *runtimeapi.NetworkAttachment) { c.Status.Conditions = c.Status.Conditions[:1] },
+				"the phase":             func(c *runtimeapi.NetworkAttachment) { c.Status.Phase = runtimeapi.GrantPhaseConstrained },
+				"the topology":          func(c *runtimeapi.NetworkAttachment) { c.Status.AllowedTopology = nil },
+				"the context":           func(c *runtimeapi.NetworkAttachment) { c.Status.Context = []byte("y") },
+				"the committed epoch":   func(c *runtimeapi.NetworkAttachment) { c.Status.CommittedEpoch = 2 },
+				"the binding to a host": func(c *runtimeapi.NetworkAttachment) { c.Status.HostBinding = nil },
+			} {
+				rows = append(rows, row{"it says so and changes " + what, evpn, admission.Update, "status", says(old, f), old, false})
+			}
+			check(t, plugin(newLookup()), rows)
+		})
+	}
 }
