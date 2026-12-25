@@ -140,11 +140,21 @@ var hostReturn = withLoss("host-return",
 			return err
 		}
 
-		// Now no other host takes it. The host is lost again, and the VM waits for it.
+		// Now no other host takes it. The host is lost again, and the VM waits for it. Were
+		// the host back before its generation is over, the VM would just run on (uncut-host).
 		if err := h.Pause(ctx); err != nil {
 			return err
 		}
-		if err := w.await(ctx, "the host "+h.Name()+" is Lost", func() error { return w.lost(ctx, c, h) }, w.in(c, "get host "+h.Name()+" -o yaml")); err != nil {
+		if err := w.await(ctx, "the generation of the lost host "+h.Name()+" is ended", func() error {
+			host := &runtimev1alpha1.Host{}
+			if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, host); err != nil {
+				return err
+			}
+			if g := host.Status.HostGeneration; g == nil || host.Status.EndedHostGeneration != g.Name {
+				return fmt.Errorf("%q was ended; %s", host.Status.EndedHostGeneration, condition(host.Status.Conditions, runtimev1alpha1.ConditionLost))
+			}
+			return nil
+		}, w.in(c, "get host "+h.Name()+" -o yaml")); err != nil {
 			return err
 		}
 		if err := h.Resume(ctx); err != nil {
