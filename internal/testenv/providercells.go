@@ -30,6 +30,9 @@ type ProviderCells struct {
 	config   providercell.Config
 	enforcer string
 	central  client.Client
+	// volume is held from the read of the ConfigMap to its mount: an older content must not
+	// replace the one of Know.
+	volume sync.Mutex
 
 	mu    sync.Mutex
 	cells map[string]*Cell
@@ -52,10 +55,12 @@ func NewProviderCells(ctx context.Context, central client.Client, name, enforcer
 	go func() {
 		defer close(done)
 		for run.Err() == nil {
+			p.volume.Lock()
 			cm := &corev1.ConfigMap{}
 			if err := central.Get(run, key, cm); err == nil {
 				p.mount(cm.Data[providercell.KnownCellsKey])
 			}
+			p.volume.Unlock()
 			select {
 			case <-run.Done():
 			case <-time.After(200 * time.Millisecond):
@@ -83,6 +88,8 @@ func (p *ProviderCells) mount(content string) {
 
 // Know has the provider know cells before central answers it.
 func (p *ProviderCells) Know(ctx context.Context, cells ...providercell.Cell) {
+	p.volume.Lock()
+	defer p.volume.Unlock()
 	content, err := providercell.Encode(cells)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Expect(p.central.Update(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: p.config.ConfigMap.Namespace, Name: p.config.ConfigMap.Name},
