@@ -352,7 +352,8 @@ func (s *state) recorded(g *grant) bool {
 // unused: no machine of the cell's making can still use g, or it is cut off
 // at its backend. Its deletion then takes nothing from a running guest: the
 // execution it was made for is gone, has stopped or no longer names it, or a
-// Complete Fence of that epoch stands.
+// Complete Fence of that epoch stands. Or it was the source of a live migration, and was
+// cut off as the target took over: the guest is not there any more.
 func (s *state) unused(g *grant) bool {
 	for _, x := range s.executions {
 		if x.UID != g.owner {
@@ -363,7 +364,8 @@ func (s *state) unused(g *grant) bool {
 				return true
 			}
 		}
-		return instance.GuestStopped(x) || !names(x, g.GetName())
+		return instance.GuestStopped(x) || !names(x, g.GetName()) ||
+			slices.ContainsFunc(s.grants, func(o *grant) bool { return o.owner == x.UID && o.cutOff() })
 	}
 	return true
 }

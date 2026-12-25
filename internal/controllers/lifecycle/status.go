@@ -126,7 +126,8 @@ const MemoryDroppedMessage = "a live migration's target lacks some of its guest'
 const lastWrites = "The Machine starts from its volumes, and the last writes that its guest was told are done may be missing"
 
 // CutOffMessage says what became of an epoch that was given up on host, which did not know
-// whether every write arrived (FenceReasonReleaseUnsure). host is "" if it is not known.
+// whether every write arrived, or was cut off at a handover before it said so
+// (FenceReasonReleaseUnsure). host is "" if it is not known.
 func CutOffMessage(host string) string { return cutOff(host) + lastWrites }
 
 // CutOffForGoodMessage is CutOffMessage of a Machine that is being deleted: nothing starts
@@ -140,7 +141,7 @@ func cutOff(host string) string {
 	if host != "" {
 		who = "host " + host
 	}
-	return who + " let go of the volumes without knowing whether every write arrived, so it was cut off from them. "
+	return who + " did not confirm that every write arrived, and was cut off from the volumes. "
 }
 
 // NotLiveMessage says what became of a live migration whose guest does not go on at its

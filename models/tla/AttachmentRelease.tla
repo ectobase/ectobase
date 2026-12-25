@@ -137,7 +137,10 @@ Lost(e) ==
     /\ op' = op \cup {e} /\ done' = done \cup {e}
     /\ p' = [p EXCEPT !.known = TRUE, !.hold = @ /\ p.act # e, !.users = @ \ {e}]
     /\ UNCHANGED <<ep, host>>
-\* An operator fences a source that does not let go: excluded, verified.
+\* An operator fences a source that does not let go: excluded, verified. So does the owner
+\* of the epoch by itself, central or a cell, if the source says that it does not know
+\* whether every write arrived. That needs more than this step does (its statement), so the
+\* step covers it. "operator" in FaultKinds stands for both.
 Fence(e) ==
     /\ "operator" \in FaultKinds /\ want[e] = "leaving" /\ e \notin done /\ Holds(e)
     /\ bl' = bl \cup {e} /\ op' = op \cup {e} /\ done' = done \cup {e}

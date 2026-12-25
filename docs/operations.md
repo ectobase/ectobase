@@ -510,6 +510,19 @@ A host that says nothing at all although it is alive is different: it may still 
 the Machine waits for it, as above. So does a volume that is detached from a VM that runs
 on ([below](#a-volume-that-its-last-host-did-not-let-go-of)).
 
+A live migration does not wait for such a host. Its guest stands still, so the volume
+provider cuts the old host off from the volume after `--handover-deadline`
+([deployment.md](deployment.md)), and the Machine goes on as described here: its VM starts
+from its volumes where it moved to, and nobody waits for the old host any more, also not
+when the Machine is deleted. The old grant in the cell says so with
+`Ready=False/ReleaseUnsure`. It stays until its host lets go. Until then a drain of that
+host does not end, so look at its volume plugin, or restart the host. An interface has no
+such deadline: if the host does not let go of that either, the Machine waits.
+
+A cell cannot cut off the last epoch of its range, the 1000th since central gave it the
+Machine. If the host of that one is not sure, order the recovery of the Machine's epoch in
+central (`compute.ectobase.dev/recover=<epoch>`).
+
 ### A delegated Machine that waits in its cell
 
 A delegated Machine ends its epochs in its cell by the same rules: a host that is

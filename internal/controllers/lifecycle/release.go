@@ -162,7 +162,10 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 // unsure: of grants, those of an epoch that was released, only volumes are left that their
 // providers did not release yet, and of each one the host let go without knowing whether
 // every write arrived. Only a Fence ends that. While a host is still to let go of anything,
-// it is waited for, so that the Fence takes no write from it.
+// it is waited for, so that the Fence takes no write from it. A live migration's source
+// that had not confirmed every write when the target took over was cut off then, and its
+// volume says the same (volumeprovider's showCutOff): it has no write left that could be
+// taken.
 func unsure(grants []client.Object) bool {
 	left := slices.DeleteFunc(slices.Clone(grants), instance.Released)
 	return len(left) > 0 && !slices.ContainsFunc(left, func(g client.Object) bool {
@@ -175,8 +178,13 @@ func unsure(grants []client.Object) bool {
 	})
 }
 
-// hostOf is the host that m's epoch was on, as insts show it, "" if none does.
+// hostOf is the host that m's released epoch was on, as insts show it, "" if none does. An
+// epoch whose guest came without its memory never wrote: what may be missing was on the host
+// that it came from.
 func hostOf(m *computev1alpha1.Machine, insts []runtimev1alpha1.MachineInstance) string {
+	if st := m.Status.Migration; m.Status.Release.Reason == computev1alpha1.ReleaseReasonMemoryDropped && st != nil {
+		return st.SourceHost
+	}
 	for i := range insts {
 		if insts[i].Spec.Epoch == m.Status.Epoch {
 			return insts[i].Status.Host

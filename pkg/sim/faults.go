@@ -107,6 +107,11 @@ func (h *Host) KeepsDisks(ctx context.Context, keeps bool) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsDisks, Name: h.name, On: keeps})
 }
 
+// KeepsADisk is KeepsDisks for one of the volumes that the host has now, whichever.
+func (h *Host) KeepsADisk(ctx context.Context, keeps bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsADisk, Name: h.name, On: keeps})
+}
+
 // CrashAt makes the computelet crash the next time it comes to point, in
 // whatever call. Start waits for that.
 func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {

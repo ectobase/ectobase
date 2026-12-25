@@ -193,23 +193,22 @@ func (r *grantReconciler) promotedUnsaid(ctx context.Context, va *runtimev1alpha
 // does not know of, and an older one of the same Machine says nothing of what the
 // source wrote. A target that was never promoted, of a migration that was called
 // off, is no writer. The volume is complete if the source's host vouched for
-// every write.
-func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, prev *volumeruntimev1alpha1.PreviousWriter) (*runtimev1alpha1.VolumeHandover, error) {
+// every write. source is the source's grant, nil if it is unknown or in another cell.
+func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, prev *volumeruntimev1alpha1.PreviousWriter) (ended *runtimev1alpha1.VolumeHandover, source *runtimev1alpha1.VolumeAttachment, err error) {
 	unknown := &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown}
 	if from := otherCell(va); from != "" {
 		// The source's grant is in the other cell. Its id begins with the UID of the
 		// base grant that it was made of.
 		if prev == nil || !strings.HasPrefix(prev.GetAttachmentId(), string(from)+".") {
-			return unknown, nil
+			return unknown, nil, nil
 		}
-		return endedBy(prev), nil
+		return endedBy(prev), nil, nil
 	}
 	earlier, err := r.earlierGrants(ctx, va)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
-	var source *runtimev1alpha1.VolumeAttachment
 	for _, g := range earlier {
 		if g.Labels[runtimev1alpha1.LabelMachineUID] == machine && g.Spec.Mode == runtimev1alpha1.GrantModeActive &&
 			g.Status.HostBinding != nil && (source == nil || g.Spec.Epoch > source.Spec.Epoch) {
@@ -217,12 +216,37 @@ func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.Volum
 		}
 	}
 	if machine == "" || source == nil {
-		return unknown, nil
+		return unknown, nil, nil
 	}
 	if id, _, epoch, err := grantIDs(source); prev == nil || err != nil || id != prev.GetAttachmentId() || epoch != prev.GetEpoch() {
-		return unknown, nil //nolint:nilerr // a grant without its ids is no publication that the backend could name
+		return unknown, nil, nil //nolint:nilerr // a grant without its ids is no publication that the backend could name
 	}
-	return endedBy(prev), nil
+	return endedBy(prev), source, nil
+}
+
+// showCutOff says on source, the grant of a live migration's source that a Fence ended,
+// that nobody has to wait for its host: Ready=False/ReleaseUnsure. Its epoch is then ended
+// like any other whose host is not sure of the last writes. That also goes for a volume
+// that its host has said this of: it holds the grant until it let go of all its volumes, and
+// may keep another. The target says that it was promoted only afterwards, so a pass that
+// stopped in between comes here again.
+func (r *grantReconciler) showCutOff(ctx context.Context, source, target *runtimev1alpha1.VolumeAttachment) error {
+	if cutOffAtHandover(source) {
+		return nil
+	}
+	why := fmt.Sprintf("host %s had not confirmed that every write arrived when the live migration's target %s took over, and was cut off from the volume",
+		source.Status.HostBinding.HostRef.Name, target.Spec.InstanceName)
+	if err := r.setStatus(ctx, source, source.Status.Phase, source.Status.Context, notReady(runtimev1alpha1.ReasonReleaseUnsure, why), factsOf(source)); err != nil {
+		return fmt.Errorf("showing that the source %s was cut off: %w", source.Name, err)
+	}
+	return nil
+}
+
+// cutOffAtHandover: va says what showCutOff wrote. A release says the same (release), but
+// only of a grant that no host holds any more.
+func cutOffAtHandover(va *runtimev1alpha1.VolumeAttachment) bool {
+	c := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionReady)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonReleaseUnsure
 }
 
 // endedBy is how prev, a live migration's source, ended.

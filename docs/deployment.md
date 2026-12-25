@@ -468,7 +468,8 @@ host runs, it serves nothing until the host restarts
 A live migration does not wait without end: its guest is paused. If the source's
 host has not let go of a volume within `--handover-deadline` of
 `ectobase-volumeprovider` (5s), or says that acknowledged writes may be missing,
-the provider fences the source's epochs and then connects the target. The
+the provider fences the source's epochs and then connects the target. The guest's memory
+is dropped then, and the VM starts from its volumes at the target. The
 deadline only sets how long the guest may stay paused; the target is never
 connected before the source is released or fenced. A provider that restarts in
 that time starts the deadline again, so the pause can then exceed it. An offline move,
@@ -526,6 +527,8 @@ central is away. How the old epoch ends depends on its host alone:
   arrived**: the cell cuts that epoch off (a Fence with the reason
   `ReleaseUnsure`), and the VM starts from its volumes. The cell's API accepts that only
   if the storage provider has recorded the host's word on a grant of exactly that epoch.
+  The source of a live migration that says nothing is cut off by the provider, at the
+  handover's deadline. The cell makes no Fence for it, and does not wait for it.
 - **The host is Lost**, also while it still has to let go of a released epoch:
   the storage and network backends cut the old epoch off (the cell's Fence with the
   reason `HostLost`), and the next execution starts then.

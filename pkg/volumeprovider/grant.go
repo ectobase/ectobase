@@ -74,8 +74,9 @@ type grantReconciler struct {
 //     for that binding, and write the answer as its authorization and
 //     Authorized condition (see authorize)
 //   - on delete, once no other finalizer holds it (see foreignFinalizers), or
-//     its cell cut its lost host off (see lostHostCutOff): Unpublish with the
-//     same ids and epoch, then drop the finalizer
+//     its cell cut its lost host off (see lostHostCutOff), or it is the source of a
+//     live migration that was cut off at the handover (see showCutOff): Unpublish
+//     with the same ids and epoch, then drop the finalizer
 //
 // An assignment's grant is delegated instead of published (see delegate). In
 // a cell a grant has its finalizer, its Volume and its placement from its
@@ -119,12 +120,16 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			// finalizer enqueues the grant again. A cell deletes the grant of a live
 			// migration's target while a host still has it only if that host is
 			// lost. A target never got the right to write, so no word of its host is
-			// needed. Nor is it once the cell cut the lost host off.
-			if cut, err := r.lostHostCutOff(ctx, va); err != nil || !cut {
+			// needed. Nor is it once the cell cut the lost host off, or the handover
+			// the source: central makes a Fence for that, with which the broker lets go.
+			if cut, err := r.lostHostCutOff(ctx, va); err != nil || !cut && (!r.inCell || !cutOffAtHandover(va)) {
 				return ctrl.Result{RequeueAfter: r.resync}, err
 			}
 		}
 		return r.release(ctx, va)
+	}
+	if cutOffAtHandover(va) {
+		return ctrl.Result{}, nil // it is over: only its deletion comes
 	}
 	if r.inCell {
 		// A provider cannot add its finalizer here, so what it published
@@ -308,9 +313,14 @@ func (r *grantReconciler) promote(ctx context.Context, va *runtimev1alpha1.Volum
 		return nil, conflict
 	}
 	r.handovers.forget(va.UID)
-	ended, err := r.endedAs(ctx, va, promoted.GetPreviousWriter())
+	ended, source, err := r.endedAs(ctx, va, promoted.GetPreviousWriter())
 	if err != nil {
 		return nil, err
+	}
+	if source != nil && ended.Source == runtimev1alpha1.HandoverFenced {
+		if err := r.showCutOff(ctx, source, va); err != nil {
+			return nil, err
+		}
 	}
 	facts.promotedEpoch, facts.handover = va.Spec.Epoch, ended
 	published, err := eriCall(ctx, r.callTimeout, r.volumes.Publish, pub)
@@ -472,6 +482,8 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 	}
 	switch {
 	case err == nil:
+	case r.inCell && cutOffAtHandover(va):
+		return ctrl.Result{}, fmt.Errorf("unpublishing: %w", err) // what va says must stay
 	case delegated:
 		return r.showRefusal(ctx, va, fmt.Errorf("unpublishing: %w", err))
 	case errors.Is(err, computelet.ErrInvalid):
@@ -550,9 +562,8 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 // Covering va is not enough. The Fence for the lost host of a live migration's target
 // covers the source's grant too, and the source's host is alive: it says soon how it let
 // go. That Fence is of the target's epoch. The epoch of va's execution is in its label:
-// spec.epoch is the volume's own, which differs for a disk that was added later. Nor does a
-// source count that was fenced at the handover's deadline, of which there is no Fence
-// object at all (see handOver).
+// spec.epoch is the volume's own, which differs for a disk that was added later. A source
+// that was fenced at the handover's deadline says so itself (see showCutOff).
 func (r *grantReconciler) lostHostCutOff(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
 	machine, epoch, asg := va.Labels[runtimev1alpha1.LabelMachineUID], va.Labels[runtimev1alpha1.LabelEpoch], va.Spec.AssignmentRef
 	if !r.inCell || machine == "" || epoch == "" || asg == nil {

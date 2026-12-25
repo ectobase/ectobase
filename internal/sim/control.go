@@ -312,6 +312,16 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 				h.volumes.SetInUse(id, r.On)
 			}
 		}, nil
+	case wire.HostKeepsADisk:
+		return func() {
+			ids := h.volumes.AttachmentIDs()
+			if r.On {
+				ids = ids[:min(1, len(ids))]
+			}
+			for _, id := range ids {
+				h.volumes.SetInUse(id, r.On)
+			}
+		}, nil
 	}
 
 	if !h.running() {

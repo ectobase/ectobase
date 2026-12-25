@@ -193,6 +193,6 @@ var _ = Describe("lifecycle controller: a source that is not sure of its last wr
 		answers(f, runtimev1alpha1.FenceEnforcerEnforced)
 		Expect(applyutil.DropFinalizer(ctx, k8sClient, k8sClient, disk(Default), storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).Should(Succeed())
-		expectMigration(m, computev1alpha1.ReasonRolledBack, "host "+host(1)+" let go of the volumes without knowing")
+		expectMigration(m, computev1alpha1.ReasonRolledBack, lifecycle.CutOffMessage(host(1)))
 	})
 })

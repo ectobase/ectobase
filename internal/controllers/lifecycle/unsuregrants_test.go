@@ -33,14 +33,16 @@ func TestUnsureGrants(t *testing.T) {
 		grants []client.Object
 		want   bool
 	}{
-		"nothing left":                       {},
-		"its disk":                           {[]client.Object{disk(unsureOf)}, true},
-		"both disks":                         {[]client.Object{disk(unsureOf), disk(unsureOf)}, true},
-		"its disk, the other one is clean":   {[]client.Object{disk(unsureOf), disk("", released)}, true},
-		"a late word, released before":       {[]client.Object{disk(unsureOf, released)}, false},
-		"the other disk's host says nothing": {[]client.Object{disk(unsureOf), disk(asked)}, false},
-		"an interface is still held":         {[]client.Object{disk(unsureOf), nic}, false},
-		"it is not being deleted":            {[]client.Object{disk(unsureOf, func(va *runtimev1alpha1.VolumeAttachment) { va.DeletionTimestamp = nil })}, false},
+		"nothing left": {},
+		"its disk":     {[]client.Object{disk(unsureOf)}, true},
+		"both disks":   {[]client.Object{disk(unsureOf), disk(unsureOf)}, true},
+		// The provider says the same of a live migration's source that it cut off (volumeprovider).
+		"cut off at the handover, one disk is released": {[]client.Object{disk(unsureOf), disk(unsureOf, released)}, true},
+		"its disk, the other one is clean":              {[]client.Object{disk(unsureOf), disk("", released)}, true},
+		"a late word, released before":                  {[]client.Object{disk(unsureOf, released)}, false},
+		"the other disk's host says nothing":            {[]client.Object{disk(unsureOf), disk(asked)}, false},
+		"an interface is still held":                    {[]client.Object{disk(unsureOf), nic}, false},
+		"it is not being deleted":                       {[]client.Object{disk(unsureOf, func(va *runtimev1alpha1.VolumeAttachment) { va.DeletionTimestamp = nil })}, false},
 		"the grant of an assignment": {[]client.Object{disk(unsureOf, func(va *runtimev1alpha1.VolumeAttachment) {
 			va.Spec.Delegation = &runtimev1alpha1.EpochDelegation{}
 		})}, false},

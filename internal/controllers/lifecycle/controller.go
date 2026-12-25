@@ -682,8 +682,8 @@ func (r *Reconciler) deriveFence(ctx context.Context, m *computev1alpha1.Machine
 		}
 	}
 	if reason == runtimev1alpha1.FenceReasonReleaseUnsure {
-		// The hosts let go of all of it. Nobody has to be shut out, and that also holds if
-		// one of them is lost since.
+		// The hosts let go of all of it, or were cut off from it at a live migration's
+		// handover. Nobody has to be shut out, and that also holds if one of them is lost since.
 		return FenceFor(live, epoch, reason, HostCut{}, nets.Items, vols.Items), HostCut{}, nil
 	}
 	cut, lost, err := r.hostCut(ctx, live, epoch, reason, excluded, nets.Items, instances)

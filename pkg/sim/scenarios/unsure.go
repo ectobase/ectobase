@@ -78,7 +78,7 @@ func (w *world) unsure(ctx context.Context, byCell bool) error {
 				}
 			}
 			return w.setDrain(ctx, here, h, true)
-		}, (*sim.Host).LosesWrites, func(h *sim.Host) error {
+		}, (*sim.Host).LosesWrites, false, func(h *sim.Host) error {
 			if byCell {
 				if err := w.env.Central().Start(ctx); err != nil {
 					return err
@@ -100,17 +100,17 @@ func (w *world) unsure(ctx context.Context, byCell bool) error {
 				return w.migrate(ctx, m, mode)
 			}
 		}
-		if err := w.movesUnsure(ctx, m, there, moves(there), (*sim.Host).LosesWrites, nil); err != nil {
+		if err := w.movesUnsure(ctx, m, there, moves(there), (*sim.Host).LosesWrites, false, nil); err != nil {
 			return fmt.Errorf("the VM of %s moves to %s:\n%w", m.Name, there.Name(), err)
 		}
 		if m != live {
 			continue
 		}
 		// The disks are only gone with the old boot of the host, which nobody can vouch for.
-		if err := w.movesUnsure(ctx, m, here, moves(here), (*sim.Host).KeepsDisks, func(h *sim.Host) error { return nil }); err != nil {
+		if err := w.movesUnsure(ctx, m, here, moves(here), (*sim.Host).KeepsDisks, true, nil); err != nil {
 			return fmt.Errorf("the VM of %s moves to %s, and its old host reboots:\n%w", m.Name, here.Name(), err)
 		}
-		if err := w.movesUnsure(ctx, m, here, nil, (*sim.Host).LosesWrites, nil); err != nil {
+		if err := w.movesUnsure(ctx, m, here, nil, (*sim.Host).LosesWrites, false, nil); err != nil {
 			return fmt.Errorf("the VM of %s ends by itself:\n%w", m.Name, err)
 		}
 		if err := w.goesUnsure(ctx, m, here); err != nil {
@@ -120,22 +120,47 @@ func (w *world) unsure(ctx context.Context, byCell bool) error {
 	return writers()
 }
 
-// movesUnsure has m leave its host by order, after fault has begun there, and waits until
-// its VM runs on another host of the cell to and the Machine says what it may have lost.
-// A host that keeps its disks reboots once it was told to let go of them. Without an order
-// the VM's process dies, and may start again on the same host.
-func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to *cell, order func(*sim.Host) error, fault func(*sim.Host, context.Context, bool) error, after func(*sim.Host) error) error {
-	if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
-		return err
-	}
-	from, host, err := w.cellOf(ctx, m)
+// movesUnsure is leavesUnsure of a host that is well again afterwards, so that nothing is
+// left of the epoch.
+func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to *cell, order func(*sim.Host) error, fault func(*sim.Host, context.Context, bool) error, reboots bool, after func(*sim.Host) error) error {
+	was, err := w.placeOf(ctx, m)
 	if err != nil {
 		return err
 	}
-	_, old, err := w.placesOf(ctx, from, m)
-	if err != nil || old == nil {
-		return errors.Join(err, fmt.Errorf("%s runs in %s: %t", m.Name, from.Name(), old != nil))
+	if err := w.leavesUnsure(ctx, m, was, to, order, fault, reboots, after); err != nil {
+		return err
 	}
+	return errors.Join(fault(was.host, ctx, false), w.nothingOf(ctx, was.x.Name, was.cell))
+}
+
+// vmPlace is where a Machine's VM is.
+type vmPlace struct {
+	cell *cell
+	host *sim.Host
+	x    *runtimev1alpha1.MachineInstance
+}
+
+func (w *world) placeOf(ctx context.Context, m *computev1alpha1.Machine) (vmPlace, error) {
+	if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
+		return vmPlace{}, err
+	}
+	c, h, err := w.cellOf(ctx, m)
+	if err != nil {
+		return vmPlace{}, err
+	}
+	_, x, err := w.placesOf(ctx, c, m)
+	if err == nil && x == nil {
+		err = fmt.Errorf("%s has no instance in %s", m.Name, c.Name())
+	}
+	return vmPlace{c, h, x}, err
+}
+
+// leavesUnsure has m leave its place was by order, after fault has begun on that host,
+// and waits until its VM runs on another host of the cell to and the Machine says what it
+// may have lost. A host that reboots does so once it was told to let go of the disks.
+// Without an order the VM's process dies, and may start again on the same host.
+func (w *world) leavesUnsure(ctx context.Context, m *computev1alpha1.Machine, was vmPlace, to *cell, order func(*sim.Host) error, fault func(*sim.Host, context.Context, bool) error, reboots bool, after func(*sim.Host) error) error {
+	from, host, old := was.cell, was.host, was.x
 	look := w.lookBetween(from, to)
 	if err := fault(host, ctx, true); err != nil {
 		return err
@@ -148,7 +173,7 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 	if err := order(host); err != nil {
 		return err
 	}
-	if after != nil && to != from {
+	if reboots {
 		if err := w.await(ctx, host.Name()+" is told to let go of a disk of "+old.Name, func() error {
 			list := &runtimev1alpha1.VolumeAttachmentList{}
 			if err := from.api.List(ctx, list, client.InNamespace(w.ns)); err != nil {
@@ -188,11 +213,8 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 	if to == from && x.Spec.HostRef.Name == host.Name() && !ends {
 		return w.unexpected("the VM of "+m.Name+" left host "+host.Name(), errors.New(line(x)), 0, look...)
 	}
-	if t := x.Spec.TargetHostRef; m.Name == "live" && !ends && (t == nil || t.Name != x.Spec.HostRef.Name) {
+	if t := x.Spec.TargetHostRef; m.Name != "offline" && !ends && (t == nil || t.Name != x.Spec.HostRef.Name) {
 		return w.unexpected("the VM of "+m.Name+" starts again on the host that it moved to", errors.New(line(x)), 0, look...)
-	}
-	if err := fault(host, ctx, false); err != nil {
-		return err
 	}
 	if after != nil {
 		if err := after(host); err != nil {
@@ -214,7 +236,7 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 			// After a VM that ended by itself central names the epoch that runs, and the event the host.
 			fresh := strings.Contains(c.Message, "host "+host.Name()+" ") || ends && kind == computev1alpha1.ConditionRecovery && strings.Contains(c.Message, fmt.Sprintf("epoch %d;", m.Status.Epoch))
 			found = found || fresh && c.Reason != computev1alpha1.ReasonAdvancing && strings.Contains(c.Message, "may be missing")
-			if m.Name == "live" && kind == computev1alpha1.ConditionMigration && c.Reason == computev1alpha1.ReasonSucceeded {
+			if m.Name != "offline" && kind == computev1alpha1.ConditionMigration && c.Reason == computev1alpha1.ReasonSucceeded {
 				return errors.New("a live migration without the guest's memory is no success:\n" + c.Message)
 			}
 		}
@@ -226,7 +248,7 @@ func (w *world) movesUnsure(ctx context.Context, m *computev1alpha1.Machine, to 
 		return err
 	}
 	note(ctx, "%s, %s -> %s: the VM runs again after %.0f s", m.Name, host.Name(), x.Spec.HostRef.Name, took.Seconds())
-	return w.nothingOf(ctx, old.Name, from)
+	return nil
 }
 
 // goesUnsure deletes m, whose host in c is not sure of the last writes. It goes with all that

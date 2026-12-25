@@ -183,9 +183,13 @@ func (s *state) unsure(left []*grant) bool {
 
 // unsure: g's provider answered its release with the word of its host, which does not
 // know whether every write arrived.
-func (g *grant) unsure() bool {
+func (g *grant) unsure() bool { return g.deleting() && g.cutOff() }
+
+// cutOff: as unsure, or g was a live migration's source, and its provider cut it off when
+// the target took over (see volumeprovider's showCutOff).
+func (g *grant) cutOff() bool {
 	c := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionReady)
-	return g.deleting() && c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonReleaseUnsure
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonReleaseUnsure
 }
 
 // stated: g is a volume's, and the host that it was last bound to has said how it let go.

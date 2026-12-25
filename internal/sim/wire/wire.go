@@ -220,7 +220,7 @@ type Request struct {
 	Method string `json:",omitempty"` // HostLoseAnswers
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt
-	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, ProviderHalfPromotes
+	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, ProviderHalfPromotes
 	// Delay is of HostLateStatements.
 	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
@@ -251,17 +251,19 @@ const (
 	// HostLosesWrites and HostKeepsDisks are Host.LosesWrites and Host.KeepsDisks of pkg/sim.
 	HostLosesWrites = "host loses-writes"
 	HostKeepsDisks  = "host keeps-disks"
-	HostStall       = "host stall"
-	HostRuns        = "host runs"
-	HostDevices     = "host devices"
-	HostEndMachine  = "host end-machine"
-	CellCut         = "cell cut"
-	CellJoin        = "cell join"
-	CellStall       = "cell stall"
-	CentralStop     = "central stop"
-	CentralStart    = "central start"
-	ProviderStop    = "provider stop"
-	ProviderStart   = "provider start"
+	// HostKeepsADisk is Host.KeepsADisk of pkg/sim.
+	HostKeepsADisk = "host keeps-a-disk"
+	HostStall      = "host stall"
+	HostRuns       = "host runs"
+	HostDevices    = "host devices"
+	HostEndMachine = "host end-machine"
+	CellCut        = "cell cut"
+	CellJoin       = "cell join"
+	CellStall      = "cell stall"
+	CentralStop    = "central stop"
+	CentralStart   = "central start"
+	ProviderStop   = "provider stop"
+	ProviderStart  = "provider start"
 	// ProviderHalfPromotes is Provider.HalfPromotes of pkg/sim.
 	ProviderHalfPromotes = "provider half-promotes"
 )

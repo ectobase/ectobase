@@ -234,3 +234,38 @@ func TestAGuestWithoutItsMemoryStartsAgainWhereItIs(t *testing.T) {
 		t.Errorf("LocalRecovery %+v, want it to say what may be lost", c)
 	}
 }
+
+// The source of a live migration still has its disk, but the provider cut it off as the
+// target took over. The cell gives up all that this epoch had, and does not wait for the
+// host to let the execution go. Without the provider's word it waits.
+func TestASourceCutOffAtTheHandoverIsNotWaitedFor(t *testing.T) {
+	for name, cut := range map[string]bool{"it was cut off": true, "its host may still say how it let go": false} {
+		t.Run(name, func(t *testing.T) {
+			old, disk := execution(6), executionGrant(6, "base")
+			now := metav1.Now()
+			old.DeletionTimestamp, old.Finalizers = &now, []string{runtimev1alpha1.FinalizerComputelet}
+			old.Status.State = runtimev1alpha1.InstanceStateStopped // and not powered off
+			disk.Finalizers = append(disk.Finalizers, runtimev1alpha1.FinalizerComputelet)
+			if cut {
+				disk.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonReleaseUnsure}}
+			}
+			nic := &runtimev1alpha1.NetworkAttachment{ObjectMeta: labelled("web.e6.eth0", 6), Spec: runtimev1alpha1.NetworkAttachmentSpec{
+				InstanceName: "web.e6", InstanceUID: "uid-web.e6", Interface: "eth0", Epoch: 6, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: "net", UID: "n1"},
+				AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "central", GrantUID: "net-base"}}}
+			nic.Finalizers = []string{runtimev1alpha1.FinalizerNetworkProvider}
+			old.Spec.Interfaces = []runtimev1alpha1.InstanceInterface{{Name: "eth0", AttachmentName: nic.Name}}
+			r := reconciler(assignment(7), base(), old, disk, nic, execution(7), readyGrant(7), host(false))
+			for range 4 {
+				pass(t, r)
+			}
+			for _, g := range []client.Object{disk, nic} {
+				if err := r.Get(context.Background(), client.ObjectKeyFromObject(g), g); err != nil {
+					t.Fatal(err)
+				}
+				if got := !g.GetDeletionTimestamp().IsZero(); got != cut {
+					t.Errorf("%s is given up: %t, want %t", g.GetName(), got, cut)
+				}
+			}
+		})
+	}
+}

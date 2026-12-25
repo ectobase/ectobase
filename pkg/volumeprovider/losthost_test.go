@@ -99,6 +99,31 @@ func TestTheGrantOfALostHostGoes(t *testing.T) {
 	}
 }
 
+// TestTheGrantOfASourceCutOffAtTheHandoverGoes: the target of a live migration took over,
+// and the source was cut off for that. The library lets go of the source's grant while that
+// host still holds it, and publishes nothing for it before.
+func TestTheGrantOfASourceCutOffAtTheHandoverGoes(t *testing.T) {
+	b := newBetweenCells(t)
+	base, va := b.onHost()
+	_, err := b.cells[va.Namespace].volumes.Fence(cellconn.WithAssignment(t.Context(), base.Spec.InstanceUID),
+		&volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: va.Spec.Epoch, Reason: cellconn.ReasonHandover})
+	b.ok(err)
+	target := va.DeepCopy()
+	target.Spec.InstanceName = "web.e8"
+	b.ok(b.cells[va.Namespace].showCutOff(t.Context(), va, target))
+	b.pass(b.cells[va.Namespace], va) // not deleted yet: what it says stays
+	if !cutOffAtHandover(va) {
+		t.Fatalf("the source's grant does not say any more that it was cut off: %+v", va.Status.Conditions)
+	}
+	if !b.letsGo(va) {
+		t.Fatal("the library waits for a host that was cut off")
+	}
+	if b.backend.CanWrite("host-a1") {
+		t.Error("the source's host may write after the release")
+	}
+	b.release(b.central, base)
+}
+
 // TestTheGrantOfAHostThatIsNotLostWaitsForIt: whatever else ended the epoch, a host that
 // may still say how it let go is waited for, and the grant goes with its word.
 func TestTheGrantOfAHostThatIsNotLostWaitsForIt(t *testing.T) {
@@ -113,7 +138,7 @@ func TestTheGrantOfAHostThatIsNotLostWaitsForIt(t *testing.T) {
 			b.ok(b.Update(b.t.Context(), f))
 			b.complete(f)
 		},
-		"the source was fenced at the handover's deadline": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
+		"the source was fenced at the handover's deadline, and the target is not promoted yet": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
 			_, err := b.cells[va.Namespace].volumes.Fence(cellconn.WithAssignment(t.Context(), base.Spec.InstanceUID),
 				&volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: va.Spec.Epoch, Reason: cellconn.ReasonHandover})
 			b.ok(err)

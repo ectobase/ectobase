@@ -221,6 +221,9 @@ func TestHandoverFences(t *testing.T) {
 		if h.fences() != 1 {
 			t.Fatalf("%d fences, want one", h.fences())
 		}
+		if n := h.saysCutOff(); n != 1 {
+			t.Fatalf("the source's grant says %d times that it was cut off, want once", n)
+		}
 	})
 	t.Run("at the deadline", func(t *testing.T) {
 		h := newHandover(t)
@@ -230,6 +233,9 @@ func TestHandoverFences(t *testing.T) {
 		h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
 		if left := h.backend.Exclusions("v-uid"); len(left) != 1 {
 			t.Fatalf("exclusions %v, want the source's client", left)
+		}
+		if n := h.saysCutOff(); n != 1 {
+			t.Fatalf("the source's grant says %d times that it was cut off, want once", n)
 		}
 		h.store(t)
 		h.say(t, flushed)
@@ -246,6 +252,18 @@ func TestHandoverFences(t *testing.T) {
 			t.Fatalf("exclusions %v after the source's word, want none", left)
 		}
 	})
+}
+
+// saysCutOff is how often the source's grant was told that nobody has to wait for its host.
+func (h *handover) saysCutOff() int {
+	n := 0
+	for _, o := range h.applies() {
+		if va, ok := o.(*runtimeac.VolumeAttachmentApplyConfiguration); ok && *va.Name == "web.e1.root" && va.Status != nil &&
+			*va.Status.Conditions[0].Status == metav1.ConditionFalse && *va.Status.Conditions[0].Reason == runtimev1alpha1.ReasonReleaseUnsure {
+			n++
+		}
+	}
+	return n
 }
 
 // store writes what the harness only recorded: the target's status.
@@ -553,7 +571,7 @@ func TestHandoverOfAnUnknownHolder(t *testing.T) {
 	})
 	t.Run("none on record", func(t *testing.T) {
 		h := newHandover(t)
-		ended, err := h.grants.endedAs(t.Context(), h.target(t), nil)
+		ended, _, err := h.grants.endedAs(t.Context(), h.target(t), nil)
 		if want := (runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown}); err != nil || *ended != want {
 			t.Fatalf("%+v, %v; want %+v", ended, err, want)
 		}
@@ -575,7 +593,7 @@ func TestHandoverOfAnOldHolder(t *testing.T) {
 	target.Labels[runtimev1alpha1.LabelMachineUID] = "m-uid"
 	prev := &volumeruntimev1alpha1.PreviousWriter{AttachmentId: "va-1", Epoch: 1, Outcome: flushed}
 	complete := func() bool {
-		ended, err := h.grants.endedAs(t.Context(), target, prev)
+		ended, _, err := h.grants.endedAs(t.Context(), target, prev)
 		if err != nil {
 			t.Fatal(err)
 		}
