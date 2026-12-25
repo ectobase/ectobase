@@ -559,8 +559,9 @@ func TestImports(t *testing.T) {
 		t.Fatal(err)
 	}
 	const internal = "github.com/ectobase/ectobase/internal/"
-	// The protocol with the environment, its kept logs, and what the API types validate with.
-	allowed := []string{internal + "sim/wire", internal + "sim/logs", internal + "hostrange"}
+	// The protocol with the environment, its kept logs, and what the API types need: to
+	// validate, and to print themselves for kubectl. Neither has a dependency beyond apimachinery.
+	allowed := []string{internal + "sim/wire", internal + "sim/logs", internal + "hostrange", internal + "table"}
 	for _, dep := range strings.Fields(string(out)) {
 		if strings.HasPrefix(dep, "github.com/onsi/") || strings.HasPrefix(dep, internal) && !slices.Contains(allowed, dep) {
 			t.Errorf("it imports %s", dep)
