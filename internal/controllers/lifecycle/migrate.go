@@ -609,7 +609,7 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 	}
 	f, err := r.createFence(ctx, m, m.Status.Epoch, runtimev1alpha1.FenceReason(trigger))
 	var held *awaitingExclusion
-	var host *awaitingHost
+	var cell *awaitingCell
 	var back *awaitingReturn
 	switch {
 	case errors.Is(err, errForeignFence):
@@ -617,9 +617,9 @@ func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Mach
 	case errors.As(err, &held):
 		// The rollback keeps waiting for the source's outcome.
 		return ctrl.Result{RequeueAfter: exclusionRetry}, false, nil
-	case errors.As(err, &host):
+	case errors.As(err, &cell):
 		// It is not shown on the attempt, whose message says why it is rolled back.
-		res, err := r.setRecovery(ctx, m, m.Status.Epoch, AwaitingHost(m.Status.Epoch, host))
+		res, err := r.setRecovery(ctx, m, m.Status.Epoch, AwaitingCell(m.Status.Epoch, cell))
 		if err == nil && res.IsZero() {
 			res.RequeueAfter = exclusionRetry
 		}

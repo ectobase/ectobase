@@ -33,7 +33,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
-	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
@@ -66,8 +65,6 @@ var (
 	ctx       = context.Background()
 	k8sClient client.Client
 	network   *testnetwork.Network
-	// byName is another plugin, "byname", whose backend ends generations.
-	byName    *testnetwork.Network
 	delegates *testenv.Delegates
 	// ns is the current spec's namespace.
 	ns *corev1.Namespace
@@ -134,14 +131,11 @@ var _ = BeforeSuite(func() {
 		APIReader: mgr.GetAPIReader(),
 		CellGrace: cellGrace,
 	}).SetupWithManager(mgr)).To(Succeed())
-	watchHosts(mgr)
 	testenv.RunManager(mgr)
 	// The network provider of every Machine's interfaces, and the enforcer of
 	// their Fences.
 	network = testnetwork.Start(k8sClient, cfg, "evpn")
 	testenv.CreateNetworkClass(ctx, k8sClient, "evpn", "evpn", networkingv1alpha1.HostFencingRequired)
-	byName = testnetwork.Start(k8sClient, cfg, "byname", func(b *fake.NetworkRuntime) { b.FenceByGeneration(fake.NewGenerations()) })
-	testenv.CreateNetworkClass(ctx, k8sClient, "byname", "byname", networkingv1alpha1.HostFencingRequired)
 	// The providers of the delegated Machines.
 	delegates = testenv.StartDelegates(ctx, k8sClient, cfg, "delegates")
 	delegates.Pool(ctx, "dpool")
@@ -154,7 +148,6 @@ var _ = BeforeEach(func() {
 	ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
 	Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 	specs++
-	DeferCleanup(hostwatchHeld.Store, false)
 	home = nil
 	hostAddress = address(1)
 })

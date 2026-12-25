@@ -298,7 +298,7 @@ func validateRelease(m *Machine) field.ErrorList {
 	if rel.Epoch != m.Status.Epoch || rel.Epoch <= 0 {
 		errs = append(errs, field.Invalid(p.Child("epoch"), rel.Epoch, fmt.Sprintf("must be status.epoch %d", m.Status.Epoch)))
 	}
-	reasons := []MachineReleaseReason{ReleaseReasonMigration, ReleaseReasonTerminated, ReleaseReasonBindingChanged, ReleaseReasonMemoryDropped, ReleaseReasonDeleted}
+	reasons := []MachineReleaseReason{ReleaseReasonMigration, ReleaseReasonTerminated, ReleaseReasonBindingChanged, ReleaseReasonMemoryDropped, ReleaseReasonHostLost, ReleaseReasonDeleted}
 	if !slices.Contains(reasons, rel.Reason) {
 		errs = append(errs, field.NotSupported(p.Child("reason"), rel.Reason, reasons))
 	}

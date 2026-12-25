@@ -20,9 +20,7 @@ import (
 
 // A lost host may still run the VM. If the network cannot cut it off there, and the class
 // asks for that (hostFencing Required), a second VM would share the address with the
-// first. So the epoch is not ended for the loss of its host: no Fence is made, and no end
-// of the host's generation is ordered. The end of that generation, which another Machine
-// may have brought about, changes nothing: it cuts nobody off from this network. Once the
+// first. So the epoch is not ended for the loss of its host, and no Fence is made. Once the
 // host is back it says itself what became of the VM. It runs on, or its epoch ends as that
 // of any terminated VM. Only an operator goes on without the host (Manual): they confirm
 // on the Fence that it is off.
@@ -71,8 +69,7 @@ func (r *Reconciler) uncut(ctx context.Context, nets []runtimev1alpha1.NetworkAt
 // be on one of these networks once its Fence is enforced: an interface requires the cut,
 // and its plugin does not cut off the subject on whatever host it is. The order says
 // nothing of the host, and central may not know yet that it is lost. So the Fence requires
-// the host's exclusion then, whatever central knows. A plugin that cuts off by the
-// host's generation enforces it once the Fence names that.
+// the host's exclusion then, whatever central knows.
 func (r *Reconciler) mayRunOn(ctx context.Context, nets []runtimev1alpha1.NetworkAttachment) (bool, error) {
 	why, err := r.without(ctx, nets, func(capabilities []string) bool {
 		return slices.Contains(capabilities, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)

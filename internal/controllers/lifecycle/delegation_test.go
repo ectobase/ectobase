@@ -209,83 +209,64 @@ var _ = Describe("a delegated Machine", func() {
 				WithHostRef(runtimeac.HostReference().WithName(ref().Name).WithUID(ref().UID).WithGeneration(ref().Generation))))
 			return cc
 		}
-		order := func(g Gomega) string { return assignment(g, 1).Labels[runtimev1alpha1.LabelEndHostGeneration] }
-
-		It("has the generation of its lost host ended before it revokes, and names the host in the Fence", func() {
-			hostwatchHeld.Store(true)
+		It("asks its cell for nothing, and requires the exclusion of its lost host", func() {
 			m, vol := machine()
-			onHost(true)
-			Consistently(func(g Gomega) {
-				g.Expect(order(g)).To(BeEmpty(), "its cell recovers it by itself")
-			}).WithTimeout(time.Second).Should(Succeed())
-
+			onHost(true) // a cell that never connected
+			Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(time.Second).Should(Succeed(), "its cell recovers it by itself")
 			annotate(m, "1")
 			Eventually(func(g Gomega) {
-				a := assignment(g, 1)
-				revoking := a.Status.Delegation.Phase == runtimev1alpha1.DelegationPhaseRevoking
-				if revoking {
-					Expect(a.Labels).To(HaveKeyWithValue(runtimev1alpha1.LabelEndHostGeneration, "x"), "the order goes first")
-				}
-				g.Expect(revoking).To(BeTrue())
-			}).WithPolling(5 * time.Millisecond).Should(Succeed())
-			Eventually(func(g Gomega) {
-				g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("to end generation x of its lost host " + host(1)))
-			}).Should(Succeed())
-			Consistently(func(g Gomega) { noFence(g, "web.e1") }).WithTimeout(time.Second).Should(Succeed())
-
-			hostwatchHeld.Store(false)
-			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
-				g.Expect(f.Spec.LostHosts).To(HaveExactElements(ref()))
+				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+				g.Expect(f.Spec.HostAddresses).To(ConsistOf(address(1)))
 				g.Expect(f.Spec.CellLost).To(BeFalse())
 			}).Should(Succeed())
 			movedOn(m, vol, 1)
 		})
 
-		It("takes the order back if its lost host returned before that, and fences without a lost host", func() {
-			hostwatchHeld.Store(true)
+		// Security review, finding 2.
+		It("asks its cell for nothing either if that names a host that is not in its list", func() {
 			m, vol := machine()
-			cc := onHost(true)
+			cc := onHost(false)
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+				cc.Status.Hosts = nil
+				g.Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
+			}).Should(Succeed())
 			annotate(m, "1")
-			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
-			reports(cc, false)
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeTrue()) }).Should(Succeed())
+			movedOn(m, vol, 1)
+		})
+
+		It("requires nothing of a host that works for others", func() {
+			m, vol := machine()
+			onHost(false)
+			annotate(m, "1")
 			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
-				g.Expect(f.Spec.LostHosts).To(BeEmpty())
-				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host works for others")
+				g.Expect(f.Spec.HostAddresses).To(BeEmpty())
 				g.Expect(f.Spec.HostExclusionRequired).To(BeFalse())
 			}).Should(Succeed())
 			movedOn(m, vol, 1)
 		})
 
-		It("names its host in the open Fence once that is lost and over", func() {
-			hostwatchHeld.Store(true)
+		It("has the open Fence require the exclusion of its host once that is lost", func() {
 			hold(testenv.StepFence("dnet"), testenv.StepFence(poolEnforcer))
 			m, vol := machine()
 			cc := onHost(false)
 			annotate(m, "1")
-			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(BeEmpty()) }).Should(Succeed())
-			Expect(order(Default)).To(BeEmpty())
-
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeFalse()) }).Should(Succeed())
 			reports(cc, true)
-			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
-			Consistently(func(g Gomega) {
-				g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(BeEmpty(), "the cell's report is no proof that the generation is over")
-			}).WithTimeout(time.Second).Should(Succeed())
-			hostwatchHeld.Store(false)
-			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(HaveExactElements(ref())) }).Should(Succeed())
+			Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostExclusionRequired).To(BeTrue()) }).Should(Succeed())
 			release()
 			movedOn(m, vol, 1)
 		})
 
-		It("goes on by the operator's word for the cell if that is away and never answers the order", func() {
-			hostwatchHeld.Store(true)
+		It("waits for the operator's word on the cell if that is Lost", func() {
 			m, vol := machine()
 			cc := onHost(true)
-			annotate(m, "1")
-			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
 			loss := "loss-" + ns.Name
 			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
+			annotate(m, "1")
 			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingExclusion)) }).Should(Succeed())
 			noFence(Default, "web.e1")
 			testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
@@ -476,76 +457,65 @@ var _ = Describe("a delegated Machine", func() {
 					WithHostRef(runtimeac.HostReference().WithName(ref.Name).WithUID(ref.UID).WithGeneration(ref.Generation))).
 				WithConditions(conditions...))
 		}
-		order := func(g Gomega) string { return assignment(g, 1).Labels[runtimev1alpha1.LabelEndHostGeneration] }
 		recorded := func(g Gomega, m *computev1alpha1.Machine) *computev1alpha1.MachineReschedule {
 			got := &computev1alpha1.Machine{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			return got.Status.Reschedule
 		}
-		start := func() (*computev1alpha1.Machine, *computev1alpha1.ComputeCell) {
+		start := func() (*computev1alpha1.Machine, *storagev1alpha1.Volume, *computev1alpha1.ComputeCell) {
 			GinkgoHelper()
-			m, _ := machine()
+			m, vol := machine()
 			active(1)
 			cc, _ := connectedCell("hosts-"+ns.Name, hostRange())
 			place(cc)
-			return m, cc
+			return m, vol, cc
 		}
 
 		DescribeTable("moves as planned while its host works", func(says ...*metav1ac.ConditionApplyConfiguration) {
-			m, cc := start()
+			m, _, cc := start()
 			onHost(cc, 2, 1, false, says...)
 			reschedule(m, "a")
 			Eventually(recorded).WithArguments(m).Should(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2}))
 			expectMigration(m, string(computev1alpha1.MigrationPhasePreparing), "")
 			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1002"), &runtimev1alpha1.MachineInstance{}).Should(Succeed(), "the next place is held first")
 			noFence(Default, "web.e1")
-			Expect(order(Default)).To(BeEmpty())
 		},
 			Entry("and its cell says nothing"),
 			Entry("and its cell has no room for it, as most of its hosts are lost", metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).
 				WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonNoPlaceInCell).WithMessage("3 of the cell's 4 hosts are lost").
 				WithLastTransitionTime(metav1.Now())))
 
-		It("has the generation of its lost host ended if the cell holds the recovery back, and keeps the delegation", func() {
-			hostwatchHeld.Store(true)
-			m, cc := start()
+		It("takes the Machine from its cell and cuts it off if the cell holds the recovery back, and it gets a new range", func() {
+			m, vol, cc := start()
 			held := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
 				WithReason(runtimev1alpha1.ReasonHostsLost).WithMessage("3 of the cell's 4 hosts are lost").WithLastTransitionTime(metav1.Now())
 			onHost(cc, 2, 1, true, held)
-			Eventually(func(g Gomega) {
+			waits := func(g Gomega) {
 				g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
-			}).Should(Succeed())
-			Expect(order(Default)).To(BeEmpty())
-
-			reschedule(m, "a")
-			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
-			Expect(recorded(Default, m)).To(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2, WhileHeld: true}))
-			itsCells := func(g Gomega) {
 				noFence(g, "web.e1")
 				g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
-				_, st := migrationOf(g, m)
-				g.Expect(st).To(BeNil())
 			}
-			Consistently(itsCells).WithTimeout(2 * time.Second).Should(Succeed())
+			Eventually(waits).Should(Succeed())
+			Consistently(waits).WithTimeout(time.Second).Should(Succeed())
 
-			By("its cell recovering it")
-			hostwatchHeld.Store(false)
-			onHost(cc, 3, 2, false)
+			reschedule(m, "a")
 			Eventually(func(g Gomega) {
-				g.Expect(recoveryOf(g, m)).To(Or(BeNil(), HaveValue(HaveField("Status", metav1.ConditionTrue))))
+				f := fenceOf(g, "web.e1")
+				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			}).Should(Succeed())
-			Consistently(itsCells).WithTimeout(time.Second).Should(Succeed(), "it has a new place already")
+			Expect(recorded(Default, m)).To(HaveValue(And(HaveField("Value", "a"), HaveField("Epoch", int64(2)))))
+			movedOn(m, vol, 1)
 		})
 
 		It("is no word that a host is off which the network cannot cut off: the Machine shows that its cell waits, until the operator recovers it", func() {
-			m, cc := start()
+			m, _, cc := start()
 			back := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
 				WithReason(runtimev1alpha1.ReasonHostFencingUnavailable).WithMessage("epoch 1 waits for its lost host to come back").WithLastTransitionTime(metav1.Now())
 			onHost(cc, 2, 1, true, back)
 			waits := func(g Gomega) {
 				g.Expect(recoveryOf(g, m)).To(HaveValue(And(HaveField("Reason", computev1alpha1.ReasonHostFencingUnavailable),
 					HaveField("Message", "epoch 1 waits for its lost host to come back"))))
-				g.Expect(order(g)).To(BeEmpty())
 				noFence(g, "web.e1")
 				g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
 				_, st := migrationOf(g, m)
@@ -560,7 +530,6 @@ var _ = Describe("a delegated Machine", func() {
 			Eventually(func(g Gomega) {
 				f := fenceOf(g, "web.e1")
 				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
-				g.Expect(f.Spec.LostHosts).To(HaveLen(1))
 				g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			}).Should(Succeed())
 		})

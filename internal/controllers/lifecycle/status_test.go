@@ -134,14 +134,14 @@ func TestFencingNamesTheMissingExclusion(t *testing.T) {
 			f.Spec.Reason, f.Spec.Enforcers = runtimev1alpha1.FenceReasonManual, []string{"bridge", "volumepool/a"}
 			f.Status.Enforcers[0].Name = "bridge"
 			f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: 1})
-		}, []string{"Fence tenant-a/web.e3 names no lost host", "the VM may still run on host host-1", "Cut off already: volumepool/a.", "power that host off or reboot it",
+		}, []string{"Fence tenant-a/web.e3 names no address of a lost host", "the VM may still run on host host-1", "Cut off already: volumepool/a.", "power that host off or reboot it",
 			how, computev1alpha1.AnnotationReschedule}},
 		{"an operator's order for a lost host", func(f *runtimev1alpha1.Fence) {
-			f.Spec.Reason, f.Spec.LostHosts = runtimev1alpha1.FenceReasonManual, []runtimev1alpha1.HostReference{{Name: "host-1", Generation: "x"}}
+			f.Spec.Reason, f.Spec.HostAddresses = runtimev1alpha1.FenceReasonManual, []string{"10.0.0.1"}
 			f.Spec.Enforcers = []string{"bridge", "volumepool/a"}
 			f.Status.Enforcers[0].Name = "bridge"
 			f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: 1})
-		}, []string{"the lost host, where the VM may still run", "host host-1 under generation x is over", how, "Cut off already: volumepool/a."}},
+		}, []string{"the lost host, where the VM may still run", "names only its addresses 10.0.0.1", how, "Cut off already: volumepool/a."}},
 		{"confirmed", func(f *runtimev1alpha1.Fence) {
 			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
 		}, nil},

@@ -33,11 +33,6 @@ const FieldManager = "ectobase-lifecycle"
 // removing each other's fields.
 const MigrationFieldManager = "ectobase-lifecycle-migration"
 
-// GenerationFieldManager is the field manager of central's orders to end the
-// generation of a lost host (LabelEndHostGeneration on an instance), of its own so
-// that an apply without the label takes the order back.
-const GenerationFieldManager = "ectobase-lifecycle-generation"
-
 // RescheduleFieldManager owns Machine.status.reschedule.
 const RescheduleFieldManager = FieldManager + "-reschedule"
 

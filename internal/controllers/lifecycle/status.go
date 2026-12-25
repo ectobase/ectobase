@@ -39,11 +39,11 @@ func Fencing(f *runtimev1alpha1.Fence, host string) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: msg}
 }
 
-// AwaitingHost is the Recovery condition of an epoch whose Fence waits for the end
-// of the generation of a lost host. Only the host's cell can end it.
-func AwaitingHost(epoch int64, a *awaitingHost) metav1.Condition {
+// AwaitingCell is the Recovery condition of an epoch that is lost with its host and is not
+// ended yet, for what its cell says or cannot say.
+func AwaitingCell(epoch int64, a *awaitingCell) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFencing,
-		Message: fmt.Sprintf("fencing epoch %d: %v. While central does not reach the cell, that waits until the cell is back or declared Lost", epoch, a)}
+		Message: fmt.Sprintf("epoch %d is not recovered yet: %v. An operator can annotate %s=%d to have it cut off now", epoch, a, computev1alpha1.AnnotationRecover, epoch)}
 }
 
 // TooManyAddresses is the Recovery condition of an epoch whose Fence cannot name all the
@@ -76,21 +76,18 @@ func WaitsForExclusion(f *runtimev1alpha1.Fence, host string) string {
 	if len(enforced) > 0 {
 		cut = " Cut off already: " + strings.Join(enforced, ", ") + "."
 	}
-	if len(f.Spec.LostHosts) == 0 && len(f.Spec.HostAddresses) == 0 && f.Spec.Reason == runtimev1alpha1.FenceReasonManual {
+	if len(f.Spec.HostAddresses) == 0 && f.Spec.Reason == runtimev1alpha1.FenceReasonManual {
 		on := "its host"
 		if host != "" {
 			on = "host " + host
 		}
-		return fmt.Sprintf("; the Fence %s/%s names no lost host, and the VM may still run on %s.%s Nothing goes on until somebody has ended the VM there: power that host off or reboot it. "+
+		return fmt.Sprintf("; the Fence %s/%s names no address of a lost host, and the VM may still run on %s.%s Nothing goes on until somebody has ended the VM there: power that host off or reboot it. "+
 			"Nothing checks that, so make sure of it, and only then annotate that Fence %s=<evidence>. (A VM on a host that works moves with %s, without any of this)",
 			f.Namespace, f.Name, on, cut, confirmed, computev1alpha1.AnnotationReschedule)
 	}
 	named := "no address of that host"
 	if len(f.Spec.HostAddresses) > 0 {
 		named = "only its addresses " + strings.Join(f.Spec.HostAddresses, ", ")
-	}
-	for _, h := range f.Spec.LostHosts {
-		named += fmt.Sprintf(", and that host %s under generation %s is over", h.Name, h.Generation)
 	}
 	return fmt.Sprintf("; the Fence %s/%s waits for the exclusion of the lost host, where the VM may still run, and names %s: once the host is off, rebooted or disconnected, annotate that Fence %s=<evidence>.%s",
 		f.Namespace, f.Name, named, confirmed, cut)
@@ -142,7 +139,7 @@ func HostsLost(m *computev1alpha1.Machine, why string) metav1.Condition {
 	const annotation = computev1alpha1.AnnotationReschedule
 	msg := fmt.Sprintf("epoch %d is not recovered: %s", m.Status.Epoch, why)
 	if !strings.Contains(why, annotation) { // a cell that recovers the Machine itself says it
-		msg += fmt.Sprintf(". Or an operator can annotate the Machine in central with a new value of %s, which cuts its host off", annotation)
+		msg += fmt.Sprintf(". Or an operator can annotate the Machine in central with a new value of %s, which cuts it off there", annotation)
 	}
 	if v, ok := m.Annotations[annotation]; ok && (m.Status.Reschedule == nil || !m.Status.Reschedule.WhileHeld) {
 		msg += fmt.Sprintf("; its value %q does not, as it was set before that", v)

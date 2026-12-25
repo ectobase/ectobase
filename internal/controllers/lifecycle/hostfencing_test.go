@@ -17,11 +17,6 @@ import (
 )
 
 var _ = Describe("a lost host that the network cannot cut off", func() {
-	ordered := func(g Gomega, name string) string {
-		inst := &runtimev1alpha1.MachineInstance{}
-		g.Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-		return inst.Labels[runtimev1alpha1.LabelEndHostGeneration]
-	}
 	waitsFor := func(m *computev1alpha1.Machine) func(Gomega) {
 		return func(g Gomega) {
 			c := recoveryOf(g, m)
@@ -30,7 +25,6 @@ var _ = Describe("a lost host that the network cannot cut off", func() {
 			g.Expect(c.Message).To(And(ContainSubstring("waits for its lost host to come back"), ContainSubstring("network plugin evpn of interface eth0 cannot cut off a lost host"),
 				ContainSubstring("compute.ectobase.dev/recover=1"), ContainSubstring("the Fence web.e1 with runtime.ectobase.dev/host-exclusion-confirmed")))
 			noFence(g, "web.e1")
-			g.Expect(ordered(g, "web.e1")).To(BeEmpty(), "its host may still run others")
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 		}
 	}
@@ -89,7 +83,6 @@ var _ = Describe("a lost host that the network cannot cut off", func() {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
-			g.Expect(f.Spec.LostHosts).To(BeEmpty())
 			c := recoveryOf(g, m)
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonFenceFailed))
 			g.Expect(c.Message).To(And(ContainSubstring("the VM may still run on host "+host(1)), ContainSubstring("power that host off or reboot it"),
@@ -101,7 +94,7 @@ var _ = Describe("a lost host that the network cannot cut off", func() {
 
 		By("the host's cell saying that it is lost, which vouches for nothing")
 		requestRecovery("web.e1")
-		Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.LostHosts).To(HaveLen(1)) }).Should(Succeed())
+		Eventually(func(g Gomega) { g.Expect(fenceOf(g, "web.e1").Spec.HostAddresses).To(BeEmpty()) }).Should(Succeed())
 		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(2 * time.Second).Should(Succeed())
 
 		confirmOff("web.e1")

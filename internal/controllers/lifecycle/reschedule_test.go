@@ -134,11 +134,6 @@ var _ = Describe("the reschedule annotation", func() {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		return got.Status.Reschedule
 	}
-	ordered := func(g Gomega, name string) string {
-		inst := &runtimev1alpha1.MachineInstance{}
-		g.Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
-		return inst.Labels[runtimev1alpha1.LabelEndHostGeneration]
-	}
 	// moved plays the cells while m moves offline from epoch, which runs on host(1), to
 	// the next one.
 	moved := func(m *computev1alpha1.Machine, from, to string, epoch int64) {
@@ -195,8 +190,7 @@ var _ = Describe("the reschedule annotation", func() {
 		staysAt(m, 2)
 	})
 
-	It("does not become the order to cut off the host once too many hosts are lost, but a new value does", func() {
-		hostwatchHeld.Store(true)
+	It("does not become the order to cut the VM off once too many hosts are lost, but a new value does", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		reschedule(m, "a")
@@ -207,7 +201,6 @@ var _ = Describe("the reschedule annotation", func() {
 			g.Expect(c).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
 			g.Expect(c.Message).To(ContainSubstring(`its value "a" does not, as it was set before that`))
 			g.Expect(recorded(g, m).WhileHeld).To(BeFalse())
-			g.Expect(ordered(g, "web.e1")).To(BeEmpty())
 			noFence(g, "web.e1")
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
 		}
@@ -217,32 +210,32 @@ var _ = Describe("the reschedule annotation", func() {
 
 		reschedule(m, "b")
 		Eventually(func(g Gomega) {
-			g.Expect(ordered(g, "web.e1")).To(Equal("x"), "the end of the host's generation is the go-ahead")
-			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("to end generation x of its lost host " + host(1)))
-		}).Should(Succeed())
-		Expect(recorded(Default, m)).To(Equal(&computev1alpha1.MachineReschedule{Value: "b", Epoch: 1, WhileHeld: true}))
-		Consistently(func(g Gomega) {
-			noFence(g, "web.e1")
-			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-		}).WithTimeout(time.Second).Should(Succeed(), "the cell ends the generation first, and asks then")
-
-		hostwatchHeld.Store(false)
-		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			g.Expect(inst.Status.EndedHostGeneration).To(Equal("x"))
-		}).Should(Succeed())
-		requestRecoveryOn("web.e1", host(1), hostAddress)
-		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
-			g.Expect(f.Spec.LostHosts).To(HaveLen(1))
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(3)), "epoch 2 was the attempt's")
 		}).Should(Succeed())
 	})
 
-	It("takes the go-ahead back when the host returns first", func() {
-		hostwatchHeld.Store(true)
+	It("cuts off only the Machine that has it, and the others of that host wait on", func() {
+		m, other := newMachine("small"), newMachineNamed("db", "small")
+		heldBack("web.e1")
+		heldBack("db.e1")
+		waits := func(g Gomega, m *computev1alpha1.Machine) {
+			g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
+		}
+		Eventually(waits).WithArguments(m).Should(Succeed())
+		Eventually(waits).WithArguments(other).Should(Succeed())
+		reschedule(m, "a")
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		Consistently(func(g Gomega) {
+			waits(g, other)
+			noFence(g, "db.e1")
+			g.Expect(epochOf(g, other)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+	})
+
+	It("takes the go-ahead back when the host returns before the cell is connected", func() {
 		m := newMachine("offline")
 		source("web.e1")
 		heldBack("web.e1")
@@ -250,10 +243,8 @@ var _ = Describe("the reschedule annotation", func() {
 			g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
 		}).Should(Succeed())
 		reschedule(m, "a")
-		Eventually(func(g Gomega) { g.Expect(ordered(g, "web.e1")).To(Equal("x")) }).Should(Succeed())
 		source("web.e1")
 		Eventually(func(g Gomega) {
-			g.Expect(ordered(g, "web.e1")).To(BeEmpty())
 			g.Expect(recoveryOf(g, m)).To(Or(BeNil(), HaveValue(HaveField("Status", metav1.ConditionTrue))))
 		}).Should(Succeed())
 		noFence(Default, "web.e1")
@@ -266,7 +257,7 @@ var _ = Describe("the reschedule annotation", func() {
 			g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
-			g.Expect(ordered(g, "web.e1")).To(BeEmpty())
+			noFence(g, "web.e1")
 			g.Expect(recorded(g, m).WhileHeld).To(BeFalse())
 		}).WithTimeout(2*time.Second).Should(Succeed(), "that takes a new value")
 	})

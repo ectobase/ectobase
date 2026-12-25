@@ -265,6 +265,9 @@ const (
 	// ReleaseReasonMemoryDropped: a live migration's target did not get every
 	// write its guest was told is done, and starts from its volumes.
 	ReleaseReasonMemoryDropped MachineReleaseReason = "MemoryDropped"
+	// ReleaseReasonHostLost: its host is lost. Its Fence follows, unless the host is back
+	// and lets go first.
+	ReleaseReasonHostLost MachineReleaseReason = "HostLost"
 	// ReleaseReasonDeleted: the Machine is deleted.
 	ReleaseReasonDeleted MachineReleaseReason = "Deleted"
 )

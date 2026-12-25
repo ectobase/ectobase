@@ -201,11 +201,12 @@ func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
 	stored := func() []client.Object {
 		return []client.Object{
 			&computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", UID: "m1"}, Status: computev1alpha1.MachineStatus{Epoch: 1}},
-			&computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{HostRanges: []string{"10.0.0.0/24"}}},
+			&computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{HostRanges: []string{"10.0.0.0/24"}},
+				Status: computev1alpha1.ComputeCellStatus{Conditions: []metav1.Condition{{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue}}}},
 			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1", UID: "i1", Labels: labels},
 				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m1"}, Epoch: 1,
 					CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}},
-				Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: []string{"10.0.0.1"}, HostRef: &host, EndedHostGeneration: host.Generation,
+				Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: []string{"10.0.0.1"}, HostRef: &host,
 					Conditions: []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonHostLost}}}},
 			&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e1.eth0", UID: "n1", Labels: labels},
 				Spec: runtimev1alpha1.NetworkAttachmentSpec{Interface: "eth0", InstanceName: "web.e1", InstanceUID: "i1", Epoch: 1}},
@@ -243,7 +244,7 @@ func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
 		if f == nil {
 			continue // the instance was gone before it was read, and so was its last grant
 		}
-		if len(f.Spec.Enforcers) > 0 && (!slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) || !slices.Equal(f.Spec.LostHosts, []runtimev1alpha1.HostReference{host})) {
+		if len(f.Spec.Enforcers) > 0 && !slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) {
 			t.Errorf("gone after %d reads: the Fence names %v and the addresses %v of the host", after, f.Spec.Enforcers, f.Spec.HostAddresses)
 		}
 		if reads <= after {
@@ -253,9 +254,9 @@ func TestAFenceKnowsTheHostOfEveryGrantItNames(t *testing.T) {
 }
 
 // TestAFenceForAnEarlierEpochsCellNamesNoHealthyHost: a deleted Machine fences its
-// present epoch for the lost cell of an earlier one. A backend that ends a host's
-// generation, or goes by its addresses, cuts off whatever runs there: the Fence says
-// neither of the present epoch's host, which is alive in another cell.
+// present epoch for the lost cell of an earlier one. A backend that goes by a host's
+// addresses cuts off whatever runs there: the Fence does not name
+// those of the present epoch's host, which is alive in another cell.
 func TestAFenceForAnEarlierEpochsCellNamesNoHealthyHost(t *testing.T) {
 	ctx := context.Background()
 	labels := func(epoch string) map[string]string {
@@ -295,8 +296,8 @@ func TestAFenceForAnEarlierEpochsCellNamesNoHealthyHost(t *testing.T) {
 	if f == nil || err != nil {
 		t.Fatalf("createFence = %v, %v", f, err)
 	}
-	if !slices.Equal(f.Spec.LostHosts, []runtimev1alpha1.HostReference{*lost.Status.HostRef}) || !slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) {
-		t.Errorf("the Fence names the hosts %v and the addresses %v, want those of the lost cell's host alone", f.Spec.LostHosts, f.Spec.HostAddresses)
+	if !slices.Equal(f.Spec.HostAddresses, []string{"10.0.0.1"}) {
+		t.Errorf("the Fence names the addresses %v, want those of the lost cell's host alone", f.Spec.HostAddresses)
 	}
 	if f.Spec.CellLost || f.Spec.HostExclusionRequired {
 		t.Errorf("cellLost %v, hostExclusionRequired %v: the host of epoch 2 is alive, and the operator vouched for the other", f.Spec.CellLost, f.Spec.HostExclusionRequired)
@@ -321,7 +322,7 @@ func TestFenceThenHold(t *testing.T) {
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "m"}, Status: computev1alpha1.MachineStatus{Epoch: 1}}
 		f := &runtimev1alpha1.Fence{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: "f"},
-			Spec:       runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m"}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost},
+			Spec:       runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m"}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonCellLost},
 			Status: runtimev1alpha1.FenceStatus{Conditions: []metav1.Condition{{
 				Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonEnforced}}},
 		}
@@ -330,7 +331,7 @@ func TestFenceThenHold(t *testing.T) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.fence(ctx, m, f, EndingHostLost, action); err != nil {
+		if _, err := r.fence(ctx, m, nil, f, EndingCellLost, action); err != nil {
 			t.Fatalf("%s: %v", action, err)
 		}
 		if err := c.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {

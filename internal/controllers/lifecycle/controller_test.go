@@ -437,20 +437,13 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("cuts a lost host off at its addresses, also when the operator asks for the recovery", func() {
-		hostwatchHeld.Store(true)
 		m := newMachine("small")
-		requestRecovery("web.e1")
-		Consistently(func(g Gomega) {
-			noFence(g, "web.e1")
-			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-		}).WithTimeout(2 * time.Second).Should(Succeed())
-
+		heldBack("web.e1")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
 		Expect(inst.Status.HostAddresses).To(Equal([]string{hostAddress}), "the instance shows its host's addresses")
 
 		annotate(m, "1")
-		hostwatchHeld.Store(false)
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))

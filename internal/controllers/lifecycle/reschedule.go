@@ -15,7 +15,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
-	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
 // The annotation compute.ectobase.dev/reschedule asks for a new place for a Machine
@@ -54,7 +53,8 @@ func RescheduleAsked(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineIn
 }
 
 // GoAhead reports whether the operator had m recovered from the lost host of inst, the
-// instance of its epoch, though the cell holds that back.
+// instance of its epoch, though the cell holds that back. It is about m alone: the other
+// Machines of that host wait on.
 func GoAhead(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
 	return RecoveryHeld(inst) != nil && RescheduleAsked(m, inst) && m.Status.Reschedule.WhileHeld
 }
@@ -110,30 +110,4 @@ func (r *Reconciler) recordReschedule(ctx context.Context, m *computev1alpha1.Ma
 	}
 	m.Status.Reschedule = rec
 	return ctrl.Result{}, nil
-}
-
-// goAhead orders the end of the generation of the lost host of inst, the instance of
-// m's epoch, if the operator said so (GoAhead), and returns what is waited for then. That
-// is all: the cell ends it only if the host is still lost, and then nothing is left there
-// that the brake could protect. So every Machine of the host is recovered as after any
-// loss, by whom it is otherwise. If the host is back first, the order is taken back
-// (withdrawOrders).
-func (r *Reconciler) goAhead(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (string, error) {
-	if !GoAhead(m, inst) {
-		return "", nil
-	}
-	cell, err := r.cellOf(ctx, inst)
-	if err != nil {
-		return "", err
-	}
-	ref := lostHost(inst, cell)
-	if ref == nil {
-		return "", nil // its cell never said which one it was
-	}
-	if !hosteligibility.Ended(inst, *ref) {
-		if err := r.orderEnd(ctx, inst, *ref); err != nil {
-			return "", err
-		}
-	}
-	return fmt.Sprintf("cell %s to end generation %s of its lost host %s", cellName(inst), ref.Generation, ref.Name), nil
 }

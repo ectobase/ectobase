@@ -568,7 +568,7 @@ func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: computev1alpha1.SchemeGroupVersion.String(), Kind: "Machine", Name: m.Name, UID: m.UID}}},
 		Spec: runtimev1alpha1.FenceSpec{
 			MachineRef: runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID}, Epoch: p.Spec.Epoch, Reason: reason,
-			LostHosts: cut.LostHosts, CellLost: cut.CellLost, HostAddresses: cut.Addresses, HostExclusionRequired: cut.Required,
+			CellLost: cut.CellLost, HostAddresses: cut.Addresses, HostExclusionRequired: cut.Required,
 		},
 	}
 	if e := record[s]; e.VolumeUID != "" {

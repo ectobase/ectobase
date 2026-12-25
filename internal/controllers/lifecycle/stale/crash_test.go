@@ -30,7 +30,6 @@ import (
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -218,14 +217,10 @@ func (w *world) annotate(ctx context.Context, key string) {
 
 // play is one step of everybody but the controllers: the broker holds what it
 // delivers, a host stops a guest that is to stop, places and boots the next epoch's and
-// lets go of deleted grants, the hostwatch answers an order to end a generation, the
-// providers enforce a Fence.
+// lets go of deleted grants, the providers enforce a Fence.
 func (w *world) play(ctx context.Context) {
 	GinkgoHelper()
 	insts := w.instances(ctx)
-	if inst := insts[1]; inst != nil && lifecycle.RecoveryHeld(inst) != nil && inst.Status.EndedHostGeneration != "" {
-		w.report(ctx, inst, inst.Status.State, runtimev1alpha1.ReasonHostLost) // nothing is left to protect there
-	}
 	if inst := insts[1]; inst != nil && inst.Spec.Power == runtimev1alpha1.PowerOff && inst.Status.State == runtimev1alpha1.InstanceStateRunning {
 		if !w.e.deaf {
 			w.report(ctx, inst, runtimev1alpha1.InstanceStateStopped, "")
@@ -240,12 +235,6 @@ func (w *world) play(ctx context.Context) {
 		}
 	} else if inst != nil && inst.Status.State != runtimev1alpha1.InstanceStateRunning {
 		w.report(ctx, inst, runtimev1alpha1.InstanceStateRunning, "")
-	}
-	for _, inst := range insts {
-		if ref := hosteligibility.OrderedEnd(inst, inst.Status.HostRef); ref != nil {
-			obj := runtimeac.MachineInstance(inst.Name, w.ns).WithUID(inst.UID).WithStatus(runtimeac.MachineInstanceStatus().WithEndedHostGeneration(ref.Generation))
-			Expect(applyutil.IgnoreGone(unlimited.Status().Apply(ctx, obj, client.FieldOwner("test-hostwatch"), client.ForceOwnership))).To(Succeed())
-		}
 	}
 	for _, g := range w.grants(ctx, "1") {
 		held := controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerBroker)
@@ -295,17 +284,13 @@ func (w *world) check(ctx context.Context) {
 	m := w.machine(ctx)
 	f := w.fence(ctx)
 	left := w.grants(ctx, "1")
-	if inst := w.instances(ctx)[1]; m != nil && inst != nil && lifecycle.RecoveryHeld(inst) != nil {
-		Expect(f).To(BeNil(), "the recovery is held back")
-		if hosteligibility.OrderedEnd(inst, inst.Status.HostRef) != nil {
-			Expect(m.Status.Reschedule).To(HaveValue(HaveField("WhileHeld", BeTrue())), "the go-ahead is recorded before it is acted on")
-		}
+	if inst := w.instances(ctx)[1]; m != nil && inst != nil && lifecycle.RecoveryHeld(inst) != nil && (f != nil || m.Status.Release != nil) {
+		Expect(m.Status.Reschedule).To(HaveValue(HaveField("WhileHeld", BeTrue())), "the go-ahead is recorded before it is acted on")
 	}
 	if f != nil {
 		Expect(f.Spec.Reason).To(Equal(w.e.fence), "the Fence of epoch 1")
-		if inst := w.instances(ctx)[1]; inst != nil && lifecycle.HostLossRequested(inst) {
-			Expect(f.Spec.LostHosts).To(HaveExactElements(*inst.Status.HostRef), "the lost host")
-			Expect(inst.Status.EndedHostGeneration).To(Equal(inst.Status.HostRef.Generation), "it is named only once its generation is over")
+		if f.Spec.Reason == runtimev1alpha1.FenceReasonHostLost {
+			Expect(f.Spec.HostExclusionRequired).To(BeTrue(), "nobody vouched for the lost host")
 		}
 	}
 	if m == nil || m.Status.Epoch > 1 {
@@ -519,7 +504,7 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 			start:   func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationReschedule) },
 			release: computev1alpha1.ReleaseReasonMigration}),
 		Entry("a Machine that is rescheduled while too many hosts are lost", ending{
-			start: goAhead, stuck: true, fence: runtimev1alpha1.FenceReasonHostLost}),
+			start: goAhead, stuck: true, release: computev1alpha1.ReleaseReasonHostLost, fence: runtimev1alpha1.FenceReasonHostLost}),
 		Entry("a machine that terminated", ending{
 			start: requested(runtimev1alpha1.ReasonTerminated), release: computev1alpha1.ReleaseReasonTerminated}),
 		Entry("a target without its guest's memory", ending{

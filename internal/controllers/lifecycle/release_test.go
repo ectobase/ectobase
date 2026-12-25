@@ -197,7 +197,7 @@ var _ = Describe("lifecycle controller: a machine that ended on a host that is a
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
-			g.Expect(f.Spec.LostHosts).NotTo(BeEmpty())
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
 	})

@@ -78,7 +78,9 @@ func Decide(why Ending) Action {
 //     must be left even if what triggered the Fence went away.
 //  3. inst's RecoveryRequested, by which its cell asks for the end of its
 //     epoch: see RequestedReason
-//  4. inst's cell being Lost: CellLost
+//  4. the operator's word to recover inst from its lost host although its cell holds
+//     that back (GoAhead): HostLost, for this Machine alone
+//  5. inst's cell being Lost: CellLost
 func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence, cellLost bool) Ending {
 	switch {
 	case RecoveryAsked(m):
@@ -87,6 +89,8 @@ func Trigger(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, 
 		return Ending(fence.Spec.Reason)
 	case inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
 		return RequestedReason(inst)
+	case GoAhead(m, inst):
+		return EndingHostLost
 	case cellLost:
 		return EndingCellLost
 	default:
