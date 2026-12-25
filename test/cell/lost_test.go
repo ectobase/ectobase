@@ -5,6 +5,7 @@ package cell_test
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/client-go/clientset/versioned"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/fencingtoken"
 	"github.com/ectobase/ectobase/internal/hostlease"
@@ -126,6 +128,37 @@ var _ = Describe("a host's loss, serialized on its Lease (design §4.21)", func(
 		Expect(declare(ctx, h)).To(Succeed())
 		_, host = stored(ctx, h)
 		Expect(isLost(host)).To(BeTrue())
+	})
+
+	// What `kubectl get hosts` prints. The conditions of a host that returned say nothing
+	// of its quarantine.
+	It("has a column for the end of its quarantine", func(ctx SpecContext) {
+		h, other := "h-"+uuidShort(), "h-"+uuidShort()
+		registerHost(ctx, h)
+		registerHost(ctx, other)
+		Expect(markLost(ctx, manager, expireLease(ctx, h))).To(Succeed())
+		Expect(declare(ctx, h)).To(Succeed())
+		_, host := stored(ctx, h)
+
+		hosts := versioned.NewForConfigOrDie(cell.AdminConfig()).RuntimeV1alpha1().RESTClient()
+		printed := func(path ...string) map[string]any {
+			GinkgoHelper()
+			table := &metav1.Table{}
+			raw, err := hosts.Get().Resource("hosts").Suffix(path...).SetHeader("Accept", "application/json;as=Table;v=v1;g=meta.k8s.io").Do(ctx).Raw()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(json.Unmarshal(raw, table)).To(Succeed())
+			cells := map[string]any{}
+			for _, row := range table.Rows {
+				if row.Cells[0] == h || row.Cells[0] == other {
+					cells[row.Cells[0].(string)] = row.Cells[1]
+				}
+			}
+			Expect(table.ColumnDefinitions).To(HaveExactElements(HaveField("Name", "Name"), HaveField("Name", "Quarantine Until"), HaveField("Name", "Created At")))
+			return cells
+		}
+		until := host.Status.QuarantineUntil.UTC().Format(time.RFC3339)
+		Expect(printed(h)).To(Equal(map[string]any{h: until}))
+		Expect(printed()).To(Equal(map[string]any{h: until, other: ""}), "the list")
 	})
 
 	// The race the marker closes: a renewal committing between the Lost

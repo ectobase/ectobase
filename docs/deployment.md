@@ -248,6 +248,11 @@ blocklist duration: a host Lost and fenced at its storage addresses must
 not take instances again before the backends could let it reach their
 volumes. The cell cannot check this; the installer must.
 
+A host that has returned is healthy in every condition while its quarantine
+goes on. `kubectl get hosts` shows the end of it as `QUARANTINE UNTIL`, the
+time that was stamped when the host was last lost. A time that has passed
+stays there.
+
 The host scheduler and the capacity report apply a change at once: they
 watch the configuration, so every instance waiting for a host is looked
 at again and the capacity is reported anew. The hostwatch reads the grace
