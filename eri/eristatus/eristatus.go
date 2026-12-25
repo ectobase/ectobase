@@ -47,9 +47,10 @@ const (
 	ReasonSourceInvalid = "SOURCE_INVALID"
 	// ReasonInsufficientCapacity: the host cannot fit the machine, or the
 	// device, now: a full scratch filesystem, memory it cannot reserve. Its
-	// code is ResourceExhausted, and nothing was created or attached.
-	// Answered by CreateMachine, the manager places the machine on another
-	// host; by AttachInterface or AttachVolume, it reports it and retries.
+	// code is ResourceExhausted, and nothing was created, staged or attached.
+	// Answered by CreateMachine, or by Stage for a machine the host does not
+	// have, the manager places the machine on another host; by AttachInterface
+	// or AttachVolume, it reports it and retries.
 	ReasonInsufficientCapacity = "INSUFFICIENT_CAPACITY"
 	// ReasonCancelled: MachineRuntime.Migrate of an attempt that
 	// CancelMigration cancelled (its tombstone). Its code is

@@ -55,7 +55,7 @@ const (
 	VolumeWriterHandoff = "eri.ectobase.dev/volume-writer-handoff"
 	// Delegation is "true" when a VolumeRuntime or NetworkRuntime implements
 	// Delegate and every rule of core.Delegation; of a VolumeRuntime it also
-	// says that a fenced or released attachment can no longer write. Any
+	// says that a fenced or released attachment is excluded. Any
 	// other value, or none, is false: no Machine with a volume or network of
 	// it is delegated to a cell.
 	Delegation = "eri.ectobase.dev/delegation"

@@ -59,6 +59,12 @@ const (
 type VolumePluginClient interface {
 	// Stage maps the volume on the host. Under a generation of another boot than the
 	// host's present one it answers STALE_HOST_INCARNATION, by the name alone.
+	//
+	// A host that has no room for a new staging (a disk it makes locally) answers
+	// RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY, and stages nothing. If the
+	// host does not have the machine yet, the manager unstages the attachment and
+	// places the machine on another host, as when CreateMachine answers so; else it
+	// reports it and retries. A repeated Stage of what is staged needs no room.
 	Stage(ctx context.Context, in *StageRequest, opts ...grpc.CallOption) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active. The plugin records
 	// it durably before the device takes a write: after a restart of the plugin it
@@ -180,6 +186,12 @@ func (c *volumePluginClient) Unstage(ctx context.Context, in *UnstageRequest, op
 type VolumePluginServer interface {
 	// Stage maps the volume on the host. Under a generation of another boot than the
 	// host's present one it answers STALE_HOST_INCARNATION, by the name alone.
+	//
+	// A host that has no room for a new staging (a disk it makes locally) answers
+	// RESOURCE_EXHAUSTED with reason INSUFFICIENT_CAPACITY, and stages nothing. If the
+	// host does not have the machine yet, the manager unstages the attachment and
+	// places the machine on another host, as when CreateMachine answers so; else it
+	// reports it and retries. A repeated Stage of what is staged needs no room.
 	Stage(context.Context, *StageRequest) (*StageResponse, error)
 	// Promote switches a MIGRATION_TARGET staging to active. The plugin records
 	// it durably before the device takes a write: after a restart of the plugin it

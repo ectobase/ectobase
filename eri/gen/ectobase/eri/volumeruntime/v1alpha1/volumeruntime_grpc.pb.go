@@ -287,6 +287,11 @@ type VolumeRuntimeClient interface {
 	//   - a backend that itself reads the volume as a whole after a Fence, for a
 	//     snapshot or a copy, first makes sure that no write of a fenced
 	//     attachment can land anywhere in it any more.
+	// A backend may give each attachment a disk of its own that no other
+	// attachment ever gets, a local disk of the host, say. The volume's state then
+	// begins anew with each attachment, and an exclusion is in effect once it is
+	// recorded: the excluded may go on writing to their own disk, which nobody else
+	// ever sees.
 	// A backend that records the epoch first and may stop before the exclusion, by a
 	// crash or an error, gives nobody write access in between, also after a
 	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
@@ -673,6 +678,11 @@ type VolumeRuntimeServer interface {
 	//   - a backend that itself reads the volume as a whole after a Fence, for a
 	//     snapshot or a copy, first makes sure that no write of a fenced
 	//     attachment can land anywhere in it any more.
+	// A backend may give each attachment a disk of its own that no other
+	// attachment ever gets, a local disk of the host, say. The volume's state then
+	// begins anew with each attachment, and an exclusion is in effect once it is
+	// recorded: the excluded may go on writing to their own disk, which nobody else
+	// ever sees.
 	// A backend that records the epoch first and may stop before the exclusion, by a
 	// crash or an error, gives nobody write access in between, also after a
 	// restart: Promote and AuthorizeHost of an ACTIVE attachment finish the Fence,
