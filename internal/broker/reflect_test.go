@@ -5,8 +5,10 @@ package broker
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -401,6 +403,46 @@ func TestCentralStatusClearsAMigrationReportTheCopyCleared(t *testing.T) {
 	}
 	if got.Status.Migration != nil {
 		t.Fatalf("migration = %+v, want it left out, which removes it", got.Status.Migration)
+	}
+}
+
+// Central refuses a message of more than 1024 bytes, and with it the whole report. So the
+// broker cuts it, once: what central shows then is not written again.
+func TestReportsCutLongMessages(t *testing.T) {
+	long := strings.Repeat("ü", runtimev1alpha1.MaxReportedMessageLength)
+	cut := cutMessage("x" + long)
+	if len(cut) > runtimev1alpha1.MaxReportedMessageLength || !utf8.ValidString(cut) || !strings.HasPrefix(cut, "xüü") || !strings.HasSuffix(cut, "ü [cut]") {
+		t.Errorf("cut to %d bytes: %q", len(cut), cut)
+	}
+	if fits := long[:runtimev1alpha1.MaxReportedMessageLength]; cutMessage(fits) != fits {
+		t.Error("a message that fits was cut")
+	}
+
+	central, copied := shownCentral("host-1", runtimev1alpha1.InstanceStateRunning)
+	copied.Status.Conditions[0].Message = long
+	copied.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Phase: runtimev1alpha1.InstanceMigrationFailed, Message: long}
+	got := CentralStatusWith(central, copied, nil, later)
+	if got == nil || *got.Status.Migration.Message != cutMessage(long) || *got.Status.Conditions[1].Message != cutMessage(long) {
+		t.Fatalf("CentralStatusWith = %+v, want both messages cut", got)
+	}
+	if copied.Status.Migration.Message != long || copied.Status.Conditions[0].Message != long {
+		t.Error("the copy itself was cut")
+	}
+	meta.FindStatusCondition(central.Status.Conditions, runtimev1alpha1.ConditionReady).Message = cutMessage(long)
+	central.Status.Migration = &runtimev1alpha1.InstanceMigrationStatus{Phase: runtimev1alpha1.InstanceMigrationFailed, Message: cutMessage(long)}
+	if got := CentralStatusWith(central, copied, nil, later); got != nil {
+		t.Fatalf("the same report was written again: %+v", got.Status)
+	}
+
+	assignment := func(message string) *runtimev1alpha1.MachineInstance {
+		a := poolCopy(1)
+		a.Spec.Role = runtimev1alpha1.RoleAssignment
+		a.Status.Execution = &runtimev1alpha1.InstanceExecution{Epoch: 2, Handover: &runtimev1alpha1.ExecutionHandover{AttemptID: "a", State: runtimev1alpha1.HandoverReceiving, Message: message}}
+		return a
+	}
+	central = assignment("")
+	if got := AssignmentStatus(central, assignment(long), nil, nil, later); got == nil || *got.Status.Execution.Handover.Message != cutMessage(long) {
+		t.Fatalf("AssignmentStatus = %+v, want the handover's message cut", got)
 	}
 }
 

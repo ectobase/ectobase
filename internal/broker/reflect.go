@@ -5,6 +5,7 @@ package broker
 
 import (
 	"slices"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -236,6 +237,15 @@ func deliveredCondition(central *runtimev1alpha1.MachineInstance, now metav1.Tim
 	return delivered
 }
 
+// cutMessage is message, or as much of its beginning as central takes of it.
+func cutMessage(message string) string {
+	const cut = " [cut]"
+	if len(message) <= runtimev1alpha1.MaxReportedMessageLength {
+		return message
+	}
+	return strings.ToValidUTF8(message[:runtimev1alpha1.MaxReportedMessageLength-len(cut)], "") + cut
+}
+
 // statusApply is the apply of all the status the broker owns on central, nil
 // if central shows exactly that. facts nil keeps what central shows of the
 // host; execution is only an assignment's. Of copied (nil: unknown) it takes the
@@ -247,6 +257,19 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 			Capabilities: central.Status.HostCapabilities, MigrationGroup: central.Status.HostMigrationGroup,
 			Draining: central.Status.HostDraining, Addresses: central.Status.HostAddresses, Ref: central.Status.HostRef,
 		}
+	}
+
+	// Central takes no longer messages. Cut before the comparison, so that central shows it.
+	for i := range conditions {
+		conditions[i].Message = cutMessage(conditions[i].Message)
+	}
+	if migration != nil {
+		migration = migration.DeepCopy()
+		migration.Message = cutMessage(migration.Message)
+	}
+	if execution != nil && execution.Handover != nil {
+		execution = execution.DeepCopy()
+		execution.Handover.Message = cutMessage(execution.Handover.Message)
 	}
 
 	ended := central.Status.EndedHostGeneration

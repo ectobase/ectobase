@@ -350,6 +350,9 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	if err := hostAddresses("its host", cur.Status.HostAddresses); err != nil {
 		return err
 	}
+	if err := reportedText(old, cur); err != nil {
+		return err
+	}
 	want := old.DeepCopy()
 	s := cur.Status.DeepCopy() // field by field: a status field added later is protected
 	want.Status.Host, want.Status.State, want.Status.Migration = s.Host, s.State, s.Migration
@@ -380,6 +383,37 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 		fieldallow.Path("status", "hostCapabilities"), fieldallow.Path("status", "hostMigrationGroup"),
 		fieldallow.Path("status", "hostDraining"), fieldallow.Path("status", "hostRef"), fieldallow.Path("status", "hostAddresses"),
 		fieldallow.Path("status", "endedHostGeneration"))...)
+}
+
+// reportedText refuses a longer endpoint or message than central can pass on. The
+// endpoint of a live move goes to the source's cell, which has to repeat it, and the
+// messages go into the Machine. An honest cell has neither: its computelet takes no longer
+// endpoint, and its broker cuts the messages (cutMessage). A condition that the write
+// leaves alone may be central's own.
+func reportedText(old, cur *runtimeapi.MachineInstance) error {
+	var endpoints, messages []string
+	if m := cur.Status.Migration; m != nil {
+		endpoints, messages = append(endpoints, m.Endpoint, m.TargetEndpoint), append(messages, m.Message)
+	}
+	if e := cur.Status.Execution; e != nil && e.Handover != nil {
+		endpoints, messages = append(endpoints, e.Handover.Endpoint), append(messages, e.Handover.Message)
+	}
+	for _, c := range cur.Status.Conditions {
+		if was := meta.FindStatusCondition(old.Status.Conditions, c.Type); was == nil || was.Message != c.Message {
+			messages = append(messages, c.Message)
+		}
+	}
+	for _, e := range endpoints {
+		if n := len(e); n > runtimeapi.MaxEndpointLength {
+			return fmt.Errorf("the endpoint of a live migration has %d bytes, at most %d are allowed", n, runtimeapi.MaxEndpointLength)
+		}
+	}
+	for _, m := range messages {
+		if n := len(m); n > runtimeapi.MaxReportedMessageLength {
+			return fmt.Errorf("a message has %d bytes, at most %d are allowed", n, runtimeapi.MaxReportedMessageLength)
+		}
+	}
+	return nil
 }
 
 // hostAddresses refuses more addresses of a host than a Fence should have to name for it.

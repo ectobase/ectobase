@@ -516,6 +516,33 @@ func TestTargetIsPreparedOnce(t *testing.T) {
 	}
 }
 
+// endpointRuntime answers PrepareMigration with an endpoint of its own.
+type endpointRuntime struct {
+	machinev1alpha1.MachineRuntimeClient
+	endpoint string
+}
+
+func (r endpointRuntime) PrepareMigration(context.Context, *machinev1alpha1.PrepareMigrationRequest, ...grpc.CallOption) (*machinev1alpha1.PrepareMigrationResponse, error) {
+	return &machinev1alpha1.PrepareMigrationResponse{Endpoint: r.endpoint}, nil
+}
+
+// Central refuses the whole report of a cell with a longer endpoint, so the host does not
+// report one, and says why it is not ready.
+func TestTargetWithTooLongAnEndpointIsNotPrepared(t *testing.T) {
+	for n, reported := range map[int]bool{runtimev1alpha1.MaxEndpointLength: true, runtimev1alpha1.MaxEndpointLength + 1: false} {
+		h := newHarness(t, boundInstance(aTarget), boundGrant(atEpoch2))
+		h.r.machines = endpointRuntime{h.r.machines, strings.Repeat("x", n)}
+		_, _ = h.reconcile(t)
+		report, _ := h.migrationReport()
+		if got := report != nil && report.Endpoint != nil; got != reported {
+			t.Errorf("an endpoint of %d bytes was reported: %t, want %t", n, got, reported)
+		}
+		if said := strings.Contains(h.readyMessage(), "at most 512 are allowed"); said == reported {
+			t.Errorf("an endpoint of %d bytes: Ready says %q", n, h.readyMessage())
+		}
+	}
+}
+
 // A Migrate the host answers STALE_EPOCH or FENCED is reported Failed, and
 // the instance Superseded, as fail does for any call: it is held, and
 // Migrate is not called again.

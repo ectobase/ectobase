@@ -595,14 +595,55 @@ func TestHostAddresses(t *testing.T) {
 	}
 }
 
+// Central passes on what a cell reports of a live migration, and its messages.
+func TestReportedText(t *testing.T) {
+	p := plugin(valid)
+	old := instance()
+	old.Spec.Role = runtimeapi.RoleAssignment
+	old.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 7}
+	for name, tc := range map[string]struct {
+		most int
+		set  func(*runtimeapi.MachineInstanceStatus, string)
+	}{
+		"the endpoint of a move between cells": {512, func(s *runtimeapi.MachineInstanceStatus, v string) {
+			s.Execution.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a", State: runtimeapi.HandoverReceiving, Endpoint: v}
+		}},
+		"the message of one": {1024, func(s *runtimeapi.MachineInstanceStatus, v string) {
+			s.Execution.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a", State: runtimeapi.HandoverReceiving, Message: v}
+		}},
+		"a target's endpoint": {512, func(s *runtimeapi.MachineInstanceStatus, v string) {
+			s.Migration = &runtimeapi.InstanceMigrationStatus{Endpoint: v}
+		}},
+		"the endpoint a source names": {512, func(s *runtimeapi.MachineInstanceStatus, v string) {
+			s.Migration = &runtimeapi.InstanceMigrationStatus{TargetEndpoint: v}
+		}},
+		"the message of a migration": {1024, func(s *runtimeapi.MachineInstanceStatus, v string) {
+			s.Migration = &runtimeapi.InstanceMigrationStatus{Message: v}
+		}},
+		"a condition's message": {1024, func(s *runtimeapi.MachineInstanceStatus, v string) { s.Conditions[1].Message = v }},
+	} {
+		for _, n := range []int{tc.most, tc.most + 1} {
+			cur := old.DeepCopy()
+			tc.set(&cur.Status, strings.Repeat("x", n))
+			if err := validate(p, attrs(cellA, "status", cur, old)); (err == nil) != (n == tc.most) || err != nil && !strings.Contains(err.Error(), fmt.Sprintf("at most %d are allowed", tc.most)) {
+				t.Errorf("%s with %d bytes: %v", name, n, err)
+			}
+		}
+	}
+	// What central wrote itself does not keep the cell from reporting.
+	old.Status.Conditions[0].Message = strings.Repeat("x", 2000)
+	cur := old.DeepCopy()
+	cur.Status.State = "Running"
+	if err := validate(p, attrs(cellA, "status", cur, old)); err != nil {
+		t.Errorf("a report beside a long message of central's: %v", err)
+	}
+}
+
 // A cell can keep central from writing to none of the objects it writes itself, by the
 // room that it takes there.
 func TestObjectSize(t *testing.T) {
 	p := plugin(valid)
 	long := func(n int) string { return strings.Repeat("x", n) }
-	ready := func(n int) metav1.Condition {
-		return metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Message: long(n)}
-	}
 	managed := func(n int) []metav1.ManagedFieldsEntry {
 		return []metav1.ManagedFieldsEntry{{Manager: long(n), Operation: metav1.ManagedFieldsOperationUpdate}}
 	}
@@ -619,8 +660,8 @@ func TestObjectSize(t *testing.T) {
 		{"a condition of a ComputeCell", "status", cell(), func(o runtime.Object, n int) {
 			o.(*compute.ComputeCell).Status.Conditions[1].Message = long(n)
 		}},
-		{"a condition of an instance", "status", instance(), func(o runtime.Object, n int) {
-			meta.SetStatusCondition(&o.(*runtimeapi.MachineInstance).Status.Conditions, ready(n))
+		{"the host's capabilities on an instance", "status", instance(), func(o runtime.Object, n int) {
+			o.(*runtimeapi.MachineInstance).Status.HostCapabilities = []string{long(n)}
 		}},
 		{"the binding of an interface", "status", na, func(o runtime.Object, n int) {
 			o.(*runtimeapi.NetworkAttachment).Status.Binding = &runtimeapi.NetworkBinding{Data: []byte(long(n))}

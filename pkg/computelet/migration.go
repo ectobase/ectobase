@@ -229,6 +229,9 @@ func (r *instanceReconciler) prepare(ctx context.Context, inst *runtimev1alpha1.
 	if err != nil {
 		return fmt.Errorf("preparing the migration: %w", err)
 	}
+	if n := len(resp.GetEndpoint()); n > runtimev1alpha1.MaxEndpointLength {
+		return fmt.Errorf("%w: the runtime's endpoint for the migration has %d bytes, at most %d are allowed", ErrInvalid, n, runtimev1alpha1.MaxEndpointLength)
+	}
 	return r.setMigration(ctx, inst, &runtimev1alpha1.InstanceMigrationStatus{Endpoint: resp.GetEndpoint()}, false)
 }
 

@@ -322,7 +322,7 @@ var _ = Describe("central isolation of cell principals", func() {
 		By("an assignment, where central ends it")
 		inst := &runtimev1alpha1.MachineInstance{}
 		Expect(a.C.Get(ctx, client.ObjectKeyFromObject(placed(ctx, a, uniq("web"))), inst)).To(Succeed())
-		meta.SetStatusCondition(&inst.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: strings.Repeat("x", 520<<10)})
+		inst.Status.HostCapabilities = []string{strings.Repeat("x", 520<<10)}
 		err = a.C.Status().Update(ctx, inst)
 		Expect(err).To(Satisfy(apierrors.IsForbidden))
 		Expect(err.Error()).To(ContainSubstring("a cell may not write one larger than 524288"))
