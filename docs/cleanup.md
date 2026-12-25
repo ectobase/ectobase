@@ -65,21 +65,41 @@ nothing that belongs to it.
 
 ### After a host is gone for good
 
-If the machine will not come back under its name:
+For a machine that never comes back, also if another one is to take over its name. Do
+the steps in this order, as a cell admin, and before the new machine starts:
 
 1. [Retire its certificate](deployment.md#host-incarnations-and-retiring-a-hosts-credential),
-   then delete the `Host`. What it held is cut off as described in
-   [A deleted host that never let go](operations.md#a-deleted-host-that-never-let-go-of-an-interface).
-2. Wait until its `HostAllocation` is gone. Nothing is bound to the old registration then.
-3. Delete its Lease, as a cell admin:
+   and wait for the script's `complete`. Then delete the `Host`:
+
+   ```sh
+   hack/cell-retire-credential.sh <old-cert.pem> "<reason>"
+   kubectl delete host <host>
+   ```
+
+   You need not wait until the host is `Lost`. What it held is cut off as described in
+   [A deleted host that never let go](operations.md#a-deleted-host-that-never-let-go-of-an-interface),
+   and its VMs start on other hosts as their recovery policy says.
+2. Wait until its allocation record is gone. Nothing is bound to the old registration then:
+
+   ```sh
+   kubectl wait hostallocation/<host> --for=delete --timeout=10m
+   ```
+
+   If it stays, the section named in step 1 says what it waits for.
+3. Delete its Lease:
 
    ```sh
    kubectl -n ectobase-system delete lease <host>
    ```
 
-   Only do this for a machine that does not return: the Lease also says which
-   [journal](operations.md#uncertain-operations-and-foreign-machines) the host must
-   have. Without it, a host that lost its journal would not be noticed.
+   The Lease names the [journal](operations.md#uncertain-operations-and-foreign-machines)
+   of the old machine. A new machine that finds it reports
+   `InventoryComplete=False/JournalMissing` and gets no VM. If that has happened, stop the
+   new machine's computelet, delete the Lease, and start the computelet again: while it
+   runs, it writes the old name back.
+
+   Never do this for a machine that is still in use: a journal it lost would then go
+   unnoticed.
 4. Delete the runtime's reports of Hosts that no longer exist. The `HOST-UID` of such a
    report is the UID of no Host:
 
@@ -89,9 +109,14 @@ If the machine will not come back under its name:
    kubectl delete hostproviderstatus <name>
    ```
 
-   Only delete those of the kind `MachineRuntime`. The others are the broker's.
+   Only delete those of the kind `MachineRuntime`. The broker removes the others itself.
 
-A Lease or a report that stays harms nothing: nobody reads it once the Host is gone.
+Now a new machine can register under the old name, with a certificate of its own. The
+`RevokedHostCredential` stays, and the cell refuses to delete it before the old
+certificate has expired.
+
+A report that stays harms nothing: nobody reads it once the Host is gone. A Lease that
+stays harms only a new machine of that name.
 
 ## On a host
 

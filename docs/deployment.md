@@ -1056,7 +1056,9 @@ replace or decommission a host's machine:
    cell-apiserver replica answers `/readyz/fence?revision=<its revision>`
    with OK. From then on every replica refuses the old certificate and has
    ended its watches.
-3. Only then delete or replace the Host.
+3. Only then delete the Host. If the old machine does not come back, go on with
+   [After a host is gone for good](cleanup.md#after-a-host-is-gone-for-good): another
+   machine gets no VM under the old name while the old Lease is there.
 
 A renewed certificate has another fingerprint and is unaffected. A
 `RevokedHostCredential` can be deleted once its certificate has expired
