@@ -41,6 +41,11 @@ func TestValidateFence(t *testing.T) {
 		{name: "pool lost", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonCellLost }},
 		{name: "manual", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonManual }},
 		{name: "terminated: its host lets go itself", mutate: func(f *Fence) { f.Spec.Reason = "Terminated" }, wantErr: "spec.reason: Unsupported"},
+		{name: "its host did not know of a write", mutate: func(f *Fence) { f.Spec.Reason = FenceReasonReleaseUnsure }},
+		{name: "the same, with the exclusion of its host", mutate: func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonReleaseUnsure, true }, wantErr: "spec.hostExclusionRequired: Forbidden"},
+		{name: "the same, with the addresses of its host", mutate: func(f *Fence) {
+			f.Spec.Reason, f.Spec.HostAddresses = FenceReasonReleaseUnsure, []string{"10.0.0.1"}
+		}, wantErr: "spec.hostAddresses: Forbidden"},
 		{name: "a lost host whose exclusion is required", mutate: func(f *Fence) { f.Spec.HostExclusionRequired = true }},
 		{name: "the same by an operator's order", mutate: func(f *Fence) { f.Spec.Reason, f.Spec.HostExclusionRequired = FenceReasonManual, true }},
 		{

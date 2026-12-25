@@ -36,9 +36,11 @@ type InstanceExecutionApplyConfiguration struct {
 	// Previous is how the epoch before this one ended, unset for the first.
 	Previous *ExecutionEndApplyConfiguration `json:"previous,omitempty"`
 	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
-	// that is then made of this record: HostLost (of HostRef). That cuts off a
-	// host that will not let go, also after a Release. No subject is added any
-	// more and nothing is bound. It goes only with the next Epoch.
+	// that is then made of this record. HostLost (of HostRef) cuts off a host that
+	// will not let go, also after a Release. ReleaseUnsure cuts off an epoch that
+	// was given up, whose host let go without knowing whether every write arrived.
+	// No subject is added any more and nothing is bound. It goes only with the
+	// next Epoch.
 	FenceReason *runtimev1alpha1.FenceReason `json:"fenceReason,omitempty"`
 	// Subjects is the record of the execution's subjects, at Epoch.
 	Subjects *DelegatedSubjectsApplyConfiguration `json:"subjects,omitempty"`

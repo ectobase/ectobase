@@ -130,7 +130,9 @@ func MigrationQueued(cell string, busy, limit int) metav1.Condition {
 // MigrationSucceeded is the Migration condition once the attempt st moved
 // the Machine to epoch: it runs there, or, with recovering set, the epoch is
 // being recovered, which only recovery handles after the commit point. Its
-// message starts with the attempt's mode and, if Auto went Offline, why.
+// message starts with the attempt's mode and, if Auto went Offline, why. One of an
+// offline attempt ends with what st said as it switched over: that the source was cut off,
+// and what may be missing.
 func MigrationSucceeded(st *computev1alpha1.MachineMigrationStatus, epoch int64, recovering Ending) metav1.Condition {
 	mode := strings.ToLower(string(st.Mode))
 	if st.OfflineReason != "" {
@@ -139,6 +141,9 @@ func MigrationSucceeded(st *computev1alpha1.MachineMigrationStatus, epoch int64,
 	msg := fmt.Sprintf("%s: the Machine runs at epoch %d", mode, epoch)
 	if recovering != "" {
 		msg = fmt.Sprintf("%s: switched over to epoch %d, which is being recovered (%s)", mode, epoch, recovering)
+	}
+	if st.Mode == computev1alpha1.MigrationModeOffline && st.Phase == computev1alpha1.MigrationPhaseSwitchingOver && st.Message != "" {
+		msg += "; " + st.Message
 	}
 	return metav1.Condition{Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonSucceeded, Message: msg}
 }

@@ -50,8 +50,8 @@ func (p *Plugin) fenceCreate(ctx context.Context, cur *runtimeapi.Fence) error {
 		return fmt.Errorf("epoch %d is not frozen: the record stands still (status.execution.fenceReason) before its Fence is made", e.Epoch)
 	case e.FenceReason != cur.Spec.Reason:
 		return fmt.Errorf("the reason is the frozen one, %s", e.FenceReason)
-	case !cur.Spec.HostExclusionRequired:
-		return errors.New("spec.hostExclusionRequired must be set: a cell fences only an epoch whose host is lost")
+	case !cur.Spec.HostExclusionRequired && e.FenceReason == runtimeapi.FenceReasonHostLost:
+		return errors.New("spec.hostExclusionRequired must be set: the host of the epoch is lost")
 	case asg.Spec.Delegation == nil || e.Epoch >= asg.Spec.Delegation.UpToEpoch:
 		return fmt.Errorf("epoch %d is the last of the range: only central ends it", e.Epoch)
 	}
@@ -63,6 +63,9 @@ func (p *Plugin) fenceCreate(ctx context.Context, cur *runtimeapi.Fence) error {
 	}
 	if err := ownedBy(cur, asg.Name, asg.UID); err != nil {
 		return err
+	}
+	if e.FenceReason != runtimeapi.FenceReasonHostLost {
+		return nil // its host is alive, and validation lets the Fence say nothing of it
 	}
 	return p.hostAddresses(ctx, cur, e)
 }

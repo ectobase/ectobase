@@ -23,6 +23,10 @@ type ExecutionEndApplyConfiguration struct {
 	// DurableWrites is, after a live migration, what the source's host said of the
 	// guest's writes: every one that the guest was told is done is at the storage.
 	DurableWrites *bool `json:"durableWrites,omitempty"`
+	// HostRef is the host it had, if any. After a live migration that did not bring the
+	// guest's memory along (MemoryDropped) that is the target's, where the next execution
+	// asks to go on.
+	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
 }
 
 // ExecutionEndApplyConfiguration constructs a declarative configuration of the ExecutionEnd type for use with
@@ -60,5 +64,13 @@ func (b *ExecutionEndApplyConfiguration) WithAdvancedAt(value v1.Time) *Executio
 // If called multiple times, the DurableWrites field is set to the value of the last call.
 func (b *ExecutionEndApplyConfiguration) WithDurableWrites(value bool) *ExecutionEndApplyConfiguration {
 	b.DurableWrites = &value
+	return b
+}
+
+// WithHostRef sets the HostRef field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the HostRef field is set to the value of the last call.
+func (b *ExecutionEndApplyConfiguration) WithHostRef(value *HostReferenceApplyConfiguration) *ExecutionEndApplyConfiguration {
+	b.HostRef = value
 	return b
 }

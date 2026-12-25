@@ -231,7 +231,7 @@ func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.H
 				s.record().Epoch, host.Name, held, BrakeEnds, computev1alpha1.AnnotationReschedule), nil
 		}
 	}
-	next, err = r.freeze(ctx, s, host)
+	next, err = r.freeze(ctx, s, runtimev1alpha1.FenceReasonHostLost, host, "its host "+host.Name+" is lost, and the guest was on its way")
 	return next, nil, err
 }
 
@@ -280,13 +280,17 @@ func waiting(reason, format string, args ...any) *metav1.Condition {
 	return &metav1.Condition{Type: runtimev1alpha1.ConditionLocalRecovery, Status: metav1.ConditionFalse, Reason: reason, Message: fmt.Sprintf(format, args...)}
 }
 
-// freeze ends the epoch of host, which is lost: its Fence is made of the record
-// as it stands now. There is no way back, also if the host returns.
-func (r *Reconciler) freeze(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (outcome, error) {
+// freeze ends the epoch of host for reason: its Fence is made of the record as it stands
+// now. There is no way back, also if a lost host returns. guest is what is said of one that
+// was on its way to another cell.
+func (r *Reconciler) freeze(ctx context.Context, s *state, reason runtimev1alpha1.FenceReason, host *runtimev1alpha1.HostReference, guest string) (outcome, error) {
 	e := s.record().DeepCopy()
-	e.FenceReason, e.HostRef, e.Migration = runtimev1alpha1.FenceReasonHostLost, host.DeepCopy(), nil
-	e = ended(e, "its host "+host.Name+" is lost, and the guest was on its way")
+	e.FenceReason, e.HostRef, e.Migration = reason, host.DeepCopy(), nil
+	e = ended(e, guest)
 	ctrl.LoggerFrom(ctx).Info("cutting an epoch off", "epoch", e.Epoch, "reason", e.FenceReason)
+	if reason == runtimev1alpha1.FenceReasonReleaseUnsure {
+		return r.writeWhy(ctx, s, e, s.lost(e)) // also if the assignment ends: central shows it
+	}
 	return r.write(ctx, s, e, s.said())
 }
 
@@ -308,7 +312,7 @@ func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.
 	meta.SetStatusCondition(&asg.Status.Conditions, epochsAvailable(s.asg.Spec.Epoch, e.Used()))
 	if why != nil {
 		meta.SetStatusCondition(&asg.Status.Conditions, *why)
-	} else {
+	} else if s.said() != nil || s.record() == nil || s.record().Epoch != e.Epoch { // else it stays (see lost)
 		meta.RemoveStatusCondition(&asg.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 	}
 	if why != nil && why.Reason == runtimev1alpha1.ReasonNoPlaceInCell {
@@ -321,7 +325,7 @@ func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.
 	if apiequality.Semantic.DeepEqual(asg.Status, s.asg.Status) {
 		return waits, nil
 	}
-	if was := s.said(); why != nil && (was == nil || was.Reason != why.Reason) {
+	if was := s.said(); why != nil && why.Status == metav1.ConditionFalse && (was == nil || was.Reason != why.Reason) {
 		ctrl.LoggerFrom(ctx).Info("a recovery waits", "reason", why.Reason, "message", why.Message)
 	}
 	return done(r.Status().Update(ctx, asg), "writing the record")
@@ -329,7 +333,36 @@ func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.
 
 // said is why a recovery waits, as it was last written; nil: nothing.
 func (s *state) said() *metav1.Condition {
-	return meta.FindStatusCondition(s.asg.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	if c := meta.FindStatusCondition(s.asg.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c != nil && c.Status == metav1.ConditionFalse {
+		return c
+	}
+	return nil
+}
+
+// lost is what the Machine may have lost with the epoch of e, which is over or about to be,
+// nil for nothing that its user has to know: LocalRecovery=True, which central shows. It
+// stays until the next epoch, or until something is waited for.
+func (s *state) lost(e *runtimev1alpha1.InstanceExecution) *metav1.Condition {
+	name := func(ref *runtimev1alpha1.HostReference) string {
+		if ref == nil {
+			return ""
+		}
+		return ref.Name
+	}
+	c := &metav1.Condition{Type: runtimev1alpha1.ConditionLocalRecovery, Status: metav1.ConditionTrue}
+	switch {
+	case e.FenceReason == runtimev1alpha1.FenceReasonReleaseUnsure && !s.left():
+		c.Reason, c.Message = runtimev1alpha1.ReasonReleaseUnsure, lifecycle.CutOffMessage(name(e.HostRef))
+	case e.Release != nil && e.Release.Reason == runtimev1alpha1.ExecutionMemoryDropped:
+		from := ""
+		if p := e.Previous; p != nil && p.Reason == runtimev1alpha1.ExecutionMigration {
+			from = name(p.HostRef)
+		}
+		c.Reason, c.Message = runtimev1alpha1.ReasonMemoryDropped, lifecycle.NotLiveMessage(from, name(e.HostRef))
+	default:
+		return nil
+	}
+	return c
 }
 
 // epochsAvailable is what is left at epoch of the range that starts after
@@ -459,7 +492,11 @@ func (r *Reconciler) recover(ctx context.Context, s *state) (outcome, error) {
 	if s.left() {
 		return r.gone(ctx, s)
 	}
-	return r.advance(ctx, s, runtimev1alpha1.ExecutionHostLost, f.CreationTimestamp.Time)
+	reason := runtimev1alpha1.ExecutionHostLost
+	if e := s.record(); e.FenceReason == runtimev1alpha1.FenceReasonReleaseUnsure && e.Release != nil {
+		reason = e.Release.Reason // the Machine was leaving anyway: a move waits for no backoff
+	}
+	return r.advance(ctx, s, reason, f.CreationTimestamp.Time)
 }
 
 // cutOff makes the Fence of the frozen epoch and completes it. f is the
@@ -495,11 +532,11 @@ func (r *Reconciler) cutOff(ctx context.Context, s *state) (next outcome, f *run
 }
 
 // addresses are those the Fence of the frozen e cuts off beside its subjects:
-// what hosteligibility.FenceAddresses leaves of the lost host's. The cell
-// admits the Fence with exactly these, by the same function. If a report came
-// between the two, the create is refused and tried again.
+// what hosteligibility.FenceAddresses leaves of the lost host's, none of one that is
+// alive. The cell admits the Fence with exactly these, by the same function. If a report
+// came between the two, the create is refused and tried again.
 func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceExecution) ([]string, error) {
-	if e.HostRef == nil {
+	if e.HostRef == nil || e.FenceReason != runtimev1alpha1.FenceReasonHostLost {
 		return nil, nil
 	}
 	hosts := &runtimev1alpha1.HostList{}
@@ -621,7 +658,13 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 		next, err = r.write(ctx, s, s.kept(), nil)
 		return next, 0, err
 	}
-	if s.record().Release != nil || !slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil }) {
+	missing := slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil })
+	if !lost && !missing && !s.lastEpoch() && s.asg.DeletionTimestamp.IsZero() && s.unsure(s.unreleased()) {
+		// Central moves the Machine to another cell, and nothing comes after the host's word.
+		next, err = r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
+		return next, poll, err
+	}
+	if s.record().Release != nil || !missing {
 		return waits, poll, nil
 	}
 	if x == nil {

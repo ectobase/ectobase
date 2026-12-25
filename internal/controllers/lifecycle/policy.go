@@ -17,12 +17,15 @@ import (
 type Ending string
 
 // Three end it by a Fence: nobody can be asked to let go, or the operator does
-// not want to wait for it. The others end it by a release (status.release): its
-// machine is no more, on a host that is alive and lets go of what it had.
+// not want to wait for it. ReleaseUnsure cuts off one that was released: its host let go
+// without knowing whether every write arrived, and says nothing more. The others end it by
+// a release (status.release): its machine is no more, on a host that is alive and lets go
+// of what it had.
 const (
 	EndingManual         = Ending(runtimev1alpha1.FenceReasonManual)
 	EndingHostLost       = Ending(runtimev1alpha1.FenceReasonHostLost)
 	EndingCellLost       = Ending(runtimev1alpha1.FenceReasonCellLost)
+	EndingReleaseUnsure  = Ending(runtimev1alpha1.FenceReasonReleaseUnsure)
 	EndingTerminated     = Ending(computev1alpha1.ReleaseReasonTerminated)
 	EndingBindingChanged = Ending(computev1alpha1.ReleaseReasonBindingChanged)
 	EndingMemoryDropped  = Ending(computev1alpha1.ReleaseReasonMemoryDropped)

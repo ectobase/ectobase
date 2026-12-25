@@ -68,6 +68,8 @@ var (
 	k8sClient client.Client
 	network   *testnetwork.Network
 	delegates *testenv.Delegates
+	// upool is the provider of VolumePool upool, for the specs that play it.
+	upool client.Client
 	// ns is the current spec's namespace.
 	ns *corev1.Namespace
 	// hostAddress is host(1)'s storage-network address in the current spec,
@@ -142,6 +144,8 @@ var _ = BeforeSuite(func() {
 	delegates = testenv.StartDelegates(ctx, k8sClient, cfg, "delegates")
 	delegates.Pool(ctx, "dpool")
 	delegates.Plugin(ctx, "dnet")
+	upool, err = client.New(testenv.RegisterVolumePool(ctx, k8sClient, cfg, "upool", "upool"), client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
 	// The CellReconciler declares nothing Lost for a grace period after it starts.
 	time.Sleep(cellGrace)
 })

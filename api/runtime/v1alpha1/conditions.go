@@ -292,8 +292,9 @@ const (
 	// Ready=False, of a grant being deleted.
 	ReasonReleaseRequired = "ReleaseRequired"
 	// ReasonReleaseUnsure: that host let go, but writes its guest was told are
-	// done may be missing (RELEASE_UNSURE). Nothing lifts it but a Fence: an
-	// operator decides. Also a reason of Ready=False.
+	// done may be missing (RELEASE_UNSURE). Nothing lifts it but a Fence: whoever moves
+	// the Machine makes it (FenceReasonReleaseUnsure), else an operator decides. Also a
+	// reason of Ready=False, and of LocalRecovery=True: the cell cut such an epoch off.
 	ReasonReleaseUnsure = "ReleaseUnsure"
 )
 
@@ -360,8 +361,10 @@ const (
 // the Machine yet although something asks for it. It is absent while there is
 // nothing to say, and goes once the next execution exists. While the assignment ends,
 // it is said only of a lost host that nobody cuts off: the brake holds, or the Machine's
-// network cannot do it. The cell's controller manager writes it and the broker reflects
-// it to central's assignment. Central tells by the reason what an operator's reschedule
+// network cannot do it. It is True once the cell started the Machine again from its
+// volumes although not every write may have arrived in them (ReasonReleaseUnsure,
+// ReasonMemoryDropped), and stays so until the next epoch. The cell's controller manager
+// writes it and the broker reflects it to central's assignment. Central tells by the reason what an operator's reschedule
 // means, and whether the cell moves the Machine itself.
 const (
 	ConditionLocalRecovery = "LocalRecovery"

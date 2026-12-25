@@ -15,7 +15,7 @@ import (
 //
 // ExecutionRelease is the end of an epoch by its own host, without a Fence.
 type ExecutionReleaseApplyConfiguration struct {
-	// Reason is Migration, Terminated or BindingChanged.
+	// Reason is Migration, Terminated, MemoryDropped or BindingChanged.
 	Reason *runtimev1alpha1.ExecutionEndReason `json:"reason,omitempty"`
 	Since  *v1.Time                            `json:"since,omitempty"`
 }

@@ -201,7 +201,8 @@ func (o *Options) admissionReading(owner func(ctx context.Context, namespace, na
 	leases func(ctx context.Context, namespace, name string) (*coordinationv1.Lease, error), alloc allocadmission.Options) admission.Interface {
 	cc := cellcontrollers.Options{Host: host, Instance: alloc.Instance, Lease: leases, HostLeaseNamespace: o.HostLeaseNamespace, Progress: o.progress}
 	delegated := delegation.New(delegation.Options{Hosts: o.boundary.Hosts, Instance: alloc.Instance,
-		NetworkAttachment: alloc.NetworkAttachment, VolumeAttachment: alloc.VolumeAttachment, Fence: o.boundary.CellFence})
+		NetworkAttachment: alloc.NetworkAttachment, VolumeAttachment: alloc.VolumeAttachment,
+		VolumeAttachmentsOf: o.boundary.VolumeAttachmentsOf, Fence: o.boundary.CellFence})
 	alloc.Delegated = delegated.Evidence
 	plugins := []admission.Interface{
 		cellcontrollers.NewFencing(cc),

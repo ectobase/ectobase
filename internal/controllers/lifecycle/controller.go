@@ -681,6 +681,11 @@ func (r *Reconciler) deriveFence(ctx context.Context, m *computev1alpha1.Machine
 			return nil, HostCut{}, err
 		}
 	}
+	if reason == runtimev1alpha1.FenceReasonReleaseUnsure {
+		// The hosts let go of all of it. Nobody has to be shut out, and that also holds if
+		// one of them is lost since.
+		return FenceFor(live, epoch, reason, HostCut{}, nets.Items, vols.Items), HostCut{}, nil
+	}
 	cut, lost, err := r.hostCut(ctx, live, epoch, reason, excluded, nets.Items, instances)
 	if err != nil {
 		return nil, HostCut{}, err
@@ -880,9 +885,22 @@ func (r *Reconciler) complete(ctx context.Context, f *runtimev1alpha1.Fence) err
 // settle reports Recovered once the Machine's current epoch runs as its
 // power asks, if a recovery was reported before and is not Recovered yet. While the cell of
 // a delegated one says that the backends have not cut its lost host off, what it says of
-// the VM is old, and the Machine shows the cell's word instead.
+// the VM is old, and the Machine shows the cell's word instead. What the VM may have lost in
+// its cell is shown in any case, as nobody else tells its user.
 func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
 	c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
+	if lost := cellSaid(inst, runtimev1alpha1.ReasonReleaseUnsure, runtimev1alpha1.ReasonMemoryDropped); lost != nil && Reached(inst) {
+		now := Recovered(m.Status.Epoch)
+		now.Message = fmt.Sprintf("in cell %s: %s", cellName(inst), lost.Message)
+		if c != nil && c.Status == now.Status && c.Message == now.Message {
+			return ctrl.Result{}, nil
+		}
+		res, err := r.setRecovery(ctx, m, m.Status.Epoch, now)
+		if err == nil && res.IsZero() && r.Recorder != nil {
+			r.Recorder.Eventf(m, inst, corev1.EventTypeWarning, ReasonStartedAnew, "Recover", "%s", now.Message)
+		}
+		return res, err
+	}
 	if c == nil || c.Status == metav1.ConditionTrue {
 		return ctrl.Result{}, nil
 	}

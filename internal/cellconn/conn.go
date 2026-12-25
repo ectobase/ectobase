@@ -40,7 +40,8 @@ var (
 // fenceReasons are those a Fence has in the API, and ReasonHandover. A backend may keep
 // the reason with each obligation, so free text of a cell would grow its record.
 var fenceReasons = []runtimev1alpha1.FenceReason{
-	runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual, ReasonHandover,
+	runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual,
+	runtimev1alpha1.FenceReasonReleaseUnsure, ReasonHandover,
 }
 
 // ReasonHandover is the reason of the Fence by which a VolumeProvider ends the source

@@ -106,6 +106,31 @@ var _ = Describe("instance controller across epochs", func() {
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 	})
 
+	It("asks for the host that the Machine moved to if its guest starts again there without its memory", func() {
+		m := newMachine("small")
+		for _, end := range []struct {
+			epoch        int64
+			reason, want string
+		}{{1, runtimev1alpha1.ReasonMemoryDropped, "host-1"}, {2, runtimev1alpha1.ReasonTerminated, ""}} {
+			Eventually(func(g Gomega) {
+				e := &runtimev1alpha1.MachineInstance{}
+				g.Expect(k8sClient.Get(ctx, key(fmt.Sprintf("web.e%d", end.epoch)), e)).To(Succeed())
+				e.Status.Host = fmt.Sprintf("host-%d", end.epoch)
+				meta.SetStatusCondition(&e.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: end.reason, Message: "x"})
+				g.Expect(k8sClient.Status().Update(ctx, e)).To(Succeed())
+			}).Should(Succeed())
+			advance(m, end.epoch+1)
+			next := &runtimev1alpha1.MachineInstance{}
+			Eventually(k8sClient.Get).WithArguments(ctx, key(fmt.Sprintf("web.e%d", end.epoch+1)), next).Should(Succeed())
+			if end.want == "" {
+				Expect(next.Spec.TargetHostRef).To(BeNil())
+			} else {
+				Expect(next.Spec.TargetHostRef).To(HaveValue(HaveField("Name", end.want)))
+			}
+			Expect(next.Spec.HostRef).To(BeNil(), "it is only asked for")
+		}
+	})
+
 	It("expands the next epoch with the previous cell, then prunes the earlier epoch whole", func() {
 		m := newMachine("small")
 		e1 := &runtimev1alpha1.MachineInstance{}

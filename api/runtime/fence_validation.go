@@ -93,7 +93,7 @@ func validateFence(f *Fence) field.ErrorList {
 	if want := fmt.Sprintf("%s.e%d", f.Spec.MachineRef.Name, f.Spec.Epoch); f.Name != want {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), f.Name, "must be <spec.machineRef.name>.e<spec.epoch>, "+want))
 	}
-	if reasons := []FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual}; !slices.Contains(reasons, f.Spec.Reason) {
+	if reasons := []FenceReason{FenceReasonHostLost, FenceReasonCellLost, FenceReasonManual, FenceReasonReleaseUnsure}; !slices.Contains(reasons, f.Spec.Reason) {
 		errs = append(errs, field.NotSupported(spec.Child("reason"), f.Spec.Reason, reasons))
 	}
 	// A lost host is fenced at its addresses, a live one never is. An operator may
@@ -103,6 +103,15 @@ func validateFence(f *Fence) field.ErrorList {
 	// only once an operator confirmed it for the cell.
 	if f.Spec.HostExclusionRequired && f.Spec.Reason == FenceReasonCellLost {
 		errs = append(errs, field.Forbidden(spec.Child("hostExclusionRequired"), "only a HostLost or Manual Fence requires the exclusion of its host, not a "+string(f.Spec.Reason)+" one"))
+	}
+	if f.Spec.Reason == FenceReasonReleaseUnsure {
+		alive := "of a " + string(f.Spec.Reason) + " Fence: its host is alive, and only the epoch is cut off"
+		if f.Spec.HostExclusionRequired {
+			errs = append(errs, field.Forbidden(spec.Child("hostExclusionRequired"), alive))
+		}
+		if len(f.Spec.HostAddresses) > 0 {
+			errs = append(errs, field.Forbidden(spec.Child("hostAddresses"), alive))
+		}
 	}
 	if v, ok := f.Annotations[fenceAnnotationExclusion]; ok && strings.TrimSpace(v) == "" {
 		errs = append(errs, field.Required(field.NewPath("metadata", "annotations").Key(fenceAnnotationExclusion), "say on what evidence the host cannot write any more"))

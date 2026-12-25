@@ -58,6 +58,18 @@ func (w *world) plugin() *Plugin {
 			}
 			return list, nil
 		},
+		VolumeAttachmentsOf: func(_ context.Context, _ string, uid types.UID) ([]runtimeapi.VolumeAttachment, error) {
+			var list []runtimeapi.VolumeAttachment
+			for name, g := range w.volumes {
+				if name == w.fail {
+					return nil, errors.New("etcd is away")
+				}
+				if g.Labels[runtimeapi.LabelMachineUID] == string(uid) {
+					list = append(list, *g)
+				}
+			}
+			return list, nil
+		},
 		Instance: stored(w, w.instances), NetworkAttachment: stored(w, w.networks), VolumeAttachment: stored(w, w.volumes), Fence: stored(w, w.fences),
 	})
 }
@@ -472,6 +484,73 @@ func TestFreezeOfAReleasedEpoch(t *testing.T) {
 	}
 }
 
+// TestFreezeOfALivingHost: a cell cuts off an epoch whose host is alive only if a volume of
+// just that epoch has its storage provider's word on record that the host did not know
+// whether every write arrived.
+func TestFreezeOfALivingHost(t *testing.T) {
+	answer := func(g *runtimeapi.VolumeAttachment, status metav1.ConditionStatus, reason string) {
+		g.Status.Phase, g.Status.Conditions = "", []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: status, Reason: reason}}
+	}
+	const refused = "no volume of it was given back"
+	for name, tt := range map[string]struct {
+		change  func(w *world, g *runtimeapi.VolumeAttachment)
+		refusal string
+	}{
+		"given back unsure": {func(*world, *runtimeapi.VolumeAttachment) {}, ""},
+		"its volume is not wanted any more": {func(w *world, _ *runtimeapi.VolumeAttachment) {
+			w.instances["web.e5"].Spec.Volumes = nil
+			delete(w.volumes, "web.e5.disk")
+		}, ""},
+		"it runs": {func(_ *world, g *runtimeapi.VolumeAttachment) { g.DeletionTimestamp = nil }, refused},
+		"its host has not let go": {func(_ *world, g *runtimeapi.VolumeAttachment) {
+			answer(g, metav1.ConditionFalse, runtimev1alpha1.ReasonReleaseRequired)
+		}, refused},
+		"no answer": {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Status.Conditions = nil }, refused},
+		"Ready, whatever the reason": {func(_ *world, g *runtimeapi.VolumeAttachment) {
+			answer(g, metav1.ConditionTrue, runtimev1alpha1.ReasonReleaseUnsure)
+		}, refused},
+		"of an earlier epoch":   {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Spec.Epoch = 7 }, refused},
+		"of a later epoch":      {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Spec.Epoch = 9 }, refused},
+		"of another volume":     {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Labels[storagev1alpha1.LabelVolumeUID] = "v9" }, refused},
+		"of another pool":       {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Spec.StorageProviderRef.Name = "hdd" }, refused},
+		"of another delegation": {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Spec.AssignmentRef.UID = "c-old" }, refused},
+		"central's own grant":   {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Spec.AssignmentRef = nil }, refused},
+		"of another Machine":    {func(_ *world, g *runtimeapi.VolumeAttachment) { g.Labels[runtimeapi.LabelMachineUID] = "m-other" }, refused},
+	} {
+		w := runningWorld(nil)
+		g := w.volumes["web.e6.disk"]
+		deleted(g)
+		answer(g, metav1.ConditionFalse, runtimev1alpha1.ReasonReleaseUnsure)
+		tt.change(w, g)
+		old := assignment(released(1))
+		old.Status.Execution.Release.Reason = runtimeapi.ExecutionMigration
+		cur := old.DeepCopy()
+		cur.Status.Execution.FenceReason = runtimeapi.FenceReasonReleaseUnsure
+		expect(t, name, judge(w, old, cur), tt.refusal)
+	}
+}
+
+// TestFenceOfALivingHost: its Fence names the record like any other, and nothing of the
+// host. The freeze gave it its reason.
+func TestFenceOfALivingHost(t *testing.T) {
+	for name, tt := range map[string]struct {
+		change  func(w *world, f *runtimeapi.Fence)
+		refusal string
+	}{
+		"as recorded":           {func(*world, *runtimeapi.Fence) {}, ""},
+		"of a running epoch":    {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution.FenceReason = "" }, "is not frozen"},
+		"frozen for a lost one": {func(w *world, _ *runtimeapi.Fence) { w.instances["web.e5"].Status.Execution = frozen(1) }, "the reason is the frozen one"},
+		"without its volume":    {func(_ *world, f *runtimeapi.Fence) { f.Spec.Volumes = nil }, "spec.volumes"},
+	} {
+		e := released(1)
+		e.FenceReason = runtimeapi.FenceReasonReleaseUnsure
+		w, f := runningWorld(e), fence()
+		f.Spec.Reason, f.Spec.HostExclusionRequired, f.Spec.HostAddresses = runtimeapi.FenceReasonReleaseUnsure, false, nil
+		tt.change(w, f)
+		expect(t, name, judge(w, nil, f), tt.refusal)
+	}
+}
+
 func TestRecordHeldWhileItsExecutionIsThere(t *testing.T) {
 	old := assignment(at(1))
 	old.Status.Execution.Subjects = nil
@@ -809,7 +888,9 @@ func TestEvidence(t *testing.T) {
 // TestReadsFailClosed: a rule that cannot read what it decides on answers
 // retryably, whichever object it is.
 func TestReadsFailClosed(t *testing.T) {
-	first := assignment(at(1))
+	first, given := assignment(at(1)), assignment(released(1))
+	cut := given.DeepCopy()
+	cut.Status.Execution.FenceReason = runtimeapi.FenceReasonReleaseUnsure
 	unrecorded := first.DeepCopy()
 	unrecorded.Status.Execution = nil
 	for name, tt := range map[string]struct {
@@ -819,6 +900,7 @@ func TestReadsFailClosed(t *testing.T) {
 		"web.e5.disk": {nil, unrecorded, first},
 		"web.e5.eth0": {nil, unrecorded, first},
 		"web.e6":      {nil, assignment(frozen(1)), assignment(at(2))},
+		"web.e6.disk": {nil, given, cut},
 		"web.e5":      {at(1), nil, execution()},
 		"a":           {frozen(1), nil, fence()},
 	} {

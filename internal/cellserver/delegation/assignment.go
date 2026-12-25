@@ -12,10 +12,12 @@ import (
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 )
 
 // assignment judges a write of an assignment's copy: the record by which the
@@ -320,7 +322,36 @@ func (p *Plugin) freeze(ctx context.Context, was *runtimeapi.InstanceExecution, 
 	if !apiequality.Semantic.DeepEqual(cur.Status.Execution.HostRef, want) {
 		return fmt.Errorf("status.execution.hostRef names the host for release and fenceReason: it must be %s", whose)
 	}
+	if cur.Status.Execution.FenceReason == runtimeapi.FenceReasonReleaseUnsure {
+		return p.unsure(ctx, was, cur)
+	}
 	return nil
+}
+
+// unsure: the cell cuts off an epoch whose host is alive only on the word that its
+// storage provider has on record: a volume of exactly that epoch was given back, and the
+// host did not know whether every write arrived. The cell cannot write that word itself
+// (see cellcontrollers). Validation has checked that the epoch was given up.
+func (p *Plugin) unsure(ctx context.Context, was *runtimeapi.InstanceExecution, asg *runtimeapi.MachineInstance) error {
+	if p.o.VolumeAttachmentsOf == nil {
+		return errReaders
+	}
+	list, err := p.o.VolumeAttachmentsOf(ctx, asg.Namespace, asg.Spec.MachineRef.UID)
+	if err != nil {
+		return refusal.ReadFailed("the volume attachments", err)
+	}
+	for i := range list {
+		g := volumeGrant(&list[i])
+		if g.ref == nil || string(g.ref.UID) != asg.Labels[runtimeapi.LabelCentralUID] || g.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		v, ok := recordedVolume(was.Subjects, volumeUID(g))
+		c := meta.FindStatusCondition(list[i].Status.Conditions, runtimev1alpha1.ConditionReady)
+		if ok && v.UpToEpoch == g.epoch && v.Pool == g.providerOf && c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonReleaseUnsure {
+			return nil
+		}
+	}
+	return fmt.Errorf("epoch %d is not frozen for %s: no volume of it was given back by a host that did not know whether every write arrived", was.Epoch, runtimeapi.FenceReasonReleaseUnsure)
 }
 
 // subjects: a subject is recorded only while the copy of the assignment's

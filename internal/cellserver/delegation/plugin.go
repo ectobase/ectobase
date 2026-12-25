@@ -47,6 +47,8 @@ type Options struct {
 	NetworkAttachment func(ctx context.Context, namespace, name string) (*runtimeapi.NetworkAttachment, error)
 	VolumeAttachment  func(ctx context.Context, namespace, name string) (*runtimeapi.VolumeAttachment, error)
 	Fence             func(ctx context.Context, namespace, name string) (*runtimeapi.Fence, error)
+	// VolumeAttachmentsOf lists the volume grants of the Machine with uid.
+	VolumeAttachmentsOf func(ctx context.Context, namespace string, uid types.UID) ([]runtimeapi.VolumeAttachment, error)
 }
 
 // Plugin is the validating admission plugin.

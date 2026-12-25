@@ -120,6 +120,19 @@ func localRecovery(inst *runtimev1alpha1.MachineInstance, reason string) *metav1
 	return nil
 }
 
+// cellSaid is what the cell of inst says a delegated Machine may have lost, for one of
+// reasons, nil for nothing: LocalRecovery=True, for as long as the epoch goes on.
+func cellSaid(inst *runtimev1alpha1.MachineInstance, reasons ...string) *metav1.Condition {
+	if inst == nil || inst.Spec.Role != runtimev1alpha1.RoleAssignment {
+		return nil
+	}
+	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c != nil &&
+		c.Status == metav1.ConditionTrue && slices.Contains(reasons, c.Reason) {
+		return c
+	}
+	return nil
+}
+
 // cutsOff is an *awaitingReturn if a network of m's epoch, whose instance is inst, cannot
 // cut off the lost host, for an epoch that is not to be fenced yet. A cell that recovers
 // the Machine itself has decided that already (localRecovery).

@@ -13,6 +13,7 @@ import (
 	metainternalversion "k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -84,6 +85,21 @@ func (b *Boundary) VolumeAttachment(ctx context.Context, namespace, name string)
 		return nil, err
 	}
 	return obj.(*runtimeapi.VolumeAttachment), nil
+}
+
+// VolumeAttachmentsOf lists the volume grants of the Machine uid in namespace at etcd's
+// current revision, as InstancesOnHost does the instance copies.
+func (b *Boundary) VolumeAttachmentsOf(ctx context.Context, namespace string, uid types.UID) ([]runtimeapi.VolumeAttachment, error) {
+	store := b.stores["volumeattachments"]
+	if store == nil {
+		return nil, fmt.Errorf("the volumeattachments storage is not installed")
+	}
+	sel := labels.SelectorFromSet(labels.Set{runtimeapi.LabelMachineUID: string(uid)})
+	obj, err := store.List(genericapirequest.WithNamespace(ctx, namespace), &metainternalversion.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return nil, err
+	}
+	return obj.(*runtimeapi.VolumeAttachmentList).Items, nil
 }
 
 // CellFence reads the Fence namespace/name as stored (a quorum read);

@@ -735,13 +735,18 @@ func (r *Reconciler) nextDelegation(ctx context.Context, m *computev1alpha1.Mach
 	}
 	if moving {
 		// The next range starts above the epoch that holds its place.
-		if st.Phase != computev1alpha1.MigrationPhaseSwitchingOver {
-			over := *st
-			over.Phase, over.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
-			c := MigrationProgress(&over)
-			if res, err := r.setMigration(ctx, m, &over, &c); err != nil || !res.IsZero() {
-				return res, err
-			}
+		over := *st
+		over.Phase, over.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
+		unsure := cellSaid(a, runtimev1alpha1.ReasonReleaseUnsure)
+		if unsure != nil {
+			over.Message = unsure.Message
+		}
+		c := MigrationProgress(&over)
+		if res, err := r.setMigration(ctx, m, &over, &c); err != nil || !res.IsZero() {
+			return res, err
+		}
+		if unsure != nil && st.Phase != over.Phase && r.Recorder != nil {
+			r.Recorder.Eventf(m, a, corev1.EventTypeWarning, unsure.Reason, "Fence", "in cell %s: %s", cellName(a), unsure.Message)
 		}
 		return r.advanceTo(ctx, m, next)
 	}

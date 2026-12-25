@@ -246,9 +246,11 @@ type InstanceExecution struct {
 	// +optional
 	Previous *ExecutionEnd `json:"previous,omitempty"`
 	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
-	// that is then made of this record: HostLost (of HostRef). That cuts off a
-	// host that will not let go, also after a Release. No subject is added any
-	// more and nothing is bound. It goes only with the next Epoch.
+	// that is then made of this record. HostLost (of HostRef) cuts off a host that
+	// will not let go, also after a Release. ReleaseUnsure cuts off an epoch that
+	// was given up, whose host let go without knowing whether every write arrived.
+	// No subject is added any more and nothing is bound. It goes only with the
+	// next Epoch.
 	// +optional
 	FenceReason FenceReason `json:"fenceReason,omitempty"`
 	// Subjects is the record of the execution's subjects, at Epoch.
@@ -357,6 +359,9 @@ const (
 	ExecutionMigration ExecutionEndReason = "Migration"
 	// ExecutionTerminated: its machine ended on a host that is alive.
 	ExecutionTerminated ExecutionEndReason = "Terminated"
+	// ExecutionMemoryDropped: it was a live migration's target, and lacks some of its
+	// guest's memory or writes. The Machine starts anew from its volumes.
+	ExecutionMemoryDropped ExecutionEndReason = "MemoryDropped"
 	// ExecutionBindingChanged: one of its grants never becomes usable for it:
 	// its backend has another binding or a later epoch on record.
 	ExecutionBindingChanged ExecutionEndReason = "BindingChanged"
@@ -364,7 +369,7 @@ const (
 
 // ExecutionRelease is the end of an epoch by its own host, without a Fence.
 type ExecutionRelease struct {
-	// Reason is Migration, Terminated or BindingChanged.
+	// Reason is Migration, Terminated, MemoryDropped or BindingChanged.
 	Reason ExecutionEndReason `json:"reason"`
 	Since  metav1.Time        `json:"since"`
 }
@@ -380,6 +385,11 @@ type ExecutionEnd struct {
 	// guest's writes: every one that the guest was told is done is at the storage.
 	// +optional
 	DurableWrites bool `json:"durableWrites,omitempty"`
+	// HostRef is the host it had, if any. After a live migration that did not bring the
+	// guest's memory along (MemoryDropped) that is the target's, where the next execution
+	// asks to go on.
+	// +optional
+	HostRef *HostReference `json:"hostRef,omitempty"`
 }
 
 // LocalObjectReference references an object by name in the same namespace.

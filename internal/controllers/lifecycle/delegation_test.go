@@ -471,6 +471,28 @@ var _ = Describe("a delegated Machine", func() {
 			return m, vol, cc
 		}
 
+		It("shows what its VM may have lost in its cell, also if nothing was waited for", func() {
+			m, _, cc := start()
+			says := func(reason, message string) *metav1ac.ConditionApplyConfiguration {
+				return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionTrue).
+					WithReason(reason).WithMessage(message).WithLastTransitionTime(metav1.Now())
+			}
+			shows := func(what string) {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					c := recoveryOf(g, m)
+					g.Expect(c).NotTo(BeNil())
+					g.Expect(*c).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", computev1alpha1.ReasonRecovered),
+						HaveField("Message", "in cell "+cc.Name+": "+what)))
+				}).Should(Succeed())
+			}
+			onHost(cc, 3, 2, false, says(runtimev1alpha1.ReasonReleaseUnsure, "host 1 was not sure"))
+			shows("host 1 was not sure")
+			onHost(cc, 4, 1, false, says(runtimev1alpha1.ReasonMemoryDropped, "host 2 did not confirm"))
+			shows("host 2 did not confirm")
+			noFence(Default, "web.e1")
+		})
+
 		DescribeTable("moves as planned while its host works", func(says ...*metav1ac.ConditionApplyConfiguration) {
 			m, _, cc := start()
 			onHost(cc, 2, 1, false, says...)
@@ -672,6 +694,32 @@ var _ = Describe("a delegated Machine", func() {
 			placeIsGone()
 			asBroker(a.Name, runs.WithState(runtimev1alpha1.InstanceStateRunning))
 			expectMigration(m, computev1alpha1.ReasonSucceeded, "")
+		})
+
+		It("says after a move what its old host was not sure of, which its cell cut off", func() {
+			m, vol := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
+			to, _ := connectedCell("to-" + ns.Name)
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateRunning))
+			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			holds()
+			gives("web.e1002")
+			toldToStop("web.e1")
+			holdGrant("web.e1.eth0")
+			says := lifecycle.CutOffMessage(host(1))
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped).WithConditions(readyNow("web.e1"),
+				metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionTrue).
+					WithReason(runtimev1alpha1.ReasonReleaseUnsure).WithMessage(says).WithLastTransitionTime(metav1.Now())))
+			inPhase(1, runtimev1alpha1.DelegationPhaseRevoking)
+			letGrantGo("web.e1.eth0")
+			movedTo(m, vol, 1, next)
+			noFence(Default, "web.e1")
+			expectMigration(m, string(computev1alpha1.MigrationPhaseSwitchingOver), says)
+			runs := runtimeac.MachineInstanceStatus().WithHost(host(2)).WithState(runtimev1alpha1.InstanceStateRunning).WithExecution(runtimeac.InstanceExecution().WithEpoch(next + 1).
+				WithHostRef(runtimeac.HostReference().WithName(host(2)).WithUID("uid-2").WithGeneration("x")))
+			asBroker(assignment(Default, next).Name, runs)
+			expectMigration(m, computev1alpha1.ReasonSucceeded, says)
 		})
 
 		It("goes to another cell when its own has no place for it", func() {

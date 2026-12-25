@@ -95,6 +95,18 @@ func (h *Host) LateStatements(ctx context.Context, by time.Duration) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostLateStatements, Name: h.name, Delay: by})
 }
 
+// LosesWrites says whether a flush of the volumes that the host has now fails for good: the
+// host lets go of them, and says that it does not know whether everything was written.
+func (h *Host) LosesWrites(ctx context.Context, loses bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostLosesWrites, Name: h.name, On: loses})
+}
+
+// KeepsDisks says whether the host's volume plugin cannot let go of the volumes that it has
+// now, and so says nothing of them. The host itself is well.
+func (h *Host) KeepsDisks(ctx context.Context, keeps bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsDisks, Name: h.name, On: keeps})
+}
+
 // CrashAt makes the computelet crash the next time it comes to point, in
 // whatever call. Start waits for that.
 func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {

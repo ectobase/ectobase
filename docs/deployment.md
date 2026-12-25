@@ -329,9 +329,12 @@ host has not let go of a volume within `--handover-deadline` of
 the provider fences the source's epochs and then connects the target. The
 deadline only sets how long the guest may stay paused; the target is never
 connected before the source is released or fenced. A provider that restarts in
-that time starts the deadline again, so the pause can then exceed it. An offline move, which has no
-paused guest, waits and fences nothing ([A Machine that waits for its last host to let
-go](operations.md#a-machine-that-waits-for-its-last-host-to-let-go)).
+that time starts the deadline again, so the pause can then exceed it. An offline move,
+which has no paused guest, waits for a source that says nothing ([A Machine that waits for
+its last host to let go](operations.md#a-machine-that-waits-for-its-last-host-to-let-go)).
+If the source says that acknowledged writes may be missing, its epoch is fenced as well,
+and the VM starts from its volumes ([A move whose old host is not sure of the last
+writes](operations.md#a-move-whose-old-host-is-not-sure-of-the-last-writes)).
 
 ### The cell's processes
 
@@ -377,9 +380,13 @@ central is away. How the old epoch ends depends on its host alone:
   starts once the host let go of all of it. Nothing is cut off, and no time ends
   the wait. The release is final from the moment `status.execution.release` is
   set on the copy.
+- **The host is alive, and let go of a volume without knowing whether every write
+  arrived**, while the Machine moves: the cell cuts that epoch off (a Fence with the reason
+  `ReleaseUnsure`), and the VM starts from its volumes. The cell's API accepts that only
+  if the storage provider has recorded the host's word on a grant of exactly that epoch.
 - **The host is Lost**, also while it still has to let go of a released epoch:
-  the storage and network backends cut the old epoch off (the cell's Fence, whose
-  only reason is `HostLost`), and the next execution starts then.
+  the storage and network backends cut the old epoch off (the cell's Fence with the
+  reason `HostLost`), and the next execution starts then.
 
 This guarantees that only one execution can write the volumes and has the
 network. It does not guarantee that only one VM runs: a lost host may run the old
@@ -397,6 +404,11 @@ in the condition `LocalRecovery=False`, in the cell and in central:
 | `DelegationEnded` | an operator, who orders the Machine's recovery: a backend has ended the cell's right to a volume or interface, and central knows nothing of that |
 | `WaitingForFence` | the enforcers in the message have not cut the old epoch off yet |
 | `WaitingForGrants` | a volume or interface the Machine had is not Ready in the cell |
+
+`LocalRecovery=True` waits for nothing. It says that the VM started again from its volumes
+and may miss its last writes: `ReleaseUnsure` after a move whose old host was not sure of
+them, `MemoryDropped` after a live migration that ended without the guest's memory. It
+stays until the next epoch.
 
 What to do about `Stopping`, `Releasing`, `InUse` and `DelegationEnded` is in
 [A delegated Machine that waits in its cell](operations.md#a-delegated-machine-that-waits-in-its-cell).

@@ -328,6 +328,9 @@ const (
 	ExecutionMigration ExecutionEndReason = "Migration"
 	// ExecutionTerminated: its machine ended on a host that is alive.
 	ExecutionTerminated ExecutionEndReason = "Terminated"
+	// ExecutionMemoryDropped: it was a live migration's target, and lacks some of its
+	// guest's memory or writes. The Machine starts anew from its volumes.
+	ExecutionMemoryDropped ExecutionEndReason = "MemoryDropped"
 	// ExecutionBindingChanged: one of its grants never becomes usable for it:
 	// its backend has another binding or a later epoch on record.
 	ExecutionBindingChanged ExecutionEndReason = "BindingChanged"
@@ -335,7 +338,7 @@ const (
 
 // ExecutionRelease is the end of an epoch by its own host, without a Fence.
 type ExecutionRelease struct {
-	// Reason is Migration, Terminated or BindingChanged.
+	// Reason is Migration, Terminated, MemoryDropped or BindingChanged.
 	Reason ExecutionEndReason
 	Since  metav1.Time
 }
@@ -350,6 +353,8 @@ type ExecutionEnd struct {
 	// DurableWrites is, after a live migration, what the source's host said of the
 	// guest's writes: every one that the guest was told is done is at the storage.
 	DurableWrites bool
+	// HostRef is the host it had, if any.
+	HostRef *HostReference
 }
 
 // LocalObjectReference references an object by name in the same namespace.

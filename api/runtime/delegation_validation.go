@@ -98,7 +98,7 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.when(inst.Status.Delegation != nil, status.Child("delegation"))
 		f.when(inst.Status.Execution != nil, status.Child("execution"))
 		f.why = "the cell's host scheduler picks the host"
-		f.when(inst.Spec.TargetHostRef != nil, spec.Child("targetHostRef"))
+		f.when(inst.Spec.TargetHostRef != nil && inst.Spec.Role == RoleMigrationTarget, spec.Child("targetHostRef"))
 		f.why = "an execution stays in its assignment's cell"
 		f.when(inst.Spec.CellSelector != nil, spec.Child("cellSelector"))
 		f.when(inst.Spec.PreviousCellRef != nil, spec.Child("previousCellRef"))
@@ -306,6 +306,9 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if l := e.Previous; l != nil {
 		errs = append(errs, validateExecutionEnd(l.Reason, append([]ExecutionEndReason{ExecutionHostLost}, releaseReasons...),
 			map[string]metav1.Time{"endedAt": l.EndedAt, "advancedAt": l.AdvancedAt}, p.Child("previous"))...)
+		if l.HostRef != nil {
+			errs = append(errs, validateHostRef(*l.HostRef, p.Child("previous", "hostRef"))...)
+		}
 	}
 	switch why := p.Child("fenceReason"); {
 	case e.FenceReason == "":
@@ -315,6 +318,8 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 		errs = append(errs, field.Forbidden(why, "the last epoch of the range has no successor: only central ends it"))
 	case e.FenceReason == FenceReasonHostLost && e.HostRef == nil:
 		errs = append(errs, field.Required(p.Child("hostRef"), "the lost host"))
+	case e.FenceReason == FenceReasonReleaseUnsure && e.Release == nil && inactive(inst) == "":
+		errs = append(errs, field.Forbidden(why, "only of an epoch that was given up (release), or whose assignment ends"))
 	}
 	// The offset is the same for every subject, and every base epoch is at
 	// least 1.
@@ -454,7 +459,7 @@ func validateHandoverUpdate(cur *MachineInstance, now, was *InstanceExecution, f
 }
 
 // releaseReasons are those for which a cell ends an epoch by its own host.
-var releaseReasons = []ExecutionEndReason{ExecutionMigration, ExecutionTerminated, ExecutionBindingChanged}
+var releaseReasons = []ExecutionEndReason{ExecutionMigration, ExecutionTerminated, ExecutionMemoryDropped, ExecutionBindingChanged}
 
 func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, times map[string]metav1.Time, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
@@ -788,8 +793,9 @@ func validateGrantDelegationUpdate(d, oldD *EpochDelegation, ref, oldRef *GrantA
 }
 
 // cellFenceReasons are the reasons of a cell's own Fence of an execution: a host
-// that is alive lets go of it itself (release).
-var cellFenceReasons = []FenceReason{FenceReasonHostLost}
+// that is alive lets go of it itself (release), and is only fenced for what it does not
+// know of its writes.
+var cellFenceReasons = []FenceReason{FenceReasonHostLost, FenceReasonReleaseUnsure}
 
 // validateFenceDelegation checks a Fence of a delegated Machine: central's
 // (delegatedUpToEpoch is set) covers the whole range of the assignment it

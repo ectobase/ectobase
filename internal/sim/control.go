@@ -299,6 +299,19 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 			return nil, fmt.Errorf("a statement cannot come %s late: the computelet waits for %s", r.Delay, computelet.DefaultCallTimeout)
 		}
 		return func() { h.late.Store(int64(r.Delay)) }, nil
+	case wire.HostLosesWrites:
+		return func() {
+			for _, id := range h.volumes.AttachmentIDs() {
+				h.volumes.SetWriteCache(id, r.On)
+				h.volumes.FailFlush(id, r.On)
+			}
+		}, nil
+	case wire.HostKeepsDisks:
+		return func() {
+			for _, id := range h.volumes.AttachmentIDs() {
+				h.volumes.SetInUse(id, r.On)
+			}
+		}, nil
 	}
 
 	if !h.running() {

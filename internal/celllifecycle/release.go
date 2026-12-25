@@ -22,7 +22,8 @@ import (
 
 // An epoch whose host is alive ends by its own host (M5 contracts, 13.15): it
 // is released, its execution and grants are deleted, the host lets go of them,
-// and the next epoch begins once nothing is left. Only a lost host is cut off.
+// and the next epoch begins once nothing is left. Only a lost host is cut off, and an epoch
+// whose host let go of a volume without knowing whether every write arrived (unsure).
 
 // leaves is why the current epoch has to be left: reason, "" for nothing. host
 // is the one it had.
@@ -52,8 +53,10 @@ func (r *Reconciler) why(ctx context.Context, s *state, x *runtimev1alpha1.Machi
 		switch lifecycle.RequestedReason(x) {
 		case lifecycle.EndingBindingChanged:
 			return leaves{reason: runtimev1alpha1.ExecutionBindingChanged, host: host}, nil
-		case lifecycle.EndingTerminated, lifecycle.EndingMemoryDropped:
+		case lifecycle.EndingTerminated:
 			return leaves{reason: runtimev1alpha1.ExecutionTerminated, host: host}, nil
+		case lifecycle.EndingMemoryDropped:
+			return leaves{reason: runtimev1alpha1.ExecutionMemoryDropped, host: host}, nil
 		}
 		// A lost host is none of these: only the Host says that it is lost, and it
 		// may be back since the hostwatch asked.
@@ -100,15 +103,11 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 // released goes on with a released epoch: its execution and grants are deleted,
 // and the next epoch begins once nothing is left of them. Nothing but that ends
 // the wait: no time does. A host that is lost before it let go is cut off as in a
-// recovery, with the brake (see lose).
+// recovery, with the brake (see lose). So is an epoch whose host does not know whether
+// every write arrived (see unsure): it says nothing more, however long somebody waits.
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
-	var left []*grant
-	for _, entry := range entries(e) {
-		if g := s.grantOf(entry); g != nil && !g.released() {
-			left = append(left, g)
-		}
-	}
+	left := s.unreleased()
 	if x == nil && len(left) == 0 && s.left() {
 		return r.gone(ctx, s)
 	}
@@ -133,6 +132,9 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		}
 		return next, err
 	}
+	if e.Release.Reason == runtimev1alpha1.ExecutionMigration && s.unsure(left) {
+		return r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
+	}
 	if x != nil && x.DeletionTimestamp.IsZero() {
 		return done(r.delete(ctx, x), "deleting the execution "+x.Name)
 	}
@@ -144,6 +146,52 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		}
 	}
 	return r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s); %s", e.Epoch, e.Release.Reason, s.waitsFor(x, left)))
+}
+
+// unreleased are the grants of the recorded epoch that their providers did not release yet.
+func (s *state) unreleased() []*grant {
+	var left []*grant
+	for _, e := range entries(s.record()) {
+		if g := s.grantOf(e); g != nil && !g.released() {
+			left = append(left, g)
+		}
+	}
+	return left
+}
+
+// notKnown is what an epoch that is cut off as unsure says of a guest that was on its way.
+const notKnown = "nobody can say where its guest is"
+
+// unsure: of the grants left, those of the epoch that no provider released yet, only
+// volumes remain, and a host let go of at least one of them without knowing whether every
+// write arrived. Only a Fence ends that. Each other one has its last word too, so that
+// the Fence takes no write from a host that is still about to let go. The first
+// disk of a Machine that left the cell is asked for last (letGoLast): it has that word
+// from its host, and its provider was not told yet.
+func (s *state) unsure(left []*grant) bool {
+	asked, unsure := s.letGoLast(left), false
+	for _, g := range left {
+		switch {
+		case g.unsure():
+			unsure = true
+		case slices.Contains(asked, g) || !g.stated():
+			return false
+		}
+	}
+	return unsure
+}
+
+// unsure: g's provider answered its release with the word of its host, which does not
+// know whether every write arrived.
+func (g *grant) unsure() bool {
+	c := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionReady)
+	return g.deleting() && c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonReleaseUnsure
+}
+
+// stated: g is a volume's, and the host that it was last bound to has said how it let go.
+func (g *grant) stated() bool {
+	v, ok := g.Object.(*runtimev1alpha1.VolumeAttachment)
+	return ok && v.Status.HostBinding != nil && v.Annotations[runtimev1alpha1.ReleaseStatementKey(v.Status.HostBinding.Revision)] != ""
 }
 
 // waitsFor says who has not let go yet of the execution x (nil if it is gone)
@@ -255,7 +303,8 @@ func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alph
 		}
 	}
 	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.nextEpoch(), Subjects: recordOf(next), Handover: s.record().Handover,
-		Previous: &runtimev1alpha1.ExecutionEnd{Reason: reason, EndedAt: metav1.NewTime(ended).Rfc3339Copy(), AdvancedAt: metav1.Now().Rfc3339Copy()}}, nil)
+		Previous: &runtimev1alpha1.ExecutionEnd{Reason: reason, HostRef: s.record().HostRef.DeepCopy(),
+			EndedAt: metav1.NewTime(ended).Rfc3339Copy(), AdvancedAt: metav1.Now().Rfc3339Copy()}}, s.lost(s.record()))
 }
 
 // tooSoon is how long a Machine whose epochs keep getting lost waits before the

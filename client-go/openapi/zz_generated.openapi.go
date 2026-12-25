@@ -3616,12 +3616,18 @@ func schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref common.ReferenceCallb
 							Format:      "",
 						},
 					},
+					"hostRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HostRef is the host it had, if any. After a live migration that did not bring the guest's memory along (MemoryDropped) that is the target's, where the next execution asks to go on.",
+							Ref:         ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"reason", "endedAt", "advancedAt"},
 			},
 		},
 		Dependencies: []string{
-			metav1.Time{}.OpenAPIModelName()},
+			runtimev1alpha1.HostReference{}.OpenAPIModelName(), metav1.Time{}.OpenAPIModelName()},
 	}
 }
 
@@ -3719,7 +3725,7 @@ func schema_ectobase_api_runtime_v1alpha1_ExecutionRelease(ref common.ReferenceC
 				Properties: map[string]spec.Schema{
 					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reason is Migration, Terminated or BindingChanged.",
+							Description: "Reason is Migration, Terminated, MemoryDropped or BindingChanged.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -5488,7 +5494,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 					},
 					"fenceReason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "FenceReason, once set, freezes the epoch, and is the reason of the Fence that is then made of this record: HostLost (of HostRef). That cuts off a host that will not let go, also after a Release. No subject is added any more and nothing is bound. It goes only with the next Epoch.",
+							Description: "FenceReason, once set, freezes the epoch, and is the reason of the Fence that is then made of this record. HostLost (of HostRef) cuts off a host that will not let go, also after a Release. ReleaseUnsure cuts off an epoch that was given up, whose host let go without knowing whether every write arrived. No subject is added any more and nothing is bound. It goes only with the next Epoch.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

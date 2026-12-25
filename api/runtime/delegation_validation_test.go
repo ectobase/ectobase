@@ -151,7 +151,7 @@ func TestInstanceRoles(t *testing.T) {
 			{"an execution's host without a UID", func(i *MachineInstance) { i.Status.Execution.HostRef.UID = "" }, "status.execution.hostRef.uid: Required"},
 		}},
 		{"Execution", validExecution, []mutation{
-			delegation, phase, execution, targetHost, allowed(migration), allowed(group), selector, previous, avoid, noCell, name,
+			delegation, phase, execution, allowed(targetHost), allowed(migration), allowed(group), selector, previous, avoid, noCell, name,
 			{"unbound", func(i *MachineInstance) { i.Spec.HostRef, i.Labels = nil, nil }, ""},
 			{"no assignment", func(i *MachineInstance) { i.Spec.AssignmentRef = nil }, "spec.assignmentRef: Required"},
 			{"an assignment without a name", func(i *MachineInstance) { i.Spec.AssignmentRef.Name = "" }, "spec.assignmentRef.name: Required"},
@@ -329,6 +329,13 @@ func TestSubjectRecord(t *testing.T) {
 		{"frozen for an unknown lost host", validCopy, func(i *MachineInstance) {
 			i.Status.Execution.FenceReason, i.Status.Execution.HostRef = FenceReasonHostLost, nil
 		}, []string{"status.execution.hostRef: Required"}},
+		{"frozen as its host did not know of a write", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.FenceReason, i.Status.Execution.Release = FenceReasonReleaseUnsure, releasedFor(ExecutionMigration)
+		}, nil},
+		{"the same, as its assignment ends", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.FenceReason, i.Status.Delegation.Phase = FenceReasonReleaseUnsure, DelegationPhaseRevoking
+		}, nil},
+		{"the same, while it goes on", validCopy, func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonReleaseUnsure }, []string{"status.execution.fenceReason: Forbidden"}},
 		{"frozen for a lost cell", validCopy, func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonCellLost }, []string{"status.execution.fenceReason: Unsupported"}},
 		{"frozen at the range's end", validCopy, func(i *MachineInstance) {
 			i.Status.Execution.Epoch, i.Status.Execution.FenceReason, i.Status.Execution.Subjects = 1007, FenceReasonHostLost, subjects(1003)
@@ -693,6 +700,8 @@ func TestFenceDelegation(t *testing.T) {
 		{"a cell's", cell, func(*Fence) {}, nil},
 		{"a cell's, for a drain", cell, func(f *Fence) { f.Spec.Reason = "Migration" }, []string{"spec.reason: Unsupported", "spec.reason: Unsupported"}},
 		{"a cell's, with its lost host's addresses", cell, func(f *Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, nil},
+		{"a cell's, of a host that did not know of a write", cell, func(f *Fence) { f.Spec.Reason = FenceReasonReleaseUnsure }, nil},
+		{"central's, of a host that did not know of a write", central, func(f *Fence) { f.Spec.Reason = FenceReasonReleaseUnsure }, []string{"spec.reason: Unsupported"}},
 		{"a cell's, for a lost cell", cell, func(f *Fence) { f.Spec.Reason = FenceReasonCellLost }, []string{"spec.reason: Unsupported"}},
 		{"a cell's, manual", cell, func(f *Fence) { f.Spec.Reason = FenceReasonManual }, []string{"spec.reason: Unsupported"}},
 		{"a cell's, above its execution", cell, func(f *Fence) { f.Spec.Network.UpToEpoch = 11 }, []string{"spec.network.upToEpoch: Invalid"}},

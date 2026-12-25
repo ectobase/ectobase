@@ -469,6 +469,26 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}).Should(Succeed())
 	})
 
+	It("has not succeeded if the guest starts again from its volumes, and says what may be missing", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateTerminated,
+			conditions: []*metav1ac.ConditionApplyConfiguration{condition("web.e2", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonMemoryDropped)}})
+		says := lifecycle.NotLiveMessage(host(1), host(2))
+		Expect(expectMigration(m, computev1alpha1.ReasonRolledBack, says).Phase).NotTo(Equal(computev1alpha1.MigrationPhaseSwitchingOver))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).Should(Succeed())
+		c, _ := migrationOf(Default, m)
+		Expect(c.Message).To(Equal(says), "it stays to be read")
+		noFence(Default, "web.e2")
+	})
+
 	It("waits for a target that a backend does not promote, neither goes back nor to a third host, and ends that when the operator asks", func() {
 		m := newMachine("small")
 		source("web.e1")

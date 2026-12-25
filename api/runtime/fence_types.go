@@ -15,6 +15,9 @@ const (
 	FenceReasonHostLost FenceReason = "HostLost"
 	FenceReasonCellLost FenceReason = "CellLost"
 	FenceReasonManual   FenceReason = "Manual"
+	// FenceReasonReleaseUnsure: the epoch was given up, and its living host does not know
+	// whether every write arrived.
+	FenceReasonReleaseUnsure FenceReason = "ReleaseUnsure"
 )
 
 // FenceEnforcerPhase is how far one enforcer got with a Fence.

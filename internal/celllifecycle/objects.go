@@ -62,6 +62,10 @@ func (s *state) execution() (*runtimev1alpha1.MachineInstance, error) {
 		spec.Role, spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, s.asg.Spec.MigrationGroup
 		spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: s.record().Handover.AttemptID}
 	}
+	if p := s.record().Previous; p != nil && p.Reason == runtimev1alpha1.ExecutionMemoryDropped && p.HostRef != nil {
+		// The Machine goes on where it moved to, if there is still room.
+		spec.TargetHostRef = &runtimev1alpha1.LocalObjectReference{Name: p.HostRef.Name}
+	}
 	for _, v := range s.asg.Spec.Volumes {
 		if v.AttachmentName != "" {
 			if !has(v.AttachmentName) {
@@ -131,8 +135,9 @@ func (s *state) grantFor(e entry, base *grant, x *runtimev1alpha1.MachineInstanc
 
 // fenceFor is the Fence of the frozen epoch, made of the record alone, with the storage
 // addresses of its host if that is still Lost. A lost host's exclusion is required
-// whether or not an address is known (M5 contracts, 12.3). It starts held, so that it
-// stays until everything it covers is released.
+// whether or not an address is known (M5 contracts, 12.3). What a host has let go of is
+// named too: its backend has that on record, and changes nothing about it. It starts held,
+// so that it stays until everything it covers is released.
 func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
 	e := s.record()
 	f := &runtimev1alpha1.Fence{
@@ -145,7 +150,7 @@ func (s *state) fenceFor(addresses []string) *runtimev1alpha1.Fence {
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()},
 			HostAddresses: addresses,
 
-			HostExclusionRequired: true, // a cell fences lost hosts only
+			HostExclusionRequired: e.FenceReason == runtimev1alpha1.FenceReasonHostLost, // any other host is alive
 		},
 	}
 	if e.Subjects == nil {

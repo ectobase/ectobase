@@ -55,7 +55,11 @@ func (r *Reconciler) release(ctx context.Context, m *computev1alpha1.Machine, re
 	}
 	m.Status.Release = &computev1alpha1.MachineRelease{Epoch: m.Status.Epoch, Reason: reason, Since: now.Rfc3339Copy()}
 	if reason == computev1alpha1.ReleaseReasonMemoryDropped && r.Recorder != nil {
-		r.Recorder.Eventf(m, nil, corev1.EventTypeWarning, ReasonStartedAnew, "Release", "epoch %d: %s", m.Status.Epoch, MemoryDroppedMessage)
+		why := MemoryDroppedMessage
+		if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration); c != nil && c.Reason == computev1alpha1.ReasonRolledBack {
+			why = c.Message // it names the hosts
+		}
+		r.Recorder.Eventf(m, nil, corev1.EventTypeWarning, ReasonStartedAnew, "Release", "epoch %d: %s", m.Status.Epoch, why)
 	}
 	return ctrl.Result{}, nil
 }
@@ -66,8 +70,9 @@ func (r *Reconciler) release(ctx context.Context, m *computev1alpha1.Machine, re
 // will. ended says which. Nothing but that ends the wait: no time does.
 //
 // A host that is lost meanwhile, whichever of m's epochs it had, the loss of the
-// epoch's cell, and the operator's annotation have the epoch fenced. That Fence
-// covers every grant that is left (see CoversEpoch).
+// epoch's cell, and the operator's annotation have the epoch fenced, and so has a host
+// that does not know whether every write arrived (see unsure). That Fence covers every
+// grant that is left (see CoversEpoch).
 func (r *Reconciler) released(ctx context.Context, m *computev1alpha1.Machine, fence *runtimev1alpha1.Fence) (ended Ended, over bool, res ctrl.Result, err error) {
 	rel := m.Status.Release
 	insts := &runtimev1alpha1.MachineInstanceList{}
@@ -93,6 +98,9 @@ func (r *Reconciler) released(ctx context.Context, m *computev1alpha1.Machine, f
 		}
 		if fence, res, err = r.cutOff(ctx, m, why); fence == nil || err != nil {
 			return ended, false, res, err
+		}
+		if why == EndingReleaseUnsure && r.Recorder != nil {
+			r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, runtimev1alpha1.ReasonReleaseUnsure, "Fence", "epoch %d: %s", rel.Epoch, CutOffMessage(hostOf(m, insts.Items)))
 		}
 	}
 	fence, res, err = r.enforced(ctx, m, fence)
@@ -135,7 +143,42 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 			return EndingHostLost, nil // CellLost is said of the epoch's own cell
 		}
 	}
+	if rel := m.Status.Release; rel != nil && rel.Reason == computev1alpha1.ReleaseReasonMigration {
+		grants, err := listGrants(ctx, r.Client, m)
+		if err != nil {
+			return "", err
+		}
+		if unsure(grants) {
+			return EndingReleaseUnsure, nil
+		}
+	}
 	return "", nil
+}
+
+// unsure: of grants, those of an epoch that was released, only volumes are left that their
+// providers did not release yet, and of each one the host let go without knowing whether
+// every write arrived. Only a Fence ends that. While a host is still to let go of anything,
+// it is waited for, so that the Fence takes no write from it.
+func unsure(grants []client.Object) bool {
+	left := slices.DeleteFunc(slices.Clone(grants), instance.Released)
+	return len(left) > 0 && !slices.ContainsFunc(left, func(g client.Object) bool {
+		v, ok := g.(*runtimev1alpha1.VolumeAttachment)
+		if !ok || instance.IsBaseGrant(g) || g.GetDeletionTimestamp().IsZero() {
+			return true
+		}
+		c := meta.FindStatusCondition(v.Status.Conditions, runtimev1alpha1.ConditionReady)
+		return c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonReleaseUnsure
+	})
+}
+
+// hostOf is the host that m's epoch was on, as insts show it, "" if none does.
+func hostOf(m *computev1alpha1.Machine, insts []runtimev1alpha1.MachineInstance) string {
+	for i := range insts {
+		if insts[i].Spec.Epoch == m.Status.Epoch {
+			return insts[i].Status.Host
+		}
+	}
+	return ""
 }
 
 // epochsLeft are the epochs of m that have a grant left which no Complete Fence
@@ -296,7 +339,11 @@ func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Mac
 			why = "the target has no place"
 		}
 		if why != "" {
-			c := MigrationRolledBack(fmt.Sprintf("%s: the Machine goes on at epoch %d, which is placed anew", why, NextEpoch(m)))
+			why = fmt.Sprintf("%s: the Machine goes on at epoch %d, which is placed anew", why, NextEpoch(m))
+			if ended.Unsure {
+				why += "; " + CutOffMessage(st.SourceHost)
+			}
+			c := MigrationRolledBack(why)
 			res, err := r.endMigration(ctx, m, c)
 			if err != nil || !res.IsZero() {
 				return res, err
@@ -306,6 +353,9 @@ func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Mac
 		if st.Phase != computev1alpha1.MigrationPhaseSwitchingOver {
 			next := *st
 			next.Phase, next.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""
+			if ended.Unsure {
+				next.Message = CutOffMessage(st.SourceHost)
+			}
 			c := MigrationProgress(&next)
 			if res, err := r.setMigration(ctx, m, &next, &c); err != nil || !res.IsZero() {
 				return res, err

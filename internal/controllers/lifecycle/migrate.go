@@ -400,12 +400,17 @@ func (r *Reconciler) fencedPastCache(ctx context.Context, m *computev1alpha1.Mac
 // switchedOver ends an attempt whose switchover advanced m to its target
 // epoch, which inst realizes: Succeeded once inst runs as its power asks,
 // or at once should the new epoch need recovery, which alone applies after
-// the commit point (migration spec §3a, "Interplay with recovery").
+// the commit point (migration spec §3a, "Interplay with recovery"). A live one whose guest
+// starts again from its volumes has failed, although the Machine stays where it moved to.
 func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	switch {
+	case trigger == EndingMemoryDropped:
+		return r.endMigration(ctx, m, MigrationRolledBack(NotLiveMessage(st.SourceHost, inst.Status.Host)))
 	case trigger != "":
 		return r.endMigration(ctx, m, MigrationSucceeded(st, m.Status.Epoch, trigger))
+	case Reached(inst) && cellSaid(inst, runtimev1alpha1.ReasonMemoryDropped) != nil:
+		return r.endMigration(ctx, m, MigrationRolledBack(NotLiveMessage(st.SourceHost, "")))
 	case Reached(inst):
 		return r.endMigration(ctx, m, MigrationSucceeded(st, m.Status.Epoch, ""))
 	}

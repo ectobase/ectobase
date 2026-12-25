@@ -574,6 +574,11 @@ func (in *ExecutionEnd) DeepCopyInto(out *ExecutionEnd) {
 	*out = *in
 	in.EndedAt.DeepCopyInto(&out.EndedAt)
 	in.AdvancedAt.DeepCopyInto(&out.AdvancedAt)
+	if in.HostRef != nil {
+		in, out := &in.HostRef, &out.HostRef
+		*out = new(HostReference)
+		**out = **in
+	}
 	return
 }
 

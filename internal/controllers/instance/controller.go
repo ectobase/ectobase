@@ -13,6 +13,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -389,10 +390,11 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 // activeOptions are the options of m's Active instance at epoch: what its
 // first expansion decided (the cell to prefer, the hint host, a former live
 // target's migration group) is kept; at its first expansion the cell is the
-// epoch below's. Its power is Off while an offline migration stops it, and while a
-// stop is not over (see staysOff). A live target gets
-// what its source's host said of the guest's writes in the write that turns it
-// Active (see durableWrites).
+// epoch below's, and after a live migration that did not bring the guest's memory along
+// (MemoryDropped) also the host, where the Machine moved to. Its power is Off while an
+// offline migration stops it, and while a stop is not over (see staysOff). A live target
+// gets what its source's host said of the guest's writes in the write that turns it Active
+// (see durableWrites).
 func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machine, epoch int64, existing *runtimev1alpha1.MachineInstance, found bool) (InstanceOptions, error) {
 	opts := InstanceOptions{Role: runtimev1alpha1.RoleActive, PowerOff: StopsToMove(m)}
 	if found {
@@ -406,11 +408,15 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 		opts.DurableWrites = durableWrites(m, existing)
 		return opts, nil
 	}
-	prev, err := r.previousCell(ctx, m, epoch)
-	if err != nil {
+	prev, err := instanceBelow(ctx, r.Client, m, epoch)
+	if err != nil || prev == nil {
 		return opts, err
 	}
-	opts.PreviousCell = prev
+	opts.PreviousCell = prev.Spec.CellRef
+	if c := meta.FindStatusCondition(prev.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
+		c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonMemoryDropped {
+		opts.TargetHost = prev.Status.Host
+	}
 	return opts, nil
 }
 
@@ -855,17 +861,6 @@ func (r *Reconciler) fenced(ctx context.Context, m *computev1alpha1.Machine, epo
 		return false, fmt.Errorf("reading the fence of epoch %d: %w", epoch, err)
 	}
 	return ok && f.Spec.MachineRef.UID == m.UID && f.Spec.Epoch == epoch, nil
-}
-
-// previousCell returns the cell to record as a new instance's
-// previousCellRef at epoch: the cell of m's instance of the highest epoch
-// below, as the cache shows it, if it is placed.
-func (r *Reconciler) previousCell(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.CellObjectReference, error) {
-	prev, err := instanceBelow(ctx, r.Client, m, epoch)
-	if err != nil || prev == nil {
-		return nil, err
-	}
-	return prev.Spec.CellRef, nil
 }
 
 // cellNamed returns the ComputeCell name (a migration's hint) by name and

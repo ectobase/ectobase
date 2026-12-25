@@ -284,7 +284,7 @@ func (r *Reconciler) arrive(ctx context.Context, s *state, x *runtimev1alpha1.Ma
 		list[i].epoch += e.LastEpoch - e.Epoch
 	}
 	next := &runtimev1alpha1.InstanceExecution{Epoch: e.LastEpoch, Subjects: recordOf(list), Handover: e.Handover, Previous: &runtimev1alpha1.ExecutionEnd{
-		Reason: runtimev1alpha1.ExecutionMigration, EndedAt: now, AdvancedAt: now, DurableWrites: x.Status.Migration.DurableWrites}}
+		Reason: runtimev1alpha1.ExecutionMigration, HostRef: x.Spec.HostRef.DeepCopy(), EndedAt: now, AdvancedAt: now, DurableWrites: x.Status.Migration.DurableWrites}}
 	if t := s.target(); t != nil {
 		next.HostRef = t.Spec.HostRef.DeepCopy()
 	}

@@ -121,6 +121,33 @@ func Stopping(epoch int64, host string) metav1.Condition {
 // MemoryDroppedMessage says why such a Machine starts anew.
 const MemoryDroppedMessage = "a live migration's target lacks some of its guest's memory or writes, so the Machine starts from its volumes"
 
+// lastWrites is what a guest may miss once the host that it was on did not say that every
+// write arrived.
+const lastWrites = "The Machine starts from its volumes, and the last writes that its guest was told are done may be missing"
+
+// CutOffMessage says what became of an epoch that was given up on host, which did not know
+// whether every write arrived (FenceReasonReleaseUnsure). host is "" if it is not known.
+func CutOffMessage(host string) string {
+	who := "its host"
+	if host != "" {
+		who = "host " + host
+	}
+	return who + " let go of the volumes without knowing whether every write arrived, so it was cut off from them. " + lastWrites
+}
+
+// NotLiveMessage says what became of a live migration whose guest does not go on at its
+// target, for want of its source's word: from host from to host to, "" if not known.
+func NotLiveMessage(from, to string) string {
+	msg, who := "the live migration", "the source's host"
+	if from != "" {
+		msg, who = msg+" from host "+from, "host "+from
+	}
+	if to != "" {
+		msg += " to host " + to
+	}
+	return msg + " did not bring the guest's memory along: " + who + " did not confirm that every write arrived, and is cut off from what it still held. " + lastWrites
+}
+
 // AwaitingOperator is the Recovery condition of a fenced epoch that is held for the
 // operator's annotation (FenceThenHold).
 func AwaitingOperator(epoch int64, why Ending) metav1.Condition {
@@ -166,10 +193,13 @@ type Ended struct {
 	Epoch int64
 	How   string
 	At    metav1.Time
+	// Unsure: it was fenced as its host did not know whether every write arrived.
+	Unsure bool
 }
 
 func fencedBy(f *runtimev1alpha1.Fence) Ended {
-	return Ended{Epoch: f.Spec.Epoch, How: fmt.Sprintf("fenced (%s)", f.Spec.Reason), At: f.CreationTimestamp}
+	return Ended{Epoch: f.Spec.Epoch, How: fmt.Sprintf("fenced (%s)", f.Spec.Reason), At: f.CreationTimestamp,
+		Unsure: f.Spec.Reason == runtimev1alpha1.FenceReasonReleaseUnsure}
 }
 
 func releasedBy(rel *computev1alpha1.MachineRelease) Ended {
