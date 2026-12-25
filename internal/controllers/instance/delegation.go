@@ -100,9 +100,17 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 	epoch := m.Status.Epoch
 	key := client.ObjectKey{Namespace: m.Namespace, Name: InstanceName(m, epoch)}
 	a := &runtimev1alpha1.MachineInstance{}
-	found, err := lookupIn(ctx, r.APIReader, a, key)
+	found, err := r.lookup(ctx, a, key)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("reading assignment %s: %w", key.Name, err)
+		return ctrl.Result{}, err
+	}
+	if !found || !ownedBy(a, m.UID) || !a.DeletionTimestamp.IsZero() || DelegationEnding(a) || PreparedEpoch(m) > epoch {
+		// Past the cache, but for one that it shows standing: grantSubjects reads
+		// that again, after its grants, before it does anything with it.
+		a = &runtimev1alpha1.MachineInstance{}
+		if found, err = lookupIn(ctx, r.APIReader, a, key); err != nil {
+			return ctrl.Result{}, fmt.Errorf("reading assignment %s: %w", key.Name, err)
+		}
 	}
 	if found && !ownedBy(a, m.UID) {
 		ctrl.LoggerFrom(ctx).Info("assignment belongs to an earlier incarnation of this Machine; waiting for its removal", "instance", key.Name)
@@ -145,14 +153,15 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 	case p.assignment == nil:
 		return ctrl.Result{RequeueAfter: epochRetry}, nil
 	}
-	a = p.assignment
 
-	why := Undelegated(a, p.grants)
-	if why == "" && DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhasePreparing && len(RecordOf(a)) > 0 {
-		if err := r.records().Update(ctx, a, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Phase = runtimev1alpha1.DelegationPhaseActive }); err != nil {
-			return ctrl.Result{RequeueAfter: epochRetry}, ignoreStale(err)
+	if err := r.activate(ctx, p); err != nil {
+		if errors.Is(err, errEpochRace) {
+			err = nil
 		}
+		return ctrl.Result{RequeueAfter: epochRetry}, ignoreStale(err)
 	}
+	a = p.assignment
+	why := Undelegated(a, p.grants)
 	// Its next place, for a move, is held as any Machine's is. What comes of that
 	// holds nothing back of the assignment's.
 	var targetStop *ctrl.Result
@@ -192,6 +201,47 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 		res = sooner(res, targetStop.RequeueAfter)
 	}
 	return res, errors.Join(err, targetErr)
+}
+
+// activate writes the phase Active of p's assignment once every backend accepted
+// all of its record. That is decided on the grants and then the assignment, in
+// that order, as the apiserver shows them after the last write to any of them.
+// An assignment that went, or whose delegation is being ended, is errEpochRace.
+func (r *Reconciler) activate(ctx context.Context, p *subjectsPass) error {
+	due := func() bool {
+		return DelegationPhaseOf(p.assignment) == runtimev1alpha1.DelegationPhasePreparing && len(RecordOf(p.assignment)) > 0 && Undelegated(p.assignment, p.grants) == ""
+	}
+	if !due() {
+		return nil
+	}
+	if p.wrote {
+		if err := r.readAgain(ctx, p); err != nil {
+			return err
+		}
+		if p.assignment == nil {
+			return errEpochRace
+		}
+		if !due() {
+			return nil
+		}
+	}
+	return r.records().Update(ctx, p.assignment, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Phase = runtimev1alpha1.DelegationPhaseActive })
+}
+
+// readAgain reads p's grants and then its assignment past the cache.
+func (r *Reconciler) readAgain(ctx context.Context, p *subjectsPass) (err error) {
+	a := p.assignment
+	if p.grants, err = r.records().BaseGrants(ctx, a); err != nil {
+		return err
+	}
+	if p.assignment, err = r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID); err != nil {
+		return err
+	}
+	if p.assignment != nil && DelegationEnding(p.assignment) {
+		p.assignment = nil
+	}
+	p.wrote = false
+	return nil
 }
 
 // delegationEnding is the pass at an epoch whose delegation is being ended:
@@ -251,7 +301,8 @@ func (r *Reconciler) records() Records {
 // assign applies m's assignment at its epoch with the volumes and interfaces
 // given, held by FinalizerDelegation from its create. a is the assignment as
 // read, nil to create it, and from what it is created to take over from, nil for
-// nothing: that never changes. It returns the assignment as the apiserver has it.
+// nothing: that never changes. It returns the assignment as the apiserver has it:
+// a itself if that shows all of it already, else what the write was answered with.
 func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance,
 	volumes []computev1alpha1.MachineVolume, interfaces []computev1alpha1.MachineInterface, from *source) (*runtimev1alpha1.MachineInstance, error) {
 	epoch, existing := m.Status.Epoch, a
@@ -284,22 +335,28 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 		// Never create it again: its delegation may have ended meanwhile.
 		inst.WithUID(a.UID)
 	}
+	if a != nil && shows(a, inst) {
+		return a, nil
+	}
 	if err := r.Apply(ctx, inst, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return nil, fmt.Errorf("applying assignment %s: %w", *inst.Name, err)
 	}
-	got, err := r.records().Assignment(ctx, client.ObjectKey{Namespace: m.Namespace, Name: *inst.Name}, *inst.UID)
-	if err == nil && got == nil {
-		err = apierrors.NewNotFound(runtimev1alpha1.Resource("machineinstances"), *inst.Name)
+	got := &runtimev1alpha1.MachineInstance{}
+	if err := applyutil.Convert(inst, got); err != nil {
+		return nil, fmt.Errorf("reading the answer for assignment %s: %w", *inst.Name, err)
 	}
-	return got, err
+	return got, nil
 }
 
 // subjectsPass is what a pass made of m's volumes and interfaces.
 type subjectsPass struct {
-	// assignment and grants are as the apiserver shows them after the pass;
-	// assignment is nil if it went, or its delegation is being ended.
+	// assignment and grants are as the apiserver showed them last: by a read, the
+	// grants first, or in its answer to a write. assignment is nil if it went, or
+	// its delegation is being ended.
 	assignment *runtimev1alpha1.MachineInstance
 	grants     []client.Object
+	// wrote is set if the pass wrote to one of them since it read them (see activate).
+	wrote bool
 	// issues are why volumes have no grant, in the Machine's order.
 	issues []VolumeIssue
 	// refused is why subjects were not recorded, networks the interfaces'
@@ -368,7 +425,9 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 		return nil, err
 	}
 
-	retire := func(s Subject, g client.Object) bool {
+	going := false // a subject, or a grant that no entry stands for
+	retire := func(s Subject, g client.Object) (out bool) {
+		defer func() { going = going || out }()
 		if s.VolumeUID != "" {
 			name, wanted := names[s.VolumeUID]
 			return !wanted || (g != nil && g.GetName() != name)
@@ -382,13 +441,13 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 	if a, p.grants, err = r.records().Settle(ctx, a, false, retire); err != nil || a == nil {
 		return p, err
 	}
+	// New subjects: the range of each, then the record of all, in one write.
+	record := RecordOf(a)
 	taken := map[string]bool{}
 	for _, g := range p.grants {
 		taken[g.GetName()] = true
+		going = going || !g.GetDeletionTimestamp().IsZero() || !slices.ContainsFunc(record, func(s Subject) bool { return s.Of(a, g) })
 	}
-
-	// New subjects: the range of each, then the record of all, in one write.
-	record := RecordOf(a)
 	entryOf := func(of func(Subject) bool) *Subject {
 		if i := slices.IndexFunc(record, of); i >= 0 {
 			return &record[i]
@@ -488,22 +547,22 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 			return !listed(func(s Subject) bool { return s.Interface == i.Name })
 		})
 	}
+	was := a
 	if a, err = r.assign(ctx, m, a, listedVolumes, listedInterfaces, nil); err != nil {
 		return nil, err
 	}
-
-	if err := r.applyBaseGrants(ctx, m, a, volumes, networks, p.grants, from); err != nil {
+	p.assignment, p.wrote = a, added || a != was
+	if err := r.applyBaseGrants(ctx, m, a, volumes, networks, p, from); err != nil {
 		return nil, err
 	}
-	// Read again for the decision about Active: the grants first.
-	if p.grants, err = r.records().BaseGrants(ctx, a); err != nil {
-		return nil, err
+	if going {
+		// Settle deleted or let go of some of them, and they are to be shown so.
+		return p, r.readAgain(ctx, p)
 	}
-	p.assignment, err = r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
-	if p.assignment != nil && DelegationEnding(p.assignment) {
+	if DelegationEnding(a) {
 		p.assignment = nil
 	}
-	return p, err
+	return p, nil
 }
 
 // volumeOf is the UID of the Volume grant is of, "" for a network grant.
@@ -527,12 +586,13 @@ func (r *Reconciler) nameTaken(ctx context.Context, m *computev1alpha1.Machine, 
 // applyBaseGrants applies the base grant of every entry of a's record that m
 // still names, at the epoch the record gives it. Each carries its provider's
 // finalizer and FinalizerDelegation from its create, so none goes without its
-// release at the backend, whether it was delegated or not. grants are a's: one
+// release at the backend, whether it was delegated or not. p.grants are a's: one
 // being deleted is left alone, one that stands is guarded by its UID, so its
-// apply never creates it again.
+// apply never creates it again. One that shows all of it already is not applied. p
+// gets the others as the apiserver answered.
 func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance,
-	volumes map[string]*storagev1alpha1.Volume, networks map[string]NetworkResolution, grants []client.Object, from *source) error {
-	record := RecordOf(a)
+	volumes map[string]*storagev1alpha1.Volume, networks map[string]NetworkResolution, p *subjectsPass, from *source) error {
+	record, grants := RecordOf(a), p.grants
 	existing := map[string]client.Object{}
 	for _, g := range grants {
 		existing[g.GetName()] = g
@@ -596,18 +656,44 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 		na.Spec.WithDelegation(delegation(*na.Name, a.Spec.Delegation.UpToEpoch, func(s Subject) bool { return s.Interface == *na.Spec.Interface }))
 		if g := existing[*na.Name]; g != nil {
 			na.WithUID(g.GetUID())
+			if shows(g, na) {
+				continue
+			}
 		}
 		if err := r.Apply(ctx, na, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return fmt.Errorf("applying network attachment %s: %w", *na.Name, err)
+		}
+		if err := p.answered(na, &runtimev1alpha1.NetworkAttachment{}); err != nil {
+			return err
 		}
 	}
 	for _, va := range volGrants {
 		va.WithFinalizers(storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerDelegation)
 		va.Spec.WithDelegation(delegation(*va.Name, *va.Spec.Epoch+runtimev1alpha1.DelegatedEpochs,
 			func(s Subject) bool { return string(s.VolumeUID) == va.Labels[storagev1alpha1.LabelVolumeUID] }))
+		if g := existing[*va.Name]; g != nil && shows(g, va) {
+			continue
+		}
 		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return fmt.Errorf("applying volume attachment %s: %w", *va.Name, err)
 		}
+		if err := p.answered(va, &runtimev1alpha1.VolumeAttachment{}); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// answered puts grant, as the apiserver answered its apply with it, among p's grants.
+func (p *subjectsPass) answered(answer any, grant client.Object) error {
+	if err := applyutil.Convert(answer, grant); err != nil {
+		return fmt.Errorf("reading the answer for a grant: %w", err)
+	}
+	p.wrote = true
+	if i := slices.IndexFunc(p.grants, func(g client.Object) bool { return g.GetUID() == grant.GetUID() }); i >= 0 {
+		p.grants[i] = grant
+		return nil
+	}
+	p.grants = append(p.grants, grant)
 	return nil
 }

@@ -750,6 +750,8 @@ var _ = Describe("instance controller about to grant at an epoch that ends", fun
 
 	It("takes no volume epoch for a Machine epoch that is over, however late its pass goes on", func() {
 		settle()
+		// The pass has a grant to make: one with nothing to write reads no Machine.
+		Expect(k8sClient.Delete(ctx, kept("web.e1.root"))).To(Succeed())
 		Expect(heldAfter(&computev1alpha1.Machine{}, func() {
 			// What a new leader and the lifecycle controller do meanwhile.
 			status(1, true)

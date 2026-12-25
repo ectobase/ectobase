@@ -81,10 +81,10 @@ func (r *Reconciler) prepare(ctx context.Context, m *computev1alpha1.Machine, a 
 		return placed, err
 	}
 	pass, err := r.grantSubjects(ctx, next, p, from)
-	if err != nil || pass.assignment == nil || Undelegated(pass.assignment, pass.grants) != "" || len(RecordOf(pass.assignment)) == 0 {
+	if err != nil || pass.assignment == nil {
 		return placed, err
 	}
-	return placed, r.records().Update(ctx, pass.assignment, func(d *runtimev1alpha1.InstanceDelegationStatus) { d.Phase = runtimev1alpha1.DelegationPhaseActive })
+	return placed, r.activate(ctx, pass)
 }
 
 // mayPrepare: m's attempt still waits for its target, which has a host, and a has all that

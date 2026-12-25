@@ -167,20 +167,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// Somebody deleted it. It is made anew once it is gone, with its grants.
 		return r.applyStatus(ctx, ProjectFenced(m, existing))
 	}
-	if ok, err := r.expandable(ctx, m); err != nil {
-		return ctrl.Result{}, err
-	} else if !ok {
-		return ctrl.Result{RequeueAfter: epochRetry}, nil // the cache catches up
-	}
-
 	opts, err := r.activeOptions(ctx, m, epoch, existing, found)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	var volumes machineVolumes
+	var stop *ctrl.Result
+	var nothingNew bool
+	if found {
+		if volumes, nothingNew, err = r.shown(ctx, m, epoch, existing, opts); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if !nothingNew {
+		if ok, err := r.expandable(ctx, m); err != nil {
+			return ctrl.Result{}, err
+		} else if !ok {
+			return ctrl.Result{RequeueAfter: epochRetry}, nil // the cache catches up
+		}
+		volumes, stop, err = r.expand(ctx, m, epoch, existing, found, opts)
+	}
 	// An interface without a class to resolve it ends the expansion before
 	// any grant is applied, but not the pass: the Machine shows it, and the
 	// class's watch (or classRetry) brings the next one.
-	volumes, stop, err := r.expand(ctx, m, epoch, existing, found, opts)
 	noClass := classNotFound(ctx, err)
 	if noClass != nil {
 		err = nil
