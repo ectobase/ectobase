@@ -78,12 +78,12 @@ func newCA(name string, key *ecdsa.PrivateKey, lifetime time.Duration) (*CA, err
 // nothing of the identity: Hypervisor, Broker, Scheduler, ControllerManager,
 // Provider and Admin issue the cell's identities.
 func (ca *CA) Client(cn string, orgs ...string) (certPEM, keyPEM []byte, err error) {
-	return ca.issue(pkix.Name{CommonName: cn, Organization: orgs}, x509.ExtKeyUsageClientAuth, nil, nil)
+	return ca.issue(pkix.Name{CommonName: cn, Organization: orgs}, nil, nil, x509.ExtKeyUsageClientAuth)
 }
 
 // Serving issues the cell-apiserver's serving certificate for dns and ips.
 func (ca *CA) Serving(dns []string, ips []net.IP) (certPEM, keyPEM []byte, err error) {
-	return ca.issue(pkix.Name{CommonName: "ectobase-cell-apiserver"}, x509.ExtKeyUsageServerAuth, dns, ips)
+	return ca.issue(pkix.Name{CommonName: "ectobase-cell-apiserver"}, dns, ips, x509.ExtKeyUsageServerAuth)
 }
 
 // Hypervisor issues host's certificate, CN system:hypervisor:<host> in
@@ -95,7 +95,7 @@ func (ca *CA) Hypervisor(host string, storage ...net.IP) (certPEM, keyPEM []byte
 	if errs := runtimeapi.ValidateHostName(host); len(errs) > 0 {
 		return nil, nil, fmt.Errorf("host %q: %s", host, strings.Join(errs, "; "))
 	}
-	return ca.issue(pkix.Name{CommonName: policy.HypervisorPrefix + host, Organization: []string{policy.GroupHypervisors}}, x509.ExtKeyUsageClientAuth, nil, storage)
+	return ca.issue(pkix.Name{CommonName: policy.HypervisorPrefix + host, Organization: []string{policy.GroupHypervisors}}, nil, storage, x509.ExtKeyUsageClientAuth)
 }
 
 // Broker issues the broker's certificate: ectobase:cell-broker, CN = O
@@ -137,7 +137,18 @@ func (ca *CA) VolumePlugin(host string) (certPEM, keyPEM []byte, err error) {
 	if errs := runtimeapi.ValidateHostName(host); len(errs) > 0 {
 		return nil, nil, fmt.Errorf("host %q: %s", host, strings.Join(errs, "; "))
 	}
-	return ca.issue(pkix.Name{CommonName: statement.UserPrefix + host, Organization: []string{statement.Group}}, statement.KeyUsage, nil, nil)
+	return ca.issue(pkix.Name{CommonName: statement.UserPrefix + host, Organization: []string{statement.Group}}, nil, nil, statement.KeyUsage)
+}
+
+// Migration issues host's certificate for live migration, CN system:migration:<host> in
+// ectobase:migration, for both ends of a connection, at the addresses other hosts reach it at;
+// host must pass runtime.ValidateHostName. The cell's API refuses it.
+func (ca *CA) Migration(host string, addresses ...net.IP) (certPEM, keyPEM []byte, err error) {
+	if errs := runtimeapi.ValidateHostName(host); len(errs) > 0 {
+		return nil, nil, fmt.Errorf("host %q: %s", host, strings.Join(errs, "; "))
+	}
+	return ca.issue(pkix.Name{CommonName: policy.MigrationPrefix + host, Organization: []string{policy.GroupMigration}}, nil, addresses,
+		x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
 }
 
 // Admin issues a cell admin's certificate for cn.
@@ -145,7 +156,7 @@ func (ca *CA) Admin(cn string) (certPEM, keyPEM []byte, err error) {
 	return ca.Client(cn, policy.GroupCellAdmins)
 }
 
-func (ca *CA) issue(subject pkix.Name, usage x509.ExtKeyUsage, dns []string, ips []net.IP) ([]byte, []byte, error) {
+func (ca *CA) issue(subject pkix.Name, dns []string, ips []net.IP, usages ...x509.ExtKeyUsage) ([]byte, []byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
@@ -163,7 +174,7 @@ func (ca *CA) issue(subject pkix.Name, usage x509.ExtKeyUsage, dns []string, ips
 	tmpl := &x509.Certificate{
 		SerialNumber: sn, Subject: subject,
 		NotBefore: now.Add(-time.Hour), NotAfter: notAfter,
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{usage}, DNSNames: dns, IPAddresses: ips,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: usages, DNSNames: dns, IPAddresses: ips,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {

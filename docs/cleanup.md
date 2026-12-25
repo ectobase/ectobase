@@ -75,8 +75,8 @@ Do the steps in this order, as a cell admin, and before the new machine starts:
 1. [Retire its certificate](deployment.md#host-incarnations-and-retiring-a-hosts-credential),
    and wait for the script's `complete`. If no machine takes over the name, take the
    host out of `cell.hosts`, upgrade, and delete its Secrets
-   `ectobase-hypervisor-<host>` and `ectobase-volumeplugin-<host>`, which
-   cert-manager leaves. Then delete the `Host`:
+   `ectobase-hypervisor-<host>`, `ectobase-volumeplugin-<host>` and
+   `ectobase-migration-<host>`, which cert-manager leaves. Then delete the `Host`:
 
    ```sh
    hack/cell-retire-credential.sh <old-cert.pem> "<reason>"

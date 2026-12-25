@@ -192,7 +192,7 @@ func issueAll(t *testing.T, objs []*unstructured.Unstructured) map[string]*issue
 func TestCellCertificates(t *testing.T) {
 	long := strings.Repeat("h", 44)
 	objs := charttest.Render(t, chart, "-f", certManagerValues, "--set-json",
-		`cell.hosts=[{"name":"host-1","node":"n1","storageAddresses":["172.18.0.3","fd00:18::3"]},{"name":"`+long+`","node":"n2","storageAddresses":["172.18.0.4"]}]`)
+		`cell.hosts=[{"name":"host-1","node":"n1","storageAddresses":["172.18.0.3","fd00:18::3"]},{"name":"`+long+`","node":"n2","storageAddresses":["172.18.0.4"],"migrationAddresses":["10.9.0.4"]}]`)
 	certs := issueAll(t, objs)
 
 	ca := certs["ectobase-cell-ca-a"]
@@ -235,6 +235,25 @@ func TestCellCertificates(t *testing.T) {
 		}
 	}
 
+	// A host's for live migration is for both ends, and not for the cell's API.
+	for host, address := range map[string]string{"host-1": "fd00:18::3", long: "10.9.0.4"} {
+		name := "ectobase-migration-" + host
+		c := certs[name]
+		if c == nil {
+			t.Fatalf("%s has no certificate for live migration", host)
+		}
+		verify(t, name, c.cert, roots, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+		if err := c.cert.VerifyHostname(address); err != nil {
+			t.Error(err)
+		}
+		if got := c.cert.Subject.Organization; !slices.Equal(got, []string{policy.GroupMigration}) {
+			t.Errorf("%s: groups %v", name, got)
+		}
+		if policy.ValidateIdentity(c.cert.Subject.CommonName, c.cert.Subject.Organization) == nil {
+			t.Errorf("%s: the cell's API takes it", name)
+		}
+	}
+
 	// A volume plugin's signs statements that a provider takes, and nothing else.
 	for _, host := range []string{"host-1", long} {
 		plugin := certs["ectobase-volumeplugin-"+host]
@@ -259,7 +278,7 @@ func TestCellCertificates(t *testing.T) {
 		}
 	}
 
-	if want := len(client) + 4; len(certs) != want { // the CA, serving, two plugins
+	if want := len(client) + 6; len(certs) != want { // the CA, serving, two plugins, two migrations
 		t.Errorf("the chart asks for %d certificates, want %d", len(certs), want)
 	}
 	for secret, c := range certs {
@@ -279,13 +298,15 @@ func TestCellCertificates(t *testing.T) {
 	}
 }
 
-func verify(t *testing.T, name string, c *x509.Certificate, roots *x509.CertPool, usage x509.ExtKeyUsage) {
+func verify(t *testing.T, name string, c *x509.Certificate, roots *x509.CertPool, usages ...x509.ExtKeyUsage) {
 	t.Helper()
-	if _, err := c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
-		t.Errorf("%s: %v", name, err)
+	for _, usage := range usages {
+		if _, err := c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	if !slices.Equal(c.ExtKeyUsage, []x509.ExtKeyUsage{usage}) {
-		t.Errorf("%s has the usages %v, want only %v", name, c.ExtKeyUsage, usage)
+	if !slices.Equal(c.ExtKeyUsage, usages) {
+		t.Errorf("%s has the usages %v, want only %v", name, c.ExtKeyUsage, usages)
 	}
 }
 

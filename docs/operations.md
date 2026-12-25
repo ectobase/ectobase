@@ -340,6 +340,23 @@ down the machines that the message names, through the runtime, and restart the
 host: it takes a new name at once, and releases the attachments that its journal
 still has from before. If you cannot restart it, resolve the entries as above.
 
+### A host without the newest CAs
+
+A `Host` with `Ready=False`, reason `TrustBehind`, can migrate live, but its machine runtime
+does not have the CAs that the cell counts on. Its VMs run on. The message names the two
+numbers. They are times (Unix seconds), so only which one is larger means something. The
+host is `Ready` again by itself with the first heartbeat after its runtime has the newer
+CAs. Look at:
+
+- the ConfigMap `ectobase-central-trust` in the namespace of the cell's release: its
+  `number` is the one that the runtime has to report. The kubelet updates the files in a
+  pod within about a minute.
+- the runtime's log. The cloud-hypervisor provider reports 0 while one of its files is
+  missing or of no use, and logs which: the Secret `ectobase-migration-<host>` has to be
+  there, with a certificate of the group `ectobase:migration`.
+- a runtime that takes its files from somewhere else than that ConfigMap: it never gets
+  newer ones. Fix that, or switch its live migration off.
+
 ## A volume that is not authorized
 
 A bound instance that stays `Ready=False/WaitingForAuthorization` waits for

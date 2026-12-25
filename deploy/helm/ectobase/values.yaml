@@ -256,12 +256,16 @@ cell:
   # certificate names each as an IP SAN, and the cell admits no other
   # (cell-apiserver spec §4.2). A lost host is fenced at them. With
   # certManager.enabled each host also gets ectobase-volumeplugin-<name>, which
-  # its storage provider's volume plugin mounts, and a name has at most 44
-  # characters.
+  # its storage provider's volume plugin mounts, and ectobase-migration-<name>,
+  # which its machine runtime mounts for live migration; a name has at most 44
+  # characters. migrationAddresses are the addresses at which other hosts reach
+  # that runtime, for its certificate: the storage addresses unless set. The
+  # cloud-hypervisor provider's chart advertises the node's IP.
   hosts: []
   # - name: host-1
   #   node: worker-1
   #   storageAddresses: [10.0.0.11]
+  #   migrationAddresses: [192.168.0.11]
 
 # The computelets of a cell, one Deployment per cell.hosts entry.
 computelet:

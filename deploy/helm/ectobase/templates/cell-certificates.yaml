@@ -41,6 +41,8 @@ both in their CertificateRequests, for hack/cell-retire-credential.sh.
 {{- if not $h.storageAddresses }}{{ fail "cell.hosts[].storageAddresses is required: the host's certificate names them (cell-apiserver spec §4.2)" }}{{ end }}
 {{- $leaves = append $leaves (dict "secret" (printf "ectobase-hypervisor-%s" $h.name) "cn" (printf "system:hypervisor:%s" $h.name) "group" "ectobase:hypervisors" "usage" "client auth" "ips" $h.storageAddresses) }}
 {{- $leaves = append $leaves (dict "secret" (printf "ectobase-volumeplugin-%s" $h.name) "cn" (printf "system:volumeplugin:%s" $h.name) "group" "ectobase:volume-plugins" "usage" "code signing") }}
+{{- /* Both ends of a live migration check the other's; the cell-apiserver refuses it. */}}
+{{- $leaves = append $leaves (dict "secret" (printf "ectobase-migration-%s" $h.name) "cn" (printf "system:migration:%s" $h.name) "group" "ectobase:migration" "usage" "server auth, client auth" "ips" ($h.migrationAddresses | default $h.storageAddresses)) }}
 {{- end }}
 
 {{- /*

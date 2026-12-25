@@ -4,13 +4,14 @@
 // Command cellpki issues a cell's certificates into a directory (cell-apiserver
 // spec §5): ca.crt, serving.{crt,key}, broker.{crt,key}, scheduler.{crt,key},
 // controller-manager.{crt,key} (the three controller identities, CN = O),
-// admin.{crt,key}, hypervisor-<host>.{crt,key} and
-// volumeplugin-<host>.{crt,key} per --host, and admin.kubeconfig for --server.
+// admin.{crt,key}, hypervisor-<host>.{crt,key}, volumeplugin-<host>.{crt,key} and
+// migration-<host>.{crt,key} per --host, and admin.kubeconfig for --server.
 // A provider's certificate is not the cell's to issue: it is of the providers'
 // CA, in central.
 // A --host names its storage addresses after "=", which its certificate
 // carries as IP SANs: the only addresses the cell lets the host report
-// (spec §4.2). It is the kind smoke test's installer; production installers
+// (spec §4.2), and those that its certificate for live migration is for. It is the
+// kind smoke test's installer; production installers
 // issue their own, with the same rules (internal/cellpki).
 //
 //	go run ./hack/cellpki --out DIR --server https://IP:30443 --san IP --san NAME --host HOST[=IP,IP...] [--host ...]
@@ -121,6 +122,10 @@ func run(args []string) error {
 		}
 		crt, key, err = ca.VolumePlugin(h.name)
 		if err := add("volumeplugin-"+h.name, crt, key, err); err != nil {
+			return err
+		}
+		crt, key, err = ca.Migration(h.name, h.storage...)
+		if err := add("migration-"+h.name, crt, key, err); err != nil {
 			return err
 		}
 	}

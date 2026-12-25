@@ -172,6 +172,7 @@ Secrets, whoever fills them. Each holds `tls.crt`, `tls.key` and the cell CA as
 | `cell.controllerManagerSecret` (`ectobase-cell-controller-manager`) | the cell controller manager | `ectobase:cell-controller-manager` | exactly `ectobase:cell-controller-manager` |
 | `ectobase-hypervisor-<host>`, per `cell.hosts` entry | the host's computelet; one IP SAN per storage address | `system:hypervisor:<host>` | exactly `ectobase:hypervisors` |
 | the volume plugin's on the host, per host whose storage provider needs [release statements](#release-statements) | the host's volume plugin; extended key usage code signing, **not** client authentication | `system:volumeplugin:<host>` | exactly `ectobase:volume-plugins` |
+| `ectobase-migration-<host>`, per host that migrates live | the host's machine runtime, for live migration; both server and client authentication, one IP SAN per address at which other hosts reach it (`migrationAddresses`, else the storage addresses). The cell-apiserver refuses it | `system:migration:<host>` | exactly `ectobase:migration` |
 | the provider's, in central ([below](#a-provider-that-serves-cells-directly)) | a provider that serves the cell's own executions: `<enforcer>` is its name on a Fence, `volumepool/<pool>` or the network plugin's | `system:provider:<enforcer>` | exactly `ectobase:cell-providers` |
 | (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
 | (yours) | monitoring or support, which only reads: `/metrics`, and every object but VolumeAttachments, as those hold the volumes' credentials | any | `ectobase:cell-viewers` |
@@ -182,7 +183,7 @@ The cell takes nobody else from that CA, and no provider from its own.
 **With cert-manager** (`certManager.enabled`; it has to be installed in the
 cell's Kubernetes before the chart) the chart makes the CA, an `Issuer` for it in
 the release's namespace, and a `Certificate` for every Secret of the table down
-to the volume plugins'. An admin's or a viewer's you
+to those for live migration. An admin's or a viewer's you
 [request yourself](#a-certificate-that-the-chart-does-not-make). The CA lives ten
 years and is renewed after two thirds of them, with the key it has. All others live
 90 days, and get a new key every 60. Watch for a `Certificate` that is not Ready:
@@ -194,7 +195,8 @@ when a renewal first fails, 30 days are left. A name in a certificate has at mos
 then makes no certificate and changes no Secret: fill the same ones, by the same
 rules, and replace them in time. Nothing else is different. For the volume
 plugin the Ceph chart mounts `ectobase-volumeplugin-<host>` (`tls.crt`,
-`tls.key`).
+`tls.key`), and for live migration the cloud-hypervisor chart mounts
+`ectobase-migration-<host>`. Both charts go into the namespace of the cell's release.
 
 A host's certificate names its storage addresses as IP SANs, and the cell
 admits on its Host only addresses its certificate names (spec §4.2: a lost
@@ -203,7 +205,8 @@ runs each computelet with exactly its entry's `storageAddresses` as
 `--storage-address`, at most 16; a certificate of your own PKI has to name the
 same. `hack/cellpki` issues a cell's certificates for tests, by the rules in
 `internal/cellpki` (`go run ./hack/cellpki --out DIR --server URL --san IP --host
-NAME=IP,...`; each `--host` also gets its volume plugin's).
+NAME=IP,...`; each `--host` also gets its volume plugin's, and the one for live
+migration).
 
 A provider serves a cell only if the CellIdentity behind the address that the cell
 publishes has the UID of its ComputeCell. For any other it logs whose API it is, sets
@@ -1444,6 +1447,17 @@ migration that failed: see
 The Cloud Hypervisor provider does not advertise paused receive yet: it
 is part of its live-migration qualification, and live migration is off in
 its default configuration.
+
+The hosts at both ends check each other's certificate against the CAs of all cells, which
+the broker copies into the ConfigMap `ectobase-central-trust`. The machine runtime names
+the number of the bundle that it has, and the computelet reports it as
+`Host.status.trustNumber`. The cell counts on a bundle (`CellIdentity`
+`status.trustConfirmed`) once every host has it that can migrate live, or ten minutes
+after it came. A host with an older one is `Ready=False`, reason `TrustBehind`, and has no
+`live-migration` label: nothing new starts there and nothing leaves it live, while its VMs
+run on. See
+[A host without the newest CAs](operations.md#a-host-without-the-newest-cas). A host whose
+runtime cannot migrate live needs none of this.
 
 A target reports `MigrationTargetReady` on its instance: `True` once it is
 prepared for its attempt, with the reason `GuestReceived` once it has the whole guest, `False` when its host turned ineligible before

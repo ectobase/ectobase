@@ -85,6 +85,39 @@ func TestVolumePlugin(t *testing.T) {
 	}
 }
 
+// TestMigration: the certificate is for both ends of a live migration, and the cell's API
+// refuses it.
+func TestMigration(t *testing.T) {
+	ca, err := NewCA("cell-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ca.Migration("Bad.Host"); err == nil {
+		t.Error("a certificate for an invalid host name was issued")
+	}
+	crt, _, err := ca.Migration("host-1", net.ParseIP("10.0.0.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := parse(t, crt)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca.PEM)
+	for _, u := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
+		if _, err := c.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{u}}); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := c.VerifyHostname("10.0.0.1"); err != nil {
+		t.Error(err)
+	}
+	if c.Subject.CommonName != "system:migration:host-1" || !slices.Equal(c.Subject.Organization, []string{"ectobase:migration"}) {
+		t.Errorf("subject %v", c.Subject)
+	}
+	if policy.ValidateIdentity(c.Subject.CommonName, c.Subject.Organization) == nil {
+		t.Error("the cell's API takes it")
+	}
+}
+
 func TestIdentities(t *testing.T) {
 	ca, err := NewCA("cell-a", time.Hour)
 	if err != nil {
