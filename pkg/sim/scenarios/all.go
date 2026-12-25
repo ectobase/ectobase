@@ -557,14 +557,9 @@ var centralDisconnection = withLoss("central-disconnection",
 	}, TwoHosts)
 
 var cellLoss = withLoss("cell-loss",
-	"A cell that is cut off is lost. Its Machines move only after an operator confirmed that nothing of it runs any more, and it starts nothing until it is readmitted.",
+	"A cell that is cut off is lost, and stays lost when it is back. Its Machines move only after an operator confirmed that nothing of it runs any more, and it starts nothing until it is readmitted. A Machine that may run nowhere else starts there again then.",
 	func(ctx context.Context, w *world) error {
 		class, err := w.alwaysRecovers(ctx)
-		if err != nil {
-			return err
-		}
-		small := corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: resource.MustParse("1Gi")}
-		manual, err := w.class(ctx, "manual", small, computev1alpha1.RecoveryPolicyManual)
 		if err != nil {
 			return err
 		}
@@ -584,7 +579,7 @@ var cellLoss = withLoss("cell-loss",
 			return err
 		}
 		others := slices.DeleteFunc(slices.Clone(w.cells), func(o *cell) bool { return o == c })
-		stays := w.machine("stays", []*cell{c}, ofClass(manual))
+		stays := w.machine("stays", []*cell{c}, ofClass(class))
 		if err := w.create(ctx, stays); err != nil {
 			return err
 		}
@@ -614,14 +609,55 @@ var cellLoss = withLoss("cell-loss",
 		}, w.inCentral("get computecell "+c.Name()+" -o yaml")); err != nil {
 			return err
 		}
-		if err := isGone(ctx, w.central, w.key(copyName(moves.Name, 1)), &runtimev1alpha1.Fence{}); err != nil || moves.Status.Epoch != 1 {
-			return w.unexpected("nothing is recovered before the operator confirms that nothing of the lost cell runs", errors.Join(err, errors.New(machineLine(moves))), 0,
-				w.inCentral("get fences,machines -o yaml"))
+		waits := func() error {
+			for _, m := range []*computev1alpha1.Machine{moves, stays} {
+				err := w.central.Get(ctx, w.key(m.Name), m)
+				if err == nil {
+					err = isGone(ctx, w.central, w.key(copyName(m.Name, 1)), &runtimev1alpha1.Fence{})
+				}
+				if err != nil || m.Status.Epoch != 1 {
+					return w.unexpected("nothing is recovered before the operator confirms that nothing of the lost cell runs", errors.Join(err, errors.New(machineLine(m))), 0,
+						w.inCentral("get fences,machines -o yaml"))
+				}
+			}
+			return nil
+		}
+		if err := waits(); err != nil {
+			return err
 		}
 		if err := w.copyIn(ctx, c, copyName(moves.Name, 1), "is still Running, as its cell is only cut off", running); err != nil {
 			return err
 		}
 
+		// Connected again, and still lost, the cell may stop Machines but not start them.
+		if err := c.Connect(ctx); err != nil {
+			return err
+		}
+		if err := w.authority(ctx, c, "the authority of "+c.Name()+" is revoked for the loss "+loss, func(a *runtimev1alpha1.CellAuthority) bool {
+			return a.RevokedLoss == loss
+		}); err != nil {
+			return err
+		}
+		if err := w.power(ctx, stays, computev1alpha1.PowerOff); err != nil {
+			return err
+		}
+		if err := w.reaches(ctx, stays, computev1alpha1.MachineStateStopped, 1); err != nil {
+			return err
+		}
+		if err := w.power(ctx, stays, computev1alpha1.PowerOn); err != nil {
+			return err
+		}
+		if err := w.copyIn(ctx, c, copyName(stays.Name, 1), "is not started before the cell is readmitted (Ready is AuthorityUnavailable)", refused); err != nil {
+			return err
+		}
+		if err := waits(); err != nil {
+			return fmt.Errorf("the lost cell %s is connected again:\n%w", c.Name(), err)
+		}
+
+		// It is cut off again when the operator confirms the loss.
+		if err := c.Disconnect(ctx); err != nil {
+			return err
+		}
 		if err := w.annotate(ctx, w.central, cc, computev1alpha1.AnnotationExclusionConfirmed, loss); err != nil {
 			return err
 		}
@@ -637,37 +673,31 @@ var cellLoss = withLoss("cell-loss",
 			return w.unexpected("the Machine moves is in another cell than "+c.Name(), errors.New(machineLine(moves)), 0)
 		}
 
-		// Connected again, the cell may stop Machines but not start them.
+		// Connected again, it still has to be readmitted.
 		if err := c.Connect(ctx); err != nil {
 			return err
 		}
-		if err := w.authority(ctx, c, "the authority of "+c.Name()+" is revoked for the loss "+loss, func(a *runtimev1alpha1.CellAuthority) bool {
-			return a.RevokedLoss == loss
-		}); err != nil {
-			return err
-		}
-		if err := w.await(ctx, "the cell "+c.Name()+" removes the copy of the Machine that moved", func() error {
-			return isGone(ctx, c.api, w.key(copyName(moves.Name, 1)), &runtimev1alpha1.MachineInstance{})
+		if err := w.await(ctx, "the cell "+c.Name()+" removes the copies of what it had when it was lost", func() error {
+			for _, m := range []*computev1alpha1.Machine{moves, stays} {
+				if err := isGone(ctx, c.api, w.key(copyName(m.Name, 1)), &runtimev1alpha1.MachineInstance{}); err != nil {
+					return err
+				}
+			}
+			return nil
 		}, w.in(c, "get machineinstances -o yaml")); err != nil {
 			return err
 		}
-		if err := w.power(ctx, stays, computev1alpha1.PowerOff); err != nil {
-			return err
-		}
-		if err := w.reaches(ctx, stays, computev1alpha1.MachineStateStopped, 1); err != nil {
-			return err
-		}
-		if err := w.power(ctx, stays, computev1alpha1.PowerOn); err != nil {
-			return err
-		}
-		if err := w.copyIn(ctx, c, copyName(stays.Name, 1), "is not started before the cell is readmitted (Ready is AuthorityUnavailable)", refused); err != nil {
-			return err
+		if err := isGone(ctx, c.api, w.key(copyName(stays.Name, 2)), &runtimev1alpha1.MachineInstance{}); err != nil {
+			return w.unexpected("the cell "+c.Name()+" gets no Machine before it is readmitted", err, 0, w.in(c, "get machineinstances -o yaml"))
 		}
 		if err := w.readmit(ctx, c); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, stays, 1); err != nil {
+		if err := w.runs(ctx, stays, 2); err != nil {
 			return fmt.Errorf("after the cell was readmitted:\n%w", err)
+		}
+		if err := w.fencedFirst(ctx, order, stays.Name); err != nil {
+			return err
 		}
 		return w.runs(ctx, moves, 2)
 	}, TwoCells)

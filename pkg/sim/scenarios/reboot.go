@@ -174,27 +174,54 @@ var hostReboot = withLoss("host-reboot",
 			return err
 		}
 
-		// A Machine is off while its host reboots. Powered on, it starts like any other.
-		if err := w.power(ctx, heir, computev1alpha1.PowerOff); err != nil {
-			return err
+		// A Machine is off while its host reboots. Powered on, it starts like any other: at
+		// once after the reboot, or once the host is in service again. Until then it stays
+		// Stopped, as it is to be off.
+		for epoch := int64(1); epoch <= 2; epoch++ {
+			if err := w.power(ctx, heir, computev1alpha1.PowerOff); err != nil {
+				return err
+			}
+			if err := w.reaches(ctx, heir, computev1alpha1.MachineStateStopped, epoch); err != nil {
+				return err
+			}
+			_, last, err = w.cellOf(ctx, heir)
+			if err != nil {
+				return err
+			}
+			if err := last.Reboot(ctx); err != nil {
+				return err
+			}
+			if epoch == 2 {
+				if err := w.await(ctx, "the host "+last.Name()+" works under another generation than the one before its reboot", func() error {
+					inst, host := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.Host{}
+					if err := errors.Join(c.api.Get(ctx, w.key(copyName(heir.Name, epoch)), inst), c.api.Get(ctx, client.ObjectKey{Name: last.Name()}, host)); err != nil {
+						return err
+					}
+					if g := host.Status.HostGeneration; g == nil || inst.Spec.HostRef == nil || g.Name == inst.Spec.HostRef.Generation {
+						return fmt.Errorf("the Host says %+v, and the instance is bound to %+v", g, inst.Spec.HostRef)
+					}
+					return nil
+				}, w.in(c, "get host "+last.Name()+" -o yaml")); err != nil {
+					return err
+				}
+				if err := w.inService(ctx, c, last); err != nil {
+					return err
+				}
+				if err := w.reaches(ctx, heir, computev1alpha1.MachineStateStopped, epoch); err != nil {
+					return fmt.Errorf("it is off, and its host %s rebooted:\n%w", last.Name(), err)
+				}
+			}
+			if err := w.power(ctx, heir, computev1alpha1.PowerOn); err != nil {
+				return err
+			}
+			if err := w.runs(ctx, heir, epoch+1); err != nil {
+				return fmt.Errorf("it was off while the host %s rebooted, and was powered on then:\n%w", last.Name(), err)
+			}
+			if err := w.blockedFirst(ctx, grants, heir, epoch, true, int(epoch)+3); err != nil {
+				return err
+			}
 		}
-		if err := w.reaches(ctx, heir, computev1alpha1.MachineStateStopped, 1); err != nil {
-			return err
-		}
-		_, last, err = w.cellOf(ctx, heir)
-		if err != nil {
-			return err
-		}
-		if err := last.Reboot(ctx); err != nil {
-			return err
-		}
-		if err := w.power(ctx, heir, computev1alpha1.PowerOn); err != nil {
-			return err
-		}
-		if err := w.runs(ctx, heir, 2); err != nil {
-			return fmt.Errorf("it was off while the host %s rebooted, and was powered on then:\n%w", last.Name(), err)
-		}
-		return w.blockedFirst(ctx, grants, heir, 1, true, 4)
+		return nil
 	}, TwoHosts)
 
 // grants are the volume grants of the scenario in central, and when the instances
