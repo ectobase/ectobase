@@ -301,6 +301,8 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 	notTrusted := func() {
 		GinkgoHelper()
 		fromAway()
+		// Its last Lease is short: an attempt that is prepared has only prepareTimeout.
+		testenv.RenewCellLease(ctx, k8sClient, from.Name, "identity-"+from.Name, 1, time.Now())
 		Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(from), from)).To(Succeed())
 			g.Expect(lifecycle.SourceNotTrusted(from)).NotTo(BeEmpty())
