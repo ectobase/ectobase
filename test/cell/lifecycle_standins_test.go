@@ -770,8 +770,8 @@ func (m *labMachine) enforced(ctx context.Context, c client.Client, f *runtimev1
 }
 
 // schedule is the host scheduler's: it binds an execution whose grants are
-// Ready, or that only holds a place, to a host that is there, and labels the grants it names, the volumes' with the
-// computelet's hold.
+// Ready, or that only holds a place, to a host that is there, and labels the grants it
+// names, the volumes' with the computelet's hold. It lets go of a place that is given up.
 func (l *lab) schedule(ctx context.Context, m *labMachine) {
 	GinkgoHelper()
 	asg := m.assignment(ctx)
@@ -782,6 +782,9 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 		epoch := asg.Status.Execution.Epoch
 		if x.Spec.Reservation != nil {
 			epoch++ // it holds a place for the next one
+			if !x.DeletionTimestamp.IsZero() {
+				Expect(applyutil.DropFinalizer(ctx, l.admin, l.admin, x, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+			}
 		}
 		if !x.DeletionTimestamp.IsZero() || x.Spec.Epoch != epoch || asg.Status.Execution.FenceReason != "" || asg.Status.Execution.Release != nil {
 			continue
@@ -803,6 +806,8 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 			for _, h := range l.room(ctx) {
 				err := testenv.Bind(ctx, l.admin, x, h.name)
 				if err == nil {
+					// Held for the host with the binding, also one that only holds a place.
+					Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
 					break
 				}
 				// The host still has an earlier execution of the Machine.

@@ -1014,8 +1014,16 @@ var _ = Describe("host scheduler", func() {
 			Expect(pool.Create(ctx, inst)).To(Succeed())
 			return inst
 		}
+		early := reserved("early")
+		Eventually(hostOf).WithArguments("early").Should(Equal(h), "the host with a free NIC slot")
+		Expect(pool.Get(ctx, key("early"), early)).To(Succeed())
+		Expect(early.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet))
+		By("the place being given up: no computelet has to let go of it, and there is none here")
+		Expect(pool.Delete(ctx, early)).To(Succeed())
+		Eventually(pool.Get).WithArguments(ctx, key("early"), early).Should(Satisfy(apierrors.IsNotFound))
+
 		web := reserved("web")
-		Eventually(hostOf).WithArguments("web").Should(Equal(h), "the host with a free NIC slot")
+		Eventually(hostOf).WithArguments("web").Should(Equal(h), "its room and its slot are free again")
 		slot := []runtimev1alpha1.AllocationInterface{{Name: "eth0", Attachment: "web.eth0", Plugin: "evpn"}}
 		Eventually(slotsOf).WithArguments(h, "web").Should(Equal(slot))
 

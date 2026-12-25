@@ -210,6 +210,8 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 			return nil, fmt.Errorf("%d answers cannot be lost", r.Count)
 		}
 		return func() { h.machines.DropAnswers(r.Method, r.Count-h.machines.AnswersToDrop(r.Method)) }, nil
+	case wire.HostIgnoreStops:
+		return func() { h.machines.IgnoreStops(r.On) }, nil
 	}
 
 	if !h.running() {

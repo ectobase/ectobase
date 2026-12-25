@@ -47,7 +47,8 @@ func drains(s *state, x *runtimev1alpha1.MachineInstance) bool {
 }
 
 // target is the execution that holds a place for the epoch after the current one, nil
-// if there is none.
+// if there is none. One that is being deleted is no place to go to, but as long as it
+// is there its name is taken.
 func (s *state) target() *runtimev1alpha1.MachineInstance {
 	for _, x := range s.executions {
 		if s.record() != nil && x.Spec.Reservation != nil && x.Spec.Epoch == s.record().Epoch+1 && s.mine(x.Spec.AssignmentRef.UID) {
@@ -92,6 +93,9 @@ func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.Mac
 	}
 	if t == nil {
 		return r.reserve(ctx, s, x)
+	}
+	if !t.DeletionTimestamp.IsZero() {
+		return move{why: s.noPlace()}, nil // the next one takes its name
 	}
 	a, err := r.attempt(ctx, t)
 	if err != nil {
@@ -165,8 +169,12 @@ func (r *Reconciler) noMove(ctx context.Context, s *state, x, t *runtimev1alpha1
 	return r.giveUp(ctx, t)
 }
 
-// giveUp deletes t, which only holds a place: nobody else has to let go of it.
+// giveUp deletes t, which only holds a place. No host has anything of it, and the
+// scheduler lets go of it, also if its host is Lost.
 func (r *Reconciler) giveUp(ctx context.Context, t *runtimev1alpha1.MachineInstance) (move, error) {
+	if !t.DeletionTimestamp.IsZero() {
+		return move{}, nil
+	}
 	next, err := done(r.delete(ctx, t), "giving up the place of the execution "+t.Name)
 	return move{next: next}, err
 }

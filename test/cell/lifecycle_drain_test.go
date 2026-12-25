@@ -166,7 +166,7 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		Expect(held).NotTo(BeNil())
 		Expect(held.Spec.HostRef).NotTo(BeNil())
 		Expect(held.Spec.HostRef.Name).NotTo(Equal(old.name))
-		Expect(held.Finalizers).To(BeEmpty(), "no host has it")
+		Expect(held.Finalizers).To(ConsistOf(runtimev1alpha1.FinalizerComputelet), "held for its host with the binding")
 		for _, g := range m.volumeGrants(ctx) {
 			Expect(g.Spec.InstanceUID).NotTo(Equal(held.UID), "it has no grant")
 		}

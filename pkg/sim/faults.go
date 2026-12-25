@@ -72,6 +72,13 @@ func (h *Host) LoseAnswers(ctx context.Context, method string, n int) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostLoseAnswers, Name: h.name, Method: method, Count: n})
 }
 
+// IgnoreStops says whether the guests on the host ignore from now on that they are to shut
+// down, as a real one may for as long as it likes. Those that ignored it do it once that
+// ends.
+func (h *Host) IgnoreStops(ctx context.Context, ignore bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostIgnoreStops, Name: h.name, On: ignore})
+}
+
 // CrashAt makes the computelet crash the next time it comes to point, in
 // whatever call. Start waits for that.
 func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {

@@ -170,6 +170,9 @@ type MachineRuntime struct {
 
 	// listErr, when set, is ListMachines' answer (FailListMachines).
 	listErr error
+
+	// ignoreStops: no guest follows a shutdown (IgnoreStops).
+	ignoreStops bool
 }
 
 type machineEntry struct {
@@ -182,6 +185,8 @@ type machineEntry struct {
 	// power is the requested power; observed follows it at settle.
 	power, observed machinev1alpha1.Power
 	settle          time.Time
+	// ignoresStop: its guest does not follow the shutdown that it was asked for.
+	ignoresStop bool
 	interfaces      map[string]*machinev1alpha1.Interface
 	volumes         map[string]*machinev1alpha1.Volume
 	// ejecting holds the devices being removed from a running guest, keyed
@@ -278,11 +283,24 @@ func (f *MachineRuntime) setPower(e *machineEntry, p machinev1alpha1.Power, now 
 	if e.power != p {
 		e.power, e.settle = p, now.Add(f.StateDelay)
 	}
+	e.ignoresStop = f.ignoreStops && p == machinev1alpha1.Power_POWER_OFF && e.observed == machinev1alpha1.Power_POWER_ON
+}
+
+// IgnoreStops says whether the guests ignore from now on that they are to shut down, as
+// a real one may for as long as it likes. Those that ignored it do it once that ends. It
+// is safe while the fake serves.
+func (f *MachineRuntime) IgnoreStops(ignore bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ignoreStops = ignore
+	for _, e := range f.machines {
+		e.ignoresStop = e.ignoresStop && ignore
+	}
 }
 
 // refresh advances e's asynchronous state to now.
 func (e *machineEntry) refresh(now time.Time) {
-	if e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && e.observed != e.power && !now.Before(e.settle) {
+	if e.mode == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && e.observed != e.power && !now.Before(e.settle) && !e.ignoresStop {
 		e.observed = e.power
 	}
 	if !e.undrained || e.power != machinev1alpha1.Power_POWER_ON {

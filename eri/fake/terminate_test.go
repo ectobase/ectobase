@@ -91,3 +91,33 @@ func TestMachineRuntimeTerminatedNeverMigrates(t *testing.T) {
 		t.Fatalf("Migrate of a terminated machine: %v, want UNSUPPORTED", err)
 	}
 }
+
+// A guest that ignores its shutdown runs on, and stops once it does not ignore it any more.
+// Switched on again before that, it never stopped.
+func TestMachineRuntimeIgnoresStops(t *testing.T) {
+	f := fake.NewMachineRuntime()
+	c := newMachineClient(t, f)
+	req := createMachine("a", "m", 1, active, machinev1alpha1.Power_POWER_ON)
+	mustCreate(t, c, req)
+	ask := func(p machinev1alpha1.Power) {
+		t.Helper()
+		if _, err := c.UpdatePower(t.Context(), &machinev1alpha1.UpdatePowerRequest{Ref: req.GetRef(), Power: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(want machinev1alpha1.MachineState) {
+		t.Helper()
+		if m := getMachine(t, c, "a"); m.GetState() != want {
+			t.Fatalf("the machine is %v, want %v", m.GetState(), want)
+		}
+	}
+	is(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING)
+	f.IgnoreStops(true)
+	ask(machinev1alpha1.Power_POWER_OFF)
+	is(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING)
+	ask(machinev1alpha1.Power_POWER_ON)
+	is(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING)
+	ask(machinev1alpha1.Power_POWER_OFF)
+	f.IgnoreStops(false)
+	is(machinev1alpha1.MachineState_MACHINE_STATE_STOPPED)
+}

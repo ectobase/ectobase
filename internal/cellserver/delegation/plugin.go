@@ -196,10 +196,14 @@ func movable(asg *runtimeapi.MachineInstance, epoch int64) error {
 
 // executionUpdate: an execution that only holds a place gets its grants, and with them
 // its host's work, once its epoch is the current one and never before: until
-// then the execution of the epoch below may write.
+// then the execution of the epoch below may write. One that is being deleted
+// never does: the scheduler takes the host's hold off it, as nothing began there.
 func (p *Plugin) executionUpdate(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
 	if old.Spec.Reservation == nil || cur.Spec.Reservation != nil {
 		return nil
+	}
+	if old.DeletionTimestamp != nil {
+		return errors.New("the execution is being deleted: it keeps its reservation")
 	}
 	asg, err := p.assignmentOf(ctx, cur.Namespace, *cur.Spec.AssignmentRef)
 	if err != nil {

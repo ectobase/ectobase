@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -79,16 +78,7 @@ var targetLost = withLoss("target-lost",
 		if err := to.Kill(ctx); err != nil {
 			return err
 		}
-		if err := w.await(ctx, "the host "+to.Name()+" is Lost", func() error {
-			h := &runtimev1alpha1.Host{}
-			if err := c.api.Get(ctx, client.ObjectKey{Name: to.Name()}, h); err != nil {
-				return err
-			}
-			if !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost) {
-				return errors.New(condition(h.Status.Conditions, runtimev1alpha1.ConditionLost))
-			}
-			return nil
-		}, w.in(c, "get host "+to.Name()+" -o yaml")); err != nil {
+		if err := w.await(ctx, "the host "+to.Name()+" is Lost", func() error { return w.lost(ctx, c, to) }, w.in(c, "get host "+to.Name()+" -o yaml")); err != nil {
 			return err
 		}
 		if err := from.LoseAnswers(ctx, "DeleteMachine", 0); err != nil {

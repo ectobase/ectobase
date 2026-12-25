@@ -29,7 +29,8 @@ import (
 // copy the host label with the host-uid annotation, and its own Leases. With a
 // bind, and with a volume grant copy's label, it puts on the computelet's
 // finalizer: it holds the object for the host. It removes one only from a volume
-// grant copy whose instance is gone. It creates and deletes nothing.
+// grant copy whose instance is gone, and from an instance being deleted that only holds
+// a place: no host has anything of either. It creates and deletes nothing.
 // A bind (spec.hostRef from unset to a host) names a Host that exists and
 // is not Lost, read afresh (Options.Host): placement is this identity's
 // alone, so the check is here (an admin binds by name). Which binding
@@ -129,6 +130,12 @@ func (p *Plugin) schedulerInstance(ctx context.Context, a admission.Attributes, 
 	want.Annotations = withKeys(old.Annotations, cur.Annotations, runtimev1alpha1.AnnotationRejectedHosts)
 	if old.Spec.HostRef == nil && cur.Spec.HostRef != nil {
 		want.Finalizers = holdingFor(old.Finalizers, cur.Finalizers)
+	}
+	if old.Spec.Reservation != nil && old.DeletionTimestamp != nil && releases(old, cur) {
+		// The computelet does nothing for a reservation, and none is taken off an
+		// instance that is being deleted (delegation), so the host never will.
+		want = old.DeepCopy()
+		want.Finalizers = slices.DeleteFunc(want.Finalizers, func(f string) bool { return f == runtimev1alpha1.FinalizerComputelet })
 	}
 	if err := same(want, cur, "the cell scheduler changes only an instance's binding: spec.hostRef, the "+
 		runtimev1alpha1.LabelHost+" label and the "+runtimev1alpha1.AnnotationRejectedHosts+" annotation"); err != nil {

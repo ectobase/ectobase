@@ -419,7 +419,9 @@ only holds a place on another host. Once it has one, the VM is powered off, its
 epoch is released when the host reports that the guest has stopped, and the VM
 starts at the place that was held for it. A guest may take as long as it needs, and
 nothing is cut off. A Machine that finds no place runs on where it is and says
-`NoPlaceInCell`. After 30 s the cell tries again.
+`NoPlaceInCell`. After 30 s the cell tries again. If the host of the place is lost,
+the place is given up at once, however long that host stays away: it has nothing of
+the VM yet.
 `--drain-concurrency` of `ectobase-cell-controller-manager` (default 1) is how
 many Machines of the cell are on their way at once. Two drained hosts of a cell share
 it. Until the epoch is released, ending the drain powers the VM on again. A host

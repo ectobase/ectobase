@@ -68,8 +68,9 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		}
 		why = wait
 		if t := s.target(); t != nil { // it does not go there while that waits
-			m, err := r.giveUp(ctx, t)
-			return m.next, err
+			if m, err := r.giveUp(ctx, t); err != nil || m.next != waits {
+				return m.next, err
+			}
 		}
 	}
 	if x == nil {

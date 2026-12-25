@@ -571,6 +571,9 @@ func TestReservedExecution(t *testing.T) {
 	expect(t, "it gives its reservation up early", judge(runningWorld(at(1)), reserved(), freed), "not the current execution")
 	expect(t, "it gives its reservation up while the epoch before is released", judge(runningWorld(released(1)), reserved(), freed), "not the current execution")
 	expect(t, "it gives its reservation up in time", judge(runningWorld(at(2)), reserved(), freed), "")
+	deleted := reserved()
+	deleted.DeletionTimestamp = ptr.To(metav1.Now())
+	expect(t, "it gives its reservation up as it is deleted", judge(runningWorld(at(2)), deleted, freed), "keeps its reservation")
 	expect(t, "it gives its reservation up when its epoch is over already", judge(runningWorld(frozen(2)), reserved(), freed), "is frozen")
 
 	g := volume()

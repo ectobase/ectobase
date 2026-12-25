@@ -118,7 +118,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 	if !inst.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.letGoPlace(ctx, inst)
 	}
 	if Rejected(inst) {
 		// The binding is leaving; takeBack moves it to Unbound once it is
@@ -755,7 +755,8 @@ func PluginUsageOf(records map[string]*runtimev1alpha1.HostAllocation) map[strin
 // The cell admits it only while the host still works under that generation.
 // The same write holds inst for the host with the computelet's finalizer: a
 // bound instance ends only once its host let go, also of what it never took (see
-// hostLabel), and the host sees the grants through it.
+// hostLabel), and the host sees the grants through it. One that only holds a place has
+// no grant: letGoPlace takes its hold off again.
 // The broker's spec apply never includes hostRef (InstanceReplica clears
 // it: central refuses one, and placement is this scheduler's alone), so the
 // two field managers never conflict over it.
@@ -893,6 +894,19 @@ func (r *Reconciler) labelGrants(ctx context.Context, inst *runtimev1alpha1.Mach
 // namesVolume reports whether inst has a volume of the grant copy called name.
 func namesVolume(inst *runtimev1alpha1.MachineInstance, name string) bool {
 	return slices.ContainsFunc(inst.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return v.AttachmentName == name })
+}
+
+// letGoPlace drops the hold that came with the binding from inst, which is being
+// deleted, if it still only holds a place. Its host never took anything for it and
+// has nothing to let go of, so inst does not wait for that host, which may be Lost.
+func (r *Reconciler) letGoPlace(ctx context.Context, inst *runtimev1alpha1.MachineInstance) error {
+	if inst.Spec.Reservation == nil || !binding.Holds(inst) {
+		return nil
+	}
+	if err := applyutil.DropFinalizer(ctx, r.Client, r.reader(), inst, runtimev1alpha1.FinalizerComputelet); err != nil {
+		return fmt.Errorf("letting go of the place of %s: %w", inst.Name, err)
+	}
+	return nil
 }
 
 // letGoOrphans drops the hold from every volume grant copy of the instance name

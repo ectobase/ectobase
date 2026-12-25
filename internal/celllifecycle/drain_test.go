@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -77,6 +78,10 @@ func TestADrainHoldsAPlaceFirst(t *testing.T) {
 		}
 	}
 	noFit := metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "0/2 hosts fit"}
+	goes := func(x *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
+		x.DeletionTimestamp, x.Finalizers = ptr.To(metav1.Now()), []string{runtimev1alpha1.FinalizerComputelet}
+		return x
+	}
 	const none, there = "none", "there"
 	for name, tc := range map[string]struct {
 		x          *runtimev1alpha1.MachineInstance
@@ -102,6 +107,8 @@ func TestADrainHoldsAPlaceFirst(t *testing.T) {
 		"the guest stopped before the order":     {x: drained(stopped(1, runtimev1alpha1.InstanceStateStopped)), target: holds("g", time.Second), off: true, says: runtimev1alpha1.ReasonStopping, wantTarget: there},
 		"the machine terminated":                 {x: drained(stopped(2, runtimev1alpha1.InstanceStateTerminated)), target: holds("g", time.Second), off: true, leave: true, wantTarget: there},
 		"a VM that is off, without a place":      {x: drained(stopped(2, runtimev1alpha1.InstanceStateStopped)), wantTarget: there},
+		"its place is being given up":            {x: drained(off), target: goes(holds("g", time.Second)), wantTarget: there},
+		"its place on a lost host is given up":   {x: drained(off), target: goes(holds("g", time.Second)), more: []client.Object{hostNamed("g", true)}, wantTarget: there},
 		"its host is lost":                       {x: drained(off), target: holds("g", time.Second), more: []client.Object{hostNamed("g", true)}, wantTarget: none},
 		"its host is gone":                       {x: drained(off), target: holds("gone", time.Second), wantTarget: none},
 		"the drain ended":                        {x: drained(off, func(x *runtimev1alpha1.MachineInstance) { x.Status.Conditions = nil }), target: holds("g", time.Second), wantTarget: none},

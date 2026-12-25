@@ -185,6 +185,37 @@ func TestSchedulerLetsGoOfOrphans(t *testing.T) {
 	}
 }
 
+// TestSchedulerLetsGoOfPlaces: the cell scheduler drops the computelet's finalizer
+// from an instance only while that is being deleted and still only holds a place, and
+// changes nothing else with it. Whether its host is Lost is not asked.
+func TestSchedulerLetsGoOfPlaces(t *testing.T) {
+	place := func(change ...func(*runtimeapi.MachineInstance)) *runtimeapi.MachineInstance {
+		return with(bound("lost"), func(i *runtimeapi.MachineInstance) {
+			i.Finalizers = []string{"other", runtimev1alpha1.FinalizerComputelet}
+			i.DeletionTimestamp = ptr.To(metav1.Now().Rfc3339Copy())
+			i.Spec.Reservation = &runtimeapi.InstanceReservation{}
+			for _, f := range change {
+				f(i)
+			}
+		})
+	}
+	letGo := func(i *runtimeapi.MachineInstance) { i.Finalizers = []string{"other"} }
+	runs := func(i *runtimeapi.MachineInstance) { i.Spec.Reservation = nil }
+	stays := func(i *runtimeapi.MachineInstance) { i.DeletionTimestamp = nil }
+	check(t, testPlugin(hosts{"lost": lostHost("lost")}), []row{
+		{"it only holds a place", update(scheduler, "", place(letGo), place()), true},
+		{"it is not being deleted", update(scheduler, "", place(stays, letGo), place(stays)), false},
+		{"it holds more than a place", update(scheduler, "", place(runs, letGo), place(runs)), false},
+		{"the reservation goes in the same write", update(scheduler, "", place(runs, letGo), place()), false},
+		{"another finalizer goes with it", update(scheduler, "", place(func(i *runtimeapi.MachineInstance) { i.Finalizers = nil }), place()), false},
+		{"the binding goes with it", update(scheduler, "", place(letGo, func(i *runtimeapi.MachineInstance) {
+			i.Spec.HostRef = nil
+			delete(i.Labels, runtimev1alpha1.LabelHost)
+		}), place()), false},
+		{"only another finalizer goes", update(scheduler, "", place(func(i *runtimeapi.MachineInstance) { i.Finalizers = i.Finalizers[1:] }), place()), false},
+	})
+}
+
 // TestBindReadFailsClosed: a bind whose Host cannot be read is refused, and
 // the answer discloses nothing of the cause.
 func TestBindReadFailsClosed(t *testing.T) {
