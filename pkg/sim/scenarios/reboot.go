@@ -227,7 +227,7 @@ var hostReboot = withLoss("host-reboot",
 	}, TwoHosts)
 
 var sourceReboots = withLoss("source-reboots",
-	"A host reboots while a VM is about to leave it live: before the host is told to send the guest, and just after. Once a drain moves the VM inside its cell, and once an operator moves it to another cell. The guest is lost with the old boot, and nobody waits for it: the VM starts afresh from its disk by itself, only after the disk was blocked for the old boot. Nothing is fenced, and nothing stays where the guest was to go.",
+	"A host reboots while a VM is about to leave it live: before the host is told to send the guest, and just after. Once a drain moves the VM inside its cell, and once an operator moves it to another cell. The guest is lost with the old boot, and nobody waits for it: the VM starts afresh from its disk by itself, only after the disk was blocked for the old boot. Nothing stays where the guest was to go. Nothing is fenced, but where the host was told to send the guest to another cell and cannot say any more whether it did: there central has the backend of the disk decide, by one Fence.",
 	func(ctx context.Context, w *world) error {
 		writers := w.watchWriters(ctx)
 		for _, to := range w.cells[:2] {
@@ -260,9 +260,9 @@ func (w *world) sourceReboots(ctx context.Context, to *cell, told bool) error {
 	if err != nil {
 		return err
 	}
-	old, target := w.run(m, 1), w.run(m, 2)
+	old, target, prepared := w.run(m, 1), w.run(m, 2), w.afterRange(m, true)
 	if to != c {
-		target = copyName(m.Name, w.afterRange(m, true)+1)
+		target = copyName(m.Name, prepared+1)
 	}
 
 	// Either the other host keeps to itself where it receives the guest, or the old one
@@ -324,6 +324,11 @@ func (w *world) sourceReboots(ctx context.Context, to *cell, told bool) error {
 		return fmt.Errorf("its host %s rebooted:\n%w", from.Name(), err)
 	}
 	note(ctx, "%s: the VM ran again as %s %.0f s after the reboot", m.Name, now.Name, time.Since(begun).Seconds())
+	if to != c && told { // its journal says that it was about to, and its runtime forgot the VM
+		if err := w.decidedOnce(ctx, m, prepared); err != nil {
+			return err
+		}
+	}
 	if err := w.blockedFirst(ctx, grants, m, 1, to == c, 1); err != nil {
 		return err
 	}
@@ -331,7 +336,7 @@ func (w *world) sourceReboots(ctx context.Context, to *cell, told bool) error {
 }
 
 var sourceEnds = scenario("source-ends",
-	"A VM's process dies in the middle of its live move, on a host that works: once while its guest is being sent, and once when the guest has arrived and the host never learns that, so that nobody can say where it is. Once a drain moves the VM inside its cell, and once an operator moves it to another cell. Nobody waits for the lost word: the VM starts afresh from its disk by itself, only after the host let go of it. Nobody says that the move succeeded, nothing is fenced, and nothing stays where the guest was to go.",
+	"A VM's process dies in the middle of its live move, on a host that works: once while its guest is being sent, and once when the guest has arrived and the host never learns that, so that nobody can say where it is. Once a drain moves the VM inside its cell, and once an operator moves it to another cell. Nobody waits for the lost word: the VM starts afresh from its disk by itself, only after the host let go of it. Nobody says that the move succeeded, and nothing stays where the guest was to go. Nothing is fenced, but where nobody can say which of two cells has the VM: there central has the backend of the disk decide, by one Fence that leaves the host and its other VMs alone.",
 	func(ctx context.Context, w *world) error {
 		writers := w.watchWriters(ctx)
 		for _, to := range w.cells[:2] {
@@ -364,9 +369,13 @@ func (w *world) sourceEnds(ctx context.Context, to *cell, how sim.Transfers) err
 	if err != nil {
 		return err
 	}
-	old, target := w.run(m, 1), w.run(m, 2)
+	old, target, prepared := w.run(m, 1), w.run(m, 2), w.afterRange(m, true)
+	var beside *computev1alpha1.Machine
 	if to != c {
-		target = copyName(m.Name, w.afterRange(m, true)+1)
+		target = copyName(m.Name, prepared+1)
+		if beside, err = w.beside(ctx, c, from, m.Name); err != nil {
+			return err
+		}
 	}
 	if err := from.Transfers(ctx, how); errors.Is(err, sim.ErrExternal) {
 		leaveOut(ctx, "not checked: the end of a VM in the middle of its live move, as the machine runtime is not simulated")
@@ -403,6 +412,22 @@ func (w *world) sourceEnds(ctx context.Context, to *cell, how sim.Transfers) err
 	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration); c != nil && c.Reason == computev1alpha1.ReasonSucceeded {
 		return w.unexpected("nobody says that the live move succeeded, as the guest's memory is lost", errors.New(c.Message), 0, w.inCentral("get machine "+m.Name+" -o yaml"))
 	}
+	if to != c && how == sim.TransfersUnanswered {
+		if err := w.decidedOnce(ctx, m, prepared); err != nil {
+			return err
+		}
+	}
+	if beside != nil {
+		if err := w.runsAt(ctx, beside, 1); err != nil {
+			return fmt.Errorf("another VM ended on %s, not this Machine's:\n%w", from.Name(), err)
+		}
+		if beside.Status.Host != from.Name() {
+			return w.unexpected("the Machine "+beside.Name+" is still on "+from.Name(), errors.New(machineLine(beside)), 0)
+		}
+		if err := w.remove(ctx, beside); err != nil {
+			return err
+		}
+	}
 	if _, err := w.wentFirst(ctx, grants, m, 1, to == c, "a word of its host that settles it", func(said *corev1alpha1.ReleaseStatement) bool {
 		return said.GetSettled() || said.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
 	}); err != nil {
@@ -412,6 +437,54 @@ func (w *world) sourceEnds(ctx context.Context, to *cell, how sim.Transfers) err
 		return err
 	}
 	return w.endsMove(ctx, m, from, to, now.Name, old, target)
+}
+
+// beside makes Machines in c, named after name, until one runs on its host h, returns that
+// and removes the others.
+func (w *world) beside(ctx context.Context, c *cell, h *sim.Host, name string) (*computev1alpha1.Machine, error) {
+	var others []*computev1alpha1.Machine
+	for i := range len(c.Hosts()) + 1 {
+		m := w.machine(fmt.Sprintf("%s-beside-%d", name, i), []*cell{c})
+		if err := w.create(ctx, m); err != nil {
+			return nil, err
+		}
+		if m.Status.Host == h.Name() {
+			return m, w.remove(ctx, others...)
+		}
+		others = append(others, m)
+	}
+	return nil, w.unexpected("another Machine is on the host "+h.Name(), errors.New("there is none"), 0, w.in(c, "get hostallocations -o yaml"))
+}
+
+// decidedOnce checks that central had the backend of m's first disk decide who has m, as
+// nobody else could say it: by one Fence, up to the epoch prepared for the cell that m was
+// to go to. It is Complete, is about that disk alone and names no address of a host.
+// notCutOff looks for any other.
+func (w *world) decidedOnce(ctx context.Context, m *computev1alpha1.Machine, prepared int64) error {
+	disk, f := &storagev1alpha1.Volume{}, &runtimev1alpha1.Fence{}
+	if err := w.central.Get(ctx, w.key(m.Spec.Volumes[0].VolumeRef.Name), disk); err != nil {
+		return err
+	}
+	name := copyName(m.Name, prepared)
+	want, look := "central had the backend of the disk "+disk.Name+" decide who has the Machine "+m.Name+", by the Fence "+name+" of that disk alone", w.inCentral("get fences -o yaml")
+	if err := w.central.Get(ctx, w.key(name), f); err != nil {
+		return w.unexpected(want, err, 0, look)
+	}
+	if v := f.Spec.Volumes; !meta.IsStatusConditionTrue(f.Status.Conditions, runtimev1alpha1.ConditionComplete) || f.Spec.MachineRef.UID != m.UID || f.Spec.Epoch != prepared || f.Spec.Reason != runtimev1alpha1.FenceReasonReleaseUnsure ||
+		len(v) != 1 || v[0].VolumeUID != disk.UID || f.Spec.Network != nil || len(f.Spec.HostAddresses) > 0 {
+		return w.unexpected(want, fmt.Errorf("%s: its spec is %+v, and its status %+v", line(f), f.Spec, f.Status), 0, look)
+	}
+	w.books.mu.Lock()
+	defer w.books.mu.Unlock()
+	w.books.decided[f.UID] = true
+	return nil
+}
+
+// isDecision reports whether decidedOnce found f.
+func (b *books) isDecision(f *runtimev1alpha1.Fence) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.decided[f.UID]
 }
 
 // leaves begins to move m live from the host from of the first cell to the cell to, by a
@@ -587,7 +660,7 @@ func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.
 // wentFirst checks that the provider letGo of the volume grant of the n-th run of m, and that
 // is holds for the last that its host said of it; word says so in the report. If m goesOn in
 // the same cell, no later epoch was active before that.
-// Nobody made a Fence. It returns the grant's volume at its provider.
+// Nobody made a Fence, but for one that decided. It returns the grant's volume at its provider.
 func (w *world) wentFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, n int64, goesOn bool, word string, is func(*corev1alpha1.ReleaseStatement) bool) (volume string, err error) {
 	epoch, look := w.nth(m, n), w.in(g.cell, "get volumeattachments,machineinstances -o yaml")
 	grant := copyName(m.Name, epoch) + "." + volumeName

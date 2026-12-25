@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -34,10 +35,11 @@ func TestBooks(t *testing.T) {
 	const backend, plugin = "the backend of storage", "the volume plugin of host"
 	before := []sim.Holdings{{Part: backend, Attachments: []string{"old"}, Blocks: []string{"earlier"}, Blocked: 2}, {Part: plugin}}
 	for name, c := range map[string]struct {
-		now    []sim.Holdings
-		fences []string
-		held   string // of the error about attachments
-		cutOff string // of the error about Fences and blocks
+		now     []sim.Holdings
+		fences  map[types.UID]string
+		decided map[types.UID]bool
+		held    string // of the error about attachments
+		cutOff  string // of the error about Fences and blocks
 	}{
 		"nothing": {now: before},
 		"less than before": {
@@ -58,11 +60,21 @@ func TestBooks(t *testing.T) {
 			now:    []sim.Holdings{{Part: backend, Blocks: []string{"earlier"}, Blocked: 3}},
 			cutOff: `made 1 blocks, and keep []`},
 		"a Fence that came and went": {
-			now: before, fences: []string{"central: Fence vm.e1"},
+			now: before, fences: map[types.UID]string{"1": "central: Fence vm.e1"},
 			cutOff: "1 Fences: central: Fence vm.e1"},
+		"a Fence that decided, and its block came and went": {
+			now:    []sim.Holdings{{Part: backend, Blocks: []string{"earlier"}, Blocked: 3}},
+			fences: map[types.UID]string{"1": "central: Fence vm.e1"}, decided: map[types.UID]bool{"1": true}},
+		"a Fence that decided, and its block stays": {
+			now:    []sim.Holdings{{Part: backend, Blocks: []string{"earlier", "now"}, Blocked: 3}},
+			fences: map[types.UID]string{"1": "central: Fence vm.e1"}, decided: map[types.UID]bool{"1": true},
+			cutOff: `made 1 blocks, and keep ["the backend of storage: now"]`},
+		"another Fence than the one that decided": {
+			now: before, fences: map[types.UID]string{"1": "central: Fence vm.e1", "2": "cell: Fence vm.e2"}, decided: map[types.UID]bool{"1": true},
+			cutOff: "1 Fences: cell: Fence vm.e2"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := &books{before: map[string]sim.Holdings{}, fences: c.fences}
+			b := &books{before: map[string]sim.Holdings{}, fences: c.fences, decided: c.decided}
 			for _, h := range before {
 				b.before[h.Part] = h
 			}

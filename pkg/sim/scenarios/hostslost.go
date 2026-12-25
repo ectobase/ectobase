@@ -335,7 +335,8 @@ func (w *world) untouched(ctx context.Context, c *cell, h *sim.Host, machines ..
 	return nil
 }
 
-// notCutOff checks that neither central nor c has a Fence of machines.
+// notCutOff checks that neither central nor c has a Fence of machines, but for one that
+// decided (decidedOnce).
 func (w *world) notCutOff(ctx context.Context, c *cell, machines ...*computev1alpha1.Machine) error {
 	for _, api := range []client.Client{w.central, c.api} {
 		fences := &runtimev1alpha1.FenceList{}
@@ -343,7 +344,7 @@ func (w *world) notCutOff(ctx context.Context, c *cell, machines ...*computev1al
 			return err
 		}
 		for i := range fences.Items {
-			if f := &fences.Items[i]; slices.ContainsFunc(machines, func(m *computev1alpha1.Machine) bool { return f.Spec.MachineRef.UID == m.UID }) {
+			if f := &fences.Items[i]; !w.books.isDecision(f) && slices.ContainsFunc(machines, func(m *computev1alpha1.Machine) bool { return f.Spec.MachineRef.UID == m.UID }) {
 				return w.unexpected("nobody cuts off the Machine "+f.Spec.MachineRef.Name, errors.New(line(f)), 0, w.inCentral("get fences -o yaml"), w.in(c, "get fences -o yaml"))
 			}
 		}

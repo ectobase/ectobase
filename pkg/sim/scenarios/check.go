@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -37,7 +38,10 @@ type books struct {
 	mu sync.Mutex
 	// fences are the Fences that appeared, one line for each. They go with
 	// their Machines, so a look at the end would not show them.
-	fences []string
+	fences map[types.UID]string
+	// decided are those by which central had a disk's backend decide who has a Machine
+	// (decidedOnce). They cut off nobody that works.
+	decided map[types.UID]bool
 	// closing: the watches end now because the scenario does.
 	closing bool
 	// blind says for each API whose Fences are not known at the moment why.
@@ -53,7 +57,7 @@ func (w *world) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	b := &books{before: map[string]sim.Holdings{}, blind: map[string]error{}}
+	b := &books{before: map[string]sim.Holdings{}, fences: map[types.UID]string{}, decided: map[types.UID]bool{}, blind: map[string]error{}}
 	for _, h := range now {
 		b.before[h.Part] = h
 	}
@@ -82,13 +86,11 @@ func (w *world) open(ctx context.Context) error {
 
 // watchFences notes every Fence that appears in api.
 func (w *world) watchFences(ctx context.Context, b *books, where string, api client.WithWatch) error {
-	seen := map[string]bool{}
 	note := func(o client.Object) {
-		if f := o.(*runtimev1alpha1.Fence); !seen[string(f.UID)] {
-			seen[string(f.UID)] = true
-			b.mu.Lock()
-			b.fences = append(b.fences, where+": "+line(f))
-			b.mu.Unlock()
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if f := o.(*runtimev1alpha1.Fence); b.fences[f.UID] == "" {
+			b.fences[f.UID] = where + ": " + line(f)
 		}
 	}
 	look := func(why error) (closing bool) {
@@ -245,15 +247,23 @@ func added(before, now []string) []string {
 }
 
 // nobodyCutOff: the scenario lost no host and no cell, so there was no Fence and no
-// block, not even for a moment.
+// block, not even for a moment. A Fence that decided may have blocked who had the disk
+// until that let go of it.
 func (b *books) nobodyCutOff(blocks []string, blocked int, w *world) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var seen []string
-	if len(b.fences) > 0 {
-		seen = append(seen, fmt.Sprintf("%d Fences: %s", len(b.fences), strings.Join(b.fences, "; ")))
+	var fences []string
+	for uid, f := range b.fences {
+		if !b.decided[uid] {
+			fences = append(fences, f)
+		}
 	}
-	if len(blocks) > 0 || blocked > 0 {
+	if len(fences) > 0 {
+		slices.Sort(fences)
+		seen = append(seen, fmt.Sprintf("%d Fences: %s", len(fences), strings.Join(fences, "; ")))
+	}
+	if len(blocks) > 0 || blocked > 0 && len(b.decided) == 0 {
 		seen = append(seen, fmt.Sprintf("the providers made %d blocks, and keep %q", blocked, blocks))
 	}
 	for _, why := range b.blind {
