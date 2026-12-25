@@ -73,6 +73,12 @@ type HostStatus struct {
 	// the evidence that clears an inventory quarantine of its record.
 	// +optional
 	Inventory *HostInventory `json:"inventory,omitempty"`
+	// TrustNumber is the number of the bundle of CAs by which the host's live
+	// migrations check the other host, by its machine runtime's word: 0 for none.
+	// A host that can migrate live and is behind the cell (CellIdentity
+	// status.trustConfirmed) is not Ready.
+	// +optional
+	TrustNumber int64 `json:"trustNumber,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type

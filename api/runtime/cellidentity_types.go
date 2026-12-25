@@ -90,6 +90,11 @@ type CellIdentityStatus struct {
 	TrustAnchors []string
 	// Authority is the cell's execution authority (see v1alpha1).
 	Authority *CellAuthority
+	// TrustConfirmed is the number of the newest bundle of CAs that every host of
+	// the cell has that can migrate live. A host that is behind it is not Ready.
+	// It never goes down, and central gets to know it only afterwards
+	// (ComputeCell status.trustConfirmed). 0: none yet.
+	TrustConfirmed int64
 	// Conditions: IdentityConflict (the broker stopped synchronizing).
 	Conditions []metav1.Condition
 }

@@ -22,8 +22,9 @@ func (o *CellIdentity) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update): the spec is immutable, and a Registered identity never goes
-// back to Pending (a confirmed registration stays confirmed).
+// status update): the spec is immutable, a Registered identity never goes
+// back to Pending (a confirmed registration stays confirmed), and the
+// confirmed bundle of CAs never gets older.
 func (o *CellIdentity) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateCellIdentity(o)
 	prev, ok := old.(*CellIdentity)
@@ -35,6 +36,9 @@ func (o *CellIdentity) ValidateUpdate(_ context.Context, old kruntime.Object) fi
 	}
 	if prev.Status.Registration == CellRegistrationRegistered && o.Status.Registration != CellRegistrationRegistered {
 		errs = append(errs, field.Forbidden(field.NewPath("status", "registration"), "a Registered identity stays Registered"))
+	}
+	if o.Status.TrustConfirmed < prev.Status.TrustConfirmed {
+		errs = append(errs, field.Forbidden(field.NewPath("status", "trustConfirmed"), "never goes down"))
 	}
 	return errs
 }
@@ -63,6 +67,9 @@ func validateCellIdentity(c *CellIdentity) field.ErrorList {
 	errs = append(errs, validateAnchors(status.Child("trustAnchors"), c.Status.TrustAnchors)...)
 	if a := c.Status.Authority; a != nil && a.RevokedLoss != "" && a.ValidUntil != nil {
 		errs = append(errs, field.Forbidden(status.Child("authority", "validUntil"), "a revoked authority has no validUntil"))
+	}
+	if n := c.Status.TrustConfirmed; n < 0 {
+		errs = append(errs, field.Invalid(status.Child("trustConfirmed"), n, "must not be negative"))
 	}
 	switch c.Status.Registration {
 	case CellRegistrationPending:

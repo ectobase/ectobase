@@ -114,6 +114,12 @@ func TestHost(t *testing.T) {
 		{"say which loss it has returned from", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.ReturnedFrom = "h-a/s@1"
 		}), true},
+		{"say which CAs it has", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
+			h.Status.TrustNumber = 7
+		}), true},
+		{"say which CAs another host has", hypervisor("b"), admission.Update, "status", update(func(h *runtimeapi.Host) {
+			h.Status.TrustNumber = 7
+		}), false},
 		{"say that its generation has ended", hypervisor("a"), admission.Update, "status", update(func(h *runtimeapi.Host) {
 			h.Status.EndedHostGeneration = "x"
 		}), true},

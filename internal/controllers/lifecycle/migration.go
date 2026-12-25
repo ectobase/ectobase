@@ -195,7 +195,7 @@ func LiveEligibility(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineIn
 		refused = append(refused, "the target would have a disk the guest lacks: "+c.Message)
 	}
 	if !slices.Contains(inst.Status.HostCapabilities, runtimev1alpha1.HostCapabilityLiveMigration) {
-		refused = append(refused, fmt.Sprintf("host %s does not support live migration: its MachineRuntime lacks %s, %s or %s",
+		refused = append(refused, fmt.Sprintf("host %s does not support live migration: its MachineRuntime lacks %s, %s or %s, or the newest CAs of its cell",
 			inst.Status.Host, capability.LiveMigration, capability.MigrationDurableCancellation, capability.MigrationPausedReceive))
 	}
 	if inst.Status.HostMigrationGroup == "" {

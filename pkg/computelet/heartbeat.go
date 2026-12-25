@@ -357,6 +357,10 @@ type heartbeat struct {
 	// passed computed them (see MigrationLabels); known once one passed.
 	migration      map[string]string
 	migrationKnown bool
+	// trust is the number of the CAs that the runtime named when it last passed its
+	// check, and cellTrust the one that the cell counts on, once read (see behind).
+	trust, cellTrust int64
+	cellTrustKnown   bool
 
 	// detect lists the host's interface addresses (net.InterfaceAddrs when
 	// nil), and detected are the storage addresses it last gave, used while
@@ -446,6 +450,19 @@ func (h *heartbeat) beat(ctx context.Context) error {
 		log.Error(err, "reading the host's migration labels")
 		return nil
 	}
+	behind, err := h.behind(ctx, migration)
+	if err != nil {
+		h.eps.notReady()
+		log.Error(err, "comparing the host's CAs with the cell's")
+		return nil
+	}
+	ready := HostReady(usableErr)
+	if behind != "" {
+		delete(migration, runtimev1alpha1.LabelLiveMigration)
+		if usableErr == nil {
+			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, runtimev1alpha1.ReasonTrustBehind, behind
+		}
+	}
 	addresses, err := h.storageAddresses()
 	if err != nil {
 		log.Error(err, "keeping the host's last detected addresses")
@@ -459,7 +476,7 @@ func (h *heartbeat) beat(ctx context.Context) error {
 			return nil
 		}
 	}
-	if err := h.applyHost(ctx, HostReady(usableErr), migration, addresses, plugins); err != nil {
+	if err := h.applyHost(ctx, ready, migration, addresses, plugins); err != nil {
 		h.eps.notReady()
 		if errors.Is(err, ErrHostReplaced) {
 			return err
@@ -657,7 +674,7 @@ func (h *heartbeat) pluginConns(plugins hostPlugins) (map[string]pluginConn, map
 func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, h.opts.LeaseDuration/4)
 	defer cancel()
-	info, err := CheckEndpointInfo(ctx, h.runtime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
+	info, probe, err := CheckEndpointInfo(ctx, h.runtime, machinev1alpha1.MachineRuntime_ServiceDesc.ServiceName)
 	if err == nil {
 		err = checkRuntimeInfo(info)
 	}
@@ -667,7 +684,28 @@ func (h *heartbeat) check(ctx context.Context) (map[string]string, error) {
 	if has := h.journal.Runtime(); has != "" && has != info.GetProvider() {
 		return nil, fmt.Errorf("MachineRuntime endpoint: %w", otherRuntime(has, info.GetProvider()))
 	}
+	h.trust = probe.GetTrustNumber()
 	return info.GetCapabilities(), nil
+}
+
+// behind is why the host, whose migration labels are migration, takes nothing new, "" if it
+// does: its runtime can migrate live, but does not have the CAs yet that the
+// cell counts on (CellIdentity status.trustConfirmed). A migration from or to it
+// could then be refused by the other host. The number that the cell counts on never
+// goes down, so the last one read stands while it cannot be read.
+func (h *heartbeat) behind(ctx context.Context, migration map[string]string) (string, error) {
+	id := &runtimev1alpha1.CellIdentity{}
+	switch err := h.reader.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id); {
+	case err == nil:
+		h.cellTrust, h.cellTrustKnown = id.Status.TrustConfirmed, true
+	case apierrors.IsNotFound(err): // the cell has not joined yet
+	case !h.cellTrustKnown:
+		return "", fmt.Errorf("reading which CAs the cell counts on: %w", err)
+	}
+	if migration[runtimev1alpha1.LabelLiveMigration] == "" || h.trust >= h.cellTrust {
+		return "", nil
+	}
+	return fmt.Sprintf("the machine runtime has bundle %d of the CAs for live migration, and the cell is at %d: nothing new starts here, and nothing leaves live, until it has that one", h.trust, h.cellTrust), nil
 }
 
 // applyHost applies the Host, which the computelet owns and so creates by apply,
@@ -742,6 +780,9 @@ func (h *heartbeat) applyHost(ctx context.Context, ready metav1.Condition, migra
 			condition(plugins.volumesReady, h.volumesReady.of(plugins.volumesReady))))
 	if len(addresses) > 0 {
 		status.Status.WithAddresses(addresses...)
+	}
+	if h.trust > 0 {
+		status.Status.WithTrustNumber(h.trust)
 	}
 	for _, p := range plugins.network {
 		status.Status.WithNetworkPlugins(NetworkPluginStatus(p))

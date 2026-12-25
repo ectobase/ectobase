@@ -28,7 +28,7 @@ func TestLiveTargetMessage(t *testing.T) {
 	for _, want := range []string{
 		`no host in migration group "g1" supports live migration: `,
 		"h-a: its MachineRuntime does not support live migration (no runtime.ectobase.dev/live-migration=true: it lacks eri.ectobase.dev/live-migration, " +
-			"eri.ectobase.dev/migration-durable-cancellation or eri.ectobase.dev/migration-paused-receive)",
+			"eri.ectobase.dev/migration-durable-cancellation or eri.ectobase.dev/migration-paused-receive, or the newest CAs of its cell)",
 		`h-b: migration group "g2"`,
 	} {
 		if !strings.Contains(msg, want) {

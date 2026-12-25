@@ -115,6 +115,14 @@ func TestAFailedBeatKeepsTheHostsPlugins(t *testing.T) {
 				return failed
 			},
 		}},
+		{"reading which CAs the cell counts on", true, interceptor.Funcs{
+			Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+				if _, ok := obj.(*runtimev1alpha1.CellIdentity); !ok {
+					t.Errorf("read %T, want nothing after the CellIdentity", obj)
+				}
+				return failed
+			},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -129,8 +137,9 @@ func TestAFailedBeatKeepsTheHostsPlugins(t *testing.T) {
 			eps := &endpoints{}
 			eps.set(true, []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 				map[string]pluginConn{"evpn": tapPlugin("evpn", conn)}, nil)
+			c := crfake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(tt.funcs).Build()
 			h := &heartbeat{
-				client: crfake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(tt.funcs).Build(),
+				client: c, reader: c,
 				opts: Options{HostName: testHost, LeaseDuration: 400 * time.Millisecond, MachineRuntime: runtimeConn,
 					StorageAddresses: []string{"10.0.0.1"}},
 				eps:     eps,

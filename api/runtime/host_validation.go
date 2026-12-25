@@ -74,6 +74,9 @@ func validateHost(h *Host) field.ErrorList {
 		}
 	}
 	errs = append(errs, validateHostGeneration(&h.Status)...)
+	if n := h.Status.TrustNumber; n < 0 {
+		errs = append(errs, field.Invalid(field.NewPath("status", "trustNumber"), n, "must not be negative"))
+	}
 	addresses := field.NewPath("status", "addresses")
 	if n := len(h.Status.Addresses); n > MaxHostAddresses {
 		errs = append(errs, field.Invalid(addresses, n, fmt.Sprintf("a host has at most %d: the computelet's --storage-address must list those of the storage network", MaxHostAddresses)))

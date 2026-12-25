@@ -52,8 +52,13 @@ type HostStatusApplyConfiguration struct {
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.
-	Inventory  *HostInventoryApplyConfiguration `json:"inventory,omitempty"`
-	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	Inventory *HostInventoryApplyConfiguration `json:"inventory,omitempty"`
+	// TrustNumber is the number of the bundle of CAs by which the host's live
+	// migrations check the other host, by its machine runtime's word: 0 for none.
+	// A host that can migrate live and is behind the cell (CellIdentity
+	// status.trustConfirmed) is not Ready.
+	TrustNumber *int64                           `json:"trustNumber,omitempty"`
+	Conditions  []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
 }
 
 // HostStatusApplyConfiguration constructs a declarative configuration of the HostStatus type for use with
@@ -127,6 +132,14 @@ func (b *HostStatusApplyConfiguration) WithVolumePlugins(values ...*VolumePlugin
 // If called multiple times, the Inventory field is set to the value of the last call.
 func (b *HostStatusApplyConfiguration) WithInventory(value *HostInventoryApplyConfiguration) *HostStatusApplyConfiguration {
 	b.Inventory = value
+	return b
+}
+
+// WithTrustNumber sets the TrustNumber field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TrustNumber field is set to the value of the last call.
+func (b *HostStatusApplyConfiguration) WithTrustNumber(value int64) *HostStatusApplyConfiguration {
+	b.TrustNumber = &value
 	return b
 }
 

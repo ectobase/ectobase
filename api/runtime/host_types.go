@@ -45,8 +45,13 @@ type HostStatus struct {
 	// Inventory is the runtime inventory of the host's current session,
 	// written by its computelet (cell allocation and fencing design §4.19):
 	// the evidence that clears an inventory quarantine of its record.
-	Inventory  *HostInventory
-	Conditions []metav1.Condition
+	Inventory *HostInventory
+	// TrustNumber is the number of the bundle of CAs by which the host's live
+	// migrations check the other host, by its machine runtime's word: 0 for none.
+	// A host that can migrate live and is behind the cell (CellIdentity
+	// status.trustConfirmed) is not Ready.
+	TrustNumber int64
+	Conditions  []metav1.Condition
 }
 
 // HostGeneration is one stretch of a host's work.

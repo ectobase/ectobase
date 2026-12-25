@@ -73,15 +73,16 @@ func (p *Plugin) host(ctx context.Context, host string, a admission.Attributes, 
 		want.Status.NetworkPlugins = cur.Status.NetworkPlugins
 		want.Status.VolumePlugins = cur.Status.VolumePlugins
 		want.Status.Inventory = cur.Status.Inventory
+		want.Status.TrustNumber = cur.Status.TrustNumber
 		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions,
 			runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionVolumePluginsReady,
 			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines)
 		if !fieldallow.SameAfter(want, cur) {
-			return errors.New("a host reports only its Ready, NetworkPluginsReady, VolumePluginsReady, InventoryComplete and ForeignMachines conditions, generation, its end, returnedFrom, addresses, network and volume plugins and inventory")
+			return errors.New("a host reports only its Ready, NetworkPluginsReady, VolumePluginsReady, InventoryComplete and ForeignMachines conditions, generation, its end, returnedFrom, addresses, network and volume plugins, inventory and trustNumber")
 		}
 		return ownership(old, cur, append(fieldallow.ConditionPaths(runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionNetworkPluginsReady, runtimev1alpha1.ConditionVolumePluginsReady,
 			runtimev1alpha1.ConditionInventoryComplete, runtimev1alpha1.ConditionForeignMachines),
-			fieldallow.Path("status", "hostGeneration"), fieldallow.Path("status", "endedHostGeneration"), fieldallow.Path("status", "returnedFrom"), fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins"), fieldallow.Path("status", "volumePlugins"), fieldallow.Path("status", "inventory")))
+			fieldallow.Path("status", "hostGeneration"), fieldallow.Path("status", "endedHostGeneration"), fieldallow.Path("status", "returnedFrom"), fieldallow.Path("status", "addresses"), fieldallow.Path("status", "networkPlugins"), fieldallow.Path("status", "volumePlugins"), fieldallow.Path("status", "inventory"), fieldallow.Path("status", "trustNumber")))
 	default:
 		return fmt.Errorf("hosts write no hosts/%s", a.GetSubresource())
 	}

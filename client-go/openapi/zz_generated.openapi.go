@@ -3404,6 +3404,13 @@ func schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref common.Referenc
 							Ref:         ref(runtimev1alpha1.CellAuthority{}.OpenAPIModelName()),
 						},
 					},
+					"trustConfirmed": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TrustConfirmed is the number of the newest bundle of CAs that every host of the cell has that can migrate live. A host that is behind it is not Ready. It never goes down, and central gets to know it only afterwards (ComputeCell status.trustConfirmed). 0: none yet.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -5401,6 +5408,13 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 						SchemaProps: spec.SchemaProps{
 							Description: "Inventory is the runtime inventory of the host's current session, written by its computelet (cell allocation and fencing design §4.19): the evidence that clears an inventory quarantine of its record.",
 							Ref:         ref(runtimev1alpha1.HostInventory{}.OpenAPIModelName()),
+						},
+					},
+					"trustNumber": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TrustNumber is the number of the bundle of CAs by which the host's live migrations check the other host, by its machine runtime's word: 0 for none. A host that can migrate live and is behind the cell (CellIdentity status.trustConfirmed) is not Ready.",
+							Type:        []string{"integer"},
+							Format:      "int64",
 						},
 					},
 					"conditions": {

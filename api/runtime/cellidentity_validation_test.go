@@ -99,3 +99,24 @@ func TestCellIdentityStaysRegistered(t *testing.T) {
 		t.Errorf("Registered unchanged: %v", errs)
 	}
 }
+
+// The bundle of CAs that a cell counts on only gets newer: central was told, and new
+// certificates may be in use.
+func TestTheConfirmedCAsNeverGetOlder(t *testing.T) {
+	at := func(n int64) *CellIdentity {
+		c := validCellIdentity()
+		c.Status.TrustConfirmed = n
+		return c
+	}
+	for _, tt := range []struct {
+		from, to int64
+		ok       bool
+	}{{0, 3, true}, {3, 3, true}, {3, 5, true}, {3, 2, false}, {3, 0, false}} {
+		if errs := at(tt.to).ValidateUpdate(context.Background(), at(tt.from)); (len(errs) == 0) != tt.ok {
+			t.Errorf("%d to %d: %v, want admitted=%t", tt.from, tt.to, errs, tt.ok)
+		}
+	}
+	if errs := at(-1).Validate(context.Background()); len(errs) == 0 {
+		t.Error("a negative number: accepted")
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -334,6 +335,11 @@ var signing = fake.NewCellCAs()
 // receive them paused.
 var migrationLink = fake.NewMigrationLink()
 
+// fakeHostTrust is the number of the bundle of CAs that every fake host has: it is never
+// behind its cell. A spec may have the cell count on another one, which never goes
+// down again.
+const fakeHostTrust = math.MaxInt64
+
 // newFakeHost serves a fake host named name in cell, which c (a cell
 // admin) reaches; start runs its computelet. Its addresses are the golden
 // cell's; elsewhere gives it others.
@@ -341,6 +347,7 @@ func newFakeHost(name string, c client.Client, cell *testenv.Cell) *fakeHost {
 	n := hostSeq.Add(1)
 	machines, network := fake.NewMachineRuntime(), fake.NewNetworkPlugin()
 	machines.Link(migrationLink)
+	machines.SetTrustNumber(fakeHostTrust)
 	network.Provider = "evpn"
 	h := &fakeHost{
 		name:             name,

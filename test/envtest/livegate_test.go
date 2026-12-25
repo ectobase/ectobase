@@ -21,6 +21,7 @@ import (
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
@@ -263,5 +264,49 @@ var _ = Describe("live-migration capability gating (§4.24)", func() {
 		m = offlineUnderAuto(m, hostRefusal)
 		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
+	})
+
+	It("starts nothing on a host that lacks the CAs its cell counts on and moves nothing live from it, while its Machine runs on", func() {
+		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
+		m := waitRunning(liveMachine(ns.Name, "cas", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, golden, goldenHosts)
+		h := hostNamed(hosts, m.Status.Host)
+		says := func(status metav1.ConditionStatus, reason string, live bool) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				host := &runtimev1alpha1.Host{}
+				g.Expect(golden.Get(ctx, client.ObjectKey{Name: h.name}, host)).To(Succeed())
+				c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
+				g.Expect(c).NotTo(BeNil())
+				g.Expect(c.Status).To(Equal(status), c.Message)
+				g.Expect(c.Reason).To(Equal(reason), c.Message)
+				g.Expect(host.Labels[runtimev1alpha1.LabelLiveMigration] == "true").To(Equal(live))
+				inst := &runtimev1alpha1.MachineInstance{}
+				g.Expect(central.Get(ctx, key("cas.e1"), inst)).To(Succeed())
+				g.Expect(slices.Contains(inst.Status.HostCapabilities, runtimev1alpha1.HostCapabilityLiveMigration)).To(Equal(live))
+			}).Should(Succeed())
+		}
+		DeferCleanup(func() {
+			h.rt.SetTrustNumber(fakeHostTrust)
+			says(metav1.ConditionTrue, runtimev1alpha1.ReasonReady, true)
+		})
+		h.rt.SetTrustNumber(0)
+		broker, err := client.New(goldenEnv.BrokerConfig(), client.Options{Scheme: testenv.CellScheme()})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() error {
+			id := &runtimev1alpha1.CellIdentity{}
+			if err := broker.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id); err != nil {
+				return err
+			}
+			id.Status.TrustConfirmed = max(id.Status.TrustConfirmed, 1)
+			return broker.Status().Update(ctx, id)
+		}).Should(Succeed())
+		says(metav1.ConditionFalse, runtimev1alpha1.ReasonTrustBehind, false)
+
+		blockedLive(m, "or the newest CAs of its cell")
+		other := waitRunning(createMachine(ns.Name, "elsewhere", "small", goldenOnly), 1)
+		Expect(other.Status.Host).NotTo(Equal(h.name))
+		Expect(waitRunning(m, 1).Status.Host).To(Equal(h.name))
+		releaseMachine(other, 1, golden, hosts)
 	})
 })

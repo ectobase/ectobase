@@ -241,7 +241,7 @@ func TestLiveEligibility(t *testing.T) {
 		"volume scratch is an EmptyDisk, local to host host-1",
 		"the target would have a disk the guest lacks: its guest does not have volume data",
 		"host host-1 does not support live migration: its MachineRuntime lacks eri.ectobase.dev/live-migration, " +
-			"eri.ectobase.dev/migration-durable-cancellation or eri.ectobase.dev/migration-paused-receive",
+			"eri.ectobase.dev/migration-durable-cancellation or eri.ectobase.dev/migration-paused-receive, or the newest CAs of its cell",
 		"host host-1 reports no migration group",
 	}
 	if got := LiveEligibility(m, inst, nets, vols); !slices.Equal(got, want) {

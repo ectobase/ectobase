@@ -386,7 +386,7 @@ func LiveTargetMessage(hosts []HostInfo, inst *runtimev1alpha1.MachineInstance) 
 	for _, h := range slices.SortedFunc(slices.Values(hosts), func(a, b HostInfo) int { return strings.Compare(a.Name, b.Name) }) {
 		switch {
 		case h.Labels[runtimev1alpha1.LabelLiveMigration] != "true":
-			parts = append(parts, fmt.Sprintf("%s: its MachineRuntime does not support live migration (no %s=true: it lacks %s, %s or %s)",
+			parts = append(parts, fmt.Sprintf("%s: its MachineRuntime does not support live migration (no %s=true: it lacks %s, %s or %s, or the newest CAs of its cell)",
 				h.Name, runtimev1alpha1.LabelLiveMigration, capability.LiveMigration, capability.MigrationDurableCancellation, capability.MigrationPausedReceive))
 		default:
 			parts = append(parts, fmt.Sprintf("%s: migration group %q", h.Name, h.Labels[runtimev1alpha1.LabelMigrationGroup]))

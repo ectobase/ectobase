@@ -74,6 +74,9 @@ const (
 	// ReasonEndpointsUnavailable: one of a host's ERI endpoints failed its
 	// probe or contract check.
 	ReasonEndpointsUnavailable = "EndpointsUnavailable"
+	// ReasonTrustBehind: a host's live migrations do not have the CAs yet that the
+	// other hosts of its cell have. Nothing new starts on it until they do.
+	ReasonTrustBehind = "TrustBehind"
 	// ReasonHostGenerationEnded: a host's present generation has ended. Nothing new
 	// starts on the host until it has let go of everything, and has another one.
 	ReasonHostGenerationEnded = "GenerationEnded"

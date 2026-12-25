@@ -101,6 +101,12 @@ type CellIdentityStatus struct {
 	// it (see CellAuthority). Absent: the cell has none.
 	// +optional
 	Authority *CellAuthority `json:"authority,omitempty"`
+	// TrustConfirmed is the number of the newest bundle of CAs that every host of
+	// the cell has that can migrate live. A host that is behind it is not Ready.
+	// It never goes down, and central gets to know it only afterwards
+	// (ComputeCell status.trustConfirmed). 0: none yet.
+	// +optional
+	TrustConfirmed int64 `json:"trustConfirmed,omitempty"`
 	// Conditions: IdentityConflict (the broker stopped synchronizing).
 	// +optional
 	// +listType=map
