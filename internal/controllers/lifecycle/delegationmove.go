@@ -161,7 +161,7 @@ func Responsible(m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstan
 	}
 	st := m.Status.Migration
 	gaveUp := LeftItsCell(a) || a.Status.Execution != nil && a.Status.Execution.Handover != nil && a.Status.Execution.Handover.State == runtimev1alpha1.HandoverSending
-	if computev1alpha1.MigrationActive(st) && handover(p, st.AttemptID) == runtimev1alpha1.HandoverTookOver {
+	if tookOver(st, p) {
 		return &computev1alpha1.MachineResponsibility{Name: cellName(p), SinceEpoch: p.Spec.Epoch + 1}
 	}
 	has := &computev1alpha1.MachineResponsibility{Name: cellName(a), SinceEpoch: a.Spec.Epoch + 1}

@@ -30,6 +30,7 @@ func TestResponsible(t *testing.T) {
 		phase          runtimev1alpha1.DelegationPhase
 		source, target runtimev1alpha1.HandoverState
 		over           bool // the attempt
+		unordered      bool // no order to send the guest is on record
 		want, to       string
 	}{
 		"nothing moves":                         {phase: active, over: true, want: "a"},
@@ -38,6 +39,8 @@ func TestResponsible(t *testing.T) {
 		"it is being sent":                      {phase: active, source: runtimev1alpha1.HandoverSending, target: runtimev1alpha1.HandoverReceiving, to: "b"},
 		"it left":                               {phase: active, source: runtimev1alpha1.HandoverLeft, target: runtimev1alpha1.HandoverReceiving, to: "b"},
 		"it stayed":                             {phase: active, source: runtimev1alpha1.HandoverStayed, target: runtimev1alpha1.HandoverReceiving, want: "a"},
+		"the other cell says so too early":      {phase: active, target: runtimev1alpha1.HandoverTookOver, unordered: true, want: "a"},
+		"it says so although the guest stayed":  {phase: active, source: runtimev1alpha1.HandoverStayed, target: runtimev1alpha1.HandoverTookOver, unordered: true, want: "a"},
 		"the other cell has it":                 {phase: active, source: runtimev1alpha1.HandoverLeft, target: runtimev1alpha1.HandoverTookOver, want: "b"},
 		"it has it before the first says so":    {phase: active, source: runtimev1alpha1.HandoverSending, target: runtimev1alpha1.HandoverTookOver, want: "b"},
 		"central decided after it left":         {phase: active, source: runtimev1alpha1.HandoverLeft, over: true, want: ResponsibleCentral},
@@ -48,7 +51,10 @@ func TestResponsible(t *testing.T) {
 			m := &computev1alpha1.Machine{}
 			m.Status.Epoch = 1
 			if !tc.over {
-				m.Status.Migration = &computev1alpha1.MachineMigrationStatus{Phase: "Migrating", AttemptID: x}
+				m.Status.Migration = &computev1alpha1.MachineMigrationStatus{Phase: "Migrating", AttemptID: x, HandedOff: "tcp:h2"}
+				if tc.unordered {
+					m.Status.Migration.HandedOff = ""
+				}
 			}
 			got := Responsible(m, assignment("a", 1, tc.phase, tc.source), assignment("b", 1003, active, tc.target))
 			if got.Name != tc.want || got.MovingTo != tc.to {

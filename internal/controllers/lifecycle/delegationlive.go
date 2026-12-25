@@ -49,6 +49,16 @@ func handover(a *runtimev1alpha1.MachineInstance, attempt string) runtimev1alpha
 	return ""
 }
 
+// tookOver reports whether p's cell has the Machine by its own word, in the attempt st.
+// The word counts only once the order to send the guest is on record (handedOff), which is
+// so before anybody gives it, or once central follows p anyway (SwitchingOver). Before the
+// order, and after the guest stayed, the Machine runs in the cell that had it, and the
+// word is false: it changes nothing, and the attempt ends as it would without it.
+func tookOver(st *computev1alpha1.MachineMigrationStatus, p *runtimev1alpha1.MachineInstance) bool {
+	return computev1alpha1.MigrationActive(st) && (st.HandedOff != "" || st.Phase == computev1alpha1.MigrationPhaseSwitchingOver) &&
+		handover(p, st.AttemptID) == runtimev1alpha1.HandoverTookOver
+}
+
 // LeftItsCell reports whether a's cell gave the Machine away for good.
 func LeftItsCell(a *runtimev1alpha1.MachineInstance) bool {
 	if a.Status.Execution == nil || a.Status.Execution.Handover == nil {
@@ -78,7 +88,7 @@ func (r *Reconciler) moveLive(ctx context.Context, m *computev1alpha1.Machine, a
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if handover(p, st.AttemptID) == runtimev1alpha1.HandoverTookOver {
+	if tookOver(st, p) {
 		return r.handedTo(ctx, m, p, "")
 	}
 	at, target, err := r.attempt(ctx, m, a, recovery)
@@ -356,15 +366,14 @@ func (r *Reconciler) preparedStateOf(ctx context.Context, m *computev1alpha1.Mac
 	if a.Spec.Delegation == nil || a.Spec.Delegation.From == nil {
 		return preparedNot, nil
 	}
-	if e := a.Status.Execution; e != nil && e.Handover != nil && e.Handover.State == runtimev1alpha1.HandoverTookOver {
-		return preparedNot, nil
-	}
 	live, err := r.machinePastCache(ctx, m)
 	if err != nil || live == nil || a.Spec.Epoch <= live.Status.Epoch {
 		return preparedNot, err
 	}
 	st, deleted := live.Status.Migration, !live.DeletionTimestamp.IsZero()
 	switch {
+	case tookOver(st, a):
+		return preparedNot, nil
 	case !computev1alpha1.MigrationActive(st) || instance.PreparedEpoch(live) != a.Spec.Epoch:
 		return preparedInVain, nil
 	case st.HandedOff == "" && deleted:

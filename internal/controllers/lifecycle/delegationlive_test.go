@@ -310,6 +310,48 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 		epochIs(1)(Default)
 	})
 
+	// keepsIt: the Machine runs on in the cell that has it, as if nobody had asked.
+	keepsIt := func(g Gomega) {
+		epochIs(1)(g)
+		noFence(g, "web.e1")
+		noFence(g, fenceOfNext)
+		a := get(g, 1)
+		g.Expect(a.DeletionTimestamp).To(BeNil())
+		g.Expect(instance.DelegationPhaseOf(a)).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+		g.Expect(a.Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff))
+		g.Expect(a.Spec.Migration).To(BeNil(), "nobody ordered the guest away")
+	}
+
+	It("does not believe the other cell that it has the Machine before the guest was ordered there", func() {
+		prepared()
+		theTarget(runtimev1alpha1.InstanceStateRunning, handover(runtimev1alpha1.HandoverTookOver, "", ""))
+		Consistently(keepsIt).WithTimeout(2 * time.Second).Should(Succeed())
+		has(from.Name, "", 2)
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "")
+		nothingOf(held)
+		nothingOf(next)
+		keepsIt(Default)
+	})
+
+	It("does not believe it either once the guest stayed", func() {
+		ordered()
+		disk := &runtimev1alpha1.VolumeAttachment{}
+		Expect(k8sClient.Get(ctx, key(fmt.Sprintf("web.e%d.root", next)), disk)).To(Succeed())
+		holdAsBroker(disk) // the attempt is not over before that cell lets go
+		theSource(handover(runtimev1alpha1.HandoverStayed, "", "the transfer failed"))
+		Expect(expectMigration(m, computev1alpha1.ReasonRollingBack, "the guest stayed").HandedOff).To(BeEmpty())
+		theTarget(runtimev1alpha1.InstanceStateRunning, handover(runtimev1alpha1.HandoverTookOver, "", ""))
+		Eventually(keepsIt).Should(Succeed())
+		Consistently(keepsIt).WithTimeout(2 * time.Second).Should(Succeed())
+		has(from.Name, "", 2)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(disk), disk)).To(Succeed())
+		Expect(disk.DeletionTimestamp).NotTo(BeNil(), "central takes back what it prepared")
+		Expect(applyutil.DropFinalizer(ctx, k8sClient, k8sClient, disk, runtimev1alpha1.FinalizerBroker)).To(Succeed())
+		expectMigration(m, computev1alpha1.ReasonRolledBack, "")
+		nothingOf(next)
+		keepsIt(Default)
+	})
+
 	It("waits after the order for the word of the cell that has the guest, however long that takes", func() {
 		ordered()
 		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the word of cell")
@@ -406,6 +448,19 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			lost(true)
 			expectMigration(m, computev1alpha1.ReasonRollingBack, "")
 			Consistently(untouched).WithTimeout(3 * time.Second).Should(Succeed())
+			answer()
+			expectMigration(m, computev1alpha1.ReasonRolledBack, "")
+			nothingOf(next)
+			untouched(Default)
+		})
+
+		It("ends what it prepared by its release as well if that cell said that it has the Machine", func() {
+			answer := keepReleases(all)
+			delivered()
+			theTarget(runtimev1alpha1.InstanceStateRunning, handover(runtimev1alpha1.HandoverTookOver, "", ""))
+			lost(true)
+			expectMigration(m, computev1alpha1.ReasonRollingBack, "")
+			Consistently(untouched).WithTimeout(3*time.Second).Should(Succeed(), "a Fence of that range would end the one of the cell that has the Machine")
 			answer()
 			expectMigration(m, computev1alpha1.ReasonRolledBack, "")
 			nothingOf(next)
