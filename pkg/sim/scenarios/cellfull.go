@@ -28,6 +28,10 @@ var cellFull = scenario("cell-full",
 		if err != nil {
 			return err
 		}
+		others, err := w.class(ctx, "others", half, computev1alpha1.RecoveryPolicyFenceAndRecover)
+		if err != nil {
+			return err
+		}
 		// A Machine on each host but one of the other cell. No host has room for two.
 		if err := w.volume(ctx, "vm"); err != nil {
 			return err
@@ -39,7 +43,7 @@ var cellFull = scenario("cell-full",
 		var last *computev1alpha1.Machine
 		for _, c := range w.cells {
 			for i := range len(c.Hosts()) - 1 {
-				last = w.machine(fmt.Sprintf("%s-%d", c.Name(), i), []*cell{c}, ofClass(big))
+				last = w.machine(fmt.Sprintf("%s-%d", c.Name(), i), []*cell{c}, ofClass(others))
 				if err := w.create(ctx, last); err != nil {
 					return err
 				}
@@ -86,7 +90,7 @@ var cellFull = scenario("cell-full",
 		}, w.in(here, "get machineinstance "+assignment+" -o yaml"), w.inCentral("get machine vm -o yaml"), w.inCentral("get machineinstances -o yaml")); err != nil {
 			return fmt.Errorf("the host %s is drained, and %s has no other place:\n%w", from.Name(), here.Name(), err)
 		}
-		rival := w.machine("rival", []*cell{there}, ofClass(big))
+		rival := w.machine("rival", []*cell{there}, ofClass(others))
 		if err := w.central.Create(ctx, rival); err != nil {
 			return err
 		}
@@ -104,11 +108,8 @@ var cellFull = scenario("cell-full",
 				return err
 			}
 		}
-		if err := w.drained(ctx, here, from); err != nil {
+		if err := w.leftEmpty(ctx, here, from); err != nil {
 			return err
-		}
-		if err := w.hostEmpty(ctx, here, from.Name()); err != nil {
-			return w.unexpected("nothing is on the drained host "+from.Name(), err, 0, w.in(here, "get host,hostallocation "+from.Name()+" -o yaml"))
 		}
 		fences := &runtimev1alpha1.FenceList{}
 		if err := w.central.List(ctx, fences, client.InNamespace(w.ns)); err != nil {

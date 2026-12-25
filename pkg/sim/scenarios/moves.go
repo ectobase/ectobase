@@ -119,13 +119,17 @@ func (w *world) leave(ctx context.Context, c *cell, from, to *sim.Host, machines
 				fmt.Errorf("it is on %s", m.Status.Host), 0, w.inCentral("get machineinstances -o yaml"))
 		}
 	}
-	if err := w.drained(ctx, c, from); err != nil {
+	return w.leftEmpty(ctx, c, from)
+}
+
+// leftEmpty waits until the host h of c, which is drained, says so, and until nothing is
+// on it. Its report of that comes from time to time, and may be older than the drain's end.
+func (w *world) leftEmpty(ctx context.Context, c *cell, h *sim.Host) error {
+	if err := w.drained(ctx, c, h); err != nil {
 		return err
 	}
-	if err := w.hostEmpty(ctx, c, from.Name()); err != nil {
-		return w.unexpected("nothing is on the drained host "+from.Name(), err, 0, w.in(c, "get host,hostallocation "+from.Name()+" -o yaml"))
-	}
-	return nil
+	return w.await(ctx, "nothing is on the drained host "+h.Name(), func() error { return w.hostEmpty(ctx, c, h.Name()) },
+		w.in(c, "get host,hostallocation "+h.Name()+" -o yaml"))
 }
 
 // offlineOnly gives the scenario's volumes a class like the one they have, but without

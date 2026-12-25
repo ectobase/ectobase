@@ -114,13 +114,7 @@ var cellDrain = scenario("cell-drain",
 		if err := w.leftForAPlace(ctx, c, stuck, from, stops); err != nil {
 			return fmt.Errorf("another host has room for %s now:\n%w", stuck.Name, err)
 		}
-		if err := w.drained(ctx, c, from); err != nil {
-			return err
-		}
-		if err := w.hostEmpty(ctx, c, from.Name()); err != nil {
-			return w.unexpected("nothing is on the drained host "+from.Name(), err, 0, w.in(c, "get host,hostallocation "+from.Name()+" -o yaml"))
-		}
-		return nil
+		return w.leftEmpty(ctx, c, from)
 	}, TwoHosts)
 
 // delegated makes a MachineClass whose Machines their cell recovers and moves by itself.
