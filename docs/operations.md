@@ -223,7 +223,9 @@ exclusion. Take its identity away first:
    If `Connected` does not turn `False`, repeat this step.
 3. Wait for `Lost`. It comes `--cell-grace` after the last renewal ran out, so after about 7
    minutes at the latest with the defaults. Do not reset the cell's registration before
-   that: a cell that is not registered does not become Lost.
+   that: a cell that is not registered does not become Lost. If `Lost` has not come after 7
+   minutes, repeat step 2: whoever still has a valid token can pause the heartbeat for a
+   moment, so that `Connected` turns `False`, and then go on.
 4. Power its hosts off, or cut them off from storage and the network. Until central has
    fenced its Machines, the cell can go on running them, and it can start and recover
    those that are delegated to it.
