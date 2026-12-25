@@ -117,10 +117,8 @@ const (
 	// FinalizerCellProtection holds a ComputeCell until it is Retired and
 	// empty (cell-controllers spec §3.6).
 	FinalizerCellProtection = "compute.ectobase.dev/cell-protection"
-	// CellNamespace holds the cells' principals and heartbeat Leases;
-	// CellAgentNamespace the credential agents' ServiceAccounts.
-	CellNamespace      = "ectobase-cells"
-	CellAgentNamespace = "ectobase-cell-agents"
+	// CellNamespace holds the cells' heartbeat Leases.
+	CellNamespace = "ectobase-cells"
 
 	// Conditions of a ComputeCell (spec §4), one writer each.
 	ConditionRegistered              = "Registered"
@@ -138,14 +136,13 @@ const (
 	// it has theirs. Central's.
 	ConditionTrusted = "Trusted"
 
-	ReasonRegistered        = "Registered"
-	ReasonNotRegistered     = "NotRegistered"
-	ReasonPrincipalMismatch = "PrincipalMismatch"
-	ReasonRevoked           = "Revoked"
-	ReasonHeartbeatFresh    = "HeartbeatFresh"
-	ReasonHeartbeatStale    = "HeartbeatStale"
-	ReasonReporting         = "Reporting"
-	ReasonReportStale       = "ReportStale"
+	ReasonRegistered     = "Registered"
+	ReasonNotRegistered  = "NotRegistered"
+	ReasonRevoked        = "Revoked"
+	ReasonHeartbeatFresh = "HeartbeatFresh"
+	ReasonHeartbeatStale = "HeartbeatStale"
+	ReasonReporting      = "Reporting"
+	ReasonReportStale    = "ReportStale"
 	// ReasonObserving: since this controller started observing (a restart,
 	// a leadership change) the heartbeat or health report has not been
 	// seen to progress yet (Connected, HealthReported Unknown).
@@ -214,25 +211,24 @@ const (
 	// deliveries the cell refuses.
 	ReasonRecomputing = "Recomputing"
 
-	// ConditionCredentialRenewal is the broker's report of its central
-	// credential (spec §12): informational, not a placement input. Once
+	// ConditionCredentialRenewal is the broker's report of its certificate
+	// for central (spec §12): informational, not a placement input. Once
 	// the credential has expired the broker cannot write, so the last
 	// RenewalFailing or CredentialExpiring stays (and Connected turns
 	// False).
 	ConditionCredentialRenewal = "CredentialRenewal"
-	// ReasonRenewing (True): the credential agent renews the token.
+	// ReasonRenewing (True): the certificate is valid, and the broker renews
+	// it in time.
 	ReasonRenewing = "Renewing"
-	// ReasonRenewalFailing (False): the agent's last attempt failed after
-	// its last success.
+	// ReasonRenewalFailing (False): the last attempt at a new certificate
+	// failed.
 	ReasonRenewalFailing = "RenewalFailing"
-	// ReasonCredentialExpiring (False): under a quarter of the token's
-	// lifetime is left.
+	// ReasonCredentialExpiring (False): under a tenth of the certificate's
+	// lifetime is left. It should have been renewed before.
 	ReasonCredentialExpiring = "CredentialExpiring"
-	// ReasonCredentialExpired (False): the token has expired.
+	// ReasonCredentialExpired (False): the certificate has expired. The cell
+	// has to join again.
 	ReasonCredentialExpired = "CredentialExpired"
-	// ReasonNoCredentialStatus (Unknown): the broker reads no status from
-	// a credential agent.
-	ReasonNoCredentialStatus = "NoCredentialStatus"
 )
 
 // CellLeaseName is a cell's heartbeat Lease in CellNamespace.

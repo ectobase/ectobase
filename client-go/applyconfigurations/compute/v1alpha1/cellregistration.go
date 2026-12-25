@@ -13,15 +13,13 @@ import (
 // CellRegistrationApplyConfiguration represents a declarative configuration of the CellRegistration type for use
 // with apply.
 //
-// CellRegistration binds the cell's CellIdentity and its principal
-// (spec §3.5), set by the broker's compare-and-swap.
+// CellRegistration binds the ComputeCell to the cell's CellIdentity (spec §3.5),
+// set by the broker's compare-and-swap: a second cell that joins under the same
+// name has another CellIdentity and is refused.
 type CellRegistrationApplyConfiguration struct {
 	// CellIdentityUID is the UID of the cell's CellIdentity "local".
 	CellIdentityUID *types.UID `json:"cellIdentityUID,omitempty"`
-	// PrincipalUID is the UID of the ServiceAccount ectobase-cells/<cell>
-	// that registered; the central authorizer accepts no other.
-	PrincipalUID *types.UID `json:"principalUID,omitempty"`
-	RegisteredAt *v1.Time   `json:"registeredAt,omitempty"`
+	RegisteredAt    *v1.Time   `json:"registeredAt,omitempty"`
 }
 
 // CellRegistrationApplyConfiguration constructs a declarative configuration of the CellRegistration type for use with
@@ -35,14 +33,6 @@ func CellRegistration() *CellRegistrationApplyConfiguration {
 // If called multiple times, the CellIdentityUID field is set to the value of the last call.
 func (b *CellRegistrationApplyConfiguration) WithCellIdentityUID(value types.UID) *CellRegistrationApplyConfiguration {
 	b.CellIdentityUID = &value
-	return b
-}
-
-// WithPrincipalUID sets the PrincipalUID field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the PrincipalUID field is set to the value of the last call.
-func (b *CellRegistrationApplyConfiguration) WithPrincipalUID(value types.UID) *CellRegistrationApplyConfiguration {
-	b.PrincipalUID = &value
 	return b
 }
 

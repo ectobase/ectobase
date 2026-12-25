@@ -97,7 +97,7 @@ func (s *store) register(name string, paused func()) error {
 	old := s.cells[i].DeepCopy()
 	s.mu.Unlock()
 	cur := old.DeepCopy()
-	cur.Status.Registration = &compute.CellRegistration{CellIdentityUID: "id", PrincipalUID: types.UID("sa-" + name)}
+	cur.Status.Registration = &compute.CellRegistration{CellIdentityUID: "id"}
 	if err := s.admit(admission.Update, "status", cur, old); err != nil {
 		return err
 	}

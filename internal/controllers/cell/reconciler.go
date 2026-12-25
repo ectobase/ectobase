@@ -10,7 +10,6 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -115,13 +114,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := ensure(ctx, r.Client, Objects(cc)); err != nil {
 		return ctrl.Result{}, err
 	}
-	sa := &corev1.ServiceAccount{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: cc.Name}, sa); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-		sa = nil
-	}
 	lease := &coordinationv1.Lease{}
 	leaseKey := types.NamespacedName{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cc.Name)}
 	if err := r.Get(ctx, leaseKey, lease); err != nil {
@@ -135,7 +127,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	lease = CapLeaseDuration(lease, r.leaseDurationMax())
 
 	now := r.now()
-	registered := Registered(cc, sa)
+	registered := Registered(cc)
 	connected, next := r.connected(cc, lease, now)
 	reported, reportNext := r.healthReported(cc, now)
 	retired, err := r.retired(ctx, cc, r.cachedWorkload)
@@ -273,9 +265,9 @@ func minPositive(ds ...time.Duration) time.Duration {
 	return m
 }
 
-// SetupWithManager registers the CellReconciler. A heartbeat Lease and a principal ServiceAccount (in CellNamespace) to
-// their cell; the deletion of an instance or grant to the Retired cells of
-// its cell. A leader-election runnable forgets every renewal and health
+// SetupWithManager registers the CellReconciler. A heartbeat Lease (in
+// CellNamespace) leads to its cell; the deletion of an instance or grant to the
+// Retired cells of its cell. A leader-election runnable forgets every renewal and health
 // report seen before this leadership began (Frozen, see liveness.Observer
 // and SequenceObserver).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -303,12 +295,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: cell}}}
 	})
-	byName := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-		if obj.GetNamespace() != computev1alpha1.CellNamespace {
-			return nil
-		}
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
-	})
 	// A workload leaving a Retired cell may empty it.
 	byWorkload := handler.EnqueueRequestsFromMapFunc(r.cellsOfWorkload)
 	deletions := builder.WithPredicates(predicate.Funcs{
@@ -320,7 +306,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("cell").
 		For(&computev1alpha1.ComputeCell{}).
 		Watches(&coordinationv1.Lease{}, byLease).
-		Watches(&corev1.ServiceAccount{}, byName).
 		Watches(&runtimev1alpha1.MachineInstance{}, byWorkload, deletions).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, byWorkload, deletions).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, byWorkload, deletions).

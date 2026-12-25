@@ -137,7 +137,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 // registers reports whether cur has a registration that old has not.
 func registers(old, cur *compute.ComputeCell) bool {
 	is, was := cur.Status.Registration, old.Status.Registration
-	return is != nil && (was == nil || was.CellIdentityUID != is.CellIdentityUID || was.PrincipalUID != is.PrincipalUID)
+	return is != nil && (was == nil || was.CellIdentityUID != is.CellIdentityUID)
 }
 
 // ofCell reports whether f is of the stored cell itself, which may be registered

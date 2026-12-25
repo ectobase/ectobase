@@ -20,7 +20,7 @@ cell-1   export KUBECONFIG=/tmp/ectobase-sim-1/cell-1.kubeconfig
 
 Ctrl-C stops it. `go tool ectobase-sim` runs it in [another module](#in-a-go-test). `up --help` lists the flags. With `--dir`, the log (`sim.log`) and the hosts' files stay after the end.
 
-These kubeconfigs are an administrator's. The directory also has those of the parts themselves, with no more than their own rights: `cell-1-principal.kubeconfig` reaches central as the broker of `cell-1` does, with a token that is renewed in its file, and `cell-1-host-1.kubeconfig` reaches the cell as the computelet of that host does.
+These kubeconfigs are an administrator's. The directory also has those of the parts themselves, with no more than their own rights: `cell-1-principal.kubeconfig` reaches central as the broker of `cell-1` does, with its certificate, and the file gets each new one, and `cell-1-host-1.kubeconfig` reaches the cell as the computelet of that host does.
 
 A Machine needs only the classes that every environment has:
 

@@ -48,16 +48,16 @@ func emptied(c *computev1alpha1.ComputeCell) bool {
 }
 
 // fingerprint is what authorizes a cell's principal (§3.4): registration
-// (identity and principal UID), revocation, lifecycle and the Retired
-// condition, deletion and the object's UID. Health, capacity, the other
+// (the cell's identity), the certificate's number, revocation, lifecycle and
+// the Retired condition, deletion and the object's UID. Health, capacity, the other
 // conditions, labels and annotations are not.
 func fingerprint(c *computev1alpha1.ComputeCell) string {
 	reg := "-"
 	if r := c.Status.Registration; r != nil {
-		reg = string(r.CellIdentityUID) + "/" + string(r.PrincipalUID)
+		reg = string(r.CellIdentityUID)
 	}
 	return strings.Join([]string{string(c.UID), string(c.Spec.Lifecycle), strconv.FormatBool(emptied(c)),
-		strconv.FormatBool(c.Spec.Revoked), strconv.FormatBool(c.DeletionTimestamp != nil), reg}, "|")
+		strconv.FormatBool(c.Spec.Revoked), strconv.FormatInt(c.Spec.CredentialGeneration, 10), strconv.FormatBool(c.DeletionTimestamp != nil), reg}, "|")
 }
 
 // Reset replaces the source's state by cells (a list: what happened before

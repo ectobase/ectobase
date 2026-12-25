@@ -26,13 +26,12 @@ var _ = Describe("a ComputeCell", func() {
 		DeferCleanup(k8sClient.Delete, ctx, cc)
 		Expect(cc.Spec.Lifecycle).To(Equal(computev1alpha1.CellActive))
 
-		cc.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+		cc.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", RegisteredAt: metav1.Now()}
 		Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
 		got := &computev1alpha1.ComputeCell{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), got)).To(Succeed())
 		Expect(got.Status.Registration).NotTo(BeNil())
-		Expect(got.Status.Registration.PrincipalUID).To(BeEquivalentTo("p1"))
-
+		Expect(got.Status.Registration.CellIdentityUID).To(BeEquivalentTo("i1"))
 	})
 
 	It("is listed in central's discovery", func() {

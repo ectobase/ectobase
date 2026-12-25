@@ -79,9 +79,9 @@ func (noCreateOnUpdate) AllowCreateOnUpdate(context.Context) bool { return false
 func TestRevokedDuringTheRequest(t *testing.T) {
 	cell := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "uid-cell-a"},
 		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
-	cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}
+	cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1"}
 	ctx := genericapirequest.WithNamespace(genericapirequest.WithUser(context.Background(),
-		&user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}), "t")
+		&user.DefaultInfo{Name: "ectobase:cell:cell-a:uid-cell-a:0"}), "t")
 	retryable := func(err error) bool {
 		s, ok := err.(apierrors.APIStatus)
 		return ok && s.Status().Code == http.StatusServiceUnavailable && s.Status().Details != nil && s.Status().Details.RetryAfterSeconds > 0

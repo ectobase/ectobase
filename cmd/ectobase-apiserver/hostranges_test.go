@@ -50,7 +50,7 @@ var _ = Describe("the host ranges of a ComputeCell", func() {
 
 		err := k8sClient.Create(ctx, cell("10.80.0.0/28"))
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
-		late.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+		late.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", RegisteredAt: metav1.Now()}
 		err = k8sClient.Status().Update(ctx, late)
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 		Expect(err).To(MatchError(ContainSubstring("10.80.0.7")))

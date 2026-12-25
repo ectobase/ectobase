@@ -73,12 +73,15 @@ func grants(rule map[string]any, resource, verb string) bool {
 		(slices.Contains(verbs, verb) || slices.Contains(verbs, "*"))
 }
 
-// No core component reads Secrets: no role of the chart grants any access
-// to them.
+// No core component reads Secrets, but a cell's broker the one of its join
+// (TestCellBroker): no other role of the chart grants any access to them.
 func TestNoRoleGrantsSecrets(t *testing.T) {
 	for render, objs := range renders(t) {
 		for role, rs := range rules(t, objs) {
 			for _, r := range rs {
+				if role == "Role "+charttest.Release+"-broker" && r["resourceNames"] != nil {
+					continue
+				}
 				for _, verb := range []string{"get", "list", "watch", "create", "update", "patch", "delete"} {
 					if grants(r, "secrets", verb) {
 						t.Errorf("%s: %s grants %s on secrets: %v", render, role, verb, r)
@@ -89,8 +92,7 @@ func TestNoRoleGrantsSecrets(t *testing.T) {
 	}
 }
 
-// The chart makes no non-expiring legacy ServiceAccount token: a cell
-// principal's tokens are requested (TokenRequest) by its credential agent.
+// The chart makes no non-expiring legacy ServiceAccount token.
 func TestNoLegacyToken(t *testing.T) {
 	for render, objs := range renders(t) {
 		for _, o := range objs {
@@ -161,8 +163,8 @@ func automount(obj map[string]any, path ...string) bool {
 
 // TestCellMode: a cell (cell-apiserver spec §5, §7) is a standalone
 // cell-apiserver on a NodePort with certificates of the cell's own CA, a
-// computelet Deployment per host with that host's certificate alone, and
-// nothing granted in the Kubernetes the cell runs in.
+// computelet Deployment per host with that host's certificate alone. Only its
+// broker has an identity in the Kubernetes the cell runs in (TestCellBroker).
 func TestCellMode(t *testing.T) {
 	objs := charttest.Render(t, chart, "-f", cellValues)
 
@@ -191,12 +193,12 @@ func TestCellMode(t *testing.T) {
 		case "APIService", "DaemonSet":
 			t.Errorf("a cell renders %s %s", o.GetKind(), o.GetName())
 		case "ServiceAccount":
-			if automount(o.Object) {
-				t.Errorf("ServiceAccount %s mounts its token", o.GetName())
+			if automount(o.Object) != (o.GetName() == charttest.Release+"-broker") {
+				t.Errorf("automountServiceAccountToken of ServiceAccount %s", o.GetName())
 			}
 		case "Deployment", "StatefulSet":
-			if automount(o.Object, "spec", "template", "spec") {
-				t.Errorf("%s %s mounts a ServiceAccount token", o.GetKind(), o.GetName())
+			if automount(o.Object, "spec", "template", "spec") != (o.GetName() == charttest.Release+"-broker") {
+				t.Errorf("automountServiceAccountToken of %s %s", o.GetKind(), o.GetName())
 			}
 		}
 	}
@@ -272,7 +274,6 @@ func TestCellRejects(t *testing.T) {
 		"the controller manager":       {cell("--set", "controllerManager.enabled=true"), "controllerManager.enabled needs apiserver.mode central"},
 		"brokers in a cell":            {cell("--set-json", `brokers=[{"name":"pool-a","pool":"pool-a"}]`), "one broker per cell: set cell.name"},
 		"no cell name":                 {cell("--set", "cell.name="), "cell.name is required in cell mode"},
-		"no central":                   {cell("--set", "cell.central.server="), "cell.central.server is required in cell mode"},
 		"a computelet in central":      {[]string{"--set", "computelet.enabled=true"}, "computelet.enabled needs apiserver.mode cell"},
 	} {
 		if msg := charttest.RenderError(t, chart, tt.args...); !strings.Contains(msg, tt.want) {

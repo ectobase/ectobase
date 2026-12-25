@@ -27,12 +27,11 @@ import (
 // central's admission and boundary, and the conflicts.
 var _ = Describe("registration", func() {
 	// unregistered creates a cell without a registration, and returns its
-	// name and its principal.
+	// name and its config of central.
 	unregistered := func(ctx context.Context, base string) (string, *rest.Config) {
 		name := uniq("cell-" + base)
 		createCell(ctx, name)
-		cfg, _ := testenv.CellPrincipal(ctx, name)
-		return name, cfg
+		return name, testenv.CellPrincipal(ctx, name)
 	}
 	// localCell starts a cell and returns it with an admin client of it.
 	localCell := func() (*testenv.Cell, client.Client) {
@@ -142,12 +141,21 @@ var _ = Describe("registration", func() {
 		}).Should(BeTrue())
 		createCell(ctx, cell)
 
-		By("starting the old cell's broker again: a conflict, and the new cell stays unregistered")
+		By("central denies the old cell's certificate everything, its registration too")
+		c := clientFor(cfg)
+		Expect(apierrors.IsForbidden(c.Get(ctx, client.ObjectKey{Name: cell}, &computev1alpha1.ComputeCell{}))).To(BeTrue())
+		fresh := &computev1alpha1.ComputeCell{}
+		Expect(central.Get(ctx, client.ObjectKey{Name: cell}, fresh)).To(Succeed())
+		fresh.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "id-old", RegisteredAt: metav1.Now()}
+		Expect(apierrors.IsForbidden(c.Status().Update(ctx, fresh))).To(BeTrue())
+
+		By("the old cell joins the new ComputeCell: a conflict, and the new cell stays unregistered")
+		cfg = testenv.CellPrincipal(ctx, cell)
 		start(local, cell, cfg)
 		Eventually(func(g Gomega) { conflicting(g, localClient) }).WithTimeout(30 * time.Second).Should(Succeed())
 		Consistently(func(g Gomega) { g.Expect(registration(g, cell)).To(BeNil()) }).WithTimeout(3 * time.Second).Should(Succeed())
 
-		By("central denies the principal everything but its registration")
+		By("central denies an unregistered cell everything but its registration")
 		err := clientFor(cfg).List(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(ns), client.MatchingLabels{runtimev1alpha1.LabelCell: cell})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
 	})
@@ -247,11 +255,11 @@ var _ = Describe("registration", func() {
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 	}
 
-	It("stops an attached broker whose registration is replaced under the same principal", func(ctx SpecContext) {
+	It("stops an attached broker whose registration is replaced", func(ctx SpecContext) {
 		lost(ctx, "replaced", broker.ErrIdentityConflict, func(cell string, _ client.Client) {
 			// What an operator's reset and another cell's registration
-			// leave: the same principal, another identity. Central still
-			// authorizes the principal, so only the broker can stop.
+			// leave: another identity. Central still authorizes the cell's
+			// certificate, so only the broker can stop.
 			updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) {
 				c.Status.Registration.CellIdentityUID = "another-identity"
 			}, true, nil)

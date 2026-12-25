@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,9 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
-	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -118,29 +115,6 @@ func TestTrustAnchorsOf(t *testing.T) {
 
 func sorted(s ...string) []string { slices.Sort(s); return s }
 
-func TestPrincipal(t *testing.T) {
-	review := func(name string, uid types.UID) *kubefake.Clientset {
-		cs := kubefake.NewClientset()
-		cs.PrependReactor("create", "selfsubjectreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
-			return true, &authenticationv1.SelfSubjectReview{Status: authenticationv1.SelfSubjectReviewStatus{
-				UserInfo: authenticationv1.UserInfo{Username: name, UID: string(uid)},
-			}}, nil
-		})
-		return cs
-	}
-	uid, err := broker.Principal(context.Background(), review("system:serviceaccount:ectobase-cells:cell-a", "p1"), "cell-a")
-	if err != nil || uid != "p1" {
-		t.Fatalf("the cell's principal: %q, %v", uid, err)
-	}
-	_, err = broker.Principal(context.Background(), review("system:serviceaccount:ectobase-cells:cell-b", "p2"), "cell-a")
-	if err == nil || !strings.Contains(err.Error(), "cell-b") {
-		t.Fatalf("another cell's principal must be refused, naming the identity found: %v", err)
-	}
-	if _, err := broker.Principal(context.Background(), review("system:serviceaccount:ectobase-cells:cell-a", ""), "cell-a"); err == nil {
-		t.Fatal("a principal without a UID must be refused")
-	}
-}
-
 const (
 	regCell = "cell-a"
 	ccUID   = types.UID("cc-uid")
@@ -159,7 +133,7 @@ func regScheme() *runtime.Scheme {
 }
 
 // identityFor is the cell's CellIdentity uid, created for the ComputeCell
-// of UID cc, at state; a Registered one was confirmed for principal p1.
+// of UID cc, at state.
 func identityFor(uid string, cc types.UID, state runtimev1alpha1.CellRegistrationState, endpoint runtimev1alpha1.CentralEndpoint) *runtimev1alpha1.CellIdentity {
 	id := &runtimev1alpha1.CellIdentity{
 		ObjectMeta: metav1.ObjectMeta{Name: runtimev1alpha1.CellIdentityName, UID: types.UID(uid)},
@@ -171,21 +145,12 @@ func identityFor(uid string, cc types.UID, state runtimev1alpha1.CellRegistratio
 	}
 	if state == runtimev1alpha1.CellRegistrationRegistered {
 		id.Status.ConfirmedAt = ptr.To(metav1.Now())
-		id.Status.PrincipalUID = "p1"
 	}
 	return id
 }
 
 func identity(uid string, state runtimev1alpha1.CellRegistrationState, endpoint runtimev1alpha1.CentralEndpoint) *runtimev1alpha1.CellIdentity {
 	return identityFor(uid, ccUID, state, endpoint)
-}
-
-// confirmedAs is a Registered identity i1 recorded as confirmed for
-// principal.
-func confirmedAs(principal types.UID) *runtimev1alpha1.CellIdentity {
-	id := identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint)
-	id.Status.PrincipalUID = principal
-	return id
 }
 
 // newCentral is a fake central holding the ComputeCell regCell with reg;
@@ -218,10 +183,9 @@ func newLocal(local *runtimev1alpha1.CellIdentity, uid types.UID) client.Client 
 	return b.Build()
 }
 
-func newRegistration(central, local client.Client, principal types.UID) *broker.Registration {
+func newRegistration(central, local client.Client) *broker.Registration {
 	return &broker.Registration{
 		Cell: regCell, Central: central, Local: local, Endpoint: regEndpoint,
-		Principal: func(context.Context) (types.UID, error) { return principal, nil },
 	}
 }
 
@@ -229,13 +193,12 @@ func TestRegistrationTable(t *testing.T) {
 	registered := func() *runtimev1alpha1.CellIdentity {
 		return identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint)
 	}
-	matching := &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}
+	matching := &computev1alpha1.CellRegistration{CellIdentityUID: "i1"}
 	for _, tc := range []struct {
 		name      string
 		local     *runtimev1alpha1.CellIdentity // nil: missing
 		central   *computev1alpha1.CellRegistration
 		fail      error         // every read of central
-		principal types.UID     // the principal central sees; empty: p1
 		deniedFor time.Duration // central denied that long before this pass
 		want      broker.RegistrationState
 		wantErr   error
@@ -245,25 +208,19 @@ func TestRegistrationTable(t *testing.T) {
 	}{
 		{name: "missing / empty: create Pending, CAS, confirm", want: broker.Registered,
 			wantCentral: func(r *computev1alpha1.CellRegistration) bool {
-				return r != nil && r.PrincipalUID == "p1" && r.CellIdentityUID == "i-new"
+				return r != nil && r.CellIdentityUID == "i-new"
 			}, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "Present, Pending / empty: resume with the local UID", local: identity("i1", runtimev1alpha1.CellRegistrationPending, regEndpoint), want: broker.Registered,
 			wantCentral: func(r *computev1alpha1.CellRegistration) bool { return r != nil && r.CellIdentityUID == "i1" }, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "Present, Pending / matching: mark Registered", local: identity("i1", runtimev1alpha1.CellRegistrationPending, regEndpoint),
 			central: matching, want: broker.Registered, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "Present, Registered / matching: revalidated", local: registered(), central: matching, want: broker.Registered, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
-		{name: "Present, Registered before principals were recorded / matching: records it", local: confirmedAs(""), central: matching,
-			want: broker.Registered, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "Present, Registered / empty: conflict, central lost the registration", local: registered(), wantErr: broker.ErrIdentityConflict,
 			wantCentral: func(r *computev1alpha1.CellRegistration) bool { return r == nil }, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "Present / different: conflict", local: registered(),
-			central: &computev1alpha1.CellRegistration{CellIdentityUID: "i9", PrincipalUID: "p1"}, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
+			central: &computev1alpha1.CellRegistration{CellIdentityUID: "i9"}, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "Present, Pending / different: conflict", local: identity("i1", runtimev1alpha1.CellRegistrationPending, regEndpoint),
-			central: &computev1alpha1.CellRegistration{CellIdentityUID: "i9", PrincipalUID: "p1"}, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationPending},
-		{name: "Present / matching identity, other principal: conflict", local: registered(),
-			central: &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p0"}, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
-		{name: "Present, confirmed as another principal / matching the new one: conflict", local: confirmedAs("p0"),
-			central: matching, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
+			central: &computev1alpha1.CellRegistration{CellIdentityUID: "i9"}, wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationPending},
 		{name: "missing / present: blocked", central: matching, wantErr: broker.ErrRegistrationBlocked},
 		{name: "Present, Registered / central unreachable: heartbeat only", local: registered(), fail: errDown,
 			want: broker.RegisteredUnconfirmed, wantErr: errAny, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
@@ -275,8 +232,6 @@ func TestRegistrationTable(t *testing.T) {
 			want: broker.RegisteredUnconfirmed, wantErr: errAny, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "Present, Registered / 403 beyond the bound: unregistered", local: registered(), fail: errForbidden, deniedFor: broker.DefaultDenialGrace,
 			want: broker.Unregistered, wantErr: errForbidden, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
-		{name: "Present, Registered / 403 and the principal UID changed: conflict", local: registered(), fail: errForbidden, principal: "p2",
-			wantErr: broker.ErrIdentityConflict, wantLocal: runtimev1alpha1.CellRegistrationRegistered},
 		{name: "missing / central forbids: nothing", fail: errForbidden, want: broker.Unregistered, wantErr: errAny},
 		{name: "missing / central unreachable: nothing", fail: errDown, want: broker.Unregistered, wantErr: errAny},
 		{name: "another central endpoint: conflict", local: identity("i1", runtimev1alpha1.CellRegistrationRegistered, runtimev1alpha1.CentralEndpoint{Server: "https://other:6443", TrustAnchors: regEndpoint.TrustAnchors}),
@@ -290,11 +245,7 @@ func TestRegistrationTable(t *testing.T) {
 			ctx := context.Background()
 			central := newCentral(tc.central, tc.fail, interceptor.Funcs{})
 			local := newLocal(tc.local, "i-new")
-			principal := tc.principal
-			if principal == "" {
-				principal = "p1"
-			}
-			r := newRegistration(central, local, principal)
+			r := newRegistration(central, local)
 			now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 			r.Now = func() time.Time { return now }
 			if tc.deniedFor > 0 {
@@ -341,8 +292,8 @@ func TestRegistrationTable(t *testing.T) {
 			if id.Status.Registration == runtimev1alpha1.CellRegistrationRegistered && id.Status.ConfirmedAt == nil {
 				t.Fatal("a Registered identity records its confirmation")
 			}
-			if got == broker.Registered && (id.Status.PrincipalUID != "p1" || !slices.Equal(id.Status.TrustAnchors, regEndpoint.TrustAnchors)) {
-				t.Fatalf("a confirmation records the principal and pins the anchors: %+v", id.Status)
+			if got == broker.Registered && !slices.Equal(id.Status.TrustAnchors, regEndpoint.TrustAnchors) {
+				t.Fatalf("a confirmation pins the anchors: %+v", id.Status)
 			}
 			conflict := meta.IsStatusConditionTrue(id.Status.Conditions, runtimev1alpha1.ConditionIdentityConflict)
 			if conflict != errors.Is(tc.wantErr, broker.ErrIdentityConflict) {
@@ -357,7 +308,7 @@ func TestRegistrationTable(t *testing.T) {
 func TestDenialBoundRestartsAfterARead(t *testing.T) {
 	ctx := context.Background()
 	var deny atomic.Bool
-	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1"}, nil, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if deny.Load() {
 				return errForbidden
@@ -365,7 +316,7 @@ func TestDenialBoundRestartsAfterARead(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	r := newRegistration(central, newLocal(identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint), ""), "p1")
+	r := newRegistration(central, newLocal(identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint), ""))
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	r.Now = func() time.Time { return now }
 	step := func(denied bool, after time.Duration, want broker.RegistrationState) {
@@ -391,7 +342,7 @@ func TestTrustAnchorRotation(t *testing.T) {
 	ctx := context.Background()
 	anchorC := strings.Repeat("c", 64)
 	var down atomic.Bool
-	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1"}, nil, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if down.Load() {
 				return errDown
@@ -402,7 +353,7 @@ func TestTrustAnchorRotation(t *testing.T) {
 	local := newLocal(identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint), "")
 	pass := func(anchors []string, wantState broker.RegistrationState, wantErr error, wantPinned []string) {
 		t.Helper()
-		r := newRegistration(central, local, "p1")
+		r := newRegistration(central, local)
 		r.Endpoint = runtimev1alpha1.CentralEndpoint{Server: regEndpoint.Server, TrustAnchors: anchors}
 		s, err := r.Ensure(ctx)
 		if s != wantState || (wantErr == nil) != (err == nil) || (wantErr != nil && wantErr != errAny && !errors.Is(err, wantErr)) {
@@ -446,7 +397,7 @@ func TestCreateLocalWritesADroppedStatus(t *testing.T) {
 			obj.(*runtimev1alpha1.CellIdentity).Status = runtimev1alpha1.CellIdentityStatus{}
 			return c.Create(ctx, obj, opts...)
 		}}).Build()
-	if _, err := newRegistration(central, local, "p1").Ensure(ctx); !apierrors.IsConflict(err) {
+	if _, err := newRegistration(central, local).Ensure(ctx); !apierrors.IsConflict(err) {
 		t.Fatalf("the CAS conflicts: %v", err)
 	}
 	id := &runtimev1alpha1.CellIdentity{}
@@ -487,8 +438,8 @@ func TestTwoConcurrentRegistrationsOneWins(t *testing.T) {
 		},
 	})
 	regs := []*broker.Registration{
-		newRegistration(central, newLocal(nil, "i-a"), "p1"),
-		newRegistration(central, newLocal(nil, "i-b"), "p1"),
+		newRegistration(central, newLocal(nil, "i-a")),
+		newRegistration(central, newLocal(nil, "i-b")),
 	}
 	states := make([]broker.RegistrationState, 2)
 	errs := make([]error, 2)

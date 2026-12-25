@@ -30,6 +30,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/liveness"
@@ -159,7 +160,7 @@ func TestSequenceNeverRegresses(t *testing.T) {
 	var reads sync.WaitGroup
 	reads.Add(2)
 	var n atomic.Int32
-	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1"}, nil, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			err := c.Get(ctx, key, obj, opts...)
 			if n.Add(1) <= 2 {
@@ -252,7 +253,7 @@ func casStatus() func(context.Context, client.Client, string, client.Object, ...
 func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 	ctx := context.Background()
 	var sent *unstructured.Unstructured
-	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1"}, nil, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
@@ -307,7 +308,7 @@ func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 // Central refuses a report with a longer message, and with it the cell's health.
 func TestHealthWriteCutsLongMessages(t *testing.T) {
 	ctx := context.Background()
-	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{})
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1"}, nil, interceptor.Funcs{})
 	rep := report(nil, nil, time.Now(), true)
 	rep.SchedulingReady.Message = strings.Repeat("x", 5000) + "; then do that"
 	if err := (&broker.HealthReporter{Central: central, Reader: central, CellName: regCell}).Write(ctx, rep); err != nil {
@@ -324,14 +325,16 @@ func TestHealthWriteCutsLongMessages(t *testing.T) {
 }
 
 // report is broker.Report with each host of live holding a Lease that is
-// live as live says.
+// live as live says, and of a cell with a new certificate.
 func report(hosts []runtimev1alpha1.Host, live map[string]bool, now time.Time, observed bool) broker.HealthReport {
 	leases := map[string]*coordinationv1.Lease{}
 	for name := range live {
 		leases[name] = heldLease(name)
 	}
 	isLive := func(l *coordinationv1.Lease) bool { return live[l.Name] }
-	return broker.Report(hosts, leases, nil, isLive, now, true, observed, allLive)
+	rep := broker.Report(hosts, leases, nil, isLive, now, true, observed, allLive)
+	rep.Credential = broker.CredentialCondition(celljoin.Status{NotBefore: now, NotAfter: now.Add(time.Hour)}, now)
+	return rep
 }
 
 // TestSchedulableIsEligible: the health report's schedulable count is the
@@ -411,7 +414,7 @@ func TestReporterCountsHostsSeenRenewed(t *testing.T) {
 	}
 	cell := fake.NewClientBuilder().WithScheme(s).WithObjects(&h, leaseAt(time.Now()),
 		schedulerLease(policy.LeaseScheduler), schedulerLease(policy.LeaseSchedulerProgress)).Build()
-	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{SubResourceUpdate: casStatus()})
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1"}, nil, interceptor.Funcs{SubResourceUpdate: casStatus()})
 	var configured atomic.Bool
 	configured.Store(true)
 	config := func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {

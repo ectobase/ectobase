@@ -56,16 +56,16 @@ var _ = Describe("the central fence, one replica", func() {
 		}, "10s").Should(BeTrue())
 	})
 
-	It("decides a read right after a principal-UID change on it", func(ctx SpecContext) {
+	It("decides a read right after its number is raised on it", func(ctx SpecContext) {
 		b := newCell(ctx, "b")
 		g := volumeGrant(ctx, placed(ctx, b, uniq("web")), uniq("va"))
 		r := testenv.CentralReplica("ECTOBASE_CENTRAL_REVOCATION_DELAY=2s")
 		c := clientFor(b.On(r))
 		Eventually(func() error { return c.Get(ctx, client.ObjectKeyFromObject(g), &runtimev1alpha1.VolumeAttachment{}) }, "15s").Should(Succeed())
-		// The registration replaced (another principal UID) through the other
-		// replica; this replica applies it 2s late. Its very next read by the
-		// old principal waits for the barrier, and is denied, never served.
-		register(ctx, b.Name, "another-principal", "id-"+b.Name)
+		// The cell's number raised through the other replica; this replica
+		// applies it 2s late. Its very next read with the old certificate
+		// waits for the barrier, and is denied, never served.
+		renumber(ctx, b.Name)
 		err := c.Get(ctx, client.ObjectKeyFromObject(g), &runtimev1alpha1.VolumeAttachment{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "the read right after the change: %v", err)
 		err = c.List(ctx, &runtimev1alpha1.VolumeAttachmentList{}, client.InNamespace(ns), client.MatchingLabels{runtimev1alpha1.LabelCell: b.Name})

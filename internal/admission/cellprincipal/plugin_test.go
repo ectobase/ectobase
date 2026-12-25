@@ -31,11 +31,11 @@ import (
 )
 
 var (
-	cellA = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
+	cellA = &user.DefaultInfo{Name: "ectobase:cell:cell-a:c1:0"}
 	admin = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
 )
 
-func plugin(classify func(context.Context, string, types.UID) (centralcell.Scope, error)) *cellprincipal.Plugin {
+func plugin(classify func(context.Context, string, string) (centralcell.Scope, error)) *cellprincipal.Plugin {
 	p := cellprincipal.New()
 	cellprincipal.Initializer{Classify: classify}.Initialize(p)
 	if err := p.ValidateInitialization(); err != nil {
@@ -44,7 +44,7 @@ func plugin(classify func(context.Context, string, types.UID) (centralcell.Scope
 	return p
 }
 
-func valid(context.Context, string, types.UID) (centralcell.Scope, error) {
+func valid(context.Context, string, string) (centralcell.Scope, error) {
 	return centralcell.Scope{Cell: "cell-a", CellUID: "c1", Registered: true, Hosts: []computev1alpha1.CellHost{{Name: "h1", UID: "u1"}, {Name: "h2", UID: "u2"}}}, nil
 }
 
@@ -61,7 +61,7 @@ func validate(p *cellprincipal.Plugin, a admission.Attributes) error {
 func cell() *compute.ComputeCell {
 	c := &compute.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1", ResourceVersion: "5"},
 		Spec: compute.ComputeCellSpec{Lifecycle: compute.CellActive}}
-	c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Unix(100, 0)}
+	c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", RegisteredAt: metav1.Unix(100, 0)}
 	c.Status.Health = &compute.CellHealth{Sequence: 4, Hosts: compute.CellHostCounts{Total: 3}}
 	c.Status.Conditions = []metav1.Condition{
 		{Type: computev1alpha1.ConditionRegistered, Status: metav1.ConditionTrue},
@@ -79,17 +79,14 @@ func TestComputeCellStatus(t *testing.T) {
 		mut   func(*compute.ComputeCell)
 		admit bool
 	}{
-		{"register naming the caller", empty, func(c *compute.ComputeCell) {
-			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+		{"register", empty, func(c *compute.ComputeCell) {
+			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", RegisteredAt: metav1.Now()}
 		}, true},
-		{"register naming another principal", empty, func(c *compute.ComputeCell) {
-			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p2", RegisteredAt: metav1.Now()}
-		}, false},
 		{"register without an identity", empty, func(c *compute.ComputeCell) {
-			c.Status.Registration = &compute.CellRegistration{PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+			c.Status.Registration = &compute.CellRegistration{RegisteredAt: metav1.Now()}
 		}, false},
 		{"register with a health report before registration", empty, func(c *compute.ComputeCell) {
-			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1", RegisteredAt: metav1.Now()}
+			c.Status.Registration = &compute.CellRegistration{CellIdentityUID: "i1", RegisteredAt: metav1.Now()}
 			c.Status.Health = &compute.CellHealth{Sequence: 1}
 		}, false},
 		{"a condition before registration", empty, func(c *compute.ComputeCell) {
@@ -519,7 +516,7 @@ func TestManagedFields(t *testing.T) {
 }
 
 func TestClassificationAndOthers(t *testing.T) {
-	denied := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+	denied := plugin(func(context.Context, string, string) (centralcell.Scope, error) {
 		return centralcell.Scope{}, centralcell.ErrRevoked
 	})
 	old := instance()
@@ -531,13 +528,13 @@ func TestClassificationAndOthers(t *testing.T) {
 	if err := validate(denied, attrs(admin, "status", cur, old)); err != nil {
 		t.Fatalf("not a principal: %v", err)
 	}
-	failing := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+	failing := plugin(func(context.Context, string, string) (centralcell.Scope, error) {
 		return centralcell.Scope{}, errors.New("barrier timeout")
 	})
 	if err := validate(failing, attrs(cellA, "status", cur, old)); err == nil {
 		t.Fatal("a failed classification admits")
 	}
-	unregistered := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+	unregistered := plugin(func(context.Context, string, string) (centralcell.Scope, error) {
 		return centralcell.Scope{Cell: "cell-a", CellUID: "c1"}, nil
 	})
 	if err := validate(unregistered, attrs(cellA, "status", cur, old)); err == nil {
@@ -560,7 +557,7 @@ func TestClassificationAndOthers(t *testing.T) {
 // A replica whose classification has not synced refuses retryably (503 with
 // Retry-After), as the storage boundary does, never with a 403.
 func TestNotSyncedIsRetryable(t *testing.T) {
-	p := plugin(func(context.Context, string, types.UID) (centralcell.Scope, error) {
+	p := plugin(func(context.Context, string, string) (centralcell.Scope, error) {
 		return centralcell.Scope{}, centralcell.ErrNotSynced
 	})
 	old := instance()

@@ -71,7 +71,7 @@ func TestGroupOnlyIdentityIsAPrincipal(t *testing.T) {
 	// An embedded store without storage: a request passed through panics.
 	s := &Store{Store: &genericregistry.Store{DefaultQualifiedResource: schema.GroupResource{Resource: "machineinstances"}},
 		kind: kindInstance, resource: "machineinstances", b: b}
-	u := &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{"system:serviceaccounts:ectobase-cells"}}
+	u := &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{"ectobase:cells"}}
 	ctx := genericapirequest.WithUser(context.Background(), u)
 	if _, err := s.Get(ctx, "web", &metav1.GetOptions{}); !apierrors.IsForbidden(err) {
 		t.Errorf("get: %v", err)

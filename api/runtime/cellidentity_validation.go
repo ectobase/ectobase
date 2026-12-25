@@ -22,9 +22,8 @@ func (o *CellIdentity) Validate(_ context.Context) field.ErrorList {
 }
 
 // ValidateUpdate implements apiserver-kit's ValidateUpdater (update and
-// status update): the spec is immutable, a Registered identity never goes
-// back to Pending (a confirmed registration stays confirmed), and the
-// principal it was confirmed for, once recorded, never changes.
+// status update): the spec is immutable, and a Registered identity never goes
+// back to Pending (a confirmed registration stays confirmed).
 func (o *CellIdentity) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateCellIdentity(o)
 	prev, ok := old.(*CellIdentity)
@@ -36,9 +35,6 @@ func (o *CellIdentity) ValidateUpdate(_ context.Context, old kruntime.Object) fi
 	}
 	if prev.Status.Registration == CellRegistrationRegistered && o.Status.Registration != CellRegistrationRegistered {
 		errs = append(errs, field.Forbidden(field.NewPath("status", "registration"), "a Registered identity stays Registered"))
-	}
-	if prev.Status.PrincipalUID != "" && o.Status.PrincipalUID != prev.Status.PrincipalUID {
-		errs = append(errs, field.Forbidden(field.NewPath("status", "principalUID"), "the confirmed principal never changes"))
 	}
 	return errs
 }

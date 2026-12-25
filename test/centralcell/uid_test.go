@@ -18,10 +18,8 @@ import (
 
 // This spec does not see the UID the replica parsed: central serves no
 // whoami. It checks that kube-apiserver publishes the header and that a
-// replica accepts a request carrying it; the isolation specs prove the UID
-// reaches the authorizer (a principal with another UID is denied). The
-// probe is no cell principal (a ServiceAccount of ectobase-cells would be
-// one, of an unknown cell, and denied).
+// replica accepts a request carrying it; cmd/ectobase-apiserver's specs of the
+// providers' identities prove that the UID reaches the authorizer.
 var _ = Describe("the user UID header", func() {
 	It("is published for aggregated servers, and a replica accepts a request carrying it", func(ctx SpecContext) {
 		cs := kubernetes.NewForConfigOrDie(centralCfg)

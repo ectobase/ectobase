@@ -48,7 +48,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/admission"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
@@ -71,7 +70,7 @@ const MaxObjectBytes = 512 << 10
 
 // Classify is the fenced classification of a cell's principal
 // (centralcell.Index.Classify): decided after the barrier.
-type Classify func(ctx context.Context, cell string, uid types.UID) (centralcell.Scope, error)
+type Classify func(ctx context.Context, cell, user string) (centralcell.Scope, error)
 
 // Plugin is the admission plugin.
 type Plugin struct {
@@ -118,8 +117,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	if !ok {
 		return nil
 	}
-	uid := centralcell.UIDOf(a.GetUserInfo())
-	scope, err := p.classify(ctx, cell, uid)
+	scope, err := p.classify(ctx, cell, a.GetUserInfo().GetName())
 	if err != nil {
 		if errors.Is(err, centralcell.ErrNotSynced) {
 			return centralcell.Unavailable(err)
@@ -132,7 +130,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	if a.GetOperation() != admission.Update {
 		return admission.NewForbidden(a, fmt.Errorf("cell %s may only update its objects in central", cell))
 	}
-	err = p.update(scope, uid, a.GetSubresource(), a.GetObject(), a.GetOldObject())
+	err = p.update(scope, a.GetSubresource(), a.GetObject(), a.GetOldObject())
 	if err == nil {
 		err = size(a.GetObject(), a.GetOldObject())
 	}
@@ -142,7 +140,7 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	return nil
 }
 
-func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur, old runtime.Object) error {
+func (p *Plugin) update(scope centralcell.Scope, sub string, cur, old runtime.Object) error {
 	if _, ok := cur.(*compute.ComputeCell); !ok && !scope.Registered {
 		return errors.New("an unregistered cell writes only its ComputeCell's registration")
 	}
@@ -152,7 +150,7 @@ func (p *Plugin) update(scope centralcell.Scope, uid types.UID, sub string, cur,
 		if !ok || sub != "status" {
 			return errors.New("writes only its ComputeCell's status")
 		}
-		return cellStatus(uid, o, c)
+		return cellStatus(o, c)
 	case *runtimeapi.MachineInstance:
 		o, ok := old.(*runtimeapi.MachineInstance)
 		if !ok {
@@ -446,10 +444,10 @@ func hostAddresses(host string, addresses []string) error {
 }
 
 // cellStatus admits a write of the cell's own status: the registration,
-// set once by the principal it names (D-A12); then the health report, each
+// set once (D-A12); then the health report, each
 // the next of its sequence; the cell-owned conditions; its hosts; and its
 // capacity report (classes and network profiles).
-func cellStatus(uid types.UID, old, cur *compute.ComputeCell) error {
+func cellStatus(old, cur *compute.ComputeCell) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
 	}
@@ -465,13 +463,8 @@ func cellStatus(uid types.UID, old, cur *compute.ComputeCell) error {
 	want := old.DeepCopy()
 	if old.Status.Registration == nil {
 		// Registration scope (D-A5): the registration, nothing else.
-		if r := cur.Status.Registration; r != nil {
-			switch {
-			case r.PrincipalUID != uid:
-				return fmt.Errorf("the registration names principal %s, the caller is %s", r.PrincipalUID, uid)
-			case r.CellIdentityUID == "":
-				return errors.New("the registration names no cell identity")
-			}
+		if r := cur.Status.Registration; r != nil && r.CellIdentityUID == "" {
+			return errors.New("the registration names no cell identity")
 		}
 		want.Status.Registration = cur.Status.Registration
 		return same(want, cur, old, fieldallow.Path("status", "registration"))

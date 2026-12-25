@@ -11,7 +11,6 @@ let
     "ectobase-computelet"
     "ectobase-volumeprovider"
     "ectobase-networkprovider"
-    "ectobase-credential-agent"
   ];
   # Components that run as root: the computelet dials the providers' sockets,
   # which are root's (mode 0600).

@@ -46,10 +46,9 @@ subjects:
     namespace: {{ .Release.Namespace }}
 {{- /*
 The controller manager makes each cell's objects (plan A D-A4). It creates
-the cell's heartbeat Role (get, update, patch on its Lease) and token Role
-(create on its ServiceAccount's token) only because it holds those rights
-here itself: no escalate, no bind, nothing on ClusterRoleBindings. It can
-therefore mint any cell's token and renew any cell's heartbeat: it is a
+the cell's heartbeat Role (get, update, patch on its Lease) only because it
+holds those rights here itself: no escalate, no bind, nothing on
+ClusterRoleBindings. It can therefore renew any cell's heartbeat: it is a
 trusted central component.
 */}}
 ---
@@ -61,48 +60,28 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
 rules:
-  - apiGroups: [""]
-    resources: ["serviceaccounts"]
-    verbs: ["get", "list", "watch", "create", "delete"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings"]
     verbs: ["get", "list", "watch", "create", "update", "delete"]
-  - apiGroups: [""]
-    resources: ["serviceaccounts/token"]
-    verbs: ["create"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ .Release.Name }}-controller-manager
-  namespace: ectobase-cell-agents
-  labels:
-    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: ["serviceaccounts"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-{{- range list "ectobase-cells" "ectobase-cell-agents" }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ $.Release.Name }}-controller-manager
-  namespace: {{ . }}
+  name: {{ .Release.Name }}-controller-manager
+  namespace: ectobase-cells
   labels:
-    {{- include "ectobase.labels" (list $ "controller-manager") | nindent 4 }}
+    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ $.Release.Name }}-controller-manager
+  name: {{ .Release.Name }}-controller-manager
 subjects:
   - kind: ServiceAccount
-    name: {{ $.Release.Name }}-controller-manager
-    namespace: {{ $.Release.Namespace }}
-{{- end }}
+    name: {{ .Release.Name }}-controller-manager
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: apps/v1
 kind: Deployment

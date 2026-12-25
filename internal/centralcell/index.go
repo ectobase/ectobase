@@ -21,12 +21,11 @@ import (
 // answer them with 403, except ErrNotSynced (a retryable 503).
 var (
 	ErrNotSynced         = errors.New("the cells' authorization state has not synced")
-	ErrNoUID             = errors.New("the request carries no user UID: kube-apiserver must forward it (--requestheader-uid-headers=X-Remote-Uid)")
 	ErrUnknownCell       = errors.New("no ComputeCell of this name exists")
 	ErrRevoked           = errors.New("the cell is revoked (spec.revoked)")
 	ErrRetired           = errors.New("the cell is Retired and empty")
-	ErrPrincipalMismatch = errors.New("the principal is not the one the cell registered (status.registration.principalUID)")
-	ErrNoCell            = errors.New("the identity carries the cells' group but is no ServiceAccount of the cells' namespace")
+	ErrPrincipalMismatch = errors.New("the certificate is of an earlier cell of this name or has an earlier number (spec.credentialGeneration): the cell has to join again")
+	ErrNoCell            = errors.New("the identity is in the cells' group but its name is no cell's")
 )
 
 // Scope is what a cell's principal may reach: its cell, and with a
@@ -69,18 +68,18 @@ func NewStaticIndex(synced bool, cells []*computev1alpha1.ComputeCell) *Index {
 	return NewIndex(func() bool { return synced }, cs, func(context.Context) (uint64, error) { return 0, nil })
 }
 
-// Classify is the §3.4 table on state at least as new as the request: it
+// Classify is the §3.4 table for the principal of cell with the name user, on state at least as new as the request: it
 // first passes the fence's barrier (a lagging replica answers a retryable
 // 503, never a stale decision).
-func (x *Index) Classify(ctx context.Context, name string, uid types.UID) (Scope, error) {
-	s, _, err := x.ClassifyAt(ctx, name, uid)
+func (x *Index) Classify(ctx context.Context, cell, user string) (Scope, error) {
+	s, _, err := x.ClassifyAt(ctx, cell, user)
 	return s, err
 }
 
 // ClassifyAt is Classify, and the revision the barrier waited for: state
 // at or before it is in the decision, and a revocation after it is the
 // fence's to apply (a watch started there ends on it).
-func (x *Index) ClassifyAt(ctx context.Context, name string, uid types.UID) (Scope, uint64, error) {
+func (x *Index) ClassifyAt(ctx context.Context, cell, user string) (Scope, uint64, error) {
 	if !x.synced() {
 		return Scope{}, 0, ErrNotSynced
 	}
@@ -88,7 +87,7 @@ func (x *Index) ClassifyAt(ctx context.Context, name string, uid types.UID) (Sco
 	if err != nil {
 		return Scope{}, 0, err
 	}
-	s, err := x.classify(name, uid)
+	s, err := x.classify(cell, user)
 	return s, rv, err
 }
 
@@ -96,38 +95,30 @@ func (x *Index) ClassifyAt(ctx context.Context, name string, uid types.UID) (Sco
 // decision, which only ever denies earlier than the boundary would; every
 // object a principal reads or writes is decided again by the boundary
 // through Classify.
-func (x *Index) Peek(name string, uid types.UID) (Scope, error) {
+func (x *Index) Peek(cell, user string) (Scope, error) {
 	if !x.synced() {
 		return Scope{}, ErrNotSynced
 	}
-	return x.classify(name, uid)
+	return x.classify(cell, user)
 }
 
 // classify is the table, the first failing row deciding.
-func (x *Index) classify(name string, uid types.UID) (Scope, error) {
+func (x *Index) classify(name, user string) (Scope, error) {
 	if name == "" {
 		return Scope{}, ErrNoCell
-	}
-	if uid == "" {
-		return Scope{}, ErrNoUID
 	}
 	cell := x.cells.Get(name)
 	switch {
 	case cell == nil:
 		return Scope{}, ErrUnknownCell
+	case user != computev1alpha1.CellUserName(cell):
+		return Scope{}, ErrPrincipalMismatch
 	case cell.Spec.Revoked:
 		return Scope{}, ErrRevoked
 	case retiredAndEmpty(cell):
 		return Scope{}, ErrRetired
 	}
-	s := Scope{Cell: name, CellUID: cell.UID, Hosts: cell.Status.Hosts}
-	if reg := cell.Status.Registration; reg != nil {
-		if reg.PrincipalUID != uid {
-			return Scope{}, ErrPrincipalMismatch
-		}
-		s.Registered = true
-	}
-	return s, nil
+	return Scope{Cell: name, CellUID: cell.UID, Hosts: cell.Status.Hosts, Registered: cell.Status.Registration != nil}, nil
 }
 
 // fenceReadyz is the readyz check of the central fence: not synced, behind

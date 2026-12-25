@@ -33,7 +33,7 @@ var (
 	evpn       = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:evpn", UID: "sa-evpn"}
 	bridge     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-providers:bridge", UID: "sa-bridge"}
 	groupOnly  = &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{providerprincipal.PrincipalGroup}}
-	broker     = &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
+	broker     = &user.DefaultInfo{Name: "ectobase:cell:cell-a:c1:0"}
 	admin      = &user.DefaultInfo{Name: "kubernetes-admin", Groups: []string{"system:masters"}}
 	// manager is central's controllers: RBAC lets them update Fences, and gives
 	// them no verb of an operator's. Every other user of these tests has them.

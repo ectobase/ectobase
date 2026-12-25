@@ -25,6 +25,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
@@ -253,8 +254,6 @@ func Report(hosts []runtimev1alpha1.Host, leases map[string]*coordinationv1.Leas
 		Incarnations:            incarnations,
 		SchedulingReady:         schedulingReady(ctl, configured, c),
 		RecoveryControllerReady: recoveryControllerReady(ctl),
-		// The reporter sets it from the credential agent's status.
-		Credential: CredentialCondition(nil, now),
 	}
 	eh := metav1.Condition{Type: computev1alpha1.ConditionExecutionHealthy}
 	switch {
@@ -357,10 +356,9 @@ type HealthReporter struct {
 	// cannot be read otherwise, nothing is reported.
 	Config  func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 	Cadence Cadence
-	// CredentialToken is the broker's central token file, which the
-	// credential agent keeps and writes its status beside; empty: none
-	// (CredentialRenewal Unknown).
-	CredentialToken string
+	// Credential is the status of the broker's certificate for central; nil:
+	// CredentialRenewal is not reported.
+	Credential func() celljoin.Status
 	// Registered reports whether the registration is confirmed now.
 	Registered func() bool
 	// Refusals are the copies whose delivery the cell refuses (Reconciler),
@@ -493,13 +491,12 @@ func (r *HealthReporter) observe(ctx context.Context, configured bool) (HealthRe
 		records[allocations.Items[i].Name] = &allocations.Items[i]
 	}
 	rep := Report(hosts.Items, byName, records, live, now, configured, observed, ctl)
-	st, err := ReadCredentialStatus(r.CredentialToken)
-	if err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "reading the credential agent's status")
+	if r.Credential != nil {
+		st := r.Credential()
+		rep.Credential = CredentialCondition(st, now)
+		observeCredential(st, rep.Credential)
 	}
-	rep.Credential = CredentialCondition(st, now)
 	rep.Delivery = r.Refusals.Condition()
-	observeCredential(st, rep.Credential)
 	return rep, nil
 }
 

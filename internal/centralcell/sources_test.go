@@ -18,7 +18,7 @@ import (
 func TestCellRevocations(t *testing.T) {
 	base := func() *computev1alpha1.ComputeCell {
 		c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
-		c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}
+		c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i1"}
 		return c
 	}
 	src := centralcell.NewCellSource()
@@ -35,7 +35,7 @@ func TestCellRevocations(t *testing.T) {
 		}, false},
 		{"a label", func(c *computev1alpha1.ComputeCell) { c.Labels = map[string]string{"a": "b"} }, false},
 		{"registration replaced", func(c *computev1alpha1.ComputeCell) { c.Status.Registration.CellIdentityUID = "i2" }, true},
-		{"principal UID", func(c *computev1alpha1.ComputeCell) { c.Status.Registration.PrincipalUID = "p2" }, true},
+		{"the certificate's number", func(c *computev1alpha1.ComputeCell) { c.Spec.CredentialGeneration = 1 }, true},
 		{"registration reset", func(c *computev1alpha1.ComputeCell) { c.Status.Registration = nil }, true},
 		{"revoked", func(c *computev1alpha1.ComputeCell) { c.Spec.Revoked = true }, true},
 		{"lifecycle", func(c *computev1alpha1.ComputeCell) { c.Spec.Lifecycle = computev1alpha1.CellCordoned }, true},
@@ -93,12 +93,12 @@ func TestCellSourceTakesInternalObjects(t *testing.T) {
 	}
 	in := &compute.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1", ResourceVersion: "5"},
 		Spec:   compute.ComputeCellSpec{Lifecycle: compute.CellActive},
-		Status: compute.ComputeCellStatus{Registration: &compute.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}}}
+		Status: compute.ComputeCellStatus{Registration: &compute.CellRegistration{CellIdentityUID: "i1"}}}
 	revs, err := src.Apply(watch.Event{Type: watch.Modified, Object: in})
 	if err != nil || !sameSubjects(revs, "cell-a") {
 		t.Fatalf("revs %v, err %v", revs, err)
 	}
-	if c := src.Get("cell-a"); c.Status.Registration == nil || c.Status.Registration.PrincipalUID != "p1" {
+	if c := src.Get("cell-a"); c.Status.Registration == nil || c.Status.Registration.CellIdentityUID != "i1" {
 		t.Fatalf("got %+v", c)
 	}
 }

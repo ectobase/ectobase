@@ -150,7 +150,7 @@ func startPool(scheme *runtime.Scheme) *rest.Config {
 // and its brokers run no registration loop: the specs here are about
 // delivery and reflection, which central scopes to a registered cell.
 func registeredPrincipal(ctx context.Context, cell string) *rest.Config {
-	cfg, _ := testenv.CellPrincipal(ctx, cell)
+	cfg := testenv.CellPrincipal(ctx, cell)
 	cc := &computev1alpha1.ComputeCell{}
 	Expect(central.Get(ctx, client.ObjectKey{Name: cell}, cc)).To(Succeed())
 	testenv.RegisterCell(ctx, central, cc, "identity-"+cell)

@@ -7,7 +7,7 @@ import (
 	"context"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,10 +18,10 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 )
 
-// ensure puts drifted objects back: a Role's rules by update, a binding
-// that names another role by replacement (roleRef is immutable), and any
-// object of an earlier cell of the same name (another cell UID) by
-// replacement, the principal's ServiceAccount especially.
+// ensure puts drifted objects back: a Role's rules and a binding's subject by
+// update, a binding that names another role by replacement (roleRef is
+// immutable), and any object of an earlier cell of the same name (another cell
+// UID) by replacement, the Lease especially.
 func TestEnsureRestoresDrift(t *testing.T) {
 	ctx := context.Background()
 	s := runtime.NewScheme()
@@ -38,16 +38,16 @@ func TestEnsureRestoresDrift(t *testing.T) {
 				o.Rules[0].Verbs = []string{"*"} // drifted rules
 			}
 		case *rbacv1.RoleBinding:
-			if o.Name == TokenRoleName("cell-a") {
+			if o.Name == HeartbeatRoleName("cell-a") {
 				o.RoleRef.Name = "another-role" // drifted roleRef
 			}
 		}
 		seed = append(seed, o)
 	}
-	// The principal of an earlier cell of the same name survived.
+	// The Lease of an earlier cell of the same name survived.
 	for i, o := range Objects(earlier) {
-		if sa, ok := o.(*corev1.ServiceAccount); ok && sa.Namespace == computev1alpha1.CellNamespace {
-			seed[i] = sa
+		if lease, ok := o.(*coordinationv1.Lease); ok {
+			seed[i] = lease
 		}
 	}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(seed...).Build()
@@ -60,17 +60,26 @@ func TestEnsureRestoresDrift(t *testing.T) {
 		t.Fatalf("heartbeat role %+v, %v", role.Rules, err)
 	}
 	rb := &rbacv1.RoleBinding{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: TokenRoleName("cell-a")}, rb); err != nil ||
-		rb.RoleRef.Name != TokenRoleName("cell-a") {
-		t.Fatalf("token binding %+v, %v", rb.RoleRef, err)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: HeartbeatRoleName("cell-a")}, rb); err != nil ||
+		rb.RoleRef.Name != HeartbeatRoleName("cell-a") {
+		t.Fatalf("heartbeat binding %+v, %v", rb.RoleRef, err)
 	}
-	sa := &corev1.ServiceAccount{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: "cell-a"}, sa); err != nil ||
-		sa.Labels[LabelCellUID] != "c2" || sa.OwnerReferences[0].UID != "c2" {
-		t.Fatalf("principal %+v, %v", sa.ObjectMeta, err)
+	lease := &coordinationv1.Lease{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName("cell-a")}, lease); err != nil ||
+		lease.Labels[LabelCellUID] != "c2" || lease.OwnerReferences[0].UID != "c2" {
+		t.Fatalf("lease %+v, %v", lease.ObjectMeta, err)
 	}
-	// A second pass finds everything in place.
+	// A new number: the earlier certificate renews nothing any more, and the
+	// Lease stays.
+	cc.Spec.CredentialGeneration++
 	if err := ensure(ctx, c, Objects(cc)); err != nil {
 		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(rb), rb); err != nil || len(rb.Subjects) != 1 || rb.Subjects[0].Name != "ectobase:cell:cell-a:c2:1" {
+		t.Fatalf("heartbeat binding %+v, %v", rb.Subjects, err)
+	}
+	uid := lease.UID
+	if err := c.Get(ctx, client.ObjectKeyFromObject(lease), lease); err != nil || lease.UID != uid {
+		t.Fatalf("lease %+v, %v", lease.ObjectMeta, err)
 	}
 }

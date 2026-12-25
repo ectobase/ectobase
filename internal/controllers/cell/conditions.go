@@ -6,16 +6,14 @@ package cell
 import (
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 )
 
 // Registered is the cell's Registered condition (spec §3.5, §4), the first
-// failing check deciding: revoked; a registration recorded; and the
-// principal sa (nil when gone) still the one that registered.
-func Registered(cell *computev1alpha1.ComputeCell, sa *corev1.ServiceAccount) metav1.Condition {
+// failing check deciding: revoked; and a registration recorded.
+func Registered(cell *computev1alpha1.ComputeCell) metav1.Condition {
 	c := metav1.Condition{Type: computev1alpha1.ConditionRegistered, Status: metav1.ConditionFalse, ObservedGeneration: cell.Generation}
 	reg := cell.Status.Registration
 	switch {
@@ -23,13 +21,9 @@ func Registered(cell *computev1alpha1.ComputeCell, sa *corev1.ServiceAccount) me
 		c.Reason, c.Message = computev1alpha1.ReasonRevoked, "the cell is revoked (spec.revoked)"
 	case reg == nil:
 		c.Reason, c.Message = computev1alpha1.ReasonNotRegistered, "no broker registered the cell yet"
-	case sa == nil:
-		c.Reason, c.Message = computev1alpha1.ReasonPrincipalMismatch, fmt.Sprintf("the principal ServiceAccount %s/%s does not exist", computev1alpha1.CellNamespace, cell.Name)
-	case sa.UID != reg.PrincipalUID:
-		c.Reason, c.Message = computev1alpha1.ReasonPrincipalMismatch, fmt.Sprintf("the principal ServiceAccount is %s, the registration names %s", sa.UID, reg.PrincipalUID)
 	default:
 		c.Status, c.Reason = metav1.ConditionTrue, computev1alpha1.ReasonRegistered
-		c.Message = fmt.Sprintf("registered by cell identity %s, principal %s", reg.CellIdentityUID, reg.PrincipalUID)
+		c.Message = fmt.Sprintf("registered by cell identity %s", reg.CellIdentityUID)
 	}
 	return c
 }

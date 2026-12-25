@@ -39,7 +39,7 @@ func authorize(x *Index, a authorizer.Attributes) (authorizer.Decision, string, 
 	if strings.HasPrefix(a.GetVerb(), "impersonate") {
 		return authorizer.DecisionDeny, fmt.Sprintf("cell %s may not impersonate", cell), nil
 	}
-	s, err := x.Peek(cell, UIDOf(a.GetUser()))
+	s, err := x.Peek(cell, a.GetUser().GetName())
 	if err != nil {
 		return authorizer.DecisionDeny, fmt.Sprintf("cell %s: %v", cell, err), nil
 	}

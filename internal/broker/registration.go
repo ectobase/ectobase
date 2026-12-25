@@ -11,12 +11,9 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,30 +22,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
-
-// PrincipalName is the user name cell's principal authenticates as with
-// central (spec §3.2).
-func PrincipalName(cell string) string {
-	return "system:serviceaccount:" + computev1alpha1.CellNamespace + ":" + cell
-}
-
-// Principal returns the UID of the principal cs authenticates as with
-// central's kube-apiserver (a SelfSubjectReview), which must be cell's
-// (PrincipalName); otherwise an error names the identity found.
-func Principal(ctx context.Context, cs kubernetes.Interface, cell string) (types.UID, error) {
-	r, err := cs.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
-	if err != nil {
-		return "", fmt.Errorf("asking central who this cell is: %w", err)
-	}
-	u := r.Status.UserInfo
-	switch {
-	case u.Username != PrincipalName(cell):
-		return "", fmt.Errorf("central authenticates this broker as %q, not as cell %s's principal %q", u.Username, cell, PrincipalName(cell))
-	case u.UID == "":
-		return "", fmt.Errorf("central authenticates %q without a UID: the principal is bound to its UID", u.Username)
-	}
-	return types.UID(u.UID), nil
-}
 
 // RegistrationState is how far the broker's registration with central is
 // confirmed (spec §3.5).
@@ -75,9 +48,9 @@ func (s RegistrationState) String() string {
 }
 
 var (
-	// ErrIdentityConflict: central records another identity, principal,
-	// ComputeCell or endpoint than this cell's. Synchronization stops; an
-	// operator resolves it.
+	// ErrIdentityConflict: central records another identity, ComputeCell or
+	// endpoint than this cell's. Synchronization stops; an operator resolves
+	// it.
 	ErrIdentityConflict = errors.New("identity conflict: this cell's identity is not the one central records")
 	// ErrRegistrationBlocked: central records a registration and this cell
 	// has no identity: no automatic adoption.
@@ -94,9 +67,9 @@ var registrationConflicts = prometheus.NewCounter(prometheus.CounterOpts{
 func init() { metrics.Registry.MustRegister(registrationConflicts) }
 
 // DefaultDenialGrace is how long a confirmed cell takes central's 401s and
-// 403s, from a principal whose UID is the one it was confirmed for, for a
-// moment's (RegisteredUnconfirmed): several times central's fence lag bound
-// (10 s) plus a central restart's sync. Past it the cell is Unregistered.
+// 403s for a moment's (RegisteredUnconfirmed): several times central's fence
+// lag bound (10 s) plus a central restart's sync. Past it the cell is
+// Unregistered.
 const DefaultDenialGrace = time.Minute
 
 // Registration is the broker's registration state machine (spec §3.5). It
@@ -112,8 +85,6 @@ type Registration struct {
 	// Endpoint is the central endpoint the broker is configured with
 	// (CentralEndpointOf): the configured CA bundle's trust anchors.
 	Endpoint runtimev1alpha1.CentralEndpoint
-	// Principal returns the principal's UID (SelfSubjectReview).
-	Principal func(ctx context.Context) (types.UID, error)
 	// DenialGrace bounds how long central's 401s and 403s count as a
 	// moment's once confirmed; zero means DefaultDenialGrace.
 	DenialGrace time.Duration
@@ -167,7 +138,7 @@ func (r *Registration) ensure(ctx context.Context, local *runtimev1alpha1.CellId
 			return Unregistered, fmt.Errorf("reading ComputeCell %s: %w", r.Cell, err)
 		}
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-			return r.denied(ctx, local, err)
+			return r.denied(err)
 		}
 		// §3.5: central's ectobase API is unreachable; the heartbeat only.
 		return RegisteredUnconfirmed, fmt.Errorf("central's ectobase API is unreachable, the heartbeat goes on: %w", err)
@@ -176,16 +147,6 @@ func (r *Registration) ensure(ctx context.Context, local *runtimev1alpha1.CellId
 	if local != nil && (local.Spec.ComputeCellRef.Name != cc.Name || local.Spec.ComputeCellRef.UID != cc.UID) {
 		return Unregistered, fmt.Errorf("%w: the cell was created for ComputeCell %s (UID %s), central has %s (UID %s)", ErrIdentityConflict,
 			local.Spec.ComputeCellRef.Name, local.Spec.ComputeCellRef.UID, cc.Name, cc.UID)
-	}
-	principal, err := r.Principal(ctx)
-	if err != nil {
-		if confirmed(local) {
-			return RegisteredUnconfirmed, err
-		}
-		return Unregistered, err
-	}
-	if local != nil && local.Status.PrincipalUID != "" && local.Status.PrincipalUID != principal {
-		return Unregistered, fmt.Errorf("%w: the cell was confirmed as principal %s, it authenticates as %s", ErrIdentityConflict, local.Status.PrincipalUID, principal)
 	}
 	reg := cc.Status.Registration
 	switch {
@@ -199,6 +160,7 @@ func (r *Registration) ensure(ctx context.Context, local *runtimev1alpha1.CellId
 		return Unregistered, fmt.Errorf("%w: central records no registration for this confirmed cell (reset or lost); to register it again, delete its CellIdentity and restart the broker",
 			ErrIdentityConflict)
 	case local == nil:
+		var err error
 		if local, err = r.createLocal(ctx, cc); err != nil {
 			return Unregistered, err
 		}
@@ -207,15 +169,14 @@ func (r *Registration) ensure(ctx context.Context, local *runtimev1alpha1.CellId
 		// The compare-and-swap: the update carries the resourceVersion
 		// read above, and central admits a registration only while none
 		// is stored (D-A12).
-		cc.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: local.UID, PrincipalUID: principal, RegisteredAt: metav1.NewTime(r.now())}
+		cc.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: local.UID, RegisteredAt: metav1.NewTime(r.now())}
 		if err := r.Central.Status().Update(ctx, cc); err != nil {
 			return Unregistered, fmt.Errorf("registering with central: %w", err) // a conflict: the next pass re-reads
 		}
-	case reg.CellIdentityUID != local.UID || reg.PrincipalUID != principal:
-		return Unregistered, fmt.Errorf("%w: central records identity %s and principal %s, this cell is %s as %s",
-			ErrIdentityConflict, reg.CellIdentityUID, reg.PrincipalUID, local.UID, principal)
+	case reg.CellIdentityUID != local.UID:
+		return Unregistered, fmt.Errorf("%w: central records identity %s, this cell is %s", ErrIdentityConflict, reg.CellIdentityUID, local.UID)
 	}
-	return Registered, r.confirmLocal(ctx, local, principal)
+	return Registered, r.confirmLocal(ctx, local)
 }
 
 // checkEndpoint compares the configured endpoint with the one local was
@@ -233,20 +194,14 @@ func (r *Registration) checkEndpoint(local *runtimev1alpha1.CellIdentity) error 
 	return nil
 }
 
-// denied handles central's 401 or 403 to a confirmed cell. The principal
-// central sees is asked for (SelfSubjectReview, central's kube-apiserver):
-// another UID than the one the cell was confirmed for is a conflict.
-// Otherwise the denial is a moment's (central's authorizer decides on its
-// fenced state without the barrier, so right after a lifecycle change or
-// a central restart it can deny where the storage boundary would answer
-// 503) for DenialGrace from the first of a run of denials: the heartbeat
-// goes on. Past it the cell is Unregistered: the principal is revoked or
-// its credential no longer works, and the error says which.
-func (r *Registration) denied(ctx context.Context, local *runtimev1alpha1.CellIdentity, cause error) (RegistrationState, error) {
-	if p, err := r.Principal(ctx); err == nil && local.Status.PrincipalUID != "" && p != local.Status.PrincipalUID {
-		return Unregistered, fmt.Errorf("%w: central denies this cell (%v), and it authenticates as principal %s, not as %s it was confirmed for",
-			ErrIdentityConflict, cause, p, local.Status.PrincipalUID)
-	}
+// denied handles central's 401 or 403 to a confirmed cell: a moment's
+// (central's authorizer decides on its fenced state without the barrier, so
+// right after a lifecycle change or a central restart it can deny where the
+// storage boundary would answer 503) for DenialGrace from the first of a run
+// of denials: the heartbeat goes on. Past it the cell is Unregistered: it is
+// revoked, or its certificate counts no longer, and central's error says
+// which.
+func (r *Registration) denied(cause error) (RegistrationState, error) {
 	now := r.now()
 	if r.deniedSince.IsZero() {
 		r.deniedSince = now
@@ -296,28 +251,25 @@ func (r *Registration) createLocal(ctx context.Context, cc *computev1alpha1.Comp
 }
 
 // confirmLocal records central's confirmation on the local identity:
-// Registered, the principal it was confirmed for (once), and the
-// configured CA bundle's trust anchors as the pinned set. This roll
+// Registered, and the configured CA bundle's trust anchors as the pinned
+// set. This roll
 // forward happens only here: the bundle shares an anchor with the pinned
 // set (checkEndpoint), and a connection verified with it has just
 // confirmed the registered ComputeCell, so anchors are added and the ones
 // the bundle no longer has are pruned. It clears a conflict it recorded.
-func (r *Registration) confirmLocal(ctx context.Context, local *runtimev1alpha1.CellIdentity, principal types.UID) error {
+func (r *Registration) confirmLocal(ctx context.Context, local *runtimev1alpha1.CellIdentity) error {
 	changed := false
 	if !confirmed(local) {
 		local.Status.Registration = runtimev1alpha1.CellRegistrationRegistered
 		local.Status.ConfirmedAt = ptr.To(metav1.NewTime(r.now()))
 		changed = true
 	}
-	if local.Status.PrincipalUID == "" {
-		local.Status.PrincipalUID, changed = principal, true
-	}
 	if !slices.Equal(local.Status.TrustAnchors, r.Endpoint.TrustAnchors) {
 		local.Status.TrustAnchors, changed = slices.Clone(r.Endpoint.TrustAnchors), true
 	}
 	if c := meta.FindStatusCondition(local.Status.Conditions, runtimev1alpha1.ConditionIdentityConflict); c == nil || c.Status != metav1.ConditionFalse {
 		meta.SetStatusCondition(&local.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionIdentityConflict, Status: metav1.ConditionFalse,
-			Reason: runtimev1alpha1.ReasonRegistered, Message: "central records this cell's identity and principal", ObservedGeneration: local.Generation})
+			Reason: runtimev1alpha1.ReasonRegistered, Message: "central records this cell's identity", ObservedGeneration: local.Generation})
 		changed = true
 	}
 	if !changed {

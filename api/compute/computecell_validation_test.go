@@ -62,10 +62,10 @@ func TestComputeCellValidation(t *testing.T) {
 	reg := ok()
 	reg.Status.Registration = &CellRegistration{CellIdentityUID: "x"}
 	if errs := reg.Validate(context.Background()); len(errs) == 0 {
-		t.Error("a registration names both UIDs and its time")
+		t.Error("a registration names the CellIdentity and its time")
 	}
 	full := ok()
-	full.Status.Registration = &CellRegistration{CellIdentityUID: "x", PrincipalUID: "p", RegisteredAt: metav1.Now()}
+	full.Status.Registration = &CellRegistration{CellIdentityUID: "x", RegisteredAt: metav1.Now()}
 	if errs := full.Validate(context.Background()); len(errs) > 0 {
 		t.Errorf("a full registration: %v", errs)
 	}
@@ -127,8 +127,7 @@ func TestRetiredReturnsToDrainingWhileNotEmpty(t *testing.T) {
 	}
 }
 
-// "default" is no cell name: the ServiceAccount default of the cells'
-// namespace, which every namespace has, must never be a cell's principal.
+// "default" is no cell name (ReservedCellNames).
 func TestDefaultIsNoCellName(t *testing.T) {
 	c := &ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: ComputeCellSpec{Lifecycle: CellActive}}
 	if errs := c.Validate(context.Background()); len(errs) == 0 {

@@ -41,7 +41,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 	const pool, plugin = "cc-pool", "cc-net"
 
 	BeforeAll(func(ctx SpecContext) {
-		for _, n := range []string{computev1alpha1.CellAgentNamespace, runtimev1alpha1.ProviderNamespace, runtimev1alpha1.DefaultProviderLeaseNamespace} {
+		for _, n := range []string{runtimev1alpha1.ProviderNamespace, runtimev1alpha1.DefaultProviderLeaseNamespace} {
 			err := central.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n}})
 			Expect(client.IgnoreAlreadyExists(err)).To(Succeed())
 		}
@@ -73,10 +73,10 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		createCell(ctx, s.name, hostRange)
 		cc := &computev1alpha1.ComputeCell{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: s.name}, cc)).To(Succeed())
-		for _, obj := range cell.Objects(cc) { // its principal's right to renew its Lease
+		for _, obj := range cell.Objects(cc) { // its right to renew its Lease
 			Expect(central.Create(ctx, obj)).To(Succeed())
 		}
-		s.cfg, _ = testenv.CellPrincipal(ctx, s.name)
+		s.cfg = testenv.CellPrincipal(ctx, s.name)
 		s.local = clientFor(s.cell.AdminConfig())
 		s.runs = testenv.StartCellDelegates(ctx, s.cell)
 		DeferCleanup(testenv.StartCellControllers(s.cell, testenv.CellScheme()))

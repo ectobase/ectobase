@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,14 +24,13 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/client-go/clientset/versioned"
-	"github.com/ectobase/ectobase/internal/centralcell"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("central isolation of cell principals", func() {
+var _ = Describe("central isolation of cells", func() {
 	It("keeps a cell's principal to its own assignments", func(ctx SpecContext) {
 		a, b := newCell(ctx, "a"), newCell(ctx, "b")
 		instA, instB := placed(ctx, a, uniq("web-a")), placed(ctx, b, uniq("web-b"))
@@ -74,10 +74,10 @@ var _ = Describe("central isolation of cell principals", func() {
 		Expect(cells.Items).To(HaveLen(1))
 
 		By("no impersonation, no deletion, no creation")
-		imp := rest.CopyConfig(a.Cfg)
-		imp.Impersonate = rest.ImpersonationConfig{UserName: b.User(), UID: string(b.UID)}
-		err = clientFor(imp).Get(ctx, client.ObjectKey{Name: b.Name}, &computev1alpha1.ComputeCell{})
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "impersonating another cell: %v", err)
+		review, err := kubernetes.NewForConfigOrDie(a.Cfg).AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "users", Name: b.User}}}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(review.Status.Allowed).To(BeFalse(), "impersonating another cell")
 		Expect(apierrors.IsForbidden(a.C.Delete(ctx, gA))).To(BeTrue())
 		fresh := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: uniq("new")}, Spec: gA.Spec}
 		Expect(apierrors.IsForbidden(a.C.Create(ctx, fresh))).To(BeTrue())
@@ -86,7 +86,7 @@ var _ = Describe("central isolation of cell principals", func() {
 	It("lets Kubernetes RBAC refuse another cell's heartbeat Lease", func(ctx SpecContext) {
 		a, b := newCell(ctx, "a"), newCell(ctx, "b")
 		// The CellReconciler's per-cell objects (plan A D-A4), made by hand:
-		// each cell's Lease and a Role on it alone, bound to its principal.
+		// each cell's Lease and a Role on it alone, bound to its user name.
 		for _, f := range []*cellFixture{a, b} {
 			lease := "cell-" + f.Name
 			Expect(central.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-cells", Name: lease}})).To(Succeed())
@@ -94,7 +94,7 @@ var _ = Describe("central isolation of cell principals", func() {
 				Rules: []rbacv1.PolicyRule{{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{lease}, Verbs: []string{"get", "update", "patch"}}}})).To(Succeed())
 			Expect(central.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-cells", Name: lease + "-heartbeat"},
 				RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: lease + "-heartbeat"},
-				Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: "ectobase-cells", Name: f.Name}}})).To(Succeed())
+				Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: f.User}}})).To(Succeed())
 		}
 		leases := kubernetes.NewForConfigOrDie(a.Cfg).CoordinationV1().Leases("ectobase-cells")
 		Eventually(func() error {
@@ -112,13 +112,12 @@ var _ = Describe("central isolation of cell principals", func() {
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "every Lease: %v", err)
 	})
 
-	It("denies a principal whose cell is unknown or revoked, and serves a recreated cell nothing of the earlier one", func(ctx SpecContext) {
+	It("denies a cell that is unknown or revoked, and serves a recreated cell nothing of the earlier one", func(ctx SpecContext) {
 		get := func(f *cellFixture) error {
 			return f.C.Get(ctx, client.ObjectKey{Name: f.Name}, &computev1alpha1.ComputeCell{})
 		}
-		By("unknown: a ServiceAccount of the cells' namespace no cell is named after")
-		cfg, _ := testenv.CellPrincipal(ctx, uniq("nobody"))
-		_, err := versioned.NewForConfigOrDie(cfg).ComputeV1alpha1().ComputeCells().Get(ctx, "nobody", metav1.GetOptions{})
+		By("unknown: a name of no ComputeCell")
+		_, err := versioned.NewForConfigOrDie(testenv.AsCell("ectobase:cell:nobody:u1:0")).ComputeV1alpha1().ComputeCells().Get(ctx, "nobody", metav1.GetOptions{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "unknown: %v", err)
 
 		By("revoked")
@@ -137,8 +136,11 @@ var _ = Describe("central isolation of cell principals", func() {
 			Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 		Expect(central.Create(ctx, again)).To(Succeed())
 		Expect(again.UID).NotTo(Equal(c.CellUID))
-		register(ctx, c.Name, c.UID, "id-again")
-		Eventually(get).WithArguments(c).Should(Succeed(), "the recreated cell is its principal's")
+		register(ctx, c.Name, "id-again")
+		Expect(apierrors.IsForbidden(get(c))).To(BeTrue(), "the earlier cell's certificate")
+		c.Cfg = testenv.CellPrincipal(ctx, c.Name)
+		c.C = clientFor(c.Cfg)
+		Expect(get(c)).To(Succeed(), "the recreated cell's certificate")
 		err = c.C.Get(ctx, client.ObjectKeyFromObject(oldInst), &runtimev1alpha1.MachineInstance{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the earlier cell's instance: %v", err)
 		err = c.C.Get(ctx, client.ObjectKeyFromObject(oldGrant), &runtimev1alpha1.VolumeAttachment{})
@@ -154,18 +156,16 @@ var _ = Describe("central isolation of cell principals", func() {
 		err = c.C.Status().Update(ctx, stale)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a write of the earlier cell's instance: %v", err)
 
-		By("another principal: its ServiceAccount recreated (another UID)")
-		p := newCell(ctx, "principal")
-		cs := kubernetes.NewForConfigOrDie(testenv.CentralConfig())
-		Expect(cs.CoreV1().ServiceAccounts("ectobase-cells").Delete(ctx, p.Name, metav1.DeleteOptions{})).To(Succeed())
-		cfg, uid := testenv.CellPrincipal(ctx, p.Name)
-		Expect(uid).NotTo(Equal(p.UID))
-		err = clientFor(cfg).Get(ctx, client.ObjectKey{Name: p.Name}, &computev1alpha1.ComputeCell{})
-		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "a recreated ServiceAccount: %v", err)
-		By("…which may not register over the stored registration")
+		By("a raised number: the earlier certificate counts no more, the next one does, and the registration stays")
+		p := newCell(ctx, "renumbered")
+		renumber(ctx, p.Name)
+		Expect(apierrors.IsForbidden(get(p))).To(BeTrue(), "the earlier certificate")
+		cfg := testenv.CellPrincipal(ctx, p.Name)
+		Expect(clientFor(cfg).Get(ctx, client.ObjectKey{Name: p.Name}, &computev1alpha1.ComputeCell{})).To(Succeed())
+		By("…which may not register another cell over it")
 		cell := &computev1alpha1.ComputeCell{}
 		Expect(central.Get(ctx, client.ObjectKey{Name: p.Name}, cell)).To(Succeed())
-		cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "id-new", PrincipalUID: uid, RegisteredAt: metav1.Now()}
+		cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "id-new", RegisteredAt: metav1.Now()}
 		Expect(apierrors.IsForbidden(clientFor(cfg).Status().Update(ctx, cell))).To(BeTrue())
 
 		By("Retired and empty, but not while it still holds objects")
@@ -357,11 +357,11 @@ var _ = Describe("central isolation of cell principals", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the new instance's cell does not: %v", err)
 	})
 
-	It("denies an identity that carries the cells' group but is no cell's principal", func(ctx SpecContext) {
+	It("denies an identity that carries the cells' group but is no cell", func(ctx SpecContext) {
 		a := newCell(ctx, "a")
 		inst := placed(ctx, a, uniq("web"))
 		g := volumeGrant(ctx, inst, uniq("va"))
-		group := []string{centralcell.PrincipalGroup, "system:authenticated"}
+		group := []string{computev1alpha1.CellsGroup, "system:authenticated"}
 		imp := testenv.CentralConfig()
 		imp.Impersonate = rest.ImpersonationConfig{UserName: "mallory", UID: "m", Groups: group}
 		r := testenv.CentralReplica()
@@ -371,7 +371,7 @@ var _ = Describe("central isolation of cell principals", func() {
 		}{
 			{"an impersonated group, through kube-apiserver", imp},
 			{"a group-only identity (a certificate's O, an OIDC group), as the aggregator forwards it", r.Config("mallory", "m", group...)},
-			{"another namespace's ServiceAccount in the group", r.Config("system:serviceaccount:other:"+a.Name, string(a.UID), group...)},
+			{"a ServiceAccount in the group", r.Config("system:serviceaccount:ectobase-cells:"+a.Name, "sa", group...)},
 		} {
 			By(id.name)
 			c := clientFor(id.cfg)
@@ -389,13 +389,16 @@ var _ = Describe("central isolation of cell principals", func() {
 		}
 	})
 
-	It("sees the principal's UID through kube-apiserver", func(ctx SpecContext) {
+	It("knows a cell by the whole name of its certificate, which has no UID", func(ctx SpecContext) {
 		a := newCell(ctx, "a")
-		// The same user name with the registered UID is allowed, with any
-		// other UID denied: the UID reaches the authorizer.
 		r := testenv.CentralReplica()
-		Expect(testenv.HTTPStatus(r.Config(a.User(), string(a.UID), testenv.PrincipalGroups...), http.MethodGet, "/apis/compute.ectobase.dev/v1alpha1/computecells/"+a.Name)).To(Equal(http.StatusOK))
-		Expect(testenv.HTTPStatus(r.Config(a.User(), "another", testenv.PrincipalGroups...), http.MethodGet, "/apis/compute.ectobase.dev/v1alpha1/computecells/"+a.Name)).To(Equal(http.StatusForbidden))
-		Expect(a.C.Get(ctx, client.ObjectKey{Name: a.Name}, &computev1alpha1.ComputeCell{})).To(Succeed(), "through kube-apiserver: its token's UID")
+		status := func(user string) (int, error) {
+			return testenv.HTTPStatus(r.Config(user, "", testenv.PrincipalGroups...), http.MethodGet, "/apis/compute.ectobase.dev/v1alpha1/computecells/"+a.Name)
+		}
+		Expect(status(a.User)).To(Equal(http.StatusOK))
+		for _, user := range []string{"ectobase:cell:" + a.Name, "ectobase:cell:" + a.Name + ":another:0", "ectobase:cell:" + a.Name + ":" + string(a.CellUID) + ":1"} {
+			Expect(status(user)).To(Equal(http.StatusForbidden), user)
+		}
+		Expect(a.C.Get(ctx, client.ObjectKey{Name: a.Name}, &computev1alpha1.ComputeCell{})).To(Succeed(), "through kube-apiserver")
 	})
 })

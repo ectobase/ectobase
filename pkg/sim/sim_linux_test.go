@@ -335,7 +335,7 @@ func TestTwoEnvironments(t *testing.T) {
 		}
 	})
 
-	t.Run("the cells' tokens are renewed", func(t *testing.T) {
+	t.Run("the cells reach central with their certificates", func(t *testing.T) {
 		for _, env := range envs {
 			logs.KeepOfFailed(t, env.Dir())
 			central := newClient(t, env.Central().Config())
@@ -344,8 +344,8 @@ func TestTwoEnvironments(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if principal.BearerToken != "" && principal.BearerTokenFile == "" {
-					t.Errorf("the token of %s is not read again", cell.Name())
+				if principal.BearerToken != "" || principal.BearerTokenFile != "" || (len(principal.CertData) == 0 && principal.CertFile == "") {
+					t.Errorf("%s has no certificate for central, or a token too", cell.Name())
 				}
 				eventually(t, func() string {
 					c := &computev1alpha1.ComputeCell{}
@@ -355,7 +355,7 @@ func TestTwoEnvironments(t *testing.T) {
 					if apimeta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionCredentialRenewal) {
 						return ""
 					}
-					return fmt.Sprintf("the broker of %s reports no renewal: %+v", cell.Name(), c.Status.Conditions)
+					return fmt.Sprintf("the broker of %s reports no certificate: %+v", cell.Name(), c.Status.Conditions)
 				})
 			}
 		}

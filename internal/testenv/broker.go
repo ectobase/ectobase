@@ -5,10 +5,17 @@ package testenv
 
 import (
 	"context"
+	"crypto/rand"
+	"maps"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -20,33 +27,40 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
-// ReconciledCellPrincipal is CellPrincipal for a cell whose ServiceAccount
-// the CellReconciler makes: it waits until the CellReconciler made it for
-// the ComputeCell cellName now is (its cell-uid label), so the token is
-// never minted for a ServiceAccount the CellReconciler then replaces.
+// ReconciledCellPrincipal is the principal of a cell that a CellReconciler
+// serves: it waits until the cell, as its ComputeCell is now, may renew its
+// heartbeat Lease.
 func ReconciledCellPrincipal(ctx context.Context, c client.Client, cellName string) *rest.Config {
+	return AsCell(ReconciledCellUser(ctx, c, cellName))
+}
+
+// ReconciledCellUser is the user name of cellName's certificate, once the
+// CellReconciler lets it renew the cell's Lease.
+func ReconciledCellUser(ctx context.Context, c client.Client, cellName string) string {
+	var user string
 	gomega.Eventually(func(g gomega.Gomega) {
-		sa := &corev1.ServiceAccount{}
-		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: cellName}, sa)).To(gomega.Succeed())
-		g.Expect(sa.Labels).To(gomega.HaveKeyWithValue(cell.LabelCell, cellName))
+		rb := &rbacv1.RoleBinding{}
+		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: cell.HeartbeatRoleName(cellName)}, rb)).To(gomega.Succeed())
+		g.Expect(rb.Subjects).To(gomega.HaveLen(1))
+		user = rb.Subjects[0].Name
 		// While central's ectobase API is down (a spec's outage) the
-		// ComputeCell cannot be read; the label then has to do.
+		// ComputeCell cannot be read; the binding then has to do.
 		cc := &computev1alpha1.ComputeCell{}
 		if err := c.Get(ctx, client.ObjectKey{Name: cellName}, cc); err == nil {
-			g.Expect(sa.Labels).To(gomega.HaveKeyWithValue(cell.LabelCellUID, string(cc.UID)))
+			g.Expect(user).To(gomega.Equal(computev1alpha1.CellUserName(cc)))
 		}
 	}).Should(gomega.Succeed())
-	cfg, _ := CellPrincipal(ctx, cellName)
-	return cfg
+	return user
 }
 
 // StartBroker runs what cmd/ectobase-broker runs (broker.Assemble) against
 // the cell cellEnv with the broker's certificate, and against central with
-// c.CentralConfig, a cell principal's (CellPrincipal if nil), until the
+// c.Credential, or c.CentralConfig (CellPrincipal if both are nil), until the
 // returned func is called; the broker stopping by itself (a registration
 // conflict) fails the spec. Every call builds a new manager, so a spec can
 // stop a cell's broker and start it again. Unset timings are short:
@@ -71,11 +85,16 @@ type Broker struct {
 // itself: it returns the running broker.
 func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	ctx := context.Background()
-	if c.CentralConfig == nil {
-		c.CentralConfig, _ = CellPrincipal(ctx, c.Cell)
+	central := c.CentralConfig
+	switch {
+	case c.Credential != nil:
+		c.CentralConfig, central = c.Credential.Config(), c.Credential.Central()
+	case central == nil:
+		c.CentralConfig = CellPrincipal(ctx, c.Cell)
+		central = c.CentralConfig
 	}
 	if c.CentralEndpoint.Server == "" {
-		e, err := broker.CentralEndpointOf(c.CentralConfig)
+		e, err := broker.CentralEndpointOf(central)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		c.CentralEndpoint = e
 	}
@@ -106,4 +125,66 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	return &Broker{Registration: loop, Process: runProcess(mgr.Start, probes)}
+}
+
+// CellSecrets are the Secrets of the namespace of a cell's broker, in memory: the
+// suites and the simulator have no Kubernetes that a cell runs in. It holds one.
+type CellSecrets struct {
+	// Updated is called with each new state of the Secret; nil: nobody.
+	Updated func(*corev1.Secret)
+
+	mu     sync.Mutex
+	secret *corev1.Secret
+}
+
+var _ celljoin.Secrets = (*CellSecrets)(nil)
+
+// Apply creates or changes the Secret as kubectl apply does: it keeps the keys that
+// s does not have.
+func (c *CellSecrets) Apply(s *corev1.Secret) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := s.DeepCopy()
+	if c.secret != nil {
+		next.Data = maps.Clone(c.secret.Data)
+		maps.Copy(next.Data, s.Data)
+	}
+	c.secret = next
+}
+
+// Get returns the Secret if it has the name.
+func (c *CellSecrets) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.Secret, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.secret == nil || c.secret.Name != name {
+		return nil, apierrors.NewNotFound(corev1.Resource("secrets"), name)
+	}
+	return c.secret.DeepCopy(), nil
+}
+
+// Update replaces the Secret.
+func (c *CellSecrets) Update(_ context.Context, s *corev1.Secret, _ metav1.UpdateOptions) (*corev1.Secret, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.secret = s.DeepCopy()
+	if c.Updated != nil {
+		c.Updated(s.DeepCopy())
+	}
+	return s, nil
+}
+
+// JoinSecret makes a join token for cell in central, and is the Secret with which the
+// cell joins, as hack/cell-join.sh does: for a program that has no kubectl.
+func JoinSecret(ctx context.Context, central client.Client, cfg *rest.Config, cell *computev1alpha1.ComputeCell) *corev1.Secret {
+	id, secret := strings.ToLower(rand.Text()[:6]), strings.ToLower(rand.Text()[:16])
+	gomega.Expect(central.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceSystem, Name: "bootstrap-token-" + id},
+		Type:       corev1.SecretTypeBootstrapToken,
+		StringData: map[string]string{"token-id": id, "token-secret": secret, "usage-bootstrap-authentication": "true",
+			"expiration":        time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"auth-extra-groups": computev1alpha1.CellJoinersGroup + "," + computev1alpha1.CellJoinGroupPrefix + cell.Name},
+	})).To(gomega.Succeed())
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: celljoin.SecretName}, Data: map[string][]byte{
+		celljoin.KeyServer: []byte(cfg.Host), celljoin.KeyCA: cfg.CAData,
+		celljoin.KeyUser: []byte(computev1alpha1.CellUserName(cell)), celljoin.KeyToken: []byte(id + "." + secret)}}
 }

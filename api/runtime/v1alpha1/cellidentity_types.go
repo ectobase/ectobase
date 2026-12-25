@@ -89,10 +89,6 @@ type CellIdentityStatus struct {
 	// Registered.
 	// +optional
 	ConfirmedAt *metav1.Time `json:"confirmedAt,omitempty"`
-	// PrincipalUID is the UID of the principal central's registration was
-	// confirmed for: set once, at the first confirmation.
-	// +optional
-	PrincipalUID types.UID `json:"principalUID,omitempty"`
 	// TrustAnchors is the pinned set of central's trust anchors (SPKI
 	// SHA-256 fingerprints, sorted): the spec's initial set, rolled forward
 	// by the broker to the configured CA bundle's only after a verified

@@ -52,7 +52,7 @@ func TestRegistrationLoopStopsWhenAConfirmedRegistrationIsLost(t *testing.T) {
 		do   func(ctx context.Context, central, local client.Client) error
 		want error
 	}{
-		"central's registration replaced under the same principal": {func(ctx context.Context, central, _ client.Client) error {
+		"central's registration replaced": {func(ctx context.Context, central, _ client.Client) error {
 			cc := &computev1alpha1.ComputeCell{}
 			if err := central.Get(ctx, client.ObjectKey{Name: regCell}, cc); err != nil {
 				return err
@@ -66,9 +66,9 @@ func TestRegistrationLoopStopsWhenAConfirmedRegistrationIsLost(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{})
+			central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1"}, nil, interceptor.Funcs{})
 			local := newLocal(identity("i1", runtimev1alpha1.CellRegistrationRegistered, regEndpoint), "")
-			l := &broker.RegistrationLoop{Registration: newRegistration(central, local, "p1"), Interval: 10 * time.Millisecond, Revalidate: 10 * time.Millisecond}
+			l := &broker.RegistrationLoop{Registration: newRegistration(central, local), Interval: 10 * time.Millisecond, Revalidate: 10 * time.Millisecond}
 			done := startLoop(t, l)
 			waitFor(t, "the confirmation", l.Confirmed)
 			if err := lose.do(ctx, central, local); err != nil {
@@ -102,13 +102,13 @@ func TestRegistrationLoopKeepsAConflictFoundFirstDetached(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var reads atomic.Int32
-			central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i9", PrincipalUID: "p1"}, nil, interceptor.Funcs{
+			central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i9"}, nil, interceptor.Funcs{
 				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					reads.Add(1)
 					return c.Get(ctx, key, obj, opts...)
 				},
 			})
-			l := &broker.RegistrationLoop{Registration: newRegistration(central, newLocal(tc.local, "i-new"), "p1"),
+			l := &broker.RegistrationLoop{Registration: newRegistration(central, newLocal(tc.local, "i-new")),
 				Interval: 10 * time.Millisecond, Revalidate: 10 * time.Millisecond, ConflictRetry: time.Hour}
 			done := startLoop(t, l)
 			waitFor(t, "the first pass", func() bool { _, err := l.State(); return err != nil })

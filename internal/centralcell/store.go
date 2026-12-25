@@ -17,7 +17,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -298,8 +297,8 @@ func (s *Store) ShortNames() []string { return s.shortNames }
 // state at least as new as the request) and applies the rules that depend
 // on the classification alone. It returns the scope and the barrier's
 // revision.
-func (s *Store) scope(ctx context.Context, cell string, uid types.UID) (Scope, uint64, error) {
-	scope, rv, err := s.b.index.ClassifyAt(ctx, cell, uid)
+func (s *Store) scope(ctx context.Context, cell, user string) (Scope, uint64, error) {
+	scope, rv, err := s.b.index.ClassifyAt(ctx, cell, user)
 	switch {
 	case errors.Is(err, ErrNotSynced):
 		return Scope{}, 0, lagging(err)
@@ -377,11 +376,11 @@ func (s *Store) readable() bool {
 }
 
 func (s *Store) Get(ctx context.Context, name string, opts *metav1.GetOptions) (runtime.Object, error) {
-	cell, uid, ok := principalFrom(ctx)
+	cell, user, ok := principalFrom(ctx)
 	if !ok {
 		return s.Store.Get(ctx, name, opts)
 	}
-	scope, at, err := s.scope(ctx, cell, uid)
+	scope, at, err := s.scope(ctx, cell, user)
 	if err != nil {
 		return nil, err
 	}
@@ -441,11 +440,11 @@ func (s *Store) requireSelector(cell string, scope Scope, o *metainternalversion
 // item is judged as read from etcd: out of scope is left out, a
 // disagreement refuses the whole list.
 func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions) (runtime.Object, error) {
-	cell, uid, ok := principalFrom(ctx)
+	cell, user, ok := principalFrom(ctx)
 	if !ok {
 		return s.Store.List(ctx, opts)
 	}
-	scope, at, err := s.scope(ctx, cell, uid)
+	scope, at, err := s.scope(ctx, cell, user)
 	if err != nil {
 		return nil, err
 	}
@@ -520,11 +519,11 @@ func (s *Store) List(ctx context.Context, opts *metainternalversion.ListOptions)
 // applied x, and ends the watch on a revocation of the cell after its
 // start.
 func (s *Store) Watch(ctx context.Context, opts *metainternalversion.ListOptions) (watch.Interface, error) {
-	cell, uid, ok := principalFrom(ctx)
+	cell, user, ok := principalFrom(ctx)
 	if !ok {
 		return s.Store.Watch(ctx, opts)
 	}
-	scope, current, err := s.scope(ctx, cell, uid)
+	scope, current, err := s.scope(ctx, cell, user)
 	if err != nil {
 		return nil, err
 	}
@@ -648,11 +647,11 @@ func (s *Store) writable() bool {
 // its spec.cellRef, name and UID (set once).
 func (s *Store) Update(ctx context.Context, name string, objInfo rest.UpdatedObjectInfo, createValidation rest.ValidateObjectFunc,
 	updateValidation rest.ValidateObjectUpdateFunc, forceAllowCreate bool, opts *metav1.UpdateOptions) (runtime.Object, bool, error) {
-	cell, uid, ok := principalFrom(ctx)
+	cell, user, ok := principalFrom(ctx)
 	if !ok {
 		return s.Store.Update(ctx, name, objInfo, createValidation, updateValidation, forceAllowCreate, opts)
 	}
-	scope, at, err := s.scope(ctx, cell, uid)
+	scope, at, err := s.scope(ctx, cell, user)
 	if err != nil {
 		return nil, false, err
 	}

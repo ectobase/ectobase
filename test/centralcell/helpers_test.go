@@ -46,30 +46,27 @@ func uniqRange() (hostRange, address string) {
 	return fmt.Sprintf("10.%d.%d.0/24", 80+n>>8, n&0xff), fmt.Sprintf("10.%d.%d.1", 80+n>>8, n&0xff)
 }
 
-// cellFixture is a registered cell and its principal.
+// cellFixture is a registered cell and its identity in central.
 type cellFixture struct {
 	Name    string
 	CellUID types.UID
-	UID     types.UID     // the principal's ServiceAccount UID
-	Cfg     *rest.Config  // the principal, through kube-apiserver
-	C       client.Client // the principal's client, through kube-apiserver
+	User    string        // the user name of its certificate
+	Cfg     *rest.Config  // the cell, through kube-apiserver
+	C       client.Client // the cell's client, through kube-apiserver
 }
-
-// User is the principal's user name.
-func (f *cellFixture) User() string { return "system:serviceaccount:ectobase-cells:" + f.Name }
 
 // Ref is the cell by name and UID, as an assignment names it.
 func (f *cellFixture) Ref() *runtimev1alpha1.CellObjectReference {
 	return &runtimev1alpha1.CellObjectReference{Name: f.Name, UID: f.CellUID}
 }
 
-// On is the principal on replica r, reached directly with its user, UID
-// and groups (as kube-apiserver's aggregator forwards them).
+// On is the cell on replica r, reached directly with its user and groups (as
+// kube-apiserver's aggregator forwards them).
 func (f *cellFixture) On(r *envtest.Replica) *rest.Config {
-	return r.Config(f.User(), string(f.UID), testenv.PrincipalGroups...)
+	return r.Config(f.User, "", testenv.PrincipalGroups...)
 }
 
-// newCell creates a registered cell and its principal.
+// newCell creates a registered cell.
 func newCell(ctx context.Context, base string) *cellFixture {
 	f := &cellFixture{Name: uniq("cell-" + base)}
 	hostRange, _ := uniqRange()
@@ -80,19 +77,20 @@ func newCell(ctx context.Context, base string) *cellFixture {
 	DeferCleanup(func(ctx context.Context) {
 		_ = central.Delete(ctx, &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: f.Name}})
 	})
-	f.Cfg, f.UID = testenv.CellPrincipal(ctx, f.Name)
-	register(ctx, f.Name, f.UID, "id-"+f.Name)
+	f.User = computev1alpha1.CellUserName(cell)
+	f.Cfg = testenv.AsCell(f.User)
+	register(ctx, f.Name, "id-"+f.Name)
 	var err error
 	f.C, err = client.New(f.Cfg, client.Options{Scheme: central.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	return f
 }
 
-// register writes cell's registration as an operator: identity and principal.
-func register(ctx context.Context, cell string, principal types.UID, identity string) uint64 {
+// register writes cell's registration as an operator.
+func register(ctx context.Context, cell, identity string) uint64 {
 	var rv uint64
 	updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) {
-		c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: types.UID(identity), PrincipalUID: principal, RegisteredAt: metav1.Now()}
+		c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: types.UID(identity), RegisteredAt: metav1.Now()}
 	}, true, &rv)
 	return rv
 }
@@ -123,6 +121,14 @@ func updateCell(ctx context.Context, cell string, mut func(*computev1alpha1.Comp
 func revoke(ctx context.Context, cell string) uint64 {
 	var rv uint64
 	updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) { c.Spec.Revoked = true }, false, &rv)
+	return rv
+}
+
+// renumber takes every certificate from cell that it has: an operator raises
+// its number.
+func renumber(ctx context.Context, cell string) uint64 {
+	var rv uint64
+	updateCell(ctx, cell, func(c *computev1alpha1.ComputeCell) { c.Spec.CredentialGeneration++ }, false, &rv)
 	return rv
 }
 

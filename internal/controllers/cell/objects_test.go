@@ -17,7 +17,7 @@ import (
 )
 
 func TestObjectsOfACell(t *testing.T) {
-	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}}
+	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{CredentialGeneration: 2}}
 	objs := cell.Objects(cc)
 	byKind := map[string][]client.Object{}
 	for _, o := range objs {
@@ -35,11 +35,6 @@ func TestObjectsOfACell(t *testing.T) {
 			t.Errorf("%s %s owner references %+v", k, o.GetName(), refs)
 		}
 	}
-	sa := byKind["ServiceAccount"]
-	if len(sa) != 2 || sa[0].GetNamespace() != "ectobase-cells" || sa[0].GetName() != "cell-a" ||
-		sa[1].GetNamespace() != "ectobase-cell-agents" || sa[1].GetName() != "cell-a" {
-		t.Fatalf("service accounts %v", sa)
-	}
 	var heartbeat *rbacv1.Role
 	for _, r := range byKind["Role"] {
 		if r.GetName() == "cell-cell-a-heartbeat" {
@@ -55,30 +50,14 @@ func TestObjectsOfACell(t *testing.T) {
 		t.Fatalf("lease %+v", lease)
 	}
 	if len(byKind["ClusterRoleBinding"]) != 0 {
-		t.Fatal("a cell has no ClusterRoleBinding of its own: the chart binds the shared ClusterRole to the cells' namespace")
-	}
-	// The agent may only mint the cell's tokens.
-	var token *rbacv1.Role
-	for _, r := range byKind["Role"] {
-		if r.GetName() == "cell-cell-a-token" {
-			token = r.(*rbacv1.Role)
-		}
-	}
-	if token == nil || token.Namespace != "ectobase-cells" || !reflect.DeepEqual(token.Rules, []rbacv1.PolicyRule{{
-		APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, ResourceNames: []string{"cell-a"}, Verbs: []string{"create"},
-	}}) {
-		t.Fatalf("token role %+v", token)
+		t.Fatal("a cell has no ClusterRoleBinding of its own: the chart binds the shared ClusterRole to the cells' group")
 	}
 	bindings := map[string]*rbacv1.RoleBinding{}
 	for _, b := range byKind["RoleBinding"] {
 		bindings[b.GetName()] = b.(*rbacv1.RoleBinding)
 	}
 	if b := bindings["cell-cell-a-heartbeat"]; b == nil || b.RoleRef.Name != "cell-cell-a-heartbeat" ||
-		b.Subjects[0].Namespace != "ectobase-cells" || b.Subjects[0].Name != "cell-a" {
+		!reflect.DeepEqual(b.Subjects, []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "User", Name: "ectobase:cell:cell-a:c1:2"}}) {
 		t.Fatalf("heartbeat binding %+v", b)
-	}
-	if b := bindings["cell-cell-a-token"]; b == nil || b.RoleRef.Name != "cell-cell-a-token" ||
-		b.Subjects[0].Namespace != "ectobase-cell-agents" || b.Subjects[0].Name != "cell-a" {
-		t.Fatalf("token binding %+v", b)
 	}
 }

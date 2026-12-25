@@ -11,7 +11,6 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -60,15 +59,13 @@ func (o Options) providerLeaseNamespace() string {
 
 // CacheOptions limit the manager's cache to the objects the controllers
 // read, for a manager that Assemble is called with: the providers' Leases,
-// and of the cells their heartbeat Leases, principals, agent
-// ServiceAccounts and RBAC objects (cell.Objects). Central's RBAC allows no
-// more.
+// and of the cells their heartbeat Leases and RBAC objects (cell.Objects).
+// Central's RBAC allows no more.
 func CacheOptions(o Options) cache.Options {
 	return cache.Options{ByObject: map[client.Object]cache.ByObject{
-		&coordinationv1.Lease{}:  {Namespaces: map[string]cache.Config{o.providerLeaseNamespace(): {}, computev1alpha1.CellNamespace: {}}},
-		&corev1.ServiceAccount{}: {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}, computev1alpha1.CellAgentNamespace: {}}},
-		&rbacv1.Role{}:           {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
-		&rbacv1.RoleBinding{}:    {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
+		&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{o.providerLeaseNamespace(): {}, computev1alpha1.CellNamespace: {}}},
+		&rbacv1.Role{}:          {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
+		&rbacv1.RoleBinding{}:   {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
 	}}
 }
 

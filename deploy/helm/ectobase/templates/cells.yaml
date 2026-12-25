@@ -1,28 +1,16 @@
 {{- /*
 Central's side of the cells (cell-controllers spec §3.2, §3.3; plan A
-D-A3, D-A4): the cells' namespaces, and the coarse rights every cell
-principal needs for kube-apiserver to proxy its requests to the ectobase
-apiserver, which isolates the cells. The controller manager makes each
-cell's ServiceAccounts, heartbeat Lease, Roles and RoleBindings.
+D-A3, D-A4): the cells' namespace, and the coarse rights every cell needs
+for kube-apiserver to proxy its requests to the ectobase apiserver, which
+isolates the cells. The controller manager makes each cell's heartbeat Lease,
+Role and RoleBinding, and approves its certificates.
 */ -}}
 {{- if eq (include "ectobase.mode" .) "central" }}
-# The cells' principals: the ServiceAccount ectobase-cells/<cell> is cell
-# <cell>'s broker. Every ServiceAccount here is in the group
-# system:serviceaccounts:ectobase-cells, which central treats as a cell
-# principal ("default" is no cell name: its ServiceAccount is denied).
+# The cells' heartbeat Leases.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: ectobase-cells
-  labels:
-    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
----
-# The cells' credential agents: ectobase-cell-agents/<cell> may only
-# request tokens of ectobase-cells/<cell>.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ectobase-cell-agents
   labels:
     {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
 ---
@@ -61,10 +49,10 @@ rules:
     verbs: ["get", "list", "watch"]
 ---
 # One binding for every cell, to the cells' group. Nothing else may carry
-# that group: no CSR signer may issue a certificate with
-# O=system:serviceaccounts:ectobase-cells and no authenticator (OIDC, a
-# webhook) may map an identity to it; central denies any member that is
-# not the ServiceAccount of a registered cell (docs/deployment.md).
+# that group: nobody approves a certificate with O=ectobase:cells but the
+# controller manager, and no authenticator (OIDC, a webhook) may map an
+# identity to it; central denies any member whose name is not the present one
+# of a cell (docs/deployment.md).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -78,7 +66,7 @@ roleRef:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: system:serviceaccounts:ectobase-cells
+    name: ectobase:cells
 ---
 # To ask for a certificate: a cell to renew its own, and whoever has a join token.
 # Only the approver in the controller manager says who gets one.
@@ -132,7 +120,7 @@ spec:
         resources: ["leases"]
   matchConditions:
     - name: cell
-      expression: has(request.userInfo.groups) && 'system:serviceaccounts:ectobase-cells' in request.userInfo.groups
+      expression: has(request.userInfo.groups) && 'ectobase:cells' in request.userInfo.groups
   validations:
     - expression: >-
         object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&

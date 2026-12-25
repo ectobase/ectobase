@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package centralcell_test runs central's ectobase-apiserver under envtest
-// for the cell-principal specs (cell-controllers spec §3.2–§3.5, §12):
+// for the specs of the cells' rights (cell-controllers spec §3.2–§3.5, §12):
 // isolation through kube-apiserver, and central's fence on one replica and
 // on two, the second started with fault hooks (the cellfaults build).
 package centralcell_test

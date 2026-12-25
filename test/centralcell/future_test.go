@@ -40,9 +40,7 @@ var _ = Describe("a cell principal's watch from a future resourceVersion", func(
 	}
 	changes := []input{
 		{"ComputeCell revoked", func(ctx context.Context, f *cellFixture) uint64 { return revoke(ctx, f.Name) }},
-		{"ComputeCell registration replaced", func(ctx context.Context, f *cellFixture) uint64 {
-			return register(ctx, f.Name, "another-principal", "id-other")
-		}},
+		{"ComputeCell credentialGeneration raised", func(ctx context.Context, f *cellFixture) uint64 { return renumber(ctx, f.Name) }},
 		{"ComputeCell lifecycle to Retired", func(ctx context.Context, f *cellFixture) uint64 {
 			at := cordon(ctx, f.Name)
 			for _, l := range []computev1alpha1.CellLifecycle{computev1alpha1.CellDraining, computev1alpha1.CellRetired} {

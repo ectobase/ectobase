@@ -21,11 +21,7 @@ import (
 	utilapiserver "github.com/ironcore-dev/ironcore/utils/envtest/apiserver"
 	"github.com/onsi/gomega/gexec"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	authenticationv1 "k8s.io/api/authentication/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -248,19 +244,12 @@ func (c *centralPlane) up() bool {
 	return false
 }
 
-// principal is the identity of the cell's broker, whose ServiceAccount the
-// CellReconciler makes.
+// principal is the cell in central, once the CellReconciler lets it renew its
+// Lease.
 func (c *centralPlane) principal(ctx context.Context, cell string) *rest.Config {
 	GinkgoHelper()
-	accounts := kubernetes.NewForConfigOrDie(c.cfg).CoreV1().ServiceAccounts(computev1alpha1.CellNamespace)
-	cfg := rest.AnonymousClientConfig(c.cfg)
-	Eventually(func() error {
-		tr, err := accounts.CreateToken(ctx, cell, &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr.To[int64](4 * 3600)}}, metav1.CreateOptions{})
-		if err == nil {
-			cfg.BearerToken = tr.Status.Token
-		}
-		return err
-	}).Should(Succeed())
+	cfg := rest.CopyConfig(c.cfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: testenv.ReconciledCellUser(ctx, c, cell), Groups: []string{computev1alpha1.CellsGroup}}
 	return cfg
 }
 

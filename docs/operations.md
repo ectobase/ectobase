@@ -217,25 +217,16 @@ Whoever controls a cell has its identity in central, and can keep its heartbeat 
 the cell does not become Lost by itself, and without a loss nobody can confirm its
 exclusion. Take its identity away first:
 
-1. Close central's API to it, and stop placement there:
+1. Close central to it, and stop placement there. `revoked` closes Ectobase's API and denies it
+   every new certificate. The higher number takes the right to renew the heartbeat from the
+   certificate that it has:
 
    ```sh
-   kubectl patch computecell C --type=merge -p '{"spec":{"revoked":true}}'
+   kubectl get computecell C -o jsonpath='{.spec.credentialGeneration}'   # N; empty is 0
+   kubectl patch computecell C --type=merge -p '{"spec":{"revoked":true,"credentialGeneration":N+1}}'
    ```
 
-2. End its tokens, which otherwise renew the heartbeat until they expire: first the
-   bootstrap token, and a minute later those that were issued with it. kube-apiserver goes
-   on accepting a token for about 10 seconds after its ServiceAccount is gone. Without the
-   wait, the bootstrap token can still get one for the cell's new account.
-
-   ```sh
-   kubectl -n ectobase-cell-agents delete serviceaccount C
-   sleep 60
-   kubectl -n ectobase-cells delete serviceaccount C
-   ```
-
-   The controller manager makes both again, but as new ones, for which nobody has a token.
-   Issue no new bootstrap token. Then check that the heartbeat has ended. This takes about
+2. Check that the heartbeat has ended. This takes about
    a minute with the defaults, and up to two and a half with a longer
    `--heartbeat-duration`:
 
@@ -243,12 +234,11 @@ exclusion. Take its identity away first:
    kubectl wait computecell C --for=condition=Connected=False --timeout=3m
    ```
 
-   If `Connected` does not turn `False`, repeat this step.
+   If `Connected` does not turn `False`, look whether the RoleBinding
+   `cell-C-heartbeat` in `ectobase-cells` has the new number: the controller manager writes it.
 3. Wait for `Lost`. It comes `--cell-grace` after the last renewal ran out, so after about 7
    minutes at the latest with the defaults. Do not reset the cell's registration before
-   that: a cell that is not registered does not become Lost. If `Lost` has not come after 7
-   minutes, repeat step 2: whoever still has a valid token can pause the heartbeat for a
-   moment, so that `Connected` turns `False`, and then go on.
+   that: a cell that is not registered does not become Lost.
 4. Power its hosts off, or cut them off from storage and the network. Until central has
    fenced its Machines, the cell can go on running them, and it can start and recover
    those that are delegated to it.

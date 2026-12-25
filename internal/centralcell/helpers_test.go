@@ -35,21 +35,21 @@ func sameSubjects(revs []fence.Revocation, subjects ...string) bool {
 	return slices.Equal(got, subjects)
 }
 
-func registeredCell(name, principal string) *computev1alpha1.ComputeCell {
+func registeredCell(name string) *computev1alpha1.ComputeCell {
 	c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)},
 		Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
-	c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i-" + types.UID(name), PrincipalUID: types.UID(principal)}
+	c.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: "i-" + types.UID(name)}
 	return c
 }
 
 func unregisteredCell(name string) *computev1alpha1.ComputeCell {
-	c := registeredCell(name, "")
+	c := registeredCell(name)
 	c.Status.Registration = nil
 	return c
 }
 
-func revokedCell(name, principal string) *computev1alpha1.ComputeCell {
-	c := registeredCell(name, principal)
+func revokedCell(name string) *computev1alpha1.ComputeCell {
+	c := registeredCell(name)
 	c.Spec.Revoked = true
 	return c
 }

@@ -188,7 +188,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	}
 	centralMgr, err := ctrl.NewManager(centralCfg, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Cache: centralmanager.CacheOptions(o)})
 	Expect(err).NotTo(HaveOccurred())
-	// The CellReconciler makes each cell's principal, writes Registered,
+	// The CellReconciler makes each cell's Lease and rights, writes Registered,
 	// Connected and HealthReported, and declares a cell Lost once its
 	// heartbeat stayed expired for cellGrace (plan A interim).
 	testenv.CellClusterRole(ctx, central)
@@ -287,7 +287,7 @@ func cellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 // reflection, and the capacity reporter, until the returned func is
 // called. It first sets the cell's configuration
 // (cellConfiguration), as its installer would. Every call builds a new
-// manager and mints a new token, so a spec can stop a cell's broker and
+// manager, so a spec can stop a cell's broker and
 // start it again. opts adjust the broker's configuration.
 func startBroker(cell *testenv.Cell, name string, opts ...func(*broker.Config)) func() {
 	admin, err := client.New(cell.AdminConfig(), client.Options{Scheme: scheme})

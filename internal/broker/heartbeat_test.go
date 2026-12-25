@@ -24,9 +24,8 @@ import (
 
 var _ = Describe("the cell's heartbeat", func() {
 	// heartbeatCell makes cell name with what the CellReconciler makes for
-	// it (its principal, its Lease and the Role that lets the principal
-	// renew only that Lease), and returns a kube client of central as the
-	// principal whose REST mapping knows coordination.k8s.io only: a
+	// it (its Lease and the Role that lets the cell renew only that
+	// Lease), and returns a kube client of central as the cell whose REST mapping knows coordination.k8s.io only: a
 	// heartbeat through it can never reach central's ectobase API.
 	heartbeatCell := func(ctx context.Context, name string) client.Client {
 		testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
@@ -34,7 +33,7 @@ var _ = Describe("the cell's heartbeat", func() {
 		for _, obj := range cell.Objects(cc) {
 			Expect(central.Create(ctx, obj)).To(Succeed())
 		}
-		cfg, _ := testenv.CellPrincipal(ctx, name)
+		cfg := testenv.CellPrincipal(ctx, name)
 		mapper := meta.NewDefaultRESTMapper(nil)
 		mapper.Add(coordinationv1.SchemeGroupVersion.WithKind("Lease"), meta.RESTScopeNamespace)
 		c, err := client.New(cfg, client.Options{Scheme: scheme, Mapper: mapper})

@@ -12,7 +12,6 @@ import (
 	"reflect"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,57 +31,39 @@ const (
 	ManagedBy = "ectobase-cell"
 )
 
-// HeartbeatRoleName and TokenRoleName name the cell's Roles (and their
-// RoleBindings) in computev1alpha1.CellNamespace.
+// HeartbeatRoleName names the cell's Role and its RoleBinding in
+// computev1alpha1.CellNamespace.
 func HeartbeatRoleName(cell string) string { return "cell-" + cell + "-heartbeat" }
-func TokenRoleName(cell string) string     { return "cell-" + cell + "-token" }
 
-// Objects are the Kubernetes objects of cell cc (plan A D-A4), in the
-// order they are created: its principal (ServiceAccount
-// ectobase-cells/<cell>), its credential agent's ServiceAccount
-// (ectobase-cell-agents/<cell>), its heartbeat Lease
-// (ectobase-cells/cell-<cell>, no holder), the Role and RoleBinding that
-// let the principal renew that Lease only, and the Role and RoleBinding
-// that let the agent mint the principal's tokens only. The principals'
-// shared ClusterRole is bound once, by the installer, to the cells'
-// namespace (A2–A3 review #4). Every object carries the cell's name and
-// UID (LabelCell, LabelCellUID) and a non-blocking ownerReference to the
-// ComputeCell: it belongs to this cell, not to an earlier one of the same
-// name.
+// Objects are the Kubernetes objects of cell cc (plan A D-A4), in the order
+// they are created: its heartbeat Lease (ectobase-cells/cell-<cell>, no
+// holder), and the Role and RoleBinding that let the cell renew that Lease
+// only. The binding names the cell's user name (CellUserName): once
+// spec.credentialGeneration is raised, an earlier certificate renews nothing.
+// The cells' shared ClusterRole is bound once, by the installer, to their group.
+// Every object carries the cell's name and UID (LabelCell, LabelCellUID) and a
+// non-blocking ownerReference to the ComputeCell: it belongs to this cell, not
+// to an earlier one of the same name.
 func Objects(cc *computev1alpha1.ComputeCell) []client.Object {
 	cell := cc.Name
-	ns, agents := computev1alpha1.CellNamespace, computev1alpha1.CellAgentNamespace
 	owner := metav1.OwnerReference{APIVersion: computev1alpha1.SchemeGroupVersion.String(), Kind: "ComputeCell", Name: cell, UID: cc.UID,
 		BlockOwnerDeletion: ptr.To(false)}
-	meta := func(namespace, name string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: map[string]string{
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Namespace: computev1alpha1.CellNamespace, Name: name, Labels: map[string]string{
 			LabelCell: cell, LabelCellUID: string(cc.UID), "app.kubernetes.io/managed-by": ManagedBy,
 		}, OwnerReferences: []metav1.OwnerReference{owner}}
 	}
-	principal := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: ns, Name: cell}
-	agent := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: agents, Name: cell}
 	lease := computev1alpha1.CellLeaseName(cell)
 	return []client.Object{
-		&corev1.ServiceAccount{ObjectMeta: meta(ns, cell)},
-		&corev1.ServiceAccount{ObjectMeta: meta(agents, cell)},
-		&coordinationv1.Lease{ObjectMeta: meta(ns, lease)},
-		&rbacv1.Role{ObjectMeta: meta(ns, HeartbeatRoleName(cell)), Rules: []rbacv1.PolicyRule{{
+		&coordinationv1.Lease{ObjectMeta: meta(lease)},
+		&rbacv1.Role{ObjectMeta: meta(HeartbeatRoleName(cell)), Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{coordinationv1.GroupName}, Resources: []string{"leases"}, ResourceNames: []string{lease},
 			Verbs: []string{"get", "update", "patch"},
 		}}},
 		&rbacv1.RoleBinding{
-			ObjectMeta: meta(ns, HeartbeatRoleName(cell)),
+			ObjectMeta: meta(HeartbeatRoleName(cell)),
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: HeartbeatRoleName(cell)},
-			Subjects:   []rbacv1.Subject{principal},
-		},
-		&rbacv1.Role{ObjectMeta: meta(ns, TokenRoleName(cell)), Rules: []rbacv1.PolicyRule{{
-			APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, ResourceNames: []string{cell},
-			Verbs: []string{"create"},
-		}}},
-		&rbacv1.RoleBinding{
-			ObjectMeta: meta(ns, TokenRoleName(cell)),
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: TokenRoleName(cell)},
-			Subjects:   []rbacv1.Subject{agent},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: computev1alpha1.CellUserName(cc)}},
 		},
 	}
 }
@@ -91,9 +72,8 @@ func Objects(cc *computev1alpha1.ComputeCell) []client.Object {
 // subjects of the RBAC objects back where they drifted (a binding that
 // names another role is recreated: its roleRef is immutable). It reads
 // through c (the manager's cache), so a pass that finds everything in
-// place writes nothing. It never updates an existing ServiceAccount or
-// Lease: a recreated principal is a new principal, and the Lease's holder
-// and renewals are the cell's.
+// place writes nothing. It never updates an existing Lease: its holder and
+// renewals are the cell's.
 func ensure(ctx context.Context, c client.Client, objs []client.Object) error {
 	for _, want := range objs {
 		key := client.ObjectKeyFromObject(want)
@@ -137,9 +117,8 @@ const (
 
 // restore copies want's rules and subjects onto have. An object of another
 // cell UID (an earlier cell of the same name, or none recorded) is
-// replaced: a recreated cell never takes over its predecessor's principal,
-// whose tokens would stay valid, nor its Lease. ServiceAccounts and Leases
-// of this cell are kept as they are.
+// replaced: a recreated cell never takes over its predecessor's Lease. The
+// Lease of this cell is kept as it is.
 func restore(have, want client.Object) drift {
 	if have.GetLabels()[LabelCellUID] != want.GetLabels()[LabelCellUID] {
 		return replaced

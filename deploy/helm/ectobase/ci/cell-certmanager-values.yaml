@@ -8,8 +8,6 @@ certManager:
 cell:
   name: cell-a
   server: https://172.18.0.2:30443
-  central:
-    server: https://172.18.0.5:6443
   hosts:
     - name: host-1
       node: kind-worker

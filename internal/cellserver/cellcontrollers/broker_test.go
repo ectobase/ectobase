@@ -176,7 +176,6 @@ func TestBroker(t *testing.T) {
 		}), identity), false},
 		{"the CellIdentity's status", update(broker, "status", with(identity, func(c *runtimeapi.CellIdentity) {
 			c.Status.Registration = runtimeapi.CellRegistrationState("Confirmed")
-			c.Status.PrincipalUID = "p1"
 		}), identity), true},
 		{"the CellIdentity's status, changing its spec", update(broker, "status", with(identity, func(c *runtimeapi.CellIdentity) {
 			c.Spec.ComputeCellRef.Name = "cell-b"

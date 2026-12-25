@@ -872,20 +872,12 @@ func schema_ectobase_api_compute_v1alpha1_CellRegistration(ref common.ReferenceC
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "CellRegistration binds the cell's CellIdentity and its principal (spec §3.5), set by the broker's compare-and-swap.",
+				Description: "CellRegistration binds the ComputeCell to the cell's CellIdentity (spec §3.5), set by the broker's compare-and-swap: a second cell that joins under the same name has another CellIdentity and is refused.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"cellIdentityUID": {
 						SchemaProps: spec.SchemaProps{
 							Description: "CellIdentityUID is the UID of the cell's CellIdentity \"local\".",
-							Default:     "",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"principalUID": {
-						SchemaProps: spec.SchemaProps{
-							Description: "PrincipalUID is the UID of the ServiceAccount ectobase-cells/<cell> that registered; the central authorizer accepts no other.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -897,7 +889,7 @@ func schema_ectobase_api_compute_v1alpha1_CellRegistration(ref common.ReferenceC
 						},
 					},
 				},
-				Required: []string{"cellIdentityUID", "principalUID", "registeredAt"},
+				Required: []string{"cellIdentityUID", "registeredAt"},
 			},
 		},
 		Dependencies: []string{
@@ -3385,13 +3377,6 @@ func schema_ectobase_api_runtime_v1alpha1_CellIdentityStatus(ref common.Referenc
 						SchemaProps: spec.SchemaProps{
 							Description: "ConfirmedAt is when the registration was confirmed: set iff Registered.",
 							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
-						},
-					},
-					"principalUID": {
-						SchemaProps: spec.SchemaProps{
-							Description: "PrincipalUID is the UID of the principal central's registration was confirmed for: set once, at the first confirmation.",
-							Type:        []string{"string"},
-							Format:      "",
 						},
 					},
 					"trustAnchors": {

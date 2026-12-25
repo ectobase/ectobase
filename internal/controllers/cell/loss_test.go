@@ -295,8 +295,7 @@ var _ = Describe("a cell's loss marker", func() {
 				DeferCleanup(central.Delete, obj)
 			}
 		}
-		cfg, _ := testenv.CellPrincipal(ctx, "cell-s7")
-		asCell, err := client.New(cfg, client.Options{Scheme: testenv.Scheme()})
+		asCell, err := client.New(testenv.ReconciledCellPrincipal(ctx, central, "cell-s7"), client.Options{Scheme: testenv.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
 		patch := func(metadata string) error {
 			l := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName("cell-s7")}}

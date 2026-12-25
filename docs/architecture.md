@@ -153,7 +153,7 @@ The central control plane owns tenant and organization records, the product cata
 
 ### Cell registration and trust
 
-The broker verifies the configured central endpoint against its trusted CA. The installer designates a central `ComputeCell` for each cell. The cell persists the designated ComputeCell name and UID in a local `CellIdentity`. Central registration records the local object’s UID and the authenticated broker principal’s UID by compare-and-swap. The broker verifies both directions before synchronizing. A name match alone cannot authorize adoption after recreation. A mismatch blocks synchronization and new authority grants pending operator resolution.
+The broker verifies the configured central endpoint against its trusted CA. The installer designates a central `ComputeCell` for each cell. The cell persists the designated ComputeCell name and UID in a local `CellIdentity`. Central registration records the local object’s UID by compare-and-swap, for the cell whose certificate names the ComputeCell’s UID. The broker verifies both directions before synchronizing. A name match alone cannot authorize adoption after recreation. A mismatch blocks synchronization and new authority grants pending operator resolution.
 
 This registration needs no parent identity object. A snapshot can preserve all the recorded UIDs. Before restoring execution authority after a rollback or clone, operators must exclude competing writers and reconcile assignments with surviving cells and providers.
 
@@ -416,7 +416,7 @@ Use familiar Kubernetes API conventions and client-go informers/work queues, but
 
 ## 4.2. Current Ectobase resource lifecycle
 
-This section describes the code as of M4 (December 2026). Central places directly on a `ComputeCell` (M1.5): there is no `MachinePool`, and instances and grants carry `spec.cellRef` (name and UID). Each cell runs a standalone cell-apiserver with the runtime group, its own etcd, a broker, a cell scheduler and a cell controller manager; hypervisors run the computelet against it. Central reaches no cell, and a cell reaches central only through its broker, authenticated as the cell's principal (`system:serviceaccount:ectobase-cells:<cell>`), whose token the broker's credential agent requests.
+This section describes the code as of M4 (December 2026). Central places directly on a `ComputeCell` (M1.5): there is no `MachinePool`, and instances and grants carry `spec.cellRef` (name and UID). Each cell runs a standalone cell-apiserver with the runtime group, its own etcd, a broker, a cell scheduler and a cell controller manager; hypervisors run the computelet against it. Central reaches no cell, and a cell reaches central only through its broker, authenticated with the cell's certificate (`ectobase:cell:<cell>:<UID>:<number>`), which the broker keeps and renews.
 
 The [deployment chart](deployment.md) serves all groups centrally through Kubernetes aggregation, and `runtime` in a cell through the standalone cell-apiserver. The chart defaults to single-member etcd. Keep the following writer boundaries.
 
@@ -464,8 +464,6 @@ The broker is the only path between a cell and central. Delivery (central to cel
 | Journal | Cell-local (the computelet's operation journal in its Host inventory and Lease) | Its effect only: a host whose record the journal quarantines leaves the capacity and the schedulable count |
 | Provider readiness | The `HostProviderStatus` reports central made for the cell's hosts, read only | None. Providers report to central under their own identity; the machine runtime's reports stay in the cell |
 | Heartbeat Lease (`ectobase-cells/cell-<cell>`) | Loss marker, readmission and the Lease duration central trusts | Renewal: its holder, time and duration, and nothing else of it |
-
-The credential agent is the only other process that reaches central: it requests the principal's tokens with its bootstrap token, and nothing else.
 
 ### One boot, from intent to forwarding
 
@@ -1417,7 +1415,7 @@ Each part has its own identity and can do no more than its row says. What it is 
 |---|---|---|
 | **Operator** of central or of a cell | everything there. When an operator confirms that a lost host or cell cannot write any more, that is believed: if it is wrong and the provider cannot cut off by itself, two VMs can write to one disk | In central, Kubernetes' RBAC. Only an operator may order `recover`: it takes a verb of its own on `machines`, which a tenant's role must not have. `verbs: ["*"]` contains it ([RBAC](deployment.md#rbac)). In a cell nothing limits an administrator. The word that a whole cell is out, and its readmission, take no verb of their own: whoever may edit ComputeCells can give them |
 | **Key of a cell's CA** | everything in that cell. Whoever holds it can issue the certificate of any host, provider or administrator there, and one with which to state that a host let go of a volume, so that two VMs can write to one disk | only where it is kept. A stolen key means a new CA for the cell |
-| **Bootstrap token of a cell** | as much as the cell in central: whoever holds it can get tokens of the cell's identity there, again and again | it can request those tokens and nothing else. It lasts as long as it was issued for, or until the ServiceAccount `ectobase-cell-agents/<cell>` is deleted |
+| **Join token of a cell** | as much as the cell in central: whoever holds it can get a certificate of the cell there | it can request that certificate and nothing else, for one hour. `revoked` or a higher `credentialGeneration` on the ComputeCell takes the rights of every certificate that was got with it |
 | **Central** | what should exist, and where. It alone decides that a cell is lost, by the cell's heartbeat, and only an operator can take that back | the provider: it refuses an epoch that has ended, whoever asks |
 | **Cell**, with its broker | its own hosts and VMs, and what it reports of them | it sees only what central assigned to it. It writes only the status fields that are its own, its hold on central's grants, what its hosts stated when they let go of a volume, and the renewals of its heartbeat Lease. An admission policy of the chart keeps it from the marks that central makes on that Lease. None of its writes may make an object of central's larger than 512 KiB, so that central always has room for what it writes there itself. For a delegated Machine, providers accept its calls only within the range of epochs that central lent it |
 | **Host**, with its computelet, plugins and VM processes | the VMs that run on it: their memory, their disks, their traffic, and the credentials for these. It also reports its own size and state, so it can attract more VMs | it sees only the instances and grants bound to it, and writes only its own reports. No other host's binding can be used with its identity |

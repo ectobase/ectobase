@@ -18,18 +18,18 @@ import (
 
 func TestAuthorize(t *testing.T) {
 	x := centralcell.NewStaticIndex(true,
-		[]*computev1alpha1.ComputeCell{registeredCell("cell-a", "p1"), unregisteredCell("cell-u"), revokedCell("cell-r", "p3")})
+		[]*computev1alpha1.ComputeCell{registeredCell("cell-a"), unregisteredCell("cell-u"), revokedCell("cell-r")})
 	a := centralcell.NewAuthorizer(x)
-	cellA := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1", Groups: []string{"system:serviceaccounts", "system:authenticated"}}
-	cellA2 := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p2", Groups: []string{"system:serviceaccounts", "system:authenticated"}}
-	cellU := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-u", UID: "p7", Groups: []string{"system:authenticated"}}
-	cellR := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-r", UID: "p3"} // revoked
-	unknown := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:default", UID: "d"}
+	cellA := &user.DefaultInfo{Name: "ectobase:cell:cell-a:uid-cell-a:0", Groups: []string{"ectobase:cells", "system:authenticated"}}
+	cellA2 := &user.DefaultInfo{Name: "ectobase:cell:cell-a:uid-cell-a:1", Groups: []string{"ectobase:cells", "system:authenticated"}}
+	cellU := &user.DefaultInfo{Name: "ectobase:cell:cell-u:uid-cell-u:0", Groups: []string{"system:authenticated"}}
+	cellR := &user.DefaultInfo{Name: "ectobase:cell:cell-r:uid-cell-r:0"} // revoked
+	unknown := &user.DefaultInfo{Name: "ectobase:cell:default:d:0"}
 	other := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-system:controller-manager"}
 	// The coarse ClusterRole's group without a cell principal's name (a
 	// certificate's O, an impersonated group, an OIDC group): denied.
-	groupOnly := &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{"system:serviceaccounts:ectobase-cells", "system:authenticated"}}
-	groupOtherSA := &user.DefaultInfo{Name: "system:serviceaccount:other:cell-a", UID: "p1", Groups: []string{"system:serviceaccounts:ectobase-cells"}}
+	groupOnly := &user.DefaultInfo{Name: "mallory", UID: "m", Groups: []string{"ectobase:cells", "system:authenticated"}}
+	groupOtherSA := &user.DefaultInfo{Name: "system:serviceaccount:other:cell-a", UID: "p1", Groups: []string{"ectobase:cells"}}
 	type row struct {
 		name string
 		u    user.Info
@@ -111,9 +111,8 @@ func TestAuthorize(t *testing.T) {
 		{"discovery, posted", cellA, authorizer.AttributesRecord{Verb: "post", Path: "/apis"}, authorizer.DecisionDeny},
 		{"another non-resource path", cellA, authorizer.AttributesRecord{Verb: "get", Path: "/metrics"}, authorizer.DecisionDeny},
 		{"a path that only starts like discovery", cellA, authorizer.AttributesRecord{Verb: "get", Path: "/apisx"}, authorizer.DecisionDeny},
-		{"another principal UID: own cell", cellA2, res("get", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
-		{"another principal UID: discovery", cellA2, authorizer.AttributesRecord{Verb: "get", Path: "/apis"}, authorizer.DecisionDeny},
-		{"no UID", &user.DefaultInfo{Name: cellA.Name}, res("get", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
+		{"another number: own cell", cellA2, res("get", cp, "computecells", "", "", "cell-a"), authorizer.DecisionDeny},
+		{"another number: discovery", cellA2, authorizer.AttributesRecord{Verb: "get", Path: "/apis"}, authorizer.DecisionDeny},
 		{"unknown cell (default)", unknown, res("get", cp, "computecells", "", "", "default"), authorizer.DecisionDeny},
 		{"revoked cell", cellR, res("get", cp, "computecells", "", "", "cell-r"), authorizer.DecisionDeny},
 		{"unregistered: get own cell", cellU, res("get", cp, "computecells", "", "", "cell-u"), authorizer.DecisionAllow},
@@ -132,8 +131,8 @@ func TestAuthorize(t *testing.T) {
 }
 
 func TestAuthorizeBeforeSync(t *testing.T) {
-	a := centralcell.NewAuthorizer(centralcell.NewStaticIndex(false, []*computev1alpha1.ComputeCell{registeredCell("cell-a", "p1")}))
-	u := &user.DefaultInfo{Name: "system:serviceaccount:ectobase-cells:cell-a", UID: "p1"}
+	a := centralcell.NewAuthorizer(centralcell.NewStaticIndex(false, []*computev1alpha1.ComputeCell{registeredCell("cell-a")}))
+	u := &user.DefaultInfo{Name: "ectobase:cell:cell-a:uid-cell-a:0"}
 	got, _, _ := a.Authorize(context.Background(), authorizer.AttributesRecord{User: u, Verb: "get", APIGroup: "compute.ectobase.dev",
 		Resource: "computecells", Name: "cell-a", ResourceRequest: true})
 	if got != authorizer.DecisionDeny {

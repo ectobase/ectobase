@@ -1,10 +1,8 @@
 # A cell: the standalone cell-apiserver, a computelet per host and the
-# cell's broker, the principal of ComputeCell cell-a in central, with its
-# credential agent. Not cert-manager but another PKI fills the Secrets
-# (ectobase-cell-tls, ectobase-cell-broker and ectobase-hypervisor-<host>;
-# central's CA in ectobase-central-ca, the agent's bootstrap token in
-# ectobase-cell-bootstrap); the etcd certificates are supplied too
-# (deterministic output).
+# broker of ComputeCell cell-a. Not cert-manager but another PKI fills the Secrets
+# (ectobase-cell-tls, ectobase-cell-broker and ectobase-hypervisor-<host>); the
+# etcd certificates are supplied too (deterministic output). The Secret with
+# which it joins central is hack/cell-join.sh's.
 apiserver:
   mode: cell
   etcdTLS:
@@ -17,8 +15,6 @@ controllerManager:
 cell:
   name: cell-a
   server: https://172.18.0.2:30443
-  central:
-    server: https://172.18.0.5:6443
   hosts:
     - name: host-1
       node: kind-worker

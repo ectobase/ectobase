@@ -13,9 +13,9 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"sigs.k8s.io/yaml"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/centralcell"
 	"github.com/ectobase/ectobase/internal/charttest"
 )
@@ -41,15 +41,13 @@ func findIn(t *testing.T, objs []*unstructured.Unstructured, kind, namespace, na
 	return nil
 }
 
-// Central has the cells' namespaces, the cells' shared ClusterRole (the
+// Central has the cells' namespace, the cells' shared ClusterRole (the
 // coarse rights kube-apiserver checks before it proxies to central's
 // ectobase apiserver, plan A D-A3), bound once to the cells' group, and
 // the controller manager's rights to make each cell's objects there.
 func TestCentralCells(t *testing.T) {
 	objs := charttest.Render(t, chart)
-	for _, ns := range []string{computev1alpha1.CellNamespace, computev1alpha1.CellAgentNamespace} {
-		charttest.Find(t, objs, "Namespace", ns)
-	}
+	charttest.Find(t, objs, "Namespace", computev1alpha1.CellNamespace)
 
 	var role rbacv1.ClusterRole
 	decode(t, charttest.Find(t, objs, "ClusterRole", charttest.Release+"-cell"), &role)
@@ -72,28 +70,20 @@ func TestCentralCells(t *testing.T) {
 			bindings = append(bindings, b)
 		}
 	}
-	want := []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: centralcell.PrincipalGroup}}
+	want := []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: computev1alpha1.CellsGroup}}
 	if len(bindings) != 1 || bindings[0].RoleRef.Kind != "ClusterRole" || !reflect.DeepEqual(bindings[0].Subjects, want) {
-		t.Errorf("the bindings of %s-cell are %+v, want one ClusterRoleBinding to the group %s", charttest.Release, bindings, centralcell.PrincipalGroup)
-	}
-	if centralcell.PrincipalGroup != "system:serviceaccounts:ectobase-cells" {
-		t.Errorf("the cells' group is %q", centralcell.PrincipalGroup)
+		t.Errorf("the bindings of %s-cell are %+v, want one ClusterRoleBinding to the group %s", charttest.Release, bindings, computev1alpha1.CellsGroup)
 	}
 
 	cm := charttest.Release + "-controller-manager"
 	rw := func(groups []string, resources []string, verbs ...string) rbacv1.PolicyRule {
 		return rbacv1.PolicyRule{APIGroups: groups, Resources: resources, Verbs: verbs}
 	}
-	core, lease, rbac := []string{""}, []string{"coordination.k8s.io"}, []string{rbacv1.GroupName}
+	lease, rbac := []string{"coordination.k8s.io"}, []string{rbacv1.GroupName}
 	for ns, wantRules := range map[string][]rbacv1.PolicyRule{
 		computev1alpha1.CellNamespace: {
-			rw(core, []string{"serviceaccounts"}, "get", "list", "watch", "create", "delete"),
 			rw(lease, []string{"leases"}, "get", "list", "watch", "create", "update", "patch", "delete"),
 			rw(rbac, []string{"roles", "rolebindings"}, "get", "list", "watch", "create", "update", "delete"),
-			rw(core, []string{"serviceaccounts/token"}, "create"),
-		},
-		computev1alpha1.CellAgentNamespace: {
-			rw(core, []string{"serviceaccounts"}, "get", "list", "watch", "create", "delete"),
 		},
 	} {
 		var r rbacv1.Role
@@ -136,14 +126,16 @@ func TestControllerManagerCannotEscalate(t *testing.T) {
 	}
 }
 
-// Brokers no longer run in central, nor reach it as a central
-// ServiceAccount: a cell's broker is its cell principal.
+// Brokers no longer run in central, and the values of what they had for
+// credentials before cell-join.sh are refused.
 func TestCentralHasNoBrokers(t *testing.T) {
 	for name, tt := range map[string]struct {
 		args []string
 		want string
 	}{
-		"brokerAccess":          {[]string{"--set-json", `brokerAccess=["pool-b"]`}, "brokerAccess was removed: a cell's broker is its cell principal (ectobase-cells/<cell>)"},
+		"brokerAccess":          {[]string{"--set-json", `brokerAccess=["pool-b"]`}, "brokerAccess was removed: a cell's broker is the cell in central"},
+		"credentialAgent":       {[]string{"-f", cellValues, "--set", "credentialAgent.image=x"}, "credentialAgent was removed"},
+		"cell.central":          {[]string{"-f", cellValues, "--set", "cell.central.server=https://central:6443"}, "hack/cell-join.sh"},
 		"brokerAccess in cells": {[]string{"-f", cellValues, "--set-json", `brokerAccess=["pool-b"]`}, "brokerAccess was removed"},
 		"a broker in central":   {[]string{"--set-json", `brokers=[{"name":"pool-a","pool":"pool-a","cellKubeconfigSecret":"x"}]`}, "brokers run in their cell (apiserver.mode cell)"},
 	} {
@@ -158,58 +150,7 @@ func TestCentralHasNoBrokers(t *testing.T) {
 	}
 }
 
-// mount is a container's volume mount.
-type mount struct {
-	Name      string `json:"name"`
-	MountPath string `json:"mountPath"`
-	ReadOnly  bool   `json:"readOnly"`
-}
-
-// mounts returns a container's volume mounts, by mount path.
-func mounts(t *testing.T, c map[string]any) map[string]mount {
-	t.Helper()
-	ms, _, _ := unstructured.NestedSlice(c, "volumeMounts")
-	out := map[string]mount{}
-	for _, m := range ms {
-		var v mount
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(m.(map[string]any), &v); err != nil {
-			t.Fatal(err)
-		}
-		out[v.MountPath] = v
-	}
-	return out
-}
-
-// kubeconfigOf decodes the kubeconfig in ConfigMap name.
-func kubeconfigOf(t *testing.T, objs []*unstructured.Unstructured, name string) (server, ca, tokenFile string) {
-	t.Helper()
-	data, _, _ := unstructured.NestedString(charttest.Find(t, objs, "ConfigMap", name).Object, "data", "kubeconfig")
-	var kc struct {
-		Clusters []struct {
-			Cluster struct {
-				Server string `json:"server"`
-				CA     string `json:"certificate-authority"`
-			} `json:"cluster"`
-		} `json:"clusters"`
-		Users []struct {
-			User map[string]any `json:"user"`
-		} `json:"users"`
-	}
-	if err := yaml.Unmarshal([]byte(data), &kc); err != nil {
-		t.Fatalf("ConfigMap %s: %v", name, err)
-	}
-	if len(kc.Clusters) != 1 || len(kc.Users) != 1 || len(kc.Users[0].User) != 1 {
-		t.Fatalf("ConfigMap %s: want one cluster and one user with a tokenFile only:\n%s", name, data)
-	}
-	tf, _ := kc.Users[0].User["tokenFile"].(string)
-	return kc.Clusters[0].Cluster.Server, kc.Clusters[0].Cluster.CA, tf
-}
-
-// A cell runs one broker, its cell's principal in central, with the
-// credential agent that keeps the principal's token fresh beside it
-// (cell-controllers plan A D-A10, D-A16): the token lives in memory, only
-// the agent writes it, and the agent's bootstrap credential is mounted in
-// the agent alone.
+// A cell runs one broker (cell-controllers plan A D-A10, D-A16).
 func TestCellBroker(t *testing.T) {
 	objs := charttest.Render(t, chart, "-f", cellValues)
 	d := charttest.Find(t, objs, "Deployment", charttest.Release+"-broker")
@@ -219,129 +160,29 @@ func TestCellBroker(t *testing.T) {
 		}
 	}
 
-	broker := charttest.Container(t, d, "broker")
 	bargs := charttest.ContainerArgs(t, d, "broker")
 	for _, want := range []string{"--cell=cell-a",
-		"--central-kubeconfig=/etc/ectobase/central-kubeconfig/kubeconfig",
 		"--cell-kubeconfig=/etc/ectobase/cell-kubeconfig/kubeconfig"} {
 		if !slices.Contains(bargs, want) {
 			t.Errorf("broker args %q lack %s", bargs, want)
 		}
 	}
-	agent := charttest.Container(t, d, "credential-agent")
-	aargs := charttest.ContainerArgs(t, d, "credential-agent")
-	for _, want := range []string{"--bootstrap-kubeconfig=/etc/ectobase/bootstrap/kubeconfig", "--service-account=cell-a",
-		"--namespace=ectobase-cells", "--token-file=/var/run/ectobase/central/token", "--lifetime=10m"} {
-		if !slices.Contains(aargs, want) {
-			t.Errorf("credential-agent args %q lack %s", aargs, want)
-		}
-	}
 
-	// The token: an emptyDir in memory, written by the agent, read-only in
-	// the broker.
-	var vols []struct {
-		Name     string         `json:"name"`
-		EmptyDir map[string]any `json:"emptyDir"`
-		Secret   *struct {
-			SecretName string `json:"secretName"`
-		} `json:"secret"`
-		ConfigMap *struct {
-			Name string `json:"name"`
-		} `json:"configMap"`
-		Projected *struct {
-			Sources []struct {
-				Secret *struct {
-					Name string `json:"name"`
-				} `json:"secret"`
-				ConfigMap *struct {
-					Name string `json:"name"`
-				} `json:"configMap"`
-			} `json:"sources"`
-		} `json:"projected"`
+	// It keeps the cell's certificate for central in one Secret here, which
+	// an operator made: it may read and update that one, and create nothing.
+	if auto, ok, _ := unstructured.NestedBool(d.Object, "spec", "template", "spec", "automountServiceAccountToken"); ok && !auto {
+		t.Error("the broker's pod has no token for the Kubernetes it runs in")
 	}
-	raw, _, _ := unstructured.NestedSlice(d.Object, "spec", "template", "spec", "volumes")
-	b, _ := yaml.Marshal(raw)
-	if err := yaml.Unmarshal(b, &vols); err != nil {
-		t.Fatal(err)
+	var r rbacv1.Role
+	decode(t, findIn(t, objs, "Role", charttest.Namespace, charttest.Release+"-broker"), &r)
+	if want := (rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{celljoin.SecretName}, Verbs: []string{"get", "update"}}); !reflect.DeepEqual(r.Rules, []rbacv1.PolicyRule{want}) {
+		t.Errorf("the broker's Role is %+v, want %+v", r.Rules, want)
 	}
-	byName := map[string]int{}
-	for i, v := range vols {
-		byName[v.Name] = i
-	}
-	vol := func(name string) int {
-		i, ok := byName[name]
-		if !ok {
-			t.Fatalf("the broker's pod has no volume %s: %+v", name, vols)
-		}
-		return i
-	}
-	if v := vols[vol("central-token")]; v.EmptyDir["medium"] != "Memory" {
-		t.Errorf("central-token is %+v, want an emptyDir in memory", v)
-	}
-	if v := vols[vol("central-ca")]; v.Secret == nil || v.Secret.SecretName != "ectobase-central-ca" {
-		t.Errorf("central-ca is %+v, want the Secret ectobase-central-ca", v)
-	}
-	if v := vols[vol("central-kubeconfig")]; v.ConfigMap == nil || v.ConfigMap.Name != charttest.Release+"-central-kubeconfig" {
-		t.Errorf("central-kubeconfig is %+v", v)
-	}
-	bootstrap := vols[vol("bootstrap")]
-	var bootSecrets, bootMaps []string
-	if bootstrap.Projected != nil {
-		for _, s := range bootstrap.Projected.Sources {
-			if s.Secret != nil {
-				bootSecrets = append(bootSecrets, s.Secret.Name)
-			}
-			if s.ConfigMap != nil {
-				bootMaps = append(bootMaps, s.ConfigMap.Name)
-			}
-		}
-	}
-	if !slices.Equal(bootSecrets, []string{"ectobase-cell-bootstrap"}) || !slices.Equal(bootMaps, []string{charttest.Release + "-bootstrap-kubeconfig"}) {
-		t.Errorf("bootstrap projects the Secrets %v and ConfigMaps %v, want ectobase-cell-bootstrap and %s-bootstrap-kubeconfig", bootSecrets, bootMaps, charttest.Release)
-	}
-
-	bm, am := mounts(t, broker), mounts(t, agent)
-	if m, ok := bm["/var/run/ectobase/central"]; !ok || m.Name != "central-token" || !m.ReadOnly {
-		t.Errorf("the broker mounts %+v at /var/run/ectobase/central, want central-token read-only", m)
-	}
-	if m, ok := am["/var/run/ectobase/central"]; !ok || m.Name != "central-token" || m.ReadOnly {
-		t.Errorf("the agent mounts %+v at /var/run/ectobase/central, want central-token writable", m)
-	}
-	for _, c := range []map[string]mount{bm, am} {
-		if m := c["/etc/ectobase/central-ca"]; m.Name != "central-ca" || !m.ReadOnly {
-			t.Errorf("central-ca at /etc/ectobase/central-ca: %+v", m)
-		}
-	}
-	if m := bm["/etc/ectobase/central-kubeconfig"]; m.Name != "central-kubeconfig" {
-		t.Errorf("the broker mounts %+v at /etc/ectobase/central-kubeconfig", m)
-	}
-	if m := am["/etc/ectobase/bootstrap"]; m.Name != "bootstrap" || !m.ReadOnly {
-		t.Errorf("the agent mounts %+v at /etc/ectobase/bootstrap", m)
-	}
-	for path, m := range bm {
-		if m.Name == "bootstrap" {
-			t.Errorf("the broker mounts the bootstrap credential at %s", path)
-		}
-	}
-	for path, m := range am {
-		if m.Name == "cell" || m.Name == "cell-kubeconfig" {
-			t.Errorf("the agent mounts the cell's %s at %s", m.Name, path)
-		}
-	}
-
-	server, ca, tf := kubeconfigOf(t, objs, charttest.Release+"-central-kubeconfig")
-	if server != "https://172.18.0.5:6443" || ca != "/etc/ectobase/central-ca/ca.crt" || tf != "/var/run/ectobase/central/token" {
-		t.Errorf("central kubeconfig: server %q, CA %q, tokenFile %q", server, ca, tf)
-	}
-	server, ca, tf = kubeconfigOf(t, objs, charttest.Release+"-bootstrap-kubeconfig")
-	if server != "https://172.18.0.5:6443" || ca != "/etc/ectobase/central-ca/ca.crt" || tf != "/etc/ectobase/bootstrap/token" {
-		t.Errorf("bootstrap kubeconfig: server %q, CA %q, tokenFile %q", server, ca, tf)
-	}
-
-	// The token's lifetime is a value; TokenRequest's minimum is 10m.
-	objs = charttest.Render(t, chart, "-f", cellValues, "--set", "cell.central.tokenLifetime=1h")
-	if aargs := charttest.ContainerArgs(t, charttest.Find(t, objs, "Deployment", charttest.Release+"-broker"), "credential-agent"); !slices.Contains(aargs, "--lifetime=1h") {
-		t.Errorf("credential-agent args %q lack --lifetime=1h", aargs)
+	var b rbacv1.RoleBinding
+	decode(t, findIn(t, objs, "RoleBinding", charttest.Namespace, charttest.Release+"-broker"), &b)
+	account := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: charttest.Namespace, Name: charttest.Release + "-broker"}}
+	if b.RoleRef.Name != r.Name || !reflect.DeepEqual(b.Subjects, account) {
+		t.Errorf("the broker's RoleBinding is %+v to %+v", b.RoleRef, b.Subjects)
 	}
 }
 
@@ -355,8 +196,8 @@ func TestCellLeasePolicy(t *testing.T) {
 	if p.Spec.FailurePolicy == nil || *p.Spec.FailurePolicy != admissionregistrationv1.Fail {
 		t.Errorf("failurePolicy %v, want Fail", p.Spec.FailurePolicy)
 	}
-	if c := p.Spec.MatchConditions; len(c) != 1 || !strings.Contains(c[0].Expression, "'"+centralcell.PrincipalGroup+"'") {
-		t.Errorf("matchConditions %+v, want the cells' group %s", c, centralcell.PrincipalGroup)
+	if c := p.Spec.MatchConditions; len(c) != 1 || !strings.Contains(c[0].Expression, "'"+computev1alpha1.CellsGroup+"'") {
+		t.Errorf("matchConditions %+v, want the cells' group %s", c, computev1alpha1.CellsGroup)
 	}
 	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	decode(t, charttest.Find(t, objs, "ValidatingAdmissionPolicyBinding", "ectobase-cell-leases"), &b)

@@ -22,7 +22,6 @@ import (
 
 // config is the parsed command line.
 type config struct {
-	centralKubeconfig       string
 	cellKubeconfig          string
 	cell                    string
 	leaseNamespace          string
@@ -63,7 +62,8 @@ var removed = map[string]string{
 	"pool":                      "--pool was removed: a broker serves one ComputeCell (--cell), which central places on directly",
 	"pool-lease-duration":       "--pool-lease-duration was removed: the heartbeat Lease is ectobase-cells/cell-<cell>, see --heartbeat-duration",
 	"pool-lease-namespace":      "--pool-lease-namespace was removed: the heartbeat Lease is ectobase-cells/cell-<cell>",
-	"central-credential-status": "--central-credential-status was removed: the credential status is read beside the token file of --central-kubeconfig (<tokenFile>.status.json)",
+	"central-kubeconfig":        "--central-kubeconfig was removed: the cell joins central with the Secret ectobase-cell-central (hack/cell-join.sh), in which the broker keeps its certificate",
+	"central-credential-status": "--central-credential-status was removed: the broker keeps its certificate itself",
 	"host-grace":                "--host-grace moved to CellConfiguration: a cell admin sets spec.hostGracePeriod of the cell's CellConfiguration local",
 }
 
@@ -73,8 +73,7 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs := flag.NewFlagSet("ectobase-broker", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := &config{}
-	fs.StringVar(&c.centralKubeconfig, "central-kubeconfig", "", "Kubeconfig of central, as the cell's principal ectobase-cells/<cell>, with central's CA (required).")
-	fs.StringVar(&c.cellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with the broker's certificate (required). The broker reaches no other API of its cell.")
+	fs.StringVar(&c.cellKubeconfig, "cell-kubeconfig", "", "Kubeconfig of the cell-apiserver, with the broker's certificate (required).")
 	fs.StringVar(&c.cell, "cell", "", "The ComputeCell this cell is (required).")
 	fs.StringVar(&c.leaseNamespace, "lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases, which computelets renew.")
 	fs.StringVar(&c.metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to; 0 disables it.")
@@ -90,11 +89,10 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	c.centralAPI.Register(fs, "central-api", "central", clientrate.Controllers)
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
-		if c.centralKubeconfig == "" || c.cellKubeconfig == "" || c.cell == "" {
-			return nil, errors.New("--central-kubeconfig, --cell-kubeconfig and --cell are required")
+		if c.cellKubeconfig == "" || c.cell == "" {
+			return nil, errors.New("--cell-kubeconfig and --cell are required")
 		}
-		// A cell names a ComputeCell, its principal's ServiceAccount and a
-		// label value: a DNS-1123 label. A name central can never serve
+		// A cell names a ComputeCell and a label value: a DNS-1123 label. A name central can never serve
 		// would keep the broker retrying forever.
 		if errs := validation.IsDNS1123Label(c.cell); len(errs) > 0 {
 			return nil, fmt.Errorf("--cell: %q is not a DNS-1123 label: %s", c.cell, strings.Join(errs, "; "))

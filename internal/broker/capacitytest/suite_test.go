@@ -61,7 +61,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	testenv.CellClusterRole(ctx, central)
 	testenv.CreateCellNamespaces(ctx, central, testenv.CellClusterRoleName)
 	cc := testenv.CreateCell(ctx, central, reportedCell, nil)
-	principal, _ := testenv.CellPrincipal(ctx, cc.Name)
+	principal := testenv.CellPrincipal(ctx, cc.Name)
 	testenv.RegisterCell(ctx, central, cc, "identity-"+reportedCell)
 
 	p, cell := testenv.StartCellClient(scheme)

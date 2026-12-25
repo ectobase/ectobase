@@ -272,7 +272,7 @@ func TestCellCertificates(t *testing.T) {
 	}
 	for _, w := range workloads(objs) {
 		for _, s := range secretVolumes(w) {
-			if (strings.HasPrefix(s, "ectobase-cell-") || strings.HasPrefix(s, "ectobase-hypervisor-")) && certs[s] == nil && s != "ectobase-cell-bootstrap" {
+			if (strings.HasPrefix(s, "ectobase-cell-") || strings.HasPrefix(s, "ectobase-hypervisor-")) && certs[s] == nil {
 				t.Errorf("%s mounts %s, which nobody issues", w.GetName(), s)
 			}
 		}

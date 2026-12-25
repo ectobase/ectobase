@@ -161,15 +161,13 @@ type CellProvider struct {
 	UID  types.UID `json:"uid"`
 }
 
-// CellRegistration binds the cell's CellIdentity and its principal
-// (spec §3.5), set by the broker's compare-and-swap.
+// CellRegistration binds the ComputeCell to the cell's CellIdentity (spec §3.5),
+// set by the broker's compare-and-swap: a second cell that joins under the same
+// name has another CellIdentity and is refused.
 type CellRegistration struct {
 	// CellIdentityUID is the UID of the cell's CellIdentity "local".
-	CellIdentityUID types.UID `json:"cellIdentityUID"`
-	// PrincipalUID is the UID of the ServiceAccount ectobase-cells/<cell>
-	// that registered; the central authorizer accepts no other.
-	PrincipalUID types.UID   `json:"principalUID"`
-	RegisteredAt metav1.Time `json:"registeredAt"`
+	CellIdentityUID types.UID   `json:"cellIdentityUID"`
+	RegisteredAt    metav1.Time `json:"registeredAt"`
 }
 
 // CellHealth is the broker's report (spec §4).

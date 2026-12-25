@@ -14,9 +14,8 @@
 #   cell's UID;
 # - a cell (ci/cell-values.yaml's profile: certificates hack/cellpki issues,
 #   the standalone cell-apiserver on a NodePort, a computelet Deployment for
-#   the node, cell-a's broker with its credential agent, bootstrapped with
-#   a token of ectobase-cell-agents/cell-a, and its cell scheduler and cell
-#   controller manager, each under its own certificate): waits until the
+#   the node, cell-a's broker, joined with hack/cell-join.sh, and its cell
+#   scheduler and cell controller manager, each under its own certificate): waits until the
 #   cell-apiserver is ready, creates its CellConfiguration as the cell
 #   admin (the installer's step), checks that its health paths answer
 #   anonymously and nothing else does, sees the broker register the cell
@@ -78,7 +77,7 @@ kind create cluster --name "$cell_cluster" --image "$node_image" --kubeconfig "$
 for image in ectobase-etcd ectobase-apiserver ectobase-controller-manager; do
   kind load docker-image --name "$central" "ghcr.io/ectobase/$image:$tag"
 done
-for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-cell-scheduler ectobase-cell-controller-manager ectobase-credential-agent ectobase-computelet; do
+for image in ectobase-etcd ectobase-apiserver ectobase-broker ectobase-cell-scheduler ectobase-cell-controller-manager ectobase-computelet; do
   kind load docker-image --name "$cell_cluster" "ghcr.io/ectobase/$image:$tag"
 done
 
@@ -138,8 +137,8 @@ fi
 
 # The cell in central: an operator creates ComputeCell cell-a, central's
 # unit of compute placement; the controller manager makes the cell's
-# principal, its agent, its heartbeat Lease and their Roles, each bound to
-# the cell's UID (a label and an ownerReference).
+# heartbeat Lease and the right to renew it, each bound to the cell's UID
+# (a label and an ownerReference).
 ck apply -f - <<EOF
 apiVersion: compute.ectobase.dev/v1alpha1
 kind: ComputeCell
@@ -149,13 +148,9 @@ metadata:
 EOF
 cell_uid=$(ck get computecell cell-a -o jsonpath='{.metadata.uid}')
 cell_objects=(
-  "serviceaccount/cell-a -n ectobase-cells"
-  "serviceaccount/cell-a -n ectobase-cell-agents"
   "lease/cell-cell-a -n ectobase-cells"
   "role/cell-cell-a-heartbeat -n ectobase-cells"
   "rolebinding/cell-cell-a-heartbeat -n ectobase-cells"
-  "role/cell-cell-a-token -n ectobase-cells"
-  "rolebinding/cell-cell-a-token -n ectobase-cells"
 )
 for obj in "${cell_objects[@]}"; do
   # shellcheck disable=SC2086 # "<kind>/<name> -n <namespace>" splits on purpose
@@ -166,14 +161,10 @@ for obj in "${cell_objects[@]}"; do
 done
 echo "cell-a's objects are bound to its UID $cell_uid"
 
-# The cell's credentials: central's CA, and the bootstrap token of the
-# cell's agent, which may only request the cell principal's tokens.
+# The cell joins central.
 central_server=$(kind get kubeconfig --internal --name "$central" | sed -n 's/^ *server: //p')
-ck config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$tmp/ca.crt"
-ck --namespace ectobase-cell-agents create token cell-a --duration=1h > "$tmp/bootstrap-token"
 pk create namespace "$ns"
-pk --namespace "$ns" create secret generic ectobase-central-ca --from-file=ca.crt="$tmp/ca.crt"
-pk --namespace "$ns" create secret generic ectobase-cell-bootstrap --from-file=token="$tmp/bootstrap-token"
+KUBECONFIG=$central_kc hack/cell-join.sh --server "$central_server" --namespace "$ns" cell-a | pk apply -f -
 pk label node "$cell_cluster-control-plane" ectobase.dev/host=true
 # The cell (cell-apiserver spec §5, §7): installer-issued
 # certificates, a standalone cell-apiserver on a NodePort, one computelet
@@ -201,7 +192,6 @@ helm install ectobase "$chart" --kubeconfig "$cell_kc" --namespace "$ns" \
   -f "$chart/ci/cell-values.yaml" --set image.tag="$tag" \
   --set etcd.tls.existingSecret=,apiserver.etcdTLS.existingSecret= \
   --set cell.server="$cell_server" --set cell.name=cell-a \
-  --set cell.central.server="$central_server" \
   --set-json "cell.hosts=[{\"name\":\"$node\",\"node\":\"$node\",\"storageAddresses\":[\"$cp_ip\"]}]"
 cellk() { kubectl --kubeconfig "$cell_dir/admin.kubeconfig" "$@"; }
 for _ in $(seq 60); do cellk get --raw /readyz >/dev/null 2>&1 && break; sleep 5; done
@@ -375,15 +365,16 @@ EOF2
 smoke_grant web-x cell-x 7c0f4c8e-0000-4000-8000-000000000001
 smoke_grant web-old cell-a 7c0f4c8e-0000-4000-8000-000000000002
 central_url=$(ck config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+join_secret() { pk --namespace "$ns" get secret ectobase-cell-central -o jsonpath="{.data.${1//./\\.}}"; }
 cat > "$tmp/principal.kubeconfig" <<EOF
 apiVersion: v1
 kind: Config
 clusters:
   - name: central
-    cluster: {server: "$central_url", certificate-authority: "$tmp/ca.crt"}
+    cluster: {server: "$central_url", certificate-authority-data: "$(join_secret ca.crt)"}
 users:
   - name: cell-a
-    user: {token: "$(ck --namespace ectobase-cells create token cell-a --duration=10m)"}
+    user: {client-certificate-data: "$(join_secret tls.crt)", client-key-data: "$(join_secret tls.key)"}
 contexts:
   - name: central
     context: {cluster: central, user: cell-a}

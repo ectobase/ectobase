@@ -52,9 +52,9 @@ var cellTransitions = map[CellLifecycle][]CellLifecycle{
 // (computev1alpha1.ConditionRetired): True once a Retired cell is empty.
 const conditionRetired = "Retired"
 
-// ReservedCellNames are no cell names: default is the ServiceAccount every
-// namespace has, so the cells' namespace has it too, and it must never be a
-// cell's principal.
+// ReservedCellNames are no cell names. The rule is from when a cell was a
+// ServiceAccount of the cells' namespace, which has one named default; since a
+// cell is known by its certificate, nothing depends on it.
 var ReservedCellNames = []string{"default"}
 
 // retiredFinal reports whether c is Retired and empty: its Retired
@@ -214,9 +214,6 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 		p := status.Child("registration")
 		if r.CellIdentityUID == "" {
 			errs = append(errs, field.Required(p.Child("cellIdentityUID"), ""))
-		}
-		if r.PrincipalUID == "" {
-			errs = append(errs, field.Required(p.Child("principalUID"), ""))
 		}
 		if r.RegisteredAt.IsZero() {
 			errs = append(errs, field.Required(p.Child("registeredAt"), ""))

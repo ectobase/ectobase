@@ -99,33 +99,3 @@ func TestCellIdentityStaysRegistered(t *testing.T) {
 		t.Errorf("Registered unchanged: %v", errs)
 	}
 }
-
-// The principal a registration was confirmed for is recorded once and
-// never changes: a new principal is a conflict for the broker to report,
-// not a status to overwrite.
-func TestCellIdentityPrincipalIsSetOnce(t *testing.T) {
-	ctx := context.Background()
-	now := metav1.Now()
-	registered := validCellIdentity()
-	registered.Status = CellIdentityStatus{Registration: CellRegistrationRegistered, ConfirmedAt: &now}
-	recorded := registered.DeepCopy()
-	recorded.Status.PrincipalUID = "p1"
-	if errs := recorded.ValidateUpdate(ctx, registered); len(errs) > 0 {
-		t.Errorf("recording the principal: %v", errs)
-	}
-	other := recorded.DeepCopy()
-	other.Status.PrincipalUID = "p2"
-	if errs := other.ValidateUpdate(ctx, recorded); len(errs) == 0 {
-		t.Error("changing the recorded principal is admitted")
-	}
-	cleared := recorded.DeepCopy()
-	cleared.Status.PrincipalUID = ""
-	if errs := cleared.ValidateUpdate(ctx, recorded); len(errs) == 0 {
-		t.Error("clearing the recorded principal is admitted")
-	}
-	rolled := recorded.DeepCopy()
-	rolled.Status.TrustAnchors = []string{strings.Repeat("ef", 32)}
-	if errs := rolled.ValidateUpdate(ctx, recorded); len(errs) > 0 {
-		t.Errorf("rolling the pinned anchors forward: %v", errs)
-	}
-}

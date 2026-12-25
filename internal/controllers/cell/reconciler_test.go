@@ -8,7 +8,7 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -245,15 +245,15 @@ var _ = Describe("a CellReconciler that starts observing", func() {
 })
 
 var _ = Describe("a recreated cell", func() {
-	// No principal carries over: a ServiceAccount (or any per-cell object)
-	// left behind by an earlier cell of the same name is replaced.
-	It("gets a new principal even when the earlier one survived", func(ctx SpecContext) {
+	// Nothing carries over: a per-cell object left behind by an earlier cell of
+	// the same name is replaced, and its certificate is of another UID.
+	It("gets a new Lease and other rights even when the earlier ones survived", func(ctx SpecContext) {
 		cc := newCell(ctx, "cell-x1")
-		sa := &corev1.ServiceAccount{}
-		key := types.NamespacedName{Namespace: "ectobase-cells", Name: "cell-x1"}
-		Eventually(func() error { return central.Get(ctx, key, sa) }).Should(Succeed())
-		oldUID := sa.UID
-		Expect(sa.Labels["compute.ectobase.dev/cell-uid"]).To(Equal(string(cc.UID)))
+		lease := &coordinationv1.Lease{}
+		key := types.NamespacedName{Namespace: "ectobase-cells", Name: "cell-cell-x1"}
+		Eventually(func() error { return central.Get(ctx, key, lease) }).Should(Succeed())
+		oldUID := lease.UID
+		Expect(lease.Labels["compute.ectobase.dev/cell-uid"]).To(Equal(string(cc.UID)))
 
 		// The cell goes without its finalizer's cleanup (an operator forced
 		// it): its objects stay behind. Deleted first, then stripped of its
@@ -268,16 +268,19 @@ var _ = Describe("a recreated cell", func() {
 			return central.Update(ctx, cc)
 		}).Should(Succeed())
 		Eventually(func() bool { return apierrors.IsNotFound(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)) }).Should(BeTrue())
-		Expect(central.Get(ctx, key, sa)).To(Succeed())
-		Expect(sa.UID).To(Equal(oldUID), "the earlier principal survived")
+		Expect(central.Get(ctx, key, lease)).To(Succeed())
+		Expect(lease.UID).To(Equal(oldUID), "the earlier Lease survived")
 
 		again := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-x1"},
 			Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
 		Expect(central.Create(ctx, again)).To(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, key, sa)).To(Succeed())
-			g.Expect(sa.UID).NotTo(Equal(oldUID))
-			g.Expect(sa.Labels["compute.ectobase.dev/cell-uid"]).To(Equal(string(again.UID)))
+			g.Expect(central.Get(ctx, key, lease)).To(Succeed())
+			g.Expect(lease.UID).NotTo(Equal(oldUID))
+			g.Expect(lease.Labels["compute.ectobase.dev/cell-uid"]).To(Equal(string(again.UID)))
+			rb := &rbacv1.RoleBinding{}
+			g.Expect(central.Get(ctx, types.NamespacedName{Namespace: "ectobase-cells", Name: cell.HeartbeatRoleName("cell-x1")}, rb)).To(Succeed())
+			g.Expect(rb.Subjects).To(HaveExactElements(HaveField("Name", computev1alpha1.CellUserName(again))))
 		}).Should(Succeed())
 	})
 })

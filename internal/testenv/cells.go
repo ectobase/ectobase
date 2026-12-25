@@ -47,13 +47,10 @@ func CreatePlaceableCell(ctx context.Context, c client.Client, name string, labe
 // (cell.PlaceableConditions).
 var PlaceableConditions = cell.PlaceableConditions
 
-// CreateCellNamespaces creates the cells' namespaces and the cells' shared
-// ClusterRole (empty: the rules are central's, plan A D-A3) that the
-// CellReconciler binds each principal to.
+// CreateCellNamespaces creates the cells' namespace and their shared
+// ClusterRole (empty: the rules are central's, plan A D-A3).
 func CreateCellNamespaces(ctx context.Context, c client.Client, clusterRole string) {
-	for _, ns := range []string{computev1alpha1.CellNamespace, computev1alpha1.CellAgentNamespace} {
-		gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))).To(gomega.Succeed())
-	}
+	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: computev1alpha1.CellNamespace}}))).To(gomega.Succeed())
 	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: clusterRole}}))).To(gomega.Succeed())
 }
 
@@ -71,18 +68,13 @@ func CreateCell(ctx context.Context, c client.Client, name string, labels map[st
 }
 
 // RegisterCell records cell's registration as its broker does: identity
-// as its CellIdentity UID, and the UID of its principal ServiceAccount,
-// once the CellReconciler created it.
+// as its CellIdentity UID.
 func RegisterCell(ctx context.Context, c client.Client, cell *computev1alpha1.ComputeCell, identity string) {
-	sa := &corev1.ServiceAccount{}
-	gomega.Eventually(func() error {
-		return c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: cell.Name}, sa)
-	}).Should(gomega.Succeed())
 	gomega.Eventually(func() error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(cell), cell); err != nil {
 			return err
 		}
-		cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: types.UID(identity), PrincipalUID: sa.UID, RegisteredAt: metav1.Now()}
+		cell.Status.Registration = &computev1alpha1.CellRegistration{CellIdentityUID: types.UID(identity), RegisteredAt: metav1.Now()}
 		return c.Status().Update(ctx, cell)
 	}).Should(gomega.Succeed())
 }

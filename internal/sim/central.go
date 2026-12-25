@@ -54,9 +54,12 @@ func (b *builder) startCentral(context.Context) {
 
 func (c *central) startControllers() {
 	// testenv runs no kube-controller-manager. A deleted Machine leaves its
-	// instances and grants to the garbage collector.
+	// instances and grants to the garbage collector, and the cells'
+	// certificates are signed here.
 	cmd := exec.Command(c.kcm, "--kubeconfig="+c.kubeconfig,
-		"--controllers=garbage-collector-controller,namespace-controller", "--leader-elect=false", "--secure-port=0")
+		"--controllers=garbage-collector-controller,namespace-controller,certificatesigningrequest-signing-controller",
+		"--cluster-signing-cert-file="+c.api.Clients.CertFile, "--cluster-signing-key-file="+c.api.Clients.KeyFile,
+		"--leader-elect=false", "--secure-port=0")
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	succeed(cmd.Start())
 	c.stops = append(c.stops, func() {

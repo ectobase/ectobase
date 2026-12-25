@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,6 +19,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconfig"
+	"github.com/ectobase/ectobase/internal/celljoin"
 )
 
 const (
@@ -35,8 +35,7 @@ const (
 type Config struct {
 	// Cell is the ComputeCell this cell is.
 	Cell string
-	// CentralConfig reaches central as the cell's principal (its token
-	// file kept fresh by the credential agent).
+	// CentralConfig reaches central as the cell (celljoin.Credential.Config).
 	CentralConfig *rest.Config
 	// CentralEndpoint is CentralConfig's endpoint (CentralEndpointOf).
 	CentralEndpoint runtimev1alpha1.CentralEndpoint
@@ -56,10 +55,10 @@ type Config struct {
 	// moment's once the registration was confirmed; zero means
 	// DefaultDenialGrace.
 	DenialGrace time.Duration
-	// CredentialToken is the central token file the credential agent keeps
-	// (CentralConfig's BearerTokenFile): its status file is beside it
-	// (credagent.StatusPath); empty: none (CredentialRenewal Unknown).
-	CredentialToken string
+	// Credential keeps the certificate with which CentralConfig reaches
+	// central, while the manager runs. Nil: CentralConfig has its own, and
+	// CredentialRenewal is not reported.
+	Credential *celljoin.Credential
 	// SyncCheckInterval paces the central synchronization check that
 	// execution authority waits for; zero means the heartbeat's renewal
 	// interval (a quarter of its duration), at most
@@ -91,13 +90,16 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	if err != nil {
 		return nil, fmt.Errorf("central's client: %w", err)
 	}
-	cs, err := kubernetes.NewForConfig(c.CentralConfig)
-	if err != nil {
-		return nil, fmt.Errorf("central's Kubernetes client: %w", err)
-	}
 	local, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, fmt.Errorf("the cell's uncached client: %w", err)
+	}
+	var credential func() celljoin.Status
+	if c.Credential != nil {
+		if err := mgr.Add(c.Credential); err != nil {
+			return nil, err
+		}
+		credential = c.Credential.Status
 	}
 	cellConfig := cellconfig.NewReader(mgr.GetClient())
 	if err := mgr.AddReadyzCheck("cell-configuration", cellConfig.Check); err != nil {
@@ -106,7 +108,6 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	loop := &RegistrationLoop{
 		Registration: &Registration{
 			Cell: c.Cell, Central: central, Local: local, Endpoint: c.CentralEndpoint, DenialGrace: c.DenialGrace,
-			Principal: func(ctx context.Context) (types.UID, error) { return Principal(ctx, cs, c.Cell) },
 		},
 		Interval:   c.RegistrationInterval,
 		Revalidate: c.RevalidationInterval,
@@ -137,7 +138,7 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		if err := mgr.Add(&HealthReporter{
 			Central: central, Reader: central, Cell: mgr.GetClient(),
 			CellName: c.Cell, LeaseNamespace: c.LeaseNamespace,
-			Config: cellConfig.Get, Cadence: cadence, Registered: loop.Confirmed, CredentialToken: c.CredentialToken,
+			Config: cellConfig.Get, Cadence: cadence, Registered: loop.Confirmed, Credential: credential,
 			Refusals: refusals,
 		}); err != nil {
 			return nil, err

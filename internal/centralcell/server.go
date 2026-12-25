@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/apiserver/pkg/authorization/union"
 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
@@ -72,8 +71,8 @@ func (s *Server) Configure(b *apiserver.Builder) *apiserver.Builder {
 
 // Classify is the fenced classification of a cell's principal, for the
 // CellPrincipalWrites admission plugin.
-func (s *Server) Classify(ctx context.Context, cell string, uid types.UID) (Scope, error) {
-	return s.index.Classify(ctx, cell, uid)
+func (s *Server) Classify(ctx context.Context, cell, user string) (Scope, error) {
+	return s.index.Classify(ctx, cell, user)
 }
 
 // start is the post-start hook that runs the fence's follower on its

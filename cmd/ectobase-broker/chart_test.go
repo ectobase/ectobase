@@ -13,7 +13,7 @@ import (
 const chart = "../../deploy/helm/ectobase"
 
 // The flags the template sets from the cell.
-var templateSet = []string{"central-kubeconfig", "cell", "cell-kubeconfig"}
+var templateSet = []string{"cell", "cell-kubeconfig"}
 
 // The chart renders the binary's flags at their defaults, and has a value
 // for each of them.

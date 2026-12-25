@@ -24,13 +24,14 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/election"
 )
 
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --central-kubeconfig=PATH --cell-kubeconfig=PATH --cell=CELL [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--heartbeat-duration=40s] [--health-interval=30s] [--health-jitter=10s] [--lease-namespace=ectobase-system] [--cell-api-qps=50] [--cell-api-burst=100] [--central-api-qps=50] [--central-api-burst=100] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-broker --cell-kubeconfig=PATH --cell=CELL [--leader-elect=false] [--leader-election-namespace=ectobase-election] [--heartbeat-duration=40s] [--health-interval=30s] [--health-jitter=10s] [--lease-namespace=ectobase-system] [--cell-api-qps=50] [--cell-api-burst=100] [--central-api-qps=50] [--central-api-burst=100] [--metrics-bind-address=:8080] [--health-probe-bind-address=:8081] [--zap-log-level=info] [--zap-devel] [--zap-encoder=json|console] [--zap-stacktrace-level=error] [--zap-time-encoding=epoch]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -47,21 +48,23 @@ func main() {
 	utilruntime.Must(computev1alpha1.AddToScheme(scheme))
 
 	ctx := ctrl.SetupSignalHandler()
-	if err := awaitToken(ctx, c.centralKubeconfig, c.probeAddr); err != nil {
-		log.Error(err, "waiting for central's token")
-		os.Exit(1)
-	}
-	centralCfg, err := clientcmd.BuildConfigFromFlags("", c.centralKubeconfig)
+	kube, namespace, err := inCluster()
 	if err != nil {
-		log.Error(err, "loading central kubeconfig")
+		log.Error(err, "reaching the Kubernetes that the broker runs in")
 		os.Exit(1)
 	}
+	credential, err := awaitJoin(ctx, celljoin.Options{Secrets: kube.CoreV1().Secrets(namespace), Cell: c.cell}, c.probeAddr)
+	if err != nil {
+		log.Error(err, "waiting for the cell to join central")
+		os.Exit(1)
+	}
+	centralCfg := credential.Config()
 	c.centralAPI.Apply(centralCfg)
 	// The cell verifies central against the configured CA; which central
 	// it is (the normalized server and the CA bundle's trust anchors) is
 	// recorded in its CellIdentity and compared at every registration pass
 	// (spec §3.5).
-	endpoint, err := broker.CentralEndpointOf(centralCfg)
+	endpoint, err := broker.CentralEndpointOf(credential.Central())
 	if err != nil {
 		log.Error(err, "checking the central endpoint")
 		os.Exit(1)
@@ -111,8 +114,7 @@ func main() {
 		LeaseNamespace:    c.leaseNamespace,
 		HeartbeatDuration: c.heartbeatDuration,
 		Health:            broker.Cadence{Interval: c.healthInterval, Jitter: c.healthJitter},
-		// The credential agent writes its status beside the token file.
-		CredentialToken: centralCfg.BearerTokenFile,
+		Credential:        credential,
 	}); err != nil {
 		log.Error(err, "assembling the broker")
 		os.Exit(1)
@@ -126,7 +128,8 @@ func main() {
 		os.Exit(1)
 	}
 	// A registration that was confirmed and then conflicts stops the
-	// manager (broker.RegistrationLoop): the process exits.
+	// manager (broker.RegistrationLoop), and so does a new address or CA of
+	// central (celljoin.Credential): the process exits.
 	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "running manager")
 		os.Exit(1)

@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -25,11 +23,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
-	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -39,8 +35,8 @@ import (
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
-	"github.com/ectobase/ectobase/internal/credagent"
 	"github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -52,9 +48,6 @@ import (
 const (
 	// machinesPerHost of MachineClass fit on a host.
 	machinesPerHost = 4
-
-	// principalTokenLifetime is that of a deployment (cell.central.tokenLifetime).
-	principalTokenLifetime = 10 * time.Minute
 
 	// stepTimeout bounds each condition a step waits for.
 	stepTimeout = time.Minute
@@ -221,17 +214,14 @@ func (b *builder) simulatedPlugins() []wire.Network {
 
 func (b *builder) startCell(ctx context.Context, name string, index int) *simulatedCell {
 	c := &simulatedCell{Cell: wire.Cell{Name: name}, index: index}
-	c.uid = testenv.CreateCell(ctx, b.central, name, map[string]string{wire.CellLabel: name}, c.hostRange()).UID
+	cc := testenv.CreateCell(ctx, b.central, name, map[string]string{wire.CellLabel: name}, c.hostRange())
+	c.uid = cc.UID
 	c.client, c.env = testenv.StartCellClient(b.scheme)
 	succeed(writeKubeconfig(c.env.AdminConfig(), name, wire.CellKubeconfig(b.Dir, name)))
 
 	link := &testenv.Link{}
 	b.env.links[name] = link
-	bc := broker.Config{Cell: name, CredentialToken: wire.PrincipalToken(b.Dir, name)}
-	bc.CentralConfig = b.keepPrincipal(ctx, name, bc.CredentialToken, link)
-	succeed(writeKubeconfig(bc.CentralConfig, name, wire.PrincipalKubeconfig(b.Dir, name)))
-	bc.CentralConfig.Wrap(link.Wrap)
-	bc.CentralConfig.Dial = link.Dial
+	bc := broker.Config{Cell: name, Credential: b.join(ctx, cc, link)}
 	if b.fast() {
 		spec := testenv.DefaultCellConfiguration()
 		spec.HostGracePeriod.Duration = 2 * time.Second
@@ -248,31 +238,22 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	return c
 }
 
-// keepPrincipal returns the config of cell's broker for central. Its token is in the
-// file path, and a credential agent renews it there, as in a deployment: over the
-// cell's link, and with the agent's own rights.
-func (b *builder) keepPrincipal(ctx context.Context, cell, path string, link *testenv.Link) *rest.Config {
-	cfg := testenv.ReconciledCellPrincipal(ctx, b.central, cell)
-	cfg.BearerToken, cfg.BearerTokenFile = "", path
-
-	bootstrap := rest.CopyConfig(b.config)
-	bootstrap.Impersonate.UserName = serviceaccount.MakeUsername(computev1alpha1.CellAgentNamespace, cell)
-	bootstrap.Wrap(link.Wrap)
-	agent := &credagent.Agent{
-		Bootstrap: func() (*rest.Config, error) { return bootstrap, nil },
-		Namespace: computev1alpha1.CellNamespace, ServiceAccount: cell, Lifetime: principalTokenLifetime, Path: path,
-	}
-	succeed(os.MkdirAll(filepath.Dir(path), 0o700))
-	// The agent's Role may be the last that central makes for the cell.
-	gomega.Eventually(agent.RefreshOnce).WithContext(ctx).Should(gomega.Succeed())
-	run, cancel := context.WithCancel(ctrl.LoggerInto(context.Background(), b.log.WithValues("credentialAgent", cell)))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = agent.Run(run) // It ends only with run.
-	}()
-	harness.DeferCleanup(func() { cancel(); <-done })
-	return cfg
+// join lets the cell cc join central as in a deployment: with a join token its broker
+// asks for a certificate, central's controller manager approves it, and
+// kube-controller-manager signs it. The kubeconfig of the cell's own rights always has
+// the newest one.
+func (b *builder) join(ctx context.Context, cc *computev1alpha1.ComputeCell, link *testenv.Link) *celljoin.Credential {
+	secrets := &testenv.CellSecrets{Updated: func(s *corev1.Secret) {
+		cfg := rest.AnonymousClientConfig(b.config)
+		cfg.CertData, cfg.KeyData = s.Data[corev1.TLSCertKey], s.Data[corev1.TLSPrivateKeyKey]
+		if err := writeKubeconfig(cfg, cc.Name, wire.PrincipalKubeconfig(b.Dir, cc.Name)); err != nil {
+			b.log.Error(err, "writing the kubeconfig of the cell's certificate", "cell", cc.Name)
+		}
+	}}
+	secrets.Apply(testenv.JoinSecret(ctx, b.central, b.config, cc))
+	credential, err := celljoin.Load(ctx, celljoin.Options{Secrets: secrets, Cell: cc.Name, Dial: link.Dial, Wrap: link.Wrap})
+	succeed(err)
+	return credential
 }
 
 // serveCells has both providers serve the cells directly, as delegation needs it: a

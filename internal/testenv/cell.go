@@ -377,9 +377,10 @@ func HTTPDo(cfg *rest.Config, method, path string) (int, string, error) {
 // status write with a chosen inventory). It returns the status and body.
 func HTTPSend(cfg *rest.Config, method, path, contentType string, payload []byte) (int, string, error) {
 	var rt http.RoundTripper
-	if cfg.WrapTransport != nil {
+	if cfg.WrapTransport != nil || cfg.Impersonate.UserName != "" {
 		// A config with request headers (a central replica's
-		// Replica.Config: the front-proxy certificate and X-Remote-*) goes
+		// Replica.Config: the front-proxy certificate and X-Remote-*; a
+		// cell's, which is impersonated) goes
 		// through client-go's transport, built per request.
 		c, err := rest.HTTPClientFor(cfg)
 		if err != nil {

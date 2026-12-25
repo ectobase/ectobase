@@ -1,28 +1,10 @@
 ---
 # Source: ectobase/templates/cells.yaml
-# The cells' principals: the ServiceAccount ectobase-cells/<cell> is cell
-# <cell>'s broker. Every ServiceAccount here is in the group
-# system:serviceaccounts:ectobase-cells, which central treats as a cell
-# principal ("default" is no cell name: its ServiceAccount is denied).
+# The cells' heartbeat Leases.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: ectobase-cells
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: cells
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-
----
-# Source: ectobase/templates/cells.yaml
-# The cells' credential agents: ectobase-cell-agents/<cell> may only
-# request tokens of ectobase-cells/<cell>.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ectobase-cell-agents
   labels:
     app.kubernetes.io/instance: ectobase
     app.kubernetes.io/component: cells
@@ -353,10 +335,10 @@ subjects:
 ---
 # Source: ectobase/templates/cells.yaml
 # One binding for every cell, to the cells' group. Nothing else may carry
-# that group: no CSR signer may issue a certificate with
-# O=system:serviceaccounts:ectobase-cells and no authenticator (OIDC, a
-# webhook) may map an identity to it; central denies any member that is
-# not the ServiceAccount of a registered cell (docs/deployment.md).
+# that group: nobody approves a certificate with O=ectobase:cells but the
+# controller manager, and no authenticator (OIDC, a webhook) may map an
+# identity to it; central denies any member whose name is not the present one
+# of a cell (docs/deployment.md).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -374,7 +356,7 @@ roleRef:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: system:serviceaccounts:ectobase-cells
+    name: ectobase:cells
 
 ---
 # Source: ectobase/templates/cells.yaml
@@ -435,36 +417,12 @@ metadata:
     app.kubernetes.io/version: "dev"
     app.kubernetes.io/managed-by: Helm
 rules:
-  - apiGroups: [""]
-    resources: ["serviceaccounts"]
-    verbs: ["get", "list", "watch", "create", "delete"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings"]
     verbs: ["get", "list", "watch", "create", "update", "delete"]
-  - apiGroups: [""]
-    resources: ["serviceaccounts/token"]
-    verbs: ["create"]
-
----
-# Source: ectobase/templates/controller-manager.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: ectobase-controller-manager
-  namespace: ectobase-cell-agents
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: controller-manager
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-rules:
-  - apiGroups: [""]
-    resources: ["serviceaccounts"]
-    verbs: ["get", "list", "watch", "create", "delete"]
 
 ---
 # Source: ectobase/templates/apiserver.yaml
@@ -495,28 +453,6 @@ kind: RoleBinding
 metadata:
   name: ectobase-controller-manager
   namespace: ectobase-cells
-  labels:
-    app.kubernetes.io/instance: ectobase
-    app.kubernetes.io/component: controller-manager
-    app.kubernetes.io/name: ectobase
-    app.kubernetes.io/version: "dev"
-    app.kubernetes.io/managed-by: Helm
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: ectobase-controller-manager
-subjects:
-  - kind: ServiceAccount
-    name: ectobase-controller-manager
-    namespace: ectobase-system
-
----
-# Source: ectobase/templates/controller-manager.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: ectobase-controller-manager
-  namespace: ectobase-cell-agents
   labels:
     app.kubernetes.io/instance: ectobase
     app.kubernetes.io/component: controller-manager
@@ -962,7 +898,7 @@ spec:
         resources: ["leases"]
   matchConditions:
     - name: cell
-      expression: has(request.userInfo.groups) && 'system:serviceaccounts:ectobase-cells' in request.userInfo.groups
+      expression: has(request.userInfo.groups) && 'ectobase:cells' in request.userInfo.groups
   validations:
     - expression: >-
         object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&

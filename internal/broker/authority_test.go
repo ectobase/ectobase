@@ -195,7 +195,7 @@ var _ = Describe("the cell's execution authority", Serial, func() {
 		for _, obj := range cell.Objects(cc) {
 			Expect(central.Create(ctx, obj)).To(Succeed())
 		}
-		cfg, _ := testenv.CellPrincipal(ctx, "cell-auth")
+		cfg := testenv.CellPrincipal(ctx, "cell-auth")
 		mapper := meta.NewDefaultRESTMapper(nil)
 		mapper.Add(coordinationv1.SchemeGroupVersion.WithKind("Lease"), meta.RESTScopeNamespace)
 		kube, err := client.New(cfg, client.Options{Scheme: scheme, Mapper: mapper})

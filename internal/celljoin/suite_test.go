@@ -28,7 +28,7 @@ import (
 
 // certificateLife is that of the certificates the suite's signer signs: short, so that a
 // spec sees them renewed.
-const certificateLife = 30 * time.Second
+const certificateLife = 15 * time.Second
 
 // central is the suite's central with its controller manager, admin its administrator.
 var (
@@ -53,8 +53,8 @@ var _ = BeforeSuite(func(ctx context.Context) {
 	central = testenv.StartCentral(scheme)
 	admin = kubernetes.NewForConfigOrDie(central.Config)
 	kubeconfig = testenv.WriteKubeconfig(central.Config)
-	testenv.CreateCellNamespaces(ctx, central.Client, testenv.CellClusterRoleName)
 	testenv.CellClusterRole(ctx, central.Client)
+	testenv.CreateCellNamespaces(ctx, central.Client, testenv.CellClusterRoleName)
 
 	mgr, err := ctrl.NewManager(central.Config, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"},
 		Cache: centralmanager.CacheOptions(centralmanager.Options{})})
