@@ -833,6 +833,71 @@ var _ = Describe("a delegated Machine", func() {
 		})
 	})
 
+	Describe("that its cell gives back for want of room", func() {
+		gaveBack := func(name string, run int64) {
+			GinkgoHelper()
+			asBroker(name, runtimeac.MachineInstanceStatus().WithExecution(runtimeac.InstanceExecution().WithEpoch(run).
+				WithRelease(runtimeac.ExecutionRelease().WithReason(runtimev1alpha1.ExecutionNoRoom).WithSince(metav1.Now().Rfc3339Copy()))))
+		}
+		placeAt := func(epoch int64, cc *computev1alpha1.ComputeCell) {
+			GinkgoHelper()
+			a := active(epoch)
+			Expect(k8sClient.Apply(ctx, runtimeac.MachineInstance(a.Name, ns.Name).WithUID(a.UID).
+				WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(cc.Name).WithUID(cc.UID))),
+				client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+		}
+
+		It("gets a new range, without a Fence, and the cell that gave it back last is the last choice", func() {
+			m, _ := machine()
+			a, b := testenv.CreateCell(ctx, k8sClient, "a-"+ns.Name, nil), testenv.CreateCell(ctx, k8sClient, "b-"+ns.Name, nil)
+			epoch := int64(1)
+			for _, round := range []struct {
+				cell  *computev1alpha1.ComputeCell
+				avoid []string
+			}{{a, []string{a.Name}}, {b, []string{a.Name, b.Name}}, {a, []string{b.Name, a.Name}}} {
+				placeAt(epoch, round.cell)
+				gaveBack(fmt.Sprintf("web.e%d", epoch), epoch+1)
+				next := active(epoch + w + 1)
+				Expect(next.Spec.AvoidCells).To(Equal(round.avoid))
+				noFence(Default, fmt.Sprintf("web.e%d", epoch))
+				epoch += w + 1
+			}
+			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(epoch)) }).Should(Succeed())
+		})
+
+		It("goes to the place that a planned move holds for it, and nothing is stopped before", func() {
+			m, vol := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
+			to, _ := connectedCell("to-" + ns.Name)
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateRunning))
+			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			gives("web.e1002")
+			toldToStop("web.e1")
+			gaveBack("web.e1", 3)
+			movedTo(m, vol, 1, 1+w+2)
+			noFence(Default, "web.e1")
+		})
+
+		It("does not stay where a move took it if that cell gives it back", func() {
+			m, _ := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
+			to, _ := connectedCell("to-" + ns.Name)
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateRunning))
+			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			gives("web.e1002")
+			toldToStop("web.e1")
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped).WithConditions(readyNow("web.e1")))
+			const next = 1 + w + 2
+			placeAt(next, to)
+			gaveBack(fmt.Sprintf("web.e%d", next), next+1)
+			expectMigration(m, computev1alpha1.ReasonSucceeded, string(runtimev1alpha1.ExecutionNoRoom))
+			Expect(active(next + w + 1).Spec.AvoidCells).To(Equal([]string{to.Name}))
+			noFence(Default, fmt.Sprintf("web.e%d", next))
+		})
+	})
+
 	Describe("its deletion", func() {
 		It("releases every base grant, without a Fence, and is gone only then", func() {
 			hold(testenv.StepRelease)

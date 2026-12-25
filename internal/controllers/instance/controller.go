@@ -415,13 +415,24 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 		opts.MigrationGroup = existing.Spec.MigrationGroup
 		opts.ReceiveAttemptID = receiveAttempt(existing)
 		opts.DurableWrites = durableWrites(m, existing)
+		if Delegated(m) {
+			opts.AvoidCells = existing.Spec.AvoidCells
+		}
 		return opts, nil
 	}
-	prev, err := instanceBelow(ctx, r.Client, m, epoch)
+	var reader client.Reader = r.Client
+	if Delegated(m) {
+		reader = r.APIReader // the last word of the cell before counts
+	}
+	prev, err := instanceBelow(ctx, reader, m, epoch)
 	if err != nil || prev == nil {
 		return opts, err
 	}
 	opts.PreviousCell = prev.Spec.CellRef
+	if e := prev.Status.Execution; e != nil && e.GivenBack() && prev.Spec.CellRef != nil {
+		// It had no room: it comes last, after those that had none before it.
+		opts.AvoidCells = append(slices.DeleteFunc(slices.Clone(prev.Spec.AvoidCells), func(c string) bool { return c == prev.Spec.CellRef.Name }), prev.Spec.CellRef.Name)
+	}
 	if c := meta.FindStatusCondition(prev.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
 		c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonMemoryDropped {
 		opts.TargetHost = prev.Status.Host

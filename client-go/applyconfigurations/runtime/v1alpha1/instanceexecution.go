@@ -29,9 +29,10 @@ type InstanceExecutionApplyConfiguration struct {
 	HostRef *HostReferenceApplyConfiguration `json:"hostRef,omitempty"`
 	// Release, once set, ends the epoch for good: its execution and grants are
 	// deleted, its host lets go of them, and the next epoch begins once nothing
-	// is left. Nothing is made or bound for the epoch any more. Release,
-	// Previous, FenceReason, Subjects, LastEpoch and Migration are on the cell's
-	// copy only.
+	// is left. Nothing is made or bound for the epoch any more. After NoRoom no
+	// epoch begins: the broker reports that release to central, which ends the
+	// range. Any other one, and Previous, FenceReason, Subjects, LastEpoch and
+	// Migration, are on the cell's copy only.
 	Release *ExecutionReleaseApplyConfiguration `json:"release,omitempty"`
 	// Previous is how the epoch before this one ended, unset for the first.
 	Previous *ExecutionEndApplyConfiguration `json:"previous,omitempty"`

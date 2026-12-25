@@ -112,6 +112,30 @@ func (h *Host) KeepsADisk(ctx context.Context, keeps bool) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsADisk, Name: h.name, On: keeps})
 }
 
+// Plugin is one of a host's plugins (Host.FailsCheck).
+type Plugin string
+
+const (
+	// NetworkPlugin is that of the NetworkPlugin of NetworkClass.
+	NetworkPlugin Plugin = wire.NetworkSocket
+	// VolumePlugin is that of the simulated storage.
+	VolumePlugin Plugin = wire.VolumeSocket
+)
+
+// FailsCheck says whether the host's plugin fails its check from now on, as one does whose
+// backend it cannot reach: it answers, and what it has stays, but the host takes nothing new
+// that needs it.
+func (h *Host) FailsCheck(ctx context.Context, plugin Plugin, fails bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostFailsCheck, Name: h.name, Method: string(plugin), On: fails})
+}
+
+// LacksDriver says whether the host's volume plugin serves another storage than the simulated
+// one from now on, as on a host without the plugin that a volume needs. That does not end by
+// itself, and central does not know it: it counts the room of such a host.
+func (h *Host) LacksDriver(ctx context.Context, lacks bool) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostLacksDriver, Name: h.name, On: lacks})
+}
+
 // KeepsCAs says whether the host keeps the CAs that it has for live migration, whatever new
 // ones its cell gets, as one does whose files are not updated.
 func (h *Host) KeepsCAs(ctx context.Context, keeps bool) error {

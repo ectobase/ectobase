@@ -3815,7 +3815,7 @@ func schema_ectobase_api_runtime_v1alpha1_ExecutionRelease(ref common.ReferenceC
 				Properties: map[string]spec.Schema{
 					"reason": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Reason is Migration, Terminated, MemoryDropped or BindingChanged.",
+							Description: "Reason is Migration, Terminated, MemoryDropped, BindingChanged or NoRoom.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -5579,7 +5579,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 					},
 					"release": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Release, once set, ends the epoch for good: its execution and grants are deleted, its host lets go of them, and the next epoch begins once nothing is left. Nothing is made or bound for the epoch any more. Release, Previous, FenceReason, Subjects, LastEpoch and Migration are on the cell's copy only.",
+							Description: "Release, once set, ends the epoch for good: its execution and grants are deleted, its host lets go of them, and the next epoch begins once nothing is left. Nothing is made or bound for the epoch any more. After NoRoom no epoch begins: the broker reports that release to central, which ends the range. Any other one, and Previous, FenceReason, Subjects, LastEpoch and Migration, are on the cell's copy only.",
 							Ref:         ref(runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName()),
 						},
 					},
@@ -6144,7 +6144,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceSpec(ref common.Referen
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "AvoidCells are cells that had no host for the Machine in an earlier attempt to move it, by name: the scheduler takes one of them only if no other cell fits. It goes before previousCellRef.",
+							Description: "AvoidCells are cells that had no host for the Machine in an earlier attempt to move it, or gave it back for want of room, by name: the scheduler takes one of them only if no other cell fits, and the first named first. It goes before previousCellRef.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

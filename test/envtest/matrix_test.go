@@ -358,7 +358,7 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 		}),
 		// The pool is well, but no host has a working plugin for its driver.
 		Entry("Ceph host plugin unavailable", "ceph-plugin-out", column{
-			set: cephPlugin, needs: needsStorage, reason: runtimev1alpha1.ReasonNoFit,
+			set: cephPlugin, needs: needsStorage, reason: runtimev1alpha1.ReasonProviderIneligible,
 			names: func() []string {
 				return []string{"volume data: volume plugin " + hosts[0].volumePlugin.Provider + ", which serves driver fake, fails its check"}
 			},
@@ -537,7 +537,7 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 		cephBackend(true)
 		evpnBackend(true)
 		for _, m := range waiting {
-			refused(m, runtimev1alpha1.ReasonNoFit, "interface eth0: network plugin evpn fails its check")
+			refused(m, runtimev1alpha1.ReasonProviderIneligible, "interface eth0: network plugin evpn fails its check")
 		}
 
 		before := running["before-evpn"]

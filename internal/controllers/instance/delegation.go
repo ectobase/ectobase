@@ -314,7 +314,7 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 		return nil, err
 	}
 	// The cell picks the host. Of a live migration it needs what its target does.
-	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell,
+	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell, AvoidCells: opts.AvoidCells,
 		MigrationGroup: opts.MigrationGroup, ReceiveAttemptID: opts.ReceiveAttemptID}
 	delegation := runtimeac.EpochDelegation().WithUpToEpoch(m.Status.DelegatedUpToEpoch)
 	if d := existing.Spec.Delegation; d != nil && d.From != nil {

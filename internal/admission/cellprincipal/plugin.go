@@ -339,8 +339,8 @@ var assignmentConditions = []string{runtimev1alpha1.ConditionDelivered, runtimev
 
 // instanceStatus admits the reflected fields of an instance's status; of an
 // assignment also which execution the cell runs (its epoch and its host), the cell's
-// part in a live migration between cells, never the rest of the cell's record, and the
-// cell's conditions of it.
+// part in a live migration between cells, that it gave the Machine back for want of room,
+// never the rest of the cell's record, and the cell's conditions of it.
 func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -368,8 +368,9 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 				want.Status.Execution = &runtimeapi.InstanceExecution{}
 			}
 			want.Status.Execution.Epoch, want.Status.Execution.HostRef, want.Status.Execution.Handover = e.Epoch, e.HostRef, e.Handover
+			want.Status.Execution.Release = e.Release // for want of room alone, by the API's validation
 			paths = append(paths, fieldallow.Path("status", "execution", "epoch"), fieldallow.Path("status", "execution", "hostRef"),
-				fieldallow.Path("status", "execution", "handover"))
+				fieldallow.Path("status", "execution", "handover"), fieldallow.Path("status", "execution", "release"))
 			want.Status.Responsible = s.Responsible
 			paths = append(paths, fieldallow.Path("status", "responsible"))
 		}

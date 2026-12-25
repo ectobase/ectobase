@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-logr/logr"
 
+	"github.com/ectobase/ectobase/eri/capability"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/sim/wire"
@@ -336,6 +337,21 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 			for _, id := range h.volumes.AttachmentIDs() {
 				h.volumes.SetInUse(id, r.On)
 			}
+		}, nil
+	case wire.HostFailsCheck:
+		plugin, ok := map[string]interface{ SetUnready(bool) }{wire.NetworkSocket: h.network, wire.VolumeSocket: h.volumes}[r.Method]
+		if !ok {
+			return nil, fmt.Errorf("no plugin %q", r.Method)
+		}
+		return func() { plugin.SetUnready(r.On) }, nil
+	case wire.HostLacksDriver:
+		return func() {
+			drivers := "fake" // as it is made (fake.NewVolumePlugin)
+			if r.On {
+				drivers = "another"
+			}
+			h.volumes.SetCapability(capability.VolumeDrivers, drivers)
+			h.volumes.Restart() // what a process says of itself stands
 		}, nil
 	case wire.HostKeepsCAs:
 		return func() { h.trust.hold(r.On) }, nil

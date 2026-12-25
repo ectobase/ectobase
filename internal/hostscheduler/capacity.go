@@ -158,16 +158,23 @@ func inServiceHosts(hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease,
 		if !hosteligibility.InService(h, byName[h.Name], live) {
 			continue
 		}
-		info := HostInfo{Name: h.Name, UID: h.UID, NotReady: !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady), Capacity: h.Spec.Resources, Used: used[h.Name], Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}
-		for _, p := range h.Status.NetworkPlugins {
-			info.NetworkPlugins = append(info.NetworkPlugins, netclass.FromHost(p))
-			if !p.Ready {
-				info.UnreadyPlugins = append(info.UnreadyPlugins, p.Name)
-			}
-		}
+		info := infoOf(h)
+		info.Used = used[h.Name]
 		infos = append(infos, info)
 	}
 	return infos
+}
+
+// infoOf is h with the capacity it reports, and nothing on it.
+func infoOf(h *runtimev1alpha1.Host) HostInfo {
+	info := HostInfo{Name: h.Name, UID: h.UID, NotReady: !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionReady), Capacity: h.Spec.Resources, Labels: h.Labels, VolumePlugins: h.Status.VolumePlugins}
+	for _, p := range h.Status.NetworkPlugins {
+		info.NetworkPlugins = append(info.NetworkPlugins, netclass.FromHost(p))
+		if !p.Ready {
+			info.UnreadyPlugins = append(info.UnreadyPlugins, p.Name)
+		}
+	}
+	return info
 }
 
 // Bindable reports whether inst may be bound to a host. It must be unbound,

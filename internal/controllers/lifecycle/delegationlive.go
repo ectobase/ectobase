@@ -69,6 +69,12 @@ func LeftItsCell(a *runtimev1alpha1.MachineInstance) bool {
 	return s == runtimev1alpha1.HandoverLeft || s == runtimev1alpha1.HandoverLost
 }
 
+// GaveBack reports whether a's cell gave the Machine back, as it has no room for it: it
+// does not start it any more, and nothing of it runs there.
+func GaveBack(a *runtimev1alpha1.MachineInstance) bool {
+	return a != nil && a.Status.Execution != nil && a.Status.Execution.GivenBack()
+}
+
 // delegatedLiveRefusal is why the delegated Machine m, whose assignment is a, does not
 // migrate live to another cell, "" if it may.
 func (r *Reconciler) delegatedLiveRefusal(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (string, error) {
@@ -130,7 +136,11 @@ func (r *Reconciler) moveLive(ctx context.Context, m *computev1alpha1.Machine, a
 		}
 		at.TargetAway = TargetAway(c)
 	}
-	if cause, ok := RollbackCause(at); ok {
+	cause, ok := RollbackCause(at)
+	if GaveBack(a) {
+		cause, ok = Cause{Message: "there is no guest to move: its cell had no room to start the Machine, and gave it back"}, true
+	}
+	if ok {
 		cause.Cell = cellName(target)
 		return r.giveUpLive(ctx, m, a, recovery, cause)
 	}

@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package hostwatch
+package hosteligibility
 
 import "testing"
 

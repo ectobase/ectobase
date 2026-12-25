@@ -268,9 +268,9 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	}
 	errs = append(errs, validateHandover(inst, p.Child("handover"))...)
 	if !isCopy(inst) {
-		f := forbidden{errs: errs, why: "only on the cell's copy: central has the epoch and the host as a report"}
+		f := forbidden{errs: errs, why: "only on the cell's copy: central has the epoch, the host and that the cell gave the Machine back as a report"}
 		f.when(e.FenceReason != "", p.Child("fenceReason"))
-		f.when(e.Release != nil, p.Child("release"))
+		f.when(e.Release != nil && !e.GivenBack(), p.Child("release"))
 		f.when(e.Previous != nil, p.Child("previous"))
 		f.when(e.Subjects != nil, p.Child("subjects"))
 		f.when(e.LastEpoch != 0, p.Child("lastEpoch"))
@@ -298,8 +298,11 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	}
 	if r := e.Release; r != nil {
 		rp := p.Child("release")
-		errs = append(errs, validateExecutionEnd(r.Reason, releaseReasons, map[string]metav1.Time{"since": r.Since}, rp)...)
-		if e.Used() == inst.Spec.Delegation.UpToEpoch {
+		errs = append(errs, validateExecutionEnd(r.Reason, append([]ExecutionEndReason{ExecutionNoRoom}, releaseReasons...), map[string]metav1.Time{"since": r.Since}, rp)...)
+		if e.GivenBack() && e.HostRef != nil {
+			errs = append(errs, field.Forbidden(p.Child("hostRef"), "an epoch that found no room had no host"))
+		}
+		if e.Used() == inst.Spec.Delegation.UpToEpoch && !e.GivenBack() {
 			errs = append(errs, field.Forbidden(rp, "the last epoch of the range has no successor: only central ends it"))
 		}
 	}
@@ -332,6 +335,11 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 
 // Used is the last epoch that the cell used: the next one is above it.
 func (e *InstanceExecution) Used() int64 { return max(e.Epoch, e.LastEpoch) }
+
+// GivenBack: the cell had no room for the Machine, and does not start it any more.
+func (e *InstanceExecution) GivenBack() bool {
+	return e.Release != nil && e.Release.Reason == ExecutionNoRoom
+}
 
 // inactive is why asg gives its cell no more epochs, "" while it does.
 func inactive(asg *MachineInstance) string {
@@ -458,7 +466,8 @@ func validateHandoverUpdate(cur *MachineInstance, now, was *InstanceExecution, f
 	return nil
 }
 
-// releaseReasons are those for which a cell ends an epoch by its own host.
+// releaseReasons are those for which a cell ends an epoch by its own host, and takes the
+// next one.
 var releaseReasons = []ExecutionEndReason{ExecutionMigration, ExecutionTerminated, ExecutionMemoryDropped, ExecutionBindingChanged}
 
 func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, times map[string]metav1.Time, p *field.Path) field.ErrorList {
@@ -481,6 +490,7 @@ func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, 
 //   - the epoch rises to the next unused one, from a released or a frozen epoch, and
 //     starts as neither; or, at the switchover of a live migration whose endpoint was
 //     handed off, to the epoch that goes to, with the same subjects;
+//   - no epoch follows one with which the cell gave the Machine back (GivenBack);
 //   - a live migration takes the next unused epoch, which stays used. Its start and
 //     its endpoint are set once, it is never resumed once it is given up, and
 //     no subject comes, changes or goes meanwhile;
@@ -530,6 +540,9 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 		}
 		if !over && old.Status.Execution != nil && was.FenceReason == "" && was.Release == nil {
 			errs = append(errs, field.Forbidden(epoch, fmt.Sprintf("epoch %d is neither released (release) nor frozen for its Fence (fenceReason)", was.Epoch)))
+		}
+		if was.GivenBack() {
+			errs = append(errs, field.Forbidden(epoch, fmt.Sprintf("the cell gave the Machine back with epoch %d: only central starts it again", was.Epoch)))
 		}
 		if inactive != "" {
 			errs = append(errs, field.Forbidden(epoch, inactive))

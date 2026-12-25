@@ -78,8 +78,9 @@ type lab struct {
 	dies   func(write int) bool
 	// late is called before a write is sent, with what it writes.
 	late func(verb string, obj client.Object)
-	// full: the scheduler finds no room.
-	full bool
+	// full: the scheduler finds no room for a place that is to be held, and says nothing of
+	// an execution that is to start. noRoom: it says so of every one.
+	full, noRoom bool
 	// watch is the hostwatch beside the leader, and never dies. In every round it
 	// looks at the host watched, if set.
 	watch   *hostwatch.Reconciler
@@ -883,6 +884,14 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 		}
 		grants := m.grantsOf(ctx, x)
 		if x.Spec.HostRef == nil {
+			if l.noRoom {
+				if x.Status.Conditions == nil {
+					Expect(writeStatus(ctx, m.delegated, l.admin, x, func(x *runtimev1alpha1.MachineInstance) {
+						meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, ObservedGeneration: x.Generation, Reason: runtimev1alpha1.ReasonNoFit, Message: "no host has room"})
+					})).To(Succeed())
+				}
+				continue
+			}
 			if (l.full || len(l.room(ctx, x.Spec.MigrationGroup)) == 0) && x.Spec.Reservation != nil {
 				if x.Status.Conditions == nil {
 					Expect(writeStatus(ctx, m.delegated, l.admin, x, func(x *runtimev1alpha1.MachineInstance) {

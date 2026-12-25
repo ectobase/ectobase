@@ -285,7 +285,15 @@ func TestAssignmentStatus(t *testing.T) {
 		state        runtimev1alpha1.InstanceState
 		addresses    []string
 		conditions   map[string]metav1.ConditionStatus
+		gaveBack     bool
 	}{
+		{name: "given back for want of room", central: central(nil), copied: copied(7, func(a *runtimev1alpha1.MachineInstance) {
+			a.Status.Execution.HostRef, a.Status.Execution.FenceReason = nil, ""
+			a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionNoRoom, Since: now}
+		}), epoch: 7, addresses: []string{"10.0.0.1"}, conditions: map[string]metav1.ConditionStatus{ready: metav1.ConditionTrue}, gaveBack: true},
+		{name: "released for anything else, which is the cell's own", central: central(nil), copied: copied(7, func(a *runtimev1alpha1.MachineInstance) {
+			a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionTerminated, Since: now}
+		}), epoch: 7, addresses: []string{"10.0.0.1"}, conditions: map[string]metav1.ConditionStatus{ready: metav1.ConditionTrue}},
 		{name: "the copy not known: as central shows it", central: central(nil), unchanged: true},
 		{name: "the next execution, not bound yet: nothing of the last but its host's addresses", central: central(nil),
 			copied: copied(8, nil), runs: runs(8, nil), epoch: 8, addresses: []string{"10.0.0.1"}, conditions: map[string]metav1.ConditionStatus{}},
@@ -339,6 +347,9 @@ func TestAssignmentStatus(t *testing.T) {
 			}
 			if e := s.Execution; e == nil || e.Epoch != tt.epoch || e.FenceReason != "" || e.Subjects != nil || s.Delegation != nil {
 				t.Errorf("execution %+v, delegation %+v, want epoch %d alone", e, s.Delegation, tt.epoch)
+			}
+			if s.Execution.GivenBack() != tt.gaveBack || (s.Execution.Release != nil) != tt.gaveBack {
+				t.Errorf("the release %+v, want one: %t", s.Execution.Release, tt.gaveBack)
 			}
 			if s.Host != tt.host || s.State != tt.state {
 				t.Errorf("host %q state %q, want %q %q", s.Host, s.State, tt.host, tt.state)

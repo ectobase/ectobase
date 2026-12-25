@@ -31,6 +31,7 @@ func TestResponsible(t *testing.T) {
 		source, target runtimev1alpha1.HandoverState
 		over           bool // the attempt
 		unordered      bool // no order to send the guest is on record
+		gaveBack       bool // its cell had no room
 		want, to       string
 	}{
 		"nothing moves":                         {phase: active, over: true, want: "a"},
@@ -46,6 +47,8 @@ func TestResponsible(t *testing.T) {
 		"central decided after it left":         {phase: active, source: runtimev1alpha1.HandoverLeft, over: true, want: ResponsibleCentral},
 		"central decided, its last word is old": {phase: active, source: runtimev1alpha1.HandoverSending, over: true, want: ResponsibleCentral},
 		"it stayed, and the attempt is over":    {phase: active, source: runtimev1alpha1.HandoverStayed, over: true, want: "a"},
+		"its cell gave it back":                 {phase: active, over: true, gaveBack: true, want: ResponsibleCentral},
+		"its cell gave it back during a move":   {phase: active, gaveBack: true, want: ResponsibleCentral},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := &computev1alpha1.Machine{}
@@ -56,7 +59,11 @@ func TestResponsible(t *testing.T) {
 					m.Status.Migration.HandedOff = ""
 				}
 			}
-			got := Responsible(m, assignment("a", 1, tc.phase, tc.source), assignment("b", 1003, active, tc.target))
+			a := assignment("a", 1, tc.phase, tc.source)
+			if tc.gaveBack {
+				a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionNoRoom}
+			}
+			got := Responsible(m, a, assignment("b", 1003, active, tc.target))
 			if got.Name != tc.want || got.MovingTo != tc.to {
 				t.Errorf("it is %q, moving to %q, want %q moving to %q", got.Name, got.MovingTo, tc.want, tc.to)
 			}

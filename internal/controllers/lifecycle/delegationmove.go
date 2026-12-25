@@ -153,10 +153,14 @@ const ResponsibleCentral = "central"
 
 // Responsible is who has m, by what its cells reported last: the cell of its assignment a
 // from the time every backend has that range until central ends it; nobody, from the time
-// that cell gave m up for a live migration until another one has it; and central else.
+// that cell gave m up for a live migration until another one has it; and central else, also
+// from the time that cell gave m back.
 func Responsible(m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance) *computev1alpha1.MachineResponsibility {
 	central := &computev1alpha1.MachineResponsibility{Name: ResponsibleCentral, SinceEpoch: m.Status.Epoch}
 	if a == nil || cellName(a) == "" || instance.DelegationPhaseOf(a) != runtimev1alpha1.DelegationPhaseActive {
+		return central
+	}
+	if GaveBack(a) {
 		return central
 	}
 	st := m.Status.Migration

@@ -237,9 +237,10 @@ type InstanceExecution struct {
 	HostRef *HostReference `json:"hostRef,omitempty"`
 	// Release, once set, ends the epoch for good: its execution and grants are
 	// deleted, its host lets go of them, and the next epoch begins once nothing
-	// is left. Nothing is made or bound for the epoch any more. Release,
-	// Previous, FenceReason, Subjects, LastEpoch and Migration are on the cell's
-	// copy only.
+	// is left. Nothing is made or bound for the epoch any more. After NoRoom no
+	// epoch begins: the broker reports that release to central, which ends the
+	// range. Any other one, and Previous, FenceReason, Subjects, LastEpoch and
+	// Migration, are on the cell's copy only.
 	// +optional
 	Release *ExecutionRelease `json:"release,omitempty"`
 	// Previous is how the epoch before this one ended, unset for the first.
@@ -330,6 +331,11 @@ type ExecutionHandover struct {
 // Used is the last epoch that the cell used: the next one is above it.
 func (e *InstanceExecution) Used() int64 { return max(e.Epoch, e.LastEpoch) }
 
+// GivenBack: the cell had no room for the Machine, and does not start it any more.
+func (e *InstanceExecution) GivenBack() bool {
+	return e.Release != nil && e.Release.Reason == ExecutionNoRoom
+}
+
 // ExecutionMigrationStatus is a live migration of a delegated Machine inside its
 // cell. The source, the execution of Epoch, runs the Machine until its host says for
 // good that the guest left it (spec and status of its migration, as in central's);
@@ -365,11 +371,15 @@ const (
 	// ExecutionBindingChanged: one of its grants never becomes usable for it:
 	// its backend has another binding or a later epoch on record.
 	ExecutionBindingChanged ExecutionEndReason = "BindingChanged"
+	// ExecutionNoRoom: it never had a host, as none of the cell's had room. The cell
+	// gives the Machine back: no epoch of its range comes after this one, and central
+	// places the Machine as a new one.
+	ExecutionNoRoom ExecutionEndReason = "NoRoom"
 )
 
 // ExecutionRelease is the end of an epoch by its own host, without a Fence.
 type ExecutionRelease struct {
-	// Reason is Migration, Terminated, MemoryDropped or BindingChanged.
+	// Reason is Migration, Terminated, MemoryDropped, BindingChanged or NoRoom.
 	Reason ExecutionEndReason `json:"reason"`
 	Since  metav1.Time        `json:"since"`
 }

@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -105,8 +106,41 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 	return r.write(ctx, s, e, waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s)", e.Epoch, reason))
 }
 
+// noRoom: x has no host, and the scheduler looked at all of the cell's: none has room for
+// it, also once what fails at the moment works again (see the host scheduler's impeded).
+func noRoom(x *runtimev1alpha1.MachineInstance) bool {
+	if x == nil || x.Spec.HostRef != nil || x.Spec.Reservation != nil {
+		return false
+	}
+	c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+	return c != nil && c.Status == metav1.ConditionFalse && c.ObservedGeneration == x.Generation &&
+		(c.Reason == runtimev1alpha1.ReasonNoFit || c.Reason == runtimev1alpha1.ReasonRejected)
+}
+
+// giveBack gives the Machine back to central, as the cell has no room for x, its current
+// execution (full cell spec, section 3). There is no way back: from the write of the
+// release on this cell never starts the Machine by itself, whatever becomes free, so only
+// central looks for a place.
+//
+// x goes first, if it is still as it was read. The scheduler binds it on the same version,
+// so either it found a place after all and this delete is refused, or x never runs
+// anywhere. If only the delete lands, x is made again and looks once more.
+func (r *Reconciler) giveBack(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
+	if x.DeletionTimestamp.IsZero() {
+		next, err := done(r.Delete(ctx, x, client.Preconditions{UID: &x.UID, ResourceVersion: &x.ResourceVersion}), "deleting the execution "+x.Name)
+		if err != nil || next != wrote {
+			return next, err
+		}
+	}
+	return r.release(ctx, s, runtimev1alpha1.ExecutionNoRoom, nil)
+}
+
+// gaveBack: the cell had no room for the Machine, and does not start it any more.
+func (s *state) gaveBack() bool { return s.record() != nil && s.record().GivenBack() }
+
 // released goes on with a released epoch: its execution and grants are deleted,
-// and the next epoch begins once nothing is left of them. Nothing but that ends
+// and the next epoch begins once nothing is left of them, or the Machine is central's if it
+// left the cell or was given back. Nothing but that ends
 // the wait, and no time does, except for the source of a live migration to another cell,
 // where the guest stands still (see silent). A host that is lost before it let go is cut
 // off as in a recovery, with the brake (see lose). So is an epoch whose host does not know
@@ -115,7 +149,13 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
 	left := s.unreleased()
-	if x == nil && len(left) == 0 && s.left() {
+	if s.gaveBack() {
+		// An order to send the guest away crossed that: there is none.
+		if next, err := r.ordered(ctx, s, nil, leaves{}); err != nil || next != waits {
+			return next, err
+		}
+	}
+	if x == nil && len(left) == 0 && (s.left() || s.gaveBack()) {
 		return r.gone(ctx, s)
 	}
 	if x == nil && len(left) == 0 {

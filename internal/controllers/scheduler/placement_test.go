@@ -419,7 +419,7 @@ func TestFeasibleOnlyOnPlaceableCells(t *testing.T) {
 	}
 }
 
-// TestAvoid: a cell to avoid is taken only if no other fits.
+// TestAvoid: a cell to avoid is taken only if no other fits, and the first named first.
 func TestAvoid(t *testing.T) {
 	a, b, c := Candidate{Cell: ref("a"), Available: 9}, Candidate{Cell: ref("b"), Available: 1}, Candidate{Cell: ref("c"), Available: 3}
 	for _, tt := range []struct {
@@ -429,7 +429,8 @@ func TestAvoid(t *testing.T) {
 	}{
 		{[]Candidate{a, b, c}, nil, []Candidate{a, b, c}},
 		{[]Candidate{a, b, c}, []string{"a", "gone"}, []Candidate{b, c}},
-		{[]Candidate{a, b}, []string{"b", "a"}, []Candidate{a, b}},
+		{[]Candidate{a, b}, []string{"b", "a"}, []Candidate{b}},
+		{[]Candidate{a, b}, []string{"gone", "a", "b"}, []Candidate{a}},
 		{nil, []string{"a"}, nil},
 	} {
 		if got := Avoid(tt.candidates, tt.avoid); !slices.Equal(got, tt.want) {

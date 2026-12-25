@@ -196,7 +196,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		ready, providerMisfits := ProviderFit(inst.Spec.CellRef.UID, fit, nets, vols, reports)
+		ready, _ := ProviderFit(inst.Spec.CellRef.UID, fit, nets, vols, reports)
 		name, ok := Place(ready, inst, siblings)
 		// The place that a move holds for it comes before any other. A
 		// reservation of an earlier pass is bound against, not
@@ -212,14 +212,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// bindable unbound instances.
 			reason := runtimev1alpha1.ReasonNoFit
 			unfit = append(unfit, misfits...)
-			if _, fits := Place(fit, inst, siblings); fits {
-				// A host takes it but for the readiness of a provider: only
-				// those hosts' reasons are told, and each names its provider.
-				reason, unfit = runtimev1alpha1.ReasonProviderIneligible, providerMisfits
+			waits, err := r.impeded(ctx, inst, demand{nets: nets, vols: vols, reports: reports, own: []types.UID{inst.UID, held}})
+			if err != nil {
+				return ctrl.Result{}, err
 			}
-			if RejectedHosts(inst).Len() > 0 {
+			rejected := RejectedHosts(inst).Len() > 0
+			if len(waits) > 0 {
+				// The cell has room, but not at the moment: only those hosts'
+				// reasons are told.
+				reason, unfit = runtimev1alpha1.ReasonProviderIneligible, waits
+			}
+			if rejected && (len(waits) == 0 || inst.Spec.AssignmentRef == nil) {
 				// Hosts that rejected it never take it at this epoch: the
 				// operator is told (see UnplacedMessage), and central shows it.
+				// Of an execution NoFit and Rejected say that its cell has no
+				// room, and it gives the Machine back.
 				reason = runtimev1alpha1.ReasonRejected
 			}
 			msg := UnplacedMessage(inst, cell, unfit)
@@ -231,7 +238,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					msg += "; " + hint
 				}
 			}
-			return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
+			res := ctrl.Result{}
+			if slices.ContainsFunc(waits, func(m HostMisfit) bool { return m.Reason == changed }) {
+				res.RequeueAfter = time.Second
+			}
+			return res, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
 		}
 		placed, err := r.place(ctx, inst, name, nets, held)
 		if refused, ok := errors.AsType[*placementRefusal](err); ok {

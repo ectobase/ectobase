@@ -226,9 +226,10 @@ type InstanceExecution struct {
 	HostRef *HostReference
 	// Release, once set, ends the epoch for good: its execution and grants are
 	// deleted, its host lets go of them, and the next epoch begins once nothing
-	// is left. Nothing is made or bound for the epoch any more. Release,
-	// Previous, FenceReason, Subjects, LastEpoch and Migration are on the cell's
-	// copy only.
+	// is left. Nothing is made or bound for the epoch any more. After NoRoom no
+	// epoch begins: the broker reports that release to central, which ends the
+	// range. Any other one, and Previous, FenceReason, Subjects, LastEpoch and
+	// Migration, are on the cell's copy only.
 	Release *ExecutionRelease
 	// Previous is how the epoch before this one ended, unset for the first.
 	Previous *ExecutionEnd
@@ -334,11 +335,15 @@ const (
 	// ExecutionBindingChanged: one of its grants never becomes usable for it:
 	// its backend has another binding or a later epoch on record.
 	ExecutionBindingChanged ExecutionEndReason = "BindingChanged"
+	// ExecutionNoRoom: it never had a host, as none of the cell's had room. The cell
+	// gives the Machine back: no epoch of its range comes after this one, and central
+	// places the Machine as a new one.
+	ExecutionNoRoom ExecutionEndReason = "NoRoom"
 )
 
 // ExecutionRelease is the end of an epoch by its own host, without a Fence.
 type ExecutionRelease struct {
-	// Reason is Migration, Terminated, MemoryDropped or BindingChanged.
+	// Reason is Migration, Terminated, MemoryDropped, BindingChanged or NoRoom.
 	Reason ExecutionEndReason
 	Since  metav1.Time
 }

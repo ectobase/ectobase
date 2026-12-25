@@ -323,6 +323,9 @@ func TestAssignment(t *testing.T) {
 		}, true},
 		{"the next", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Epoch = 8 }, true},
 		{"why the cell froze it", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost }, false},
+		{"that it gave the Machine back", running, func(i *runtimeapi.MachineInstance) {
+			i.Status.Execution.HostRef, i.Status.Execution.Release = nil, &runtimeapi.ExecutionRelease{Reason: runtimeapi.ExecutionNoRoom}
+		}, true},
 		{"the cell's record", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Subjects = &runtimeapi.DelegatedSubjects{} }, false},
 		{"its part in a live migration between cells", running, func(i *runtimeapi.MachineInstance) {
 			i.Status.Execution.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a", State: runtimeapi.HandoverReceiving, Endpoint: "tcp://h:1"}

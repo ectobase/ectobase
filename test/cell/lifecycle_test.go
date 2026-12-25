@@ -478,16 +478,53 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(l.starts(ctx, m, 7)).NotTo(Equal(old))
 	})
 
-	It("waits in a full cell, and starts the execution when there is room", func(ctx SpecContext) {
-		l := newLab(ctx, cc, 3)
-		m := l.deliver(ctx)
-		l.lose(ctx, l.starts(ctx, m, 6))
-		l.full = true
-		l.settle(ctx)
-		Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(7)))
-		Expect(m.current(ctx).Spec.HostRef).To(BeNil())
-		l.full = false
-		l.starts(ctx, m, 7)
+	Describe("in a cell without room", func() {
+		// gaveBack: m was given back at epoch, and is not started again when there is room.
+		gaveBack := func(ctx context.Context, l *lab, m *labMachine, epoch int64) {
+			GinkgoHelper()
+			l.until(ctx, "the cell gives the Machine back", func() bool { return m.assignment(ctx).Status.Execution.GivenBack() })
+			l.settle(ctx)
+			l.noRoom = false
+			l.settle(ctx)
+			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(epoch))
+			Expect(m.executions(ctx)).To(BeEmpty())
+			Expect(m.volumeGrants(ctx)).To(BeEmpty())
+			Expect(m.networkGrants(ctx)).To(BeEmpty())
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonReleasing))
+		}
+		// ends has central end the range, without a Fence.
+		ends := func(ctx context.Context, l *lab, m *labMachine) {
+			GinkgoHelper()
+			m.revoke(ctx)
+			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+			l.until(ctx, "the copy is gone", func() bool { return m.assignment(ctx) == nil })
+		}
+
+		It("gives a Machine back that never started, and cuts nobody off", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 2)
+			l.noRoom = true
+			m := l.deliver(ctx)
+			gaveBack(ctx, l, m, 6)
+			ends(ctx, l, m)
+			Expect(m.fences(ctx)).To(BeEmpty())
+		})
+
+		It("gives a Machine back once its lost host is cut off, and not before", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 3)
+			m := l.deliver(ctx)
+			old := l.starts(ctx, m, 6)
+			l.noRoom = true
+			m.away[ssd] = true
+			l.lose(ctx, old)
+			l.settle(ctx)
+			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
+			Expect(m.assignment(ctx).Status.Execution.Release).To(BeNil())
+			m.away[ssd] = false
+			gaveBack(ctx, l, m, 7)
+			Expect(m.fences(ctx)).To(HaveLen(1), "its lost host's")
+			Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
+			ends(ctx, l, m)
+		})
 	})
 
 	It("waits for every enforcer, and says for which", func(ctx SpecContext) {

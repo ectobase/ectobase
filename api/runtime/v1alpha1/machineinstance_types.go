@@ -32,8 +32,9 @@ type MachineInstanceSpec struct {
 	// +optional
 	PreviousCellRef *CellObjectReference `json:"previousCellRef,omitempty"`
 	// AvoidCells are cells that had no host for the Machine in an earlier attempt
-	// to move it, by name: the scheduler takes one of them only if no other cell
-	// fits. It goes before previousCellRef.
+	// to move it, or gave it back for want of room, by name: the scheduler takes one
+	// of them only if no other cell fits, and the first named first. It goes before
+	// previousCellRef.
 	// +optional
 	// +listType=atomic
 	AvoidCells []string `json:"avoidCells,omitempty"`

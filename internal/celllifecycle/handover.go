@@ -72,7 +72,8 @@ func ended(e *runtimev1alpha1.InstanceExecution, why string) *runtimev1alpha1.In
 
 // responsible is who has the Machine by the record e, for people to see. The cell that a
 // live migration goes to says nothing before it has it. The one it comes from does not
-// know the end: once it gave the Machine up, it only says where that went.
+// know the end: once it gave the Machine up, it only says where that went. Nobody has one
+// that was given back, until central takes it.
 func (s *state) responsible(e *runtimev1alpha1.InstanceExecution) *runtimev1alpha1.Responsibility {
 	now := &runtimev1alpha1.Responsibility{SinceEpoch: s.asg.Spec.Epoch + 1, Since: ptr.To(metav1.Now().Rfc3339Copy())}
 	if was := s.asg.Status.Responsible; was != nil && was.SinceEpoch == now.SinceEpoch {
@@ -80,6 +81,10 @@ func (s *state) responsible(e *runtimev1alpha1.InstanceExecution) *runtimev1alph
 	}
 	if ref := s.asg.Spec.CellRef; ref != nil {
 		now.Name = ref.Name
+	}
+	if e.GivenBack() {
+		now.Name = ""
+		return now
 	}
 	if e.Handover == nil {
 		return now
@@ -182,9 +187,13 @@ func told(x *runtimev1alpha1.MachineInstance, attempt string) bool {
 	return x.Spec.Migration != nil && x.Spec.Migration.AttemptID == attempt
 }
 
-// gone says what a Machine that left the cell waits for, once nothing of it runs here:
-// the end of its assignment.
+// gone says what a Machine that left the cell, or was given back, waits for, once nothing
+// of it is left here: the end of its assignment.
 func (r *Reconciler) gone(ctx context.Context, s *state) (outcome, error) {
+	if s.gaveBack() {
+		return r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing,
+			"no host of the cell has room for the Machine: the cell gave it back with epoch %d, and central looks for a place", s.record().Epoch))
+	}
 	return r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing, "the Machine left the cell with epoch %d (%s)", s.record().Epoch, s.record().Handover.Message))
 }
 

@@ -211,10 +211,10 @@ type Request struct {
 	// Name is the host, cell or provider.
 	Name string `json:",omitempty"`
 
-	Method string `json:",omitempty"` // HostLoseAnswers
+	Method string `json:",omitempty"` // HostLoseAnswers, HostFailsCheck
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt
-	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, ProviderHalfPromotes
+	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, ProviderHalfPromotes
 	// Delay is of HostLateStatements.
 	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
@@ -245,6 +245,10 @@ const (
 	// HostLosesWrites and HostKeepsDisks are Host.LosesWrites and Host.KeepsDisks of pkg/sim.
 	HostLosesWrites = "host loses-writes"
 	HostKeepsDisks  = "host keeps-disks"
+	// HostFailsCheck is Host.FailsCheck; the plugin is in Method.
+	HostFailsCheck = "host fails-check"
+	// HostLacksDriver is Host.LacksDriver of pkg/sim.
+	HostLacksDriver = "host lacks-driver"
 	// HostKeepsADisk is Host.KeepsADisk of pkg/sim.
 	HostKeepsADisk = "host keeps-a-disk"
 	// HostKeepsCAs is Host.KeepsCAs of pkg/sim.

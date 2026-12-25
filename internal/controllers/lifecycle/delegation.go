@@ -120,8 +120,8 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
-	// What its cell gave away, and no other one has, starts anew: there is nothing to move.
-	left := LeftItsCell(a) && !computev1alpha1.MigrationActive(m.Status.Migration)
+	// What its cell gave away or back, and no other one has, starts anew: there is nothing to move.
+	left := (LeftItsCell(a) || GaveBack(a)) && !computev1alpha1.MigrationActive(m.Status.Migration)
 	if a.DeletionTimestamp.IsZero() && !left {
 		if reason == "" {
 			held, res, err := r.showHeld(ctx, m, a)

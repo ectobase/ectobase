@@ -408,7 +408,7 @@ func (r *Reconciler) stopForPlace(ctx context.Context, m *computev1alpha1.Machin
 			return false, res, err
 		}
 	}
-	if !instance.GuestStopped(source) {
+	if !instance.GuestStopped(source) && !GaveBack(source) {
 		// The source's report enqueues m. So does taking back the request.
 		res, err := r.moveMessage(ctx, m, StoppingMessage(m.Status.Migration))
 		return false, res, err
@@ -446,6 +446,8 @@ func (r *Reconciler) switchedOver(ctx context.Context, m *computev1alpha1.Machin
 		return r.endMigration(ctx, m, MigrationRolledBack(NotLiveMessage(st.SourceHost, inst.Status.Host)))
 	case trigger != "":
 		return r.endMigration(ctx, m, MigrationSucceeded(st, m.Status.Epoch, trigger))
+	case GaveBack(inst):
+		return r.endMigration(ctx, m, MigrationSucceeded(st, m.Status.Epoch, Ending(runtimev1alpha1.ExecutionNoRoom)))
 	case Reached(inst) && cellSaid(inst, runtimev1alpha1.ReasonMemoryDropped) != nil:
 		return r.endMigration(ctx, m, MigrationRolledBack(NotLiveMessage(st.SourceHost, "")))
 	case Reached(inst):

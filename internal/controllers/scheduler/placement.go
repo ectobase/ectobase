@@ -313,8 +313,8 @@ func withinTopology(topologies [][]labels.Selector, set labels.Set) bool {
 	return true
 }
 
-// Avoid leaves the cells named avoid out of candidates, unless no other is
-// left.
+// Avoid leaves the cells named avoid out of candidates. If no other is left, the one
+// that avoid names first is: the last one had no room most recently.
 func Avoid(candidates []Candidate, avoid []string) []Candidate {
 	var others []Candidate
 	for _, c := range candidates {
@@ -322,8 +322,15 @@ func Avoid(candidates []Candidate, avoid []string) []Candidate {
 			others = append(others, c)
 		}
 	}
-	if len(others) == 0 {
-		return candidates
+	for _, name := range avoid {
+		if len(others) > 0 {
+			break
+		}
+		for _, c := range candidates {
+			if c.Cell.Name == name {
+				others = append(others, c)
+			}
+		}
 	}
 	return others
 }

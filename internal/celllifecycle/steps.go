@@ -73,6 +73,9 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	if next, err := r.ordered(ctx, s, x, l); err != nil || next != waits {
 		return next, err
 	}
+	if noRoom(x) && s.phase() == runtimev1alpha1.DelegationPhaseActive {
+		return r.giveBack(ctx, s, x)
+	}
 	if next, err := r.arrive(ctx, s, x); err != nil || next != waits {
 		return next, err
 	}
