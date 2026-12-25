@@ -416,3 +416,116 @@ func TestAnAssignmentNeedsItsProvidersInTheCell(t *testing.T) {
 		})
 	}
 }
+
+// placedInstance is an instance with a network and a volume grant, all placed on feasibleCell
+// but for the volume grant if added is set. The client counts the writes into the int.
+func placedInstance(added bool) (client.WithWatch, *runtimev1alpha1.MachineInstance, *int) {
+	inst, na := freshInstance()
+	on, label := runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}, map[string]string{runtimev1alpha1.LabelCell: "cell-a"}
+	va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.data", UID: "g2"},
+		Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", Epoch: 1, Mode: runtimev1alpha1.GrantModeActive},
+		Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseConstrained}}
+	inst.Labels, na.Labels, na.Spec.CellRef = label, label, &on
+	inst.Spec.CellRef = &on
+	inst.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "data", AttachmentName: "web.data"}}
+	inst.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionScheduled, Status: metav1.ConditionTrue,
+		Reason: runtimev1alpha1.ReasonScheduled, Message: "placed on cell cell-a", LastTransitionTime: metav1.Unix(1000, 0)}}
+	if !added {
+		va.Labels, va.Spec.CellRef = label, &on
+	}
+	c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
+		WithObjects(append(feasibleCell(), inst, na, va)...).WithStatusSubresource(inst, na, va).Build()
+	writes := new(int)
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Apply: func(ctx context.Context, w client.WithWatch, obj kruntime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			*writes++
+			return w.Apply(ctx, obj, opts...)
+		},
+		SubResourceApply: func(ctx context.Context, w client.Client, sub string, obj kruntime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+			*writes++
+			return w.SubResource(sub).Apply(ctx, obj, opts...)
+		},
+	}), inst, writes
+}
+
+// The events of a placed instance and of its grants write nothing. A grant that comes
+// later is placed on the instance's cell, after a write of the instance that fails if that
+// changed; the grant that has its place is left alone.
+func TestAPlacementIsWrittenOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		added  bool
+		writes int
+	}{
+		"nothing new":      {false, 0},
+		"a grant is added": {true, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, inst, writes := placedInstance(tc.added)
+			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
+				t.Fatal(err)
+			}
+			if *writes != tc.writes {
+				t.Errorf("%d writes, want %d", *writes, tc.writes)
+			}
+			va := &runtimev1alpha1.VolumeAttachment{}
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.data"}, va); err != nil || va.Spec.CellRef == nil || *va.Spec.CellRef != *inst.Spec.CellRef {
+				t.Errorf("the grant is on %v, %v, want %v", va.Spec.CellRef, err, inst.Spec.CellRef)
+			}
+		})
+	}
+}
+
+// The cache lags: it shows a placed instance as it was before the last write.
+func TestALaggingCacheOfAPlacedInstance(t *testing.T) {
+	// reconcile is a pass whose cache shows before.
+	reconcile := func(t *testing.T, c client.WithWatch, before *runtimev1alpha1.MachineInstance) {
+		t.Helper()
+		lagging := interceptor.NewClient(c, interceptor.Funcs{Get: func(ctx context.Context, w client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if o, ok := obj.(*runtimev1alpha1.MachineInstance); ok {
+				before.DeepCopyInto(o)
+				return nil
+			}
+			return w.Get(ctx, key, obj, opts...)
+		}})
+		if _, err := (&scheduler.Reconciler{Client: lagging}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(before)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(t *testing.T, c client.Client, inst *runtimev1alpha1.MachineInstance) *runtimev1alpha1.MachineInstance {
+		t.Helper()
+		got := &runtimev1alpha1.MachineInstance{}
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(inst), got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	t.Run("a grant is not placed once the delegation ends", func(t *testing.T) {
+		c, inst, writes := placedInstance(true)
+		before := read(t, c, inst)
+		live := before.DeepCopy()
+		live.Status.Delegation = &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseRevoking}
+		if err := c.Status().Update(t.Context(), live); err != nil {
+			t.Fatal(err)
+		}
+		reconcile(t, c, before)
+		va := &runtimev1alpha1.VolumeAttachment{}
+		if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.data"}, va); err != nil || va.Spec.CellRef != nil || *writes == 0 {
+			t.Errorf("the grant is on %v, %v, want none, by a write that was refused (%d writes)", va.Spec.CellRef, err, *writes)
+		}
+	})
+	t.Run("the condition keeps its time", func(t *testing.T) {
+		c, inst, writes := placedInstance(false)
+		before := read(t, c, inst)
+		live := before.DeepCopy()
+		live.Annotations = map[string]string{"test/touch": "1"}
+		if err := c.Update(t.Context(), live); err != nil {
+			t.Fatal(err)
+		}
+		before.Status.Conditions = nil
+		reconcile(t, c, before)
+		got := meta.FindStatusCondition(read(t, c, inst).Status.Conditions, runtimev1alpha1.ConditionScheduled)
+		if got == nil || !got.LastTransitionTime.Equal(&inst.Status.Conditions[0].LastTransitionTime) || *writes == 0 {
+			t.Errorf("Scheduled = %+v after %d writes", got, *writes)
+		}
+	})
+}

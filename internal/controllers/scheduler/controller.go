@@ -84,6 +84,7 @@ type grant struct {
 	network  bool
 	nic      netclass.NIC // a network grant's ask of a host's plugins
 	cellRef  *runtimev1alpha1.CellObjectReference
+	label    string // the cell its label names
 	topology []metav1.LabelSelector
 	reserved bool // no object yet: the instance only holds a place
 	// provider serves the grant; none (a grant of no pool or plugin) is zero.
@@ -128,23 +129,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// assumption against it and could move it.
 	if placed, ok := r.placement(inst); ok {
 		// Placement is sticky. The instance's cellRef is the commit; grants
-		// follow it: re-applying the placement to the instance and every
+		// follow it: applying the placement to the instance and every
 		// grant assigns grants added after placement, or left unassigned by
 		// an interrupted placement, to the committed cell, and restores a
-		// cell label that was lost. Applying an unchanged placement writes
-		// nothing. A grant's cellRef is set once (validation): one that
-		// names another cell cannot follow, and is reported.
+		// cell label that was lost. A grant's cellRef is set once
+		// (validation): one that names another cell cannot follow, and is
+		// reported.
 		for _, g := range grants {
 			if g.cellRef != nil && *g.cellRef != placed {
 				return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionFalse, ReasonGrantOnOtherCell,
 					fmt.Sprintf("grant %s is assigned to cell %s (%s), the instance to %s (%s): grants never move between cells", g.name, g.cellRef.Name, g.cellRef.UID, placed.Name, placed.UID))
 			}
 		}
-		if err := r.placeInstance(ctx, inst, placed); err != nil {
-			return retryStale(err)
-		}
-		if err := r.place(ctx, inst.Namespace, grants, placed); err != nil {
-			return retryStale(err)
+		// Nothing is applied that the read shows on all of them: every event of
+		// the instance and of its grants comes here. With anything left to place
+		// the instance is applied too, first: that fails if it changed since it
+		// was read, as when its delegation began to end.
+		if !placedOn(inst.Spec.CellRef, inst.Labels[runtimev1alpha1.LabelCell], placed) || slices.ContainsFunc(grants, func(g grant) bool { return !g.on(placed) }) {
+			if err := r.placeInstance(ctx, inst, placed); err != nil {
+				return retryStale(err)
+			}
+			if err := r.place(ctx, inst.Namespace, grants, placed); err != nil {
+				return retryStale(err)
+			}
 		}
 		return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
 			fmt.Sprintf("placed on cell %s", placed.Name))
@@ -282,10 +289,24 @@ func (r *Reconciler) placeInstance(ctx context.Context, inst *runtimev1alpha1.Ma
 	// apiserver actually assigned from its response instead of the one on
 	// the pre-placement inst, so setScheduled stamps a current
 	// ObservedGeneration rather than one that is already a generation stale.
+	// Its status apply is guarded by the resourceVersion of the response.
 	if placement.Generation != nil {
 		inst.Generation = *placement.Generation
 	}
+	if placement.ResourceVersion != nil {
+		inst.ResourceVersion = *placement.ResourceVersion
+	}
 	return nil
+}
+
+// placedOn reports whether an object with this cellRef and cell label is placed on cell.
+func placedOn(ref *runtimev1alpha1.CellObjectReference, label string, cell runtimev1alpha1.CellObjectReference) bool {
+	return ref != nil && *ref == cell && label == cell.Name
+}
+
+// on reports whether nothing is left to do for g once its instance is placed on cell.
+func (g grant) on(cell runtimev1alpha1.CellObjectReference) bool {
+	return g.reserved || placedOn(g.cellRef, g.label, cell)
 }
 
 // grants loads the instance's grants. ready is false while any of them is
@@ -318,7 +339,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if na.Spec.InstanceUID != inst.UID || !constrained(na.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), cellRef: na.Spec.CellRef, topology: na.Status.AllowedTopology, provider: plugin(na.Spec.PluginRef)})
+		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), cellRef: na.Spec.CellRef, label: na.Labels[runtimev1alpha1.LabelCell], topology: na.Status.AllowedTopology, provider: plugin(na.Spec.PluginRef)})
 	}
 	for _, vol := range inst.Spec.Volumes {
 		if vol.AttachmentName == "" {
@@ -334,22 +355,21 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if va.Spec.InstanceUID != inst.UID || !constrained(va.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, cellRef: va.Spec.CellRef, topology: va.Status.AllowedTopology, provider: pool(va.Spec.StorageProviderRef)})
+		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, cellRef: va.Spec.CellRef, label: va.Labels[runtimev1alpha1.LabelCell], topology: va.Status.AllowedTopology, provider: pool(va.Spec.StorageProviderRef)})
 	}
 	return grants, true, nil
 }
 
-// place sets cellRef on the given grants, each apply guarded by the grant's
-// UID and the resourceVersion it was read at. Grants follow their committed
-// instance: cell is the instance's cellRef, written before. Placement is
-// sticky, and a
-// cache that has not seen a placement yet, with no assumption to cover it
+// place sets cellRef on the given grants that do not show it, each apply guarded by the
+// grant's UID and the resourceVersion it was read at. Grants follow their
+// committed instance: cell is the instance's cellRef, written before. Placement is
+// sticky, and a cache that has not seen a placement yet, with no assumption to cover it
 // (after a leader change), would otherwise move it: the guard turns that into
 // a conflict, which is retried once the cache shows the placement (see
 // retryStale).
 func (r *Reconciler) place(ctx context.Context, namespace string, grants []grant, cell runtimev1alpha1.CellObjectReference) error {
 	for _, g := range grants {
-		if g.reserved {
+		if g.on(cell) {
 			continue
 		}
 		var obj runtime.ApplyConfiguration
@@ -485,7 +505,9 @@ func ignoreGone(err error) error {
 // setScheduled applies the Scheduled condition. It writes nothing when the
 // condition, including its ObservedGeneration, is unchanged, and keeps
 // lastTransitionTime unless the status flips, so repeated reconciles of an
-// unchanged placed instance don't churn the object.
+// unchanged placed instance don't churn the object. The apply is guarded by the
+// resourceVersion inst was read at: a cache that does not show the condition yet
+// would set it anew. The event of what it lacks brings the next pass.
 func (r *Reconciler) setScheduled(ctx context.Context, inst *runtimev1alpha1.MachineInstance, status metav1.ConditionStatus, reason, message string) error {
 	transition := metav1.Now()
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled); c != nil && c.Status == status {
@@ -503,6 +525,7 @@ func (r *Reconciler) setScheduled(ctx context.Context, inst *runtimev1alpha1.Mac
 		WithLastTransitionTime(transition)
 	obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).
 		WithUID(inst.UID).
+		WithResourceVersion(inst.ResourceVersion).
 		WithStatus(runtimeac.MachineInstanceStatus().WithConditions(condition))
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 		return ignoreGone(fmt.Errorf("setting %s condition: %w", runtimev1alpha1.ConditionScheduled, err))
