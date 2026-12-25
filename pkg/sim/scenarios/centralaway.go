@@ -130,8 +130,8 @@ var centralAway = scenario("central-away",
 		// The computelet repeats what is to run, so the VM is there more than once.
 		if runs, err := h.Runs(ctx); err != nil {
 			return err
-		} else if i := slices.IndexFunc(runs, func(r sim.Run) bool { return r != sim.Run{Machine: m.UID, Epoch: 1} }); i >= 0 {
-			return w.unexpected("the runtime of "+h.Name()+" was asked to run nothing but the Machine "+m.Name+" at epoch 1", fmt.Errorf("it was asked to run %+v", runs[i]), 0)
+		} else if err := nothingElse(runs, sim.Run{Machine: m.UID, Epoch: 1}); err != nil {
+			return w.unexpected("since the Machine "+m.Name+" runs, the runtime of "+h.Name()+" was asked to run nothing else", err, 0)
 		}
 		if err := runsOn(); err != nil {
 			return err
@@ -166,6 +166,16 @@ var centralAway = scenario("central-away",
 		}
 		return w.runs(ctx, m, 1)
 	})
+
+// nothingElse: only is among runs, and nothing else after it. What was there before it is
+// of the scenarios before this one, as the runs count from the host's boot.
+func nothingElse(runs []sim.Run, only sim.Run) error {
+	first := slices.Index(runs, only)
+	if first < 0 || slices.ContainsFunc(runs[first:], func(r sim.Run) bool { return r != only }) {
+		return fmt.Errorf("it was asked for %+v, and the Machine is %+v", runs, only)
+	}
+	return nil
+}
 
 // uids are the UIDs of the scenario's instances and grants, in central and in c.
 func (w *world) uids(ctx context.Context, c *cell) (map[string]string, error) {

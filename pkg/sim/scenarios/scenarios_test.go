@@ -107,6 +107,26 @@ func TestReport(t *testing.T) {
 	}
 }
 
+func TestNothingElse(t *testing.T) {
+	before, vm, next, other := sim.Run{Machine: "a", Epoch: 1}, sim.Run{Machine: "b", Epoch: 1}, sim.Run{Machine: "b", Epoch: 2}, sim.Run{Machine: "c", Epoch: 1}
+	for name, c := range map[string]struct {
+		runs []sim.Run
+		ok   bool
+	}{
+		"only the VM, and again":     {[]sim.Run{vm, vm}, true},
+		"after the VMs of others":    {[]sim.Run{before, before, vm, vm}, true},
+		"another VM since then":      {[]sim.Run{vm, other}, false},
+		"another epoch since then":   {[]sim.Run{before, vm, next}, false},
+		"one from before comes back": {[]sim.Run{before, vm, before}, false},
+		"the VM was never asked for": {[]sim.Run{before}, false},
+		"nothing was asked for":      {nil, false},
+	} {
+		if err := nothingElse(c.runs, vm); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestSelected(t *testing.T) {
 	names := func(o Options) string {
 		all, err := o.Selected()
