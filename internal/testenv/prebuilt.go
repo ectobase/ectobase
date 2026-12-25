@@ -16,6 +16,7 @@ import (
 	"github.com/onsi/gomega"
 	"golang.org/x/sys/unix"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	apiregistrationv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -131,6 +132,10 @@ func (c *Central) Restart() {
 
 // waitServed waits until kube-apiserver serves every kind of central.
 func (c *Central) waitServed() {
+	// Lists every kind, and fails for a group that kube-apiserver calls stale: it may do so for
+	// a while after the APIService is Available, and a manager that starts then ends.
+	kinds, err := discovery.NewDiscoveryClientForConfig(c.Config)
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	gomega.Eventually(func(g gomega.Gomega) {
 		services := &apiregistrationv1.APIServiceList{}
 		g.Expect(c.Client.List(context.Background(), services)).To(gomega.Succeed())
@@ -145,6 +150,8 @@ func (c *Central) waitServed() {
 			&runtimev1alpha1.MachineInstanceList{}, &storagev1alpha1.VolumeList{}} {
 			g.Expect(c.Client.List(context.Background(), l)).To(gomega.Succeed())
 		}
+		_, _, err := kinds.ServerGroupsAndResources()
+		g.Expect(err).NotTo(gomega.HaveOccurred())
 	}).WithTimeout(time.Minute).WithPolling(100 * time.Millisecond).Should(gomega.Succeed())
 }
 

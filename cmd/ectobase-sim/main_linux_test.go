@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ectobase/ectobase/internal/sim/logs"
+	"github.com/ectobase/ectobase/internal/sim/wire"
 )
 
 var binary string
@@ -159,6 +160,34 @@ func TestRun(t *testing.T) {
 	if err != nil || len(kept) != 2 || filepath.Base(kept[0]) != "report.json" || filepath.Base(kept[1]) != "sim.log" || !strings.Contains(stderr.String(), filepath.Dir(kept[1])) {
 		t.Errorf("it kept %v, and said %s", kept, stderr)
 	}
+}
+
+// TestNotStarted: a run whose environment does not come up has a result, which is neither
+// green nor a failure of what was to be tested, and keeps its log.
+func TestNotStarted(t *testing.T) {
+	broken := t.TempDir()
+	for _, name := range wire.KubernetesExecutables {
+		if err := os.WriteFile(filepath.Join(broken, name), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmp := temporary(t)
+	cmd, stdout, stderr := command(tmp, "run", "--output=json", "--mandatory=placement", "placement", "cell-loss")
+	cmd.Env = append(cmd.Env, "ECTOBASE_SIM_KUBERNETES_BINARIES="+broken)
+	if code := exitCode(t, cmd.Run()); code != inconclusive {
+		t.Errorf("it returned %d: %s", code, stderr)
+	}
+	got := report{}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, stdout)
+	}
+	if got.OK || got.Counts["INCONCLUSIVE"] != 2 || len(got.Results) != 2 || !strings.Contains(got.Results[0].Reason, "it did not run: starting the simulator: ") {
+		t.Errorf("it reported %s", stdout)
+	}
+	if !strings.Contains(stderr.String(), "its log is kept in "+tmp) {
+		t.Errorf("it said %s", stderr)
+	}
+	noProcesses(t, tmp)
 }
 
 // startUp starts an environment in dir and returns once it is ready.

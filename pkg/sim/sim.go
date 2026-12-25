@@ -190,6 +190,10 @@ type Host struct {
 	name string
 }
 
+// ErrStart is the error of an environment that did not come up, though the Options are in
+// order. Nothing was tested in it.
+var ErrStart = errors.New("starting the simulator")
+
 // Start starts an environment and returns once every cell takes Machines.
 //
 // ctx bounds the whole life of the environment, as in exec.CommandContext: a
@@ -205,10 +209,10 @@ func Start(ctx context.Context, o Options) (*Env, error) {
 	e := &Env{stopped: make(chan struct{}), done: make(chan struct{})}
 	if err := e.launch(o); err != nil {
 		e.remove()
-		return nil, fmt.Errorf("starting the simulator: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	if err := e.ready(ctx, o); err != nil {
-		return nil, fmt.Errorf("starting the simulator: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	return e, nil
 }

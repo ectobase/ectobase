@@ -54,6 +54,25 @@ func runScenarios(args []string) (code int) {
 		return 0
 	}
 
+	progress := os.Stdout
+	if *output == "json" {
+		progress = os.Stderr
+	}
+	show := func(r scenarios.Result) {
+		_, _ = fmt.Fprintf(progress, "%-11s  %-22s  %6.1fs\n", r.Outcome, r.Scenario, r.Seconds)
+		if r.Reason != "" {
+			_, _ = fmt.Fprintf(progress, "    %s\n", strings.ReplaceAll(r.Reason, "\n", "\n    "))
+		}
+		for _, step := range r.LeftOut {
+			_, _ = fmt.Fprintf(progress, "    left out: %s\n", step)
+		}
+		for _, n := range r.Notes {
+			_, _ = fmt.Fprintf(progress, "    %s\n", n)
+		}
+		for _, block := range r.Blocks {
+			_, _ = fmt.Fprintf(progress, "    still blocked: %s\n", block)
+		}
+	}
 	var report *scenarios.Report
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -86,7 +105,18 @@ func runScenarios(args []string) (code int) {
 			if ctx.Err() != nil {
 				return fail(130, errors.New("interrupted"))
 			}
-			return fail(1, err)
+			if !errors.Is(err, sim.ErrStart) {
+				return fail(1, err)
+			}
+			ended, err := scenarios.NotStarted(o, err)
+			if err != nil {
+				return fail(2, err)
+			}
+			for _, r := range ended.Results {
+				show(r)
+			}
+			report = &ended
+			return conclude(ended, *output)
 		}
 	}
 	defer func() {
@@ -95,25 +125,7 @@ func runScenarios(args []string) (code int) {
 		}
 	}()
 
-	progress := os.Stdout
-	if *output == "json" {
-		progress = os.Stderr
-	}
-	ended, err := scenarios.Run(ctx, e, o, func(r scenarios.Result) {
-		_, _ = fmt.Fprintf(progress, "%-11s  %-22s  %6.1fs\n", r.Outcome, r.Scenario, r.Seconds)
-		if r.Reason != "" {
-			_, _ = fmt.Fprintf(progress, "    %s\n", strings.ReplaceAll(r.Reason, "\n", "\n    "))
-		}
-		for _, step := range r.LeftOut {
-			_, _ = fmt.Fprintf(progress, "    left out: %s\n", step)
-		}
-		for _, n := range r.Notes {
-			_, _ = fmt.Fprintf(progress, "    %s\n", n)
-		}
-		for _, block := range r.Blocks {
-			_, _ = fmt.Fprintf(progress, "    still blocked: %s\n", block)
-		}
-	})
+	ended, err := scenarios.Run(ctx, e, o, show)
 	switch {
 	case ctx.Err() != nil:
 		return fail(130, errors.New("interrupted"))
@@ -121,7 +133,12 @@ func runScenarios(args []string) (code int) {
 		return fail(2, err)
 	}
 	report = &ended
-	if *output == "json" {
+	return conclude(ended, *output)
+}
+
+// conclude writes report to stdout, and returns the exit code.
+func conclude(report scenarios.Report, output string) int {
+	if output == "json" {
 		out := json.NewEncoder(os.Stdout)
 		out.SetIndent("", "  ")
 		if err := out.Encode(report); err != nil {

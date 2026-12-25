@@ -130,7 +130,7 @@ Its exit code says how it ended:
 | 0 | Nothing failed, and nothing was INCONCLUSIVE. |
 | 1 | A scenario failed or a mandatory one did not run, whatever else happened. |
 | 2 | The arguments are wrong. |
-| 3 | Nothing failed, but a scenario was INCONCLUSIVE. **A gate has to count that as "not run", never as green.** |
+| 3 | Nothing failed, but a scenario was INCONCLUSIVE, or the environment did not start, which makes all of them INCONCLUSIVE. **A gate has to count that as "not run", never as green.** |
 | 130 | It was interrupted. |
 
 If it does not end with 0, it copies the environment's log and the report to a new directory and says where: in `$ECTOBASE_SIM_LOGS`, or where the system has its temporary files. The rest of the environment goes, unless you named its directory with `--dir`. The Go tests of the simulator, and those that use `pkg/simtest`, keep the log of a failure the same way.
@@ -155,7 +155,7 @@ A `Fixture` makes the network and the volume class that the Machines of a scenar
 | FAIL | It did not. The text says what was expected, what the APIs showed instead, and where to look. |
 | UNSUPPORTED | A provider lacks a capability that the scenario needs. |
 | SKIPPED | The environment is too small, a part that has to fail is not simulated, or the fixture returned `scenarios.ErrUnavailable`. |
-| INCONCLUSIVE | The machine was too slow. What the scenario saw does not count. |
+| INCONCLUSIVE | The machine was too slow, or the environment did not start. What the scenario saw does not count. |
 
 UNSUPPORTED and SKIPPED are no failures by themselves. `Mandatory`, or `--mandatory`, takes names of scenarios and needs, and makes it one if any of them did not run. Use it in CI: a run in which nothing ran is green otherwise. `between-cells` moves a Machine live, so it needs `live-network`: your provider says of a grant that two hosts can hold it. Without that, `deletion` leaves out its live moves, and `drain` and `no-room` expect that central names the network as the reason to move offline. A scenario that did without one of its steps, for example because the machine runtime is not simulated, says so as "left out".
 

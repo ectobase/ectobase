@@ -128,7 +128,8 @@ const (
 	Skipped Outcome = "SKIPPED"
 	// Inconclusive: the machine was too slow for the environment. A host or a cell was
 	// declared lost because of that and for no other reason, so nothing that the
-	// scenario saw counts. It is as if it had not run.
+	// scenario saw counts. Or the environment did not start (NotStarted). It is as if the
+	// scenario had not run.
 	Inconclusive Outcome = "INCONCLUSIVE"
 )
 
@@ -313,6 +314,20 @@ func NewReport(o Options, results []Result) Report {
 		}
 	}
 	return report
+}
+
+// NotStarted is the report of a run whose environment did not start because of err: nothing
+// that o selects was tested.
+func NotStarted(o Options, err error) (Report, error) {
+	selected, wrong := o.Selected()
+	if wrong != nil {
+		return Report{}, wrong
+	}
+	var results []Result
+	for _, s := range selected {
+		results = append(results, Result{Scenario: s.Name, Outcome: Inconclusive, Reason: "it did not run: " + err.Error(), needs: s.Needs})
+	}
+	return NewReport(o, results), nil
 }
 
 // Count is how many scenarios ended with o.

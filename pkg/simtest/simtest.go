@@ -10,6 +10,7 @@ package simtest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,6 +34,9 @@ func Start(t testing.TB, o sim.Options) *sim.Env {
 	t.Helper()
 	// Not t.Context(): it ends before the cleanups run.
 	env, err := sim.Start(context.Background(), o)
+	if errors.Is(err, sim.ErrStart) {
+		t.Fatalf("INCONCLUSIVE: nothing was tested: %v", err)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
