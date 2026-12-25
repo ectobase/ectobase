@@ -5,6 +5,7 @@ package envtest_test
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -37,8 +38,6 @@ var _ = Describe("golden path", Ordered, func() {
 		web, db *computev1alpha1.Machine
 	)
 
-	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
-
 	// small is what the golden ComputeCell shows for class small.
 	small := func(g Gomega) computev1alpha1.CellClassStatus {
 		for _, c := range goldenCell(g).Status.Classes {
@@ -54,40 +53,15 @@ var _ = Describe("golden path", Ordered, func() {
 		}).Should(Succeed())
 	}
 
-	// newMachine creates a Machine of class small with interface eth0 and the
-	// volume root, which names the Volume web-root.
-	newMachine := func(name string) *computev1alpha1.Machine {
-		m := &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
-			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
-				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}},
-				Interfaces: []computev1alpha1.MachineInterface{{
-					Name:       "eth0",
-					Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"},
-				}},
-				Volumes: []computev1alpha1.MachineVolume{
-					{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "web-root"}},
-				},
-			},
-		}
-		Expect(central.Create(ctx, m)).To(Succeed())
-		return m
-	}
-
-	// expectState waits until m reports state on a host at epoch 1, and its
-	// central instance shows what its cell copy reports: the Machine's host
-	// and state, and HostScheduled and Ready True at central's generation.
-	expectState := func(m *computev1alpha1.Machine, state computev1alpha1.MachineState) {
+	// expectState waits until m's first run has state on a host, and central's
+	// assignment shows what the cell reports of it: the Machine's host and state,
+	// and HostScheduled and Ready True at central's generation. It returns m as read.
+	expectState := func(m *computev1alpha1.Machine, state computev1alpha1.MachineState) *computev1alpha1.Machine {
+		GinkgoHelper()
+		m = waitState(m, 1, state)
+		Expect(m.Status.Host).To(BeElementOf("host-1", "host-2"))
 		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			g.Expect(m.Status.State).To(Equal(state))
-			g.Expect(m.Status.Host).To(BeElementOf("host-1", "host-2"))
-			g.Expect(m.Status.Epoch).To(Equal(int64(1)))
-		}).Should(Succeed())
-		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(central.Get(ctx, key(m.Name+".e1"), inst)).To(Succeed())
+			inst := assignmentOf(g, m)
 			g.Expect(inst.Status.Host).To(Equal(m.Status.Host))
 			g.Expect(inst.Status.State).To(Equal(runtimev1alpha1.InstanceState(state)))
 			for _, t := range []string{runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady} {
@@ -97,39 +71,29 @@ var _ = Describe("golden path", Ordered, func() {
 				g.Expect(c.ObservedGeneration).To(Equal(inst.Generation), t)
 			}
 		}).Should(Succeed())
+		return m
 	}
 
 	// hostConnection returns the VolumeConnection m's host staged m's volume
-	// root with, or nil.
+	// data with, or nil.
 	hostConnection := func(g Gomega, m *computev1alpha1.Machine) *corev1alpha1.VolumeConnection {
-		for _, h := range hosts {
-			if h.name != m.Status.Host {
-				continue
-			}
-			resp, err := h.machines.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
-			g.Expect(err).NotTo(HaveOccurred())
-			for _, machine := range resp.GetMachines() {
-				if machine.GetRef().GetMachineId() != string(m.UID) {
-					continue
-				}
-				for _, v := range machine.GetVolumes() {
-					if v.GetName() == "root" {
-						return h.stagings.connection(v.GetDevice())
-					}
-				}
+		h := hostNamed(hosts, m.Status.Host)
+		for _, v := range machineAt(g, h, m, 1).GetVolumes() {
+			if v.GetName() == "data" {
+				return h.stagings.connection(v.GetDevice())
 			}
 		}
 		return nil
 	}
 
-	// expectPublished checks that the VolumeAttachment grant carries epoch
-	// and the connection the volumeprovider's Publish returned for it, and
+	// expectPublished checks that the grant of m's first run carries the volume's
+	// epoch and the connection the volumeprovider's Publish returned for it, and
 	// that m's host received exactly that connection with the credential
 	// AuthorizeHost issued for m's host.
-	expectPublished := func(m *computev1alpha1.Machine, grant string, epoch int64) {
+	expectPublished := func(m *computev1alpha1.Machine, epoch int64) {
+		GinkgoHelper()
 		Eventually(func(g Gomega) {
-			va := &runtimev1alpha1.VolumeAttachment{}
-			g.Expect(central.Get(ctx, key(grant), va)).To(Succeed())
+			va := volumeGrant(g, m, 1)
 			g.Expect(va.Spec.Epoch).To(Equal(epoch))
 			published, err := computelet.VolumeConnection(va)
 			g.Expect(err).NotTo(HaveOccurred())
@@ -141,7 +105,7 @@ var _ = Describe("golden path", Ordered, func() {
 			g.Expect(host.Status.HostGeneration).NotTo(BeNil())
 			g.Expect(va.Status.Authorization).NotTo(BeNil())
 			g.Expect(va.Status.Authorization.HostRef).To(Equal(runtimev1alpha1.HostReference{Name: host.Name, UID: host.UID, Generation: host.Status.HostGeneration.Name}))
-			g.Expect(storage.Backend.CheckCredential(string(va.UID), va.Status.Authorization.Credential)).To(Succeed(), "attachment_id is the VolumeAttachment's UID")
+			g.Expect(storage.Backend.CheckCredential(va.BackendAttachmentID(), va.Status.Authorization.Credential)).To(Succeed())
 			received := hostConnection(g, m)
 			g.Expect(received).NotTo(BeNil())
 			published.Credential = va.Status.Authorization.Credential
@@ -149,25 +113,10 @@ var _ = Describe("golden path", Ordered, func() {
 		}).Should(Succeed())
 	}
 
-	// release deletes m and, as central's garbage collector would (envtest
-	// runs none), its instance and grants, then waits for their cell copies
-	// to go.
+	// release deletes m, whose Volume stays, and waits until nothing is left of it.
 	release := func(m *computev1alpha1.Machine) {
-		Expect(central.Delete(ctx, m)).To(Succeed())
-		for _, obj := range []client.Object{
-			&runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: m.Name + ".e1"}},
-			&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: m.Name + ".e1.eth0"}},
-			&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: m.Name + ".e1.root"}},
-		} {
-			Expect(client.IgnoreNotFound(central.Delete(ctx, obj))).To(Succeed())
-		}
-		Eventually(golden.Get).WithArguments(ctx, key(m.Name+".e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
-		Eventually(golden.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		Eventually(golden.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
-		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.root"), &runtimev1alpha1.VolumeAttachment{}).
-			Should(Satisfy(apierrors.IsNotFound), "the volumeprovider unpublished the grant and let it go")
-		Eventually(central.Get).WithArguments(ctx, key(m.Name+".e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
-			Should(Satisfy(apierrors.IsNotFound), "the networkprovider withdrew the grant and let it go")
+		GinkgoHelper()
+		releaseMachine(m, hosts)
 		Eventually(func() bool { _, ok := routeOf(m); return ok }).Should(BeFalse(), "no route is left for the Machine")
 	}
 
@@ -181,16 +130,15 @@ var _ = Describe("golden path", Ordered, func() {
 	})
 
 	It("runs a Machine with one interface and a real Volume on a host", func() {
-		vol = teststorage.NewVolume(ctx, central, ns.Name, "web-root")
-		web = newMachine("web")
-
-		expectState(web, computev1alpha1.MachineStateRunning)
-		expectPublished(web, "web.e1.root", 1)
+		vol = teststorage.NewVolume(ctx, central, ns.Name, "disk")
+		web = expectState(machineWith(ns.Name, "web", "small", vol, goldenOnly), computev1alpha1.MachineStateRunning)
+		// Its first delegation of the Volume is from epoch 1, for the runs after it.
+		expectPublished(web, 2)
 		expectRoute(web, 1)
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 		Expect(vol.Status.Phase).To(Equal(storagev1alpha1.VolumePhaseAvailable))
 		Expect(vol.Status.VolumePoolRef.Name).To(Equal(storage.Pool))
-		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(1)))
+		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(1 + runtimev1alpha1.DelegatedEpochs)))
 	})
 
 	It("reports the instance against the cell's capacity", func() {
@@ -199,17 +147,13 @@ var _ = Describe("golden path", Ordered, func() {
 
 	It("powers the Machine off", func() {
 		host := web.Status.Host
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(web), web)).To(Succeed())
-			web.Spec.Power = computev1alpha1.PowerOff
-			g.Expect(central.Update(ctx, web)).To(Succeed())
-		}).Should(Succeed())
-		expectState(web, computev1alpha1.MachineStateStopped)
+		power(web, computev1alpha1.PowerOff)
+		web = expectState(web, computev1alpha1.MachineStateStopped)
 		Expect(web.Status.Host).To(Equal(host))
 	})
 
 	It("keeps a second Machine off the Volume while the first holds it", func() {
-		db = newMachine("db")
+		db = machineWith(ns.Name, "db", "small", vol, goldenOnly)
 
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
@@ -219,12 +163,12 @@ var _ = Describe("golden path", Ordered, func() {
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonVolumeInUse))
 			g.Expect(c.Message).To(ContainSubstring("Machine web"))
 		}).Should(Succeed())
-		Consistently(central.Get).WithArguments(ctx, key("db.e1.root"), &runtimev1alpha1.VolumeAttachment{}).
+		Consistently(central.Get).WithArguments(ctx, client.ObjectKey{Namespace: ns.Name, Name: "db.e1.data"}, &runtimev1alpha1.VolumeAttachment{}).
 			WithTimeout(3 * time.Second).Should(Satisfy(apierrors.IsNotFound))
 		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "only web's attachment is published")
 	})
 
-	It("runs the second Machine once the first is deleted, at the Volume's next epoch, and says until then what it waits for", func() {
+	It("runs the second Machine once the first is deleted, above every epoch of the Volume that the first one had, and says until then what it waits for", func() {
 		storage.Backend.FailCall("AuthorizeHost", string(vol.UID), status.Error(codes.Unavailable, "the storage is away"))
 		release(web)
 		unready := func(g Gomega) *metav1.Condition {
@@ -236,17 +180,18 @@ var _ = Describe("golden path", Ordered, func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonWaitingForAuthorization), c.Message)
-			g.Expect(c.Message).To(And(HavePrefix("epoch 1: "), ContainSubstring("volume root")))
+			g.Expect(c.Message).To(And(HavePrefix(fmt.Sprintf("epoch %d: ", runEpoch(1))), ContainSubstring("volume data")))
 		}).Should(Succeed())
 		storage.Backend.FailCall("AuthorizeHost", string(vol.UID), nil)
 
-		expectState(db, computev1alpha1.MachineStateRunning)
+		db = expectState(db, computev1alpha1.MachineStateRunning)
 		Eventually(func(g Gomega) { g.Expect(unready(g)).To(BeNil()) }).Should(Succeed())
-		expectPublished(db, "db.e1.root", 2)
+		const second = 1 + runtimev1alpha1.DelegatedEpochs + 1
+		expectPublished(db, second+1)
 		expectRoute(db, 1)
 		Expect(storage.Backend.AttachmentIDs()).To(HaveLen(1), "web's attachment is unpublished, db's published")
 		Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(2)))
+		Expect(vol.Status.AttachmentEpoch).To(Equal(int64(second + runtimev1alpha1.DelegatedEpochs)))
 		expectCapacity(3, 1)
 	})
 

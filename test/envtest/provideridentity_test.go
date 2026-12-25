@@ -25,8 +25,9 @@ import (
 
 // Two providers of each kind, each with its registered identity. RBAC lets every
 // one of them write every grant and Volume; central's ProviderWrites decides whose
-// they are. The suite's own two do their normal work: they prepare, authorize,
-// commit and release the Machine's volume and interface.
+// they are. The suite's own two do their normal work: they delegate the Machine's
+// volume and interface, serve its run in the cell, and release both. What a provider may
+// write in a cell is of test/cell and internal/cellserver/cellcontrollers.
 var _ = Describe("a provider's identity", func() {
 	It("writes nothing of another provider's grants and Volumes, and of its own no spec", func(ctx SpecContext) {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "identity-"}}
@@ -54,11 +55,11 @@ var _ = Describe("a provider's identity", func() {
 			own                     client.Client
 			others                  map[string]client.Client
 		}{
-			{&runtimev1alpha1.VolumeAttachment{ObjectMeta: meta("web.e1.data")}, storagev1alpha1.FinalizerVolumeProvider, phase, `{"spec":{"mode":"MigrationTarget"}}`,
+			{&runtimev1alpha1.VolumeAttachment{ObjectMeta: meta("web.e1.data")}, storagev1alpha1.FinalizerVolumeProvider, phase, `{"spec":{"volume":"other"}}`,
 				as("vpool-golden"), map[string]client.Client{"another pool's": as(otherPool), "a network's": as("evpn")}},
 			{&storagev1alpha1.Volume{ObjectMeta: meta("data")}, storagev1alpha1.FinalizerVolumeProvider, phase, `{"spec":{"size":"2Gi"}}`,
 				as("vpool-golden"), map[string]client.Client{"another pool's": as(otherPool), "a network's": as("evpn")}},
-			{&runtimev1alpha1.NetworkAttachment{ObjectMeta: meta("web.e1.eth0")}, runtimev1alpha1.FinalizerNetworkProvider, phase, `{"spec":{"mode":"MigrationTarget"}}`,
+			{&runtimev1alpha1.NetworkAttachment{ObjectMeta: meta("web.e1.eth0")}, runtimev1alpha1.FinalizerNetworkProvider, phase, `{"spec":{"parameters":{"identity.test":"x"}}}`,
 				as("evpn"), map[string]client.Client{"another plugin's": as(otherPlugin), "a pool's": as("vpool-golden")}},
 		} {
 			Expect(central.Get(ctx, client.ObjectKeyFromObject(x.obj), x.obj)).To(Succeed())

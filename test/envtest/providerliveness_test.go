@@ -12,7 +12,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/providerreport"
@@ -59,8 +58,7 @@ var _ = Describe("a provider whose assessments stall", func() {
 		// it, and central deletes its reports otherwise. An earlier spec may just
 		// have restarted every host: a Machine's grant keeps evpn, and with it
 		// the reports, whatever the profiles list meanwhile.
-		selector := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}}
-		keeper := waitRunning(createMachine(ns.Name, "keeper", "small", selector), 1)
+		keeper := waitRunning(createMachine(ns.Name, "keeper", "small", goldenOnly), 1)
 		reports := func(g Gomega) []runtimev1alpha1.HostProviderStatus {
 			l := &runtimev1alpha1.HostProviderStatusList{}
 			g.Expect(central.List(ctx, l, client.MatchingLabels{runtimev1alpha1.LabelProvider: network.Plugin, runtimev1alpha1.LabelCell: goldenName})).To(Succeed())
@@ -95,30 +93,13 @@ var _ = Describe("a provider whose assessments stall", func() {
 			Expect(r.Status.ObservedGeneration).To(BeNumerically("<", r.Generation))
 		}
 
-		By("a Machine that needs evpn staying unplaced, naming it")
-		blocked := createMachine(ns.Name, "blocked", "small", selector)
-		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(golden.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "blocked.e1"}, inst)).To(Succeed())
-			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Message).To(And(ContainSubstring("NetworkPlugin "+network.Plugin), ContainSubstring("StaleProviderReport")))
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonProviderIneligible))
-		}).Should(Succeed())
+		By("a Machine that needs evpn staying unplaced, naming it: evpn is well on no host, so it does not serve the cell")
+		blocked := createMachine(ns.Name, "blocked", "small", goldenOnly)
+		waitRefused(blocked, servesNot(goldenName, "NetworkPlugin", network.Plugin))
 
 		By("a Machine that needs only the pool running meanwhile")
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		free := &computev1alpha1.Machine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "free"},
-			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
-				CellSelector:    selector,
-				Volumes:         []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}},
-			},
-		}
-		Expect(central.Create(ctx, free)).To(Succeed())
-		free = waitRunning(free, 1)
+		free := waitRunning(createMachineOn(ns.Name, "free", "small", "", goldenOnly, dataVolume(vol.Name)), 1)
 		allCurrent(runtimev1alpha1.ProviderVolumePool)
 
 		By("the Lease still renewed, its sequence standing still, and evpn's reports still stale")
@@ -133,7 +114,7 @@ var _ = Describe("a provider whose assessments stall", func() {
 		By("the assessments resuming: fresh reports, and the Machine placed")
 		network.ResumeAssessments()
 		allCurrent(runtimev1alpha1.ProviderNetworkPlugin)
-		blocked = waitRunning(blocked, 1)
+		blocked = waitSomeRun(blocked)
 		releaseMachine(free, hosts)
 		Eventually(func(g Gomega) {
 			g.Expect(providerreport.Sequence(lease(g))).To(BeNumerically(">", providerreport.Sequence(stalled)))
