@@ -139,22 +139,7 @@ var cellLive = withLoss("cell-live",
 		w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, c, from) })
 		target := copyName(m.Name, now.Spec.Epoch+1)
 		look := []string{w.in(c, "get machineinstances,volumeattachments -o yaml")}
-		if err := w.await(ctx, "the execution "+target+" on "+from.Name()+" is to receive the VM", func() error {
-			t, v := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}
-			if err := c.api.Get(ctx, w.key(target), t); err != nil {
-				return err
-			}
-			if t.Spec.Role != runtimev1alpha1.RoleMigrationTarget || t.Spec.HostRef == nil || t.Spec.Reservation != nil {
-				return errors.New(line(t))
-			}
-			if err := c.api.Get(ctx, w.key(target+"."+volumeName), v); err != nil {
-				return err
-			}
-			if v.Status.Authorization == nil {
-				return errors.New(line(v))
-			}
-			return nil
-		}, look...); err != nil {
+		if err := w.toReceive(ctx, c, target); err != nil {
 			return err
 		}
 		if err := from.Kill(ctx); err != nil {
@@ -223,9 +208,30 @@ var cellLive = withLoss("cell-live",
 			return err
 		}
 		return w.nothingOf(ctx, now.Name, c)
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
-// wentLive waits until the cell c moved the delegated Machine m live away from the host
+// toReceive waits until the cell c gave the execution target its host and its grants, so
+// that it can receive a VM.
+func (w *world) toReceive(ctx context.Context, c *cell, target string) error {
+	return w.await(ctx, "the execution "+target+" in "+c.Name()+" is to receive the VM", func() error {
+		t, v := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.VolumeAttachment{}
+		if err := c.api.Get(ctx, w.key(target), t); err != nil {
+			return err
+		}
+		if t.Spec.Role != runtimev1alpha1.RoleMigrationTarget || t.Spec.HostRef == nil || t.Spec.Reservation != nil {
+			return errors.New(line(t))
+		}
+		if err := c.api.Get(ctx, w.key(target+"."+volumeName), v); err != nil {
+			return err
+		}
+		if v.Status.Authorization == nil {
+			return errors.New(line(v))
+		}
+		return nil
+	}, w.in(c, "get machineinstances,volumeattachments -o yaml"))
+}
+
+// wentLive waits until the cell c moved the Machine m live away from the host
 // from. It returns the name of what ran there, which was never told to stop.
 func (w *world) wentLive(ctx context.Context, c *cell, m *computev1alpha1.Machine, from *sim.Host, stops *stops) (string, *runtimev1alpha1.MachineInstance, error) {
 	var x *runtimev1alpha1.MachineInstance

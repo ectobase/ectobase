@@ -139,7 +139,7 @@ func TestSelected(t *testing.T) {
 		}
 		return strings.Join(s, " ")
 	}
-	const every = "placement lifecycle change drain between-cells no-room last-place cell-drain cell-live cell-full full-at-start cell-full-host-lost cell-full-central-away no-cell-has-room cell-full-many-lost cell-full-plugins-out no-cell-fits provider-out-briefly cells-live off-on-its-way source-cell-lost new-host-lost half-promoted next-cell deletion isolation provider-independence two-networks vm-ends ephemeral-disk ephemeral-disk-moves ephemeral-disk-no-room ephemeral-disk-cell-full ephemeral-disk-host-lost ephemeral-disk-cell-lost host-loss target-lost source-lost source-lost-by-cell unsure-source unsure-source-by-central silent-source silent-source-by-central place-lost host-return host-reboot uncut-host hosts-lost hosts-lost-order central-disconnection central-away known-cells cell-loss machine-gone silent-connection cleanup"
+	const every = "placement lifecycle change drain between-cells last-place cell-drain cell-live cell-full full-at-start cell-full-host-lost cell-full-central-away no-cell-has-room cell-full-many-lost cell-full-plugins-out no-cell-fits provider-out-briefly cells-live off-on-its-way source-cell-lost new-host-lost half-promoted next-cell deletion isolation provider-independence two-networks vm-ends ephemeral-disk ephemeral-disk-moves ephemeral-disk-no-room ephemeral-disk-cell-full ephemeral-disk-host-lost ephemeral-disk-cell-lost host-loss source-lost unsure-source silent-source place-lost host-return host-reboot source-reboots uncut-host hosts-lost hosts-lost-order central-disconnection central-away known-cells cell-loss machine-gone silent-connection cleanup"
 	for _, c := range []struct {
 		o    Options
 		want string

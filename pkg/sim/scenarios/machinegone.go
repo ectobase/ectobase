@@ -124,7 +124,7 @@ var machineGone = withLoss("machine-gone",
 			return err
 		}
 		return w.ranOnlyOn(ctx, c, m, h)
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
 // ranOnlyOn: no host of the cell c but h was ever asked to run m.
 func (w *world) ranOnlyOn(ctx context.Context, c *cell, m *computev1alpha1.Machine, h *sim.Host) error {

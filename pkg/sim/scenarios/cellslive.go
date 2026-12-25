@@ -31,7 +31,7 @@ import (
 //
 // With both in place, that source alone does no harm, and the scenario passes.
 var cellsLive = scenario("cells-live",
-	"A host is drained, and its cell has no other place for a VM that the cell may move by itself. The VM goes live to another cell, which runs it from then on, and is not stopped. On the way back central goes away as soon as the guest is on its way: the two cells end the move without it.",
+	"A host is drained, and its cell has no other place for the VM. It goes live to another cell, which runs it from then on, and is not stopped. On the way back central goes away as soon as the guest is on its way: the two cells end the move without it.",
 	func(ctx context.Context, w *world) error {
 		m, err := w.mayGoLive(ctx)
 		if err != nil {
@@ -55,7 +55,7 @@ var cellsLive = scenario("cells-live",
 			return fmt.Errorf("central goes away while the guest is on its way:\n%w", err)
 		}
 		return w.fencedNothing(ctx)
-	}, TwoCells, Delegation)
+	}, TwoCells)
 
 // mayGoLive makes a Machine that runs in the first cell, which may move it by itself, and
 // that may go to any cell.

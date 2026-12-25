@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -22,26 +20,20 @@ import (
 )
 
 var placeLost = withLoss("place-lost",
-	"A host is drained, and the host with the next places of its VMs is lost, and stays lost. If that is before the old host let go of the VMs, they run on there. If it is after, they start on a host that takes them. One VM is moved by central, and one by its cell. The lost host has nothing of them, so nothing waits for it, and once it is back it takes work again.",
+	"A host is drained, and the host with the next place of its VM is lost, and stays lost. If that is before the old host let go of the VM, it runs on there. If it is after, it starts on a host that takes it. The lost host has nothing of it, so nothing is fenced and nothing waits for it, and once it is back it takes work again.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
 		}
-		small := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")}
-		byCell, err := w.class(ctx, "by-cell", small)
+		class, err := w.class(ctx, "small", smallVM)
 		if err != nil {
 			return err
 		}
-		byCentral, err := w.class(ctx, "by-central", small)
-		if err != nil {
-			return err
-		}
-		classes := map[string]string{"by-cell": byCell, "by-central": byCentral}
 		// What the old host cannot do before the other one is lost.
-		if err := w.placeLost(ctx, classes, "stopped", (*sim.Host).IgnoreStops); err != nil {
+		if err := w.placeLost(ctx, class, "stopped", (*sim.Host).IgnoreStops); err != nil {
 			return fmt.Errorf("the host is lost before the VMs have stopped:\n%w", err)
 		}
-		if err := w.placeLost(ctx, classes, "released", func(h *sim.Host, ctx context.Context, on bool) error {
+		if err := w.placeLost(ctx, class, "released", func(h *sim.Host, ctx context.Context, on bool) error {
 			n := 0
 			if on {
 				n = 1000
@@ -51,46 +43,19 @@ var placeLost = withLoss("place-lost",
 			return fmt.Errorf("the host is lost after the old one was told to let go of the VMs:\n%w", err)
 		}
 		return nil
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
-// placeLost drains a host with a Machine of each class, on which stuck keeps the VMs from
-// being step, and loses the host that is to take them.
-func (w *world) placeLost(ctx context.Context, classes map[string]string, step string, stuck func(*sim.Host, context.Context, bool) error) error {
+// placeLost drains a host with a Machine of class, on which stuck keeps the VM from being
+// step, and loses the host that is to take it.
+func (w *world) placeLost(ctx context.Context, class, step string, stuck func(*sim.Host, context.Context, bool) error) error {
 	c, released := w.cells[0], step == "released"
-	var from *sim.Host
-	var machines []*computev1alpha1.Machine
-	for _, kind := range []string{"by-cell", "by-central"} {
-		name, class := kind+"-"+step, classes[kind]
-		if err := w.volume(ctx, name); err != nil {
-			return err
-		}
-		m := w.machine(name, w.cells[:1], withVolume(name), ofClass(class))
-		if err := w.create(ctx, m); err != nil {
-			return err
-		}
-		if from == nil {
-			_, h, err := w.cellOf(ctx, m)
-			if err != nil {
-				return err
-			}
-			from = h
-			for _, h := range c.Hosts() { // the others go there too
-				if h.Name() != from.Name() {
-					w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, h, false) })
-					if err := w.setDrain(ctx, c, h, true); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		machines = append(machines, m)
+	m := w.machine("vm-"+step, w.cells[:1], ofClass(class))
+	if err := w.create(ctx, m); err != nil {
+		return err
 	}
-	for _, h := range c.Hosts() {
-		if h.Name() != from.Name() {
-			if err := w.undrain(ctx, c, h); err != nil {
-				return err
-			}
-		}
+	_, from, err := w.cellOf(ctx, m)
+	if err != nil {
+		return err
 	}
 
 	if err := stuck(from, ctx, true); errors.Is(err, sim.ErrExternal) {
@@ -104,38 +69,31 @@ func (w *world) placeLost(ctx context.Context, classes map[string]string, step s
 	if err := w.setDrain(ctx, c, from, true); err != nil {
 		return err
 	}
-	places, old, to := map[types.UID]string{}, map[string]types.UID{}, (*sim.Host)(nil)
+	var held, old *runtimev1alpha1.MachineInstance
 	look := []string{w.in(c, "get machineinstances -o yaml"), w.inCentral("get machines -o yaml")}
-	for _, m := range machines {
-		expected := "the VM of " + m.Name + " is told to stop, as a place on another host is held for it"
-		if released {
-			expected = "the old host is told to let go of " + m.Name + ", as a place on another host is held for it"
-		}
-		if err := w.await(ctx, expected, func() error {
-			held, runs, err := w.placesOf(ctx, c, m)
-			if err != nil {
-				return err
-			}
-			switch {
-			case held == nil || held.Spec.HostRef == nil:
-				return errors.New("no place is held for it")
-			case runs == nil:
-				return errors.New("nothing of it is on " + from.Name())
-			case !released && runs.Spec.Power != runtimev1alpha1.PowerOff, released && runs.DeletionTimestamp.IsZero():
-				return errors.New(line(runs))
-			case to != nil && to.Name() != held.Spec.HostRef.Name:
-				return fmt.Errorf("its place is on %s, and another one is on %s", held.Spec.HostRef.Name, to.Name())
-			}
-			places[held.UID], old[m.Name] = held.Name, runs.UID
-			for _, h := range c.Hosts() {
-				if h.Name() == held.Spec.HostRef.Name {
-					to = h
-				}
-			}
-			return nil
-		}, look...); err != nil {
+	expected := "the VM is told to stop, as a place on another host is held for it"
+	if released {
+		expected = "the old host is told to let go of the VM, as a place on another host is held for it"
+	}
+	if err := w.await(ctx, expected, func() (err error) {
+		if held, old, err = w.placesOf(ctx, c, m); err != nil {
 			return err
 		}
+		switch {
+		case held == nil || held.Spec.HostRef == nil:
+			return errors.New("no place is held for it")
+		case old == nil:
+			return errors.New("nothing of it is on " + from.Name())
+		case !released && old.Spec.Power != runtimev1alpha1.PowerOff, released && old.DeletionTimestamp.IsZero():
+			return errors.New(line(old))
+		}
+		return nil
+	}, look...); err != nil {
+		return err
+	}
+	to := w.hostNamed(c, held.Spec.HostRef.Name)
+	givenUp := func() error {
+		return w.await(ctx, "the place "+held.Name+" on the lost host is given up", func() error { return w.gone(ctx, c, held.UID, held.Name) }, look...)
 	}
 
 	w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, c, to) })
@@ -146,39 +104,33 @@ func (w *world) placeLost(ctx context.Context, classes map[string]string, step s
 		return err
 	}
 	if !released {
-		// The stop is taken back, and the places are given up.
-		for uid, name := range places {
-			if err := w.await(ctx, "the place "+name+" on the lost host is given up", func() error { return w.gone(ctx, c, uid, name) }, look...); err != nil {
-				return err
-			}
+		// The stop is taken back, and the place is given up.
+		if err := givenUp(); err != nil {
+			return err
 		}
-	} else if err := w.setDrain(ctx, c, from, false); err != nil { // so that there is a host for them
+	} else if err := w.setDrain(ctx, c, from, false); err != nil { // so that there is a host for it
 		return err
 	}
 	if err := stuck(from, ctx, false); err != nil {
 		return err
 	}
-	for _, m := range machines {
-		if err := w.await(ctx, "the VM of "+m.Name+" runs, and not on the lost host "+to.Name(), func() error {
-			_, runs, err := w.placesOf(ctx, c, m)
-			if err != nil {
-				return err
-			}
-			if runs == nil {
-				return errors.New("nothing of it is on a host")
-			}
-			if !running(runs) || runs.Spec.Power == runtimev1alpha1.PowerOff || !runs.DeletionTimestamp.IsZero() || runs.Spec.HostRef.Name == to.Name() || released == (runs.UID == old[m.Name]) {
-				return errors.New(line(runs))
-			}
-			return nil
-		}, look...); err != nil {
+	if err := w.await(ctx, "the VM runs, and not on the lost host "+to.Name(), func() error {
+		_, runs, err := w.placesOf(ctx, c, m)
+		if err != nil {
 			return err
 		}
+		if runs == nil {
+			return errors.New("nothing of it is on a host")
+		}
+		if !running(runs) || runs.Spec.Power == runtimev1alpha1.PowerOff || !runs.DeletionTimestamp.IsZero() || runs.Spec.HostRef.Name == to.Name() || released == (runs.UID == old.UID) {
+			return errors.New(line(runs))
+		}
+		return nil
+	}, look...); err != nil {
+		return err
 	}
-	for uid, name := range places {
-		if err := w.await(ctx, "the place "+name+" on the lost host is given up", func() error { return w.gone(ctx, c, uid, name) }, look...); err != nil {
-			return err
-		}
+	if err := errors.Join(givenUp(), w.notCutOff(ctx, c, m)); err != nil {
+		return err
 	}
 	if err := w.lost(ctx, c, to); err != nil {
 		return w.unexpected("the host "+to.Name()+" is still Lost at the end", err, 0, w.in(c, "get host "+to.Name()+" -o yaml"))
@@ -189,14 +141,14 @@ func (w *world) placeLost(ctx context.Context, classes map[string]string, step s
 	if err := w.returnHost(ctx, c, to); err != nil {
 		return err
 	}
-	if err := w.await(ctx, "nothing of the places is left on "+to.Name()+", which is back", func() error { return w.hostEmpty(ctx, c, to.Name()) },
+	if err := w.await(ctx, "nothing of the place is left on "+to.Name()+", which is back", func() error { return w.hostEmpty(ctx, c, to.Name()) },
 		w.in(c, "get host,hostallocation "+to.Name()+" -o yaml")); err != nil {
 		return err
 	}
-	if err := w.remove(ctx, machines...); err != nil {
+	if err := w.remove(ctx, m); err != nil {
 		return err
 	}
-	return w.takesWork(ctx, c, to, classes["by-central"], "after-"+step)
+	return w.takesWork(ctx, c, to, class, "after-"+step)
 }
 
 // takesWork creates the Machine name where only the host h takes it.
@@ -209,10 +161,7 @@ func (w *world) takesWork(ctx context.Context, c *cell, h *sim.Host, class, name
 			}
 		}
 	}
-	if err := w.volume(ctx, name); err != nil {
-		return err
-	}
-	m := w.machine(name, []*cell{c}, withVolume(name), ofClass(class))
+	m := w.machine(name, []*cell{c}, ofClass(class))
 	if err := w.create(ctx, m); err != nil {
 		return fmt.Errorf("the host %s is back, and takes work again:\n%w", h.Name(), err)
 	}

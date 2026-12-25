@@ -62,23 +62,23 @@ var vmEnds = scenario("vm-ends",
 			return w.unexpected("another Machine is on the host "+h.Name(), errors.New("there is none"), 0, w.in(c, "get hostallocations -o yaml"))
 		}
 
-		old, next := copyName(m.Name, 1), copyName(m.Name, 2)
-		letGo, err := w.on(ctx, w.central, &runtimev1alpha1.MachineInstanceList{}, "central makes the MachineInstance "+next,
+		old, next := w.run(m, 1), w.run(m, 2)
+		letGo, err := w.on(ctx, c.api, &runtimev1alpha1.MachineInstanceList{}, c.Name()+" makes the MachineInstance "+next,
 			func(o client.Object) bool { return o.GetNamespace() == w.ns && o.GetName() == next },
 			func(client.Object) error {
 				// The old instance may still be there, but only to be deleted:
 				// nobody makes a grant for one of those.
 				inst := w.instance(old)
-				left := get(ctx, w.central, inst)
+				left := get(ctx, c.api, inst)
 				if left == nil && inst.DeletionTimestamp.IsZero() {
 					left = errors.New(line(inst) + ", and nobody deletes it")
 				} else {
 					left = client.IgnoreNotFound(left)
 				}
 				if err := errors.Join(left,
-					isGone(ctx, w.central, w.key(old+"."+volumeName), &runtimev1alpha1.VolumeAttachment{}),
-					isGone(ctx, w.central, w.key(old+"."+interfaceName), &runtimev1alpha1.NetworkAttachment{})); err != nil {
-					return w.unexpected("when epoch 2 begins, the host has let go of all that epoch 1 had", err, 0, "the lifecycle controller of central")
+					isGone(ctx, c.api, w.key(old+"."+volumeName), &runtimev1alpha1.VolumeAttachment{}),
+					isGone(ctx, c.api, w.key(old+"."+interfaceName), &runtimev1alpha1.NetworkAttachment{})); err != nil {
+					return w.unexpected("when "+next+" begins, the host has let go of all that "+old+" had", err, 0, "the lifecycle controller of "+c.Name())
 				}
 				return nil
 			})
@@ -88,7 +88,7 @@ var vmEnds = scenario("vm-ends",
 		if err := h.EndMachine(ctx, m.UID); err != nil {
 			return err
 		}
-		if err := errors.Join(letGo(), w.runs(ctx, m, 2)); err != nil {
+		if err := errors.Join(letGo(), w.runsAt(ctx, m, 2)); err != nil {
 			return fmt.Errorf("after the end of the VM on %s:\n%w", h.Name(), err)
 		}
 		if err := w.holds(ctx, m, "disk", 2); err != nil {
@@ -101,12 +101,12 @@ var vmEnds = scenario("vm-ends",
 		if err != nil {
 			return err
 		}
-		if err := neverBack(runs, sim.Run{Machine: m.UID, Epoch: 2}); err != nil {
-			return w.unexpected("the runtime of "+h.Name()+" was asked for epoch 2, and never for epoch 1 again after that", err, 0)
+		if err := neverBack(runs, sim.Run{Machine: m.UID, Epoch: w.nth(m, 2)}); err != nil {
+			return w.unexpected("the runtime of "+h.Name()+" was asked for "+next+", and never for "+old+" again after that", err, 0)
 		}
 		for _, o := range others {
 			host := o.Status.Host
-			if err := w.runs(ctx, o, 1); err != nil {
+			if err := w.runsAt(ctx, o, 1); err != nil {
 				return fmt.Errorf("another VM ended, not this Machine's:\n%w", err)
 			}
 			if o.Status.Host != host {

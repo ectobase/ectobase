@@ -29,7 +29,7 @@ var silentConnection = scenario("silent-connection",
 		if err != nil {
 			return err
 		}
-		runsOn, err := w.watchRunning(ctx, c, copyName(m.Name, 1))
+		runsOn, err := w.watchRunning(ctx, c, w.run(m, 1))
 		if err != nil {
 			return err
 		}
@@ -41,7 +41,7 @@ var silentConnection = scenario("silent-connection",
 			client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(c.Name())}, computev1alpha1.AnnotationCellLost); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, 1); err != nil {
+		if err := w.runsAt(ctx, m, 1); err != nil {
 			return err
 		}
 		return runsOn()

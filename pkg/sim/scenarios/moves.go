@@ -14,6 +14,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -23,7 +25,7 @@ import (
 )
 
 var drain = scenario("drain",
-	"Machines whose storage forbids live migration move offline: to another cell that their selector names, and away from a host that is drained, one after the other. The host takes Machines again after the drain.",
+	"Machines whose storage forbids live migration move offline: to another cell that their selector names, by central, and away from a host that is drained, by their cell, one after the other. The host takes Machines again after the drain.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
@@ -37,10 +39,7 @@ var drain = scenario("drain",
 			machines = append(machines, w.machine(name, w.cells[:1], withVolume(name)))
 		}
 		stays, moves := machines[0], machines[1]
-		seen, err := w.watchMoves(ctx)
-		if err != nil {
-			return err
-		}
+
 		for _, m := range machines {
 			if err := w.create(ctx, m); err != nil {
 				return err
@@ -75,7 +74,7 @@ var drain = scenario("drain",
 		if err := w.move(ctx, moves, here); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, stays, 1); err != nil {
+		if err := w.runsAt(ctx, stays, 1); err != nil {
 			return fmt.Errorf("another Machine moved:\n%w", err)
 		}
 		if err := w.undrain(ctx, here, other); err != nil {
@@ -83,6 +82,10 @@ var drain = scenario("drain",
 		}
 
 		// Both are on h now. A new Machine starts meanwhile, on the other host.
+		oneByOne, err := w.watchPlaces(ctx, here)
+		if err != nil {
+			return err
+		}
 		if err := w.setDrain(ctx, here, h, true); err != nil {
 			return err
 		}
@@ -93,7 +96,7 @@ var drain = scenario("drain",
 		if err := w.leave(ctx, here, h, other, machines...); err != nil {
 			return err
 		}
-		if err := seen.offlineOneByOne(w); err != nil {
+		if err := oneByOne(len(machines)); err != nil {
 			return err
 		}
 
@@ -148,29 +151,25 @@ func (w *world) offlineOnly(ctx context.Context) error {
 	return nil
 }
 
-// refusesLive waits until the grant of m's volume says that its class forbids live
-// migration. The one in the cell says only that there is none.
+// refusesLive waits until the grant of m's volume in central says that the volume's class
+// forbids live migration, and that of the execution that there is none.
 func (w *world) refusesLive(ctx context.Context, m *computev1alpha1.Machine) error {
-	c, _, err := w.cellOf(ctx, m)
+	c, run, err := w.executionOf(ctx, m)
 	if err != nil {
 		return err
 	}
-	name := copyName(m.Name, m.Status.Epoch) + "." + volumeName
-	for where, api := range map[string]client.Client{"central": w.central, c.Name(): c.api} {
-		if err := w.await(ctx, "in "+where+", the VolumeAttachment "+name+" is ready and forbids live migration (in central: ClassDisallows)", func() error {
-			va := &runtimev1alpha1.VolumeAttachment{}
-			if err := api.Get(ctx, w.key(name), va); err != nil {
-				return err
-			}
-			if va.Status.Phase != runtimev1alpha1.GrantPhaseReady || va.Status.LiveMigration || api == w.central && va.Status.LiveMigrationRefusal != runtimev1alpha1.LiveMigrationRefusalClassDisallows {
-				return fmt.Errorf("status.phase is %q, status.liveMigration %t, and status.liveMigrationRefusal %q", va.Status.Phase, va.Status.LiveMigration, va.Status.LiveMigrationRefusal)
-			}
-			return nil
-		}, w.inCentral("get volumeattachment "+name+" -o yaml"), w.in(c, "get volumeattachment "+name+" -o yaml")); err != nil {
+	base, own := copyName(m.Name, m.Status.Epoch)+"."+volumeName, run+"."+volumeName
+	return w.await(ctx, fmt.Sprintf("the VolumeAttachment %s in central forbids live migration (ClassDisallows), and %s in %s is ready without it", base, own, c.Name()), func() error {
+		in, at := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.VolumeAttachment{}
+		if err := errors.Join(w.central.Get(ctx, w.key(base), in), c.api.Get(ctx, w.key(own), at)); err != nil {
 			return err
 		}
-	}
-	return nil
+		if in.Status.LiveMigration || in.Status.LiveMigrationRefusal != runtimev1alpha1.LiveMigrationRefusalClassDisallows || at.Status.Phase != runtimev1alpha1.GrantPhaseReady || at.Status.LiveMigration {
+			return fmt.Errorf("in central, status.liveMigration is %t and status.liveMigrationRefusal %q; in the cell, status.phase is %q and status.liveMigration %t",
+				in.Status.LiveMigration, in.Status.LiveMigrationRefusal, at.Status.Phase, at.Status.LiveMigration)
+		}
+		return nil
+	}, w.inCentral("get volumeattachment "+base+" -o yaml"), w.in(c, "get volumeattachment "+own+" -o yaml"))
 }
 
 // migrate asks for a migration of m from its epoch, as an operator does. Where to is the
@@ -192,15 +191,22 @@ func (w *world) moveTo(ctx context.Context, m *computev1alpha1.Machine, c *cell,
 	if err != nil {
 		return err
 	}
-	old := copyName(m.Name, m.Status.Epoch)
+	n := w.count(m)
+	old := []string{copyName(m.Name, m.Status.Epoch), w.run(m, n)}
 	if err := w.allow(ctx, m, c); err != nil {
 		return err
 	}
 	if err := w.migrate(ctx, m, mode); err != nil {
 		return err
 	}
-	if err := w.moved(ctx, m, m.Status.Epoch+1, mode, ""); err != nil {
+	n++
+	w.newRange(m, n, true)
+	old = append(old, copyName(m.Name, w.rangeOf(m).epoch-1)) // it held the place
+	if err := w.moved(ctx, m, w.rangeOf(m).epoch, mode, ""); err != nil {
 		return fmt.Errorf("an operator asked for a move, and the selector allows %s only:\n%w", c.Name(), err)
+	}
+	if err := w.runsAt(ctx, m, n); err != nil {
+		return err
 	}
 	if now, _, err := w.cellOf(ctx, m); err != nil {
 		return err
@@ -208,11 +214,15 @@ func (w *world) moveTo(ctx context.Context, m *computev1alpha1.Machine, c *cell,
 		return w.unexpected(fmt.Sprintf("the Machine %s moved to %s, the only cell that its selector allows", m.Name, c.Name()),
 			fmt.Errorf("it is in %s", now.Name()), 0, w.inCentral("get machineinstances -o yaml"))
 	}
-	// Each epoch of the Machine is one of its volume.
-	if err := w.holds(ctx, m, m.Name, m.Status.Epoch); err != nil {
+	if err := w.holds(ctx, m, m.Name, n); err != nil {
 		return err
 	}
-	return w.nothingOf(ctx, old, from)
+	for _, name := range old {
+		if err := w.nothingOf(ctx, name, from, c); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // nothingOf waits until nothing is left of the copy name of a Machine, one that it left
@@ -302,63 +312,41 @@ func (w *world) drainSays(ctx context.Context, c *cell, h *sim.Host, expected st
 	}, w.in(c, "get host "+h.Name()+" -o yaml"))
 }
 
-// attempts are the migrations that central showed in the scenario.
-type attempts struct {
-	mu sync.Mutex
-	// live are the Machines with a live one.
-	live []string
-	// drains are the Machines that a drain moves now, and most how many there were at once.
-	drains map[string]bool
-	most   int
-	moved  map[string]bool
-}
-
-func (w *world) watchMoves(ctx context.Context) (*attempts, error) {
-	a := &attempts{drains: map[string]bool{}, moved: map[string]bool{}}
+// watchPlaces watches from now on for which Machines the cell c holds a next place. The
+// returned func is an error unless it did so for as many as moved, and for one at a time.
+func (w *world) watchPlaces(ctx context.Context, c *cell) (oneByOne func(moved int) error, err error) {
+	var mu sync.Mutex
+	held, all, most := map[string]bool{}, map[types.UID]bool{}, 0
 	ctx, cancel := context.WithCancel(ctx)
 	w.atTheEnd(func(context.Context) error { cancel(); return nil })
-	events, err := w.central.Watch(ctx, &computev1alpha1.MachineList{}, client.InNamespace(w.ns))
+	events, err := c.api.Watch(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(w.ns))
 	if err != nil {
 		return nil, err
 	}
 	go func() {
 		defer events.Stop()
 		for e := range events.ResultChan() {
-			if m, ok := e.Object.(*computev1alpha1.Machine); ok {
-				a.see(m)
+			i, ok := e.Object.(*runtimev1alpha1.MachineInstance)
+			if !ok {
+				continue
 			}
+			mu.Lock()
+			if delete(held, i.Name); e.Type != watch.Deleted && i.Spec.Reservation != nil {
+				held[i.Name], all[i.Spec.MachineRef.UID] = true, true
+				most = max(most, len(held))
+			}
+			mu.Unlock()
 		}
 	}()
-	return a, nil
-}
-
-func (a *attempts) see(m *computev1alpha1.Machine) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	st := m.Status.Migration
-	if !computev1alpha1.MigrationActive(st) {
-		delete(a.drains, m.Name)
-		return
-	}
-	if st.Mode == computev1alpha1.MigrationModeLive {
-		a.live = append(a.live, m.Name)
-	}
-	if st.Trigger == computev1alpha1.MigrationTriggerDrain {
-		a.drains[m.Name], a.moved[m.Name] = true, true
-		a.most = max(a.most, len(a.drains))
-	}
-}
-
-// offlineOneByOne: no migration was live, not even one that was given up, and the drain
-// moved two Machines, one after the other.
-func (a *attempts) offlineOneByOne(w *world) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if len(a.live) > 0 || len(a.moved) != 2 || a.most != 1 {
-		return w.unexpected("no migration is live, and the drain moves two Machines, one at a time",
-			fmt.Errorf("live ones of %v; the drain moved %d, up to %d at once", a.live, len(a.moved), a.most), 0, "the lifecycle controller of central")
-	}
-	return nil
+	return func(moved int) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(all) != moved || most != 1 {
+			return w.unexpected(fmt.Sprintf("the drain moves %d Machines, one at a time", moved), fmt.Errorf("it held places for %d, and for up to %d at once", len(all), most), 0,
+				w.in(c, "get machineinstances -o yaml"), "the lifecycle controller of "+c.Name())
+		}
+		return nil
+	}, nil
 }
 
 // allow makes cells the only ones that m's selector allows. Nothing moves by that alone.

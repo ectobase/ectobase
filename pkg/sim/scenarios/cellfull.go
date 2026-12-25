@@ -17,7 +17,7 @@ import (
 )
 
 var cellFull = scenario("cell-full",
-	"A host is drained, and its cell has no other place for a VM that the cell may move by itself. The cell asks central, which holds the last place of another cell for it. Only then is the VM stopped, and it starts in that place, which nobody else got meanwhile. Nothing is fenced, and nothing of it stays behind.",
+	"A host is drained, and its cell has no other place for the VM. The cell asks central, which holds the last place of another cell for it. Only then is the VM stopped, and it starts in that place, which nobody else got meanwhile. Nothing is fenced, and nothing of it stays behind.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
@@ -129,7 +129,7 @@ var cellFull = scenario("cell-full",
 			return fmt.Errorf("a Machine made room in %s:\n%w", there.Name(), err)
 		}
 		return nil
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 // wentThere checks that m runs in c on the host that was held for it, and that its old VM
 // was stopped only once that was.

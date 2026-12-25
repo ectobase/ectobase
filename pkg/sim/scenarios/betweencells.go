@@ -7,17 +7,17 @@ package scenarios
 
 import (
 	"context"
-	"errors"
+
 	"fmt"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 )
 
 var betweenCells = scenario("between-cells",
-	"A Machine that central manages moves to another cell, live with its VM running all the time, and back offline. The old VM is touched only once the new one has a host, and nothing of it stays behind.",
+	"An operator moves a Machine to another cell, live with its VM never told to stop, and back offline: then the old VM is stopped only once the new one has a host. Nothing of it stays behind.",
 	func(ctx context.Context, w *world) error {
 		here, there := w.cells[0], w.cells[1]
-		stops, err := w.watchStops(ctx, w.central)
+		stops, err := w.watchStops(ctx, here.api, there.api)
 		if err != nil {
 			return err
 		}
@@ -31,21 +31,19 @@ var betweenCells = scenario("between-cells",
 		if err := w.liveNetwork(ctx); err != nil {
 			return err
 		}
-		for _, to := range []struct {
-			cell *cell
-			mode computev1alpha1.MigrationMode
-		}{{there, computev1alpha1.MigrationModeLive}, {here, computev1alpha1.MigrationModeOffline}} {
-			old := copyName(m.Name, m.Status.Epoch)
-			if err := w.moveTo(ctx, m, to.cell, to.mode); err != nil {
-				return err
-			}
-			host, err := stops.reservedFirst(w, old)
-			if err != nil {
-				return fmt.Errorf("the Machine moved to %s (%s):\n%w", to.cell.Name(), to.mode, err)
-			}
-			if host != m.Status.Host {
-				return w.unexpected("the Machine runs on the host that was held for it, "+host, errors.New(machineLine(m)), 0)
-			}
+		old := w.run(m, 1)
+		if err := w.moveTo(ctx, m, there, computev1alpha1.MigrationModeLive); err != nil {
+			return err
 		}
-		return nil
+		if err := stops.power(old); err != nil {
+			return w.unexpected("the VM is not stopped for the live move to "+there.Name(), err, 0)
+		}
+		old = w.run(m, 2)
+		if err := w.moveTo(ctx, m, here, computev1alpha1.MigrationModeOffline); err != nil {
+			return err
+		}
+		if err := w.wentThere(ctx, m, here, stops, old); err != nil {
+			return fmt.Errorf("the Machine moved to %s offline:\n%w", here.Name(), err)
+		}
+		return w.fencedNothing(ctx)
 	}, TwoCells, LiveNetwork)

@@ -25,9 +25,10 @@ import (
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
-// scenario is a Scenario whose steps run in a world.
+// scenario is a Scenario whose steps run in a world. A cell runs each of its Machines, so
+// the providers have to delegate.
 func scenario(name, about string, steps func(context.Context, *world) error, needs ...Need) Scenario {
-	return Scenario{Name: name, About: about, Needs: needs,
+	return Scenario{Name: name, About: about, Needs: append(needs, Delegation),
 		Run: func(ctx context.Context, env *sim.Env, f Fixture) error { return inWorld(ctx, env, f, false, steps) }}
 }
 
@@ -68,7 +69,7 @@ var placement = scenario("placement",
 		}
 		on := map[string]string{}
 		for _, m := range machines {
-			if err := w.runs(ctx, m, 1); err != nil {
+			if err := w.runsAt(ctx, m, 1); err != nil {
 				return err
 			}
 			c, h, err := w.cellOf(ctx, m)
@@ -96,7 +97,7 @@ var placement = scenario("placement",
 		if err := w.central.Delete(ctx, machines[0]); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, late, 1); err != nil {
+		if err := w.runsAt(ctx, late, 1); err != nil {
 			return fmt.Errorf("after a Machine made room:\n%w", err)
 		}
 
@@ -159,7 +160,7 @@ var lifecycle = scenario("lifecycle",
 		if err := w.power(ctx, first, computev1alpha1.PowerOff); err != nil {
 			return err
 		}
-		if err := w.reaches(ctx, first, computev1alpha1.MachineStateStopped, 1); err != nil {
+		if err := w.isAt(ctx, first, computev1alpha1.MachineStateStopped, 1); err != nil {
 			return err
 		}
 
@@ -182,7 +183,7 @@ var lifecycle = scenario("lifecycle",
 			func(i *runtimev1alpha1.HostInventory) bool { return len(i.UnresolvedOperations) == 0 && i.Machines > 0 }); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, first, 1); err != nil {
+		if err := w.runsAt(ctx, first, 1); err != nil {
 			return err
 		}
 		if first.Status.Host != h.Name() {
@@ -205,22 +206,24 @@ var lifecycle = scenario("lifecycle",
 		}, w.inCentral("get machine second -o yaml")); err != nil {
 			return err
 		}
+		old := []string{copyName(first.Name, 1), w.run(first, 1)}
 		if err := w.central.Delete(ctx, first); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, second, 1); err != nil {
+		if err := w.runsAt(ctx, second, 1); err != nil {
 			return fmt.Errorf("after the first Machine was deleted:\n%w", err)
 		}
 		if err := w.holds(ctx, second, "disk", 2); err != nil {
 			return err
 		}
-		return w.await(ctx, "nothing is left of the Machine first", func() error {
-			return errors.Join(
-				isGone(ctx, w.central, w.key("first"), &computev1alpha1.Machine{}),
-				isGone(ctx, w.central, w.key("first.e1"), &runtimev1alpha1.MachineInstance{}),
-				isGone(ctx, w.central, w.key("first.e1."+volumeName), &runtimev1alpha1.VolumeAttachment{}),
-				isGone(ctx, w.central, w.key("first.e1."+interfaceName), &runtimev1alpha1.NetworkAttachment{}))
-		}, w.inCentral("get machines,machineinstances,volumeattachments,networkattachments -o yaml"))
+		for _, name := range old {
+			if err := w.nothingOf(ctx, name, c); err != nil {
+				return err
+			}
+		}
+		return w.await(ctx, "the Machine first is gone", func() error {
+			return isGone(ctx, w.central, w.key("first"), &computev1alpha1.Machine{})
+		}, w.inCentral("get machine first -o yaml"))
 	})
 
 var providerIndependence = scenario("provider-independence",
@@ -293,17 +296,14 @@ var providerIndependence = scenario("provider-independence",
 		if err := w.create(ctx, does); err != nil {
 			return fmt.Errorf("the provider %s is stopped, which this Machine does not need:\n%w", provider, err)
 		}
-		if err := w.central.Get(ctx, w.key(before.Name), before); err != nil {
-			return err
-		}
-		if before.Status.State != computev1alpha1.MachineStateRunning || before.Status.Epoch != 1 {
-			return w.unexpected("the Machine before, which ran when its provider stopped, runs on", errors.New(machineLine(before)), 0, w.inCentral("get machine before -o yaml"))
+		if err := w.runsAt(ctx, before, 1); err != nil {
+			return fmt.Errorf("the Machine before ran when its provider stopped:\n%w", err)
 		}
 
 		if err := w.env.Provider(provider).Start(ctx); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, needs, 1); err != nil {
+		if err := w.runsAt(ctx, needs, 1); err != nil {
 			return fmt.Errorf("after the provider %s started again:\n%w", provider, err)
 		}
 		return nil
@@ -708,10 +708,10 @@ var cleanup = scenario("cleanup",
 				return err
 			}
 		}
-		if err := w.runs(ctx, up, 1); err != nil {
+		if err := w.runsAt(ctx, up, 1); err != nil {
 			return err
 		}
-		if err := w.reaches(ctx, off, computev1alpha1.MachineStateStopped, 1); err != nil {
+		if err := w.isAt(ctx, off, computev1alpha1.MachineStateStopped, 1); err != nil {
 			return err
 		}
 		if err := w.unplaced(ctx, waiting); err != nil {

@@ -22,7 +22,7 @@ import (
 )
 
 var cellDrain = scenario("cell-drain",
-	"A host is drained with VMs that their cell may move by itself, but not live. One of them fits on no other host: it runs on untouched, and the cell says why. The other one moves inside the cell, and is stopped only once its new place is held. Once there is room, the first one follows.",
+	"A host is drained with VMs that cannot move live. One of them fits on no other host: it runs on untouched, and the cell says why. The other one moves inside the cell, and is stopped only once its new place is held. Once there is room, the first one follows.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
@@ -118,9 +118,9 @@ var cellDrain = scenario("cell-drain",
 			return fmt.Errorf("another host has room for %s now:\n%w", stuck.Name, err)
 		}
 		return w.leftEmpty(ctx, c, from)
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
-// execution is what runs now of the delegated Machine m, in its cell c.
+// execution is what runs now of the Machine m, in its cell c.
 func (w *world) execution(ctx context.Context, c *cell, m *computev1alpha1.Machine) (*runtimev1alpha1.MachineInstance, error) {
 	a, x := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}
 	if err := c.api.Get(ctx, w.key(copyName(m.Name, m.Status.Epoch)), a); err != nil {
@@ -132,7 +132,7 @@ func (w *world) execution(ctx context.Context, c *cell, m *computev1alpha1.Machi
 	return x, c.api.Get(ctx, w.key(copyName(m.Name, a.Status.Execution.Epoch)), x)
 }
 
-// leftForAPlace waits until the cell c moved the delegated Machine m away from the host
+// leftForAPlace waits until the cell c moved the Machine m away from the host
 // from, and checks that the old VM was stopped only once the new one had its host, and
 // that nothing of the old one is left.
 func (w *world) leftForAPlace(ctx context.Context, c *cell, m *computev1alpha1.Machine, from *sim.Host, stops *stops) error {

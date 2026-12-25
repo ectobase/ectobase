@@ -24,21 +24,11 @@ import (
 
 var unsureSource = withLoss("unsure-source",
 	"A cell moves its VMs, live and offline, away from a host that lets go of the disks without knowing whether every write arrived. The cell cuts each old epoch off by itself, also without central, and the VM starts from its disks where it moved to. Between cells it is the same. The host of the last move even reboots before it says anything. Then a VM's process dies on such a host, and starts again, and its Machine is deleted, and goes. Each time somebody says what may be missing.",
-	func(ctx context.Context, w *world) error { return w.unsure(ctx, true) }, TwoCells, TwoHosts, Delegation)
+	func(ctx context.Context, w *world) error { return w.unsure(ctx) }, TwoCells, TwoHosts)
 
-var unsureSourceByCentral = withLoss("unsure-source-by-central",
-	"The same for VMs that central moves, and central cuts the old epochs off.",
-	func(ctx context.Context, w *world) error { return w.unsure(ctx, false) }, TwoCells, TwoHosts, LiveNetwork)
-
-func (w *world) unsure(ctx context.Context, byCell bool) error {
+func (w *world) unsure(ctx context.Context) error {
 	here, there := w.cells[0], w.cells[1]
-	var class string
-	var err error
-	if byCell {
-		class, err = w.class(ctx, "unsure", smallVM)
-	} else {
-		class, err = w.class(ctx, "unsure", smallVM)
-	}
+	class, err := w.class(ctx, "unsure", smallVM)
 	if err != nil {
 		return err
 	}
@@ -71,18 +61,14 @@ func (w *world) unsure(ctx context.Context, byCell bool) error {
 			return err
 		}
 		if err := w.movesUnsure(ctx, m, here, func(h *sim.Host) error {
-			if byCell {
-				w.atTheEnd(w.env.Central().Start)
-				if err := w.env.Central().Stop(ctx); err != nil {
-					return err
-				}
+			w.atTheEnd(w.env.Central().Start)
+			if err := w.env.Central().Stop(ctx); err != nil {
+				return err
 			}
 			return w.setDrain(ctx, here, h, true)
 		}, (*sim.Host).LosesWrites, false, func(h *sim.Host) error {
-			if byCell {
-				if err := w.env.Central().Start(ctx); err != nil {
-					return err
-				}
+			if err := w.env.Central().Start(ctx); err != nil {
+				return err
 			}
 			return w.undrain(ctx, here, h)
 		}); err != nil {

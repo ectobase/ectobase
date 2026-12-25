@@ -12,9 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,14 +32,7 @@ var uncutHost = withLoss("uncut-host",
 			return err
 		}
 		w.classes = append(w.classes, class)
-		central, err := w.class(ctx, "recovers", smallVM)
-		if err != nil {
-			return err
-		}
-		itself, err := w.class(ctx, "itself", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: resource.MustParse("1Gi")})
-		if err != nil {
-			return err
-		}
+
 		flat := func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = class.Name }
 		c := w.cells[0]
 		h := c.Hosts()[0]
@@ -49,7 +40,7 @@ var uncutHost = withLoss("uncut-host",
 
 		for _, round := range []struct {
 			name string
-			// neighbour: a third Machine, whose network can cut off the host.
+			// neighbour: another Machine, whose network can cut off the host.
 			neighbour  bool
 			lose, back func(*sim.Host, context.Context) error
 			then       func(context.Context, *uncut) error
@@ -63,24 +54,12 @@ var uncutHost = withLoss("uncut-host",
 			{"gone", false, (*sim.Host).Kill, nil, w.byHand, false},
 		} {
 			u := &uncut{cell: c, host: h}
-			add := func(name string, options ...func(*computev1alpha1.Machine)) (*computev1alpha1.Machine, error) {
-				name = round.name + "-" + name
-				return w.machine(name, w.cells[:1], append(options, withVolume(name))...), w.volume(ctx, name)
+			for _, name := range []string{"first", "second"} {
+				u.machines = append(u.machines, w.machine(round.name+"-"+name, w.cells[:1], flat))
 			}
-			first, err := add("central", ofClass(central), flat)
-			if err != nil {
-				return err
-			}
-			second, err := add("itself", ofClass(itself), flat)
-			if err != nil {
-				return err
-			}
-			u.machines = []*computev1alpha1.Machine{first, second}
 			all := slices.Clone(u.machines)
 			if round.neighbour {
-				if u.neighbour, err = add("neighbour", ofClass(central)); err != nil {
-					return err
-				}
+				u.neighbour = w.machine(round.name+"-neighbour", w.cells[:1])
 				all = append(all, u.neighbour)
 			}
 			if err := w.together(ctx, c, h, all...); err != nil {
@@ -125,13 +104,12 @@ var uncutHost = withLoss("uncut-host",
 			}
 		}
 		return nil
-	}, TwoHosts, Delegation)
+	}, TwoHosts)
 
 // uncut are Machines on a host that their network cannot cut off.
 type uncut struct {
-	cell *cell
-	host *sim.Host
-	// machines are one that central recovers and one that its cell does.
+	cell     *cell
+	host     *sim.Host
 	machines []*computev1alpha1.Machine
 	// neighbour is on the host too, and its network can. It may be nil.
 	neighbour *computev1alpha1.Machine
@@ -232,7 +210,7 @@ func (w *world) ranOn(ctx context.Context, u *uncut) error {
 		}
 	}
 	if u.neighbour != nil {
-		if err := w.nothingOf(ctx, copyName(u.neighbour.Name, 1), u.cell); err != nil {
+		if err := w.nothingOf(ctx, w.run(u.neighbour, 1), u.cell); err != nil {
 			return err
 		}
 	}

@@ -9,18 +9,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 )
 
 var lastPlace = scenario("last-place",
-	"All hosts of a cell are drained at once, and there is room for one of their VMs only, in another cell. One moves there. The others run on untouched, and their Machines say why.",
+	"All hosts of a cell are drained at once, and there is room for one of their VMs only, in another cell. One moves there. The others run on untouched, and their Machines say why. An operator who asks for a move without a place gets the same answer.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
 		}
 		from, to := w.cells[0], w.cells[1]
-		stops, err := w.watchStops(ctx, w.central)
+		stops, err := w.watchStops(ctx, from.api, to.api)
 		if err != nil {
 			return err
 		}
@@ -95,9 +99,49 @@ var lastPlace = scenario("last-place",
 			if m == moved {
 				continue
 			}
-			if err := w.staysPut(ctx, m, 0, stops); err != nil {
+			if err := w.staysPut(ctx, m, stops); err != nil {
 				return fmt.Errorf("%s took the last place:\n%w", moved.Name, err)
 			}
 		}
+		// The other cell is full now, too.
+		full := all[to][1]
+		if err := w.migrate(ctx, full, computev1alpha1.MigrationModeOffline); err != nil {
+			return err
+		}
+		if err := w.staysPut(ctx, full, stops); err != nil {
+			return fmt.Errorf("an operator asked for a move of %s, and %s is full:\n%w", full.Name, to.Name(), err)
+		}
 		return nil
 	}, TwoHosts, TwoCells)
+
+// staysPut waits until a move of m was given up for lack of a place, and checks that m's VM,
+// its first, never noticed, and that nothing holds a place for m any more.
+func (w *world) staysPut(ctx context.Context, m *computev1alpha1.Machine, stops *stops) error {
+	vm, host, gaveUp := w.run(m, 1), m.Status.Host, int64(0)
+	if err := w.await(ctx, fmt.Sprintf("the Machine %s says that there is no place for it (Migration is RolledBack), and its VM runs on", m.Name), func() error {
+		if err := stops.of(vm); err != nil {
+			return err
+		}
+		if err := w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+			return err
+		}
+		c, st := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration), m.Status.Migration
+		if c == nil || st == nil || c.Reason != computev1alpha1.ReasonRolledBack || !strings.Contains(c.Message, "no place") {
+			return errors.New(condition(m.Status.Conditions, computev1alpha1.ConditionMigration))
+		}
+		gaveUp = st.LastAttemptEpoch
+		return nil
+	}, w.inCentral("get machine "+m.Name+" -o yaml"), w.inCentral("get machineinstances -o yaml")); err != nil {
+		return err
+	}
+	if err := w.runsAt(ctx, m, 1); err != nil {
+		return err
+	}
+	if m.Status.Host != host {
+		return w.unexpected("the Machine "+m.Name+" is still on "+host, errors.New(machineLine(m)), 0)
+	}
+	if err := w.nothingOf(ctx, copyName(m.Name, gaveUp), w.cells...); err != nil {
+		return err
+	}
+	return stops.of(vm)
+}

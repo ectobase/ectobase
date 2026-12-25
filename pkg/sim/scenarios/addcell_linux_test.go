@@ -67,7 +67,7 @@ func TestAddCell(t *testing.T) {
 			return err
 		}
 		return runsOn()
-	}, TwoHosts, Delegation).Check(t.Context(), env, Fixture{})
+	}, TwoHosts).Check(t.Context(), env, Fixture{})
 	if r.Outcome != Pass {
 		t.Fatalf("%s: %s", r.Outcome, r.Reason)
 	}

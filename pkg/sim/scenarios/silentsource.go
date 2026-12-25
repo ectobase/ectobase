@@ -16,21 +16,11 @@ import (
 
 var silentSource = withLoss("silent-source",
 	"A cell moves a VM live away from a host that is well but never lets go of a disk. The VM starts from its disks where it moved to, and its Machine says what may be missing. First the host lets go of the other disk, and is not sure of the last writes. Then the VM moves to another cell, the host lets go of no disk, and the Machine is deleted: it goes, and nobody waits for that host.",
-	func(ctx context.Context, w *world) error { return w.silent(ctx, true) }, TwoCells, TwoHosts, Delegation)
+	func(ctx context.Context, w *world) error { return w.silent(ctx) }, TwoCells, TwoHosts)
 
-var silentSourceByCentral = withLoss("silent-source-by-central",
-	"The same for a VM that central moves.",
-	func(ctx context.Context, w *world) error { return w.silent(ctx, false) }, TwoCells, TwoHosts, LiveNetwork)
-
-func (w *world) silent(ctx context.Context, byCell bool) error {
+func (w *world) silent(ctx context.Context) error {
 	here, there := w.cells[0], w.cells[1]
-	var class string
-	var err error
-	if byCell {
-		class, err = w.class(ctx, "silent", smallVM)
-	} else {
-		class, err = w.class(ctx, "silent", smallVM)
-	}
+	class, err := w.class(ctx, "silent", smallVM)
 	if err != nil {
 		return err
 	}

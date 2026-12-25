@@ -118,7 +118,7 @@ var sourceCellLost = withLoss("source-cell-lost",
 			return err
 		}
 		return check.end(ctx, from.Name(), "->"+to.Name(), "central", to.Name())
-	}, TwoCells, Delegation)
+	}, TwoCells)
 
 // startsAnew waits until m runs in the cell c, at an epoch above the range that begins after
 // the epoch prepared.
@@ -161,7 +161,7 @@ var tookOverHostLost = withLoss("new-host-lost",
 			return fmt.Errorf("the new host is lost after the takeover:\n%w", err)
 		}
 		return nil
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 // lostBeforeTakeover drains the cell from. The host of the cell to that receives the VM of m,
 // target, is lost once from gave the VM up, and before it said that it has the guest.

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/watch"
@@ -29,7 +30,7 @@ import (
 var hostReboot = withLoss("host-reboot",
 	"A host reboots with VMs on it, and its volume plugin knows nothing of them any more. Each VM's disk is blocked for what ran before the reboot, and only then the VM starts afresh from it: on the same host, on another one, or another VM gets the disk. One that was off during the reboot starts when it is powered on. Nobody has to help, nothing is fenced, and the VMs of other hosts run on.",
 	func(ctx context.Context, w *world) error {
-		small, err := w.class(ctx, "recovers", smallVM)
+		small, err := w.class(ctx, "small", smallVM)
 		if err != nil {
 			return err
 		}
@@ -45,7 +46,7 @@ var hostReboot = withLoss("host-reboot",
 		// A big one on each host, as two do not fit on one, and a small one beside one of them.
 		on := map[string][]*computev1alpha1.Machine{}
 		var rebooted *sim.Host
-		grants, err := w.grants(ctx)
+		grants, err := w.grants(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -79,7 +80,7 @@ var hostReboot = withLoss("host-reboot",
 			return err
 		}
 		for _, m := range on[rebooted.Name()] {
-			if err := w.runs(ctx, m, 2); err != nil {
+			if err := w.runsAt(ctx, m, 2); err != nil {
 				return fmt.Errorf("after the host %s rebooted:\n%w", rebooted.Name(), err)
 			}
 			if err := w.holds(ctx, m, disk(m), 2); err != nil {
@@ -98,7 +99,7 @@ var hostReboot = withLoss("host-reboot",
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(runs, func(r sim.Run) bool { return r.Epoch == 1 }) {
+		if slices.ContainsFunc(runs, func(r sim.Run) bool { return r.Epoch == w.nth(m, 1) }) { // each has the same range
 			return w.unexpected("the rebooted host "+rebooted.Name()+" starts no VM of before its reboot", fmt.Errorf("its runtime was asked to run %+v", runs), 0)
 		}
 		for host, machines := range on {
@@ -106,7 +107,7 @@ var hostReboot = withLoss("host-reboot",
 				continue
 			}
 			for _, m := range machines {
-				if err := w.runs(ctx, m, 1); err != nil {
+				if err := w.runsAt(ctx, m, 1); err != nil {
 					return fmt.Errorf("the host %s did not reboot:\n%w", host, err)
 				}
 			}
@@ -131,7 +132,7 @@ var hostReboot = withLoss("host-reboot",
 			if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
 				return err
 			}
-			if s := m.Status; s.State != computev1alpha1.MachineStateRunning || s.Epoch < 3 || s.Host == "" || s.Host == rebooted.Name() {
+			if s := m.Status; s.State != computev1alpha1.MachineStateRunning || w.count(m) < 3 || s.Host == "" || s.Host == rebooted.Name() {
 				return errors.New(machineLine(m))
 			}
 			return nil
@@ -141,7 +142,7 @@ var hostReboot = withLoss("host-reboot",
 		if err := w.blockedFirst(ctx, grants, m, 2, true, 2); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, m.Status.Epoch); err != nil {
+		if err := w.runsAt(ctx, m, w.count(m)); err != nil {
 			return err
 		}
 		if err := w.undrain(ctx, c, rebooted); err != nil {
@@ -167,7 +168,7 @@ var hostReboot = withLoss("host-reboot",
 		if err := w.create(ctx, heir); err != nil {
 			return fmt.Errorf("the Machine %s, whose disk it gets, was deleted while the host %s rebooted:\n%w", m.Name, last.Name(), err)
 		}
-		if err := w.blockedFirst(ctx, grants, m, m.Status.Epoch, false, 3); err != nil {
+		if err := w.blockedFirst(ctx, grants, m, w.count(m), false, 3); err != nil {
 			return err
 		}
 		if err := w.remove(ctx, m); err != nil {
@@ -177,11 +178,11 @@ var hostReboot = withLoss("host-reboot",
 		// A Machine is off while its host reboots. Powered on, it starts like any other: at
 		// once after the reboot, or once the host is in service again. Until then it stays
 		// Stopped, as it is to be off.
-		for epoch := int64(1); epoch <= 2; epoch++ {
+		for n := int64(1); n <= 2; n++ {
 			if err := w.power(ctx, heir, computev1alpha1.PowerOff); err != nil {
 				return err
 			}
-			if err := w.reaches(ctx, heir, computev1alpha1.MachineStateStopped, epoch); err != nil {
+			if err := w.isAt(ctx, heir, computev1alpha1.MachineStateStopped, n); err != nil {
 				return err
 			}
 			_, last, err = w.cellOf(ctx, heir)
@@ -191,10 +192,10 @@ var hostReboot = withLoss("host-reboot",
 			if err := last.Reboot(ctx); err != nil {
 				return err
 			}
-			if epoch == 2 {
+			if n == 2 {
 				if err := w.await(ctx, "the host "+last.Name()+" works under another generation than the one before its reboot", func() error {
 					inst, host := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.Host{}
-					if err := errors.Join(c.api.Get(ctx, w.key(copyName(heir.Name, epoch)), inst), c.api.Get(ctx, client.ObjectKey{Name: last.Name()}, host)); err != nil {
+					if err := errors.Join(c.api.Get(ctx, w.key(w.run(heir, n)), inst), c.api.Get(ctx, client.ObjectKey{Name: last.Name()}, host)); err != nil {
 						return err
 					}
 					if g := host.Status.HostGeneration; g == nil || inst.Spec.HostRef == nil || g.Name == inst.Spec.HostRef.Generation {
@@ -207,24 +208,166 @@ var hostReboot = withLoss("host-reboot",
 				if err := w.inService(ctx, c, last); err != nil {
 					return err
 				}
-				if err := w.reaches(ctx, heir, computev1alpha1.MachineStateStopped, epoch); err != nil {
+				if err := w.isAt(ctx, heir, computev1alpha1.MachineStateStopped, n); err != nil {
 					return fmt.Errorf("it is off, and its host %s rebooted:\n%w", last.Name(), err)
 				}
 			}
 			if err := w.power(ctx, heir, computev1alpha1.PowerOn); err != nil {
 				return err
 			}
-			if err := w.runs(ctx, heir, epoch+1); err != nil {
+			if err := w.runsAt(ctx, heir, n+1); err != nil {
 				return fmt.Errorf("it was off while the host %s rebooted, and was powered on then:\n%w", last.Name(), err)
 			}
-			if err := w.blockedFirst(ctx, grants, heir, epoch, true, int(epoch)+3); err != nil {
+			if err := w.blockedFirst(ctx, grants, heir, n, true, int(n)+3); err != nil {
 				return err
 			}
 		}
 		return nil
 	}, TwoHosts)
 
-// grants are the volume grants of the scenario in central, and when the instances
+var sourceReboots = withLoss("source-reboots",
+	"A host reboots while a VM is about to leave it live: before the host is told to send the guest, and just after. Once a drain moves the VM inside its cell, and once an operator moves it to another cell. The guest is lost with the old boot, and nobody waits for it: the VM starts afresh from its disk by itself, only after the disk was blocked for the old boot. Nothing is fenced, and nothing stays where the guest was to go.",
+	func(ctx context.Context, w *world) error {
+		writers := w.watchWriters(ctx)
+		for _, to := range w.cells[:2] {
+			for _, told := range []bool{false, true} {
+				if err := w.sourceReboots(ctx, to, told); err != nil {
+					return fmt.Errorf("the VM was to go to a host of %s, whose old one was told so (%t):\n%w", to.Name(), told, err)
+				}
+			}
+		}
+		return writers()
+	}, TwoCells, TwoHosts, LiveNetwork)
+
+// sourceReboots begins to move a new Machine live from the first cell to the cell to, by a
+// drain if that is the same one, and reboots its host before it sent the guest. told: it was
+// told to by then.
+func (w *world) sourceReboots(ctx context.Context, to *cell, told bool) error {
+	c := w.cells[0]
+	m := w.machine(fmt.Sprintf("to-%s-%t", to.Name(), told), w.cells[:1])
+	grants, err := w.grants(ctx, c)
+	if err != nil {
+		return err
+	}
+	if err := w.create(ctx, m); err != nil {
+		return err
+	}
+	if err := w.liveNetwork(ctx); err != nil {
+		return err
+	}
+	_, from, err := w.cellOf(ctx, m)
+	if err != nil {
+		return err
+	}
+	old, target := w.run(m, 1), w.run(m, 2)
+	if to != c {
+		target = copyName(m.Name, w.afterRange(m, true)+1)
+	}
+
+	// Either the other host keeps to itself where it receives the guest, or the old one
+	// ends just before it sends it.
+	answers := func(ctx context.Context, lost int) error {
+		var errs []error
+		for _, h := range to.Hosts() {
+			if h.Name() != from.Name() {
+				errs = append(errs, h.LoseAnswers(ctx, "PrepareMigration", lost))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	if told {
+		err = from.CrashAt(ctx, sim.CrashBeforeCall)
+	} else {
+		w.atTheEnd(func(ctx context.Context) error { return answers(ctx, 0) })
+		err = answers(ctx, 1000)
+	}
+	if errors.Is(err, sim.ErrExternal) {
+		leaveOut(ctx, "not checked: the reboot of a host that a VM leaves live, as the machine runtime is not simulated")
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if to == c {
+		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, from, false) })
+		err = w.setDrain(ctx, c, from, true)
+	} else if err = w.allow(ctx, m, to); err == nil {
+		err = w.migrate(ctx, m, computev1alpha1.MigrationModeLive)
+	}
+	if err != nil {
+		return err
+	}
+	look := w.lookBetween(c, to)
+	if err := w.toReceive(ctx, to, target); err != nil {
+		return err
+	}
+	if told {
+		if err := w.await(ctx, "the host "+from.Name()+" is told where to send the guest of "+old, func() error {
+			x := &runtimev1alpha1.MachineInstance{}
+			if err := c.api.Get(ctx, w.key(old), x); err != nil {
+				return err
+			}
+			if x.Spec.Migration == nil || x.Spec.Migration.TargetEndpoint == "" {
+				return errors.New(line(x))
+			}
+			return nil
+		}, look...); err != nil {
+			return err
+		}
+	}
+	if err := from.Reboot(ctx); err != nil {
+		return err
+	}
+	begun := time.Now()
+	if !told {
+		if err := answers(ctx, 0); err != nil {
+			return err
+		}
+	}
+
+	var now *runtimev1alpha1.MachineInstance
+	if err := w.await(ctx, "the VM, whose host "+from.Name()+" rebooted, runs again, and no move of it is under way", func() error {
+		if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
+			return err
+		}
+		said := fmt.Errorf("%s; %s; %s", machineLine(m), condition(m.Status.Conditions, computev1alpha1.ConditionMigration), condition(m.Status.Conditions, computev1alpha1.ConditionRecovery))
+		if m.Status.State != computev1alpha1.MachineStateRunning || computev1alpha1.MigrationActive(m.Status.Migration) {
+			return said
+		}
+		in, _, err := w.cellOf(ctx, m)
+		if err != nil {
+			return err
+		}
+		if now, err = w.execution(ctx, in, m); err != nil {
+			return err
+		}
+		if now.Name == old || !running(now) || !now.DeletionTimestamp.IsZero() || now.Spec.HostRef == nil || to == c && now.Spec.HostRef.Name == from.Name() {
+			return fmt.Errorf("%w; in %s: %s", said, in.Name(), line(now))
+		}
+		return nil
+	}, look...); err != nil {
+		return err
+	}
+	note(ctx, "%s: the VM ran again as %s %.0f s after the reboot", m.Name, now.Name, time.Since(begun).Seconds())
+	if err := w.blockedFirst(ctx, grants, m, 1, to == c, 1); err != nil {
+		return err
+	}
+	for _, name := range []string{old, target} {
+		if name != now.Name {
+			if err := w.nothingOf(ctx, name, c, to); err != nil {
+				return err
+			}
+		}
+	}
+	if err := w.remove(ctx, m); err != nil {
+		return err
+	}
+	if to == c {
+		return w.undrain(ctx, c, from)
+	}
+	return w.inService(ctx, c, from)
+}
+
+// grants are the volume grants of the scenario in a cell, and when the executions there
 // became active. All are in one etcd, so the resource versions say what was first.
 type grants struct {
 	mu sync.Mutex
@@ -233,17 +376,19 @@ type grants struct {
 	volume map[string]string
 	said   map[string]*corev1alpha1.ReleaseStatement
 	gone   map[string]int64
-	// active is when an epoch became the one that may write: with its instance, or with
-	// the promotion of a migration's target. By Machine and epoch.
+	// active is when an epoch became the one that may write: when its execution came to
+	// be more than a place that is held, or the target of a live migration. By Machine and
+	// epoch.
 	active map[string]map[int64]int64
+	cell   *cell
 }
 
-func (w *world) grants(ctx context.Context) (*grants, error) {
-	g := &grants{volume: map[string]string{}, said: map[string]*corev1alpha1.ReleaseStatement{}, gone: map[string]int64{}, active: map[string]map[int64]int64{}}
+func (w *world) grants(ctx context.Context, c *cell) (*grants, error) {
+	g := &grants{cell: c, volume: map[string]string{}, said: map[string]*corev1alpha1.ReleaseStatement{}, gone: map[string]int64{}, active: map[string]map[int64]int64{}}
 	ctx, cancel := context.WithCancel(ctx)
 	w.atTheEnd(func(context.Context) error { cancel(); return nil })
 	for _, l := range []client.ObjectList{&runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.MachineInstanceList{}} {
-		events, err := w.central.Watch(ctx, l, client.InNamespace(w.ns))
+		events, err := c.api.Watch(ctx, l, client.InNamespace(w.ns))
 		if err != nil {
 			return nil, err
 		}
@@ -288,19 +433,20 @@ func (g *grants) see(event watch.EventType, o client.Object) {
 			epochs = map[int64]int64{}
 			g.active[o.Spec.MachineRef.Name] = epochs
 		}
-		if epochs[o.Spec.Epoch] == 0 && event != watch.Deleted && o.Spec.Role == runtimev1alpha1.RoleActive {
+		if epochs[o.Spec.Epoch] == 0 && event != watch.Deleted && o.Spec.Role == runtimev1alpha1.RoleExecution && o.Spec.Reservation == nil {
 			epochs[o.Spec.Epoch] = revision
 		}
 	}
 }
 
-// blockedFirst checks how epoch of m, whose host rebooted, ended: the host said only
+// blockedFirst checks how the n-th run of m, whose host rebooted, ended: the host said only
 // that its boot is over, the storage blocks what it had given to that boot, and only
-// after both the grant went. If m goesOn, no later epoch was active before that. One may
-// be there as the target of a live migration, which cannot write: a drain begins one if
-// central does not know of the reboot yet. blocks is how many boots have had the disk and
-// are over. Nobody made a Fence.
-func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, epoch int64, goesOn bool, blocks int) error {
+// after both the grant went. If m goesOn in the same cell, no later epoch was active before
+// that. One may be there as the target of a live migration, which cannot write: a drain
+// begins one if the cell does not know of the reboot yet. blocks is how many boots have had
+// the disk and are over. Nobody made a Fence.
+func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, n int64, goesOn bool, blocks int) error {
+	epoch, look := w.nth(m, n), w.in(g.cell, "get volumeattachments,machineinstances -o yaml")
 	grant := copyName(m.Name, epoch) + "." + volumeName
 	var volume string
 	var gone, next, active int64
@@ -319,20 +465,16 @@ func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.
 			return fmt.Errorf("it went at resource version %d, the next epoch was active at %d (0 is not at all), and the host said %v", gone, active, said)
 		}
 		return nil
-	}, w.inCentral("get volumeattachments,machineinstances -o yaml")); err != nil {
+	}, look); err != nil {
 		return err
 	}
 	if goesOn && gone > active {
 		return w.unexpected(fmt.Sprintf("the VolumeAttachment %s is gone before the MachineInstance %s is active: otherwise two copies of the Machine could write to its volume", grant, copyName(m.Name, next)),
 			fmt.Errorf("the instance was active at resource version %d, and the grant went at %d", active, gone), 0,
-			w.inCentral("get volumeattachments,machineinstances -o yaml"), "the lifecycle controller of central")
+			look, "the lifecycle controller of "+g.cell.Name())
 	}
-	fences := &runtimev1alpha1.FenceList{}
-	if err := w.central.List(ctx, fences, client.InNamespace(w.ns)); err != nil {
-		return err
-	}
-	if len(fences.Items) > 0 {
-		return w.unexpected("the reboot of a host needs no Fence", errors.New(line(&fences.Items[0])), 0, w.inCentral("get fences -o yaml"))
+	if err := w.notCutOff(ctx, g.cell, m); err != nil {
+		return fmt.Errorf("the reboot of a host needs no Fence:\n%w", err)
 	}
 	if w.fixture.Volume != nil {
 		leaveOut(ctx, "not checked: that the storage blocks what the boot before had, as only the simulated one says it by volume")

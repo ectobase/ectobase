@@ -46,7 +46,7 @@ var change = scenario("change",
 		if err != nil {
 			return err
 		}
-		runsOn, err := w.watchRunning(ctx, c, copyName(m.Name, 1))
+		runsOn, err := w.watchRunning(ctx, c, w.run(m, 1))
 		if err != nil {
 			return err
 		}
@@ -58,7 +58,7 @@ var change = scenario("change",
 		}); err != nil {
 			return err
 		}
-		// Central has to know it: until then a move is tried live, and then again.
+		// Central shows what the cell says of the execution.
 		if err := w.await(ctx, "central says of the Machine's epoch 1 that it runs without the volume "+more+" (Ready is VolumeNotPlugged)", func() error {
 			inst := &runtimev1alpha1.MachineInstance{}
 			if err := w.central.Get(ctx, w.key(copyName(m.Name, 1)), inst); err != nil {
@@ -83,12 +83,22 @@ var change = scenario("change",
 			return err
 		}
 
-		// The next start brings both, here on the other host. The VM cannot move live, as
-		// it lacks a disk that it would have there.
-		if err := w.migrate(ctx, m, computev1alpha1.MigrationModeAuto); err != nil {
+		// The next start brings both, here on another host, as this one is drained. The VM
+		// cannot move live, as it lacks a disk that it would have there.
+		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, h, false) })
+		from := h
+		if err := w.setDrain(ctx, c, from, true); err != nil {
 			return err
 		}
-		if err := w.moved(ctx, m, 2, computev1alpha1.MigrationModeOffline, "a disk the guest lacks"); err != nil {
+		if err := w.runsAt(ctx, m, 2); err != nil {
+			return fmt.Errorf("the host %s is drained:\n%w", from.Name(), err)
+		}
+		if x, err := w.execution(ctx, c, m); err != nil {
+			return err
+		} else if x.Spec.Migration != nil && x.Spec.Migration.ReceiveAttemptID != "" {
+			return w.unexpected("the VM does not come live, as its guest lacks a disk", errors.New(line(x)), 0, w.in(c, "get machineinstances -o yaml"))
+		}
+		if err := w.undrain(ctx, c, from); err != nil {
 			return err
 		}
 		if _, h, err = w.cellOf(ctx, m); err != nil {
@@ -99,7 +109,7 @@ var change = scenario("change",
 		}
 
 		// It gives both back, one after the other.
-		if runsOn, err = w.watchRunning(ctx, c, copyName(m.Name, 2)); err != nil {
+		if runsOn, err = w.watchRunning(ctx, c, w.run(m, 2)); err != nil {
 			return err
 		}
 		if err := w.givesBack(ctx, m, h, more, true, &runtimev1alpha1.VolumeAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Volumes = s.Volumes[:1] }); err != nil {
@@ -120,7 +130,7 @@ var change = scenario("change",
 		if err := w.holds(ctx, next, "image", 3); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, 2); err != nil {
+		if err := w.runsAt(ctx, m, 2); err != nil {
 			return err
 		}
 		if m.Status.Host != h.Name() {

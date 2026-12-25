@@ -42,7 +42,7 @@ func (w *world) class(ctx context.Context, name string, resources corev1.Resourc
 }
 
 func (w *world) rangeOf(m *computev1alpha1.Machine) epochRange {
-	if r, ok := w.ranges[m.Name]; ok {
+	if r, ok := w.ranges[m.UID]; ok {
 		return r
 	}
 	return epochRange{epoch: 1}
@@ -60,7 +60,7 @@ func (w *world) afterRange(m *computev1alpha1.Machine, held bool) int64 {
 
 // newRange: central gives m a new range from its n-th run on.
 func (w *world) newRange(m *computev1alpha1.Machine, n int64, held bool) {
-	w.ranges[m.Name] = epochRange{epoch: w.afterRange(m, held), before: n - 1}
+	w.ranges[m.UID] = epochRange{epoch: w.afterRange(m, held), before: n - 1}
 }
 
 // nth is the epoch of the n-th run of m.

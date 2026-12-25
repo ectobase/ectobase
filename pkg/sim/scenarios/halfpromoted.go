@@ -99,7 +99,7 @@ var halfPromoted = withLoss("half-promoted",
 			return err
 		}
 		return check.end(ctx, from.Name(), "->"+to.Name(), "central", to.Name())
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 // oneWriter: no storage lets clients of two attachments write to one volume.
 func (w *world) oneWriter(ctx context.Context) error {

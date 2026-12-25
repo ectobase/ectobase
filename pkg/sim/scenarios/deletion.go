@@ -34,17 +34,19 @@ var deletion = scenario("deletion",
 		migrates := func(mode computev1alpha1.MigrationMode) phase {
 			return phase{name: strings.ToLower(string(mode)),
 				begins: func(ctx context.Context, m *computev1alpha1.Machine) error { return w.migrate(ctx, m, mode) },
-				ends:   func(ctx context.Context, m *computev1alpha1.Machine) error { return w.moved(ctx, m, 2, mode, "") }}
+				ends: func(ctx context.Context, m *computev1alpha1.Machine) error {
+					return w.moved(ctx, m, w.afterRange(m, true), mode, "")
+				}}
 		}
 		for _, k := range []phase{
 			{name: "created",
-				ends: func(ctx context.Context, m *computev1alpha1.Machine) error { return w.runs(ctx, m, 1) }},
+				ends: func(ctx context.Context, m *computev1alpha1.Machine) error { return w.runsAt(ctx, m, 1) }},
 			{name: "off",
 				begins: func(ctx context.Context, m *computev1alpha1.Machine) error {
 					return w.power(ctx, m, computev1alpha1.PowerOff)
 				},
 				ends: func(ctx context.Context, m *computev1alpha1.Machine) error {
-					return w.reaches(ctx, m, computev1alpha1.MachineStateStopped, 1)
+					return w.isAt(ctx, m, computev1alpha1.MachineStateStopped, 1)
 				}},
 			migrates(computev1alpha1.MigrationModeOffline),
 			migrates(computev1alpha1.MigrationModeLive),

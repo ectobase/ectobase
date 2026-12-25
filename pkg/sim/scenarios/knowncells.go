@@ -75,7 +75,7 @@ var knownCells = withLoss("known-cells",
 			}
 			return nil
 		}, w.inCentral("get machine "+m.Name+" -o yaml"))
-	}, TwoHosts, Delegation, SimulatedProvider)
+	}, TwoHosts, SimulatedProvider)
 
 // byItself starts a Machine with a volume of its name in the cell c, which recovers it by
 // itself. It also returns the class of its network.
@@ -95,7 +95,7 @@ func (w *world) byItself(ctx context.Context, name string, c *cell) (*computev1a
 	return m, network, w.create(ctx, m)
 }
 
-// recoversByItself loses the host of the delegated Machine m of the cell c, and waits until
+// recoversByItself loses the host of the Machine m of the cell c, and waits until
 // the cell runs it on another one. It asks central nothing, and returns the lost host.
 func (w *world) recoversByItself(ctx context.Context, m *computev1alpha1.Machine, c *cell) (*sim.Host, error) {
 	old, err := w.execution(ctx, c, m)

@@ -28,7 +28,7 @@ import (
 // central places it like a new one. cell-full has the other case, a VM that runs.
 
 var fullAtStart = scenario("full-at-start",
-	"Central places two new VMs that their cell may recover by itself in a cell with room for one. The other one never started, so its cell looks once and gives it back at once, and it starts in another cell, without a Fence. Nothing of it stays behind.",
+	"Central places two new VMs in a cell with room for one. The other one never started, so its cell looks once and gives it back at once, and it starts in another cell, without a Fence. Nothing of it stays behind.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
@@ -61,7 +61,7 @@ var fullAtStart = scenario("full-at-start",
 			}
 		}
 		return w.fencedNothing(ctx)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 // fill has a Machine of its own on each of n hosts of c, and returns them. Each takes
 // resources, which is more than half of a host.
@@ -81,13 +81,13 @@ func (w *world) fill(ctx context.Context, c *cell, resources corev1.ResourceList
 	return all, nil
 }
 
-// twoForOne creates two delegated Machines at once that may only go to c, which has room for
+// twoForOne creates two Machines at once that may only go to c, which has room for
 // one of them, and returns the one that got none. Central places both there: it counts the
 // room by class, and learns that a VM of another class took it only once that has its host.
 func (w *world) twoForOne(ctx context.Context, c *cell, resources corev1.ResourceList) (*computev1alpha1.Machine, error) {
 	var classes []string
 	for _, name := range []string{"one", "other"} {
-		class, err := w.delegated(ctx, name, resources)
+		class, err := w.class(ctx, name, resources)
 		if err != nil {
 			return nil, err
 		}
@@ -202,7 +202,7 @@ func (w *world) lostInFullCell(ctx context.Context, full bool) (*lostInFullCell,
 	if err != nil {
 		return nil, err
 	}
-	class, err := w.delegated(ctx, "vm", half)
+	class, err := w.class(ctx, "vm", half)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +307,7 @@ func (w *world) wentToTheOther(ctx context.Context, l *lostInFullCell) error {
 }
 
 var cellFullHostLost = withLoss("cell-full-host-lost",
-	"A host is lost, and no other host of its cell has room for its VM, which the cell recovers by itself. The cell cuts the host off, looks once, and gives the VM back at once. At that moment another VM there makes room, and the lost host comes back: the cell starts nothing any more. Central, which cuts nobody off, starts the VM in another cell, and nothing of it stays behind.",
+	"A host is lost, and no other host of its cell has room for its VM. The cell cuts the host off, looks once, and gives the VM back at once. At that moment another VM there makes room, and the lost host comes back: the cell starts nothing any more. Central, which cuts nobody off, starts the VM in another cell, and nothing of it stays behind.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.lostInFullCell(ctx, false)
 		if err != nil {
@@ -319,7 +319,7 @@ var cellFullHostLost = withLoss("cell-full-host-lost",
 			return err
 		}
 		return w.wentToTheOther(ctx, l)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 var cellFullCentralAway = withLoss("cell-full-central-away",
 	"Central is away while a cell cuts off a lost host and has no room for its VM. The cell gives the VM back, and does not start it, also when it has room again. Once central is back, it starts the VM in another cell.",
@@ -354,7 +354,7 @@ var cellFullCentralAway = withLoss("cell-full-central-away",
 			return err
 		}
 		return w.wentToTheOther(ctx, l)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 var noCellHasRoom = withLoss("no-cell-has-room",
 	"A host is lost, and neither its cell nor any other one has room for its VM. The cell gives the VM back, and it waits in central, which says why and hands it to nobody. Once another cell has room, it starts there at once: central's back-off is only for room that no host confirms.",
@@ -379,7 +379,7 @@ var noCellHasRoom = withLoss("no-cell-has-room",
 			return err
 		}
 		return w.wentToTheOther(ctx, l)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 // manyInFullCell is variant 8 of the full cell's design.
 var manyInFullCell = withLoss("cell-full-many-lost",
@@ -389,7 +389,7 @@ var manyInFullCell = withLoss("cell-full-many-lost",
 			return err
 		}
 		here, there := w.cells[0], w.cells[1]
-		small, err := w.delegated(ctx, "small", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
+		small, err := w.class(ctx, "small", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
 		if err != nil {
 			return err
 		}
@@ -454,7 +454,7 @@ var manyInFullCell = withLoss("cell-full-many-lost",
 			return err
 		}
 		return w.oneWriter(ctx)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 var cellFullPluginsOut = scenario("cell-full-plugins-out",
 	"A cell's only host with room is not healthy for a new VM, as the volume plugin fails its check there, then the network plugin, then the volume plugin of every host. Such a host does not count: the cell gives each VM back at once, and it starts in another cell. Then the network plugin fails on every host of all cells: the VM waits in central, goes to no cell, and starts as soon as one host is well.",
@@ -470,7 +470,7 @@ var cellFullPluginsOut = scenario("cell-full-plugins-out",
 		if _, err := w.fill(ctx, here, half, len(here.Hosts())-1); err != nil {
 			return err
 		}
-		class, err := w.delegated(ctx, "vm", half)
+		class, err := w.class(ctx, "vm", half)
 		if err != nil {
 			return err
 		}
@@ -571,7 +571,7 @@ var cellFullPluginsOut = scenario("cell-full-plugins-out",
 			return fmt.Errorf("the host %s is well again:\n%w", free.Name(), err)
 		}
 		return w.fencedNothing(ctx)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 // providerOutBriefly counts what a short outage costs: a VM that is about to start may go to
 // another cell for it, and nothing that runs is touched.
@@ -581,7 +581,7 @@ var providerOutBriefly = scenario("provider-out-briefly",
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
 		}
-		class, err := w.delegated(ctx, "vm", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
+		class, err := w.class(ctx, "vm", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
 		if err != nil {
 			return err
 		}
@@ -667,7 +667,7 @@ var providerOutBriefly = scenario("provider-out-briefly",
 			}
 		}
 		return w.fencedNothing(ctx)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 // runsIn waits until m runs in one of cells, at whatever epoch.
 func (w *world) runsIn(ctx context.Context, m *computev1alpha1.Machine, cells ...*cell) error {
@@ -804,7 +804,7 @@ var noCellFits = scenario("no-cell-fits",
 				}
 			}
 		}
-		class, err := w.delegated(ctx, "vm", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
+		class, err := w.class(ctx, "vm", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
 		if err != nil {
 			return err
 		}
@@ -865,4 +865,4 @@ var noCellFits = scenario("no-cell-fits",
 			}
 			return nil
 		}, w.inCentral("get machine,machineinstances -o yaml"))
-	}, TwoCells, Delegation, DefaultTimings)
+	}, TwoCells, DefaultTimings)

@@ -25,7 +25,7 @@ import (
 )
 
 var hostsLost = withLoss("hosts-lost",
-	"More than half of the hosts of a cell are cut off, some seconds apart. Nobody is recovered or cut off, not even on the first of them, whoever recovers it: central or the cell. Each Machine says why. Once half of the hosts work again, it goes on by itself: what is on the hosts that stay away is recovered, and the VMs of the others never stopped. Nobody takes the host that returned for lost any more: a VM that is rescheduled there moves as planned.",
+	"More than half of the hosts of a cell are cut off, some seconds apart. Nobody is recovered or cut off, not even on the first of them. Each Machine says why. Once half of the hosts work again, it goes on by itself: what is on the hosts that stay away is recovered, and the VMs of the others never stopped. Nobody takes the host that returned for lost any more: a VM that is rescheduled there moves as planned.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.manyLost(ctx)
 		if err != nil {
@@ -56,11 +56,11 @@ var hostsLost = withLoss("hosts-lost",
 			}
 		}
 		return w.takenForWorking(ctx, l, back)
-	}, FourHosts, Delegation)
+	}, FourHosts)
 
-// takenForWorking waits until central has forgotten that the host h of l, which returned,
-// was lost, and reschedules the Machine there that central recovers: it moves as from any
-// host that works, and h and its other Machine are not touched.
+// takenForWorking waits until nobody takes the host h of l, which returned, for lost any
+// more, and reschedules a Machine there: it moves as from any host that works, and h and its
+// other Machine are not touched.
 func (w *world) takenForWorking(ctx context.Context, l *lostHosts, h *sim.Host) error {
 	for _, m := range l.on[h.Name()] {
 		if err := w.recoveryIsOver(ctx, m); err != nil {
@@ -68,17 +68,17 @@ func (w *world) takenForWorking(ctx context.Context, l *lostHosts, h *sim.Host) 
 		}
 	}
 	m, other := l.on[h.Name()][0], l.on[h.Name()][1]
-	name := copyName(m.Name, 1)
-	if err := w.await(ctx, "central has no request to recover "+name+", whose host returned", func() error {
-		inst := &runtimev1alpha1.MachineInstance{}
-		if err := w.central.Get(ctx, w.key(name), inst); err != nil {
+	name := w.run(m, 1)
+	if err := w.await(ctx, l.cell.Name()+" has no request to recover "+name+", whose host returned", func() error {
+		x := &runtimev1alpha1.MachineInstance{}
+		if err := l.cell.api.Get(ctx, w.key(name), x); err != nil {
 			return err
 		}
-		if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil {
-			return errors.New(condition(inst.Status.Conditions, c.Type))
+		if c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil {
+			return errors.New(condition(x.Status.Conditions, c.Type))
 		}
 		return nil
-	}, w.inCentral("get machineinstance "+name+" -o yaml")); err != nil {
+	}, w.in(l.cell, "get machineinstance "+name+" -o yaml")); err != nil {
 		return err
 	}
 	if err := w.annotate(ctx, w.central, m, computev1alpha1.AnnotationReschedule, "after the return"); err != nil {
@@ -94,7 +94,7 @@ func (w *world) takenForWorking(ctx context.Context, l *lostHosts, h *sim.Host) 
 }
 
 var hostsLostOrder = withLoss("hosts-lost-order",
-	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator reschedules one Machine of a host, first one that central recovers, then one that its cell does. Only that one goes on elsewhere: the other Machine of its host waits on, as those of the other hosts do. Once the Hosts that do not come back are deleted, the rest is recovered too. A Machine that the cell runs may first need an operator's word that its deleted host is off: the cell knows no address of that host any more.",
+	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator reschedules one Machine of a host, and then one of another. Only that one goes on elsewhere: the other Machine of its host waits on, as those of the other hosts do. Once the Hosts that do not come back are deleted, the rest is recovered too. A Machine may first need an operator's word that its deleted host is off: the cell knows no address of that host any more.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.manyLost(ctx)
 		if err != nil {
@@ -132,7 +132,7 @@ var hostsLostOrder = withLoss("hosts-lost-order",
 		var byWord []func() error
 		for _, h := range l.cut {
 			for _, m := range l.on[h.Name()] {
-				if h != last && m.Spec.MachineClassRef.Name == l.itself {
+				if h != last {
 					byWord = append(byWord, func() error { return w.onceItsHostIsOff(ctx, c, h, m) })
 				} else if err := w.elsewhere(ctx, c, h, m); err != nil {
 					return fmt.Errorf("the Hosts %s were deleted, and of those left only %s is lost:\n%w", hostNames(gone), last.Name(), err)
@@ -145,18 +145,15 @@ var hostsLostOrder = withLoss("hosts-lost-order",
 			}
 		}
 		return nil
-	}, FourHosts, Delegation)
+	}, FourHosts)
 
 // lostHosts is a cell of which more than half of the hosts are lost.
 type lostHosts struct {
 	cell *cell
 	// cut are the hosts that are lost, the first one first.
 	cut []*sim.Host
-	// on are the Machines of each host, one that central recovers and one that its cell
-	// recovers. An ordered one is taken out.
+	// on are the two Machines of each host. An ordered one is taken out.
 	on map[string][]*computev1alpha1.Machine
-	// itself is the class of those that their cell recovers.
-	itself string
 }
 
 // onceItsHostIsOff checks that m, which the cell c runs and whose Host h was deleted, says
@@ -214,15 +211,10 @@ func (w *world) manyLost(ctx context.Context) (*lostHosts, error) {
 		return nil, err
 	}
 	size := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("512Mi")}
-	central, err := w.class(ctx, "central", size)
+	class, err := w.class(ctx, "half", size)
 	if err != nil {
 		return nil, err
 	}
-	itself, err := w.class(ctx, "itself", size)
-	if err != nil {
-		return nil, err
-	}
-	l.itself = itself
 	most, err := w.more(ctx, c, false)
 	if err != nil {
 		return nil, err
@@ -234,12 +226,8 @@ func (w *world) manyLost(ctx context.Context) (*lostHosts, error) {
 	// A third Machine beside two leaves no room for the next ones, until all are placed.
 	var fillers []*computev1alpha1.Machine
 	for i := range hosts {
-		for _, class := range []string{central, itself} {
-			name := fmt.Sprintf("%s-%d", strings.TrimPrefix(class, w.ns+"-"), i)
-			if err := w.volume(ctx, name); err != nil {
-				return nil, err
-			}
-			m := w.machine(name, w.cells[:1], withVolume(name), ofClass(class))
+		for _, kind := range []string{"first", "second"} {
+			m := w.machine(fmt.Sprintf("%s-%d", kind, i), w.cells[:1], ofClass(class))
 			if err := w.create(ctx, m); err != nil {
 				return nil, err
 			}
@@ -255,8 +243,8 @@ func (w *world) manyLost(ctx context.Context) (*lostHosts, error) {
 		return nil, err
 	}
 	for _, h := range hosts {
-		if on := l.on[h.Name()]; len(on) != 2 || on[0].Spec.MachineClassRef.Name != central || on[1].Spec.MachineClassRef.Name != itself {
-			return nil, w.unexpected("one Machine of each class on "+h.Name(), fmt.Errorf("there are %d Machines", len(on)), 0, w.in(c, "get machineinstances -o wide"))
+		if on := l.on[h.Name()]; len(on) != 2 {
+			return nil, w.unexpected("two Machines on "+h.Name(), fmt.Errorf("there are %d Machines", len(on)), 0, w.in(c, "get machineinstances -o wide"))
 		}
 	}
 

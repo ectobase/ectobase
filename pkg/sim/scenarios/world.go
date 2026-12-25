@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -69,7 +70,7 @@ type world struct {
 	classes []client.Object
 	// ranges are those of the Machines that have not their first any more, and holders
 	// are of the Volumes (runs.go).
-	ranges  map[string]epochRange
+	ranges  map[types.UID]epochRange
 	holders map[string]holder
 }
 
@@ -94,7 +95,7 @@ func newScheme() (*runtime.Scheme, error) {
 func inWorld(ctx context.Context, env *sim.Env, fixture Fixture, loss bool, f func(context.Context, *world) error) error {
 	w := &world{env: env, network: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}, volumeClass: sim.VolumeClass,
 		fixture: fixture, loss: loss, patience: patience,
-		ranges: map[string]epochRange{}, holders: map[string]holder{}}
+		ranges: map[types.UID]epochRange{}, holders: map[string]holder{}}
 	scheme, err := newScheme()
 	if err != nil {
 		return err
@@ -228,19 +229,23 @@ func (w *world) liveNetwork(ctx context.Context) error {
 		return nil
 	}
 	var says *runtimev1alpha1.NetworkAttachment
-	if err := w.await(ctx, "a grant of the NetworkAttachmentClass "+w.network.ClassName+" is ready", func() error {
-		grants := &runtimev1alpha1.NetworkAttachmentList{}
-		if err := w.central.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
-			return err
-		}
-		for i := range grants.Items {
-			if na := &grants.Items[i]; na.Spec.ClassName == w.network.ClassName && na.Status.Phase == runtimev1alpha1.GrantPhaseReady {
-				says = na
-				return nil
+	if err := w.await(ctx, "in a cell, a grant of the NetworkAttachmentClass "+w.network.ClassName+" is ready", func() error {
+		seen := 0
+		for _, c := range w.cells {
+			grants := &runtimev1alpha1.NetworkAttachmentList{}
+			if err := c.api.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
+				return err
+			}
+			seen += len(grants.Items)
+			for i := range grants.Items {
+				if na := &grants.Items[i]; na.Spec.ClassName == w.network.ClassName && na.Status.Phase == runtimev1alpha1.GrantPhaseReady {
+					says = na
+					return nil
+				}
 			}
 		}
-		return fmt.Errorf("none of %d is", len(grants.Items))
-	}, w.inCentral("get networkattachments -o yaml")); err != nil {
+		return fmt.Errorf("none of %d is", seen)
+	}, w.inCells("get networkattachments -o yaml")); err != nil {
 		return err
 	}
 	switch {
@@ -250,20 +255,6 @@ func (w *world) liveNetwork(ctx context.Context) error {
 		return &unmet{LiveNetwork, Unsupported, fmt.Sprintf("the provider of the NetworkAttachmentClass %s does not say of its grants that two hosts can hold one (status.liveMigration)", w.network.ClassName)}
 	}
 	return nil
-}
-
-// refusedLive is how central says why a Machine does not move live whose volumes forbid it:
-// it names the volume, but the network first if that cannot move live either.
-func (w *world) refusedLive(ctx context.Context) (string, error) {
-	err := w.liveNetwork(ctx)
-	var u *unmet
-	switch {
-	case err == nil:
-		return "live refused: volume", nil
-	case errors.As(err, &u):
-		return "live refused: network attachment", nil
-	}
-	return "", err
 }
 
 // atTheEnd has f run at the end of the scenario, before the namespace goes.

@@ -26,22 +26,12 @@ var smallVM = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), c
 var sourceLost = withLoss("source-lost",
 	"An offline move, and the host that the VM leaves is lost during it: the VM has stopped, and the host has not let go of its disk and its network. The host stays away. The VM starts in its next place by itself, inside the cell and in another cell, and the lost host is cut off. Once that is back, nothing of the VM is left on it.",
 	func(ctx context.Context, w *world) error {
-		class, err := w.class(ctx, "by-central", smallVM)
-		if err != nil {
-			return err
-		}
-		return w.sourcesLost(ctx, class)
-	}, TwoCells, TwoHosts)
-
-var sourceLostByCell = withLoss("source-lost-by-cell",
-	"An offline move, as in source-lost, of a VM that its cell may move and recover by itself: its host is lost after the VM has stopped, and before the host let go. The VM starts in its next place by itself, inside the cell and in another cell.",
-	func(ctx context.Context, w *world) error {
 		class, err := w.class(ctx, "by-cell", smallVM)
 		if err != nil {
 			return err
 		}
 		return w.sourcesLost(ctx, class)
-	}, TwoCells, TwoHosts, Delegation)
+	}, TwoCells, TwoHosts)
 
 func (w *world) sourcesLost(ctx context.Context, class string) error {
 	if err := w.offlineOnly(ctx); err != nil {
