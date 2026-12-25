@@ -1409,6 +1409,28 @@ API replicas and controller workers should be horizontally scalable where owners
 - Observe central API p50/p95/p99 latency, etcd size, fsync/commit latency, watch lag, placement failure and stale-summary rates, reservation age, reconciliation delay, agent reconnect rates and cell fencing outcomes.
 - Retain auditable operation IDs and generation transitions; export logs and usage events independently from the public etcd. Buffer billing events durably during upstream outages and deduplicate on replay.
 
+## Who is trusted with what
+
+Each part has its own identity and can do no more than its row says. What it is trusted with, it can also do wrong: a part that somebody has taken over can do everything in its second column.
+
+| Part | It is trusted with | What limits it |
+|---|---|---|
+| **Operator** of central or of a cell | everything there. When an operator confirms that a lost host or cell cannot write any more, that is believed: if it is wrong and the provider cannot cut off by itself, two VMs can write to one disk | Kubernetes' RBAC. Only an operator may order `recover`: it takes a verb of its own on `machines`, which a tenant's role must not have. `verbs: ["*"]` contains it ([RBAC](deployment.md#rbac)) |
+| **Central** | what should exist, and where. It alone decides on the loss of a cell | the provider: it refuses an epoch that has ended, whoever asks |
+| **Cell**, with its broker | its own hosts and VMs, and what it reports of them | it sees only what central assigned to it, and writes only the status fields that are its own. For a delegated Machine, providers accept its calls only within the range of epochs that central lent it |
+| **Host**, with its computelet, plugins and VM processes | the VMs that run on it: their memory, their disks, their traffic, and the credentials for these | it sees only the instances and grants bound to it, and writes only its own reports. No other host's binding can be used with its identity |
+| **Provider** | its backend, and the answer whether something may be used again | it writes only its own facts in central, never a spec ([Provider identities](deployment.md#provider-identities)) |
+| **Tenant** | the Machines, Volumes and networks of its namespaces | RBAC and admission in central. It reaches no cell and no host |
+| **Guest** | nothing | the machine runtime and the network of its host |
+
+What follows from it:
+
+- **A host is trusted with the VMs on it, and its word counts.** When it says that a VM has stopped and its writes are done, the volume goes to the next host. Every platform that runs VMs trusts its hosts in this way, and root on a host can read the VMs' memory in any case. A host that is taken over can therefore harm its own VMs. How far it can disturb others on the network is up to the network provider, whose guide has to say so (evpn: "What a compromised host can and cannot do").
+- **A lost host is not asked.** Its VMs start elsewhere only once each provider has cut the old run off for good. A provider that cannot do that says so, and an operator has to confirm that the host is out.
+- **A provider can stop work on a host by refusing it.** If it reports a host as not ready, no VM that needs this provider is placed there. If its plugin refuses, none starts there. VMs that run are not touched. This is wanted, as the provider alone knows whether its backend is safe to use, but it means that a faulty provider can bring all new work to a halt ([Provider readiness and placement](deployment.md#provider-readiness-and-placement)).
+- **The name of a host's generation is no secret, but nobody should be able to guess it.** Whoever may order a Fence and knows the name of a generation can have it ended, and that host then gets nothing done under it any more. The name has a random part, and whoever may order a Fence can do worse. This risk is accepted.
+- **Time gives nobody the right to write.** That a host was silent for too long only starts its recovery. Who gets the disk next is the provider's answer, never a clock's.
+
 # 10. Implementation roadmap and acceptance gates
 
 Start with a connected, single-cell deployment. Preserve the existing Machine API, provider repositories and controller tests. Each stage adds a capability that can be enabled per class or cell after verification.
