@@ -59,11 +59,6 @@ func TestHostProviderStatusValidation(t *testing.T) {
 		spoil func(*HostProviderStatus)
 		want  string
 	}{
-		{"an ended generation that is no name", func(r *HostProviderStatus) { r.Status.EndedHostGeneration = "x/y" }, "status.endedHostGeneration"},
-		{"a machine runtime that ends its host's generation", func(r *HostProviderStatus) {
-			*r = *runtimeReport.DeepCopy()
-			r.Status.EndedHostGeneration = "x"
-		}, "status.endedHostGeneration"},
 		{"another name", func(r *HostProviderStatus) { r.Name = "cell-uid.host-1.volumepool.ceph-a" }, "metadata.name"},
 		{"no cell UID", func(r *HostProviderStatus) { r.Name = "u-1.volumepool.pool-uid" }, "metadata.name"},
 		{"an empty cell UID", func(r *HostProviderStatus) {

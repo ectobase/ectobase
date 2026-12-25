@@ -119,9 +119,6 @@ func PluginStatus(p *networkingv1alpha1.NetworkPlugin, caps map[string]string, c
 		if caps[capability.SubjectFencing] == "true" {
 			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)
 		}
-		if caps[capability.GenerationFencing] == "true" {
-			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilityGenerationFencing)
-		}
 		if caps[capability.Delegation] == "true" {
 			s.Capabilities = append(s.Capabilities, networkingv1alpha1.NetworkPluginCapabilityDelegation)
 		}

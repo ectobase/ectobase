@@ -774,10 +774,10 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 				continue
 			}
 			cut.Required = true
-			if inst.Spec.Role != runtimev1alpha1.RoleAssignment && reason != runtimev1alpha1.FenceReasonManual && !RecoveryAsked(m) && !(own && closed) {
+			if inst.Spec.Role != runtimev1alpha1.RoleAssignment && reason != runtimev1alpha1.FenceReasonManual && !RecoveryAsked(m) && (!own || !closed) {
 				held := RecoveryHeld(inst)
 				switch {
-				case held != nil && !(own && GoAhead(m, inst)):
+				case held != nil && (!own || !GoAhead(m, inst)):
 					awaits.why = append(awaits.why, fmt.Sprintf("cell %s to recover from the loss of its host (%s)", on.Name, held.Message))
 				case own && !connected(cell):
 					awaits.why = append(awaits.why, fmt.Sprintf("cell %s to be connected, as the host that it reported lost may be back", on.Name))

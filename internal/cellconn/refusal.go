@@ -14,7 +14,6 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
-	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -136,16 +135,6 @@ func FenceRefusal(f *runtimev1alpha1.Fence, what string, err error) string {
 // contracts, 12.3 and 12.4).
 func ExclusionOpen(f *runtimev1alpha1.Fence) bool {
 	return f.Spec.HostExclusionRequired && !f.Spec.CellLost && strings.TrimSpace(f.Annotations[runtimev1alpha1.AnnotationHostExclusionConfirmed]) == ""
-}
-
-// LostHosts are the hosts that f calls lost, for a provider that ends host
-// generations.
-func LostHosts(f *runtimev1alpha1.Fence) []*corev1alpha1.HostIncarnation {
-	var hosts []*corev1alpha1.HostIncarnation
-	for _, h := range f.Spec.LostHosts {
-		hosts = append(hosts, &corev1alpha1.HostIncarnation{Name: h.Name, Uid: string(h.UID), Generation: h.Generation})
-	}
-	return hosts
 }
 
 // ConfirmExclusion is the way out for the operator while ExclusionOpen.

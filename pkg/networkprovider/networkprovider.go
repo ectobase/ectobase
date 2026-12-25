@@ -145,17 +145,17 @@ func newCentral(opts Options) (manager.Manager, error) {
 // subject: such a backend holds a Commit's binding against them.
 func assess(opts Options, backend networkruntimev1alpha1.NetworkRuntimeClient) func(context.Context, []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
 	return func(ctx context.Context, hosts []*corev1alpha1.HostTarget) ([]*corev1alpha1.HostReadiness, error) {
-		by, err := hostFencingOf(ctx, opts.NetworkRuntime, opts.CallTimeout)
+		subjects, err := fencesSubjects(ctx, opts.NetworkRuntime, opts.CallTimeout)
 		if err != nil {
 			return nil, err
 		}
-		if !by.subjects {
+		if !subjects {
 			for _, h := range hosts {
 				h.Addresses = nil
 			}
 		}
 		resp, err := backend.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{Hosts: hosts})
-		if !by.subjects && !by.generations {
+		if !subjects {
 			// Whatever it says of its exclusion: it cannot cut off a lost host, and that is
 			// what whoever recovers a Machine asks for (hosteligibility.Declares).
 			for _, h := range resp.GetHosts() {

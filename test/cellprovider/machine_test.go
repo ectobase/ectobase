@@ -400,8 +400,6 @@ func (e *execution) fence() *runtimev1alpha1.Fence {
 	if !hosteligibility.Lost(h) {
 		e.s.lose(h)
 	}
-	// The hostwatch ends its generation, as a Fence names no other host as lost.
-	writeStatus(e.s, e.s.manager, h, func(h *runtimev1alpha1.Host) { h.Status.EndedHostGeneration = testenv.GenerationOf(h.UID) })
 	ref := runtimev1alpha1.HostReference{Name: h.Name, UID: h.UID, Generation: testenv.GenerationOf(h.UID)}
 	writeStatus(e.s, e.s.manager, e.asg, func(a *runtimev1alpha1.MachineInstance) {
 		a.Status.Execution.FenceReason, a.Status.Execution.HostRef = runtimev1alpha1.FenceReasonHostLost, &ref
@@ -414,7 +412,7 @@ func (e *execution) fence() *runtimev1alpha1.Fence {
 			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: types.UID(e.ids.machine), UpToEpoch: machGen + e.k, Interfaces: []string{"eth0"}, Plugins: r.Subjects.Plugins},
 			Volumes:       r.Subjects.Volumes, Enforcers: []string{e.b.plugin, e.b.volumeEnforcer()},
 
-			LostHosts: []runtimev1alpha1.HostReference{ref}, HostExclusionRequired: true}}
+			HostExclusionRequired: true}}
 	Expect(e.s.manager.Create(ctx, f)).To(Succeed())
 	return f
 }

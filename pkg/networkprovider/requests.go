@@ -128,9 +128,9 @@ func Interfaces(f *runtimev1alpha1.Fence, plugin string) []string {
 
 // FenceRequests are plugin's Fence calls of f's network part, one per
 // interface it fences (see Interfaces): the subject {machineUID, interface}
-// up to its upToEpoch, with f's reason and the hosts f calls lost. A Fence without a
-// network part has none. A Fence of a whole assignment (delegatedUpToEpoch)
-// also ends its delegation of each interface.
+// up to its upToEpoch, with f's reason. A Fence without a network part has none. A
+// Fence of a whole assignment (delegatedUpToEpoch) also ends its delegation of each
+// interface.
 func FenceRequests(f *runtimev1alpha1.Fence, plugin string) []*networkruntimev1alpha1.FenceRequest {
 	n := f.Spec.Network
 	ifaces := Interfaces(f, plugin)
@@ -140,8 +140,6 @@ func FenceRequests(f *runtimev1alpha1.Fence, plugin string) []*networkruntimev1a
 			Subject:   &corev1alpha1.NetworkSubject{MachineId: string(n.MachineUID), Interface: iface},
 			UpToEpoch: n.UpToEpoch,
 			Reason:    string(f.Spec.Reason),
-			LostHosts: cellconn.LostHosts(f),
-			CellLost:  f.Spec.CellLost,
 		}
 		if end := f.Spec.DelegatedUpToEpoch; end != 0 {
 			// Not n.UpToEpoch, which may be a burned epoch above the range.

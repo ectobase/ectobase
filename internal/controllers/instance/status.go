@@ -231,8 +231,6 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 //   - False/DelegationEnded while the backend ended an interface's
 //     delegation for good: one taken away from a delegated Machine and added
 //     again under its name, which gets no epochs until the next assignment
-//   - False/GenerationEnded while the backend ended the generation of the host
-//     that an interface is bound to
 //   - False/BindingConflict while a grant's provider reports that the
 //     backend refused its binding
 //
@@ -241,16 +239,13 @@ func conditionApply(c metav1.Condition) *metav1ac.ConditionApplyConfiguration {
 // for an interface (RecoveryRequested=BindingChanged); this shows a conflict whatever caused
 // it.
 func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
-	var conflicts, ended, hosts []string
+	var conflicts, ended []string
 	var out outages
 	for i := range nets {
 		of := "interface " + nets[i].Spec.Interface
 		out.add(of, nets[i].Status.Conditions)
 		if c := failed(nets[i].Status.Conditions, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonBindingConflict); c != nil {
 			conflicts = append(conflicts, of+": "+c.Message)
-		}
-		if c := failed(nets[i].Status.Conditions, runtimev1alpha1.ConditionReady, runtimev1alpha1.ReasonGenerationEnded); c != nil {
-			hosts = append(hosts, of+": "+c.Message)
 		}
 		if c := failed(nets[i].Status.Conditions, runtimev1alpha1.ConditionDelegated, runtimev1alpha1.ReasonDelegationEnded); c != nil && nets[i].DeletionTimestamp.IsZero() {
 			ended = append(ended, of+": "+c.Message)
@@ -262,10 +257,6 @@ func NetworkReady(nets []runtimev1alpha1.NetworkAttachment) *metav1.Condition {
 	if len(ended) > 0 {
 		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
 			Reason: runtimev1alpha1.ReasonDelegationEnded, Message: strings.Join(ended, "; ")}
-	}
-	if len(hosts) > 0 {
-		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,
-			Reason: runtimev1alpha1.ReasonGenerationEnded, Message: strings.Join(hosts, "; ")}
 	}
 	if len(conflicts) > 0 {
 		return &metav1.Condition{Type: computev1alpha1.ConditionNetworkReady, Status: metav1.ConditionFalse,

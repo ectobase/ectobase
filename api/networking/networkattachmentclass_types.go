@@ -36,14 +36,13 @@ type HostFencing string
 
 const (
 	// HostFencingRequired: a Machine runs elsewhere only once its interfaces are cut
-	// off from the network on the lost host. If its plugin cannot do that (it declares
-	// neither subject-fencing nor generation-fencing, NetworkPlugin.status.capabilities),
+	// off from the network on the lost host. If its plugin cannot do that (it does
+	// not declare subject-fencing, NetworkPlugin.status.capabilities),
 	// the Machine waits for its host to come back, or for an operator who ordered the
 	// recovery and confirmed that the host is off. No time ends that.
 	HostFencingRequired HostFencing = "Required"
 	// HostFencingNotRequired: Machines are recovered though their interfaces were not
-	// cut off on the lost host (its plugin does not declare that it can, or knows the
-	// host under another generation): a host that still runs may use the same addresses
+	// cut off on the lost host (its plugin does not declare that it can): a host that still runs may use the same addresses
 	// as the Machine recovered elsewhere.
 	HostFencingNotRequired HostFencing = "NotRequired"
 )

@@ -73,7 +73,6 @@ func TestRefusalReason(t *testing.T) {
 		{refused(eristatus.ReasonPreviousBindingNotRevoked), runtimev1alpha1.ReasonPreviousBindingNotRevoked},
 		{refused(eristatus.ReasonHostNotAuthorized), runtimev1alpha1.ReasonHostNotAuthorized},
 		{refused(eristatus.ReasonStaleHostIncarnation), runtimev1alpha1.ReasonStaleHostIncarnation},
-		{eristatus.GenerationEnded("ended"), runtimev1alpha1.ReasonGenerationEnded},
 		{refused(eristatus.ReasonProviderNotReady), runtimev1alpha1.ReasonProviderNotReady},
 		{refused(eristatus.ReasonIntegrityIncident), runtimev1alpha1.ReasonIntegrityIncident},
 		{eristatus.ModeConflict("held as a target"), runtimev1alpha1.ReasonConflict},

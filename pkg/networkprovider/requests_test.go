@@ -128,8 +128,6 @@ func TestFenceRequests(t *testing.T) {
 		Network: &runtimev1alpha1.FenceNetwork{
 			MachineUID: "m-web", UpToEpoch: 3, Interfaces: []string{"eth0", "eth1"},
 		},
-		LostHosts: []runtimev1alpha1.HostReference{{Name: "a", UID: "a-uid", Generation: "x"}},
-		CellLost:  true,
 	}}
 	fences := FenceRequests(f, "evpn")
 	if len(fences) != 2 {
@@ -140,8 +138,6 @@ func TestFenceRequests(t *testing.T) {
 			Subject:   &corev1alpha1.NetworkSubject{MachineId: "m-web", Interface: iface},
 			UpToEpoch: 3,
 			Reason:    "HostLost",
-			LostHosts: []*corev1alpha1.HostIncarnation{{Name: "a", Uid: "a-uid", Generation: "x"}},
-			CellLost:  true,
 		}
 		if !proto.Equal(fences[i], want) {
 			t.Errorf("FenceRequests[%d] = %v, want %v", i, fences[i], want)

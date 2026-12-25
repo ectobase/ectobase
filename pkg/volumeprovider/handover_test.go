@@ -98,14 +98,6 @@ func newHandover(t *testing.T, setUp ...func(*fake.VolumeRuntime)) *handover {
 	return h
 }
 
-// newHandoverByGeneration is newHandover on a backend that ends generations.
-func newHandoverByGeneration(t *testing.T) *handover {
-	t.Helper()
-	h := newHandover(t, func(b *fake.VolumeRuntime) { b.FenceByGeneration(fake.NewGenerations()) })
-	h.generation = "x-of-h1"
-	return h
-}
-
 func (h *handover) pass(t *testing.T) ctrl.Result {
 	t.Helper()
 	result, err := h.grants.Reconcile(t.Context(), h.key)
@@ -599,74 +591,23 @@ func TestHandoverOfAnOldHolder(t *testing.T) {
 	}
 }
 
-// endGeneration has the backend end a generation of the host h1 or h2, by the Fence of
-// another volume that the host held.
-func (h *handover) endGeneration(t *testing.T, host, generation string) {
-	t.Helper()
-	ctx, id := t.Context(), "other-"+host
-	lost := &corev1alpha1.HostIncarnation{Name: host, Uid: host + "-uid", Generation: generation}
-	_, err := h.backend.CreateVolume(ctx, &volumeruntimev1alpha1.CreateVolumeRequest{VolumeId: id, SizeBytes: 1})
-	if err == nil {
-		_, err = h.backend.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: "va-" + id, VolumeId: id, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE})
-	}
-	if err == nil {
-		_, err = h.backend.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "va-" + id, VolumeId: id, Epoch: 1, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
-			Host: lost, CellUid: "cell-a-uid", BindingRevision: 1, InstanceUid: "i-" + id, MachineEpoch: 1})
-	}
-	if err == nil {
-		_, err = h.backend.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: id, UpToEpoch: 1, Reason: "HostLost", LostHosts: []*corev1alpha1.HostIncarnation{lost}, HostExclusionRequired: true})
-	}
+// TestHandoverFromARestartedHostIsNotComplete: the source's host restarted, and says so.
+// The backend cuts the source off for it, and the target may write without a Fence, but
+// nothing vouches for the source's last writes.
+func TestHandoverFromARestartedHostIsNotComplete(t *testing.T) {
+	h := newHandover(t)
+	h.sayWhy(t, unsure, corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER)
+	source, err := UnpublishRequest(h.source(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// TestHandoverFromAnEndedGenerationIsNotComplete: the source was cut off with its host's
-// generation. The target may write, without a Fence, but nothing vouches for the
-// source's last writes: also not a host that lets go, and says that its generation is
-// over.
-func TestHandoverFromAnEndedGenerationIsNotComplete(t *testing.T) {
-	for name, says := range map[string]bool{"no word": false, "its host lets go": true} {
-		t.Run(name, func(t *testing.T) {
-			h := newHandoverByGeneration(t)
-			h.endGeneration(t, "h1", "x-of-h1")
-			if says {
-				h.sayWhy(t, unsure, corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER)
-				source, err := UnpublishRequest(h.source(t))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if resp, err := h.backend.Unpublish(t.Context(), source); err != nil || !resp.GetExcluded() || resp.GetOutcome() != unsure {
-					t.Fatalf("Unpublish answers %v, %v; want it excluded, and unsure", resp, err)
-				}
-			}
-			h.pass(t)
-			h.wantPromoted(t, runtimev1alpha1.HandoverReleased, false)
-			if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName); n != 0 {
-				t.Fatalf("%d fences of a source that is cut off", n)
-			}
-		})
+	if resp, err := h.backend.Unpublish(t.Context(), source); err != nil || !resp.GetExcluded() || resp.GetOutcome() != unsure {
+		t.Fatalf("Unpublish answers %v, %v; want it excluded, and unsure", resp, err)
 	}
-}
-
-// TestTargetOfAnEndedGenerationIsNotPromoted: the grant shows it, and is asked about
-// again without backoff.
-func TestTargetOfAnEndedGenerationIsNotPromoted(t *testing.T) {
-	h := newHandoverByGeneration(t)
-	h.say(t, flushed)
-	h.endGeneration(t, "h2", "x")
-	if result := h.pass(t); result.RequeueAfter != DefaultResyncInterval {
-		t.Fatalf("looked at again after %v, want %v", result.RequeueAfter, DefaultResyncInterval)
-	}
-	got := h.lastGrantStatus()
-	if got.Status.PromotedEpoch != nil {
-		t.Fatalf("promoted on a host whose generation is over: %+v", got.Status)
-	}
-	for _, typ := range []string{runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionAuthorized} {
-		i := slices.IndexFunc(got.Status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool { return *c.Type == typ })
-		if i < 0 || *got.Status.Conditions[i].Status != metav1.ConditionFalse || *got.Status.Conditions[i].Reason != runtimev1alpha1.ReasonGenerationEnded {
-			t.Fatalf("%s: %+v, want False/GenerationEnded", typ, got.Status.Conditions)
-		}
+	h.pass(t)
+	h.wantPromoted(t, runtimev1alpha1.HandoverReleased, false)
+	if n := h.calls.count(volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName); n != 0 {
+		t.Fatalf("%d fences of a source that is cut off", n)
 	}
 }
 

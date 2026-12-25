@@ -349,8 +349,8 @@ func TestFenceThenHold(t *testing.T) {
 
 // TestUncut: the last word of a provider counts for as long as the grant is of that
 // registration, whether or not the provider is there now. An operator's order says nothing
-// of the host, so it goes on without a word about that only where the subject itself is cut
-// off (mayRunOn).
+// of the host, so it goes on without a word about that only where the network cuts it off
+// (mayRunOn).
 func TestUncut(t *testing.T) {
 	plugin := func(ready metav1.ConditionStatus, capabilities ...string) *networkingv1alpha1.NetworkPlugin {
 		p := &networkingv1alpha1.NetworkPlugin{ObjectMeta: metav1.ObjectMeta{Name: "net", UID: "n1"}}
@@ -360,16 +360,14 @@ func TestUncut(t *testing.T) {
 		}
 		return p
 	}
-	const subjects, generations = networkingv1alpha1.NetworkPluginCapabilitySubjectFencing, networkingv1alpha1.NetworkPluginCapabilityGenerationFencing
+	const subjects = networkingv1alpha1.NetworkPluginCapabilitySubjectFencing
 	for name, tc := range map[string]struct {
 		plugin  *networkingv1alpha1.NetworkPlugin
 		fencing runtimev1alpha1.HostFencing
 		uid     types.UID
 		want    string
-		mayRun  bool // for the order alone: it always may if want is set
 	}{
 		"it can":                             {plugin: plugin(metav1.ConditionTrue, subjects), uid: "n1"},
-		"it can, by the host's generation":   {plugin: plugin(metav1.ConditionTrue, generations), uid: "n1", mayRun: true},
 		"it can, and is away":                {plugin: plugin(metav1.ConditionFalse, subjects), uid: "n1"},
 		"it cannot":                          {plugin: plugin(metav1.ConditionTrue), uid: "n1", want: "cannot cut off a lost host"},
 		"it cannot, and is away":             {plugin: plugin(metav1.ConditionFalse), uid: "n1", want: "cannot cut off a lost host"},
@@ -390,7 +388,7 @@ func TestUncut(t *testing.T) {
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("%v, want %q", err, tc.want)
 			}
-			if may, err := r.mayRunOn(context.Background(), nets); err != nil || may != (tc.mayRun || tc.want != "") {
+			if may, err := r.mayRunOn(context.Background(), nets); err != nil || may != (tc.want != "") {
 				t.Errorf("after an operator's order it may still run: %t, %v", may, err)
 			}
 		})

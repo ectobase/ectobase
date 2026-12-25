@@ -70,18 +70,14 @@
 // to. Restricting who may patch the pool copies' status (the computelets of
 // the pool, and the broker) is what guards it.
 //
-// A Fence cuts the Machine's interfaces off from the network on a lost host in one of
-// two ways, and the backend declares which: by the subject, whose holders lose their
-// way into the network wherever they are (eri.ectobase.dev/subject-fencing), or by the
-// end of the host's generation, which the Fence names
-// (eri.ectobase.dev/generation-fencing). Only the second reaches the host's other
-// Machines; with the first they keep the network until a Fence of their own. No Fence
-// carries a host's addresses. Only a backend with subject-fencing gets them to
-// assess a host, as it does not know the host by its generation.
+// A Fence cuts the Machine's interfaces off from the network on a lost host if the
+// backend declares eri.ectobase.dev/subject-fencing: whoever holds the subject loses its
+// way into the network, wherever it is. The host's other Machines keep the network until a
+// Fence of their own. No Fence names a host or carries its addresses. A backend with
+// subject-fencing gets the addresses to assess a host.
 //
-// A HostLost Fence that did not cut the interfaces off there, as the backend declares neither,
-// or knows the host under another generation than the Fence names
-// (FenceResponse.host_not_cut_off), is Failed while one of its interfaces requires
+// A HostLost Fence that did not cut the interfaces off there, as the backend does not
+// declare that, is Failed while one of its interfaces requires
 // host fencing (NetworkAttachment.spec.hostFencing), and Enforced, with a message
 // that says so, when none does. A CellLost Fence is Enforced either way: the
 // operator confirmed the cell's exclusion. So is a Manual one, the operator's order,

@@ -191,8 +191,8 @@ func (w *world) fencing(ctx context.Context) error {
 	if networkingv1alpha1.CutsOffHosts(plugin.Status.Capabilities) {
 		return nil
 	}
-	return &unmet{HostFencing, Unsupported, fmt.Sprintf("the NetworkAttachmentClass %s asks for it (spec.hostFencing), and the NetworkPlugin %s declares neither %s nor %s",
-		class.Name, plugin.Name, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing, networkingv1alpha1.NetworkPluginCapabilityGenerationFencing)}
+	return &unmet{HostFencing, Unsupported, fmt.Sprintf("the NetworkAttachmentClass %s asks for it (spec.hostFencing), and the NetworkPlugin %s does not declare %s",
+		class.Name, plugin.Name, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)}
 }
 
 // delegation checks the need Delegation: without it a delegated Machine that uses the

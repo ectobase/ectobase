@@ -34,8 +34,8 @@ type ProviderIdentityReference struct {
 // NetworkPluginStatus is written by the plugin's provider.
 type NetworkPluginStatus struct {
 	// Capabilities are what the plugin's NetworkRuntime supports, as it
-	// advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing) or
-	// generation-fencing, and delegation.
+	// advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing)
+	// and delegation.
 	// They do not change with its readiness: one that cannot be reached keeps
 	// the last it advertised.
 	Capabilities []string

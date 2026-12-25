@@ -222,8 +222,7 @@ func (r *Reporter) round(ctx context.Context) (complete bool, err error) {
 // assessment err: the Host incarnation and generation the provider
 // assessed, Ready with its reason, the declaration, and, when the provider
 // gives an exclusion guarantee, FenceIntegrityHealthy with the open
-// incidents. The generation that the provider was asked about shows as ended once it
-// says so. A failed assessment changes only Ready, to Unknown, or to
+// incidents. A failed assessment changes only Ready, to Unknown, or to
 // False when the provider does not implement AssessHosts: the declaration
 // is what the provider supports, whatever its backend does now, and the
 // incidents stay open until the provider says otherwise. A condition keeps
@@ -236,10 +235,6 @@ func Status(rep *runtimev1alpha1.HostProviderStatus, a *corev1alpha1.HostReadine
 			since = c.LastTransitionTime
 		}
 		return metav1ac.Condition().WithType(typ).WithStatus(st).WithReason(reason).WithMessage(message).WithLastTransitionTime(since)
-	}
-	// Once ended, a generation stays so.
-	if rep.Status.EndedHostGeneration != "" {
-		s.WithEndedHostGeneration(rep.Status.EndedHostGeneration)
 	}
 	if err != nil {
 		if status.Code(err) == codes.Unimplemented {
@@ -259,9 +254,6 @@ func Status(rep *runtimev1alpha1.HostProviderStatus, a *corev1alpha1.HostReadine
 			s.WithIncidents(runtimeac.ProviderIncident().WithID(in.ID).WithScope(in.Scope))
 		}
 		return s
-	}
-	if g := rep.Spec.HostRef.Generation; a.GetGenerationEnded() && a.GetHost().GetGeneration() == g {
-		s.WithEndedHostGeneration(g)
 	}
 	ready, reason := metav1.ConditionTrue, "Ready"
 	if !a.GetReady() {

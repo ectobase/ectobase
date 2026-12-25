@@ -26,17 +26,11 @@ const (
 // interface's old holders on whatever host they are, and needs no host to be named.
 const NetworkPluginCapabilitySubjectFencing = "subject-fencing"
 
-// NetworkPluginCapabilityGenerationFencing is the capability of a plugin whose
-// NetworkRuntime advertises eri.ectobase.dev/generation-fencing: it cuts off a lost
-// host by the end of its generation, which the Fence names.
-const NetworkPluginCapabilityGenerationFencing = "generation-fencing"
-
 // CutsOffHosts reports whether a plugin with capabilities can cut an interface off
-// from the network though the host that holds it is lost, in one way or the other, as a
-// class with HostFencing Required needs.
+// from the network though the host that holds it is lost, as a class with HostFencing
+// Required needs.
 func CutsOffHosts(capabilities []string) bool {
-	return slices.Contains(capabilities, NetworkPluginCapabilitySubjectFencing) ||
-		slices.Contains(capabilities, NetworkPluginCapabilityGenerationFencing)
+	return slices.Contains(capabilities, NetworkPluginCapabilitySubjectFencing)
 }
 
 // NetworkPluginCapabilityDelegation is the capability of a plugin whose
@@ -67,8 +61,8 @@ type ProviderIdentityReference struct {
 // NetworkPluginStatus is written by the plugin's provider.
 type NetworkPluginStatus struct {
 	// Capabilities are what the plugin's NetworkRuntime supports, as it
-	// advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing) or
-	// generation-fencing, and delegation.
+	// advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing)
+	// and delegation.
 	// They do not change with its readiness: one that cannot be reached keeps
 	// the last it advertised.
 	// +optional

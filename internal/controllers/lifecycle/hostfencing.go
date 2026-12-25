@@ -58,7 +58,7 @@ func (a *awaitingReturn) condition(m *computev1alpha1.Machine) metav1.Condition 
 // uncut is an *awaitingReturn if one of nets, grants of a Machine whose host is lost,
 // requires that the host is cut off, and its plugin cannot do that.
 func (r *Reconciler) uncut(ctx context.Context, nets []runtimev1alpha1.NetworkAttachment) error {
-	why, err := r.without(ctx, nets, networkingv1alpha1.CutsOffHosts)
+	why, err := r.without(ctx, nets)
 	if err != nil || len(why) == 0 {
 		return err
 	}
@@ -67,21 +67,19 @@ func (r *Reconciler) uncut(ctx context.Context, nets []runtimev1alpha1.NetworkAt
 
 // mayRunOn reports whether the VM of nets, which an operator recovers by hand, may still
 // be on one of these networks once its Fence is enforced: an interface requires the cut,
-// and its plugin does not cut off the subject on whatever host it is. The order says
+// and its plugin cannot do that. The order says
 // nothing of the host, and central may not know yet that it is lost. So the Fence requires
 // the host's exclusion then, whatever central knows.
 func (r *Reconciler) mayRunOn(ctx context.Context, nets []runtimev1alpha1.NetworkAttachment) (bool, error) {
-	why, err := r.without(ctx, nets, func(capabilities []string) bool {
-		return slices.Contains(capabilities, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)
-	})
+	why, err := r.without(ctx, nets)
 	return len(why) > 0, err
 }
 
 // without says (Uncut) which interfaces of nets require that their host is cut off while
-// the capabilities of their plugin are not enough for that. The last word of the
+// their plugin cannot do that. The last word of the
 // provider counts (status.capabilities), whether or not it is there now. Who registered
 // under the name later says nothing of the grant's.
-func (r *Reconciler) without(ctx context.Context, nets []runtimev1alpha1.NetworkAttachment, enough func(capabilities []string) bool) ([]string, error) {
+func (r *Reconciler) without(ctx context.Context, nets []runtimev1alpha1.NetworkAttachment) ([]string, error) {
 	var why []string
 	plugins := map[string]*networkingv1alpha1.NetworkPlugin{}
 	for i := range nets {
@@ -98,7 +96,7 @@ func (r *Reconciler) without(ctx context.Context, nets []runtimev1alpha1.Network
 			plugins[na.PluginRef.Name] = p
 		}
 		registered := p.UID == na.PluginRef.UID
-		if registered && enough(p.Status.Capabilities) {
+		if registered && networkingv1alpha1.CutsOffHosts(p.Status.Capabilities) {
 			continue
 		}
 		if says := Uncut(na.Interface, na.PluginRef.Name, registered && len(p.Status.Conditions) > 0); !slices.Contains(why, says) {

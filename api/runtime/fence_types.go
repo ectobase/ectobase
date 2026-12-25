@@ -26,7 +26,8 @@ const (
 )
 
 // FenceSpec lists what to cut off at the shared backends for one epoch of
-// one Machine. It is immutable.
+// one Machine. It is immutable, but that HostExclusionRequired and CellLost may be
+// set later.
 type FenceSpec struct {
 	MachineRef MachineReference
 	// Epoch is the fenced machine epoch.
@@ -68,9 +69,6 @@ type FenceSpec struct {
 	// host fencing and its network does not cut off the interface itself.
 	// +optional
 	HostExclusionRequired bool
-	// LostHosts are hosts that the fenced epochs ran on and that are lost as a
-	// whole, each with the generation of the binding, which is over.
-	LostHosts []HostReference
 	// CellLost is set by central when every cell that the fenced epochs ran in is
 	// Lost and an operator confirmed the exclusion of each.
 	CellLost bool

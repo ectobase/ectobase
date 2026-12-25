@@ -289,7 +289,7 @@ var _ = Describe("fence enforcement", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(f), f)).To(Succeed())
 			controllerutil.AddFinalizer(f, hold)
-			f.Spec.LostHosts = append(f.Spec.LostHosts, runtimev1alpha1.HostReference{Name: "h1", UID: "h1-uid", Generation: "x1"})
+			f.Spec.CellLost = true
 			g.Expect(central.Update(ctx, f)).To(Succeed())
 		}).Should(Succeed())
 		DeferCleanup(func() {

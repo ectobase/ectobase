@@ -295,24 +295,6 @@ func TestFenceRequestsOfALiveHostCarryNoAddresses(t *testing.T) {
 	}
 }
 
-// TestFenceRequestsNameTheLostHosts: what the Fence calls lost, by exactly the
-// generation it names, and nothing else.
-func TestFenceRequestsNameTheLostHosts(t *testing.T) {
-	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{
-		Reason:    runtimev1alpha1.FenceReasonHostLost,
-		Volumes:   []runtimev1alpha1.FenceVolume{{VolumeUID: "v1", UpToEpoch: 3, Pool: "vpool-a"}},
-		LostHosts: []runtimev1alpha1.HostReference{{Name: "a", UID: "a-uid", Generation: "x"}},
-	}}
-	got := FenceRequests(f, "vpool-a")[0]
-	if h := got.GetLostHosts(); len(h) != 1 || h[0].GetName() != "a" || h[0].GetUid() != "a-uid" || h[0].GetGeneration() != "x" || got.GetCellLost() {
-		t.Errorf("request = %v, want the lost host a alone", got)
-	}
-	f.Spec.LostHosts, f.Spec.CellLost = nil, true
-	if got := FenceRequests(f, "vpool-a")[0]; len(got.GetLostHosts()) != 0 || !got.GetCellLost() {
-		t.Errorf("request = %v, want the lost cell alone", got)
-	}
-}
-
 // TestFenceRequestsPassTheAddressesOnWhateverTheReason: a Manual Fence of a
 // lost host cuts it off as a HostLost one does.
 func TestFenceRequestsPassTheAddressesOnWhateverTheReason(t *testing.T) {

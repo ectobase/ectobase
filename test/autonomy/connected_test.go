@@ -241,10 +241,9 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 		Expect(old.running(ctx, Default)).To(ConsistOf(old.vm), "nobody reached the lost host")
 		f := central.fences(ctx, Default, m)[0]
 		Expect(f.Spec.HostAddresses).To(Equal(old.opts.StorageAddresses))
-		Expect(f.Spec.LostHosts).To(ConsistOf(HaveField("Name", old.name)))
 		Expect(volumes.FencedHostAddresses(m.volume)).To(Equal(old.opts.StorageAddresses), "cut off at the storage")
 		Expect(of(calls, "Fence", func(r *networkruntimev1alpha1.FenceRequest) bool {
-			return r.GetSubject().GetMachineId() == string(m.UID) && slices.ContainsFunc(r.GetLostHosts(), func(h *corev1alpha1.HostIncarnation) bool { return h.GetName() == old.name })
+			return r.GetSubject().GetMachineId() == string(m.UID)
 		})).NotTo(BeEmpty(), "and at the network")
 		old.refused(ctx, eristatus.ReasonDelegatedToAnother)
 

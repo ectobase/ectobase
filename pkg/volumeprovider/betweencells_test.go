@@ -243,7 +243,7 @@ func (b *betweenCells) decide(base, target *runtimev1alpha1.VolumeAttachment, ad
 	f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "decision", UID: "f", Generation: 1}, Spec: runtimev1alpha1.FenceSpec{
 		MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}, Epoch: base.Spec.Epoch, Reason: runtimev1alpha1.FenceReasonHostLost,
 		Volumes:   []runtimev1alpha1.FenceVolume{{VolumeUID: "v-uid", Pool: testPool, UpToEpoch: base.Spec.Epoch}},
-		Enforcers: []string{enforcer}, LostHosts: []runtimev1alpha1.HostReference{target.Status.HostBinding.HostRef}, HostAddresses: []string{address}, HostExclusionRequired: true}}
+		Enforcers: []string{enforcer}, HostAddresses: []string{address}, HostExclusionRequired: true}}
 	b.ok(b.Create(b.t.Context(), f))
 	b.pass(b.fences, f)
 	if !runtimev1alpha1.Enforced(f, enforcer) {

@@ -99,7 +99,7 @@ func fixtures(t *testing.T, env *sim.Env) {
 		want    scenarios.Outcome
 		reason  string
 	}{
-		"a class whose provider lacks host fencing": {network("unfenced", nil), scenarios.Unsupported, "declares neither subject-fencing nor generation-fencing"},
+		"a class whose provider lacks host fencing": {network("unfenced", nil), scenarios.Unsupported, "does not declare subject-fencing"},
 		"a server that is missing":                  {network("", scenarios.ErrUnavailable), scenarios.Skipped, "the fixture's network: unavailable"},
 		"a fixture that fails": {scenarios.Fixture{Volume: func(context.Context, *sim.Env, string) (string, error) {
 			return "", errors.New("no pool")

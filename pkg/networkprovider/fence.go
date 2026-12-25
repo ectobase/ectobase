@@ -97,7 +97,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, held)
 		}
 	}
-	by, missed, err := r.fence(ctx, f)
+	subjects, err := r.fence(ctx, f)
 	if err != nil {
 		if msg := cellconn.FenceRefusal(f, "machine "+f.Spec.MachineRef.Name, err); msg != "" {
 			return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, msg)
@@ -107,7 +107,7 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		return ctrl.Result{RequeueAfter: r.resync}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerFailed, err.Error())
 	}
-	cut, says := hostCut(f, r.plugin, by, missed)
+	cut, says := hostCut(f, r.plugin, subjects)
 	message := fmt.Sprintf("fenced %d interface(s) of machine %s; %s", len(Interfaces(f, r.plugin)), f.Spec.MachineRef.Name, says)
 	if !cut && cellconn.ExclusionOpen(f) {
 		if required := requiresHostFencing(f, r.plugin, grants); len(required) > 0 {
@@ -118,57 +118,27 @@ func (r *fenceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{}, r.report(ctx, f, runtimev1alpha1.FenceEnforcerEnforced, message)
 }
 
-// hostFencing is how a backend, by its capabilities, cuts a subject's old holder off
-// if its host is lost and cannot let go itself: by the subject, on whatever host the
-// holder is (SubjectFencing), or by the end of the host's generation, which the Fence
-// has to name (GenerationFencing). Either is a cut in the network: guests on the old
-// host itself, and a host that no longer follows the network's control plane, may
-// still see the old holder.
-type hostFencing struct{ subjects, generations bool }
-
 // hostCut reports whether f, which the backend of plugin answered with OK, cut its
-// interfaces off from the network on their old host, and says so. Nothing is said of
-// the host's other Machines, which keep the network until a Fence of their own, unless
-// the host's generation was ended. If f did not cut them off, hostCut says why:
-// the backend cannot (by), f does not name the host as it needs, or it answered that
-// the host was not cut off (missed, see fence). One interface is enough: the host then
-// has a way in that is not cut off.
+// interfaces off from the network on their old host, and says so. A backend does that by
+// the subject, on whatever host the old holder is, or not at all: subjects is whether it
+// declares subject-fencing. It is a cut in the network: guests on the old host itself, and
+// a host that no longer follows the network's control plane, may still see the old holder.
+// Nothing is said of the host's other Machines, which keep the network until a Fence of
+// their own.
 //
 // Only a Fence with hostExclusionRequired waits for the cut, until an operator
 // confirms the host's exclusion on it. A CellLost one exists only once the
 // operator confirmed the exclusion of the cell for that loss (the lifecycle
 // controller's createFence), which stands for it.
-func hostCut(f *runtimev1alpha1.Fence, plugin string, by hostFencing, missed []string) (cut bool, says string) {
-	var why []string
-	named := "the generations that the Fence names"
-	switch {
-	case by.subjects:
-		named = "the Fence"
-	case by.generations:
-		for _, h := range f.Spec.LostHosts {
-			named += fmt.Sprintf(" (host %s under %s)", h.Name, h.Generation)
-		}
-		if len(f.Spec.LostHosts) == 0 && !f.Spec.CellLost {
-			why = append(why, "the Fence names no host whose generation is over")
-		}
-	default:
-		why = append(why, fmt.Sprintf("network plugin %s declares neither subject-fencing nor generation-fencing", plugin))
-	}
-	if len(missed) > 0 {
-		why = append(why, named+" missed it: "+strings.Join(missed, "; "))
+func hostCut(f *runtimev1alpha1.Fence, plugin string, subjects bool) (cut bool, says string) {
+	if subjects {
+		return true, "its interfaces were cut off from the network, on whatever host"
 	}
 	host := "the host"
 	if fencesHost(f) { // any other is an operator's, who may be the first to know of a loss
 		host = "the lost host"
 	}
-	switch {
-	case len(why) > 0:
-		says = "its interfaces were not cut off from the network on " + host + ": " + strings.Join(why, ", and ")
-	case by.subjects:
-		return true, "its interfaces were cut off from the network, on whatever host"
-	default:
-		return true, "its interfaces were cut off from the network on " + host + ", by the end of that host's generation"
-	}
+	says = fmt.Sprintf("its interfaces were not cut off from the network on %s: network plugin %s does not declare subject-fencing", host, plugin)
 	switch {
 	case f.Spec.Reason == runtimev1alpha1.FenceReasonCellLost, f.Spec.CellLost:
 		says += "; the operator's confirmation of the cell's exclusion stands for it"
@@ -179,37 +149,32 @@ func hostCut(f *runtimev1alpha1.Fence, plugin string, by hostFencing, missed []s
 }
 
 // fencesHost reports whether f is the Fence of a lost host: its reason says so, or it
-// names the host as lost, or its addresses (a Manual one).
+// has the host's addresses (a Manual one).
 func fencesHost(f *runtimev1alpha1.Fence) bool {
-	return lifecycle.HostIsLost(f.Spec.Reason) || len(f.Spec.LostHosts) > 0 || len(f.Spec.HostAddresses) > 0
+	return lifecycle.HostIsLost(f.Spec.Reason) || len(f.Spec.HostAddresses) > 0
 }
 
-// fence makes the plugin's Fence calls of f, and returns how the backend cuts off an
-// old holder on a lost host. missed is, per interface whose host the backend says was
-// not cut off, why: that interface is fenced, like every other, and what the miss
-// means is hostCut's.
-func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (by hostFencing, missed []string, err error) {
+// fence makes the plugin's Fence calls of f, and returns whether the backend declares
+// that they cut off an old holder on a lost host.
+func (r *fenceReconciler) fence(ctx context.Context, f *runtimev1alpha1.Fence) (subjects bool, err error) {
 	// The capability is read for the Fence itself: one taken for absent while
 	// the endpoint is away would hold a recovery up.
-	if by, err = hostFencingOf(ctx, r.eps.conn, r.callTimeout); err != nil {
-		return by, nil, err
+	if subjects, err = fencesSubjects(ctx, r.eps.conn, r.callTimeout); err != nil {
+		return false, err
 	}
 	if r.inCell {
 		ctx = cellconn.WithAssignment(ctx, f.Spec.AssignmentRef.UID)
 	}
 	for _, fr := range FenceRequests(f, r.plugin) {
 		if fr.GetEndsDelegation() != nil && !r.eps.delegates() {
-			return by, nil, cellconn.ErrUnsupported
+			return subjects, cellconn.ErrUnsupported
 		}
-		resp, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
+		_, err := eriCall(ctx, r.callTimeout, r.network.Fence, fr)
 		if err = r.done(f, err); err != nil {
-			return by, nil, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
-		}
-		if why := resp.GetHostNotCutOff(); why != "" {
-			missed = append(missed, fmt.Sprintf("interface %s: %s", fr.GetSubject().GetInterface(), why))
+			return subjects, fmt.Errorf("fencing interface %s up to epoch %d: %w", fr.GetSubject().GetInterface(), fr.GetUpToEpoch(), err)
 		}
 	}
-	return by, missed, nil
+	return subjects, nil
 }
 
 // done returns err, the answer to a call for f, unless it says that nothing is
@@ -227,16 +192,16 @@ func (r *fenceReconciler) done(f *runtimev1alpha1.Fence, err error) error {
 	return err
 }
 
-// hostFencingOf returns how the backend at conn declares that it cuts off an old holder.
+// fencesSubjects returns whether the backend at conn declares subject-fencing.
 // Without an answer nobody may act as if it did not: the caller retries.
-func hostFencingOf(ctx context.Context, conn grpc.ClientConnInterface, timeout time.Duration) (hostFencing, error) {
+func fencesSubjects(ctx context.Context, conn grpc.ClientConnInterface, timeout time.Duration) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	caps, err := computelet.CheckEndpoint(ctx, conn, networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName)
 	if err != nil {
-		return hostFencing{}, fmt.Errorf("reading the NetworkRuntime's capabilities: %w", err)
+		return false, fmt.Errorf("reading the NetworkRuntime's capabilities: %w", err)
 	}
-	return hostFencing{subjects: caps[capability.SubjectFencing] == "true", generations: caps[capability.GenerationFencing] == "true"}, nil
+	return caps[capability.SubjectFencing] == "true", nil
 }
 
 // report applies the plugin's own entry of f's status, guarded by f's UID,

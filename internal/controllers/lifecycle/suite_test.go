@@ -256,7 +256,7 @@ func newMachineNamed(name, class string, mutate ...func(*computev1alpha1.Machine
 }
 
 // noWayToCutOff is what the network says of a Fence after networkCutsOffNoHost.
-const noWayToCutOff = "declares neither subject-fencing nor generation-fencing"
+const noWayToCutOff = "does not declare subject-fencing"
 
 // networkCutsOffNoHost has the plugin evpn declare no more that it can cut off a lost
 // host, until the end of the spec. A grant that exists keeps what its class asked for.

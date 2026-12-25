@@ -292,8 +292,6 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 //     attachment with another binding; MODE_CONFLICT: Ready=False/Conflict. Both
 //     are retried after the resync interval, never with backoff.
 //   - Invalid: Ready=False/Invalid, held until the generation changes
-//   - GENERATION_ENDED: Ready=False/GenerationEnded, retried after the resync
-//     interval, as only another binding changes it
 //
 // The phase and context stay as they are; facts, what this pass found, are
 // written with every outcome.
@@ -310,9 +308,6 @@ func (r *grantReconciler) fail(ctx context.Context, na *runtimev1alpha1.NetworkA
 			}
 			return result, r.setStatus(ctx, na, phase, na.Status.AllowedTopology, na.Status.Context, notReady(refused.Reason, err.Error()), facts)
 		}
-	}
-	if eristatus.Reason(err) == eristatus.ReasonGenerationEnded {
-		return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, na, phase, na.Status.AllowedTopology, na.Status.Context, notReady(runtimev1alpha1.ReasonGenerationEnded, err.Error()), facts)
 	}
 	outcome := computelet.Classify(err)
 	if outcome == computelet.Transient {

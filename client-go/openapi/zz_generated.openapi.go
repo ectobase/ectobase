@@ -2490,7 +2490,7 @@ func schema_ectobase_api_networking_v1alpha1_NetworkPluginStatus(ref common.Refe
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Capabilities are what the plugin's NetworkRuntime supports, as it advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing) or generation-fencing, and delegation. They do not change with its readiness: one that cannot be reached keeps the last it advertised.",
+							Description: "Capabilities are what the plugin's NetworkRuntime supports, as it advertises it: subject-fencing (NetworkPluginCapabilitySubjectFencing) and delegation. They do not change with its readiness: one that cannot be reached keeps the last it advertised.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3987,7 +3987,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "FenceSpec lists what to cut off at the shared backends for one epoch of one Machine: one Fence per instance epoch, each entry mapping onto an ERI fence verb (subject, up_to_epoch). It never fences beyond what the epoch's own grants held, and is immutable, but for the lost hosts it names (LostHosts, CellLost): there it may name more.",
+				Description: "FenceSpec lists what to cut off at the shared backends for one epoch of one Machine: one Fence per instance epoch, each entry mapping onto an ERI fence verb (subject, up_to_epoch). It never fences beyond what the epoch's own grants held, and is immutable, but that HostExclusionRequired and CellLost may be set later.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"machineRef": {
@@ -4100,27 +4100,9 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 							Format:      "",
 						},
 					},
-					"lostHosts": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "atomic",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "LostHosts are hosts that the fenced epochs ran on and that are lost as a whole, each with the generation of the binding. A provider that ends host generations (eri.ectobase.dev/generation-fencing) ends exactly these, and so cuts off everything the host has of it. So a host is named only once its generation is over: the hostwatch said so (status.endedHostGeneration of an instance), or an operator confirmed the exclusion of its Lost cell. A host that is lost later is added.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Ref: ref(runtimev1alpha1.HostReference{}.OpenAPIModelName()),
-									},
-								},
-							},
-						},
-					},
 					"cellLost": {
 						SchemaProps: spec.SchemaProps{
-							Description: "CellLost is set by central when every cell that the fenced epochs ran in is Lost and an operator confirmed the exclusion of each. A provider that ends host generations then ends all that it has on record for them.",
+							Description: "CellLost is set by central when every cell that the fenced epochs ran in is Lost and an operator confirmed the exclusion of each. No enforcer waits for the exclusion of the host then.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -4130,7 +4112,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.AssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.FenceNetwork{}.OpenAPIModelName(), runtimev1alpha1.FenceVolume{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName()},
+			runtimev1alpha1.AssignmentReference{}.OpenAPIModelName(), runtimev1alpha1.FenceNetwork{}.OpenAPIModelName(), runtimev1alpha1.FenceVolume{}.OpenAPIModelName(), runtimev1alpha1.MachineReference{}.OpenAPIModelName()},
 	}
 }
 
@@ -5154,13 +5136,6 @@ func schema_ectobase_api_runtime_v1alpha1_HostProviderStatusStatus(ref common.Re
 					"exclusionGuarantee": {
 						SchemaProps: spec.SchemaProps{
 							Description: "ExclusionGuarantee is the provider's declaration: Provided when it fences (its FenceIntegrityHealthy is then a placement input), NotProvided when it holds no exclusion (FenceIntegrityHealthy does not apply). Unset is undeclared, and blocks a placement needing the provider. A provider with outstanding obligations or dependent grants cannot withdraw Provided.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
-					"endedHostGeneration": {
-						SchemaProps: spec.SchemaProps{
-							Description: "EndedHostGeneration is the generation of spec.hostRef, once the provider has ended it: it refuses everything new under that name, for good. That proves that the generation is over, also if nobody in the cell ended it. A machine runtime ends none.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

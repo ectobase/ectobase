@@ -125,28 +125,6 @@ func TestRounds(t *testing.T) {
 	}
 }
 
-// TestAnEndedGenerationShows: only the generation that the provider was asked about,
-// and for good.
-func TestAnEndedGenerationShows(t *testing.T) {
-	rep := report("u1")
-	rep.Spec.HostRef.Generation = "x"
-	answer := func(generation string) *corev1alpha1.HostReadiness {
-		a := ready("u1")
-		a.Host.Generation, a.GenerationEnded = generation, true
-		return a
-	}
-	if s := providerreport.Status(rep, answer("w"), nil, metav1.Now()); s.EndedHostGeneration != nil {
-		t.Errorf("an answer about another generation: %s", *s.EndedHostGeneration)
-	}
-	if s := providerreport.Status(rep, answer("x"), nil, metav1.Now()); s.EndedHostGeneration == nil || *s.EndedHostGeneration != "x" {
-		t.Errorf("endedHostGeneration = %v, want x", s.EndedHostGeneration)
-	}
-	rep.Status.EndedHostGeneration = "x"
-	if s := providerreport.Status(rep, nil, errors.New("unreachable"), metav1.Now()); s.EndedHostGeneration == nil || *s.EndedHostGeneration != "x" {
-		t.Errorf("endedHostGeneration = %v once the provider is unreachable, want it kept", s.EndedHostGeneration)
-	}
-}
-
 // TestOutageChangesOnlyReady: a failed assessment keeps the declaration, the
 // fence integrity and the open incidents, and turns Ready Unknown.
 func TestOutageChangesOnlyReady(t *testing.T) {
