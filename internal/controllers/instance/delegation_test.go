@@ -659,8 +659,9 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
 				na.Finalizers = nil
 				g.Expect(k8sClient.Update(ctx, na)).To(Succeed())
+				// The controller may have put the finalizer back: then nothing is deleted.
+				g.Expect(k8sClient.Delete(ctx, na)).To(Succeed())
 			}).Should(Succeed())
-			Expect(k8sClient.Delete(ctx, na)).To(Succeed())
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, key("web.e1.eth0"), na)).To(Succeed())
 				g.Expect(na.UID).NotTo(Equal(was))
