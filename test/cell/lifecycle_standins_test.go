@@ -1004,10 +1004,17 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 			Expect(l.c.Hold(ctx, l.admin, testenv.CellScheme(), x)).To(Succeed())
 		}
 		if l.ended(ctx, h) {
-			// What ran under the generation ends with it. The copies stay held.
+			// What ran under the generation ends with it. The copies stay held. The host asks
+			// for the recovery of what is to run (computelet's reconcileOver).
 			delete(h.vms, x.UID)
-			if x.Status.State != runtimev1alpha1.InstanceStateTerminated {
-				Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) { x.Status.State = runtimev1alpha1.InstanceStateTerminated })).To(Succeed())
+			asks := x.Spec.Role == runtimev1alpha1.RoleExecution && x.Spec.Power != runtimev1alpha1.PowerOff
+			if x.Status.State != runtimev1alpha1.InstanceStateTerminated || asks && !meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) {
+				Expect(writeStatus(ctx, m.delegated, h.c, x, func(x *runtimev1alpha1.MachineInstance) {
+					x.Status.State = runtimev1alpha1.InstanceStateTerminated
+					if asks {
+						meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonTerminated, ObservedGeneration: x.Generation})
+					}
+				})).To(Succeed())
 			}
 			continue
 		}

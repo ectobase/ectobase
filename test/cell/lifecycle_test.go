@@ -228,9 +228,9 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	// That a Host is deleted says that the host does not come back under that name,
 	// not that its VM is off the network (M5 contracts, 13.17).
 	Describe("a released epoch whose Host is deleted before the host let go of the interface", func() {
-		// released has the epoch 6 of a Machine without a disk released, and deletes the
-		// Host of its VM, which is away, before that let go.
-		released := func(ctx context.Context) (*lab, *labMachine) {
+		// away has the epoch 6 of a Machine without a disk released, while the host of its
+		// VM is away and does not let go.
+		away := func(ctx context.Context) (*lab, *labMachine, *labHost) {
 			GinkgoHelper()
 			l := newLab(ctx, cc, 3)
 			m := l.deliver(ctx, func(i *runtimev1alpha1.MachineInstance) { i.Spec.Volumes = nil })
@@ -246,18 +246,19 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			l.settle(ctx)
 			Expect(m.assignment(ctx).Status.Execution.Release).NotTo(BeNil())
 			Expect(m.networkGrants(ctx)).To(HaveLen(1))
-			Expect(l.admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: old.name}})).To(Succeed())
-			l.watched = old.name
-			return l, m
+			return l, m, old
 		}
-		// loseTheRest has the brake hold: more than half of the hosts are Lost.
-		loseTheRest := func(ctx context.Context, l *lab) {
+		deletes := func(ctx context.Context, l *lab, h *labHost) {
 			GinkgoHelper()
-			for _, h := range l.hosts {
-				if h.name != l.watched {
-					l.lose(ctx, h)
-				}
-			}
+			Expect(l.admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}})).To(Succeed())
+			l.watched = h.name
+		}
+		// released is away, and the Host is deleted.
+		released := func(ctx context.Context) (*lab, *labMachine) {
+			GinkgoHelper()
+			l, m, old := away(ctx)
+			deletes(ctx, l, old)
+			return l, m
 		}
 
 		It("is cut off before the next epoch starts", func(ctx SpecContext) {
@@ -270,15 +271,36 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(m.networkGrants(ctx)).To(HaveLen(1))
 		})
 
-		It("waits while more than half of the hosts are Lost", func(ctx SpecContext) {
-			l, m := released(ctx)
-			loseTheRest(ctx, l)
+		// The brake protects what may still run on a lost host. To delete its Host is the
+		// way out that the assignment names (celllifecycle.BrakeEnds).
+		It("waits while more than half of the hosts are Lost, and is cut off once its Host is deleted", func(ctx SpecContext) {
+			l, m, old := away(ctx)
+			for _, h := range l.hosts {
+				l.lose(ctx, h)
+			}
 			l.settle(ctx)
 			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
-			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
 			c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
-			Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=5"))
+			Expect(c).NotTo(BeNil())
+			Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostsLost))
+			Expect(c.Message).To(And(ContainSubstring("delete their Host objects"), ContainSubstring(computev1alpha1.AnnotationReschedule)))
 			Expect(m.fences(ctx)).To(BeEmpty())
+			Expect(m.networkGrants(ctx)).To(HaveLen(1))
+			Expect(l.ended(ctx, old)).To(BeFalse())
+
+			By("a cell admin deleting the Host, while the others are Lost still")
+			deletes(ctx, l, old)
+			l.until(ctx, "the next epoch", func() bool { return m.assignment(ctx).Status.Execution.Epoch == 7 })
+			Expect(m.fences(ctx)).To(HaveLen(1))
+			Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
+			l.settle(ctx)
+			Expect(m.executions(ctx)).To(HaveLen(1), "nothing holds the first epoch any more")
+			Expect(m.current(ctx).Spec.HostRef).To(BeNil(), "no host is left to run it")
+			for _, h := range l.hosts {
+				if h != old {
+					Expect(l.ended(ctx, h)).To(BeFalse(), "the brake holds for the others")
+				}
+			}
 		})
 
 		It("is cut off when the Machine is deleted, and goes", func(ctx SpecContext) {
@@ -293,11 +315,13 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(cut).To(BeTrue(), "the interface went without a Fence")
 		})
 
-		It("stays held while more than half of the hosts are Lost when the Machine is deleted, until the operator had central cut it off", func(ctx SpecContext) {
+		It("stays held if the network cannot cut the host off when the Machine is deleted, until the operator had central cut it off", func(ctx SpecContext) {
 			l, m := released(ctx)
-			loseTheRest(ctx, l)
+			l.declares(ctx, runtimev1alpha1.ExclusionNotProvided, metav1.ConditionTrue)
 			m.revoke(ctx)
 			l.settle(ctx)
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostFencingUnavailable))
+			Expect(m.fences(ctx)).To(BeEmpty())
 			g := m.networkGrants(ctx)
 			Expect(g).To(HaveLen(1))
 			Expect(g[0].Finalizers).To(ContainElements(runtimev1alpha1.FinalizerComputelet, runtimev1alpha1.FinalizerNetworkProvider))
