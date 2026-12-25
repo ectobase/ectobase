@@ -105,7 +105,7 @@ $ ectobase-sim ctl --dir /tmp/ectobase-sim-1 cell cut cell-2
 $ ectobase-sim ctl --help
 ```
 
-A program does the same with the methods of [`pkg/sim`](../pkg/sim/faults.go): `Host.Kill`, `Cell.Disconnect`, `Central.Stop`, `Provider.Stop` and their counterparts. Four exist only there. Two need a certain moment: `Host.LoseAnswers` has the machine runtime do what it is asked for and lose the answer, and `Host.CrashAt` ends the computelet between a call to a provider and the record of its result. `Host.EndMachine` ends a running machine as the death of its VM's process does. `Provider.HalfPromotes` has a storage give the target of a live move the right to write, and stop before that is on record. `sim.Attach` gives a program an environment that another process started.
+A program does the same with the methods of [`pkg/sim`](../pkg/sim/faults.go): `Host.Kill`, `Cell.Disconnect`, `Central.Stop`, `Provider.Stop` and their counterparts. Five exist only there. `Env.AddCell` starts one more cell while the others run. Two need a certain moment: `Host.LoseAnswers` has the machine runtime do what it is asked for and lose the answer, and `Host.CrashAt` ends the computelet between a call to a provider and the record of its result. `Host.EndMachine` ends a running machine as the death of its VM's process does. `Provider.HalfPromotes` has a storage give the target of a live move the right to write, and stop before that is on record. `sim.Attach` gives a program an environment that another process started.
 
 A fault in a part that is not simulated, such as a provider of yours, returns `sim.ErrExternal`.
 
