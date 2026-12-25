@@ -270,7 +270,9 @@ const (
 )
 
 // MachineRelease is the end of a Machine's current epoch by its own hosts: its
-// instance and grants are deleted, and the next epoch begins once they are gone.
+// instance and grants are deleted. The next epoch begins once no grant of the
+// Machine is left and each of its instances is gone or being deleted: such an
+// instance is granted nothing any more.
 type MachineRelease struct {
 	// Epoch is the epoch that ends: status.epoch.
 	Epoch  int64                `json:"epoch"`

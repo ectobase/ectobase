@@ -1683,7 +1683,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineRelease(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "MachineRelease is the end of a Machine's current epoch by its own hosts: its instance and grants are deleted, and the next epoch begins once they are gone.",
+				Description: "MachineRelease is the end of a Machine's current epoch by its own hosts: its instance and grants are deleted. The next epoch begins once no grant of the Machine is left and each of its instances is gone or being deleted: such an instance is granted nothing any more.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"epoch": {
