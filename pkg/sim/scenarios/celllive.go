@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,7 +25,7 @@ import (
 )
 
 var cellLive = withLoss("cell-live",
-	"Without central, a host is drained, and its cell moves the VMs live to another host: none is stopped. Then a host is lost before a VM could come to it, and the VM runs on where it was. At last a host is lost just after its VM left it, and before it could say so: the epoch is cut off, and the VM starts anew.",
+	"Without central, a host is drained, and its cell moves the VMs live to another host: none is stopped, and each goes on with its memory although its old host takes a while to let go of the disk. Then a host is lost before a VM could come to it, and the VM runs on where it was. At last a host is lost just after its VM left it, and before it could say so: the epoch is cut off, and the VM starts anew.",
 	func(ctx context.Context, w *world) error {
 		c := w.cells[0]
 		class, err := w.delegated(ctx, "live", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")})
@@ -73,6 +74,12 @@ var cellLive = withLoss("cell-live",
 		if err := w.env.Central().Stop(ctx); err != nil {
 			return err
 		}
+		// The cell knows that a VM has left before its old host says what became of the
+		// disk. Without that word the guest would lose its memory, so the target waits.
+		w.atTheEnd(func(ctx context.Context) error { return from.LateStatements(ctx, 0) })
+		if err := from.LateStatements(ctx, 2*time.Second); err != nil {
+			return err
+		}
 		if err := w.setDrain(ctx, c, from, true); err != nil {
 			return err
 		}
@@ -86,6 +93,9 @@ var cellLive = withLoss("cell-live",
 		}
 		if err := w.drained(ctx, c, from); err != nil {
 			return fmt.Errorf("without central:\n%w", err)
+		}
+		if err := from.LateStatements(ctx, 0); err != nil {
+			return err
 		}
 		if err := w.env.Central().Start(ctx); err != nil {
 			return err
