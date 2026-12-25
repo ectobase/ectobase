@@ -55,6 +55,11 @@ type inFlight struct {
 	got   []string // "<method> <path> <status or error> <body>"
 }
 
+// outOfTime matches the answer to a write that was paused past its request timeout: 504,
+// or a stream that the server reset, as its handler had begun to answer. The write may go
+// on in the server all the same: what became of it is seen on the object.
+const outOfTime = `(504 |stream error: .*INTERNAL_ERROR)`
+
 func (f *inFlight) answers() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -796,9 +801,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 				By("A: L1's bind goes on, and is refused for a's revision")
 				pause.Release()
 				Eventually(l1Bind.answers).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
-				// 504: the bind was paused past its request timeout; it goes on
-				// in the server all the same, and its outcome is a's binding.
-				Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ (409|403|504) `), "the void moved a past the bind's revision")
+				Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ ((409|403) |`+outOfTime+`)`), "the void moved a past the bind's revision")
 				Consistently(hostOf(ctx, "a")).WithTimeout(time.Second).Should(BeEmpty())
 				Consistently(heldOn).WithTimeout(time.Second).Should(Succeed())
 
@@ -808,7 +811,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 				By("B: L1's bind goes on first and commits, to the old incarnation")
 				pause.Release()
 				Eventually(l1Bind.answers).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
-				Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ (200|201|504) `), "the bind commits")
+				Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ ((200|201) |`+outOfTime+`)`), "the bind commits")
 				Eventually(func(g Gomega) *runtimev1alpha1.HostReference { return instance(ctx, g, "a").Spec.HostRef }).
 					Should(HaveField("UID", old.Spec.HostUID), "bound to the old incarnation")
 
@@ -935,7 +938,7 @@ func contendedSpecs(env func() (*testenv.Cell, client.WithWatch), cell, free, fi
 		By("L1's paused bind goes on, and is refused for a's revision")
 		pause.Release()
 		Eventually(l1Bind.answers).WithTimeout(30 * time.Second).ShouldNot(BeEmpty())
-		Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ (409|403|504) `), "L2's bind moved a past the reserved revision")
+		Expect(l1Bind.answers()[0]).To(MatchRegexp(`^\S+ \S+ ((409|403) |`+outOfTime+`)`), "L2's bind moved a past the reserved revision")
 		Consistently(hostOf(ctx, "a")).WithTimeout(time.Second).Should(Equal(filled), "bound once, to "+filled)
 
 		By("the per-host reconcile removes a's entry on " + free)
