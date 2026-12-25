@@ -65,8 +65,12 @@ nothing that belongs to it.
 
 ### After a host is gone for good
 
-For a machine that never comes back, also if another one is to take over its name. Do
-the steps in this order, as a cell admin, and before the new machine starts:
+For a machine that never comes back, also if another one is to take over its name. If
+it does come back, booting it before it joins again is up to you: the cell knows nothing
+of its old VMs any more, so they run on there, cut off
+([Many hosts lost at once](operations.md#many-hosts-lost-at-once)).
+
+Do the steps in this order, as a cell admin, and before the new machine starts:
 
 1. [Retire its certificate](deployment.md#host-incarnations-and-retiring-a-hosts-credential),
    and wait for the script's `complete`. Then delete the `Host`:

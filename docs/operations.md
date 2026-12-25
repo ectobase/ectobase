@@ -369,6 +369,28 @@ cell whose `Migration` is `Stopping`. Its message names the host and what that s
 has. Then go on as in the next section, or take its request back: end the drain of its
 host, which works until its epoch is released.
 
+### A new place for Machines
+
+To move Machines without naming a target, annotate them in central. One command does
+as many as its label selector names:
+
+```sh
+kubectl -n <namespace> annotate machines -l <selector> \
+  compute.ectobase.dev/reschedule="$(date +%s)" --overwrite
+```
+
+The value is any text. Each value asks once, for the place that a Machine has then: a
+Machine moves once, however long the annotation stays, and a new value asks again.
+`status.reschedule` shows the value that was seen last and the epoch that it asks to
+leave. A value that a Machine was created with asks for nothing. The annotation takes
+the RBAC verb `recover`.
+
+A Machine whose host works makes a planned move, as above: live if it can, never cut
+off, and without a time limit. If it cannot leave, nothing forces it. All of the
+Machines move at once, and each takes room twice meanwhile, so choose a selector that
+fits the room that is left. If the cells hold the recovery back because
+[many hosts are lost](#many-hosts-lost-at-once), a new value is your go-ahead.
+
 ### A Machine that waits for its last host to let go
 
 An epoch whose host is alive is never fenced: its VM is stopped, everything the
@@ -627,13 +649,30 @@ If the hosts do not come back, choose one:
   kubectl delete host <host>
   ```
 
-- **Only some Machines cannot wait:** order the recovery of a Machine in central. That
-  cuts its host off, so every other Machine of that host is recovered too. The other
-  lost hosts are not touched.
+  If such a host comes back after all, boot it before it joins again: the cell knows
+  nothing of its old VMs any more, so nobody ends them there
+  ([foreign machines](#uncertain-operations-and-foreign-machines)).
+
+- **Some Machines cannot wait, or all of them:** give them a new place, in central. One
+  command does as many as its label selector names:
 
   ```sh
-  kubectl -n <namespace> annotate machine <machine> compute.ectobase.dev/recover=<epoch>
+  kubectl -n <namespace> annotate machines -l <selector> \
+    compute.ectobase.dev/reschedule="$(date +%s)" --overwrite
   ```
+
+  This cuts the hosts of these Machines off. **Every Machine on such a host goes with
+  it, also those without the annotation**, and is recovered. The other lost hosts are
+  not touched.
+
+  Any value will do, but only a new one counts, set after the Machine showed
+  `HostsLost`. An older one was the order for a planned move, and never cuts a host off.
+  If central does not reach the cell, it cannot know that the hosts are lost: set another
+  value once the ComputeCell is `Connected` again and the Machines show `HostsLost`.
+
+  A Machine that was leaving its host already, and shows `Releasing`, takes no
+  `reschedule`. If its host does not let go, annotate
+  `compute.ectobase.dev/recover=<epoch>`: that cuts the host off too.
 
 A host counts from the end of its Lease on, not only once it is Lost. So hosts that
 vanish within one `hostGracePeriod` of each other are counted together. If they vanish

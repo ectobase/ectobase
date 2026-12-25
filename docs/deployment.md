@@ -1794,21 +1794,22 @@ rights kube-apiserver checks before it proxies a request to the ectobase
 apiserver, which then decides each request by cell and object. Its
 rules equal `centralcell.ClusterRoleRules()`.
 
-Two annotations are an operator's word and take a verb of their own, beside the
-right to edit the object. The chart gives them to nobody; a cluster admin has
+Three annotations are an operator's word and take a verb of their own, beside the
+right to edit the object. The chart gives the verbs to nobody; a cluster admin has
 both:
 
 | Verb | On | For |
 |---|---|---|
 | `confirm-exclusion` | `fences` in `runtime.ectobase.dev` | `runtime.ectobase.dev/host-exclusion-confirmed` ([Cells](#cells)) |
 | `recover` | `machines` in `compute.ectobase.dev` | `compute.ectobase.dev/recover`, set or changed: it cuts a Machine's epoch off and starts the next one, whatever holds the recovery back |
+| `recover` | `machines` in `compute.ectobase.dev` | `compute.ectobase.dev/reschedule`, set or changed: it gives a Machine [a new place](operations.md#a-new-place-for-machines), and cuts its host off if [too many hosts are lost](operations.md#many-hosts-lost-at-once) |
 
 The same word for a whole cell, `compute.ectobase.dev/exclusion-confirmed` on its
 ComputeCell, has no verb of its own: whoever may edit ComputeCells may give it, and
 `readmit` as well. Give that right to operators only.
 
 A tenant's role must list its verbs: `verbs: ["*"]` contains `recover` too. A
-tenant may leave the annotation as it is, or remove it. Give a tenant nothing in
+tenant may leave the annotations as they are, or remove them. Give a tenant nothing in
 `runtime.ectobase.dev`: a VolumeAttachment shows the credential of its volume.
 
 In a cell the chart grants nothing: the cell-apiserver authorizes its
