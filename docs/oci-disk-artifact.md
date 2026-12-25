@@ -7,6 +7,9 @@ A Volume can be created pre-populated from an OCI artifact that holds one
 disk image (`Volume.spec.source.image.reference`). This document defines that
 artifact. It is ectobase's own format; it is not KubeVirt's containerDisk.
 
+A backend in Go need not read it by itself: `pkg/ocidisk` resolves and checks an artifact
+and streams its disk, and `pkg/ocidisk/qcow2` inspects and converts an untrusted qcow2.
+
 ## Artifact
 
 - **Manifest:** a standard OCI image manifest

@@ -50,8 +50,8 @@
             protoc-gen-go-grpc
             tlaplus18 # TLC for make models (models/tla)
             distribution # the registry of pkg/ocidisk's tests
-            qemu-utils # qemu-img, for the disks they push
-          ];
+            qemu-utils # qemu-img, for the disks they push and pkg/ocidisk/qcow2
+          ] ++ lib.optional stdenv.hostPlatform.isLinux util-linux; # prlimit, for pkg/ocidisk/qcow2
           # hack/test-chart.sh validates against these.
           ECTOBASE_K8S_SCHEMAS = k8sSchemas;
           ECTOBASE_SIM_KUBERNETES_BINARIES = simKubernetes;
