@@ -200,14 +200,20 @@ func SetReport(ctx context.Context, c client.Client, host string, provider runti
 		} else if rep.Status.ObservedGeneration != 0 {
 			return nil
 		}
-		rep.Status.ObservedHostUID, rep.Status.ObservedGeneration = h.UID, rep.Generation
-		rep.Status.ExclusionGuarantee = runtimev1alpha1.ExclusionNotProvided
-		if provider.Kind == runtimev1alpha1.ProviderNetworkPlugin {
-			// As one that can cut off a lost host: its Machines are recovered.
-			rep.Status.ExclusionGuarantee = runtimev1alpha1.ExclusionProvided
-			meta.SetStatusCondition(&rep.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionTrue, Reason: "Healthy"})
-		}
-		meta.SetStatusCondition(&rep.Status.Conditions, want)
+		assessed(rep, want)
 		return c.Status().Update(ctx, rep, client.FieldOwner("testenv-reports"))
 	})
+}
+
+// assessed has rep say in memory that its provider assessed the host at rep's current
+// generation, with the Ready condition ready.
+func assessed(rep *runtimev1alpha1.HostProviderStatus, ready metav1.Condition) {
+	rep.Status.ObservedHostUID, rep.Status.ObservedGeneration = rep.Spec.HostRef.UID, rep.Generation
+	rep.Status.ExclusionGuarantee = runtimev1alpha1.ExclusionNotProvided
+	if rep.Spec.ProviderRef.Kind == runtimev1alpha1.ProviderNetworkPlugin {
+		// As one that can cut off a lost host: its Machines are recovered.
+		rep.Status.ExclusionGuarantee = runtimev1alpha1.ExclusionProvided
+		meta.SetStatusCondition(&rep.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionFenceIntegrityHealthy, Status: metav1.ConditionTrue, Reason: "Healthy"})
+	}
+	meta.SetStatusCondition(&rep.Status.Conditions, ready)
 }

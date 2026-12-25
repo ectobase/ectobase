@@ -35,10 +35,12 @@ import (
 // plays in central, and a host: the providers in the cell, which accept and
 // release the executions' grants and enforce the cell's Fences, and the
 // computelet that runs the executions and lets go of their volumes. The cell's
-// own controllers are not part of it (StartCellControllers). The scheduler places no execution
-// without the providers' reports, which nobody writes here, so CellDelegates
-// binds them too, and an instance that only holds a place. No backend is
-// behind it and no VM runs: a state it reports is made up.
+// own controllers are not part of it (StartCellControllers). The providers say of
+// every host that has a report of theirs that they are ready for it. Central makes
+// the reports: where its controllers do not run there is none, and no scheduler
+// places an execution. So CellDelegates binds them too, and an instance that only
+// holds a place, unless SchedulerPlaces. No backend is behind it and no VM runs: a
+// state it reports is made up.
 type CellDelegates struct {
 	c         client.Client
 	cell      *Cell
@@ -46,6 +48,7 @@ type CellDelegates struct {
 
 	mu     sync.Mutex
 	host   string
+	placed bool // see SchedulerPlaces
 	hold   func(client.Object) bool
 	away   map[string]bool // see Away
 	silent map[string]bool // see Silent
@@ -94,7 +97,6 @@ func (d *CellDelegates) RunOn(ctx context.Context, name, address string, resourc
 		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test"})
 		return host.Status().Update(ctx, h, owner)
 	})).To(gomega.Succeed())
-	// Without provider reports: the cell's broker deletes those central has not.
 	gomega.Expect(advertise(ctx, d.c, name, plugins)).To(gomega.Succeed())
 	gomega.Expect(clearHost(ctx, d.c, name)).To(gomega.Succeed())
 	d.mu.Lock()
@@ -102,9 +104,28 @@ func (d *CellDelegates) RunOn(ctx context.Context, name, address string, resourc
 	d.host = name
 }
 
+// SchedulerPlaces leaves the binding to the cell's scheduler, and says that the machine
+// runtime of the host is ready, as its computelet does. It is for a cell whose hosts
+// central makes the providers' reports of. Call it after RunOn, before there is an execution.
+// The report is named after the cell, so its broker must have identified it.
+func (d *CellDelegates) SchedulerPlaces(ctx context.Context) {
+	d.mu.Lock()
+	d.placed = true
+	host := d.host
+	d.mu.Unlock()
+	gomega.Expect(retry(ctx, func(ctx context.Context) error {
+		err := d.c.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, &runtimev1alpha1.CellIdentity{})
+		if apierrors.IsNotFound(err) {
+			return errNotYet
+		}
+		return err
+	})).To(gomega.Succeed())
+	gomega.Expect(ReportReady(ctx, d.c, host)).To(gomega.Succeed())
+}
+
 // Away sets whether the provider that enforces as enforcer is away from the cell: it
-// renews no Lease there and answers no new grant, as one that does not run, or was not
-// told to serve the cell.
+// renews no Lease there, reports on no host and answers no new grant, as one that does not
+// run, or was not told to serve the cell.
 func (d *CellDelegates) Away(enforcer string, away bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -149,6 +170,35 @@ func (d *CellDelegates) lead(ctx context.Context, enforcer string) error {
 	return ignoreRace(provider.Update(ctx, lease))
 }
 
+// assess has the provider that enforces as enforcer say that it is ready for every
+// host that has a report of it, as its library does while it holds its Lease.
+func (d *CellDelegates) assess(ctx context.Context, enforcer string) error {
+	kind, name := runtimev1alpha1.ProviderNetworkPlugin, enforcer
+	if pool, ok := strings.CutPrefix(enforcer, runtimev1alpha1.VolumePoolEnforcerPrefix); ok {
+		kind, name = runtimev1alpha1.ProviderVolumePool, pool
+	}
+	reports := &runtimev1alpha1.HostProviderStatusList{}
+	if err := d.c.List(ctx, reports); err != nil {
+		return err
+	}
+	for i := range reports.Items {
+		r := &reports.Items[i]
+		if r.Spec.ProviderRef.Kind != kind || r.Spec.ProviderRef.Name != name ||
+			r.Status.ObservedGeneration == r.Generation && meta.IsStatusConditionTrue(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady) {
+			continue
+		}
+		provider, err := d.provider(enforcer)
+		if err != nil {
+			return err
+		}
+		assessed(r, metav1.Condition{Type: runtimev1alpha1.ConditionProviderReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady})
+		if err := ignoreRace(provider.Status().Update(ctx, r)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Hold makes the providers keep what hold names: a grant that is being
 // deleted, or a Fence they have not enforced. nil holds nothing.
 func (d *CellDelegates) Hold(hold func(client.Object) bool) {
@@ -173,6 +223,9 @@ func (d *CellDelegates) pass(ctx context.Context) error {
 		}
 		if err := d.lead(ctx, e); err != nil {
 			return fmt.Errorf("renewing the Lease of %s: %w", e, err)
+		}
+		if err := d.assess(ctx, e); err != nil {
+			return fmt.Errorf("reporting on the hosts for %s: %w", e, err)
 		}
 	}
 	vols, nets := &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}
@@ -291,17 +344,20 @@ func (d *CellDelegates) provider(enforcer string) (client.Client, error) {
 	return client.New(d.cell.ProviderConfig(enforcer), client.Options{Scheme: CellScheme()})
 }
 
-// place binds x to the host, if there is one, once its grants are ready, and
-// reports what it does there. x takes the place that the instance held has, if
+// place binds x to the host, if there is one, once its grants are ready, unless the
+// scheduler does, and reports what it does there. x takes the place that the instance held has, if
 // any.
 func (d *CellDelegates) place(ctx context.Context, x *runtimev1alpha1.MachineInstance, held types.UID, ready map[string]bool) error {
 	d.mu.Lock()
-	host := d.host
+	host, scheduler := d.host, d.placed
 	d.mu.Unlock()
 	reserved := x.Spec.Reservation != nil
 	waits := func(grant string) bool { return !reserved && grant != "" && !ready[x.Namespace+"/"+grant] }
 	if host == "" || slices.ContainsFunc(x.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool { return waits(i.AttachmentName) }) ||
 		slices.ContainsFunc(x.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return waits(v.AttachmentName) }) {
+		return nil
+	}
+	if x.Spec.HostRef == nil && scheduler {
 		return nil
 	}
 	if x.Spec.HostRef == nil {

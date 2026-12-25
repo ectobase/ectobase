@@ -6,6 +6,7 @@ package envtest_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,13 +45,14 @@ const (
 // two Machines of delegatedClass, until the spec ends or stop is called, which
 // stops those three alone: what runs in the cell runs on.
 func delegatedCell(ctx context.Context, group, name, address string) (cc *computev1alpha1.ComputeCell, runs *testenv.CellDelegates, stop func()) {
-	cc = testenv.CreateCell(ctx, central, name, map[string]string{"golden": group}, address+"/32")
+	cc = testenv.CreateCell(ctx, central, name, map[string]string{"golden": group, delegatedPool: "reached"}, address+"/32")
 	cell := testenv.StartCell()
 	stop = sync.OnceFunc(startCell(cell, name))
 	DeferCleanup(stop)
 	runs = testenv.StartCellDelegates(ctx, cell, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
 	runs.RunOn(ctx, name+"-host", address,
 		corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")}, delegatedPlugin)
+	runs.SchedulerPlaces(ctx)
 	expectPlaceable(name)
 	return cc, runs, stop
 }
@@ -66,6 +68,8 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		d := testenv.StartDelegates(ctx, central, centralCfg, "delegates")
 		d.AfterPlacement() // the real scheduler runs here
 		d.Pool(ctx, delegatedPool)
+		// No host of another spec's cell gets a report that nobody writes.
+		d.Reaches(ctx, delegatedPool, &metav1.LabelSelector{MatchLabels: map[string]string{delegatedPool: "reached"}})
 		d.Plugin(ctx, delegatedPlugin)
 		Expect(central.Create(ctx, &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{Name: delegatedClass},
@@ -94,6 +98,33 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			computev1alpha1.MachineVolume{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: vol.Name}}), vol
 	}
 
+	// waitsFor is what far waits for: why it has no cell, and what each of its grants says.
+	waitsFor := func() string {
+		var out []string
+		insts, vols, nets := &runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}
+		for _, l := range []client.ObjectList{insts, vols, nets} {
+			if err := central.List(ctx, l, client.InNamespace(ns.Name)); err != nil {
+				return err.Error()
+			}
+		}
+		add := func(kind, name string, cell *runtimev1alpha1.CellObjectReference, conditions []metav1.Condition) {
+			line := fmt.Sprintf("%s %s, cell %v:", kind, name, cell)
+			for _, c := range conditions {
+				line += fmt.Sprintf(" %s=%s/%s %q", c.Type, c.Status, c.Reason, c.Message)
+			}
+			out = append(out, line)
+		}
+		for _, i := range insts.Items {
+			add("instance", i.Name, i.Spec.CellRef, i.Status.Conditions)
+		}
+		for _, v := range vols.Items {
+			add("volume grant", v.Name+" "+string(v.Status.Phase), v.Spec.CellRef, v.Status.Conditions)
+		}
+		for _, n := range nets.Items {
+			add("network grant", n.Name+" "+string(n.Status.Phase), n.Spec.CellRef, n.Status.Conditions)
+		}
+		return strings.Join(out, "\n")
+	}
 	// placed waits until the assignment of epoch is Active, and placed.
 	placed := func(epoch int64) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
@@ -102,8 +133,8 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			g.Expect(central.Get(ctx, key(fmt.Sprintf("far.e%d", epoch)), a)).To(Succeed())
 			g.Expect(a.Spec.Role).To(Equal(runtimev1alpha1.RoleAssignment))
 			g.Expect(a.Status.Delegation).NotTo(BeNil())
-			g.Expect(a.Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
-			g.Expect(a.Spec.CellRef).NotTo(BeNil())
+			g.Expect(a.Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive), waitsFor)
+			g.Expect(a.Spec.CellRef).NotTo(BeNil(), waitsFor)
 		}).Should(Succeed())
 		return a
 	}

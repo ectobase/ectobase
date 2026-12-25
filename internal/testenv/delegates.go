@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
+	"github.com/ectobase/ectobase/pkg/providerreport"
 )
 
 // DelegateStep is something Delegates does with a base grant or a Fence.
@@ -134,6 +136,18 @@ func (d *Delegates) Says(ctx context.Context, name string, supports, ready bool)
 		}
 		cond.Type = networkingv1alpha1.ConditionNetworkPluginReady
 		meta.SetStatusCondition(&p.Status.Conditions, cond)
+		g.Expect(d.provider.Status().Update(ctx, p)).To(gomega.Succeed())
+	}).Should(gomega.Succeed())
+}
+
+// Reaches says from which cells d's pool name can be reached, as the volumeprovider
+// does. Only their hosts get a report of it before they have a grant. Without it, no
+// cell is one.
+func (d *Delegates) Reaches(ctx context.Context, name string, cells *metav1.LabelSelector) {
+	gomega.Eventually(func(g gomega.Gomega) {
+		p := &storagev1alpha1.VolumePool{}
+		g.Expect(d.provider.Get(ctx, client.ObjectKey{Name: name}, p)).To(gomega.Succeed())
+		p.Status.ReachableFrom = cells
 		g.Expect(d.provider.Status().Update(ctx, p)).To(gomega.Succeed())
 	}).Should(gomega.Succeed())
 }
@@ -329,6 +343,8 @@ func (d *Delegates) renew(ctx context.Context, name string) error {
 		return err
 	}
 	lease.Namespace, lease.Name = key.Namespace, key.Name
+	// Its assessments progress: central would make its hosts' reports stale.
+	metav1.SetMetaDataAnnotation(&lease.ObjectMeta, runtimev1alpha1.AnnotationAssessmentSequence, strconv.FormatInt(providerreport.Sequence(lease)+1, 10))
 	lease.Spec.HolderIdentity = ptr.To("delegates")
 	lease.Spec.LeaseDurationSeconds = ptr.To(int32(delegateLease.Seconds()))
 	lease.Spec.RenewTime = ptr.To(metav1.NowMicro())
