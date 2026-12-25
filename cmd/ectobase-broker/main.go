@@ -115,6 +115,7 @@ func main() {
 		HeartbeatDuration: c.heartbeatDuration,
 		Health:            broker.Cadence{Interval: c.healthInterval, Jitter: c.healthJitter},
 		Credential:        credential,
+		ConfigMaps:        kube.CoreV1().ConfigMaps(namespace),
 	}); err != nil {
 		log.Error(err, "assembling the broker")
 		os.Exit(1)

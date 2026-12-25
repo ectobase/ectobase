@@ -18,6 +18,7 @@ import (
 	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/centralcell"
 	"github.com/ectobase/ectobase/internal/charttest"
+	"github.com/ectobase/ectobase/internal/trust"
 )
 
 // decode converts a rendered object into out.
@@ -169,14 +170,27 @@ func TestCellBroker(t *testing.T) {
 	}
 
 	// It keeps the cell's certificate for central in one Secret here, which
-	// an operator made: it may read and update that one, and create nothing.
+	// an operator made, and copies central's trust bundle into one ConfigMap,
+	// which the chart makes, empty: it may read and update these two, and create
+	// nothing.
 	if auto, ok, _ := unstructured.NestedBool(d.Object, "spec", "template", "spec", "automountServiceAccountToken"); ok && !auto {
 		t.Error("the broker's pod has no token for the Kubernetes it runs in")
 	}
 	var r rbacv1.Role
 	decode(t, findIn(t, objs, "Role", charttest.Namespace, charttest.Release+"-broker"), &r)
-	if want := (rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{celljoin.SecretName}, Verbs: []string{"get", "update"}}); !reflect.DeepEqual(r.Rules, []rbacv1.PolicyRule{want}) {
+	if want := []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{celljoin.SecretName}, Verbs: []string{"get", "update"}},
+		{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{trust.CellConfigMap}, Verbs: []string{"get", "update"}},
+	}; !reflect.DeepEqual(r.Rules, want) {
 		t.Errorf("the broker's Role is %+v, want %+v", r.Rules, want)
+	}
+	bundle := findIn(t, objs, "ConfigMap", charttest.Namespace, trust.CellConfigMap)
+	if _, ok := bundle.Object["data"]; ok {
+		t.Error("an upgrade would take the bundle back that the broker wrote")
+	}
+	apiserver := charttest.Find(t, objs, "Deployment", charttest.Release+"-apiserver")
+	if at := "/etc/ectobase/central-trust/" + trust.KeyProviderCA; !slices.Contains(charttest.ContainerArgs(t, apiserver, "apiserver"), "--provider-client-ca-file="+at) {
+		t.Errorf("the cell-apiserver does not read %s", at)
 	}
 	var b rbacv1.RoleBinding
 	decode(t, findIn(t, objs, "RoleBinding", charttest.Namespace, charttest.Release+"-broker"), &b)

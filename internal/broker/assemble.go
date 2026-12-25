@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,6 +60,11 @@ type Config struct {
 	// central, while the manager runs. Nil: CentralConfig has its own, and
 	// CredentialRenewal is not reported.
 	Credential *celljoin.Credential
+	// ConfigMaps are those of the broker's namespace, in the Kubernetes it runs
+	// in: it copies central's trust bundle there (TrustCopy). Nil: no copy.
+	ConfigMaps corev1client.ConfigMapInterface
+	// TrustInterval paces the copy; zero means DefaultTrustInterval.
+	TrustInterval time.Duration
 	// SyncCheckInterval paces the central synchronization check that
 	// execution authority waits for; zero means the heartbeat's renewal
 	// interval (a quarter of its duration), at most
@@ -114,6 +120,11 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 	}
 	if err := mgr.Add(loop); err != nil {
 		return nil, err
+	}
+	if c.ConfigMaps != nil {
+		if err := mgr.Add(&TrustCopy{Central: central, Local: c.ConfigMaps, Confirmed: loop.Confirmed, Interval: c.TrustInterval}); err != nil {
+			return nil, err
+		}
 	}
 	// The cell's execution authority (M2): renewed with the heartbeat while
 	// central synchronization is complete and recent.

@@ -107,6 +107,22 @@ metadata:
 automountServiceAccountToken: false
 
 ---
+# Source: ectobase/templates/broker.yaml
+# central's trust bundle: the providers' CA and the CAs of all cells. The broker
+# fills it; an upgrade leaves what is in it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ectobase-central-trust
+  namespace: ectobase-system
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+
+---
 # Source: ectobase/templates/cell.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -143,7 +159,8 @@ data:
 ---
 # Source: ectobase/templates/broker.yaml
 # What the broker does in the Kubernetes it runs in, all of it: it keeps the
-# cell's certificate for central. It creates nothing here.
+# cell's certificate for central, and copies central's trust bundle. It creates
+# nothing here.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -159,6 +176,10 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["ectobase-cell-central"]
+    verbs: ["get", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ectobase-central-trust"]
     verbs: ["get", "update"]
 
 ---
@@ -326,7 +347,7 @@ spec:
           secret:
             secretName: ectobase-cell-tls
             defaultMode: 0440
-        # The broker makes it once the cell has joined central.
+        # Empty until the cell has joined central: then its broker fills it.
         - name: central-trust
           configMap:
             name: ectobase-central-trust

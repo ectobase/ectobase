@@ -122,7 +122,8 @@ standalone on its own TLS endpoint, on its own etcd. Nothing of it is
 aggregated into the kube-apiserver of the Kubernetes it runs in, which
 only runs the pods. The cell's broker alone has rights there: it reads and updates
 the one Secret `ectobase-cell-central`, in which it keeps the cell's certificate
-for central. No other ServiceAccount's token is mounted.
+for central, and the one ConfigMap `ectobase-central-trust`, its copy of [the CAs that
+central hands out](#the-providers-ca). No other ServiceAccount's token is mounted.
 
 ```yaml
 apiserver:
@@ -1994,9 +1995,9 @@ A tenant's role must list its verbs: `verbs: ["*"]` contains `recover` too. A
 tenant may leave the annotations as they are, or remove them. Give a tenant nothing in
 `runtime.ectobase.dev`: a VolumeAttachment shows the credential of its volume.
 
-In a cell the chart grants one thing: the broker reads and updates the Secret
-`ectobase-cell-central`. The cell-apiserver authorizes its
-clients by their certificates (the broker as a cell controller, each
+In a cell the chart grants two things, both to the broker: it reads and updates the
+Secret `ectobase-cell-central` and the ConfigMap `ectobase-central-trust`. The
+cell-apiserver authorizes its clients by their certificates (the broker as a cell controller, each
 computelet as its host, restricted to what its bindings give it), and the
 other components' ServiceAccounts mount no token. No component reads
 any other Secret, but central's controller manager the certificate of the [providers'
