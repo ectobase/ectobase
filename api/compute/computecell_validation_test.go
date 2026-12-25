@@ -46,6 +46,19 @@ func TestComputeCellValidation(t *testing.T) {
 			t.Errorf("%s → %s: %v", tc.from, tc.to, errs)
 		}
 	}
+	negative := ok()
+	negative.Spec.CredentialGeneration = -1
+	if errs := negative.Validate(context.Background()); len(errs) == 0 {
+		t.Error("a negative credentialGeneration")
+	}
+	raised := ok()
+	raised.Spec.CredentialGeneration = 2
+	if errs := raised.ValidateUpdate(context.Background(), ok()); len(errs) > 0 {
+		t.Errorf("raising credentialGeneration: %v", errs)
+	}
+	if errs := ok().ValidateUpdate(context.Background(), raised); len(errs) == 0 {
+		t.Error("a lower credentialGeneration gives earlier certificates their rights back")
+	}
 	reg := ok()
 	reg.Status.Registration = &CellRegistration{CellIdentityUID: "x"}
 	if errs := reg.Validate(context.Background()); len(errs) == 0 {

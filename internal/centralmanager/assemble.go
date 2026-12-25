@@ -19,6 +19,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/celljoin"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/controllers/cellproviders"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
@@ -100,6 +101,7 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 			HealthDeadline:   o.CellHealthDeadline,
 			LeaseDurationMax: o.CellLeaseDurationMax,
 		}).SetupWithManager},
+		{"approver of the cells' certificates", (&celljoin.Approver{Client: c, APIReader: mgr.GetAPIReader()}).SetupWithManager},
 		// The providers each cell's broker discovers (design §4.26).
 		{"cell providers projection", (&cellproviders.Reconciler{Client: c}).SetupWithManager},
 		{"cells' provider reports", (&cellproviders.ReportReconciler{Client: c}).SetupWithManager},

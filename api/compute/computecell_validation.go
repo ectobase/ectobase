@@ -6,6 +6,7 @@ package compute
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -100,6 +101,10 @@ func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) fiel
 	// its providers and the other cells would refuse it.
 	if prev.Status.Endpoint != nil && o.Status.Endpoint == nil {
 		errs = append(errs, field.Forbidden(field.NewPath("status", "endpoint"), "is replaced, never taken away"))
+	}
+	// Certificates with the earlier numbers would count again.
+	if o.Spec.CredentialGeneration < prev.Spec.CredentialGeneration {
+		errs = append(errs, field.Forbidden(spec.Child("credentialGeneration"), fmt.Sprintf("is %d and is only ever raised", prev.Spec.CredentialGeneration)))
 	}
 	from, to := prev.Spec.Lifecycle, o.Spec.Lifecycle
 	if from != to {
@@ -200,6 +205,9 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	}
 	if !valid {
 		errs = append(errs, field.NotSupported(spec.Child("lifecycle"), c.Spec.Lifecycle, cellLifecycles))
+	}
+	if n := c.Spec.CredentialGeneration; n < 0 {
+		errs = append(errs, field.Invalid(spec.Child("credentialGeneration"), n, "must not be negative"))
 	}
 	errs = append(errs, validateHostRanges(c.Spec.HostRanges, spec.Child("hostRanges"))...)
 	if r := c.Status.Registration; r != nil {

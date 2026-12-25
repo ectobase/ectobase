@@ -80,6 +80,37 @@ subjects:
     kind: Group
     name: system:serviceaccounts:ectobase-cells
 ---
+# To ask for a certificate: a cell to renew its own, and whoever has a join token.
+# Only the approver in the controller manager says who gets one.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-cell-certificates
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+rules:
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests"]
+    verbs: ["create", "get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-cell-certificates
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-cell-certificates
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: ectobase:cells
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:bootstrappers:ectobase
+---
 # A cell renews its heartbeat Lease, and changes nothing else of it. Central
 # keeps its own word on that Lease as annotations: that the cell is lost, that
 # it was readmitted, and how long a renewal counts. RBAC lets a cell update

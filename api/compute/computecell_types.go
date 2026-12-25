@@ -28,6 +28,10 @@ type ComputeCellSpec struct {
 	Lifecycle CellLifecycle
 	// Revoked denies the cell's principal at once (emergency revocation).
 	Revoked bool
+	// CredentialGeneration is the number in the name of the cell's certificate for
+	// central. To raise it takes every certificate issued until then back, at once;
+	// the cell has to join again, and keeps its registration. It is never lowered.
+	CredentialGeneration int64
 	// FailureDomain is where the cell runs.
 	FailureDomain CellFailureDomain
 	// HostRanges are the prefixes that the storage-network addresses of the

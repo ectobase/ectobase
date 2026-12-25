@@ -33,6 +33,11 @@ type ComputeCellSpec struct {
 	// Revoked denies the cell's principal at once (emergency revocation).
 	// +optional
 	Revoked bool `json:"revoked,omitempty"`
+	// CredentialGeneration is the number in the name of the cell's certificate for
+	// central. To raise it takes every certificate issued until then back, at once;
+	// the cell has to join again, and keeps its registration. It is never lowered.
+	// +optional
+	CredentialGeneration int64 `json:"credentialGeneration,omitempty"`
 	// FailureDomain is where the cell runs.
 	// +optional
 	FailureDomain CellFailureDomain `json:"failureDomain,omitempty"`

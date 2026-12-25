@@ -23,6 +23,10 @@ type ComputeCellSpecApplyConfiguration struct {
 	Lifecycle *computev1alpha1.CellLifecycle `json:"lifecycle,omitempty"`
 	// Revoked denies the cell's principal at once (emergency revocation).
 	Revoked *bool `json:"revoked,omitempty"`
+	// CredentialGeneration is the number in the name of the cell's certificate for
+	// central. To raise it takes every certificate issued until then back, at once;
+	// the cell has to join again, and keeps its registration. It is never lowered.
+	CredentialGeneration *int64 `json:"credentialGeneration,omitempty"`
 	// FailureDomain is where the cell runs.
 	FailureDomain *CellFailureDomainApplyConfiguration `json:"failureDomain,omitempty"`
 	// HostRanges are the prefixes that the storage-network addresses of the
@@ -53,6 +57,14 @@ func (b *ComputeCellSpecApplyConfiguration) WithLifecycle(value computev1alpha1.
 // If called multiple times, the Revoked field is set to the value of the last call.
 func (b *ComputeCellSpecApplyConfiguration) WithRevoked(value bool) *ComputeCellSpecApplyConfiguration {
 	b.Revoked = &value
+	return b
+}
+
+// WithCredentialGeneration sets the CredentialGeneration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the CredentialGeneration field is set to the value of the last call.
+func (b *ComputeCellSpecApplyConfiguration) WithCredentialGeneration(value int64) *ComputeCellSpecApplyConfiguration {
+	b.CredentialGeneration = &value
 	return b
 }
 

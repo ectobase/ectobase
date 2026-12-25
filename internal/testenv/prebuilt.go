@@ -43,6 +43,8 @@ func UseAPIServer(path string) { apiServer = path }
 type Central struct {
 	Client client.Client
 	Config *rest.Config
+	// Clients is the CA of its clients, for a signer.
+	Clients *ClientCA
 
 	env     *envtest.Environment
 	options utilapiserver.Options
@@ -73,7 +75,8 @@ func startPrebuilt(scheme *runtime.Scheme, apiServiceDir string) *Central {
 	ext := &utilsenvtest.EnvironmentExtensions{APIServiceDirectoryPaths: []string{apiServiceDir}, ErrorIfAPIServicePathIsMissing: true}
 	// Registered first: a start that fails half way has processes to stop.
 	ginkgo.DeferCleanup(func() error { return utilsenvtest.StopWithExtensions(env, ext) })
-	c := &Central{env: env}
+	c := &Central{env: env, Clients: NewClientCA(certs)}
+	kube.Authn = c.Clients
 	c.Config, err = utilsenvtest.StartWithExtensions(env, ext)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	kubePort, err := strconv.Atoi(kube.Port)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/onsi/gomega"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -56,6 +57,10 @@ func CentralEtcdURL() string {
 // CellClusterRoleName is the cells' shared ClusterRole in the suites.
 const CellClusterRoleName = "ectobase-cell"
 
+// cellCertificates is the ClusterRole with which cells and join tokens ask for
+// certificates.
+const cellCertificates = "ectobase-cell-certificates"
+
 // CellClusterRole creates the cells' shared ClusterRole
 // (centralcell.ClusterRoleRules) and binds it to every ServiceAccount of
 // the cells' namespace (the group system:serviceaccounts:ectobase-cells),
@@ -67,6 +72,12 @@ func CellClusterRole(ctx context.Context, c client.Client) {
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: CellClusterRoleName},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: CellClusterRoleName},
 			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: centralcell.PrincipalGroup}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: cellCertificates}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{certificatesv1.GroupName},
+			Resources: []string{"certificatesigningrequests"}, Verbs: []string{"create", "get", "list", "watch"}}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: cellCertificates},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: cellCertificates},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: computev1alpha1.CellsGroup},
+				{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: computev1alpha1.CellJoinersGroup}}},
 	} {
 		if err := c.Create(ctx, obj); err != nil && !apierrors.IsAlreadyExists(err) {
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())

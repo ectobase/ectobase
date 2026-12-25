@@ -1050,6 +1050,13 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref common.ReferenceCa
 							Format:      "",
 						},
 					},
+					"credentialGeneration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CredentialGeneration is the number in the name of the cell's certificate for central. To raise it takes every certificate issued until then back, at once; the cell has to join again, and keeps its registration. It is never lowered.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 					"failureDomain": {
 						SchemaProps: spec.SchemaProps{
 							Description: "FailureDomain is where the cell runs.",
