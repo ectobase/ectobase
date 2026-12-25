@@ -96,7 +96,19 @@ $ ectobase-sim run host-loss --output=json
 $ ectobase-sim run --attach /tmp/ectobase-sim-1 lifecycle
 ```
 
-It exits with 1 if a scenario failed, and keeps the environment's log then. In a Go test:
+Its exit code says how it ended:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Nothing failed, and nothing was INCONCLUSIVE. |
+| 1 | A scenario failed or a mandatory one did not run, whatever else happened. |
+| 2 | The arguments are wrong. |
+| 3 | Nothing failed, but a scenario was INCONCLUSIVE. **A gate has to count that as "not run", never as green.** |
+| 130 | It was interrupted. |
+
+If it does not end with 0, it copies the environment's log and the report to a new directory and says where: in `$ECTOBASE_SIM_LOGS`, or where the system has its temporary files. The rest of the environment goes, unless you named its directory with `--dir`. The Go tests of the simulator, and those that use `pkg/simtest`, keep the log of a failure the same way.
+
+In a Go test:
 
 ```go
 func TestScenarios(t *testing.T) {
@@ -116,8 +128,24 @@ A `Fixture` makes the network and the volume class that the Machines of a scenar
 | FAIL | It did not. The text says what was expected, what the APIs showed instead, and where to look. |
 | UNSUPPORTED | A provider lacks a capability that the scenario needs. |
 | SKIPPED | The environment is too small, a part that has to fail is not simulated, or the fixture returned `scenarios.ErrUnavailable`. |
+| INCONCLUSIVE | The machine was too slow. What the scenario saw does not count. |
 
 UNSUPPORTED and SKIPPED are no failures by themselves. `Mandatory`, or `--mandatory`, takes names of scenarios and needs, and makes it one if any of them did not run. Use it in CI: a run in which nothing ran is green otherwise. A scenario that did without one of its steps, for example because the machine runtime is not simulated, says so as "left out".
+
+### When the machine is too slow
+
+A host is declared lost after about 10 seconds without a renewal of its Lease. On a machine that is too slow, or whose disk stands still, this happens to a host that nobody cut off. Ectobase then does what it should, and the scenario fails for something that did not happen.
+
+So each scenario runs beside a witness: every 2 seconds a round of the size of a heartbeat, 40 ms of processor time and five writes that have to reach the disk of the environment's directory. It uses none of Ectobase's code. For a host or a cell that was declared lost although no fault explains it, the result depends on the witness:
+
+- The machine let no round of the witness through for as long as the Lease lasts (8 seconds for a host): the scenario is INCONCLUSIVE, whatever else it found. The text names the host or cell and both times.
+- It did: the scenario is a FAIL, even if every step passed. Something in Ectobase held the renewal back.
+
+A failure without such a loss stays a FAIL. Its text says so if the machine was slow. Nothing runs again by itself.
+
+The witness knows the faults that were asked for through the simulator, also those of `ectobase-sim ctl`. If you stop or freeze a process of the environment yourself, the loss counts as unexplained. An API server that is slow while the witness is on time does not make a scenario INCONCLUSIVE either, because Ectobase may be what keeps it busy.
+
+If a gate is INCONCLUSIVE again and again, run fewer things beside it, or put the environments in memory with `TMPDIR=/dev/shm`. etcd takes 130 to 140 MB for central and for each cell. The default stays on the disk: that a disk stands still is a part of real life.
 
 After each scenario everything it made is deleted, and it fails if anything is left:
 

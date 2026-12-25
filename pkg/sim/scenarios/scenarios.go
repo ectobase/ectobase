@@ -112,7 +112,13 @@ const (
 	Unsupported Outcome = "UNSUPPORTED"
 	// Skipped: the environment or the fixture lacks something.
 	Skipped Outcome = "SKIPPED"
+	// Inconclusive: the machine was too slow for the environment. A host or a cell was
+	// declared lost because of that and for no other reason, so nothing that the
+	// scenario saw counts. It is as if it had not run.
+	Inconclusive Outcome = "INCONCLUSIVE"
 )
+
+var outcomes = []Outcome{Pass, Fail, Unsupported, Skipped, Inconclusive}
 
 func (o Outcome) ran() bool { return o == Pass || o == Fail }
 
@@ -168,6 +174,18 @@ func (o Options) Selected() ([]Scenario, error) {
 
 // Check runs s and says how it ended.
 func (s Scenario) Check(ctx context.Context, env *sim.Env, f Fixture) Result {
+	if s.unmet(env) != nil {
+		return s.check(ctx, env, f)
+	}
+	verdict, err := watchLosses(ctx, env)
+	if err != nil {
+		return Result{Scenario: s.Name, Outcome: Fail, Reason: err.Error(), needs: s.Needs}
+	}
+	return verdict(s.check(ctx, env, f))
+}
+
+// check is Check without a look at the losses that no fault explains.
+func (s Scenario) check(ctx context.Context, env *sim.Env, f Fixture) Result {
 	r := Result{Scenario: s.Name, Outcome: Pass, needs: s.Needs}
 	start := time.Now()
 	out := &leftOut{}
@@ -257,7 +275,8 @@ func NewReport(o Options, results []Result) Report {
 				continue
 			}
 			found = true
-			if !r.Outcome.ran() {
+			// One that is INCONCLUSIVE spoils the run by itself.
+			if !r.Outcome.ran() && r.Outcome != Inconclusive {
 				report.Missing = append(report.Missing, fmt.Sprintf("%s is mandatory, and %s is %s: %s", name, r.Scenario, r.Outcome, r.Reason))
 			}
 		}
@@ -279,8 +298,11 @@ func (r Report) Count(o Outcome) int {
 	return n
 }
 
-// OK reports whether nothing failed and nothing mandatory is missing.
-func (r Report) OK() bool { return r.Count(Fail) == 0 && len(r.Missing) == 0 }
+// Failed reports whether something failed or something mandatory is missing.
+func (r Report) Failed() bool { return r.Count(Fail) > 0 || len(r.Missing) > 0 }
+
+// OK reports whether the run did not fail and nothing in it was INCONCLUSIVE.
+func (r Report) OK() bool { return !r.Failed() && r.Count(Inconclusive) == 0 }
 
 // level is what a run proves, for whoever reads only its output.
 const level = "The machine runtimes, networks and storage were simulated. This is system conformance:\nit says nothing about packets, disks, guests or a real fence. See docs/simulator.md."
@@ -288,7 +310,13 @@ const level = "The machine runtimes, networks and storage were simulated. This i
 // Summary is the counts, what is missing, and what the run does not prove.
 func (r Report) Summary() string {
 	b := &strings.Builder{}
-	_, _ = fmt.Fprintf(b, "%d %s, %d %s, %d %s, %d %s\n", r.Count(Pass), Pass, r.Count(Fail), Fail, r.Count(Unsupported), Unsupported, r.Count(Skipped), Skipped)
+	for i, o := range outcomes {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		_, _ = fmt.Fprintf(b, "%d %s", r.Count(o), o)
+	}
+	b.WriteString("\n")
 	for _, m := range r.Missing {
 		_, _ = fmt.Fprintln(b, m)
 	}
@@ -300,7 +328,7 @@ func (r Report) Summary() string {
 func (r Report) MarshalJSON() ([]byte, error) {
 	type fields Report
 	counts := map[Outcome]int{}
-	for _, o := range []Outcome{Pass, Fail, Unsupported, Skipped} {
+	for _, o := range outcomes {
 		counts[o] = r.Count(o)
 	}
 	return json.Marshal(struct {

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/ectobase/ectobase/internal/sim/logs"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/pkg/sim"
 	"github.com/ectobase/ectobase/pkg/sim/scenarios"
@@ -24,7 +25,8 @@ const logLines = 100
 // Start starts an environment for t and stops it when t and its cleanups are
 // done: a cleanup that the test registers later still reaches it. If the
 // start fails, so does t. A failed test logs the end of the environment's
-// log.
+// log, and where all of it is kept: in a new directory in $ECTOBASE_SIM_LOGS, or
+// where the system has its temporary files.
 //
 // Tests that share an environment call sim.Start in their TestMain instead.
 func Start(t testing.TB, o sim.Options) *sim.Env {
@@ -44,12 +46,14 @@ func Start(t testing.TB, o sim.Options) *sim.Env {
 			t.Error(err)
 		}
 	})
+	logs.KeepOfFailed(t, env.Dir())
 	return env
 }
 
 // Run runs the scenarios that o selects in env, each as a subtest of its
 // name. One that is UNSUPPORTED or SKIPPED is a skipped subtest that says
-// why; the test fails if o makes it mandatory. At the end it logs how many
+// why; the test fails if o makes it mandatory. One that is INCONCLUSIVE fails and
+// says so: it counts as not run, and a skipped test would pass for green. At the end it logs how many
 // scenarios ended in which way: go test -v shows it.
 //
 // A failure says what the Kubernetes APIs showed at that moment, and which
@@ -75,6 +79,8 @@ func Run(t *testing.T, env *sim.Env, o scenarios.Options) {
 			switch r.Outcome {
 			case scenarios.Fail:
 				t.Errorf("%s\n%s", s.About, r.Reason)
+			case scenarios.Inconclusive:
+				t.Errorf("%s: %s", r.Outcome, r.Reason)
 			case scenarios.Unsupported, scenarios.Skipped:
 				t.Skipf("%s: %s", r.Outcome, r.Reason)
 			}

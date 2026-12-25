@@ -29,6 +29,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/sim/logs"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -185,11 +186,12 @@ func TestMoves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	logs.KeepOfFailed(t, env.Dir())
 	central, cell := newClient(t, env.Central().Config()), env.Cells()[0]
 
 	t.Run("live", func(t *testing.T) {
@@ -310,6 +312,7 @@ func TestTwoEnvironments(t *testing.T) {
 
 	t.Run("a Machine runs, and its deletion leaves nothing", func(t *testing.T) {
 		for _, env := range envs {
+			logs.KeepOfFailed(t, env.Dir())
 			for _, cell := range env.Cells() {
 				runAndDelete(t, env, cell)
 			}
@@ -318,6 +321,7 @@ func TestTwoEnvironments(t *testing.T) {
 
 	t.Run("the cells' tokens are renewed", func(t *testing.T) {
 		for _, env := range envs {
+			logs.KeepOfFailed(t, env.Dir())
 			central := newClient(t, env.Central().Config())
 			for _, cell := range env.Cells() {
 				principal, err := cell.Principal()
@@ -549,8 +553,8 @@ func TestImports(t *testing.T) {
 		t.Fatal(err)
 	}
 	const internal = "github.com/ectobase/ectobase/internal/"
-	// The protocol with the environment, and what the API types validate with.
-	allowed := []string{internal + "sim/wire", internal + "hostrange"}
+	// The protocol with the environment, its kept logs, and what the API types validate with.
+	allowed := []string{internal + "sim/wire", internal + "sim/logs", internal + "hostrange"}
 	for _, dep := range strings.Fields(string(out)) {
 		if strings.HasPrefix(dep, "github.com/onsi/") || strings.HasPrefix(dep, internal) && !slices.Contains(allowed, dep) {
 			t.Errorf("it imports %s", dep)

@@ -22,6 +22,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
+	"github.com/ectobase/ectobase/internal/sim/logs"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
@@ -93,11 +94,12 @@ func TestLeaks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	logs.KeepOfFailed(t, env.Dir())
 	fails := func(t *testing.T, want []string, steps func(context.Context, *world) error) {
 		t.Helper()
 		r := scenario("leaks", "", steps).Check(t.Context(), env, Fixture{})

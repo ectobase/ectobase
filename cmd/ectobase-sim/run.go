@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/spf13/pflag"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/ectobase/ectobase/internal/sim/logs"
 	"github.com/ectobase/ectobase/pkg/sim"
 	"github.com/ectobase/ectobase/pkg/sim/scenarios"
 )
@@ -52,6 +54,7 @@ func runScenarios(args []string) (code int) {
 		return 0
 	}
 
+	var report *scenarios.Report
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	var e *sim.Env
@@ -67,16 +70,15 @@ func runScenarios(args []string) (code int) {
 		}
 		if options.Dir == "" {
 			// Not the library's temporary directory, which goes with
-			// the environment: a failure points to files in it.
+			// the environment: the log of a failure is still needed.
 			if options.Dir, err = os.MkdirTemp("", "ectobase-sim-"); err != nil {
 				return fail(1, err)
 			}
 			defer func() {
-				if code == 0 {
-					_ = os.RemoveAll(options.Dir)
-				} else {
-					fmt.Fprintln(os.Stderr, "the log is kept in", options.Dir)
+				if code != 0 {
+					keepLogs(options.Dir, report)
 				}
+				_ = os.RemoveAll(options.Dir)
 			}()
 		}
 		fmt.Fprintf(os.Stderr, "starting %d cells with %d hosts each\n", options.Cells, options.HostsPerCell)
@@ -97,7 +99,7 @@ func runScenarios(args []string) (code int) {
 	if *output == "json" {
 		progress = os.Stderr
 	}
-	report, err := scenarios.Run(ctx, e, o, func(r scenarios.Result) {
+	ended, err := scenarios.Run(ctx, e, o, func(r scenarios.Result) {
 		_, _ = fmt.Fprintf(progress, "%-11s  %-22s  %6.1fs\n", r.Outcome, r.Scenario, r.Seconds)
 		if r.Reason != "" {
 			_, _ = fmt.Fprintf(progress, "    %s\n", strings.ReplaceAll(r.Reason, "\n", "\n    "))
@@ -115,6 +117,7 @@ func runScenarios(args []string) (code int) {
 	case err != nil:
 		return fail(2, err)
 	}
+	report = &ended
 	if *output == "json" {
 		out := json.NewEncoder(os.Stdout)
 		out.SetIndent("", "  ")
@@ -124,10 +127,35 @@ func runScenarios(args []string) (code int) {
 	} else {
 		fmt.Printf("\n%s\n", report.Summary())
 	}
-	if !report.OK() {
+	switch {
+	case report.Failed():
 		return 1
+	case !report.OK():
+		return inconclusive
 	}
 	return 0
+}
+
+// inconclusive is the exit code of a run in which nothing failed, but a scenario was
+// INCONCLUSIVE. For a gate it is a run that did not take place.
+const inconclusive = 3
+
+// keepLogs keeps the log of the environment in dir, and the report if there is one. The
+// rest of the environment is of no use once it ended.
+func keepLogs(dir string, report *scenarios.Report) {
+	kept, err := logs.Keep(dir)
+	if err == nil && kept != "" && report != nil {
+		var out []byte
+		if out, err = json.MarshalIndent(report, "", "  "); err == nil {
+			err = os.WriteFile(filepath.Join(kept, "report.json"), out, 0o644)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "keeping the log:", err)
+	}
+	if kept != "" {
+		fmt.Fprintf(os.Stderr, "the environment is gone; its log is kept in %s\n", kept)
+	}
 }
 
 func join(needs []scenarios.Need) string {

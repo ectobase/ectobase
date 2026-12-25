@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -105,6 +106,31 @@ func (h *Host) Runs(ctx context.Context) ([]Run, error) {
 		runs = append(runs, Run{Machine: types.UID(r.Machine), Epoch: r.Epoch})
 	}
 	return runs, nil
+}
+
+// Silence is a time in which a fault kept something from being heard: a host that was
+// killed, paused, rebooted or told to crash, a cell cut off from central, or central
+// itself.
+type Silence struct {
+	// Name is the host's or the cell's; empty for central.
+	Name string
+	From time.Time
+	// Until is zero as long as nobody undid the fault.
+	Until time.Time
+}
+
+// Silences are those since the environment started, whoever asked for the fault. A host
+// or a cell that is declared lost without one was lost for another reason.
+func (e *Env) Silences(ctx context.Context) ([]Silence, error) {
+	answer, err := e.query(ctx, wire.Request{Do: wire.Silences})
+	if err != nil {
+		return nil, err
+	}
+	silences := make([]Silence, 0, len(answer.Silences))
+	for _, s := range answer.Silences {
+		silences = append(silences, Silence(s))
+	}
+	return silences, nil
 }
 
 func (h *Host) ask(ctx context.Context, do string) error {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +39,8 @@ type environment struct {
 	providers map[string]provider
 	// backends are what the simulated providers drive, by provider.
 	backends map[string]backend
+	// silences are in the order in which they began.
+	silences []wire.Silence
 }
 
 // provider is a simulated provider's controller. Its backend stays.
@@ -113,6 +116,10 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 		answer = e.runs(r.Name)
 	case wire.Holdings:
 		answer.Holdings = e.holdings()
+	case wire.Silences:
+		e.mu.Lock()
+		answer.Silences = slices.Clone(e.silences)
+		e.mu.Unlock()
 	default:
 		if err := e.act(ctx, r); err != nil {
 			answer.Error = err.Error()
@@ -151,12 +158,37 @@ func (e *environment) act(ctx context.Context, r wire.Request) error {
 	if err != nil {
 		return err
 	}
+	e.silence(r, true)
 	if err := e.program.Do(f); err != nil {
 		err = fmt.Errorf("%s %s: %w", r.Do, r.Name, err)
 		e.broken(err)
 		return err
 	}
+	e.silence(r, false)
 	return nil
+}
+
+// silence records the silence that r begins, before it takes effect, or the end of the one
+// that it ends, once it has.
+func (e *environment) silence(r wire.Request, before bool) {
+	last := -1
+	for i, s := range e.silences {
+		if s.Name == r.Name && s.Until.IsZero() {
+			last = i
+		}
+	}
+	switch r.Do {
+	case wire.HostKill, wire.HostPause, wire.HostCrashAt, wire.HostReboot, wire.CellCut, wire.CentralStop:
+		if before && last < 0 {
+			e.silences = append(e.silences, wire.Silence{Name: r.Name, From: time.Now()})
+		}
+	}
+	switch r.Do {
+	case wire.HostStart, wire.HostResume, wire.HostReboot, wire.CellJoin, wire.CentralStart:
+		if !before && last >= 0 {
+			e.silences[last].Until = time.Now()
+		}
+	}
 }
 
 // fault is what r asks for, if it can be done.

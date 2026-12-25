@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ectobase/ectobase/internal/sim/logs"
 )
 
 var binary string
@@ -36,11 +38,20 @@ func TestMain(m *testing.M) {
 	}())
 }
 
-// command is ectobase-sim with its own directory for temporary files, tmp.
+// temporary is a directory for the temporary files of a test's commands. If the test fails,
+// their logs are kept.
+func temporary(t *testing.T) string {
+	tmp := t.TempDir()
+	logs.KeepOfFailed(t, tmp)
+	return tmp
+}
+
+// command is ectobase-sim with its own directory for temporary files, tmp, where it also
+// keeps its logs.
 func command(tmp string, args ...string) (cmd *exec.Cmd, stdout, stderr *bytes.Buffer) {
 	stdout, stderr = &bytes.Buffer{}, &bytes.Buffer{}
 	cmd = exec.Command(binary, args...)
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, logs.Dir+"=")
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	return cmd, stdout, stderr
 }
@@ -121,7 +132,7 @@ type report struct {
 // TestRun: a run leaves neither processes nor files, and one in which
 // something mandatory did not run fails and keeps its log.
 func TestRun(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := temporary(t)
 	cmd, stdout, stderr := command(tmp, "run", "--cells=1", "--hosts=1", "--output=json", "placement", "cell-loss")
 	if code := exitCode(t, cmd.Run()); code != 0 {
 		t.Fatalf("it returned %d: %s", code, stderr)
@@ -140,12 +151,13 @@ func TestRun(t *testing.T) {
 	if code := exitCode(t, cmd.Run()); code != 1 {
 		t.Errorf("it returned %d: %s", code, stderr)
 	}
-	if !strings.Contains(stdout.String(), "0 PASS, 0 FAIL, 0 UNSUPPORTED, 1 SKIPPED\ntwo-cells is mandatory") {
+	if !strings.Contains(stdout.String(), "0 PASS, 0 FAIL, 0 UNSUPPORTED, 1 SKIPPED, 0 INCONCLUSIVE\ntwo-cells is mandatory") {
 		t.Errorf("it said %s", stdout)
 	}
 	noProcesses(t, tmp)
-	if logs, err := filepath.Glob(filepath.Join(tmp, "*", "sim.log")); err != nil || len(logs) != 1 || !strings.Contains(stderr.String(), filepath.Dir(logs[0])) {
-		t.Errorf("the logs are %v, and it said %s", logs, stderr)
+	kept, err := filepath.Glob(filepath.Join(tmp, "*", "*"))
+	if err != nil || len(kept) != 2 || filepath.Base(kept[0]) != "report.json" || filepath.Base(kept[1]) != "sim.log" || !strings.Contains(stderr.String(), filepath.Dir(kept[1])) {
+		t.Errorf("it kept %v, and said %s", kept, stderr)
 	}
 }
 
@@ -179,7 +191,7 @@ func startUp(t *testing.T, tmp, dir string) *exec.Cmd {
 // it. Then the environment dies in the middle of another run, which fails
 // at once.
 func TestCtl(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := temporary(t)
 	dir := filepath.Join(tmp, "env")
 	owner := startUp(t, tmp, dir)
 	for _, c := range []struct {
@@ -233,7 +245,7 @@ func TestAKilledRun(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGKILL} {
 		t.Run(signal.String(), func(t *testing.T) {
 			t.Parallel()
-			tmp := t.TempDir()
+			tmp := temporary(t)
 			cmd, _, stderr := command(tmp, "run", "--cells=1", "--hosts=2")
 			cmd.Stdout = nil
 			out, err := cmd.StdoutPipe()

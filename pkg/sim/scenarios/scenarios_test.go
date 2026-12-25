@@ -38,7 +38,7 @@ func TestCheck(t *testing.T) {
 		"a small environment": {ends(errors.New("it ran"), TwoCells), Skipped, "it needs two-cells: the environment has one cell"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := c.scenario.Check(t.Context(), &sim.Env{}, Fixture{})
+			r := c.scenario.check(t.Context(), &sim.Env{}, Fixture{})
 			if r.Outcome != c.want || r.Reason != c.reason {
 				t.Errorf("got %s (%s), want %s (%s)", r.Outcome, r.Reason, c.want, c.reason)
 			}
@@ -82,17 +82,27 @@ func TestReport(t *testing.T) {
 			if want := !c.failed && len(c.missing) == 0; r.OK() != want {
 				t.Errorf("OK is %t", r.OK())
 			}
-			if s := r.Summary(); !strings.HasPrefix(s, fmt.Sprintf("1 PASS, %d FAIL, 1 UNSUPPORTED, 1 SKIPPED\n", r.Count(Fail))) || !strings.Contains(s, strings.Join(c.missing, "\n")) {
+			if s := r.Summary(); !strings.HasPrefix(s, fmt.Sprintf("1 PASS, %d FAIL, 1 UNSUPPORTED, 1 SKIPPED, 0 INCONCLUSIVE\n", r.Count(Fail))) || !strings.Contains(s, strings.Join(c.missing, "\n")) {
 				t.Errorf("the summary is %s", s)
 			}
 		})
 	}
 
+	t.Run("an INCONCLUSIVE one", func(t *testing.T) {
+		all := append(results[:1:1], Result{Scenario: "e", Outcome: Inconclusive})
+		if r := NewReport(Options{Mandatory: []string{"e"}}, all); r.OK() || r.Failed() {
+			t.Errorf("OK is %t, and Failed is %t: %v", r.OK(), r.Failed(), r.Missing)
+		}
+		if r := NewReport(Options{}, append(all, Result{Scenario: "f", Outcome: Fail})); r.OK() || !r.Failed() {
+			t.Errorf("beside a FAIL, OK is %t, and Failed is %t", r.OK(), r.Failed())
+		}
+	})
+
 	b, err := json.Marshal(NewReport(Options{Mandatory: []string{"b"}}, results[1:2]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"ok":false,"counts":{"FAIL":0,"PASS":0,"SKIPPED":1,"UNSUPPORTED":0},"results":[{"scenario":"b","outcome":"SKIPPED","reason":"small","seconds":0}],"missing":["b is mandatory, and b is SKIPPED: small"]}`; string(b) != want {
+	if want := `{"ok":false,"counts":{"FAIL":0,"INCONCLUSIVE":0,"PASS":0,"SKIPPED":1,"UNSUPPORTED":0},"results":[{"scenario":"b","outcome":"SKIPPED","reason":"small","seconds":0}],"missing":["b is mandatory, and b is SKIPPED: small"]}`; string(b) != want {
 		t.Errorf("as JSON: %s", b)
 	}
 }

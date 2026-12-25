@@ -22,6 +22,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/sim/logs"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -35,6 +36,7 @@ func TestFaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = owner.Stop() }()
+	logs.KeepOfFailed(t, dir)
 	env, err := sim.Attach(dir)
 	if err != nil {
 		t.Fatal(err)

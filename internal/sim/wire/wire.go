@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ServeCommand is the hidden command of ectobase-sim that serves a Config.
@@ -95,6 +96,15 @@ type Status struct {
 	Runs []Run `json:",omitempty"`
 	// Holdings answers Holdings.
 	Holdings []Holding `json:",omitempty"`
+	// Silences answers Silences.
+	Silences []Silence `json:",omitempty"`
+}
+
+// Silence is a time in which a fault kept a host, a cell or central from being heard
+// (pkg/sim, Silence).
+type Silence struct {
+	Name        string `json:",omitempty"`
+	From, Until time.Time
 }
 
 // Holding is what a part of a provider keeps (pkg/sim, Holdings).
@@ -188,6 +198,8 @@ const (
 	AttachRequest = "attach"
 	// Holdings is answered with what the simulated providers keep.
 	Holdings = "holdings"
+	// Silences is answered with the silences since the environment started.
+	Silences = "silences"
 
 	HostKill        = "host kill"
 	HostStart       = "host start"
