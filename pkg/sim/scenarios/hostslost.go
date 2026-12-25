@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -60,41 +59,42 @@ var hostsLost = withLoss("hosts-lost",
 	}, FourHosts)
 
 var hostsLostOrder = withLoss("hosts-lost-order",
-	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator has one Machine recovered: the others of its host follow, and no other host is touched. Once the Hosts that do not come back are deleted, the rest is recovered too.",
+	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator reschedules one Machine of a host, first one that central recovers, then one that its cell does: the others of its host follow, without an order, and no other host is touched. Once the Hosts that do not come back are deleted, the rest is recovered too.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.manyLost(ctx)
 		if err != nil {
 			return err
 		}
 		c := l.cell
-		first, rest := l.cut[0], l.cut[1:]
-		order := l.on[first.Name()][0]
-		if err := w.waiting(ctx, l, first); err != nil {
-			return err
-		}
-		if err := w.annotate(ctx, w.central, order, computev1alpha1.AnnotationRecover, strconv.FormatInt(order.Status.Epoch, 10)); err != nil {
-			return err
-		}
-		if err := w.elsewhere(ctx, c, first, l.on[first.Name()]...); err != nil {
-			return fmt.Errorf("an operator had the Machine %s recovered:\n%w", order.Name, err)
-		}
-		for _, h := range rest {
+		for i, h := range l.cut[:2] {
 			if err := w.waiting(ctx, l, h); err != nil {
-				return fmt.Errorf("an operator had the Machine %s of another host recovered:\n%w", order.Name, err)
+				return err
+			}
+			order := l.on[h.Name()][i]
+			if err := w.annotate(ctx, w.central, order, computev1alpha1.AnnotationReschedule, "power cut"); err != nil {
+				return err
+			}
+			if err := w.elsewhere(ctx, c, h, l.on[h.Name()]...); err != nil {
+				return fmt.Errorf("an operator rescheduled the Machine %s:\n%w", order.Name, err)
+			}
+			for _, other := range l.cut[i+1:] {
+				if err := w.waiting(ctx, l, other); err != nil {
+					return fmt.Errorf("an operator rescheduled the Machine %s of another host:\n%w", order.Name, err)
+				}
 			}
 		}
 
-		// All but the last one do not come back.
-		last := len(l.cut) - 1
-		for _, h := range l.cut[:last] {
+		gone, last := l.cut[:2], l.cut[2]
+		for _, h := range gone {
 			if err := c.api.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.Name()}}); err != nil {
 				return err
 			}
+			// The cell knows nothing of its VMs any more, so if it does come back nobody
+			// ends them: it has to boot.
+			w.atTheEnd(h.Reboot)
 		}
-		for _, h := range rest {
-			if err := w.elsewhere(ctx, c, h, l.on[h.Name()]...); err != nil {
-				return fmt.Errorf("the Hosts %s were deleted, and of those left only %s is lost:\n%w", hostNames(l.cut[:last]), l.cut[last].Name(), err)
-			}
+		if err := w.elsewhere(ctx, c, last, l.on[last.Name()]...); err != nil {
+			return fmt.Errorf("the Hosts %s were deleted, and of those left only %s is lost:\n%w", hostNames(gone), last.Name(), err)
 		}
 		return nil
 	}, FourHosts)
@@ -225,7 +225,7 @@ func (w *world) waiting(ctx context.Context, l *lostHosts, h *sim.Host) error {
 			c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
 			if m.Status.Epoch != 1 || c == nil || c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonHostsLost ||
 				!strings.Contains(c.Message, fmt.Sprintf("%d of the cell's %d hosts", len(l.cut), len(l.cell.Hosts()))) ||
-				!strings.Contains(c.Message, "delete their Host objects") || !strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=1") {
+				!strings.Contains(c.Message, "delete their Host objects") || !strings.Contains(c.Message, "a new value of "+computev1alpha1.AnnotationReschedule) {
 				return fmt.Errorf("%s; %s", machineLine(m), condition(m.Status.Conditions, computev1alpha1.ConditionRecovery))
 			}
 			return nil
