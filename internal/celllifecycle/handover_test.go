@@ -270,9 +270,13 @@ func TestWhoHasTheMachine(t *testing.T) {
 // prepared, or the Machine is deleted just as the cell took it over. The guest goes without
 // being told to stop, which it could not do.
 func TestAGuestThatStandsStillJustGoes(t *testing.T) {
-	for _, state := range []runtimev1alpha1.HandoverState{runtimev1alpha1.HandoverReceiving, runtimev1alpha1.HandoverTookOver} {
+	for name, state := range map[string]runtimev1alpha1.HandoverState{
+		"not taken over": runtimev1alpha1.HandoverReceiving, "taken over": runtimev1alpha1.HandoverTookOver, "moved inside its cell": "",
+	} {
 		a := expecting()
-		a.Status.Execution.Handover.State = state
+		if a.Status.Execution.Handover.State = state; state == "" {
+			a.Status.Execution.Handover, a.Spec.Migration, a.Spec.Delegation.From = nil, nil, nil
+		}
 		now := metav1.Now()
 		a.DeletionTimestamp = &now
 		x := withGuest()
@@ -285,7 +289,7 @@ func TestAGuestThatStandsStillJustGoes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got.DeletionTimestamp.IsZero() || got.Spec.Power == runtimev1alpha1.PowerOff {
-			t.Errorf("%s: deleted at %v, power %q: want it to go at once", state, got.DeletionTimestamp, got.Spec.Power)
+			t.Errorf("%s: deleted at %v, power %q: want it to go at once", name, got.DeletionTimestamp, got.Spec.Power)
 		}
 	}
 }
