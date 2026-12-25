@@ -28,23 +28,25 @@ type stops struct {
 	on   map[string]runtimev1alpha1.MachineInstance
 }
 
-// watchStops watches the instances of api, central's or a cell's.
-func (w *world) watchStops(ctx context.Context, api client.WithWatch) (*stops, error) {
+// watchStops watches the instances of apis, central's or that of cells.
+func (w *world) watchStops(ctx context.Context, apis ...client.WithWatch) (*stops, error) {
 	s := &stops{runs: map[string]bool{}, off: map[string]string{}, next: map[string][]string{}, on: map[string]runtimev1alpha1.MachineInstance{}}
 	ctx, cancel := context.WithCancel(ctx)
 	w.atTheEnd(func(context.Context) error { cancel(); return nil })
-	events, err := api.Watch(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(w.ns))
-	if err != nil {
-		return nil, err
-	}
-	go func() {
-		defer events.Stop()
-		for e := range events.ResultChan() {
-			if i, ok := e.Object.(*runtimev1alpha1.MachineInstance); ok {
-				s.see(e.Type, i)
-			}
+	for _, api := range apis {
+		events, err := api.Watch(ctx, &runtimev1alpha1.MachineInstanceList{}, client.InNamespace(w.ns))
+		if err != nil {
+			return nil, err
 		}
-	}()
+		go func() {
+			defer events.Stop()
+			for e := range events.ResultChan() {
+				if i, ok := e.Object.(*runtimev1alpha1.MachineInstance); ok {
+					s.see(e.Type, i)
+				}
+			}
+		}()
+	}
 	return s, nil
 }
 
