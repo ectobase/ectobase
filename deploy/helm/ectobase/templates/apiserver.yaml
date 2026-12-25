@@ -95,6 +95,7 @@ spec:
             {{- end }}
             {{- if $cell }}
             - --client-ca-file=/etc/ectobase/tls/ca.crt
+            - --provider-client-ca-file=/etc/ectobase/central-trust/provider-ca.crt
             {{- with .Values.cell.hostLabelKeys }}
             - --host-label-keys={{ join "," . }}
             {{- end }}
@@ -129,6 +130,11 @@ spec:
             - name: tls
               mountPath: /etc/ectobase/tls
               readOnly: true
+            {{- if $cell }}
+            - name: central-trust
+              mountPath: /etc/ectobase/central-trust
+              readOnly: true
+            {{- end }}
             {{- if $etcdClient }}
             - name: etcd
               mountPath: /etc/ectobase/etcd
@@ -138,6 +144,11 @@ spec:
         - name: tls
           {{- if $cell }}
           {{- include "ectobase.cellCertificate" (list . $tlsSecret) | nindent 10 }}
+        # Empty until the cell has joined central: then its broker fills it.
+        - name: central-trust
+          configMap:
+            name: ectobase-central-trust
+            optional: true
           {{- else }}
           secret:
             secretName: {{ $tlsSecret }}

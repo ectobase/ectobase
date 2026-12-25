@@ -55,6 +55,9 @@ type Options struct {
 	// against it. The file is watched: a rotated bundle applies without a
 	// restart.
 	ClientCAFile string
+	// ProviderClientCAFile is the bundle of the providers' CA, which vouches for
+	// providers only. It may be missing until the cell has joined central.
+	ProviderClientCAFile string
 	// HostLabelKeys are the labels, besides the migration labels, a host may
 	// set on its Host.
 	HostLabelKeys []string
@@ -79,6 +82,7 @@ type Options struct {
 // AddFlags adds o's flags.
 func (o *Options) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.ClientCAFile, "client-ca-file", "", "The cell CA's certificate bundle (PEM): every client certificate is verified against it (required in cell mode).")
+	fs.StringVar(&o.ProviderClientCAFile, "provider-client-ca-file", "", "The providers' CA bundle (PEM): the certificates of providers, and of nobody else, are verified against it. The file may come later; until then, and without this flag, no provider gets in.")
 	fs.StringSliceVar(&o.HostLabelKeys, "host-label-keys", nil, "Label keys a host may set on its Host, besides the migration labels.")
 	fs.StringVar(&o.HostLeaseNamespace, "host-lease-namespace", runtimev1alpha1.DefaultHostLeaseNamespace, "Namespace of the hosts' Leases; a host renews only its own Lease there.")
 	fs.DurationVar(&o.HostLeaseDurationMin, "host-lease-duration-min", 20*time.Second, "Shortest duration a host may give its Lease.")
@@ -139,7 +143,14 @@ func (o *Options) standalone() apiserver.Standalone {
 			if err := c.Authentication.ApplyClientCert(ca, c.SecureServing); err != nil {
 				return nil, err
 			}
-			return authn.New(ca, o.boundary.Revoked), nil
+			if o.ProviderClientCAFile == "" {
+				return authn.New(ca, nil, o.boundary.Revoked), nil
+			}
+			providers := authn.NewLaterCA("provider-client-ca", o.ProviderClientCAFile)
+			if err := c.Authentication.ApplyClientCert(providers, c.SecureServing); err != nil {
+				return nil, err
+			}
+			return authn.New(ca, providers, o.boundary.Revoked), nil
 		},
 		Authorization: func(c *genericapiserver.RecommendedConfig) (authorizer.Authorizer, authorizer.RuleResolver, error) {
 			// /readyz waits for the revocation watch (spec §3.5), which

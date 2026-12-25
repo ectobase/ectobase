@@ -119,7 +119,8 @@ func (ca *CA) ControllerManager() (certPEM, keyPEM []byte, err error) {
 // Provider issues the certificate of a provider that serves the cell's own
 // executions, CN system:provider:<enforcer> in ectobase:cell-providers.
 // enforcer is the provider's name on a Fence: volumepool/<pool>, or the network
-// plugin's name.
+// plugin's name. The cell takes it from the providers' CA only, never from its
+// own.
 func (ca *CA) Provider(enforcer string) (certPEM, keyPEM []byte, err error) {
 	p, err := policy.ParseProvider(enforcer)
 	if err != nil {

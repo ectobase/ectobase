@@ -5,6 +5,7 @@ package testenv
 
 import (
 	"net"
+	"sync"
 
 	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/cellpki"
@@ -15,6 +16,9 @@ type CA struct{ *cellpki.CA }
 
 // NewCA returns a new CA named name; it panics on a crypto failure.
 func NewCA(name string) *CA { return &CA{must(cellpki.NewCA(name, fake.CertificateLifetime))} }
+
+// ProviderCA is the CA of the providers, one for all cells, as central's is.
+var ProviderCA = sync.OnceValue(func() *CA { return NewCA("provider-ca") })
 
 // Renewed is ca with a new certificate for the same key.
 func (ca *CA) Renewed() *CA { return &CA{must(ca.CA.Renewed(2 * fake.CertificateLifetime))} }

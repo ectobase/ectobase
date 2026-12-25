@@ -19,35 +19,35 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
-// ProviderCells is what a provider's chart gives it to find its cells: the ConfigMap of
-// the cells it knows, and the volume it is mounted as. Every process of the provider
-// (Open) has them.
+// ProviderCells is what a provider's chart gives it to find its cells: its certificate for
+// all of them, the ConfigMap of the cells it knows, and the volume that is mounted as. Every
+// process of the provider (Open) has them.
 type ProviderCells struct {
-	config   providercell.Config
-	enforcer string
-	central  client.Client
+	config  providercell.Config
+	central client.Client
 	// volume is held from the read of the ConfigMap to its mount: an older content must not
 	// replace the one of Know.
 	volume sync.Mutex
-
-	mu    sync.Mutex
-	cells map[string]*Cell
 }
 
 // NewProviderCells makes those of the provider enforcer, whose ConfigMap is in the
 // providers' namespace, for the suite or the spec that calls it. central is an
 // administrator's.
 func NewProviderCells(ctx context.Context, central client.Client, name, enforcer string) *ProviderCells {
-	dir, err := os.MkdirTemp("", "known-cells-")
+	dir, err := os.MkdirTemp("", "provider-cells-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	certificate, known := filepath.Join(dir, "certificate"), filepath.Join(dir, "known")
+	crt, private := ProviderCA().ClientCert(policy.ProviderPrefix+enforcer, policy.GroupCellProviders)
+	WriteSecret(certificate, map[string][]byte{"tls.crt": crt, "tls.key": private})
+	gomega.Expect(os.Mkdir(known, 0o700)).To(gomega.Succeed())
 	key := types.NamespacedName{Namespace: runtimev1alpha1.ProviderNamespace, Name: name + "-known-cells"}
 	gomega.Expect(central.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}})).To(gomega.Succeed())
-	p := &ProviderCells{enforcer: enforcer, central: central, cells: map[string]*Cell{}}
-	p.config = providercell.Config{CertificateDir: dir, KnownCells: dir, ConfigMap: key, Wrap: p.connect}
+	p := &ProviderCells{central: central, config: providercell.Config{CertificateDir: certificate, KnownCells: known, ConfigMap: key}}
 
 	// The kubelet: it brings the volume up to date while Kubernetes answers.
 	run, cancel := context.WithCancel(context.Background())
@@ -97,33 +97,13 @@ func (p *ProviderCells) Know(ctx context.Context, cells ...providercell.Cell) {
 	p.mount(content)
 }
 
-// Reach gives the provider its certificate for cell name, whose API is env. The provider
-// tries again and again to connect to a cell without one.
-func (p *ProviderCells) Reach(name string, env *Cell) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.cells[name] = env
-}
-
-func (p *ProviderCells) connect(name string, cfg *rest.Config) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if env := p.cells[name]; env != nil {
-		id := env.ProviderConfig(p.enforcer)
-		cfg.CertFile, cfg.KeyFile, cfg.CertData, cfg.KeyData = "", "", id.CertData, id.KeyData
-	}
-}
-
 // Open returns the cells for a new process of the provider.
 func (p *ProviderCells) Open() *providercell.Cells { return providercell.New(p.config) }
 
 // Via is Open for a process that reaches the cells by a way of its own.
 func (p *ProviderCells) Via(way func(cell string, cfg *rest.Config)) *providercell.Cells {
 	c := p.config
-	c.Wrap = func(cell string, cfg *rest.Config) {
-		p.connect(cell, cfg)
-		way(cell, cfg)
-	}
+	c.Wrap = way
 	return providercell.New(c)
 }
 

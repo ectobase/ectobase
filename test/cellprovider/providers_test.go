@@ -65,7 +65,8 @@ type link struct {
 }
 
 // cells are how the provider enforcer finds its cells: it knows the sites of links from the
-// start, by their way, and has no certificate for another one that central knows.
+// start, by their way. It has one certificate for all of them, and takes none to another one
+// that central knows, which is another spec's.
 func cells(enforcer string, links []link) *providercell.Cells {
 	GinkgoHelper()
 	p := testenv.NewProviderCells(ctx, central, "suite-"+short(), enforcer)
@@ -73,12 +74,14 @@ func cells(enforcer string, links []link) *providercell.Cells {
 	via := map[string]*proxy{}
 	for _, l := range links {
 		known = append(known, l.known())
-		p.Reach(l.name, l.env)
 		via[l.name] = l.via
 	}
 	p.Know(ctx, known...)
 	return p.Via(func(cell string, cfg *rest.Config) {
-		if way := via[cell]; way != nil {
+		switch way, ours := via[cell]; {
+		case !ours:
+			cfg.CertFile, cfg.KeyFile = "", ""
+		case way != nil:
 			cfg.Host = way.config(cfg).Host
 		}
 	})

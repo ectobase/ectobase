@@ -2,18 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package authn is the cell-apiserver's authentication: client certificates of
-// the cell's CA with a well-formed cell identity, and anonymous requests on
-// the health paths only (cell-apiserver spec §3.5, §4.1).
+// the cell's CA with a well-formed cell identity, those of the providers' CA for
+// providers and nobody else, and anonymous requests on the health paths only
+// (cell-apiserver spec §3.5, §4.1).
 package authn
 
 import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/netip"
+	"slices"
 
 	apiserverapis "k8s.io/apiserver/pkg/apis/apiserver"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
@@ -39,17 +42,24 @@ import (
 // design §4.20) is refused at once. That is the fast path: every request
 // is checked again at its own freshness (the boundary, admission). A nil
 // revoked retires none.
-func New(ca dynamiccertificates.CAContentProvider, revoked func(fingerprint string) bool) authenticator.Request {
+//
+// providerCA is the CA of the providers of every cell. It vouches for
+// policy.GroupCellProviders only, and ca for everything else: neither can
+// make an identity of the other. nil, or one without content yet: no provider
+// gets in.
+func New(ca, providerCA dynamiccertificates.CAContentProvider, revoked func(fingerprint string) bool) authenticator.Request {
 	paths := policy.HealthPaths()
 	conds := make([]apiserverapis.AnonymousAuthCondition, 0, len(paths))
 	for _, p := range paths {
 		conds = append(conds, apiserverapis.AnonymousAuthCondition{Path: p})
 	}
-	certs := x509request.NewDynamic(ca.VerifyOptions, withIPSANs)
-	return union.New(
-		group.NewAuthenticatedGroupAdder(validated{Request: certs, revoked: revoked}),
-		anonymous.NewAuthenticator(conds),
-	)
+	own := validated{Request: x509request.NewDynamic(ca.VerifyOptions, withIPSANs), revoked: revoked}
+	all := []authenticator.Request{group.NewAuthenticatedGroupAdder(own)}
+	if providerCA != nil {
+		providers := validated{Request: x509request.NewDynamic(providerCA.VerifyOptions, withIPSANs), provider: true, own: ca.VerifyOptions}
+		all = append(all, group.NewAuthenticatedGroupAdder(providers))
+	}
+	return union.New(append(all, anonymous.NewAuthenticator(conds))...)
 }
 
 // validated rejects a verified certificate whose identity the cell must not
@@ -58,6 +68,11 @@ func New(ca dynamiccertificates.CAContentProvider, revoked func(fingerprint stri
 type validated struct {
 	authenticator.Request
 	revoked func(fingerprint string) bool
+	// provider: the certificates are of the providers' CA. They must not
+	// verify against own, the cell's: with one CA for both, whoever issues for
+	// this cell could make a provider of every cell.
+	provider bool
+	own      x509request.VerifyOptionFunc
 }
 
 func (v validated) AuthenticateRequest(req *http.Request) (*authenticator.Response, bool, error) {
@@ -67,6 +82,18 @@ func (v validated) AuthenticateRequest(req *http.Request) (*authenticator.Respon
 	}
 	if err := policy.ValidateIdentity(resp.User.GetName(), resp.User.GetGroups()); err != nil {
 		return nil, false, err
+	}
+	switch is := slices.Contains(resp.User.GetGroups(), policy.GroupCellProviders); {
+	case is && !v.provider:
+		return nil, false, fmt.Errorf("the providers' CA vouches for %s, not the cell's", policy.GroupCellProviders)
+	case !is && v.provider:
+		return nil, false, fmt.Errorf("the providers' CA vouches for %s only", policy.GroupCellProviders)
+	case v.provider:
+		if opts, ok := v.own(); ok {
+			if _, err := req.TLS.PeerCertificates[0].Verify(opts); err == nil {
+				return nil, false, errors.New("the providers' CA is the cell's own")
+			}
+		}
 	}
 	if _, hv := policy.Hypervisor(resp.User); hv && v.revoked != nil {
 		for _, fp := range resp.User.GetExtra()[policy.ExtraCredentialFingerprint] {

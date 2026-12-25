@@ -154,12 +154,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	volumeConn, networkConn := fake.Serve(GinkgoT(), volumes.Register), fake.Serve(GinkgoT(), network.Register)
 	rawVolumes, rawNetwork = volumeruntimev1alpha1.NewVolumeRuntimeClient(volumeConn), networkruntimev1alpha1.NewNetworkRuntimeClient(networkConn)
 	testenv.PublishEndpoint(ctx, central, cellName, cell.Host, cell.CA.PEM)
-	finds := func(name, enforcer string) *testenv.ProviderCells {
-		p := testenv.NewProviderCells(ctx, central, name, enforcer)
-		p.Reach(cellName, cell)
-		return p
-	}
-	storageCells, networkCells := finds(pool, runtimev1alpha1.VolumePoolEnforcer(pool)), finds(plugin, plugin)
+	storageCells := testenv.NewProviderCells(ctx, central, pool, runtimev1alpha1.VolumePoolEnforcer(pool))
+	networkCells := testenv.NewProviderCells(ctx, central, plugin, plugin)
 	storageProvider = &provider{make: func() (func(context.Context) error, error) {
 		p, err := volumeprovider.New(volumeprovider.Options{Pool: pool, Provisioner: provisioner, Capacity: resource.MustParse("1Ti"), Config: storageIdentity,
 			VolumeRuntime: calls.over(volumeConn), ResyncInterval: time.Second, CallTimeout: 5 * time.Second,

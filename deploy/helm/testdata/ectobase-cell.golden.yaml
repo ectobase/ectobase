@@ -283,6 +283,7 @@ spec:
             - --etcd-certfile=/etc/ectobase/etcd/tls.crt
             - --etcd-keyfile=/etc/ectobase/etcd/tls.key
             - --client-ca-file=/etc/ectobase/tls/ca.crt
+            - --provider-client-ca-file=/etc/ectobase/central-trust/provider-ca.crt
             - --host-lease-duration-min=20s
             - --host-lease-duration-max=60s
           ports:
@@ -314,6 +315,9 @@ spec:
             - name: tls
               mountPath: /etc/ectobase/tls
               readOnly: true
+            - name: central-trust
+              mountPath: /etc/ectobase/central-trust
+              readOnly: true
             - name: etcd
               mountPath: /etc/ectobase/etcd
               readOnly: true
@@ -322,6 +326,11 @@ spec:
           secret:
             secretName: ectobase-cell-tls
             defaultMode: 0440
+        # The broker makes it once the cell has joined central.
+        - name: central-trust
+          configMap:
+            name: ectobase-central-trust
+            optional: true
         - name: etcd
           secret:
             secretName: ectobase-etcd-client-tls

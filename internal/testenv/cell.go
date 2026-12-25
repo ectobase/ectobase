@@ -35,6 +35,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellfaults"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
+	"github.com/ectobase/ectobase/internal/trust"
 )
 
 // Cell is ectobase-apiserver --mode=cell on an etcd of its own: no
@@ -49,13 +50,14 @@ type Cell struct {
 	// EtcdURL is the URL of the cell's etcd, which its replicas share.
 	EtcdURL string
 
-	dir     string
-	tlsDir  string   // the mounted Secret with the certificates, which replicas share
-	base    []string // the flags every replica of the cell shares
-	args    []string // without --secure-port
-	port    int
-	session *gexec.Session
-	cfg     cellConfig
+	dir      string
+	tlsDir   string   // the mounted Secret with the certificates, which replicas share
+	trustDir string   // the mounted ConfigMap with central's CAs, which they share too
+	base     []string // the flags every replica of the cell shares
+	args     []string // without --secure-port
+	port     int
+	session  *gexec.Session
+	cfg      cellConfig
 	// replicas are the other cell-apiservers StartCell started
 	// (WithAPIServerReplicas).
 	replicas []*Cell
@@ -85,6 +87,8 @@ type cellConfig struct {
 	waitReady bool
 	// bare: no CellConfiguration is created (WithoutCellConfiguration).
 	bare bool
+	// notJoined: the cell has no providers' CA yet (NotJoined).
+	notJoined bool
 	// replicas is how many cell-apiservers StartCell starts on the etcd
 	// (WithAPIServerReplicas); 0 means 1.
 	replicas int
@@ -110,6 +114,10 @@ func NotWaitingForReady() CellOption { return func(c *cellConfig) { c.waitReady 
 // WithoutCellConfiguration makes StartCell create no CellConfiguration, so
 // a spec sees the cell before its installer configured it.
 func WithoutCellConfiguration() CellOption { return func(c *cellConfig) { c.bare = true } }
+
+// NotJoined starts the cell before it has the providers' CA from central
+// (WriteProviderCA).
+func NotJoined() CellOption { return func(c *cellConfig) { c.notJoined = true } }
 
 var cellFaultsBinary = sync.OnceValues(func() (string, error) {
 	return gexec.Build("github.com/ectobase/ectobase/cmd/ectobase-apiserver", "-tags=cellfaults")
@@ -138,14 +146,19 @@ func StartCell(opts ...CellOption) *Cell {
 	crt, key := ca.ServingCert()
 	tlsDir := filepath.Join(dir, "tls")
 	WriteSecret(tlsDir, map[string][]byte{"tls.crt": crt, "tls.key": key, "ca.crt": ca.PEM})
+	trustDir := filepath.Join(dir, "trust")
+	if !cfg.notJoined {
+		WriteSecret(trustDir, map[string][]byte{trust.KeyProviderCA: ProviderCA().PEM})
+	}
 
-	c := &Cell{CA: ca, dir: dir, tlsDir: tlsDir, EtcdURL: etcd.URL.String(), base: []string{
+	c := &Cell{CA: ca, dir: dir, tlsDir: tlsDir, trustDir: trustDir, EtcdURL: etcd.URL.String(), base: []string{
 		"--mode=cell",
 		"--etcd-servers=" + etcd.URL.String(),
 		"--bind-address=127.0.0.1",
 		"--tls-cert-file=" + filepath.Join(tlsDir, "tls.crt"),
 		"--tls-private-key-file=" + filepath.Join(tlsDir, "tls.key"),
 		"--client-ca-file=" + filepath.Join(tlsDir, "ca.crt"),
+		"--provider-client-ca-file=" + filepath.Join(trustDir, trust.KeyProviderCA),
 		// The cell suites' computelets renew 4–8 s Leases and set zone.
 		"--host-label-keys=zone",
 		"--host-lease-duration-min=1s",
@@ -180,7 +193,7 @@ func (c *Cell) StartReplica(opts ...CellOption) *Cell {
 	}
 	dir, err := os.MkdirTemp(c.dir, "replica-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	r := &Cell{CA: c.CA, dir: dir, tlsDir: c.tlsDir, EtcdURL: c.EtcdURL, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
+	r := &Cell{CA: c.CA, dir: dir, tlsDir: c.tlsDir, trustDir: c.trustDir, EtcdURL: c.EtcdURL, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
 	r.launch()
 	register(r)
 	return r
@@ -286,6 +299,12 @@ func (c *Cell) WriteClientCA(bundle []byte) {
 	WriteSecret(c.tlsDir, map[string][]byte{"ca.crt": bundle})
 }
 
+// WriteProviderCA gives the cell the providers' CA, as its broker does once the
+// cell has joined central; the server picks it up without a restart.
+func (c *Cell) WriteProviderCA(bundle []byte) {
+	WriteSecret(c.trustDir, map[string][]byte{trust.KeyProviderCA: bundle})
+}
+
 // WriteServingCert replaces the cell-apiserver's serving certificate and its
 // key; the server picks them up without a restart.
 func (c *Cell) WriteServingCert(crt, key []byte) {
@@ -325,7 +344,12 @@ func WriteSecret(dir string, files map[string][]byte) {
 // Config is a client config with a certificate for user cn in groups,
 // issued by the cell's CA.
 func (c *Cell) Config(cn string, groups ...string) *rest.Config {
-	crt, key := c.CA.ClientCert(cn, groups...)
+	return c.ConfigOf(c.CA, cn, groups...)
+}
+
+// ConfigOf is Config with a certificate that ca issued.
+func (c *Cell) ConfigOf(ca *CA, cn string, groups ...string) *rest.Config {
+	crt, key := ca.ClientCert(cn, groups...)
 	return &rest.Config{Host: c.Host, TLSClientConfig: rest.TLSClientConfig{CAData: c.CA.PEM, CertData: crt, KeyData: key}}
 }
 
@@ -448,7 +472,7 @@ func (c *Cell) ControllerManagerConfig() *rest.Config {
 // or a network plugin's name): system:provider:<enforcer> in
 // ectobase:cell-providers.
 func (c *Cell) ProviderConfig(enforcer string) *rest.Config {
-	return c.Config(policy.ProviderPrefix+enforcer, policy.GroupCellProviders)
+	return c.ConfigOf(ProviderCA(), policy.ProviderPrefix+enforcer, policy.GroupCellProviders)
 }
 
 // HostConfig is host's computelet identity: system:hypervisor:<host> in

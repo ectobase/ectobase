@@ -562,21 +562,24 @@ func withoutChildren(ctx context.Context, d *delegated, x *runtimev1alpha1.Machi
 
 var _ = Describe("a provider's identity in a cell (M5 contracts, sections 5 to 7)", func() {
 	It("rejects a certificate that is not exactly a provider's", func() {
-		for name, cfg := range map[string]*rest.Config{
-			"the CN without the group":      cell.Config(policy.ProviderPrefix + evpn),
-			"the CN with an admin's group":  cell.Config(policy.ProviderPrefix+evpn, policy.GroupCellAdmins),
-			"the group without the CN":      cell.Config("evpn", policy.GroupCellProviders),
-			"an enforcer that is no name":   cell.Config(policy.ProviderPrefix+"Not A Name", policy.GroupCellProviders),
-			"a pool that is no name":        cell.Config(policy.ProviderPrefix+"volumepool/", policy.GroupCellProviders),
-			"a provider and a controller":   cell.Config(policy.ProviderPrefix+evpn, policy.GroupCellProviders, policy.GroupCellControllerManager),
-			"a host's CN with this group":   cell.Config(policy.HypervisorPrefix+"a", policy.GroupCellProviders),
-			"a controller's CN, this group": cell.Config(policy.GroupCellBroker, policy.GroupCellProviders),
-			"a provider and a cell admin":   cell.Config(policy.ProviderPrefix+evpn, policy.GroupCellProviders, policy.GroupCellAdmins),
-			"a provider and a host at once": cell.Config(policy.ProviderPrefix+evpn, policy.GroupCellProviders, policy.GroupHypervisors),
-		} {
-			code, err := testenv.HTTPStatus(cfg, http.MethodGet, "/apis")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(code).To(Equal(http.StatusUnauthorized), name)
+		for _, ca := range []*testenv.CA{cell.CA, testenv.ProviderCA()} {
+			config := func(cn string, groups ...string) *rest.Config { return cell.ConfigOf(ca, cn, groups...) }
+			for name, cfg := range map[string]*rest.Config{
+				"the CN without the group":      config(policy.ProviderPrefix + evpn),
+				"the CN with an admin's group":  config(policy.ProviderPrefix+evpn, policy.GroupCellAdmins),
+				"the group without the CN":      config("evpn", policy.GroupCellProviders),
+				"an enforcer that is no name":   config(policy.ProviderPrefix+"Not A Name", policy.GroupCellProviders),
+				"a pool that is no name":        config(policy.ProviderPrefix+"volumepool/", policy.GroupCellProviders),
+				"a provider and a controller":   config(policy.ProviderPrefix+evpn, policy.GroupCellProviders, policy.GroupCellControllerManager),
+				"a host's CN with this group":   config(policy.HypervisorPrefix+"a", policy.GroupCellProviders),
+				"a controller's CN, this group": config(policy.GroupCellBroker, policy.GroupCellProviders),
+				"a provider and a cell admin":   config(policy.ProviderPrefix+evpn, policy.GroupCellProviders, policy.GroupCellAdmins),
+				"a provider and a host at once": config(policy.ProviderPrefix+evpn, policy.GroupCellProviders, policy.GroupHypervisors),
+			} {
+				code, err := testenv.HTTPStatus(cfg, http.MethodGet, "/apis")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(code).To(Equal(http.StatusUnauthorized), name)
+			}
 		}
 		code, err := testenv.HTTPStatus(cell.ProviderConfig(evpn), http.MethodGet, "/apis")
 		Expect(err).NotTo(HaveOccurred())

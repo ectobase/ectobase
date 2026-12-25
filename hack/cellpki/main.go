@@ -5,17 +5,15 @@
 // spec §5): ca.crt, serving.{crt,key}, broker.{crt,key}, scheduler.{crt,key},
 // controller-manager.{crt,key} (the three controller identities, CN = O),
 // admin.{crt,key}, hypervisor-<host>.{crt,key} and
-// volumeplugin-<host>.{crt,key} per --host,
-// provider-<enforcer>.{crt,key,kubeconfig} per --provider (its "/" a "-"), and
-// admin.kubeconfig for --server. A provider's kubeconfig names its files as
-// they are in its Secret (docs/deployment.md): ca.crt, tls.crt and tls.key,
-// beside it.
+// volumeplugin-<host>.{crt,key} per --host, and admin.kubeconfig for --server.
+// A provider's certificate is not the cell's to issue: it is of the providers'
+// CA, in central.
 // A --host names its storage addresses after "=", which its certificate
 // carries as IP SANs: the only addresses the cell lets the host report
 // (spec §4.2). It is the kind smoke test's installer; production installers
 // issue their own, with the same rules (internal/cellpki).
 //
-//	go run ./hack/cellpki --out DIR --server https://IP:30443 --san IP --san NAME --host HOST[=IP,IP...] [--host ...] [--provider volumepool/POOL|PLUGIN ...]
+//	go run ./hack/cellpki --out DIR --server https://IP:30443 --san IP --san NAME --host HOST[=IP,IP...] [--host ...]
 package main
 
 import (
@@ -77,11 +75,6 @@ func run(args []string) error {
 		hosts = append(hosts, h)
 		return nil
 	})
-	var providers []string
-	fs.Func("provider", "A provider that serves the cell's own executions, by its name on a Fence: volumepool/POOL or a network plugin's name; repeat it.", func(s string) error {
-		providers = append(providers, s)
-		return nil
-	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -131,32 +124,16 @@ func run(args []string) error {
 			return err
 		}
 	}
-	kubeconfig := func(file, user string, cluster clientcmdapi.Cluster, auth clientcmdapi.AuthInfo) error {
-		cluster.Server = *server
-		b, err := clientcmd.Write(clientcmdapi.Config{
-			Clusters:       map[string]*clientcmdapi.Cluster{"cell": &cluster},
-			AuthInfos:      map[string]*clientcmdapi.AuthInfo{user: &auth},
-			Contexts:       map[string]*clientcmdapi.Context{"cell": {Cluster: "cell", AuthInfo: user}},
-			CurrentContext: "cell",
-		})
-		files[file+".kubeconfig"] = b
+	kubeconfig, err := clientcmd.Write(clientcmdapi.Config{
+		Clusters:       map[string]*clientcmdapi.Cluster{"cell": {Server: *server, CertificateAuthorityData: ca.PEM}},
+		AuthInfos:      map[string]*clientcmdapi.AuthInfo{"cell-admin": {ClientCertificateData: adminCrt, ClientKeyData: adminKey}},
+		Contexts:       map[string]*clientcmdapi.Context{"cell": {Cluster: "cell", AuthInfo: "cell-admin"}},
+		CurrentContext: "cell",
+	})
+	if err != nil {
 		return err
 	}
-	for _, p := range providers {
-		crt, key, err := ca.Provider(p)
-		name := "provider-" + strings.ReplaceAll(p, "/", "-")
-		if err := add(name, crt, key, err); err != nil {
-			return err
-		}
-		if err := kubeconfig(name, "provider", clientcmdapi.Cluster{CertificateAuthority: "ca.crt"},
-			clientcmdapi.AuthInfo{ClientCertificate: "tls.crt", ClientKey: "tls.key"}); err != nil {
-			return err
-		}
-	}
-	if err := kubeconfig("admin", "cell-admin", clientcmdapi.Cluster{CertificateAuthorityData: ca.PEM},
-		clientcmdapi.AuthInfo{ClientCertificateData: adminCrt, ClientKeyData: adminKey}); err != nil {
-		return err
-	}
+	files["admin.kubeconfig"] = kubeconfig
 
 	if err := os.MkdirAll(*out, 0o700); err != nil {
 		return err

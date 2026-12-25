@@ -41,7 +41,7 @@ func TestNew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(provider, nil)
+	a := New(provider, nil, nil)
 
 	crt, _ := ca.ClientCert("ectobase:cell-broker", "ectobase:cell-broker")
 	resp, ok, err := a.AuthenticateRequest(request(t, "/apis", crt))
@@ -106,7 +106,7 @@ func TestNewIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(provider, nil)
+	a := New(provider, nil, nil)
 
 	for _, id := range []struct{ cn, o string }{{"op", user.SystemPrivilegedGroup}, {user.APIServerUser, "ectobase:cell-admins"}} {
 		crt, _ := ca.ClientCert(id.cn, id.o)
@@ -135,7 +135,7 @@ func TestNewHealthPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(provider, nil)
+	a := New(provider, nil, nil)
 	for _, tc := range []struct {
 		method, target string
 		anonymous      bool
@@ -163,7 +163,7 @@ func TestNewCarriesIPSANs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(provider, nil)
+	a := New(provider, nil, nil)
 	crt, _, err := ca.Hypervisor("host-1", net.ParseIP("10.0.0.1"), net.ParseIP("fd00:10:0:0::1"))
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func TestNewCarriesTheFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	fp := Fingerprint(parse(t, old))
-	a := New(provider, func(f string) bool { return f == fp })
+	a := New(provider, nil, func(f string) bool { return f == fp })
 	if _, ok, _ := a.AuthenticateRequest(request(t, "/apis", old)); ok {
 		t.Error("a retired certificate authenticated")
 	}

@@ -70,8 +70,6 @@ type builder struct {
 	// signing has the CAs of the cells, whose hosts tell the storage backend that
 	// they let go of a volume.
 	signing *fake.CellCAs
-	// finds is how each simulated provider finds its cells.
-	finds []*testenv.ProviderCells
 }
 
 type simulatedCell struct {
@@ -147,9 +145,7 @@ func (b *builder) addCell(ctx context.Context) wire.Cell {
 // central is away.
 func (b *builder) findCells(ctx context.Context) {
 	find := func(name, enforcer string) *testenv.ProviderCells {
-		p := testenv.NewProviderCells(ctx, b.central, name, enforcer)
-		b.finds = append(b.finds, p)
-		return p
+		return testenv.NewProviderCells(ctx, b.central, name, enforcer)
 	}
 	b.network.FindCells(find(wire.NetworkPlugin, wire.NetworkPlugin))
 	b.flat.FindCells(find(wire.FlatNetworkPlugin, wire.FlatNetworkPlugin))
@@ -262,9 +258,6 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	}
 	harness.DeferCleanup(testenv.StartBroker(c.env, b.scheme, bc))
 	harness.DeferCleanup(testenv.StartCellControllers(c.env, b.scheme))
-	for _, p := range b.finds {
-		p.Reach(name, c.env)
-	}
 	testenv.PublishEndpoint(ctx, b.central, name, c.env.Host, c.env.CA.PEM)
 	return c
 }
