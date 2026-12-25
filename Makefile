@@ -117,6 +117,10 @@ chart-golden: ## Rewrite the chart's golden files (deploy/helm/testdata) from it
 kind-smoke: images ## Install the chart into new kind clusters (central and a cell) and check them (deletes them again)
 	hack/kind-smoke.sh
 
+.PHONY: cert-manager-smoke
+cert-manager-smoke: images ## Have a real cert-manager issue, renew and re-key a cell's certificates in a new kind cluster (deletes it again)
+	hack/cert-manager-smoke.sh
+
 # The sibling checkouts make dev-workspace puts into ../go.work. Add
 # apiserver-kit to work on it too (its checkout is the v0.6.0-based fork).
 WORKSPACE_MODULES ?= ectobase ectobase/eri ectobase-provider-ceph ectobase-provider-cloud-hypervisor ectobase-provider-evpn

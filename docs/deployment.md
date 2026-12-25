@@ -1957,6 +1957,9 @@ groups are a follow-up.
   (another UID), and Forbidden for an unselected list; the computelet scheduled; certificates kept by `helm
   upgrade`; and the garbage collector deleting the cell's objects once
   its `ComputeCell` is gone.
+- `make cert-manager-smoke`: a cell in kind with a real cert-manager. It
+  issues the cell's certificates, renews all of them while nothing restarts,
+  and gives the cell's CA a new key, upgrade by upgrade.
 - `make test-nix-eri`: the Nix build compiles the working tree's `eri/`
   (the vendor directory holds no copy of it, so editing `eri/` does not
   change `nix/vendor-hash`; after core starts or stops importing an `eri`
