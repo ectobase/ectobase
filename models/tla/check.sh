@@ -153,6 +153,7 @@ quick=(
   "MCDelegation DelegationReachRestore NeverRecoveredFromRestore"
   "MCDelegation DelegationReachVolume NeverMovedWithVolume"
   "CellAnswers CellAnswers pass"
+  "CellAnswers CellAnswersGoneSmall pass"
   "CellAnswers CellAnswersEarly DoneIsExcluded"
   "CellAnswers CellAnswersNotDelegated DoneIsExcluded"
   "SubjectRecord SubjectRecordCentral pass"
@@ -189,6 +190,9 @@ full=(
   "MCDelegation DelegationRestore pass"
   "MCDelegation DelegationRogueRestore pass"
   "MCDelegation DelegationThree pass"
+  "CellAnswers CellAnswersPrepared pass"
+  "CellAnswers CellAnswersGone pass"
+  "CellAnswers CellAnswersGonePrepared pass"
 )
 # spec config expected mutation: the configuration is run with
 # Mutation = <mutation>.
@@ -386,6 +390,12 @@ mutations=(
   "MCDelegation DelegationVolumeTwo ReplacementAfterRevocation unrecordBeforeCentralRelease"
   "CellAnswers CellAnswers NewerRangeStands releaseEndsNewerRange"
   "CellAnswers CellAnswers AnswerEndsIt oldRangeIsStale"
+  "CellAnswers CellAnswers DoneIsExcluded endedGoesFirst"
+  "CellAnswers CellAnswersGoneSmall AnswerEndsIt neverAsks"
+  "CellAnswers CellAnswersGoneSmall DroppedIsOver asksWithoutRecordOnly"
+  "CellAnswers CellAnswersGoneSmall NewerRangeStands dropsActive"
+  "CellAnswers CellAnswersGoneSmall DropsOnlyWhatIsOver dropsPrepared"
+  "CellAnswers CellAnswersGoneSmall DroppedIsOver dropsWhileAsked"
   "SubjectRecord SubjectRecordCentral HolderRecorded noTombstone"
   "SubjectRecord SubjectRecordCentral HolderRecorded dropWhenAbsent"
   "SubjectRecord SubjectRecordCentral HolderRecorded dropByName"

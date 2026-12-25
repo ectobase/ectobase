@@ -15,7 +15,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release, a release after a reboot, or the delete of a machine) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
 | `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
-| `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done | the M5 plan 10.14; contracts note 1.2, 2.5 |
+| `CellAnswers.tla` | what a backend answers to a cell's release or Fence, and what proves it done; when a network may drop its record | the M5 plan 10.14; contracts note 1.2, 2.5 |
 | `AttachmentRelease.tla` | the planned end of an attachment without a Fence: detach, offline move, withdrawal, late and repeated calls, a host lost in the middle, the deletion | M5 plan 10.20; contracts 13.15; the attachment retirement design 3.1 |
 | `PlannedMove.tla` | a planned move that reserves first: the attempt, the reservation, the release and the lost target; live, offline and a guest that stands still; several Machines after one place; the same course by a cell inside a delegated range | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `PlannedMoveCells.tla` | the offline move of a delegated Machine to another cell: a reservation beside the loan, the end of the loan, the next loan and its first run in the reserved room; each cell cut off or lost at any step | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
@@ -186,7 +186,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `SubjectRecordCell` | quick | the record of an execution, with the broker's phase | pass | 2,353,804 | 29 s |
 | `SubjectRecordCentralLive` | quick | its liveness in central | pass | 16,296 | 5 s |
 | `SubjectRecordCellLive` | quick | its liveness in the cell | pass | 29,824 | 7 s |
-| `CellAnswers` | quick | every release or Fence of any cell, for any delegation ever accepted | pass | 610,224 | 16 s |
+| `CellAnswers` | quick | every release or Fence of any cell, for any delegation ever accepted | pass | 555,144 | 55 s (4 workers) |
+| `CellAnswersGoneSmall` | quick | the same with two delegations, one of which may be prepared, and the record goes once the Machine is gone (networks) | pass | 47,506 | 2 s (4 workers) |
 | `DelegationAsWritten` | quick | sections 3A and 10.1–10.10 alone (D1) | fails: `RevokedNoAccess` | 166 (to the violation) | 1 s |
 | `DelegationAsWrittenRestore` | quick | without rule 3, central restored (D2) | fails: `OneHolder` | 38,210 (to the violation) | 1 s |
 | `DelegationReissue` | quick | a restored central writes an epoch that it handed out before (D7) | fails: `IssuedDisjoint` | 309 (to the violation) | 1 s |
@@ -194,8 +195,8 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `DelegationCellForgets` | quick | without rule 8, a cell restored to before a volume was added (D8) | fails: `OneHolder` | 44,074 (to the violation) | 1 s |
 | `SubjectRecordNoSweep` | quick | without rule 9 (D9) | fails: `OrphanGoes` | 19,395 (to the violation) | 4 s |
 | `SubjectRecordFrozenEntry` | quick | without rule 10 (D10) | fails: `RecordEmpties` | 29,210 (to the violation) | 2 s |
-| `CellAnswersEarly` | quick | without rule 14 | fails: `DoneIsExcluded` | 11,367 (to the violation) | 1 s |
-| `CellAnswersNotDelegated` | quick | without rule 14, `NOT_DELEGATED` taken as done | fails: `DoneIsExcluded` | 2,984 (to the violation) | 1 s |
+| `CellAnswersEarly` | quick | without rule 14 | fails: `DoneIsExcluded` | 11,967 (to the violation) | 1 s (4 workers) |
+| `CellAnswersNotDelegated` | quick | without rule 14, `NOT_DELEGATED` taken as done | fails: `DoneIsExcluded` | 2,839 (to the violation) | 1 s (4 workers) |
 | `PlannedMove` | quick | one Machine leaves a drained host, live and offline, two attempts, two places, two faults (host lost, the place taken, cancelled, failed transfer, deleted) | pass | 2,414 | < 1 s |
 | `PlannedMoveTwo` | quick | two hosts drained at once, one place left: one Machine moves, the other runs on | pass | 451 | < 1 s |
 | `PlannedMoveEnough` | quick | two hosts drained at once, a place for each: both move | pass | 503 | < 1 s |
@@ -237,6 +238,9 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `DelegationRestore` | full | central restored from any earlier state, with local moves (W = 2) | pass | 9,987,703 | 5 min 27 s |
 | `DelegationRogueRestore` | full | hostile cells and a restored central, three delegated assignments, W = 1 | pass | 12,128,365 | 7 min 57 s |
 | `DelegationThree` | full | three assignments in a row, W = 1 | pass | 177,046 | 7 s |
+| `CellAnswersPrepared` | full | `CellAnswers`, and a delegation may be prepared beside the active one | pass | 2,022,673 | 2 min 44 s (4 workers) |
+| `CellAnswersGone` | full | `CellAnswers`, and the record goes once the Machine is gone | pass | 1,202,696 | 34 s (4 workers) |
+| `CellAnswersGonePrepared` | full | both, three delegations | pass | 4,553,314 | about 4 min (4 workers) |
 
 ### Model validation by mutation
 
@@ -408,6 +412,11 @@ name the property; the table names the one the configuration checks.
 | `oldRangeIsStale`: a cell's release or Fence below the base of its own active delegation is `STALE_EPOCH` | rule 13 | `CellAnswers` | `AnswerEndsIt` fails (D11) |
 | rule 14 removed (configurations, not mutations): a cell calls before its delegation was accepted, and takes `DELEGATED_TO_ANOTHER`, or `NOT_DELEGATED`, as done | rule 14 | `CellAnswersEarly`, `CellAnswersNotDelegated` | `DoneIsExcluded` fails |
 | `releaseEndsNewerRange`: a delayed release of a volume's old range ends its newer range under the same assignment (the earlier wording) | contracts 1.2 | `CellAnswers` | `NewerRangeStands` fails |
+| `endedGoesFirst`: a cell's call is judged by the ended prepared range of its assignment, though a new one is active | contracts 1.2 | `CellAnswers` | `DoneIsExcluded` fails: a release is taken as done and not recorded |
+| `neverAsks`: the record of a Machine that is gone is dropped, and nobody asks central about it | contracts 1.2, networks | `CellAnswersGoneSmall` | `AnswerEndsIt` fails: a late call is told `NOT_DELEGATED` |
+| `asksWithoutRecordOnly`: central is asked only where there is no record | the same | `CellAnswersGoneSmall` | `DroppedIsOver` fails: another late call made a record without a delegation, and the late `Delegate` is accepted unasked |
+| `dropsActive`, `dropsPrepared`: the record goes though a delegation on it stands | the same | `CellAnswersGoneSmall` | `NewerRangeStands`, `DropsOnlyWhatIsOver` fail |
+| `dropsWhileAsked`: the record goes while a question about it is open | the same | `CellAnswersGoneSmall` | `DroppedIsOver` fails: the `Delegate` goes on with an answer from before the drop |
 | `noTombstone`: a release of an attachment (or a range) that the backend never saw records nothing | contracts 1.2 | `SubjectRecordCentral`, `SubjectRecordCell` | `HolderRecorded` fails |
 | `dropWhenAbsent`: an entry goes because its grant does not exist | contracts 2.5 | the same two | `HolderRecorded` fails |
 | `finalizerLate`: the library adds the provider's finalizer, not the create | contracts 2.2 | the same two | `HolderRecorded` fails |
@@ -928,7 +937,8 @@ cell in any state, and which refusals prove that the call is done.
 | `HolderRecorded` (`SubjectRecord`) | whatever has access is named by the record that the next Fence, `Revoked` and the next epoch go by |
 | `DoneIsExcluded` (`CellAnswers`) | what a cell takes as done never has access again |
 | `AnswerEndsIt`, `KnownIsKnown` (`CellAnswers`) | every release or Fence of a cell gets an answer that ends it; a cell whose delegation was accepted is never told `NOT_DELEGATED` |
-| `NewerRangeStands` (`CellAnswers`) | a delegation ends only by its own release or a Fence that reaches its end |
+| `NewerRangeStands` (`CellAnswers`) | a delegation ends only by its own release or a Fence that reaches its end, or as the one prepared beside it takes over |
+| `DroppedIsOver`, `DropsOnlyWhatIsOver` (`CellAnswers`) | a record is dropped only once every delegation on it is over, and nobody holds the subject ever after |
 | `LocalRecoveryCompletes` (liveness) | with no step of central, a started local recovery ends with the next execution running |
 | `RevocationCompletes` (liveness) | a revocation completes, also a partial one, after a crash or a restore of central |
 | `RestoredCellRecovers` (liveness) | a cell whose etcd was restored gets out again by itself: an execution runs with every granted subject recorded and in effect |
@@ -1513,6 +1523,10 @@ corrected wording.
 - The cells are not modelled but bounded from above: any call for any epoch of
   any delegation ever accepted, at any time. Whether a cell *makes* the call is
   for `Delegation.tla` (`DelegationReturns`: two backends, one over and one not).
+- The Machine may go at any moment, also with a delegation that stands: core does
+  not let it, and the backend does not count on that.
+- The question to central is one step and its use another. One question at a time
+  is modelled. An answer that does not come is a call that never goes on.
 
 **None of the models covers** the boundary and credentials (§4.20), the snapshot
 sweep (§4.11), the restore procedure (§4.17), the journal's durability states,
@@ -1731,3 +1745,7 @@ Not built yet: the right column is the plan.
 | `Delegate`, `Release`, `Fence` | central's calls: `Delegate`, a release with `ends_delegation`, a Fence (1.2) |
 | `Answer` | the table of a cell's call (1.2), with rule 13 |
 | `Publish`, `Call` | a cell's `Publish` or `Commit`; its `Unpublish`, `Withdraw` or `Fence`, and the answers its library takes as done (2.5) |
+| `Decide` | central's Fence up to the base of a prepared delegation |
+| `DelegateNow`, `Ask`, `Resume` | a `Delegate` that is new to the record: at once, or once central said that the Machine exists |
+| `Touch` | a call of central's that names no delegation makes a record |
+| `Collect` | the record goes with its Machine (networks) |
