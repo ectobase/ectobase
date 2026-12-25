@@ -9,14 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -39,7 +40,7 @@ type books struct {
 	fences []string
 	// closing: the watches end now because the scenario does.
 	closing bool
-	// blind says why the Fences of central or of a cell are not known, by its name.
+	// blind says for each API whose Fences are not known at the moment why.
 	blind map[string]error
 	// stop ends the watches; nil without any.
 	stop func()
@@ -79,59 +80,86 @@ func (w *world) open(ctx context.Context) error {
 	return nil
 }
 
-// watchFences follows the Fences in api until ctx ends. A scenario may stop central: then it
-// looks at those that are there once the API is back, and goes on.
+// watchFences notes every Fence that appears in api.
 func (w *world) watchFences(ctx context.Context, b *books, where string, api client.WithWatch) error {
-	seen := map[types.UID]bool{}
-	appeared := func(f *runtimev1alpha1.Fence) {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if !seen[f.UID] {
-			seen[f.UID] = true
+	seen := map[string]bool{}
+	note := func(o client.Object) {
+		if f := o.(*runtimev1alpha1.Fence); !seen[string(f.UID)] {
+			seen[string(f.UID)] = true
+			b.mu.Lock()
 			b.fences = append(b.fences, where+": "+line(f))
+			b.mu.Unlock()
 		}
 	}
-	follow := func() (watch.Interface, error) {
-		now := &runtimev1alpha1.FenceList{}
-		if err := api.List(ctx, now, client.InNamespace(w.ns)); err != nil {
-			return nil, err
-		}
-		for i := range now.Items {
-			appeared(&now.Items[i])
-		}
-		return api.Watch(ctx, &runtimev1alpha1.FenceList{}, client.InNamespace(w.ns),
-			&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: now.ResourceVersion}})
-	}
-	blind := func(why error) {
+	look := func(why error) (closing bool) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if !b.closing {
-			b.blind[where] = why
+		if delete(b.blind, where); why != nil {
+			b.blind[where] = fmt.Errorf("the Fences in %s are not known: %w", where, why)
 		}
+		return b.closing
 	}
-	events, err := follow()
+	return w.follow(ctx, api, func() client.ObjectList { return &runtimev1alpha1.FenceList{} }, note, look)
+}
+
+// follow calls note for each object of a list in the scenario's namespace, and again for
+// each change of one. A scenario may stop central, which ends the watch: it goes on from
+// where it was. An API server that started anew may not know that place any more. Then the
+// objects that are there count, and only one that came and went within the moment around the
+// start is missed. look is told why nothing is seen at the moment, or nil once it is again,
+// and whether to go on.
+func (w *world) follow(ctx context.Context, api client.WithWatch, list func() client.ObjectList, note func(client.Object), look func(why error) (closing bool)) error {
+	at := ""
+	watching := func() (watch.Interface, error) {
+		if at == "" {
+			now := list()
+			if err := api.List(ctx, now, client.InNamespace(w.ns)); err != nil {
+				return nil, err
+			}
+			if err := meta.EachListItem(now, func(o runtime.Object) error { note(o.(client.Object)); return nil }); err != nil {
+				return nil, err
+			}
+			at = now.GetResourceVersion()
+		}
+		return api.Watch(ctx, list(), client.InNamespace(w.ns),
+			&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: at, AllowWatchBookmarks: true}})
+	}
+	events, err := watching()
 	if err != nil {
 		return err
 	}
 	go func() {
 		for {
+			why := errors.New("the watch ended")
 			for e := range events.ResultChan() {
-				if f, ok := e.Object.(*runtimev1alpha1.Fence); ok {
-					appeared(f)
+				o, ok := e.Object.(client.Object)
+				if !ok {
+					why = apierrors.FromObject(e.Object)
+					break
+				}
+				at = o.GetResourceVersion()
+				if e.Type != watch.Bookmark {
+					note(o)
 				}
 			}
 			events.Stop()
-			err := errors.New("the watch of the Fences in " + where + " ended")
-			for err != nil {
-				blind(err)
+			for {
+				if apierrors.IsResourceExpired(why) || apierrors.IsGone(why) {
+					at = ""
+				}
+				if look(why) {
+					return
+				}
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(poll):
+				case <-time.After(200 * time.Millisecond):
 				}
-				events, err = follow()
+				if events, why = watching(); why == nil {
+					break
+				}
 			}
-			blind(nil)
+			look(nil)
 		}
 	}()
 	return nil
@@ -228,8 +256,8 @@ func (b *books) nobodyCutOff(blocks []string, blocked int, w *world) error {
 	if len(blocks) > 0 || blocked > 0 {
 		seen = append(seen, fmt.Sprintf("the providers made %d blocks, and keep %q", blocked, blocks))
 	}
-	if err := errors.Join(slices.Collect(maps.Values(b.blind))...); err != nil {
-		seen = append(seen, err.Error())
+	for _, why := range b.blind {
+		seen = append(seen, why.Error())
 	}
 	if len(seen) == 0 {
 		return nil

@@ -18,6 +18,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	"github.com/ectobase/ectobase/eri/socket"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 )
 
@@ -144,6 +146,27 @@ func (e *Env) Silences(ctx context.Context) ([]Silence, error) {
 func (h *Host) Devices(ctx context.Context) ([]string, error) {
 	answer, err := h.env.query(ctx, wire.Request{Do: wire.HostDevices, Name: h.name})
 	return answer.Devices, err
+}
+
+// Running are the machines that run on the host now, as its machine runtime says. They
+// run on while the host is killed, as on one that lost its network.
+func (h *Host) Running(ctx context.Context) ([]Run, error) {
+	conn, err := socket.Dial("unix://" + wire.RuntimeSocket(h.env.sockets, h.name))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	answer, err := machinev1alpha1.NewMachineRuntimeClient(conn).ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("the machines of the host %s: %w", h.name, err)
+	}
+	var runs []Run
+	for _, m := range answer.GetMachines() {
+		if m.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+			runs = append(runs, Run{Machine: types.UID(m.GetRef().GetMachineId()), Epoch: m.GetRef().GetEpoch()})
+		}
+	}
+	return runs, nil
 }
 
 func (h *Host) ask(ctx context.Context, do string) error {

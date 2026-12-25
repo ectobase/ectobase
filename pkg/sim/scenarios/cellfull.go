@@ -19,6 +19,9 @@ import (
 var cellFull = scenario("cell-full",
 	"A host is drained, and its cell has no other place for a VM that the cell may move by itself. The cell asks central, which holds the last place of another cell for it. Only then is the VM stopped, and it starts in that place, which nobody else got meanwhile. Nothing is fenced, and nothing of it stays behind.",
 	func(ctx context.Context, w *world) error {
+		if err := w.offlineOnly(ctx); err != nil {
+			return err
+		}
 		here, there := w.cells[0], w.cells[1]
 		half, err := w.more(ctx, here, false)
 		if err != nil {
@@ -94,7 +97,7 @@ var cellFull = scenario("cell-full",
 		if err := w.central.Create(ctx, rival); err != nil {
 			return err
 		}
-		if err := w.moved(ctx, vm, next, computev1alpha1.MigrationModeOffline, "live refused: the Machine is delegated"); err != nil {
+		if err := w.moved(ctx, vm, next, computev1alpha1.MigrationModeOffline, "live refused: "); err != nil {
 			return err
 		}
 		if err := w.wentThere(ctx, vm, there, stops, old.Name); err != nil {

@@ -358,6 +358,10 @@ func (w *world) readmit(ctx context.Context, c *cell) error {
 			return err
 		}
 		if loss := computev1alpha1.LossID(cc); loss != "" {
+			// Readmitted before it is heard of again, it would be lost anew.
+			if err := w.isHeard(ctx, c); err != nil {
+				return err
+			}
 			if cc.Annotations[computev1alpha1.AnnotationReadmit] != loss {
 				if err := w.annotate(ctx, w.central, cc, computev1alpha1.AnnotationReadmit, loss); err != nil {
 					return err
@@ -372,6 +376,18 @@ func (w *world) readmit(ctx context.Context, c *cell) error {
 	return w.authority(ctx, c, "the cell "+c.Name()+" may start Machines again", func(a *runtimev1alpha1.CellAuthority) bool {
 		return a.ValidUntil != nil && a.ValidUntil.After(time.Now())
 	})
+}
+
+// isHeard is nil if central has a fresh heartbeat of the cell c.
+func (w *world) isHeard(ctx context.Context, c *cell) error {
+	lease := &coordinationv1.Lease{}
+	if err := w.central.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(c.Name())}, lease); err != nil {
+		return err
+	}
+	if s := lease.Spec; s.RenewTime == nil || s.LeaseDurationSeconds == nil || time.Since(s.RenewTime.Time) > time.Duration(*s.LeaseDurationSeconds)*time.Second {
+		return errors.New("no heartbeat of it since it was lost")
+	}
+	return nil
 }
 
 // more is a list of resources that only one Machine on a host can have, or

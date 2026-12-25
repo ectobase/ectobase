@@ -130,6 +130,7 @@ type Env struct {
 	central   *Central
 	cells     []*Cell
 	timings   Timings
+	sockets   string // the directory of the hosts' sockets
 
 	cmd    *exec.Cmd
 	answer *json.Decoder
@@ -494,7 +495,7 @@ func (e *Env) connect(s wire.Status) error {
 	if err != nil {
 		return err
 	}
-	e.central, e.timings = &Central{env: e, config: config}, Timings(s.Timings)
+	e.central, e.timings, e.sockets = &Central{env: e, config: config}, Timings(s.Timings), s.SocketDir
 	for _, c := range s.Cells {
 		config, err := load(wire.CellKubeconfig(e.dir, c.Name))
 		if err != nil {

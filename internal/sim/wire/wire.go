@@ -97,6 +97,8 @@ type Status struct {
 	Cells    []Cell `json:",omitempty"`
 	// Timings are the environment's (Config.Timings).
 	Timings string `json:",omitempty"`
+	// SocketDir is Config.SocketDir.
+	SocketDir string `json:",omitempty"`
 	// Runs answers HostRuns.
 	Runs []Run `json:",omitempty"`
 	// Devices answers HostDevices.

@@ -409,10 +409,11 @@ in the condition `LocalRecovery=False`, in the cell and in central:
 | `Stopping` | the guest, on a host that is drained, has not stopped yet |
 | `Releasing` | the host has not let go yet of what the message names |
 | `InUse` | a backend still has an earlier holder of the volume or interface, which neither let go nor was cut off |
+| `DelegationEnded` | an operator, who orders the Machine's recovery: a backend has ended the cell's right to a volume or interface, and central knows nothing of that |
 | `WaitingForFence` | the enforcers in the message have not cut the old epoch off yet |
 | `WaitingForGrants` | a volume or interface the Machine had is not Ready in the cell |
 
-What to do about `Stopping`, `Releasing` and `InUse` is in
+What to do about `Stopping`, `Releasing`, `InUse` and `DelegationEnded` is in
 [A delegated Machine that waits in its cell](operations.md#a-delegated-machine-that-waits-in-its-cell).
 
 A cell without room is not among them: the next execution exists and waits
@@ -450,14 +451,39 @@ drained for good shows `Drained=True`.
 
 While an assignment says `NoPlaceInCell`, it also has `MigrationRequested=True`
 with that reason, and the broker reports it. Central then moves the Machine to
-another cell, by the course of any offline move: an instance there only holds the
-place first, while the VM runs on. Once it has a host, the VM stops, its cell and the
-backends let go of everything, and the Machine gets its next range in the other cell.
-The first run there takes over the room that was held. Without central no such move
-starts, and the VM runs on. If central goes away once the VM was told to stop, the VM
-stays off until central is back ([Operations](operations.md#a-planned-move)).
-The cell goes on trying itself: if it finds a place
-before its epoch is released, it uses that, and central gives its attempt up.
+another cell. An instance there only holds the place first, while the VM runs on. Once
+it has a host, the VM goes there: live if the same rules as for any migration allow
+that, otherwise offline.
+
+Live, central prepares the next range for the other cell at every backend, beside the
+one that is valid, and then tells the old cell where the guest goes. From then on the
+move ends without central. The old cell gives the Machine up on its own copy before its
+host sends the guest (`status.execution.handover`). The other cell has the Machine once
+the backend of its first volume made the new range the valid one. It does that in one
+write, when it promotes the guest that arrived, and only after the old host let go. If
+the guest stayed, the old cell goes on.
+
+If the two cells cannot settle it, central does: a cell or a host of the move is lost
+after the guest was sent, or the other cell says that it has no guest. As in any loss of
+a cell, an operator first confirms that nothing of it runs any more; while the move is on
+its way, `Migration` says so. Central's Fence then goes to the backend of that first
+volume alone. Either it ends both ranges, and the VM starts anew at an epoch above them,
+or the other cell was first. Then the backend refuses the Fence, and the Machine is that
+cell's. While a VM is sent, its old cell cannot recover it by itself.
+
+`status.responsible` says who has the Machine: on the Machine `central` or the cell, on
+an assignment its cell. `name` is empty while the Machine changes hands, and `movingTo`
+is the cell it goes to. It is for people to read, and nothing is decided by it. A cell
+that is cut off shows what it knew last.
+
+Offline, the VM stops, its cell and the backends let go of everything, and the Machine
+gets its next range in the other cell. The first run there takes over the room that was
+held.
+
+Without central no such move starts, and the VM runs on. If central goes away once the
+VM was told to stop for an offline move, the VM stays off until central is back
+([Operations](operations.md#a-planned-move)). The cell goes on trying itself: if it finds
+a place before its epoch is released, it uses that, and central gives its attempt up.
 
 The cell and central count their moves apart. Up to `--drain-concurrency` Machines
 move inside the cell, and at the same time up to `--drain-concurrency` of
@@ -1177,7 +1203,7 @@ is part of its live-migration qualification, and live migration is off in
 its default configuration.
 
 A target reports `MigrationTargetReady` on its instance: `True` once it is
-prepared for its attempt, `False` when its host turned ineligible before
+prepared for its attempt, with the reason `GuestReceived` once it has the whole guest, `False` when its host turned ineligible before
 it was prepared, or when its runtime lost the received guest (its VMM
 ended). Before central commits, `False` rolls the attempt back on the
 source's answer; a source that already reported success rolls it forward.

@@ -58,6 +58,8 @@ const (
 	TwoHosts Need = "two-hosts"
 	// TwoCells: the environment has two cells.
 	TwoCells Need = "two-cells"
+	// ThreeCells: the environment has three cells.
+	ThreeCells Need = "three-cells"
 	// SimulatedProvider: the network or the storage provider is a simulated
 	// one, which can be stopped.
 	SimulatedProvider Need = "simulated-provider"
@@ -144,7 +146,7 @@ type Result struct {
 
 // All are the scenarios, in the order in which they run.
 func All() []Scenario {
-	return []Scenario{placement, lifecycle, change, drain, betweenCells, noRoom, lastPlace, cellDrain, cellLive, cellFull, deletion, isolation, providerIndependence, twoNetworks, vmEnds, hostLoss, targetLost, placeLost, hostReturn, hostReboot, centralDisconnection, centralAway, cellLoss, silentConnection, cleanup}
+	return []Scenario{placement, lifecycle, change, drain, betweenCells, noRoom, lastPlace, cellDrain, cellLive, cellFull, cellsLive, offOnItsWay, sourceCellLost, tookOverHostLost, nextCell, deletion, isolation, providerIndependence, twoNetworks, vmEnds, hostLoss, targetLost, placeLost, hostReturn, hostReboot, centralDisconnection, centralAway, cellLoss, silentConnection, cleanup}
 }
 
 // Selected are the scenarios to run. It is an error if the options name
@@ -235,6 +237,10 @@ func (s Scenario) unmet(env *sim.Env) error {
 		case TwoCells:
 			if len(cells) < 2 {
 				return &unmet{n, Skipped, "the environment has one cell"}
+			}
+		case ThreeCells:
+			if len(cells) < 3 {
+				return &unmet{n, Skipped, fmt.Sprintf("the environment has %d", len(cells))}
 			}
 		case TwoHosts:
 			for _, c := range cells {

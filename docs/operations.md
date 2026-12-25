@@ -347,6 +347,18 @@ released already, the Machine gets another place at a new epoch: `Migration`
 names the lost host and that epoch. The move is also taken back if the cell of the
 new instance is disconnected before the old one is released.
 
+If a delegated Machine is to go live to a cell that is lost before the guest was
+sent, the Machine runs on where it is, and central takes back what it prepared.
+There is nothing to confirm for it, unless the Machine's own cell is lost as well: its
+next start may then wait for the exclusion of both, and `Recovery` names the cell that
+is still open. It can go wrong in one way: `Migration` stays
+`RollingBack` and says that the backend of a volume grant found somebody in the lost
+cell who holds the volume. Central cuts nobody off then, and the Machine runs on.
+Make sure that nothing of the lost cell runs, and
+[confirm its exclusion](#the-cell-failed-confirm-its-exclusion-recover-then-readmit):
+the volume is then taken from both cells, and the Machine starts anew. If the cell
+comes back instead, central has it let go, and the Machine starts anew as well.
+
 `--drain-concurrency` of `ectobase-controller-manager` (default 1) is how many
 Machines of one cell leave a drained host at the same time. It counts for the
 cell, not for the host: if two hosts of a cell are drained at once, they share it.
@@ -397,7 +409,7 @@ ends this wait:
 A delegated Machine ends its epochs in its cell by the same rules: a host that is
 alive lets go itself, and only a lost one is cut off. Its assignment says what it
 waits for in `LocalRecovery=False` (the reasons are in
-[deployment.md](deployment.md)). Four of them can stay:
+[deployment.md](deployment.md)). Five of them can stay:
 
 - **`NoPlaceInCell`**: the host is drained, and no other host of the cell takes the
   Machine. Its VM is not touched, and central looks for a place in another cell. If
@@ -413,6 +425,11 @@ waits for in `LocalRecovery=False` (the reasons are in
   etcd: a restored record may lag behind what the cell had done. The backend
   refuses the new holder until the old one is gone, so there are never two
   writers.
+- **`DelegationEnded`**: a backend has ended the cell's right to a volume or
+  interface, and central knows nothing of it. This should not happen. One way is
+  known: a live move to another cell was given up, that cell took the Machine over
+  all the same, and it let go again before central looked. `Migration` then says
+  `RolledBack`, and the VM is down. Order the recovery, as below.
 
 If it does not end, order the recovery of the Machine's epoch in central
 (`compute.ectobase.dev/recover=<epoch>`, the message names the number). It cuts
