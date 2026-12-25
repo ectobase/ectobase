@@ -179,14 +179,20 @@ func (s *state) waitsFor(x *runtimev1alpha1.MachineInstance, left []*grant) stri
 // refused says which grants of the current epoch no epoch of the cell gets past, nil if
 // there is none, so the cell stays at this one. One waits for an earlier holder that is
 // neither released nor fenced: its provider asks again after its resync interval, and
-// the wait ends with the holder. Or the backend has ended what it gave the cell, and
-// only central can give it something new.
+// the wait ends with the holder. A holder that refuses the host (Authorized) is above
+// the cell's range: a live migration to another cell was given up, and its target could
+// write already. That cell and central end it, and nobody has to order it. Or the backend
+// has ended what it gave the cell, and only central can give it something new.
 func (s *state) refused() *metav1.Condition {
-	var parts, ended []string
+	var parts, above, ended []string
 	for _, e := range entries(s.record()) {
 		g := s.grantOf(e)
 		if g == nil || g.deleting() || !s.wanted(e) {
 			continue
+		}
+		if a := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionAuthorized); a != nil && a.Status == metav1.ConditionFalse &&
+			(a.Reason == runtimev1alpha1.ReasonReleaseRequired || a.Reason == runtimev1alpha1.ReasonReleaseUnsure) {
+			above = append(above, fmt.Sprintf("%s, which another holder has not let go of: %s", g.what(), a.Message))
 		}
 		c := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionReady)
 		switch {
@@ -201,10 +207,13 @@ func (s *state) refused() *metav1.Condition {
 		return waiting(runtimev1alpha1.ReasonDelegationEnded, "epoch %d does not get %s: the backend has ended the cell's right to it. For the Machine to start anew, an operator can annotate it in central with %s=%d",
 			s.record().Epoch, strings.Join(ended, ", "), computev1alpha1.AnnotationRecover, s.asg.Spec.Epoch)
 	}
-	if len(parts) == 0 {
-		return nil
+	switch {
+	case len(parts) > 0:
+		return waiting(runtimev1alpha1.ReasonInUse, "epoch %d waits for %s%s", s.record().Epoch, strings.Join(append(parts, above...), "; "), s.wayOut())
+	case len(above) > 0:
+		return waiting(runtimev1alpha1.ReasonInUse, "epoch %d waits for %s", s.record().Epoch, strings.Join(above, "; "))
 	}
-	return waiting(runtimev1alpha1.ReasonInUse, "epoch %d waits for %s%s", s.record().Epoch, strings.Join(parts, "; "), s.wayOut())
+	return nil
 }
 
 // wayOut is the operator's, in central: a Fence of the whole range.

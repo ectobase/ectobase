@@ -424,7 +424,11 @@ waits for in `LocalRecovery=False` (the reasons are in
   know, or whose host does not answer. This can follow a restore of the cell's
   etcd: a restored record may lag behind what the cell had done. The backend
   refuses the new holder until the old one is gone, so there are never two
-  writers.
+  writers. If the message names an epoch above the cell's range, that holder is the
+  target of a live move to another cell that was given up, and it could write already.
+  Its host lets go of it, or central ends it if that cell is Lost. If only that host
+  is lost, it ends once the host is back: an order to recover the Machine does not
+  help.
 - **`DelegationEnded`**: a backend has ended the cell's right to a volume or
   interface, and central knows nothing of it. This should not happen. One way is
   known: a live move to another cell was given up, that cell took the Machine over

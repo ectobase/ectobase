@@ -408,7 +408,7 @@ in the condition `LocalRecovery=False`, in the cell and in central:
 | `NoPlaceInCell` | no other host of the cell takes the Machine, which is to leave a drained host. Its VM runs on, and the cell tries again. The message has the cell scheduler's reasons |
 | `Stopping` | the guest, on a host that is drained, has not stopped yet |
 | `Releasing` | the host has not let go yet of what the message names |
-| `InUse` | a backend still has an earlier holder of the volume or interface, which neither let go nor was cut off |
+| `InUse` | a backend still has another holder of the volume or interface, which neither let go nor was cut off |
 | `DelegationEnded` | an operator, who orders the Machine's recovery: a backend has ended the cell's right to a volume or interface, and central knows nothing of that |
 | `WaitingForFence` | the enforcers in the message have not cut the old epoch off yet |
 | `WaitingForGrants` | a volume or interface the Machine had is not Ready in the cell |

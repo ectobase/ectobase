@@ -402,6 +402,24 @@ func TestAnEpochWaitsForAnEarlierHolder(t *testing.T) {
 	}
 }
 
+// The target of a live migration to another cell that was given up may write already. The
+// backend lets no host of this cell write beside it: the cell says so, and waits. An
+// order of central's operator would not end that holder, so it names none.
+func TestAnEpochWhoseHostMayNotWriteYet(t *testing.T) {
+	for _, reason := range []string{runtimev1alpha1.ReasonReleaseRequired, runtimev1alpha1.ReasonReleaseUnsure} {
+		g := executionGrant(6, "base")
+		g.Spec.VolumeRef.Name = "web-disk"
+		g.Status.Conditions = append(g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionAuthorized, Status: metav1.ConditionFalse, Reason: reason, Message: "the target at epoch 1007 may write"})
+		r := reconciler(assignment(6), base(), execution(6), g, host(false))
+		a, _ := pass(t, r)
+		c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+		if e := a.Status.Execution; e.Epoch != 6 || e.Release != nil || e.FenceReason != "" || c == nil || c.Reason != runtimev1alpha1.ReasonInUse ||
+			!strings.Contains(c.Message, "web-disk") || !strings.Contains(c.Message, "epoch 1007") || strings.Contains(c.Message, "compute.ectobase.dev/recover") {
+			t.Fatalf("%s: record %+v, LocalRecovery %+v", reason, e, c)
+		}
+	}
+}
+
 // A backend that has ended the cell's range gives none of its epochs anything. The cell
 // says so, with what its operator can do in central, and tries no other epoch.
 func TestAnEpochWhoseRangeIsOver(t *testing.T) {
