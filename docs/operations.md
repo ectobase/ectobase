@@ -705,6 +705,13 @@ If the hosts do not come back, choose one:
   kubectl delete host <host>
   ```
 
+  A Machine that its cell runs can wait for your word first. The cell cuts it off itself, and
+  with the Host it lost the host's addresses. A storage that cuts off by address then asks
+  for a confirmation: the Machine shows `Recovery=False/Fencing`, with the cell and the
+  Fence there. Make sure that the host is off, and
+  [confirm it](#confirming-that-a-lost-host-is-off) on that Fence, in the cell. A
+  Machine that central recovers needs no confirmation because of the deletion.
+
   If such a host comes back after all, boot it before it joins again: the cell knows
   nothing of its old VMs any more, so nobody ends them there
   ([foreign machines](#uncertain-operations-and-foreign-machines)).
