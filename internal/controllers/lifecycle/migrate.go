@@ -102,27 +102,34 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 	if mode == "" {
 		return r.block(ctx, m, why)
 	}
-	host := inst.Status.Host
-	sourceCell := cellName(inst)
+	res, err := r.startAttempt(ctx, m, inst, *req, mode, offlineReason)
+	return res, true, err
+}
+
+// startAttempt starts an attempt to move m away from where inst, the instance of
+// its epoch, is, in mode. One for a drain waits while enough others of the same
+// cell are on their way.
+func (r *Reconciler) startAttempt(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, req Request, mode computev1alpha1.MigrationMode, offlineReason string) (ctrl.Result, error) {
+	st, sourceCell := m.Status.Migration, cellName(inst)
 	if req.Trigger == computev1alpha1.MigrationTriggerDrain {
 		busy, err := r.drainBusy(ctx, sourceCell, m.UID)
 		if err != nil {
-			return ctrl.Result{}, true, err
+			return ctrl.Result{}, err
 		}
 		if limit := r.drainConcurrency(); busy >= limit {
 			res, err := r.setMigration(ctx, m, st, ptr.To(MigrationQueued(sourceCell, busy, limit)))
 			if err != nil || !res.IsZero() {
-				return res, true, err
+				return res, err
 			}
-			return ctrl.Result{RequeueAfter: queuedRetry}, true, nil
+			return ctrl.Result{RequeueAfter: queuedRetry}, nil
 		}
 	}
-	started := Start(m, *req, mode, offlineReason, sourceCell, host, metav1.Now().Rfc3339Copy())
+	started := Start(m, req, mode, offlineReason, sourceCell, inst.Status.Host, metav1.Now().Rfc3339Copy())
 	res, err := r.setMigration(ctx, m, started, ptr.To(MigrationProgress(started)))
 	if err == nil && res.IsZero() && req.Trigger == computev1alpha1.MigrationTriggerDrain {
 		r.assumeDrain(m.UID, sourceCell)
 	}
-	return res, true, err
+	return res, err
 }
 
 // cellName is the name of the cell inst is placed on, "" while it is not.
@@ -212,6 +219,14 @@ func (r *Reconciler) attempt(ctx context.Context, m *computev1alpha1.Machine, so
 	if err != nil {
 		return Attempt{}, nil, err
 	}
+	away := ""
+	if st.Mode == computev1alpha1.MigrationModeOffline {
+		c, err := r.cellOf(ctx, target)
+		if err != nil {
+			return Attempt{}, nil, err
+		}
+		away = TargetAway(c)
+	}
 	missing, err := r.missingCell(ctx, st.TargetCell)
 	if err != nil {
 		return Attempt{}, nil, err
@@ -224,6 +239,7 @@ func (r *Reconciler) attempt(ctx context.Context, m *computev1alpha1.Machine, so
 		SourceRecovery:   trigger,
 		MissingCell:      missing,
 		TargetLost:       lost,
+		TargetAway:       away,
 		TargetRefused:    TargetRefusal(target),
 		TargetUnplaced:   TargetUnplaced(target),
 		TargetNoFit:      TargetNoFit(target),
@@ -332,34 +348,46 @@ func (r *Reconciler) switchOver(ctx context.Context, m *computev1alpha1.Machine,
 // if there is no place for it now, however late the schedulers say so, it goes on all
 // the same, and its own room may be the one that it gets.
 func (r *Reconciler) driveOffline(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
+	stopped, res, err := r.stopForPlace(ctx, m, source, trigger)
+	if err != nil || !stopped {
+		return res, err
+	}
+	return r.release(ctx, m, computev1alpha1.ReleaseReasonMigration)
+}
+
+// stopForPlace takes an offline attempt to where its source, which has a place to go
+// to, has stopped; until then stopped is false.
+func (r *Reconciler) stopForPlace(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (stopped bool, res ctrl.Result, err error) {
 	st := m.Status.Migration
 	a, target, err := r.attempt(ctx, m, source, trigger)
 	if err != nil {
-		return ctrl.Result{}, err
+		return false, ctrl.Result{}, err
 	}
 	needsPlace := source.Status.State != runtimev1alpha1.InstanceStatePaused
 	if cause, ok := RollbackCause(a); ok && (needsPlace || !cause.Unplaced) {
 		cause.Cell = cellName(target)
-		return r.startRollback(ctx, m, source, trigger, cause)
+		res, err := r.startRollback(ctx, m, source, trigger, cause)
+		return false, res, err
 	}
 	if st.Phase == computev1alpha1.MigrationPhasePreparing {
 		if !placed(target) && (needsPlace || a.TargetNoFit == "") {
 			if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
-				return res, err
+				return false, res, err
 			}
-			return ctrl.Result{RequeueAfter: max(a.Deadline().Sub(a.Now), time.Second)}, nil
+			return false, ctrl.Result{RequeueAfter: max(a.Deadline().Sub(a.Now), time.Second)}, nil
 		}
 		next := *st
 		next.Phase = computev1alpha1.MigrationPhaseStopping
 		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
-			return res, err
+			return false, res, err
 		}
 	}
 	if !instance.GuestStopped(source) {
 		// The source's report enqueues m. So does taking back the request.
-		return r.moveMessage(ctx, m, StoppingMessage(m.Status.Migration))
+		res, err := r.moveMessage(ctx, m, StoppingMessage(m.Status.Migration))
+		return false, res, err
 	}
-	return r.release(ctx, m, computev1alpha1.ReleaseReasonMigration)
+	return true, ctrl.Result{}, nil
 }
 
 // placed reports whether target has a host.

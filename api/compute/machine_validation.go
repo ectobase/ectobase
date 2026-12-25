@@ -274,9 +274,11 @@ func validateMigrationStatus(m *Machine) field.ErrorList {
 	switch {
 	case st.TargetEpoch > m.Status.Epoch:
 	case st.TargetEpoch == m.Status.Epoch && st.Phase == MigrationPhaseSwitchingOver:
+	case m.Status.DelegatedUpToEpoch > m.Status.Epoch && st.Phase == MigrationPhaseSwitchingOver:
+		// The next range starts above the epoch that holds its place.
 	default:
 		errs = append(errs, field.Invalid(p.Child("targetEpoch"), st.TargetEpoch,
-			fmt.Sprintf("must be above status.epoch %d, or equal to it once switching over", m.Status.Epoch)))
+			fmt.Sprintf("must be above status.epoch %d, or equal to it once switching over, or below it once a delegated Machine is", m.Status.Epoch)))
 	}
 	if st.LastAttemptEpoch < st.TargetEpoch {
 		errs = append(errs, field.Invalid(p.Child("lastAttemptEpoch"), st.LastAttemptEpoch, fmt.Sprintf("must be at least targetEpoch %d", st.TargetEpoch)))

@@ -1506,7 +1506,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref common.Refe
 				Properties: map[string]spec.Schema{
 					"targetEpoch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "TargetEpoch is the epoch the attempt moves the Machine to: above status.epoch, and equal to it once the switchover advanced the epoch.",
+							Description: "TargetEpoch is the epoch the attempt moves the Machine to: above status.epoch, and equal to it once the switchover advanced the epoch. Of a delegated Machine it is the epoch that only holds the next place: its next range starts above it.",
 							Type:        []string{"integer"},
 							Format:      "int64",
 						},

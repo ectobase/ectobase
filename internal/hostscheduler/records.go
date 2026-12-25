@@ -5,6 +5,7 @@ package hostscheduler
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,7 +24,7 @@ import (
 // full (the entry limit, or its size budget; AllocationFull). The records
 // only propose: each placement reads its host's record again, uncached,
 // and the cell admits the reservation against the record as stored.
-func FromRecords(hosts []HostInfo, records map[string]*runtimev1alpha1.HostAllocation, self types.UID) ([]HostInfo, []HostMisfit) {
+func FromRecords(hosts []HostInfo, records map[string]*runtimev1alpha1.HostAllocation, own ...types.UID) ([]HostInfo, []HostMisfit) {
 	var out []HostInfo
 	var misfits []HostMisfit
 	for _, h := range hosts {
@@ -36,8 +37,8 @@ func FromRecords(hosts []HostInfo, records map[string]*runtimev1alpha1.HostAlloc
 		h.Capacity = corev1.ResourceList{corev1.ResourceCPU: rec.Spec.Capacity.CPU, corev1.ResourceMemory: rec.Spec.Capacity.Memory}
 		h.Used = corev1.ResourceList{}
 		for i := range allocated {
-			if allocated[i].InstanceUID == self {
-				continue // its own reservation is room it holds
+			if slices.Contains(own, allocated[i].InstanceUID) {
+				continue // room it holds itself, or that is held for it
 			}
 			AddUsage(map[string]corev1.ResourceList{h.Name: h.Used}, h.Name, allocated[i].Resources)
 		}
@@ -67,16 +68,16 @@ func unplaceable(uid types.UID, rec *runtimev1alpha1.HostAllocation) string {
 }
 
 // RecordSiblings returns the hosts whose records hold an entry of Machine
-// machine of another instance than uid: two copies of one Machine never
+// machine of another instance than own: two copies of one Machine never
 // share a host (design §4.1), which the record enforces.
-func RecordSiblings(records map[string]*runtimev1alpha1.HostAllocation, machine string, uid types.UID) sets.Set[string] {
+func RecordSiblings(records map[string]*runtimev1alpha1.HostAllocation, machine string, own ...types.UID) sets.Set[string] {
 	hosts := sets.New[string]()
 	if machine == "" {
 		return hosts
 	}
 	for name, rec := range records {
 		for _, e := range rec.Spec.Entries {
-			if string(e.MachineUID) == machine && e.InstanceUID != uid {
+			if string(e.MachineUID) == machine && !slices.Contains(own, e.InstanceUID) {
 				hosts.Insert(name)
 			}
 		}

@@ -166,7 +166,9 @@ const (
 
 	// ConditionMigrationRequested reports, on an instance, that its cell asks
 	// central to migrate it away from its host. The hostwatch sets it on a
-	// cell copy while the host drains; the broker reflects it to central.
+	// cell copy while the host drains; the broker reflects it to central. On the
+	// assignment of a delegated Machine the cell controller manager sets it, with
+	// the reason NoPlaceInCell: central is to find it a place in another cell.
 	ConditionMigrationRequested = "MigrationRequested"
 	// ReasonDrain: the host the instance is bound to drains.
 	ReasonDrain = "Drain"

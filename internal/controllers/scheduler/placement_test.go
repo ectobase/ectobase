@@ -130,6 +130,37 @@ func TestFeasible(t *testing.T) {
 	}
 }
 
+// The room that is held for an instance is free for it, whatever else the cell has.
+func TestFeasibleCountsTheHeldPlace(t *testing.T) {
+	cells := []computev1alpha1.ComputeCell{computeCell("full", nil, small(1, 1)), computeCell("held", nil, small(0, 1))}
+	req := Request{Class: "small", CellSelector: labels.Everything()}
+	placed := map[types.UID]int64{"uid-full": 2, "uid-held": 1}
+	if got, _ := Feasible(req, cells, placed, everyCell); len(got) != 0 {
+		t.Fatalf("candidates %+v, want none", got)
+	}
+	held := ref("held")
+	req.HeldCell = &held
+	if got, _ := Feasible(req, cells, placed, everyCell); len(got) != 1 || got[0].Cell != held {
+		t.Fatalf("candidates %+v, want the cell with the held place", got)
+	}
+}
+
+// The cell that has no place for a Machine takes the one that central looks for no more
+// than any other cell that is out of the question.
+func TestFeasibleLeavesOutTheCellThatAsked(t *testing.T) {
+	cells := []computev1alpha1.ComputeCell{computeCell("a", nil, small(5, 0)), computeCell("b", nil, small(1, 0))}
+	from := ref("a")
+	req := Request{Class: "small", CellSelector: labels.Everything(), FullCell: &from}
+	got, _ := Feasible(req, cells, nil, everyCell)
+	if len(got) != 1 || got[0].Cell != ref("b") {
+		t.Fatalf("candidates %+v, want b alone", got)
+	}
+	_, rejections := Feasible(req, cells[:1], nil, everyCell)
+	if msg := rejections.String(); rejections != (Rejections{NoPlace: 1}) || !strings.Contains(msg, "own cell has no place") {
+		t.Fatalf("rejections %+v: %s", rejections, msg)
+	}
+}
+
 func TestFeasibleZeroAllocatable(t *testing.T) {
 	req := Request{Class: "small", CellSelector: labels.Everything()}
 	candidates, rejections := Feasible(req, []computev1alpha1.ComputeCell{computeCell("empty", nil, small(0, 0))}, nil, everyCell)

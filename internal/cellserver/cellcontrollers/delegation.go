@@ -47,8 +47,10 @@ func cellsOwn(obj runtime.Object) bool {
 }
 
 // assignmentConditions are what the controller manager says on an
-// assignment's copy: of the range, and why a recovery waits.
-var assignmentConditions = []string{runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery}
+// assignment's copy: of the range, why a recovery waits, and that central is to
+// find the Machine a place in another cell.
+var assignmentConditions = []string{runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery,
+	runtimev1alpha1.ConditionMigrationRequested}
 
 // managerAssignment: on an assignment's copy, the finalizer that holds the
 // record, and in its status the record and the conditions of its own.
@@ -61,7 +63,7 @@ func (p *Plugin) managerAssignment(ctx context.Context, a admission.Attributes, 
 		want.Status.Execution, want.Status.EndedHostGeneration = cur.Status.Execution, cur.Status.EndedHostGeneration
 		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, assignmentConditions...)
 		if err := same(want, cur, managerName+" writes only status.execution, status.endedHostGeneration and the conditions "+
-			strings.Join(assignmentConditions, " and ")+" of an assignment"); err != nil {
+			strings.Join(assignmentConditions, ", ")+" of an assignment"); err != nil {
 			return err
 		}
 		var on *runtimeapi.HostReference

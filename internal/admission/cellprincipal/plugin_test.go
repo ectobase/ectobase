@@ -12,6 +12,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -298,6 +299,11 @@ func TestAssignment(t *testing.T) {
 			i.Status.Conditions = append(i.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionFalse})
 		}
 	}
+	requested := func(reason string) func(*runtimeapi.MachineInstance) {
+		return func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: reason})
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		old   func() *runtimeapi.MachineInstance
@@ -316,7 +322,15 @@ func TestAssignment(t *testing.T) {
 		{"Ready", assignment, func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
 		{"another condition", assignment, cond(runtimev1alpha1.ConditionLost), false},
 		{"a recovery the cell does itself", assignment, cond(runtimev1alpha1.ConditionRecoveryRequested), false},
-		{"a drain the cell does itself", assignment, cond(runtimev1alpha1.ConditionMigrationRequested), false},
+		{"a drain the cell does itself", assignment, requested(runtimev1alpha1.ReasonDrain), false},
+		{"a move for want of a place", assignment, requested(runtimev1alpha1.ReasonNoPlaceInCell), true},
+		{"the end of that", func() *runtimeapi.MachineInstance {
+			i := assignment()
+			requested(runtimev1alpha1.ReasonNoPlaceInCell)(i)
+			return i
+		}, func(i *runtimeapi.MachineInstance) {
+			meta.RemoveStatusCondition(&i.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+		}, true},
 		{"the same of an undelegated instance", instance, cond(runtimev1alpha1.ConditionMigrationRequested), true},
 		{"the phase", assignment, func(i *runtimeapi.MachineInstance) { i.Status.Delegation.Phase = runtimeapi.DelegationPhaseRevoking }, false},
 		{"an execution of an undelegated instance", instance, func(i *runtimeapi.MachineInstance) {

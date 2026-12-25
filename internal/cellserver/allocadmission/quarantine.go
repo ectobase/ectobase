@@ -138,6 +138,9 @@ func (p *Plugin) consistent(ctx context.Context, rec *runtimeapi.HostAllocation)
 			continue
 		}
 		e := entries[runtimeapi.EntryKey{InstanceUID: string(inst.UID), Epoch: inst.Spec.Epoch}]
+		if e == nil && inst.Spec.Reservation != nil {
+			continue // a run of its Machine took its room over, and it runs nothing
+		}
 		if e == nil {
 			return fmt.Errorf("instance %s/%s is bound to the incarnation and has no entry", inst.Namespace, inst.Name)
 		}

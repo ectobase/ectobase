@@ -269,6 +269,13 @@ func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.
 	} else {
 		meta.RemoveStatusCondition(&asg.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 	}
+	if why != nil && why.Reason == runtimev1alpha1.ReasonNoPlaceInCell {
+		// Central is asked for a place in another cell, for as long as that holds.
+		meta.SetStatusCondition(&asg.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionMigrationRequested,
+			Status: metav1.ConditionTrue, Reason: why.Reason, Message: why.Message})
+	} else {
+		meta.RemoveStatusCondition(&asg.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+	}
 	if apiequality.Semantic.DeepEqual(asg.Status, s.asg.Status) {
 		return waits, nil
 	}

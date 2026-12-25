@@ -57,6 +57,15 @@ type Plugin struct {
 
 var _ admission.ValidationInterface = &Plugin{}
 
+// TakesOver: run, an execution, gets the room that held has on its host. Central made
+// held to hold a place for the Machine beside its last assignment, and run is of the
+// one after it. held runs nothing and never will.
+func TakesOver(run, held *runtimeapi.MachineInstance) bool {
+	return run.Spec.Role == runtimeapi.RoleExecution && run.Spec.Reservation == nil &&
+		held.Spec.Role == runtimeapi.RoleActive && held.Spec.Reservation != nil &&
+		run.Namespace == held.Namespace && run.Spec.MachineRef.UID != "" && run.Spec.MachineRef.UID == held.Spec.MachineRef.UID && held.Spec.Epoch < run.Spec.Epoch
+}
+
 // New returns the plugin.
 func New(o Options) *Plugin {
 	return &Plugin{Handler: admission.NewHandler(admission.Create, admission.Update), o: o}

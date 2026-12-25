@@ -26,6 +26,11 @@ func TestOnlyALostChangeOfACellEnqueuesItsMachines(t *testing.T) {
 		}
 		return mp
 	}
+	connected := func(status metav1.ConditionStatus) *computev1alpha1.ComputeCell {
+		c := cell("", at, 1)
+		c.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionConnected, Status: status}}
+		return c
+	}
 	p := lostChanged()
 
 	for _, tt := range []struct {
@@ -39,6 +44,9 @@ func TestOnlyALostChangeOfACellEnqueuesItsMachines(t *testing.T) {
 		{"Lost flips from False", cell(metav1.ConditionFalse, at, 1), cell(metav1.ConditionTrue, at, 1), true},
 		{"an operator clears Lost", cell(metav1.ConditionTrue, at, 1), cell(metav1.ConditionFalse, at, 1), true},
 		{"Lost is declared anew", cell(metav1.ConditionTrue, at, 1), cell(metav1.ConditionTrue, metav1.NewTime(at.Add(time.Hour)), 1), true},
+		{"the cell disconnects", connected(metav1.ConditionTrue), connected(metav1.ConditionFalse), true},
+		{"the cell is back", connected(metav1.ConditionFalse), connected(metav1.ConditionTrue), true},
+		{"nobody knows yet", cell("", at, 1), connected(metav1.ConditionUnknown), false},
 	} {
 		if got := p.Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
 			t.Errorf("update, %s: %v, want %v", tt.name, got, tt.want)

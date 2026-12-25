@@ -114,9 +114,15 @@ func manualRequest(m *computev1alpha1.Machine) bool {
 	return ok && m.Status.Epoch > 0 && v == strconv.FormatInt(m.Status.Epoch, 10)
 }
 
-// drainRequest reports whether inst's cell asks for its migration.
+// drainRequest reports whether inst's cell asks for its migration. For an assignment it
+// does so only if it has no place itself: it moves the Machine off a host on its own.
 func drainRequest(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst != nil && meta.IsStatusConditionTrue(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+	if inst == nil {
+		return false
+	}
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+	return c != nil && c.Status == metav1.ConditionTrue &&
+		(inst.Spec.Role != runtimev1alpha1.RoleAssignment || c.Reason == runtimev1alpha1.ReasonNoPlaceInCell)
 }
 
 // ModeAllowed reports whether inst's class allows mode: a class without a
@@ -380,6 +386,10 @@ type Attempt struct {
 	MissingCell string
 	// TargetLost says why the target is lost (see TargetLost), "" if it is not.
 	TargetLost string
+	// TargetAway says that the cell which holds a place for an offline attempt cannot
+	// be reached, "" if it can. Its word that the place is there may be old, so the
+	// source is not given up for it.
+	TargetAway string
 	// TargetRefused says why the target refuses the attempt (see
 	// TargetRefusal), "" if it does not: its computelet reports
 	// MigrationTargetReady=False ([af] §4.8, §4.22.2).
@@ -475,7 +485,7 @@ func (a Attempt) Deadline() time.Time {
 
 // RollbackCause returns why a rolls back (migration spec §3.8), or false
 // while it goes on. In order: the source gone, the source epoch's recovery,
-// the target lost, the target refusing the attempt (TargetRefused: no
+// the target lost, or its cell out of reach (offline), the target refusing the attempt (TargetRefused: no
 // hand-off while it holds), the trigger gone (cancel), a cell hint that names no
 // cell, Migrate Failed or Cancelled
 // (only on positive evidence, see NeverHandedOver), no place for the target, the
@@ -500,6 +510,8 @@ func rollbackCause(a Attempt) (Cause, bool) {
 		return Cause{Message: fmt.Sprintf("the source epoch is being recovered (%s)", a.SourceRecovery)}, true
 	case a.TargetLost != "":
 		return Cause{Message: a.TargetLost}, true
+	case a.TargetAway != "":
+		return Cause{Message: a.TargetAway}, true
 	case a.TargetRefused != "":
 		return Cause{Message: a.TargetRefused}, true
 	case !a.Requested:
@@ -548,6 +560,15 @@ func TargetLost(target *runtimev1alpha1.MachineInstance, cell *computev1alpha1.C
 		return fmt.Sprintf("the target's cell %s is lost", cell.Name)
 	}
 	return ""
+}
+
+// TargetAway says that the cell of an offline attempt's target, cell, is
+// disconnected, or returns "".
+func TargetAway(cell *computev1alpha1.ComputeCell) string {
+	if cell == nil || !meta.IsStatusConditionFalse(cell.Status.Conditions, computev1alpha1.ConditionConnected) {
+		return ""
+	}
+	return fmt.Sprintf("the target's cell %s is disconnected", cell.Name)
 }
 
 // Endpoint returns the endpoint a live target reports, "" until it is

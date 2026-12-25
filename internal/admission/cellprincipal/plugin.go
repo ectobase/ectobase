@@ -41,6 +41,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -278,12 +279,13 @@ func brokerVolumeGrant(old, cur *runtimeapi.VolumeAttachment) error {
 var instanceConditions = append([]string{runtimev1alpha1.ConditionDelivered}, runtimev1alpha1.BrokerReflectedConditions...)
 
 // assignmentConditions are those of an assignment: of its execution the
-// reports alone, never RecoveryRequested or MigrationRequested, which ask the
-// cell to act and which central would take for a request to end the whole
-// delegation; and how far the cell can still run the Machine itself, and what a
-// recovery of its waits for.
+// reports alone, never RecoveryRequested, which asks the cell to act and which
+// central would take for a request to end the whole delegation; how far the cell
+// can still run the Machine itself, and what a recovery of its waits for; and
+// that it has no place for the Machine (MigrationRequested, of that reason only:
+// the drain of a host is the cell's own to act on).
 var assignmentConditions = []string{runtimev1alpha1.ConditionDelivered, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady,
-	runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery}
+	runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery, runtimev1alpha1.ConditionMigrationRequested}
 
 // instanceStatus admits the reflected fields of an instance's status; of an
 // assignment also which execution the cell runs (its epoch and its host, never
@@ -302,6 +304,9 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	var paths []fieldpath.Path
 	if old.Spec.Role == runtimeapi.RoleAssignment {
 		conditions = assignmentConditions
+		if c := meta.FindStatusCondition(s.Conditions, runtimev1alpha1.ConditionMigrationRequested); c != nil && c.Reason != runtimev1alpha1.ReasonNoPlaceInCell {
+			return fmt.Errorf("a cell asks for the move of an assignment only with the reason %s", runtimev1alpha1.ReasonNoPlaceInCell)
+		}
 		if e := s.Execution; e != nil {
 			if want.Status.Execution == nil {
 				want.Status.Execution = &runtimeapi.InstanceExecution{}

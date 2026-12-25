@@ -247,3 +247,65 @@ func TestAHostHoldsWhatItsInstanceNames(t *testing.T) {
 		t.Fatalf("the host holds %q, want both once the instance names them", got)
 	}
 }
+
+// TestARunTakesThePlaceThatIsHeld: the first run of a Machine's next assignment gets the
+// room that an instance of it holds, on a host that has none for a second one, in one
+// write. No other run gets it.
+func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(held, run *runtimev1alpha1.MachineInstance)
+		taken  bool
+	}{
+		"held for it":          {func(_, _ *runtimev1alpha1.MachineInstance) {}, true},
+		"an instance that ran": {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Reservation = nil }, false},
+		"held for a later one": {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Epoch = 9 }, false},
+		"another Machine": {func(_, run *runtimev1alpha1.MachineInstance) {
+			run.Spec.MachineRef.UID, run.Labels[runtimev1alpha1.LabelMachineUID] = "m-other", "m-other"
+		}, false},
+		"a run that only holds a place": {func(_, run *runtimev1alpha1.MachineInstance) {
+			run.Spec.Reservation = &runtimev1alpha1.InstanceReservation{}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			p := newPlaceable()
+			run := p.x
+			run.Labels, run.Spec.Class.Resources = map[string]string{runtimev1alpha1.LabelMachineUID: "m-uid"}, res("3", "1Gi")
+			held := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web.e4", UID: "held-uid", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-uid"}},
+				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: run.Spec.MachineRef, Epoch: 4, Role: runtimev1alpha1.RoleActive, Class: run.Spec.Class,
+					Reservation: &runtimev1alpha1.InstanceReservation{}, HostRef: &runtimev1alpha1.HostReference{Name: "a", UID: "hu-a", Generation: "x"}}}
+			tc.change(held, run)
+			h := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "hu-a"}, Status: runtimev1alpha1.HostStatus{HostGeneration: &runtimev1alpha1.HostGeneration{Name: "x"}}}
+			rec := record("a", 0) // 4 cpus
+			rec.Spec.Entries = []runtimev1alpha1.AllocationEntry{{InstanceUID: held.UID, Epoch: held.Spec.Epoch, MachineUID: "m-uid",
+				Resources: held.Spec.Class.Resources, State: runtimev1alpha1.AllocationBound}}
+			c := p.stored(t, nil)
+			for _, o := range []client.Object{held, h, rec} {
+				if err := c.Create(ctx, o); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := &Reconciler{Client: c, APIReader: c, Records: &RecordLocks{}}
+			uid, on, err := r.heldFor(ctx, run)
+			if err != nil || (uid == held.UID && on == "a") != tc.taken || (uid == "") == tc.taken {
+				t.Fatalf("held: %q on %q, %v; want taken %v", uid, on, err, tc.taken)
+			}
+			ref, err := r.reserve(ctx, "a", runtimev1alpha1.AllocationEntry{InstanceUID: run.UID, Epoch: run.Spec.Epoch,
+				MachineUID: run.Spec.MachineRef.UID, Resources: run.Spec.Class.Resources, State: runtimev1alpha1.AllocationReserved}, uid)
+			if err != nil || (ref != nil) != tc.taken {
+				t.Fatalf("reserved on %+v, %v; want taken %v", ref, err, tc.taken)
+			}
+			got := &runtimev1alpha1.HostAllocation{}
+			if err := c.Get(ctx, client.ObjectKey{Name: "a"}, got); err != nil {
+				t.Fatal(err)
+			}
+			want := held.UID
+			if tc.taken {
+				want = run.UID
+			}
+			if len(got.Spec.Entries) != 1 || got.Spec.Entries[0].InstanceUID != want {
+				t.Errorf("the record has %+v, want one entry, of %s", got.Spec.Entries, want)
+			}
+		})
+	}
+}

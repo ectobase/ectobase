@@ -126,6 +126,10 @@ func TestClassify(t *testing.T) {
 				want(t, f.Unallocated, 1)
 				want(t, len(f.Implicated), 1)
 			}},
+		{"one that only held a place, whose room a run took over: consistent", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
+			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", func(i *runtimev1alpha1.MachineInstance) { i.Spec.Reservation = &runtimev1alpha1.InstanceReservation{} })},
+			Records:   []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
+			func(t *testing.T, f Finding) { want(t, f.Class, ClassConsistent) }},
 		{"no record, with bindings: MissingRecord", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()}, Instances: []runtimev1alpha1.MachineInstance{web}}, true,
 			func(t *testing.T, f Finding) { want(t, f.Class, ClassMissingRecord) }},
 		{"no record, no binding: consistent", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()}}, true,

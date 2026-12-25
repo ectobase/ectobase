@@ -16,6 +16,7 @@ import (
 
 	runtimeapi "github.com/ectobase/ectobase/api/runtime"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellserver/delegation"
 )
 
 // finalizerComputelet is the computelet's hold on a copy.
@@ -287,8 +288,9 @@ func (p *Plugin) shrinkable(ctx context.Context, namespace string, inst *runtime
 // reserved revision without being bound here: no bind against it can
 // commit any more. A Bound entry goes once its instance is gone, or is
 // neither bound here nor held by the computelet, or the record is retired
-// and the computelet holds the instance no more. A quarantine never holds a
-// release back.
+// and the computelet holds the instance no more. One of an instance that only
+// holds a place also goes in the write that adds the entry of the Machine's run
+// which gets that place (takenOver). A quarantine never holds a release back.
 func (p *Plugin) release(ctx context.Context, cur *runtimeapi.HostAllocation, e *runtimeapi.AllocationEntry) error {
 	inst, err := p.instance(ctx, e.Instance.Namespace, e.Instance.Name)
 	if err != nil {
@@ -296,6 +298,9 @@ func (p *Plugin) release(ctx context.Context, cur *runtimeapi.HostAllocation, e 
 	}
 	if inst == nil || inst.UID != e.InstanceUID {
 		return nil // gone
+	}
+	if taken, err := p.takenOver(ctx, cur, inst); err != nil || taken {
+		return err
 	}
 	held := slices.Contains(inst.Finalizers, finalizerComputelet)
 	here := boundTo(inst, cur)
@@ -323,6 +328,28 @@ func (p *Plugin) release(ctx context.Context, cur *runtimeapi.HostAllocation, e 
 		return fmt.Errorf("the instance is bound to host %s (%s): unbind it first", cur.Name, cur.Spec.HostUID)
 	}
 	return nil
+}
+
+// takenOver: cur has the entry of a run that takes over the room of inst
+// (delegation.TakesOver).
+func (p *Plugin) takenOver(ctx context.Context, cur *runtimeapi.HostAllocation, inst *runtimeapi.MachineInstance) (bool, error) {
+	if inst.Spec.Reservation == nil {
+		return false, nil
+	}
+	for i := range cur.Spec.Entries {
+		o := &cur.Spec.Entries[i]
+		if o.MachineUID != inst.Spec.MachineRef.UID || o.InstanceUID == inst.UID {
+			continue
+		}
+		run, err := p.instance(ctx, o.Instance.Namespace, o.Instance.Name)
+		if err != nil {
+			return false, err
+		}
+		if run != nil && run.UID == o.InstanceUID && delegation.TakesOver(run, inst) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // boundTo: inst is bound to rec's incarnation.

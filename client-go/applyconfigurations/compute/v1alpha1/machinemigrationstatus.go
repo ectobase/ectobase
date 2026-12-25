@@ -18,7 +18,9 @@ import (
 // fields are cleared when it ends, the others are kept.
 type MachineMigrationStatusApplyConfiguration struct {
 	// TargetEpoch is the epoch the attempt moves the Machine to: above
-	// status.epoch, and equal to it once the switchover advanced the epoch.
+	// status.epoch, and equal to it once the switchover advanced the epoch. Of a
+	// delegated Machine it is the epoch that only holds the next place: its next
+	// range starts above it.
 	TargetEpoch *int64                          `json:"targetEpoch,omitempty"`
 	Phase       *computev1alpha1.MigrationPhase `json:"phase,omitempty"`
 	// Mode is the mode the attempt runs in, chosen when it started.

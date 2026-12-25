@@ -144,7 +144,14 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 			return ctrl.Result{RequeueAfter: epochRetry}, ignoreStale(err)
 		}
 	}
-	if err := r.pruneEpochs(ctx, m, epoch); err != nil {
+	// Its next place, for a move, is held as any Machine's is. What comes of that
+	// holds nothing back of the assignment's.
+	var targetStop *ctrl.Result
+	var targetErr error
+	if target := MigrationTarget(m); target > 0 {
+		targetStop, targetErr = r.expandTarget(ctx, m, target, a)
+	}
+	if err := r.pruneEpochs(ctx, m, epoch, placeHeld(m, a)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -164,14 +171,17 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 	if p.waits {
 		res = sooner(res, foreignRetry)
 	}
-	return res, err
+	if targetStop != nil && targetStop.RequeueAfter > 0 {
+		res = sooner(res, targetStop.RequeueAfter)
+	}
+	return res, errors.Join(err, targetErr)
 }
 
 // delegationEnding is the pass at an epoch whose delegation is being ended:
 // it grants nothing and only shows how far that got. Once it is Revoked, what
 // keeps the Machine from its next epoch, if anything, goes first.
 func (r *Reconciler) delegationEnding(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
-	if err := r.pruneEpochs(ctx, m, m.Status.Epoch); err != nil {
+	if err := r.pruneEpochs(ctx, m, m.Status.Epoch, placeHeld(m, a)); err != nil {
 		return ctrl.Result{}, err
 	}
 	var ready *metav1.Condition
@@ -233,14 +243,6 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 	opts, err := r.activeOptions(ctx, m, epoch, existing, a != nil)
 	if err != nil {
 		return nil, err
-	}
-	if st := m.Status.Migration; a == nil && computev1alpha1.MigrationActive(st) && st.TargetEpoch == epoch {
-		// Its move held no place beside its last loan: the hint is still to be followed.
-		if hint, err := r.cellNamed(ctx, st.TargetCell); err != nil {
-			return nil, err
-		} else if hint != nil {
-			opts.PreviousCell = hint
-		}
 	}
 	// The cell picks the host, and nothing of a live migration applies.
 	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell}

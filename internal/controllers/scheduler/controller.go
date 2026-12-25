@@ -156,6 +156,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
+	if err := r.moving(ctx, inst, &request); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	placed, err := r.placed(ctx, request.Class)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -168,7 +172,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// A cell takes new instances only while it is placeable (plan A D-A14).
 	candidates, rejections := Feasible(request, cells.Items, placed, cell.Placeable)
 	candidates = Avoid(candidates, request.AvoidCells)
-	choice, ok := Prefer(candidates, request.PreviousCell)
+	choice, ok := Prefer(candidates, request.HeldCell)
+	if !ok {
+		choice, ok = Prefer(candidates, request.PreviousCell)
+	}
 	if !ok {
 		choice, ok = Choose(candidates)
 	}
@@ -194,6 +201,36 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	return ctrl.Result{}, r.setScheduled(ctx, inst, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled,
 		fmt.Sprintf("placed on cell %s", choice.Cell.Name))
+}
+
+// moving adds to req what a move of the Machine of inst from cell to cell means for
+// inst. The cell of its assignment said that it has no place for it, so it is not asked
+// for one. The next assignment goes where an instance of an earlier epoch holds a place
+// for it, on a host that is not lost.
+func (r *Reconciler) moving(ctx context.Context, inst *runtimev1alpha1.MachineInstance, req *Request) error {
+	if inst.Spec.Role != runtimev1alpha1.RoleAssignment && inst.Spec.Reservation == nil {
+		return nil
+	}
+	all := &runtimev1alpha1.MachineInstanceList{}
+	if err := r.List(ctx, all, client.InNamespace(inst.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(inst.Spec.MachineRef.UID)}); err != nil {
+		return fmt.Errorf("listing the instances of the machine: %w", err)
+	}
+	for i := range all.Items {
+		o := &all.Items[i]
+		if o.Spec.Epoch >= inst.Spec.Epoch || !o.DeletionTimestamp.IsZero() {
+			continue
+		}
+		asks := meta.FindStatusCondition(o.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+		switch {
+		case inst.Spec.Reservation != nil:
+			if o.Spec.Role == runtimev1alpha1.RoleAssignment && asks != nil && asks.Status == metav1.ConditionTrue && asks.Reason == runtimev1alpha1.ReasonNoPlaceInCell {
+				req.FullCell = o.Spec.CellRef
+			}
+		case o.Spec.Reservation != nil && o.Status.HostRef != nil && !meta.IsStatusConditionTrue(o.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
+			req.HeldCell = o.Spec.CellRef
+		}
+	}
+	return nil
 }
 
 // placeInstance applies inst's placement on cell: its cellRef, cell label

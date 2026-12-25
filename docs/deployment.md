@@ -427,6 +427,15 @@ many Machines of the cell are on their way at once. Two drained hosts of a cell 
 it. Until the epoch is released, ending the drain powers the VM on again. A host
 drained for good shows `Drained=True`.
 
+While an assignment says `NoPlaceInCell`, it also has `MigrationRequested=True`
+with that reason, and the broker reports it. Central then moves the Machine to
+another cell, by the course of any offline move: an instance there only holds the
+place first, while the VM runs on. Once it has a host, the VM stops, its cell and the
+backends let go of everything, and the Machine gets its next range in the other cell.
+The first run there takes over the room that was held. Without central no such move
+starts, and the VM runs on. The cell goes on trying itself: if it finds a place
+before its epoch is released, it uses that, and central gives its attempt up.
+
 When a volume or an interface is taken from such a Machine, or the Machine
 from the cell, the broker keeps the copy of its grant until the assignment
 no longer names it, the record has no entry of it and no execution's grant

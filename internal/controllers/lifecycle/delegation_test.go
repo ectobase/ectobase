@@ -77,11 +77,9 @@ var _ = Describe("a delegated Machine", func() {
 		return inPhase(epoch, runtimev1alpha1.DelegationPhaseActive)
 	}
 
-	// movedOn checks that m runs its next delegation, at the epoch after the
-	// range of epoch, and that nothing of epoch is left but its Fence.
-	movedOn := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, epoch int64) {
+	// movedTo checks that m runs its next delegation, at epoch next, and that nothing of epoch is left but its Fence.
+	movedTo := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, epoch, next int64) {
 		GinkgoHelper()
-		next := epoch + w + 1
 		a := active(next)
 		Expect(a.Spec.Delegation.UpToEpoch).To(Equal(next + w))
 		got := &computev1alpha1.Machine{}
@@ -97,8 +95,14 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(k8sClient.Get(ctx, key(name), obj)).To(Satisfy(apierrors.IsNotFound), name)
 			}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
-			g.Expect(vol.Status.AttachmentEpoch).To(Equal(2 * (1 + w)))
+			// An epoch in between that only held a place never had the volume.
+			g.Expect(vol.Status.AttachmentEpoch).To(Equal(epoch + w + 1 + w))
 		}).Should(Succeed())
+	}
+	// movedOn is movedTo the epoch right after the range.
+	movedOn := func(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, epoch int64) {
+		GinkgoHelper()
+		movedTo(m, vol, epoch, epoch+w+1)
 	}
 
 	gone := func(names ...string) {
@@ -127,6 +131,7 @@ var _ = Describe("a delegated Machine", func() {
 	}
 	release := func() { delegates.Hold(nil) }
 
+	gives := place // a place, to an instance that holds one
 	place := func(cc *computev1alpha1.ComputeCell) {
 		a := assignment(Default, 1)
 		Expect(k8sClient.Apply(ctx, runtimeac.MachineInstance(a.Name, ns.Name).WithUID(a.UID).
@@ -485,32 +490,147 @@ var _ = Describe("a delegated Machine", func() {
 	})
 
 	Describe("a planned move", func() {
-		It("stops it first, then releases it, and goes on at the next range", func() {
+		// Beside the assignment an instance above its range holds the next place, and
+		// the next range starts above that.
+		const held, next = 1 + w + 1, 1 + w + 2
+		holds := func() *runtimev1alpha1.MachineInstance {
+			GinkgoHelper()
+			h := &runtimev1alpha1.MachineInstance{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, key("web.e1002"), h)).To(Succeed())
+				g.Expect(h.Spec.Reservation).NotTo(BeNil())
+			}).Should(Succeed())
+			Expect(h.Spec.Role).To(Equal(runtimev1alpha1.RoleActive))
+			return h
+		}
+		placeIsGone := func() {
+			GinkgoHelper()
+			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1002"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		}
+		// nothingIsGranted: the instance that holds the place never gets a grant.
+		nothingIsGranted := func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key("web.e1002.root"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
+			g.Expect(k8sClient.Get(ctx, key("web.e1002.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Satisfy(apierrors.IsNotFound))
+		}
+		// asks has the cell of the assignment say that it has no place for the Machine.
+		asks := func(asks bool) {
+			GinkgoHelper()
+			status := runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateRunning)
+			if asks {
+				status.WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionMigrationRequested).WithStatus(metav1.ConditionTrue).
+					WithReason(runtimev1alpha1.ReasonNoPlaceInCell).WithMessage("0/2 hosts fit").WithLastTransitionTime(metav1.Now()))
+			}
+			asBroker("web.e1", status)
+		}
+
+		It("holds the next place first, stops it, then releases it, and goes on at the next range there", func() {
 			m, vol := machine()
 			active(1)
 			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
-			to := testenv.CreateCell(ctx, k8sClient, "to-"+ns.Name, nil)
+			to, _ := connectedCell("to-" + ns.Name)
 			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateRunning))
 			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			Expect(holds().Spec.PreviousCellRef).To(Equal(&runtimev1alpha1.CellObjectReference{Name: to.Name, UID: to.UID}))
+			expectMigration(m, string(computev1alpha1.MigrationPhasePreparing), "live refused")
+			Consistently(func(g Gomega) {
+				g.Expect(assignment(g, 1).Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff), "it runs until there is a place")
+				nothingIsGranted(g)
+			}).WithTimeout(time.Second).Should(Succeed())
+			gives("web.e1002")
 			Eventually(func(g Gomega) { g.Expect(assignment(g, 1).Spec.Power).To(Equal(runtimev1alpha1.PowerOff)) }).Should(Succeed())
 			noFence(Default, "web.e1")
 			Expect(assignment(Default, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive), "it may still be given up")
 			st := expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "live refused")
-			Expect(st.TargetEpoch).To(Equal(1 + w + 1))
+			Expect(st.TargetEpoch).To(Equal(held))
 
 			holdGrant("web.e1.eth0")
 			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped).WithConditions(readyNow("web.e1")))
 			Expect(inPhase(1, runtimev1alpha1.DelegationPhaseRevoking).Status.Delegation.RevokeReason).To(BeEmpty(), "its cell and the backends let go of it")
 			expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "waiting for")
 			Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
+			Consistently(func(g Gomega) { nothingIsGranted(g) }).WithTimeout(time.Second).Should(Succeed(), "the volume has one holder")
 			letGrantGo("web.e1.eth0")
-			movedOn(m, vol, 1)
+			movedTo(m, vol, 1, next)
 			noFence(Default, "web.e1")
-			a := assignment(Default, 1+w+1)
+			a := assignment(Default, next)
 			Expect(a.Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff))
-			Expect(a.Spec.PreviousCellRef).To(Equal(&runtimev1alpha1.CellObjectReference{Name: to.Name, UID: to.UID}))
-			asBroker(a.Name, runtimeac.MachineInstanceStatus().WithState(runtimev1alpha1.InstanceStateRunning))
+			nothingIsGranted(Default)
+
+			Consistently(func(g Gomega) {
+				h := &runtimev1alpha1.MachineInstance{}
+				g.Expect(k8sClient.Get(ctx, key("web.e1002"), h)).To(Succeed())
+				g.Expect(h.DeletionTimestamp).To(BeNil())
+			}).WithTimeout(time.Second).Should(Succeed(), "the place is held until the first run of the new range has it")
+			expectMigration(m, string(computev1alpha1.MigrationPhaseSwitchingOver), "")
+			runs := runtimeac.MachineInstanceStatus().WithExecution(runtimeac.InstanceExecution().WithEpoch(next + 1).
+				WithHostRef(runtimeac.HostReference().WithName(host(2)).WithUID("uid-2").WithGeneration("x")))
+			asBroker(a.Name, runs.WithHost(host(2)).WithState(runtimev1alpha1.InstanceStatePending))
+			placeIsGone()
+			asBroker(a.Name, runs.WithState(runtimev1alpha1.InstanceStateRunning))
 			expectMigration(m, computev1alpha1.ReasonSucceeded, "")
+		})
+
+		It("goes to another cell when its own has no place for it", func() {
+			m, vol := machine()
+			active(1)
+			from := testenv.CreateCell(ctx, k8sClient, "full-"+ns.Name, nil)
+			place(from)
+			asks(true)
+			h := holds()
+			Expect(h.Spec.PreviousCellRef).To(BeNil(), "no cell is preferred, least of all its own")
+			Expect(expectMigration(m, string(computev1alpha1.MigrationPhasePreparing), "live refused").Trigger).To(Equal(computev1alpha1.MigrationTriggerDrain))
+			gives("web.e1002")
+			toldToStop("web.e1")
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithState(runtimev1alpha1.InstanceStateStopped).WithConditions(readyNow("web.e1"),
+				metav1ac.Condition().WithType(runtimev1alpha1.ConditionMigrationRequested).WithStatus(metav1.ConditionTrue).
+					WithReason(runtimev1alpha1.ReasonNoPlaceInCell).WithMessage("0/2 hosts fit").WithLastTransitionTime(metav1.Now())))
+			movedTo(m, vol, 1, next)
+			noFence(Default, "web.e1")
+		})
+
+		It("runs on where it is if no cell has a place for it, and says so", func() {
+			m, _ := machine()
+			active(1)
+			from := testenv.CreateCell(ctx, k8sClient, "full-"+ns.Name, nil)
+			place(from)
+			asks(true)
+			noRoom(m, held, "other")
+			expectMigration(m, computev1alpha1.ReasonRolledBack, "no host has room")
+			placeIsGone()
+			Expect(assignment(Default, 1).Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff))
+			Expect(epochOf(Default, m)).To(Equal(int64(1)))
+			active(1)
+		})
+
+		It("stays once its cell has a place for it after all", func() {
+			m, _ := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "full-"+ns.Name, nil))
+			asks(true)
+			holds()
+			asks(false)
+			expectMigration(m, computev1alpha1.ReasonRolledBack, "nothing asks for the migration any more")
+			placeIsGone()
+			active(1)
+		})
+
+		It("is powered on again if the cell with its next place goes away before the release", func() {
+			m, _ := machine()
+			active(1)
+			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
+			to, away := connectedCell("to-" + ns.Name)
+			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			h := holds()
+			Expect(k8sClient.Apply(ctx, runtimeac.MachineInstance(h.Name, ns.Name).WithUID(h.UID).
+				WithSpec(runtimeac.MachineInstanceSpec().WithCellRef(runtimeac.CellObjectReference().WithName(to.Name).WithUID(to.UID))),
+				client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+			gives("web.e1002")
+			toldToStop("web.e1")
+			away()
+			expectMigration(m, computev1alpha1.ReasonRolledBack, "is disconnected")
+			Eventually(func(g Gomega) { g.Expect(assignment(g, 1).Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff)) }).Should(Succeed())
+			placeIsGone()
+			active(1)
 		})
 
 		// A guest that its host could not power on again is Stopped as well. It may
@@ -519,7 +639,7 @@ var _ = Describe("a delegated Machine", func() {
 			m, vol := machine()
 			active(1)
 			place(testenv.CreateCell(ctx, k8sClient, "from-"+ns.Name, nil))
-			to := testenv.CreateCell(ctx, k8sClient, "to-"+ns.Name, nil)
+			to, _ := connectedCell("to-" + ns.Name)
 			before := readyNow("web.e1")
 			stopped := func(ready *metav1ac.ConditionApplyConfiguration) {
 				GinkgoHelper()
@@ -527,6 +647,7 @@ var _ = Describe("a delegated Machine", func() {
 			}
 			stopped(before)
 			annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateCell: to.Name})
+			gives("web.e1002")
 			toldToStop("web.e1")
 			stopped(before)
 			Consistently(func(g Gomega) {
@@ -538,7 +659,7 @@ var _ = Describe("a delegated Machine", func() {
 			expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "")
 
 			stopped(readyNow("web.e1"))
-			movedOn(m, vol, 1)
+			movedTo(m, vol, 1, next)
 			noFence(Default, "web.e1")
 		})
 
@@ -547,14 +668,16 @@ var _ = Describe("a delegated Machine", func() {
 			active(1)
 			place(testenv.CreateCell(ctx, k8sClient, "stay-"+ns.Name, nil))
 			annotateMigrate(m, "1", nil)
+			gives("web.e1002")
 			expectMigration(m, string(computev1alpha1.MigrationPhaseStopping), "")
 			annotateMigrate(m, "", nil)
 			expectMigration(m, computev1alpha1.ReasonRolledBack, "")
+			placeIsGone()
 			Eventually(func(g Gomega) { g.Expect(assignment(g, 1).Spec.Power).NotTo(Equal(runtimev1alpha1.PowerOff)) }).Should(Succeed())
 			noFence(Default, "web.e1")
 			active(1)
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			Expect(lifecycle.NextEpoch(m)).To(Equal(1 + w + 2))
+			Expect(lifecycle.NextEpoch(m)).To(Equal(next))
 		})
 	})
 

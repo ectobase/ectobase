@@ -277,3 +277,85 @@ func TestEndingDelegationIsNotPlaced(t *testing.T) {
 		t.Fatalf("placed after Revoking: %+v", inst.Spec.CellRef)
 	}
 }
+
+// TestAnAssignmentGoesWhereItsPlaceIsHeld: the next assignment of a Machine that moves
+// goes to the cell in which it has a place, though another has more room and that cell
+// has none left. A place that is lost, or not there yet, holds it nowhere.
+func TestAnAssignmentGoesWhereItsPlaceIsHeld(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		change func(*runtimev1alpha1.MachineInstance)
+		want   string
+	}{
+		"held":                        {func(*runtimev1alpha1.MachineInstance) {}, "cell-b"},
+		"not there yet":               {func(h *runtimev1alpha1.MachineInstance) { h.Status.HostRef = nil }, "cell-a"},
+		"of another Machine":          {func(h *runtimev1alpha1.MachineInstance) { h.Labels[runtimev1alpha1.LabelMachineUID] = "m2" }, "cell-a"},
+		"an instance that ran":        {func(h *runtimev1alpha1.MachineInstance) { h.Spec.Reservation = nil }, "cell-a"},
+		"held for the one after this": {func(h *runtimev1alpha1.MachineInstance) { h.Spec.Epoch = 9 }, "cell-a"},
+		"its host is lost": {func(h *runtimev1alpha1.MachineInstance) {
+			h.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: metav1.ConditionTrue}}
+		}, "cell-a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, na := freshInstance()
+			a.Labels = map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}
+			a.Spec.MachineRef.UID, a.Spec.Epoch, a.Spec.Role = "m1", 3, runtimev1alpha1.RoleAssignment
+			a.Spec.Delegation = &runtimev1alpha1.EpochDelegation{UpToEpoch: 1003}
+			na.Spec.CellRef, na.Spec.Epoch = nil, 3
+			roomy := feasibleCell()[0].(*computev1alpha1.ComputeCell)
+			full := roomy.DeepCopy()
+			full.Name, full.UID, full.Status.Classes[0].Allocatable = "cell-b", "c2", 0
+			full.Status.Classes[0].Allocated = 1
+			h := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e2", UID: "i-held", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}},
+				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: a.Spec.MachineRef, Epoch: 2, Role: runtimev1alpha1.RoleActive, Class: a.Spec.Class,
+					Reservation: &runtimev1alpha1.InstanceReservation{}, CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}},
+				Status: runtimev1alpha1.MachineInstanceStatus{HostRef: &runtimev1alpha1.HostReference{Name: "h", UID: "u", Generation: "x"}}}
+			tc.change(h)
+			c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
+				WithObjects(roomy, full, a, na, h).WithStatusSubresource(a, na).Build()
+			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil {
+				t.Fatal(err)
+			}
+			if a.Spec.CellRef == nil || a.Spec.CellRef.Name != tc.want {
+				t.Errorf("placed on %+v, want %s: %+v", a.Spec.CellRef, tc.want, a.Status.Conditions)
+			}
+		})
+	}
+}
+
+// TestTheCellThatAskedIsNotAsked: the place for a Machine whose cell has none is looked for
+// in the other cells only, for as long as the cell says so.
+func TestTheCellThatAskedIsNotAsked(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		reason string
+		placed bool
+	}{"it has no place": {runtimev1alpha1.ReasonNoPlaceInCell, false}, "it says nothing": {"", true}} {
+		t.Run(name, func(t *testing.T) {
+			held, _ := freshInstance()
+			labels := map[string]string{runtimev1alpha1.LabelMachineUID: "m1"}
+			held.Labels, held.Spec.MachineRef.UID, held.Spec.Epoch, held.Spec.Reservation = labels, "m1", 9, &runtimev1alpha1.InstanceReservation{}
+			held.Spec.Interfaces = nil
+			a := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: "i-a", Labels: labels},
+				Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: held.Spec.MachineRef, Epoch: 1, Role: runtimev1alpha1.RoleAssignment, Class: held.Spec.Class,
+					CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}}}
+			if tc.reason != "" {
+				a.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionMigrationRequested, Status: metav1.ConditionTrue, Reason: tc.reason}}
+			}
+			c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
+				WithObjects(append(feasibleCell(), held, a)...).WithStatusSubresource(held).Build()
+			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(held)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(held), held); err != nil {
+				t.Fatal(err)
+			}
+			if (held.Spec.CellRef != nil) != tc.placed {
+				t.Errorf("placed on %+v, want placed %v: %+v", held.Spec.CellRef, tc.placed, held.Status.Conditions)
+			}
+		})
+	}
+}

@@ -349,6 +349,10 @@ func TestQuarantineReasons(t *testing.T) {
 	inconsistent := func(c *cell) { c.instances = append(c.instances, boundInstance("2", "h1", "hu1")) }
 	check(t, "MissingReservation removed while an instance lacks its entry", clearCell(foreign, inconsistent),
 		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "no entry")
+	check(t, "MissingReservation removed while one that only held a place has no entry any more", clearCell(foreign, func(c *cell) {
+		inconsistent(c)
+		c.instances[len(c.instances)-1].Spec.Reservation = &runtimeapi.InstanceReservation{}
+	}), update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "")
 	check(t, "MissingReservation removed once the host is consistent", clearCell(foreign),
 		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "")
 

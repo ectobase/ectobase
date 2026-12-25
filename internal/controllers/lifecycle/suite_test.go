@@ -218,9 +218,23 @@ func placeAtHome(name string) {
 func atHome() *computev1alpha1.ComputeCell {
 	GinkgoHelper()
 	if home == nil {
-		home = testenv.CreateCell(ctx, k8sClient, "home-"+ns.Name, nil, hostRange())
+		home, _ = connectedCell("home-"+ns.Name, hostRange())
 	}
 	return home
+}
+
+// connectedCell creates the cell name, which is connected until away is called: an
+// offline move takes no place in a cell that is not.
+func connectedCell(name string, ranges ...string) (cc *computev1alpha1.ComputeCell, away func()) {
+	GinkgoHelper()
+	cc = testenv.CreateCell(ctx, k8sClient, name, nil, ranges...)
+	testenv.RegisterCell(ctx, k8sClient, cc, "identity-"+name)
+	away = testenv.StartCellHeartbeat(ctx, k8sClient, name, "identity-"+name, 5)
+	Eventually(func(g Gomega) {
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+		g.Expect(meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionConnected)).To(BeTrue())
+	}).Should(Succeed())
+	return cc, away
 }
 
 func key(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }

@@ -203,6 +203,9 @@ func classifyHost(n string, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAl
 	for _, inst := range current {
 		name := client.ObjectKeyFromObject(inst)
 		e := entries[key{inst.UID, inst.Spec.Epoch}]
+		if e == nil && inst.Spec.Reservation != nil {
+			continue // a run of its Machine took its room over, and it runs nothing
+		}
 		if e == nil {
 			missing = append(missing, name.String())
 			f.Implicated = append(f.Implicated, name)

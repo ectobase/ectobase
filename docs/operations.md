@@ -336,7 +336,8 @@ drain lasts. In a drain the next Machine gets its turn meanwhile.
 If the host of the new instance is lost while the old one is being stopped, the
 move is taken back and the old one is powered on again. If the old one is
 released already, the Machine gets another place at a new epoch: `Migration`
-names the lost host and that epoch.
+names the lost host and that epoch. The move is also taken back if the cell of the
+new instance is disconnected before the old one is released.
 
 `--drain-concurrency` of `ectobase-controller-manager` (default 1) is how many
 Machines of one cell leave a drained host at the same time. It counts for the
@@ -382,7 +383,9 @@ waits for in `LocalRecovery=False` (the reasons are in
 [deployment.md](deployment.md)). Four of them can stay:
 
 - **`NoPlaceInCell`**: the host is drained, and no other host of the cell takes the
-  Machine. Its VM is not touched. Make room in the cell, or end the drain.
+  Machine. Its VM is not touched, and central looks for a place in another cell. If
+  there is none either, the Machine says so in `Migration=False/RolledBack`. Then
+  check which cells its selector allows, make room, or end the drain.
 - **`Stopping`**: the guest on a drained host does not stop. Shut it down from
   inside, or end the drain: until the epoch is released, that powers the VM on
   again.

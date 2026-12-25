@@ -37,6 +37,12 @@ type Request struct {
 	// the cells that fit, it is preferred (by name and UID: a cell
 	// recreated under the name is another cell).
 	PreviousCell *runtimev1alpha1.CellObjectReference
+	// HeldCell is the cell in which an instance holds a place for this one. That
+	// room counts as free here, and the cell comes before any other that fits.
+	HeldCell *runtimev1alpha1.CellObjectReference
+	// FullCell is the cell that asked for this instance, as it has no place for the
+	// Machine. It takes none: should it find a place after all, that is its own to use.
+	FullCell *runtimev1alpha1.CellObjectReference
 	// AvoidCells names cells taken only if no other fits, whatever
 	// PreviousCell is.
 	AvoidCells []string
@@ -90,7 +96,7 @@ type Candidate struct {
 
 // Rejections counts why cells were not feasible.
 type Rejections struct {
-	Lost, Cell, Selector, Topology, Network, Class, Full int
+	Lost, Cell, NoPlace, Selector, Topology, Network, Class, Full int
 	// CellName is the first cell by name that takes no placement, and
 	// CellReason why (see cell.Placeable).
 	CellName, CellReason string
@@ -102,6 +108,9 @@ type Rejections struct {
 func (r Rejections) String() string {
 	msg := fmt.Sprintf("no cell fits: %d lost, %d take no placement, %d excluded by cell selector, %d outside grant topology, %d without a network profile that realizes every interface, %d do not offer class, %d without capacity",
 		r.Lost, r.Cell, r.Selector, r.Topology, r.Network, r.Class, r.Full)
+	if r.NoPlace > 0 {
+		msg += "; the Machine's own cell has no place for it on another host"
+	}
 	if r.CellName != "" {
 		msg += fmt.Sprintf("; %s", r.CellReason)
 	}
@@ -135,6 +144,10 @@ func Feasible(req Request, cells []computev1alpha1.ComputeCell, placed map[types
 			}
 			continue
 		}
+		if req.FullCell != nil && c.UID == req.FullCell.UID {
+			rejections.NoPlace++
+			continue
+		}
 		set := labels.Set(c.Labels)
 		if !req.CellSelector.Matches(set) {
 			rejections.Selector++
@@ -152,6 +165,9 @@ func Feasible(req Request, cells []computev1alpha1.ComputeCell, placed map[types
 			continue
 		}
 		available, ok := Available(c, req.Class, placed[c.UID])
+		if req.HeldCell != nil && c.UID == req.HeldCell.UID {
+			available++
+		}
 		switch {
 		case !ok:
 			rejections.Class++

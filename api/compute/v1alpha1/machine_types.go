@@ -149,7 +149,9 @@ const (
 // fields are cleared when it ends, the others are kept.
 type MachineMigrationStatus struct {
 	// TargetEpoch is the epoch the attempt moves the Machine to: above
-	// status.epoch, and equal to it once the switchover advanced the epoch.
+	// status.epoch, and equal to it once the switchover advanced the epoch. Of a
+	// delegated Machine it is the epoch that only holds the next place: its next
+	// range starts above it.
 	// +optional
 	TargetEpoch int64 `json:"targetEpoch,omitempty"`
 	// +optional

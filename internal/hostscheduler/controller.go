@@ -164,8 +164,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	cell := inst.Spec.CellRef.Name
 	excluded := sets.New[string]()
+	held, on, err := r.heldFor(ctx, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	for range placeAttempts {
-		hosts, records, misfits, quarantineEnd, err := r.candidates(ctx, cfg, inst.UID)
+		hosts, records, misfits, quarantineEnd, err := r.candidates(ctx, cfg, inst.UID, held)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -176,8 +180,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// message names none it could never take. This decides a new
 		// binding only: a bound instance stays where it is whatever its
 		// host's plugins do later, as its computelet keeps its interfaces.
-		siblings := RecordSiblings(records, inst.Labels[runtimev1alpha1.LabelMachineUID], inst.UID)
-		fit, unfit := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), PluginUsageOf(records))
+		siblings := RecordSiblings(records, inst.Labels[runtimev1alpha1.LabelMachineUID], inst.UID, held)
+		fit, unfit := NetworkFit(Eligible(hosts, inst, siblings), NICs(inst, nets), PluginUsageOf(records, held))
 		// Every volume's driver must be served by one ready volume plugin.
 		fit, volumeMisfits := VolumeFit(fit, VolumeNeeds(inst, vols))
 		unfit = append(unfit, volumeMisfits...)
@@ -190,10 +194,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		ready, providerMisfits := ProviderFit(inst.Spec.CellRef.UID, fit, nets, vols, reports)
 		name, ok := Place(ready, inst, siblings)
-		if held := reservedOn(records, inst); held != "" && slices.ContainsFunc(ready, func(h HostInfo) bool { return h.Name == held }) {
-			// A reservation of an earlier pass is bound against, not
-			// duplicated (design §4.6 step 3, Adopt).
-			name, ok = held, true
+		// The place that a move holds for it comes before any other. A
+		// reservation of an earlier pass is bound against, not
+		// duplicated (design §4.6 step 3, Adopt).
+		for _, first := range []string{on, reservedOn(records, inst)} {
+			if first != "" && slices.ContainsFunc(ready, func(h HostInfo) bool { return h.Name == first }) {
+				name, ok = first, true
+			}
 		}
 		if !ok {
 			// Host and record changes, a Lease going live, instance
@@ -223,7 +230,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			return ctrl.Result{RequeueAfter: quarantineEnd}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
 		}
-		placed, err := r.place(ctx, inst, name, nets)
+		placed, err := r.place(ctx, inst, name, nets, held)
 		if refused, ok := errors.AsType[*placementRefusal](err); ok {
 			// Nothing is rejected or released: it is tried again.
 			return ctrl.Result{RequeueAfter: refused.retry}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse,
@@ -416,7 +423,7 @@ func (r *Reconciler) setInterfacesReserved(ctx context.Context, inst *runtimev1a
 // refused for its revision (409), ends the pass without an error: the
 // instance is enqueued again by its change, and its entry stays Reserved
 // for the next pass to refresh or the record's reconcile to release.
-func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string, nets map[string]*runtimev1alpha1.NetworkAttachment) (bool, error) {
+func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string, nets map[string]*runtimev1alpha1.NetworkAttachment, held types.UID) (bool, error) {
 	// The authority is read before the instance: a copy the broker deleted
 	// before it renewed the authority reads as deleted below.
 	execution := inst.Spec.Role == runtimev1alpha1.RoleExecution
@@ -441,7 +448,7 @@ func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineIns
 	if !ok {
 		return true, nil // its grants changed: their events enqueue it again
 	}
-	ref, err := r.reserve(ctx, host, entry)
+	ref, err := r.reserve(ctx, host, entry, held)
 	switch {
 	case apierrors.IsForbidden(err):
 		now := &runtimev1alpha1.MachineInstance{}
@@ -552,8 +559,9 @@ func (r *Reconciler) entryOf(inst *runtimev1alpha1.MachineInstance, nets map[str
 // incarnation it reserved on; nil if the record or the Host do not take
 // it. An entry of the instance already there is refreshed (Re-reserve) if
 // it holds the same demand, else released first (N3). A conflict reads
-// the record again.
-func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1alpha1.AllocationEntry) (*runtimev1alpha1.HostReference, error) {
+// the record again. The entry of the instance held, which holds the place for this one,
+// goes in the same write: its room is counted once, and nobody else gets it.
+func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1alpha1.AllocationEntry, held types.UID) (*runtimev1alpha1.HostReference, error) {
 	defer r.Records.Lock(host)()
 	for range placeAttempts {
 		h := &runtimev1alpha1.Host{}
@@ -573,7 +581,9 @@ func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1al
 		})
 		switch {
 		case i < 0:
-			rec.Spec.Entries = append(rec.Spec.Entries, entry)
+			rec.Spec.Entries = append(slices.DeleteFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
+				return held != "" && e.InstanceUID == held
+			}), entry)
 		case rec.Spec.Entries[i].State != runtimev1alpha1.AllocationReserved:
 			return nil, nil // bound there already: the sticky path confirms it
 		case sameDemand(rec.Spec.Entries[i], entry):
@@ -700,7 +710,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 // hosts in quarantine leaves it (see
 // hosteligibility.NextQuarantineEnd). The cache only proposes: each
 // placement reads its host's record and Host again (place).
-func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellConfigurationSpec, self types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, time.Duration, error) {
+func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellConfigurationSpec, own ...types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, time.Duration, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts); err != nil {
 		return nil, nil, nil, 0, fmt.Errorf("listing hosts: %w", err)
@@ -723,14 +733,14 @@ func (r *Reconciler) candidates(ctx context.Context, cfg runtimev1alpha1.CellCon
 	// found (at a start) may have been written by a computelet long gone.
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
 	inService := inServiceHosts(hosts.Items, leases.Items, records, nil, live, now, cfg)
-	roomy, misfits := FromRecords(inService, records, self)
+	roomy, misfits := FromRecords(inService, records, own...)
 	next := hosteligibility.Sooner(hosteligibility.NextQuarantineEnd(hosts.Items, now, cfg), hosteligibility.NextRecordQuarantineEnd(records, now))
 	return roomy, records, misfits, next, nil
 }
 
 // PluginUsageOf is, per host, the NIC slots its record holds per plugin:
-// its entries' and its foreign usage.
-func PluginUsageOf(records map[string]*runtimev1alpha1.HostAllocation) map[string]map[string]int64 {
+// its entries' and its foreign usage, without the entries of the instance held.
+func PluginUsageOf(records map[string]*runtimev1alpha1.HostAllocation, held types.UID) map[string]map[string]int64 {
 	used := map[string]map[string]int64{}
 	for name, rec := range records {
 		u := map[string]int64{}
@@ -738,6 +748,9 @@ func PluginUsageOf(records map[string]*runtimev1alpha1.HostAllocation) map[strin
 			u[p] += n
 		}
 		for _, e := range rec.Spec.Entries {
+			if held != "" && e.InstanceUID == held {
+				continue
+			}
 			for _, f := range e.Interfaces {
 				u[f.Plugin]++
 			}

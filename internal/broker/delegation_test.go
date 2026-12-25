@@ -230,6 +230,7 @@ func TestAssignmentStatus(t *testing.T) {
 	const (
 		ready, scheduled = runtimev1alpha1.ConditionReady, runtimev1alpha1.ConditionHostScheduled
 		epochs, recovery = runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery
+		moves            = runtimev1alpha1.ConditionMigrationRequested
 	)
 	delivered := cond(runtimev1alpha1.ConditionDelivered, metav1.ConditionTrue, 6)
 	delivered.Reason, delivered.Message = runtimev1alpha1.ReasonDelivered, "delivered to its pool cluster"
@@ -292,6 +293,13 @@ func TestAssignmentStatus(t *testing.T) {
 			a.Status.Conditions = []metav1.Condition{cond(epochs, metav1.ConditionTrue, 0), cond(recovery, metav1.ConditionFalse, 4), cond(ready, metav1.ConditionFalse, 4)}
 		}), runs: runs(7, nil), epoch: 7, addresses: []string{"10.0.0.1"},
 			conditions: map[string]metav1.ConditionStatus{ready: metav1.ConditionTrue, epochs: metav1.ConditionTrue, recovery: metav1.ConditionFalse}},
+		{name: "the cell has no place for it", central: central(nil), copied: copied(7, func(a *runtimev1alpha1.MachineInstance) {
+			a.Status.Conditions = []metav1.Condition{cond(recovery, metav1.ConditionFalse, 0), cond(moves, metav1.ConditionTrue, 0)}
+		}), runs: runs(7, nil), epoch: 7, addresses: []string{"10.0.0.1"},
+			conditions: map[string]metav1.ConditionStatus{ready: metav1.ConditionTrue, recovery: metav1.ConditionFalse, moves: metav1.ConditionTrue}},
+		{name: "it has one again", central: central(func(c *runtimev1alpha1.MachineInstance) {
+			c.Status.Conditions = append(c.Status.Conditions, cond(moves, metav1.ConditionTrue, 6))
+		}), copied: copied(7, nil), runs: runs(7, nil), epoch: 7, addresses: []string{"10.0.0.1"}, conditions: map[string]metav1.ConditionStatus{ready: metav1.ConditionTrue}},
 		{name: "a cell that came back with an older record", central: central(nil), copied: copied(6, nil), runs: runs(6, func(x *runtimev1alpha1.MachineInstance) {
 			x.Status.Host = "h1"
 		}), epoch: 7, host: "h1", addresses: []string{"10.0.0.1"}, conditions: map[string]metav1.ConditionStatus{}},

@@ -153,7 +153,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if fenced, err := r.fenced(ctx, m, epoch); err != nil {
 		return ctrl.Result{}, err
 	} else if fenced {
-		if err := r.pruneEpochs(ctx, m, epoch); err != nil {
+		if err := r.pruneEpochs(ctx, m, epoch, KeptTarget(m)); err != nil {
 			return ctrl.Result{}, err
 		}
 		var current *runtimev1alpha1.MachineInstance
@@ -209,7 +209,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// The current epoch is applied: what the lifecycle controller advanced
 	// the Machine past goes once no migration needs it, and so does every
 	// epoch above it but a live migration's target.
-	if err := r.pruneEpochs(ctx, m, epoch); err != nil {
+	if err := r.pruneEpochs(ctx, m, epoch, KeptTarget(m)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -476,7 +476,11 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 			return nil, err
 		}
 		opts.PreviousCell = hint
-		if hint == nil {
+		switch {
+		case hint != nil:
+		case st.Trigger == computev1alpha1.MigrationTriggerDrain && Delegated(m):
+			// Its cell has no place for it, and the scheduler does not ask it for one.
+		default:
 			opts.PreviousCell = source.Spec.CellRef
 		}
 		if opts.Reservation, err = r.reservation(ctx, m); err != nil {
@@ -899,21 +903,24 @@ func (r *Reconciler) cellNamed(ctx context.Context, name string) (*runtimev1alph
 //     but not while a live attempt is in progress: its source stays until the
 //     Machine runs at its target
 //   - above epoch, every epoch an attempt the read shows took (see burned)
-//     but the target KeptTarget keeps: a rolled-back target, or an epoch an
+//     but keep: a rolled-back target, or an epoch an
 //     attempt burned; a rollback keeps its target while the source's outcome
 //     for the endpoint it was handed is not known
 //
+// keep is an epoch that stays in any case: that target, or the one that holds a
+// delegated Machine's next place (see placeHeld).
+//
 // Grants stay held by their finalizers until each holder let go.
-func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch int64) error {
+func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch, keep int64) error {
 	st := m.Status.Migration
-	keepOlder, target := computev1alpha1.MigrationActive(st) && st.Mode == computev1alpha1.MigrationModeLive, KeptTarget(m)
+	keepOlder := computev1alpha1.MigrationActive(st) && st.Mode == computev1alpha1.MigrationModeLive
 	objs, err := r.realization(ctx, m)
 	if err != nil {
 		return err
 	}
 	for _, obj := range objs {
 		e, ok := epochLabel(obj)
-		if stale := ok && ((e < epoch && !keepOlder) || (e > epoch && e != target && burned(m, e))); !stale {
+		if stale := ok && e != keep && ((e < epoch && !keepOlder) || (e > epoch && burned(m, e))); !stale {
 			continue
 		}
 		if err := r.deleteOnce(ctx, obj); err != nil {

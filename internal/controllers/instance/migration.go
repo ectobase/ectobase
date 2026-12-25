@@ -5,6 +5,7 @@ package instance
 
 import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 // MigrationTarget returns the epoch of the target the instance controller keeps
@@ -40,6 +41,21 @@ func KeptTarget(m *computev1alpha1.Machine) int64 {
 		return st.TargetEpoch
 	}
 	return 0
+}
+
+// placeHeld returns the epoch of the instance that holds the next place of the
+// delegated Machine m beside its assignment a, or 0. It stays for the assignment
+// after a as well, until the first run of that has a host, which is the one that is
+// held if it can be: between the two another Machine would take the room.
+func placeHeld(m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) int64 {
+	st := m.Status.Migration
+	if target := MigrationTarget(m); target > 0 || !computev1alpha1.MigrationActive(st) || st.Phase != computev1alpha1.MigrationPhaseSwitchingOver {
+		return target
+	}
+	if e := a.Status.Execution; e != nil && e.HostRef != nil {
+		return 0
+	}
+	return st.TargetEpoch
 }
 
 // TargetOfRelease returns the epoch of the target that stays while m's epoch,

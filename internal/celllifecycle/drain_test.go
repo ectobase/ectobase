@@ -360,6 +360,14 @@ func TestAfterNoPlaceTheOthersTryFirst(t *testing.T) {
 	if target() || said(a) != runtimev1alpha1.ReasonNoPlaceInCell || !strings.Contains(c.Message, "0/2 hosts fit") || !strings.Contains(c.Message, "host h") {
 		t.Fatalf("it still holds a place: %v, says %+v", target(), c)
 	}
+	// Central is asked for a place in another cell, until there is one here.
+	asks := func(a *runtimev1alpha1.MachineInstance) bool {
+		c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
+		return c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonNoPlaceInCell && strings.Contains(c.Message, "0/2 hosts fit")
+	}
+	if !asks(a) {
+		t.Errorf("central is not asked: %+v", a.Status.Conditions)
+	}
 	if res.RequeueAfter <= 20*time.Second || res.RequeueAfter > 30*time.Second {
 		t.Errorf("again in %v, want about 30s", res.RequeueAfter)
 	}
@@ -371,7 +379,21 @@ func TestAfterNoPlaceTheOthersTryFirst(t *testing.T) {
 	for range 2 {
 		a, _ = pass(t, r)
 	}
-	if !target() || said(a) != runtimev1alpha1.ReasonNoPlaceInCell {
-		t.Errorf("the next attempt: %v, says %q, want the word to stay until there is a place", target(), said(a))
+	if !target() || said(a) != runtimev1alpha1.ReasonNoPlaceInCell || !asks(a) {
+		t.Errorf("the next attempt: %v, says %q, asks central %v, want the word to stay until there is a place", target(), said(a), asks(a))
+	}
+	held := &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "web.e7"}, held); err != nil {
+		t.Fatal(err)
+	}
+	held.Spec.HostRef = holds("g", 0).Spec.HostRef
+	if err := r.Update(context.Background(), held); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		a, _ = pass(t, r)
+	}
+	if asks(a) || meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested) != nil {
+		t.Errorf("central is asked although the cell has a place: %+v", a.Status.Conditions)
 	}
 }

@@ -417,3 +417,68 @@ func TestByteBudget(t *testing.T) {
 	q.Spec.Quarantine = &runtimeapi.AllocationQuarantine{Reason: runtimeapi.QuarantineMissingReservation, InventoryNonce: "n9"}
 	check(t, "a quarantine on a record at its byte budget", moved, update(scheduler, "", q, held), "")
 }
+
+// TestTakeOver: the run of a Machine gets the room that an instance of it holds, in
+// one write of the record, and nobody else gets it.
+func TestTakeOver(t *testing.T) {
+	const cpu = corev1.ResourceCPU
+	room := func(i *runtimeapi.MachineInstance) *runtimeapi.MachineInstance {
+		i.Spec.Class.Resources[cpu] = resource.MustParse("3") // of the host's 4: there is no room for two
+		return i
+	}
+	held := func() *runtimeapi.MachineInstance {
+		i := room(boundInstance("1", "h1", "hu1"))
+		i.Spec.Role = runtimeapi.RoleActive
+		i.Spec.Reservation = &runtimeapi.InstanceReservation{Interfaces: []runtimeapi.ReservedInterface{{Name: "eth0", PluginRef: &runtimeapi.NetworkPluginReference{Name: "evpn"}}}}
+		return i
+	}
+	run := func(change ...func(*runtimeapi.MachineInstance)) *runtimeapi.MachineInstance {
+		i := room(boundInstance("1", "", ""))
+		i.Name, i.UID, i.Spec.Epoch, i.Spec.Role = "web1.e3", "i1-3", 3, runtimeapi.RoleExecution
+		i.Spec.AssignmentRef = &runtimeapi.AssignmentReference{Name: "web1.e2", UID: "c2"}
+		i.Spec.Interfaces[0].AttachmentName = "web1.e3.eth0"
+		for _, f := range change {
+			f(i)
+		}
+		return i
+	}
+	entry := func(i *runtimeapi.MachineInstance, state runtimeapi.AllocationState) runtimeapi.AllocationEntry {
+		return entryOf(i, state, "evpn")
+	}
+	of := func(h, r *runtimeapi.MachineInstance) *cell {
+		return reserveCell(func(c *cell) {
+			c.instances = []*runtimeapi.MachineInstance{h, r}
+			c.nets = map[string]*runtimeapi.NetworkAttachment{"tenant-a/" + r.Spec.Interfaces[0].AttachmentName: grantOf(r, "eth0", "evpn", false)}
+			c.delegated = func(*runtimeapi.MachineInstance) error { return nil }
+		})
+	}
+	granted := held()
+	granted.Spec.Reservation = nil
+	for _, tc := range []struct {
+		name      string
+		held, run *runtimeapi.MachineInstance
+		both      bool
+		want      string
+	}{
+		{name: "the next run of its Machine", held: held(), run: run()},
+		{name: "beside it", held: held(), run: run(), both: true, want: "Overcommitted"},
+		{name: "an instance that runs is not taken over", held: granted, run: run(), want: "bound"},
+		{name: "an earlier run", held: func() *runtimeapi.MachineInstance { i := held(); i.Spec.Epoch = 5; return i }(), run: run(), want: "bound"},
+		{name: "one that only holds a place itself", held: held(), run: run(func(i *runtimeapi.MachineInstance) {
+			i.Spec.Reservation = &runtimeapi.InstanceReservation{Interfaces: []runtimeapi.ReservedInterface{{Name: "eth0", PluginRef: &runtimeapi.NetworkPluginReference{Name: "evpn"}}}}
+		}), want: "bound"},
+		{name: "another Machine", held: held(), run: run(func(i *runtimeapi.MachineInstance) {
+			i.Spec.MachineRef = runtimeapi.MachineReference{Name: "web2", UID: "m2"}
+			i.Labels[runtimeapi.LabelMachineUID] = "m2"
+		}), want: "bound"},
+	} {
+		stored := plus(clearedRecord(), entry(tc.held, runtimeapi.AllocationBound))
+		cur := plus(clearedRecord(), entry(tc.run, runtimeapi.AllocationReserved))
+		if tc.both {
+			cur = plus(stored, entry(tc.run, runtimeapi.AllocationReserved))
+		}
+		check(t, tc.name, of(tc.held, tc.run), update(scheduler, "", cur, stored), tc.want)
+	}
+	check(t, "its room without a run that gets it", of(held(), run()),
+		update(scheduler, "", clearedRecord(), plus(clearedRecord(), entry(held(), runtimeapi.AllocationBound))), "bound")
+}

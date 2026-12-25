@@ -83,4 +83,32 @@ func TestRecordSiblings(t *testing.T) {
 	if got := RecordSiblings(records, "m1", "i1"); got.Has("a") {
 		t.Errorf("an instance is its own sibling: %v", got)
 	}
+	// Nor is the one that holds the place for it.
+	if got := RecordSiblings(records, "m1", "i-other", "i1"); got.Has("a") {
+		t.Errorf("m1's hosts without the held place: %v", got)
+	}
+}
+
+// TestHeldRoomIsFree: the room that is held for an instance counts as free for it, and
+// for nobody else.
+func TestHeldRoomIsFree(t *testing.T) {
+	rec := record("a", 2)
+	rec.Spec.Capacity.NICs = map[string]int64{"evpn": 1}
+	rec.Spec.Entries[1].Interfaces = []runtimev1alpha1.AllocationInterface{{Name: "eth0", Plugin: "evpn"}}
+	hosts, records := []HostInfo{{Name: "a", UID: "hu-a"}}, map[string]*runtimev1alpha1.HostAllocation{"a": rec}
+	for held, want := range map[apitypes.UID]struct {
+		cpu  string
+		nics int64
+	}{"": {"2", 1}, "i1": {"3", 0}} {
+		got, misfits := FromRecords(hosts, records, "i-new", held)
+		if len(got) != 1 {
+			t.Fatalf("held %q: %+v", held, misfits)
+		}
+		if free := Free(got[0]); free.Cpu().String() != want.cpu {
+			t.Errorf("held %q: %s cpu free, want %s", held, free.Cpu(), want.cpu)
+		}
+		if used := PluginUsageOf(records, held)["a"]["evpn"]; used != want.nics {
+			t.Errorf("held %q: %d slots used, want %d", held, used, want.nics)
+		}
+	}
 }

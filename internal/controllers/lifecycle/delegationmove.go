@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,7 +15,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
-	"github.com/ectobase/ectobase/internal/controllers/instance"
 )
 
 // ineligibleRetry is how soon a Machine whose next epoch cannot be delegated
@@ -30,11 +28,14 @@ const delegatedLiveRefusal = "the Machine is delegated to its cell: its next epo
 const delegatedHostRefusal = "the Machine is delegated to its cell, which picks the host: ask for a cell instead"
 
 // moveDelegated handles a planned move of the delegated Machine m, whose
-// assignment is a: only the operator asks for one, and it is offline. The
-// machine is stopped first, by the assignment's power; once it reports that,
-// stopped is true, and the caller ends the delegation, which its cell then
-// releases. Until then, for as long as it takes, the attempt can be given up, for one of
-// RollbackCause's reasons.
+// assignment is a. The operator asks for one, or its cell, which has no place for
+// it on another host (NoPlaceInCell). It is offline, and takes the same course as
+// any: an instance above the epoch only holds the next place, beside the
+// assignment. Once it has a host, the machine is stopped, by the assignment's
+// power; once it reports that, stopped is true, and the caller ends the
+// delegation, which its cell then releases. Until then, for as long as it takes,
+// the attempt can be given up, for one of RollbackCause's reasons. After it the
+// Machine takes its next range, whose first run gets the place that is held.
 //
 // handled is false when the pass goes on. recovery is why the epoch must end
 // otherwise, "" for nothing.
@@ -42,29 +43,18 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 	st := m.Status.Migration
 	if computev1alpha1.MigrationActive(st) {
 		switch {
-		case st.TargetEpoch == m.Status.Epoch:
+		case st.TargetEpoch <= m.Status.Epoch:
 			res, err = r.switchedOver(ctx, m, a, recovery)
 			return false, res, err != nil || !res.IsZero(), err
 		case st.Phase == computev1alpha1.MigrationPhaseRollingBack:
 			res, err = r.finishRollback(ctx, m, a, recovery)
 			return false, res, true, err
 		}
-		attempt, _, err := r.attempt(ctx, m, a, recovery)
-		if err != nil {
-			return false, ctrl.Result{}, true, err
-		}
-		if cause, ok := RollbackCause(attempt); ok {
-			res, err = r.startRollback(ctx, m, a, recovery, cause)
-			return false, res, true, err
-		}
-		if instance.GuestStopped(a) {
-			return true, ctrl.Result{}, false, nil
-		}
-		res, err = r.moveMessage(ctx, m, StoppingMessage(st))
-		return false, res, true, err
+		stopped, res, err = r.stopForPlace(ctx, m, a, recovery)
+		return stopped, res, !stopped, err
 	}
 
-	req := Requested(m, nil) // a drain of its host is the cell's
+	req := Requested(m, a)
 	if req == nil {
 		return false, ctrl.Result{}, false, r.clearWaiting(ctx, m)
 	}
@@ -93,9 +83,7 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 	if a.Spec.CellRef == nil {
 		return false, ctrl.Result{}, true, nil // its placement enqueues m
 	}
-	started := Start(m, *req, mode, offlineReason, cellName(a), a.Status.Host, metav1.Now().Rfc3339Copy())
-	started.Phase = computev1alpha1.MigrationPhaseStopping // no place is held for it beside its loan
-	res, err = r.setMigration(ctx, m, started, ptr.To(MigrationProgress(started)))
+	res, err = r.startAttempt(ctx, m, a, *req, mode, offlineReason)
 	return false, res, true, err
 }
 

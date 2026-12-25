@@ -585,11 +585,7 @@ func (r *Reconciler) nextDelegation(ctx context.Context, m *computev1alpha1.Mach
 		}
 		st = m.Status.Migration
 	}
-	moving := computev1alpha1.MigrationActive(st)
-	next := NextEpoch(m)
-	if moving {
-		next = st.TargetEpoch
-	}
+	moving, next := computev1alpha1.MigrationActive(st), NextEpoch(m)
 	refused, err := r.ineligible(ctx, m, next)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -609,6 +605,7 @@ func (r *Reconciler) nextDelegation(ctx context.Context, m *computev1alpha1.Mach
 		return ctrl.Result{RequeueAfter: ineligibleRetry}, nil
 	}
 	if moving {
+		// The next range starts above the epoch that holds its place.
 		if st.Phase != computev1alpha1.MigrationPhaseSwitchingOver {
 			over := *st
 			over.Phase, over.Message = computev1alpha1.MigrationPhaseSwitchingOver, ""

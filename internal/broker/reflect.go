@@ -118,10 +118,11 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 // The conditions the broker reports of an assignment: of the execution the
 // cell runs under it, and of the cell's own on the assignment's copy. What the
 // cell is asked to do about an execution (RecoveryRequested,
-// MigrationRequested) is not among them: the cell does it.
+// MigrationRequested) is not among them: the cell does it. MigrationRequested of
+// the assignment itself is the cell's word that it has no place for the Machine.
 var (
 	executionConditions  = []string{runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ConditionReady}
-	assignmentConditions = []string{runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery}
+	assignmentConditions = []string{runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery, runtimev1alpha1.ConditionMigrationRequested}
 )
 
 // AssignmentStatus is CentralStatusWith for an assignment (M5 contracts,
@@ -136,7 +137,8 @@ var (
 //     are, until there is another: a lost host stays fenceable. Ready is of
 //     central's present spec only once the execution has the power that asks for:
 //     until then its state may change yet, whatever it is now;
-//   - LocalEpochsAvailable and LocalRecovery are the copy's, and go with it.
+//   - LocalEpochsAvailable, LocalRecovery and MigrationRequested are the copy's,
+//     and go when it no longer has them.
 func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, facts *HostFacts, now metav1.Time) *runtimeac.MachineInstanceApplyConfiguration {
 	conditions := []metav1.Condition{deliveredCondition(central, now)}
 	host, state, execution := central.Status.Host, central.Status.State, central.Status.Execution
