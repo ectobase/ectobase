@@ -796,6 +796,9 @@ func TestAGrantOutlivesTheVMThatUsesIt(t *testing.T) {
 		f.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionComplete, Status: status, Reason: "Enforced"}}
 		return f
 	}
+	detached := func(s *state) {
+		s.grants = append(s.grants, volumeGrant(letGo("v2", "{}", runtimev1alpha1.ReasonReleaseUnsure)))
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*state)
@@ -813,6 +816,9 @@ func TestAGrantOutlivesTheVMThatUsesIt(t *testing.T) {
 		}, true},
 		{"its execution is gone", func(s *state) { s.executions = nil }, true},
 		{"there is another execution of that name", func(s *state) { s.executions[0].UID = "another" }, true},
+		{"its execution runs, and a disk came back from it unsure", detached, false},
+		{"its execution waits for its guest, and a disk came back from it unsure", func(s *state) { detached(s); s.asg = assignment(5) }, false},
+		{"its execution was a source that was cut off", func(s *state) { detached(s); s.asg = assignment(7) }, true},
 	} {
 		s := &state{asg: assignment(6), executions: []*runtimev1alpha1.MachineInstance{execution(6)}}
 		tc.change(s)

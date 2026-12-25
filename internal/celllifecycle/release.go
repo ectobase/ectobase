@@ -102,11 +102,11 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 
 // released goes on with a released epoch: its execution and grants are deleted,
 // and the next epoch begins once nothing is left of them. Nothing but that ends
-// the wait: no time does, but for a guest that stands still elsewhere. A host that is lost before it let go is cut off as in a
-// recovery, with the brake (see lose). So is an epoch whose host does not know whether
-// every write arrived (see unsure): it says nothing more, however long somebody waits. And
-// so is the source of a live migration to another cell, for which a guest stands still
-// (see silent).
+// the wait, and no time does, except for the source of a live migration to another cell,
+// where the guest stands still (see silent). A host that is lost before it let go is cut
+// off as in a recovery, with the brake (see lose). So is an epoch whose host does not know
+// whether every write arrived (see unsure): it says nothing more, however long somebody
+// waits.
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
 	left := s.unreleased()

@@ -161,9 +161,9 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 }
 
 // HandoverDeadline is how long the guest of a live migration, which stands still at its
-// target, waits for the host that it left to let go of the volumes: a volume provider fences the
-// source then, and between cells the source's cell does. No
-// safety depends on it, as nothing writes at the target before the Fence is in effect.
+// target, waits for the host that it left to let go of the volumes: a volume provider
+// fences the source then, and between cells the source's cell does. No safety depends on
+// it, as nothing writes at the target before the Fence is in effect.
 const HandoverDeadline = 5 * time.Second
 
 // unsure: of grants, those of an epoch that was released, only volumes are left that their
