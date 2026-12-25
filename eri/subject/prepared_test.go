@@ -1,0 +1,188 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package subject_test
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"testing"
+
+	"github.com/ectobase/ectobase/eri/eristatus"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/subject"
+)
+
+// prepared is heldBy(11) with a delegation from 21 to 30 beside it.
+func prepared() *subject.SubjectState {
+	st := heldBy(11)
+	st.Version, st.Prepared = 5, &subject.DelegationState{AssignmentUID: "a2", CellUID: "c2", BaseEpoch: 21, UpToEpoch: 30, BaseAttachmentID: "h"}
+	return st
+}
+
+func TestLoadRecordOfAPreparedDelegation(t *testing.T) {
+	for what, change := range map[string]func(*subject.SubjectState){
+		"prepared":                   func(*subject.SubjectState) {},
+		"the active one has ended":   func(st *subject.SubjectState) { st.Delegation.Ended, st.FencedUpTo = true, 20 },
+		"ended, above the watermark": func(st *subject.SubjectState) { st.Prepared.Ended = true },
+		"ended, and never seen otherwise": func(st *subject.SubjectState) {
+			*st.Prepared = subject.DelegationState{AssignmentUID: "a2", UpToEpoch: 30, Ended: true}
+		},
+	} {
+		st := prepared()
+		change(st)
+		back := roundTrip(t, *st)
+		if got := load(t, &back).State(); got.Prepared == nil || *got.Prepared != *st.Prepared {
+			t.Errorf("%s: read back as %+v", what, got.Prepared)
+		}
+		if err := subject.NewTracker(subject.BackendTier).Restore("vol", *st); err == nil {
+			t.Errorf("%s: a Tracker took it", what)
+		}
+	}
+	for what, change := range map[string]func(*subject.SubjectState){
+		"version 4":                func(st *subject.SubjectState) { st.Version = 4 },
+		"no assignment":            func(st *subject.SubjectState) { st.Prepared.AssignmentUID = "" },
+		"no cell":                  func(st *subject.SubjectState) { st.Prepared.CellUID = "" },
+		"no base attachment":       func(st *subject.SubjectState) { st.Prepared.BaseAttachmentID = "" },
+		"no range":                 func(st *subject.SubjectState) { st.Prepared.UpToEpoch = 21 },
+		"beside none":              func(st *subject.SubjectState) { st.Delegation = nil },
+		"in the active one's":      func(st *subject.SubjectState) { st.Prepared.BaseEpoch = 20 },
+		"prepared, but fenced":     func(st *subject.SubjectState) { st.FencedUpTo, st.Delegation.Ended = 21, true },
+		"held actively in between": func(st *subject.SubjectState) { st.Active, st.ActiveID = 22, "" },
+		// One that was active and ended is damaged without its watermark, as before.
+		"the active one ended, but not fenced": func(st *subject.SubjectState) { st.Delegation.Ended = true },
+	} {
+		st := prepared()
+		change(st)
+		if _, err := subject.LoadRecord("vol", st); err == nil {
+			t.Errorf("%s: loaded %+v", what, st)
+		}
+	}
+	if err := load(t, prepared()).Delete(); eristatus.Reason(err) != eristatus.ReasonInUse {
+		t.Errorf("deleting a subject with a prepared delegation: %v", err)
+	}
+}
+
+// TestPreparedDelegations sends the calls of two cells and of central, each of which may
+// come late, again or out of order, in a random order and reads the record back after
+// every one. Whoever may write does so alone, under the active delegation, and a
+// delegation that is over never comes back.
+func TestPreparedDelegations(t *testing.T) {
+	give := func(n int, from string) *corev1alpha1.Delegation {
+		base := int64(10*n + 1)
+		return &corev1alpha1.Delegation{AssignmentUid: fmt.Sprint("a", n), CellUid: fmt.Sprint("c", n%2), BaseAttachmentId: fmt.Sprint("g", n), BaseEpoch: base, UpToEpoch: base + 3,
+			HandoverFromAssignmentUid: from}
+	}
+	all := []*corev1alpha1.Delegation{give(0, ""), give(1, "a0"), give(2, "a0"), give(2, "a1"), give(3, "a2"), give(3, "")}
+	reached := map[string]int{}
+	for seed := range uint64(6000) {
+		rnd := rand.New(rand.NewPCG(seed, 1))
+		var st *subject.SubjectState
+		over, trace := map[string]bool{}, []string{}
+		var writing string // the attachment that may write
+		var under string   // its assignment
+		for range 60 {
+			rec, err := subject.LoadWriterRecord("vol", st)
+			if err != nil {
+				t.Fatalf("seed %d: %v\n%v", seed, err, trace)
+			}
+			d := all[min(rnd.IntN(len(all)), rnd.IntN(len(all)), rnd.IntN(len(all)))]
+			epoch := d.GetBaseEpoch() + 1 + rnd.Int64N(3)
+			id, ref := fmt.Sprintf("%s.%d", d.GetBaseAttachmentId(), epoch), &corev1alpha1.DelegationRef{AssignmentUid: d.GetAssignmentUid(), CellUid: d.GetCellUid()}
+			mode := []corev1alpha1.GrantMode{activeMode, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET}[rnd.IntN(2)]
+			what, writer := "", ""
+			switch op := rnd.IntN(16); {
+			case op < 3:
+				what = fmt.Sprintf("Delegate %s from %q", d.GetAssignmentUid(), d.GetHandoverFromAssignmentUid())
+				err = rec.Delegate(d)
+			case op < 7:
+				what = fmt.Sprint("Publish ", mode, " ", id)
+				err = rec.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: id, Epoch: epoch, Mode: mode, Delegation: ref})
+			case op < 9:
+				what = "AuthorizeHost " + id
+				err = rec.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, Epoch: epoch, CellUid: d.GetCellUid(), Delegation: ref})
+				if err == nil && rec.State().Holders[id].Mode == subject.Active {
+					writer = id
+				}
+			case op < 11:
+				what, writer = "Promote "+id, id
+				err = rec.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: id, Epoch: epoch, Delegation: ref})
+				if err == nil {
+					reached["promoted"]++
+				}
+			case op < 13:
+				what = "Unpublish " + id
+				_, err = rec.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, Epoch: epoch, Delegation: ref})
+				if err == nil && writing == id {
+					writing = ""
+				}
+			case op < 14:
+				what = "Unpublish with the end of " + d.GetAssignmentUid()
+				before, ids := subject.SubjectState{}, []string(nil)
+				if s := rec.State(); s != nil {
+					before = *s
+				}
+				ids, err = rec.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: d.GetBaseAttachmentId(), Epoch: d.GetBaseEpoch(),
+					EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: d.GetAssignmentUid(), UpToEpoch: d.GetUpToEpoch()}})
+				if err == nil {
+					over[d.GetAssignmentUid()] = true
+					if before.Prepared != nil && !before.Prepared.Ended && before.Prepared.AssignmentUID == d.GetAssignmentUid() {
+						reached["withdrawn"]++
+						if rec.State().FencedUpTo != before.FencedUpTo {
+							t.Fatalf("seed %d: the release of a prepared delegation raised the watermark\n%v", seed, trace)
+						}
+					}
+					for _, gone := range ids {
+						if gone == writing {
+							t.Fatalf("seed %d: %s ends %s, which may write\n%v", seed, what, gone, trace)
+						}
+					}
+				}
+			default:
+				what = fmt.Sprint("Fence up to ", d.GetBaseEpoch())
+				var fenced bool
+				fenced, err = rec.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: d.GetBaseEpoch()})
+				if fenced {
+					writing = ""
+					reached["decided"]++
+				}
+			}
+			trace = append(trace, fmt.Sprintf("%s: %v", what, eristatus.Reason(err)))
+			if err != nil {
+				continue // nothing is stored
+			}
+			next := rec.State()
+			if writer != "" {
+				if writing != "" && writing != writer {
+					t.Fatalf("seed %d: %s and %s may write\n%v", seed, writing, writer, trace)
+				}
+				if h := next.Holders[writer]; h.Mode != subject.Active || h.Epoch <= next.FencedUpTo {
+					writer = "" // an answer again, of a holder that was released since
+				} else {
+					writing, under = writer, d.GetAssignmentUid()
+				}
+			}
+			if writing != "" && (next.Delegation == nil || next.Delegation.Ended || next.Delegation.AssignmentUID != under) {
+				t.Fatalf("seed %d: %s may write under %s, and the active delegation is %+v\n%v", seed, writing, under, next.Delegation, trace)
+			}
+			for _, on := range []*subject.DelegationState{next.Delegation, next.Prepared} {
+				if on == nil {
+					continue
+				}
+				if on.Ended {
+					over[on.AssignmentUID] = true
+				} else if over[on.AssignmentUID] {
+					t.Fatalf("seed %d: %s is over, and on record as %+v\n%v", seed, on.AssignmentUID, on, trace)
+				}
+			}
+			back := roundTrip(t, *next)
+			st = &back
+		}
+	}
+	for _, what := range []string{"promoted", "withdrawn", "decided"} {
+		if reached[what] < 50 {
+			t.Errorf("%s only %d times", what, reached[what])
+		}
+	}
+}

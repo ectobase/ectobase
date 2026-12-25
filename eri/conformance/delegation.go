@@ -316,6 +316,7 @@ func delegationRows(t *testing.T, s delegationSuite, extra func(t *testing.T)) {
 		addressRows(t, s)
 		centralRows(t, s)
 		endRows(t, s)
+		takeoverRows(t, s)
 		restartRows(t, s)
 		extra(t)
 	})
@@ -1049,13 +1050,27 @@ func endRows(t *testing.T, s delegationSuite) {
 		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
 		held := at(d, 11)
 		sub.serves(held, "of the cell")
-		for _, other := range []*corev1alpha1.Delegation{newDelegation(5, delegatedBase), newDelegation(delegatedBase, delegatedEnd), newDelegation(30, 40)} {
+		for _, other := range []*corev1alpha1.Delegation{newDelegation(5, delegatedBase), newDelegation(delegatedBase, delegatedEnd)} {
 			expectAnother(t, sub.release(t.Context(), baseRelease(other)), d, rel+" with ends_delegation of another")
 		}
 		sub.serves(held, "after the refused "+rel)
 		other := newDelegation(30, 40)
 		sub.mustFence(fenceCall{upTo: 40, ends: ended(other)})
 		expectRefused(t, sub.tryGive(other), eristatus.ReasonDelegationEnded, "the delayed Delegate after the Fence")
+	})
+
+	t.Run(rel+" with ends_delegation of another above the active one notes that one as ended", func(t *testing.T) {
+		sub := s.subject(t)
+		d := sub.give(newDelegation(delegatedBase, delegatedEnd))
+		held := at(d, 11)
+		sub.serves(held, "of the cell")
+		other := newDelegation(30, 40)
+		sub.mustRelease(baseRelease(other))
+		sub.serves(held, "after the "+rel+" of another")
+		expectAnother(t, sub.tryGive(other), d, "the delayed Delegate beside the active one")
+		sub.endHolder(held)
+		sub.mustRelease(baseRelease(d))
+		expectRefused(t, sub.tryGive(other), eristatus.ReasonDelegationEnded, "the delayed Delegate after the active one ended")
 	})
 
 	t.Run("only a later ended delegation replaces an ended one on record", func(t *testing.T) {

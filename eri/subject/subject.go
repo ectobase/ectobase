@@ -136,6 +136,8 @@ type state struct {
 	releasedTargets map[int64]struct{}
 	// delegation is the last one; only a Record sets it.
 	delegation *DelegationState
+	// prepared is SubjectState.Prepared.
+	prepared *DelegationState
 	// writers are the last two of a writer record (SubjectState.Writers).
 	writers []WriterState
 	// cutOff are the holders Record.CutOff named. It is not stored.
@@ -144,8 +146,12 @@ type state struct {
 
 // left reports whether holder id, at h, may still write, or may have lost a
 // write nobody accepted yet: it is neither released nor fenced, and not cut off
-// without a doubt.
+// without a doubt. The target of a prepared delegation that ended never could, and
+// its epoch may lie above the watermark.
 func (s *state) left(id string, h holder) bool {
+	if p := s.prepared; h.mode == MigrationTarget && p != nil && p.Ended && isOf(p.BaseAttachmentID, id) {
+		return false
+	}
 	_, cutOff := s.cutOff[id]
 	return h.epoch > s.fencedUpTo && (!cutOff || h.doubt != "")
 }

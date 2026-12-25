@@ -60,9 +60,9 @@ type HolderState struct {
 
 // SubjectStateVersion is the newest SubjectState schema. Restore rejects a
 // higher version: it may carry state this code would drop. Version 2 added
-// Delegation, version 3 Writers, and version 4 a holder's Doubt; a state is
-// written as the lowest version that has what is in it.
-const SubjectStateVersion = 4
+// Delegation, version 3 Writers, version 4 a holder's Doubt, and version 5 Prepared;
+// a state is written as the lowest version that has what is in it.
+const SubjectStateVersion = 5
 
 // DelegationState is a subject's last delegation (core.Delegation). In a record
 // that only an EndedDelegation made, CellUID, BaseEpoch, BaseAttachmentID and
@@ -116,6 +116,9 @@ type SubjectState struct {
 	// Delegation is the subject's last delegation, active or ended. A subject
 	// with one is never collected.
 	Delegation *DelegationState `json:"delegation,omitempty"`
+	// Prepared is the last delegation that was given beside an active one and did not
+	// become active itself: prepared, or ended. A subject with one is never collected.
+	Prepared *DelegationState `json:"prepared,omitempty"`
 	// Writers are the last two that were allowed to write, by epoch, released
 	// and fenced ones too (LoadWriterRecord). Nobody gets write access below the
 	// last one, so two are enough to say who wrote before the active holder.
@@ -160,6 +163,10 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 			out.Version = 4
 		}
 	}
+	if s.prepared != nil {
+		p := *s.prepared
+		out.Version, out.Prepared = 5, &p
+	}
 	return out, true
 }
 
@@ -168,7 +175,7 @@ func (t *Tracker) Snapshot(subject string) (SubjectState, bool) {
 // delegation: a Tracker does not know whose call it judges (LoadRecord does).
 // Nor does it note who may write, or doubts it.
 func (t *Tracker) Restore(subject string, st SubjectState) error {
-	if st.Delegation != nil {
+	if st.Delegation != nil || st.Prepared != nil {
 		return fmt.Errorf("subject %s has a delegation, which only a Record judges", subject)
 	}
 	if len(st.Writers) > 0 {
@@ -210,6 +217,10 @@ func (t *Tracker) restore(subject string, st SubjectState) error {
 	if st.Delegation != nil {
 		d := *st.Delegation
 		s.delegation = &d
+	}
+	if st.Prepared != nil {
+		p := *st.Prepared
+		s.prepared = &p
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -284,7 +295,10 @@ func (st SubjectState) validate() error {
 	if err := st.validateWriters(); err != nil {
 		return err
 	}
-	return st.Delegation.validate(st)
+	if err := st.Delegation.validate(st); err != nil {
+		return err
+	}
+	return st.Prepared.validatePrepared(st)
 }
 
 func (st SubjectState) validateWriters() error {

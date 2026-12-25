@@ -275,6 +275,15 @@ func (r *Record) delegation() *DelegationState {
 	return nil
 }
 
+// prepared is the delegation beside the active one, prepared or ended.
+func (r *Record) prepared() *DelegationState {
+	if s := r.t.lookup(r.name); s != nil {
+		return s.prepared
+	}
+	return nil
+}
+
+// active: of a prepared one, that it did not end.
 func (d *DelegationState) active() bool { return d != nil && !d.Ended }
 
 // attachment is the id of the cell's attachment at epoch.
@@ -307,8 +316,8 @@ func ValidateDelegation(d *corev1alpha1.Delegation, maxEpoch int64) error {
 	return nil
 }
 
-// Delegate records d as the subject's active delegation. Repeating the active
-// one is OK and changes nothing.
+// Delegate records d as the subject's active delegation, or as the prepared one if
+// it is to take over from another. Repeating one is OK and changes nothing.
 func (r *Record) Delegate(d *corev1alpha1.Delegation) error {
 	if err := ValidateDelegation(d, math.MaxInt64); err != nil {
 		return err
@@ -318,15 +327,36 @@ func (r *Record) Delegate(d *corev1alpha1.Delegation) error {
 		BaseEpoch: d.GetBaseEpoch(), UpToEpoch: d.GetUpToEpoch(), BaseAttachmentID: d.GetBaseAttachmentId(),
 		ContextSHA256: contextSum(d.GetContext()),
 	}
-	last := r.delegation()
+	last, prepared, from := r.delegation(), r.prepared(), d.GetHandoverFromAssignmentUid()
 	if last.active() {
 		if *last == next {
+			return nil // of a prepared one: it took over
+		}
+		if from == "" || from != last.AssignmentUID {
+			return r.delegatedToAnother()
+		}
+	}
+	if prepared.active() {
+		if from != "" && *prepared == next {
 			return nil
 		}
 		return r.delegatedToAnother()
 	}
-	if last != nil && next.BaseEpoch <= last.UpToEpoch {
-		return eristatus.DelegationEnded("a delegation of subject %s up to epoch %d has ended; one from epoch %d is refused", r.name, last.UpToEpoch, next.BaseEpoch)
+	for _, d := range []*DelegationState{last, prepared} {
+		if d != nil && next.BaseEpoch <= d.UpToEpoch {
+			return eristatus.DelegationEnded("a delegation of subject %s up to epoch %d is on record; one from epoch %d is refused", r.name, d.UpToEpoch, next.BaseEpoch)
+		}
+	}
+	if from != "" {
+		if !last.active() {
+			return eristatus.DelegationEnded("the delegation of subject %s to take over from has ended", r.name)
+		}
+		s := r.t.state(r.name)
+		if err := s.admit(r.name, next.BaseEpoch); err != nil {
+			return err
+		}
+		s.prepared = &next
+		return nil
 	}
 	s := r.t.state(r.name)
 	if err := s.admit(r.name, next.BaseEpoch); err != nil {
@@ -357,9 +387,15 @@ func (r *Record) delegatedToAnother() error {
 	return eristatus.DelegatedToAnother("subject %s is delegated, and not to the caller", r.name)
 }
 
-// delegated returns the active delegation ref names, or refuses the cell's
-// call.
+// delegated returns the delegation ref names, active or prepared, or refuses the
+// cell's call.
 func (r *Record) delegated(ref *corev1alpha1.DelegationRef) (*DelegationState, error) {
+	if p := r.prepared(); p != nil && p.names(ref) {
+		if p.Ended {
+			return nil, eristatus.DelegationEnded("the delegation of subject %s has ended", r.name)
+		}
+		return p, nil
+	}
 	switch d := r.delegation(); {
 	case d == nil:
 		return nil, eristatus.NotDelegated("subject %s is not delegated", r.name)
@@ -370,6 +406,20 @@ func (r *Record) delegated(ref *corev1alpha1.DelegationRef) (*DelegationState, e
 	default:
 		return d, nil
 	}
+}
+
+// takesOver reports whether ref's delegation is prepared: with its first active
+// holder it becomes the active one.
+func (r *Record) takesOver(ref *corev1alpha1.DelegationRef) bool {
+	p := r.prepared()
+	return ref != nil && p.active() && p.names(ref)
+}
+
+// takeOver makes the prepared delegation the active one. Nothing is held under the
+// one before: the caller checked that.
+func (r *Record) takeOver() {
+	s := r.t.state(r.name)
+	s.delegation, s.prepared = s.prepared, nil
 }
 
 func (d *DelegationState) names(ref *corev1alpha1.DelegationRef) bool {
@@ -395,7 +445,7 @@ func (r *Record) covers(d *DelegationState, req GrantRequest) error {
 func (r *Record) CheckDelegation(req GrantRequest) error {
 	ref := req.GetDelegation()
 	if ref == nil {
-		if r.delegation().active() {
+		if r.delegation().active() || r.prepared().active() {
 			return r.delegatedToAnother()
 		}
 		return nil
@@ -459,7 +509,13 @@ func (r *Record) Acquire(req AcquireRequest) error {
 			return err
 		}
 	}
-	return r.t.Acquire(r.name, req.GetAttachmentId(), req.GetEpoch(), mode)
+	if err := r.t.Acquire(r.name, req.GetAttachmentId(), req.GetEpoch(), mode); err != nil {
+		return err
+	}
+	if mode == Active && r.takesOver(req.GetDelegation()) {
+		r.takeOver()
+	}
+	return nil
 }
 
 // Authorize checks that req's attachment, a holder, may still act
@@ -495,6 +551,9 @@ func (r *Record) Authorize(req AuthorizeRequest) error {
 // Tracker.Promote. The backend checks that the target is req's attachment. On a
 // writer record it is refused while an earlier holder is left, but only if it
 // would succeed otherwise: who gets RELEASE_REQUIRED fences.
+//
+// Under a prepared delegation it makes that the active one, on any record only once
+// no earlier holder is left.
 func (r *Record) Promote(req GrantRequest) error {
 	if err := r.CheckDelegation(req); err != nil {
 		return err
@@ -505,9 +564,19 @@ func (r *Record) Promote(req GrantRequest) error {
 			return err
 		}
 		id = s.targetID
+		if r.takesOver(req.GetDelegation()) {
+			for other, h := range s.holders {
+				if h.epoch < s.target && s.left(other, h) {
+					return eristatus.ReleaseRequired("subject %s has holder %s at epoch %d, neither released nor fenced", r.name, other, h.epoch)
+				}
+			}
+		}
 	}
 	if err := r.t.Promote(r.name, req.GetEpoch()); err != nil || id == "" {
 		return err // or promoted before
+	}
+	if r.takesOver(req.GetDelegation()) {
+		r.takeOver()
 	}
 	revision := int64(0)
 	if b, has := req.(interface{ GetBindingRevision() int64 }); has {
@@ -519,7 +588,7 @@ func (r *Record) Promote(req GrantRequest) error {
 
 // Release releases req's attachment for good (Unpublish, Withdraw). With
 // ends_delegation it ends that delegation too, and raises the watermark to its
-// end.
+// end, unless it was only prepared.
 //
 // It returns the ids the backend gives up, which it may never have seen: req's
 // own, and with ends_delegation every holder up to that delegation's end. None
@@ -536,8 +605,10 @@ func (r *Record) Release(req ReleaseRequest) (released []string, err error) {
 	case ends != nil:
 		return r.releaseDelegation(id, ends)
 	case ref == nil:
-		if last.active() && isOf(last.BaseAttachmentID, id) {
-			return nil, r.delegatedToAnother()
+		for _, d := range []*DelegationState{last, r.prepared()} {
+			if d.active() && isOf(d.BaseAttachmentID, id) {
+				return nil, r.delegatedToAnother()
+			}
 		}
 		if r.writer {
 			r.t.Tombstone(r.name, id)
@@ -545,8 +616,8 @@ func (r *Record) Release(req ReleaseRequest) (released []string, err error) {
 			r.t.Release(r.name, id)
 		}
 		return []string{id}, nil
-	case last != nil && last.Ended && last.names(ref) && req.GetEpoch() > last.BaseEpoch && r.covers(last, req) == nil:
-		// Its own attachment of the ended delegation: fenced or released already.
+	case r.ownOfEnded(last, req), r.ownOfEnded(r.prepared(), req):
+		// Fenced or released already, or it never wrote.
 	default:
 		d, err := r.delegated(ref)
 		if err != nil {
@@ -564,20 +635,43 @@ func (r *Record) Release(req ReleaseRequest) (released []string, err error) {
 	return []string{id}, nil
 }
 
+// ownOfEnded reports whether req is of the cell's own attachment under d, ended.
+func (r *Record) ownOfEnded(d *DelegationState, req ReleaseRequest) bool {
+	return d != nil && d.Ended && d.names(req.GetDelegation()) && req.GetEpoch() > d.BaseEpoch && r.covers(d, req) == nil
+}
+
 // releaseDelegation is central's release of base grant id: it ends the delegation
 // given with it, fences every epoch up to its end and releases what held one. On
-// a writer record nothing may hold one any more.
+// a writer record nothing may hold one any more. One that was only prepared, or that
+// this record never saw above an active one, ends alone: whoever holds the subject
+// below it stays.
+//
+// One that took over meanwhile is a valid one like any other. A writer record refuses
+// its release while it has a holder, and any other record ends it, holders and all. So
+// what keeps a cell that has the Machine from being cut off is that central releases a
+// prepared delegation only once its own record says that nobody was sent there.
 func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation) ([]string, error) {
 	if id == "" {
 		return nil, status.Error(codes.InvalidArgument, "ends_delegation comes with the attachment_id of the base grant")
 	}
-	last, end := r.delegation(), ends.GetUpToEpoch()
+	last, prepared, end := r.delegation(), r.prepared(), ends.GetUpToEpoch()
+	if prepared != nil && prepared.AssignmentUID == ends.GetAssignmentUid() && prepared.UpToEpoch >= end {
+		return r.releasePrepared(id), nil
+	}
 	if last.active() {
 		if last.BaseEpoch > end {
 			return nil, nil // a later one: the one released is over already
 		}
 		if last.AssignmentUID != ends.GetAssignmentUid() {
-			return nil, r.delegatedToAnother()
+			switch {
+			case prepared != nil && end > last.UpToEpoch && (end < prepared.BaseEpoch || prepared.Ended && end <= prepared.UpToEpoch):
+				return nil, nil // one before the last that was prepared
+			case end <= last.UpToEpoch || prepared.active():
+				return nil, r.delegatedToAnother()
+			}
+			r.t.state(r.name).prepared = &DelegationState{AssignmentUID: ends.GetAssignmentUid(), UpToEpoch: end, Ended: true}
+			r.t.Tombstone(r.name, id)
+			return []string{id}, nil
 		}
 		end = max(end, last.UpToEpoch)
 	}
@@ -589,6 +683,7 @@ func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation
 	}
 	s := r.t.state(r.name)
 	s.endDelegation(ends)
+	s.endPrepared(end)
 	released := map[string]struct{}{id: {}}
 	for holder, h := range s.holders {
 		if h.epoch <= end {
@@ -601,6 +696,23 @@ func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation
 	return slices.Sorted(maps.Keys(released)), nil
 }
 
+// releasePrepared ends the prepared delegation, given with grant id, and releases
+// what is held under it: nobody could write there.
+func (r *Record) releasePrepared(id string) []string {
+	s := r.t.state(r.name)
+	s.prepared.Ended = true
+	released := map[string]struct{}{id: {}}
+	for holder := range s.holders {
+		if isOf(s.prepared.BaseAttachmentID, holder) {
+			released[holder] = struct{}{}
+		}
+	}
+	for holder := range released {
+		r.t.Release(r.name, holder)
+	}
+	return slices.Sorted(maps.Keys(released))
+}
+
 // endDelegation ends the active delegation, and records the one ends names,
 // ended, unless there is a later one.
 func (s *state) endDelegation(ends *corev1alpha1.EndedDelegation) {
@@ -609,6 +721,14 @@ func (s *state) endDelegation(ends *corev1alpha1.EndedDelegation) {
 	}
 	if ends != nil && (s.delegation == nil || ends.GetUpToEpoch() > s.delegation.UpToEpoch) {
 		s.delegation = &DelegationState{AssignmentUID: ends.GetAssignmentUid(), UpToEpoch: ends.GetUpToEpoch(), Ended: true}
+	}
+}
+
+// endPrepared ends the prepared delegation if the watermark upTo reaches its base
+// epoch.
+func (s *state) endPrepared(upTo int64) {
+	if s.prepared.active() && upTo >= s.prepared.BaseEpoch {
+		s.prepared.Ended = true
 	}
 }
 
@@ -626,7 +746,8 @@ func validEnds(ref *corev1alpha1.DelegationRef, ends *corev1alpha1.EndedDelegati
 }
 
 // Fence revokes every holder at or below req's up_to_epoch: Tracker.Fence.
-// Central's, at or above the end of the active delegation, ends it.
+// Central's, at or above the end of the active delegation, ends it, and from the
+// base epoch of a prepared one on also that.
 //
 // If fenced is false, the answer is OK and nothing changes: the backend does
 // nothing with the request's host_addresses either.
@@ -639,6 +760,9 @@ func (r *Record) Fence(req FenceRequest) (fenced bool, err error) {
 		d, err := r.delegated(ref)
 		if err != nil {
 			return false, err
+		}
+		if r.takesOver(ref) {
+			return false, r.delegatedToAnother()
 		}
 		if upTo <= d.BaseEpoch {
 			return false, nil // every older holder was released or fenced before d
@@ -661,6 +785,7 @@ func (r *Record) Fence(req FenceRequest) (fenced bool, err error) {
 	if !d.active() || upTo >= d.UpToEpoch {
 		r.t.state(r.name).endDelegation(ends)
 	}
+	r.t.state(r.name).endPrepared(upTo)
 	return true, nil
 }
 
@@ -675,6 +800,9 @@ func (r *Record) Unfence(req UnfenceRequest) (above int64, err error) {
 	if err != nil {
 		return 0, err
 	}
+	if r.takesOver(ref) {
+		return 0, r.delegatedToAnother()
+	}
 	return d.BaseEpoch, nil
 }
 
@@ -687,7 +815,7 @@ func (r *Record) Delete() error {
 	if s == nil {
 		return nil
 	}
-	if s.delegation.active() {
+	if s.delegation.active() || s.prepared.active() {
 		return eristatus.InUse("subject %s is delegated", r.name)
 	}
 	for id := range s.holders {
@@ -712,6 +840,26 @@ func (d *DelegationState) validate(st SubjectState) error {
 		return fmt.Errorf("active delegation to cell %q from epoch %d up to %d, base attachment %q", d.CellUID, d.BaseEpoch, d.UpToEpoch, d.BaseAttachmentID)
 	case st.FencedUpTo >= d.UpToEpoch || st.Active > d.UpToEpoch:
 		return fmt.Errorf("the delegation up to epoch %d is active, but the subject is at epoch %d and fenced up to %d", d.UpToEpoch, st.Active, st.FencedUpTo)
+	}
+	return nil
+}
+
+// validatePrepared checks a stored delegation beside the active one. One that
+// ended may end above the watermark: nobody ever held the subject actively under it.
+func (d *DelegationState) validatePrepared(st SubjectState) error {
+	switch {
+	case d == nil:
+		return nil
+	case st.Version < 5:
+		return fmt.Errorf("a prepared delegation in state version %d", st.Version)
+	case d.AssignmentUID == "" || d.UpToEpoch < 1:
+		return fmt.Errorf("prepared delegation of assignment %q up to epoch %d", d.AssignmentUID, d.UpToEpoch)
+	case d.Ended:
+		return nil
+	case d.CellUID == "" || d.BaseAttachmentID == "" || d.BaseEpoch < 1 || d.UpToEpoch <= d.BaseEpoch:
+		return fmt.Errorf("prepared delegation to cell %q from epoch %d up to %d, base attachment %q", d.CellUID, d.BaseEpoch, d.UpToEpoch, d.BaseAttachmentID)
+	case st.Delegation == nil || st.Delegation.UpToEpoch >= d.BaseEpoch || st.FencedUpTo >= d.BaseEpoch || st.Active > d.BaseEpoch:
+		return fmt.Errorf("the delegation from epoch %d is prepared, but the subject is at epoch %d and fenced up to %d", d.BaseEpoch, st.Active, st.FencedUpTo)
 	}
 	return nil
 }

@@ -340,6 +340,37 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // ends address fences only, and a cell's ends only those a Fence above
 // base_epoch set, never one of central's.
 //
+// A prepared delegation. A Machine that moves live from one cell to another has a
+// second delegation on the record, beside the active one: Delegate with
+// handover_from_assignment_uid. It gives no right to hold the subject actively, and
+// takes none from the cell that has it:
+//   - Delegate is OK beside the active delegation of that assignment, if the range
+//     starts above every range on record, and changes nothing if it is on record,
+//     prepared or active since. Beside another active one, or another prepared one:
+//     DELEGATED_TO_ANOTHER. If the active one is over: DELEGATION_ENDED;
+//   - the calls under it are judged as under an active one, with these differences.
+//     A Publish or Commit in GRANT_MODE_MIGRATION_TARGET comes beside the active
+//     holder of the other delegation. Fence and Unfence are DELEGATED_TO_ANOTHER;
+//   - it becomes the active delegation with the first attachment that holds the
+//     subject actively under it: by its Promote, or by a Publish or Commit in
+//     GRANT_MODE_ACTIVE. In the same durable write the other delegation is over.
+//     While a holder of the other one is neither released nor fenced, Promote is
+//     RELEASE_REQUIRED, of a NetworkRuntime too, and the others IN_USE, and nothing
+//     changes. A cell sends an ACTIVE one only once it is responsible for the
+//     Machine: after a Promote of its own of the Machine's first volume;
+//   - Unpublish or Withdraw with ends_delegation of a prepared delegation ends that
+//     one alone and releases what is held under it. The watermark and the active
+//     delegation stay as they are. One of a range above every range on record,
+//     which the backend never heard of, is noted as ended;
+//   - a Fence of central's at or above its base_epoch ends it, together with the
+//     active one that lies below. So with the watermark at base_epoch, central
+//     decides who has the Machine: if the prepared delegation became active before,
+//     the answer is DELEGATED_RANGE_NOT_COVERED, and nothing changes.
+//
+// An ended one stays on record. A call under it is DELEGATION_ENDED, also of an
+// epoch above the watermark, and so is a Delegate of a range that does not start
+// above it.
+//
 // Every one of these answers is read from the durable record, and every
 // change is one write of it, so a restarted or another replica of the backend
 // answers the same.
@@ -361,9 +392,13 @@ type Delegation struct {
 	// context is what central's provider prepared for the subject, and the only
 	// CommitRequest.context the cell may send. The backend records it, or its
 	// SHA-256, with the delegation. Empty for a volume.
-	Context       []byte `protobuf:"bytes,6,opt,name=context,proto3" json:"context,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Context []byte `protobuf:"bytes,6,opt,name=context,proto3" json:"context,omitempty"`
+	// handover_from_assignment_uid is the assignment whose active delegation this
+	// one is prepared to take over from. Empty for a delegation that is active at
+	// once.
+	HandoverFromAssignmentUid string `protobuf:"bytes,7,opt,name=handover_from_assignment_uid,json=handoverFromAssignmentUid,proto3" json:"handover_from_assignment_uid,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *Delegation) Reset() {
@@ -436,6 +471,13 @@ func (x *Delegation) GetContext() []byte {
 		return x.Context
 	}
 	return nil
+}
+
+func (x *Delegation) GetHandoverFromAssignmentUid() string {
+	if x != nil {
+		return x.HandoverFromAssignmentUid
+	}
+	return ""
 }
 
 // EndedDelegation names a delegation that central ends, on the calls that end
@@ -1886,7 +1928,7 @@ var File_ectobase_eri_core_v1alpha1_core_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"\n" +
-	"%ectobase/eri/core/v1alpha1/core.proto\x12\x1aectobase.eri.core.v1alpha1\"\xd5\x01\n" +
+	"%ectobase/eri/core/v1alpha1/core.proto\x12\x1aectobase.eri.core.v1alpha1\"\x96\x02\n" +
 	"\n" +
 	"Delegation\x12%\n" +
 	"\x0eassignment_uid\x18\x01 \x01(\tR\rassignmentUid\x12\x19\n" +
@@ -1895,7 +1937,8 @@ const file_ectobase_eri_core_v1alpha1_core_proto_rawDesc = "" +
 	"base_epoch\x18\x03 \x01(\x03R\tbaseEpoch\x12\x1e\n" +
 	"\vup_to_epoch\x18\x04 \x01(\x03R\tupToEpoch\x12,\n" +
 	"\x12base_attachment_id\x18\x05 \x01(\tR\x10baseAttachmentId\x12\x18\n" +
-	"\acontext\x18\x06 \x01(\fR\acontext\"X\n" +
+	"\acontext\x18\x06 \x01(\fR\acontext\x12?\n" +
+	"\x1chandover_from_assignment_uid\x18\a \x01(\tR\x19handoverFromAssignmentUid\"X\n" +
 	"\x0fEndedDelegation\x12%\n" +
 	"\x0eassignment_uid\x18\x01 \x01(\tR\rassignmentUid\x12\x1e\n" +
 	"\vup_to_epoch\x18\x02 \x01(\x03R\tupToEpoch\"Q\n" +
