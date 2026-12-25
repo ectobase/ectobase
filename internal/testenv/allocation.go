@@ -385,11 +385,12 @@ func Reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 	if err := ReadyHost(ctx, c, host, plugins...); err != nil {
 		return err
 	}
-	return reserve(ctx, c, inst, host, entry)
+	return reserve(ctx, c, inst, host, entry, "")
 }
 
-// reserve adds inst's entry to host's record, at inst's current revision.
-func reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string, entry runtimev1alpha1.AllocationEntry) error {
+// reserve adds inst's entry to host's record, at inst's current revision, in
+// place of the one of the instance held, if there is one.
+func reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.MachineInstance, host string, entry runtimev1alpha1.AllocationEntry, held types.UID) error {
 	return retry(ctx, func(ctx context.Context) error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
 			return err
@@ -409,7 +410,7 @@ func reserve(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 			rec.Spec.Capacity, rec.Spec.ForeignUsage = Capacity(h), ForeignUsage(h)
 		}
 		rec.Spec.Entries = slices.DeleteFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
-			return e.InstanceUID == entry.InstanceUID && e.Epoch == entry.Epoch
+			return e.InstanceUID == entry.InstanceUID && e.Epoch == entry.Epoch || held != "" && e.InstanceUID == held
 		})
 		rec.Spec.Entries = append(rec.Spec.Entries, entry)
 		return c.Update(ctx, rec)

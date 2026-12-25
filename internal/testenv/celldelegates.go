@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -34,8 +35,8 @@ import (
 // computelet that runs the executions and lets go of their volumes. The cell's
 // own controllers are not part of it (StartCellControllers). The scheduler places no execution
 // without the providers' reports, which nobody writes here, so CellDelegates
-// binds them too. No backend is behind it and no VM runs: a state it reports
-// is made up.
+// binds them too, and an instance that only holds a place. No backend is
+// behind it and no VM runs: a state it reports is made up.
 type CellDelegates struct {
 	c    client.Client
 	cell *Cell
@@ -144,9 +145,17 @@ func (d *CellDelegates) pass(ctx context.Context) error {
 		}
 	}
 	for i := range instances.Items {
-		if x := &instances.Items[i]; x.Spec.Role == runtimev1alpha1.RoleExecution && x.DeletionTimestamp.IsZero() {
-			did(x, d.place(ctx, x, ready))
+		x := &instances.Items[i]
+		if !x.DeletionTimestamp.IsZero() || x.Spec.Role != runtimev1alpha1.RoleExecution && x.Spec.Reservation == nil {
+			continue
 		}
+		held := types.UID("") // of the instance whose place x takes, as it is the first run of its delegation
+		for _, i := range instances.Items {
+			if i.Spec.Reservation != nil && x.Spec.Reservation == nil && i.Spec.HostRef != nil && i.Spec.MachineRef.UID == x.Spec.MachineRef.UID {
+				held = i.UID
+			}
+		}
+		did(x, d.place(ctx, x, held, ready))
 	}
 	return errors.Join(errs...)
 }
@@ -218,12 +227,14 @@ func (d *CellDelegates) provider(enforcer string) (client.Client, error) {
 }
 
 // place binds x to the host, if there is one, once its grants are ready, and
-// reports what it does there.
-func (d *CellDelegates) place(ctx context.Context, x *runtimev1alpha1.MachineInstance, ready map[string]bool) error {
+// reports what it does there. x takes the place that the instance held has, if
+// any.
+func (d *CellDelegates) place(ctx context.Context, x *runtimev1alpha1.MachineInstance, held types.UID, ready map[string]bool) error {
 	d.mu.Lock()
 	host := d.host
 	d.mu.Unlock()
-	waits := func(grant string) bool { return grant != "" && !ready[x.Namespace+"/"+grant] }
+	reserved := x.Spec.Reservation != nil
+	waits := func(grant string) bool { return !reserved && grant != "" && !ready[x.Namespace+"/"+grant] }
 	if host == "" || slices.ContainsFunc(x.Spec.Interfaces, func(i runtimev1alpha1.InstanceInterface) bool { return waits(i.AttachmentName) }) ||
 		slices.ContainsFunc(x.Spec.Volumes, func(v runtimev1alpha1.InstanceVolume) bool { return waits(v.AttachmentName) }) {
 		return nil
@@ -233,12 +244,15 @@ func (d *CellDelegates) place(ctx context.Context, x *runtimev1alpha1.MachineIns
 		if err != nil {
 			return err
 		}
-		if err := reserve(ctx, d.c, x, host, entry); err != nil {
+		if err := reserve(ctx, d.c, x, host, entry, held); err != nil {
 			return fmt.Errorf("reserving on host %s: %w", host, err)
 		}
 		if err := bindEntry(ctx, d.c, x, host); err != nil {
 			return err
 		}
+	}
+	if reserved {
+		return nil // nothing runs there
 	}
 	state := runtimev1alpha1.InstanceStateRunning
 	if x.Spec.Power == runtimev1alpha1.PowerOff {

@@ -167,7 +167,9 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
 			g.Expect(a.Spec.Power).To(Equal(runtimev1alpha1.PowerOff))
 		}).Should(Succeed())
-		last := next + w + 1
+		// The instance that holds the place there has an epoch of its own.
+		held := next + w + 1
+		last := held + 1
 		a = placed(last)
 		Expect(a.Spec.CellRef.Name).To(Equal(third.Name))
 		expectReleased(m, next, last)
@@ -177,6 +179,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			g.Expect(m.Status.Migration).NotTo(BeNil())
 			g.Expect(computev1alpha1.MigrationActive(m.Status.Migration)).To(BeFalse())
 			g.Expect(m.Status.Epoch).To(Equal(last))
+			g.Expect(central.Get(ctx, key(fmt.Sprintf("far.e%d", held)), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "its place went to the first run")
 			g.Expect(lifecycle.NextEpoch(m)).To(Equal(last + w + 1))
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 			g.Expect(vol.Status.AttachmentEpoch).To(Equal(3*(1+w)), "each delegation took one range of the volume")
