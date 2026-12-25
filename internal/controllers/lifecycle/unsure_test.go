@@ -155,6 +155,7 @@ var _ = Describe("lifecycle controller: a source that is not sure of its last wr
 		fenced()
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 		Expect(recoveryOf(Default, m).Message).To(ContainSubstring(lifecycle.CutOffMessage(host(1))))
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), &runtimev1alpha1.MachineInstance{}).Should(Succeed())
 		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStateRunning})
 		Eventually(func(g Gomega) {
 			g.Expect(recoveryOf(g, m)).To(HaveValue(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", ContainSubstring("may be missing")))))
