@@ -106,7 +106,8 @@ type Options struct {
 	// Dir is the environment's directory (Env.Dir). It must be empty, or
 	// one that an environment used before. Its log and kubeconfigs stay
 	// after the environment ended. Empty means a temporary directory, which
-	// is removed. The log of one that ended by itself is kept (Env.Wait says where).
+	// is removed. The log of one that did not start or ended by itself is kept, and the
+	// error of Start or Env.Wait says where.
 	Dir string
 
 	// Binary is the ectobase-sim executable. Empty means
@@ -480,20 +481,19 @@ func (e *Env) ready(ctx context.Context, o Options) error {
 		}
 		return nil
 	case <-timeout.C:
-		tail := e.logTail()
-		return errors.Join(fmt.Errorf("it was not ready after %s; the end of its log:\n%s", o.StartTimeout, tail), e.Stop())
+		err := e.keepLog(fmt.Errorf("it was not ready after %s; the end of its log:\n%s", o.StartTimeout, e.logTail()))
+		return errors.Join(err, e.Stop())
 	}
 }
 
 // watch passes on the simulator's first answer and waits for its end.
 func (e *Env) watch(first chan<- wire.Status) {
 	var s wire.Status
-	failure, ready := "", false
+	failure := ""
 	if err := e.answer.Decode(&s); err == nil {
 		failure = s.Error
 		if failure == "" {
 			first <- s
-			ready = true
 			if err := e.answer.Decode(&s); err == nil {
 				failure = s.Error
 			}
@@ -510,18 +510,26 @@ func (e *Env) watch(first chan<- wire.Status) {
 		if failure == "" {
 			failure = fmt.Sprintf("the simulator ended by itself (%s)", e.cmd.ProcessState)
 		}
-		e.err = fmt.Errorf("%s; the end of its log:\n%s", failure, e.logTail())
-		if ready && slices.Contains(e.temporary, e.dir) {
-			if kept, err := logs.Keep(e.dir); err != nil {
-				e.err = fmt.Errorf("%w\nkeeping all of it: %w", e.err, err)
-			} else {
-				e.err = fmt.Errorf("%w\nall of it is kept in %s", e.err, kept)
-			}
-		}
+		e.err = e.keepLog(fmt.Errorf("%s; the end of its log:\n%s", failure, e.logTail()))
 	}
 	e.remove()
 	close(e.done)
 	close(first)
+}
+
+// keepLog keeps the log if its directory is removed, and adds to why where it is.
+func (e *Env) keepLog(why error) error {
+	if !slices.Contains(e.temporary, e.dir) {
+		return why
+	}
+	kept, err := logs.Keep(e.dir, nil)
+	if err != nil {
+		return fmt.Errorf("%w\nkeeping all of it: %w", why, err)
+	}
+	if kept == "" {
+		return why
+	}
+	return fmt.Errorf("%w\nall of it is kept in %s", why, kept)
 }
 
 func asError(s string) error {

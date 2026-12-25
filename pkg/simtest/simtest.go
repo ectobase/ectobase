@@ -83,6 +83,9 @@ func Run(t *testing.T, env *sim.Env, o scenarios.Options) {
 			for _, block := range r.Blocks {
 				t.Logf("still blocked: %s", block)
 			}
+			if r.Kept != "" {
+				t.Logf("its log and objects are kept in %s", r.Kept)
+			}
 			switch r.Outcome {
 			case scenarios.Fail:
 				t.Errorf("%s\n%s", s.About, r.Reason)

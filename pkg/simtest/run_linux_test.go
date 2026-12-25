@@ -87,6 +87,8 @@ func fixtures(t *testing.T, env *sim.Env) {
 			}
 		}()
 	}
+	// Not among those of a test that fails: what a FAIL below keeps is of no use.
+	t.Setenv("ECTOBASE_SIM_LOGS", t.TempDir())
 	network := func(class string, err error) scenarios.Fixture {
 		return scenarios.Fixture{Network: func(context.Context, *sim.Env, string) (computev1alpha1.NetworkAttachmentSource, error) {
 			return computev1alpha1.NetworkAttachmentSource{ClassName: class}, err

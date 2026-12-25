@@ -81,3 +81,30 @@ func TestKeepOfFailed(t *testing.T) {
 		})
 	}
 }
+
+// TestKeepMore: files of the caller are kept beside the log, and without one.
+func TestKeepMore(t *testing.T) {
+	t.Setenv(Dir, t.TempDir())
+	more := map[string][]byte{"central.yaml": []byte("a")}
+	for _, withLog := range []bool{false, true} {
+		root := t.TempDir()
+		if withLog {
+			if err := os.WriteFile(filepath.Join(root, wire.LogFile), []byte("b"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		kept, err := Keep(root, more)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(filepath.Join(kept, "central.yaml")); err != nil || string(b) != "a" {
+			t.Errorf("central.yaml: %q, %v", b, err)
+		}
+		if _, err := os.Stat(filepath.Join(kept, wire.LogFile)); (err == nil) != withLog {
+			t.Errorf("the log: %v", err)
+		}
+	}
+	if kept, err := Keep(t.TempDir(), nil); kept != "" || err != nil {
+		t.Errorf("nothing to keep: %q, %v", kept, err)
+	}
+}

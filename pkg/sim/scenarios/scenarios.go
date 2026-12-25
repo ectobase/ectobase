@@ -151,8 +151,13 @@ type Result struct {
 	// everything of it is deleted and the host or cell is back.
 	Blocks  []string `json:"blocks,omitempty"`
 	Seconds float64  `json:"seconds"`
+	// Kept is the directory with the environment's log and the objects of central and the
+	// cells, if the scenario is a FAIL or INCONCLUSIVE. The objects are those of the moment
+	// when it failed, before the scenario was cleaned up.
+	Kept string `json:"kept,omitempty"`
 
 	needs []Need
+	state map[string][]byte
 }
 
 // All are the scenarios, in the order in which they run.
@@ -196,9 +201,9 @@ func (s Scenario) Check(ctx context.Context, env *sim.Env, f Fixture) Result {
 	}
 	verdict, err := watchLosses(ctx, env)
 	if err != nil {
-		return Result{Scenario: s.Name, Outcome: Fail, Reason: err.Error(), needs: s.Needs}
+		return Result{Scenario: s.Name, Outcome: Fail, Reason: err.Error(), needs: s.Needs}.keep(ctx, env)
 	}
-	return verdict(s.check(ctx, env, f))
+	return verdict(s.check(ctx, env, f)).keep(ctx, env)
 }
 
 // check is Check without a look at the losses that no fault explains.
@@ -211,7 +216,7 @@ func (s Scenario) check(ctx context.Context, env *sim.Env, f Fixture) Result {
 		err = s.Run(context.WithValue(ctx, leftOutKey{}, out), env, f)
 	}
 	r.Seconds = time.Since(start).Round(10 * time.Millisecond).Seconds()
-	r.LeftOut, r.Notes, r.Blocks = out.steps, out.notes, out.blocks
+	r.LeftOut, r.Notes, r.Blocks, r.state = out.steps, out.notes, out.blocks, out.state
 	if err == nil {
 		return r
 	}
@@ -381,11 +386,12 @@ func (r Report) MarshalJSON() ([]byte, error) {
 	}{r.OK(), counts, fields(r)})
 }
 
-// leftOut collects a scenario's Result.LeftOut, Notes and Blocks. It travels in the context,
+// leftOut collects a scenario's Result.LeftOut, Notes, Blocks and state. It travels in the context,
 // because a scenario returns only an error.
 type leftOut struct {
 	mu                   sync.Mutex
 	steps, notes, blocks []string
+	state                map[string][]byte
 }
 
 type leftOutKey struct{}
@@ -406,6 +412,17 @@ func note(ctx context.Context, format string, args ...any) {
 		out.mu.Lock()
 		defer out.mu.Unlock()
 		out.notes = append(out.notes, fmt.Sprintf(format, args...))
+	}
+}
+
+// snapshot takes the state for the Result, once.
+func snapshot(ctx context.Context, env *sim.Env) {
+	if out, ok := ctx.Value(leftOutKey{}).(*leftOut); ok {
+		out.mu.Lock()
+		defer out.mu.Unlock()
+		if out.state == nil {
+			out.state = state(ctx, env)
+		}
 	}
 }
 

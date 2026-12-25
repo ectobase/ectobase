@@ -136,9 +136,11 @@ func inWorld(ctx context.Context, env *sim.Env, fixture Fixture, loss bool, f fu
 	}
 	var u *unmet
 	if err != nil && !errors.As(err, &u) && !errors.Is(err, sim.ErrExternal) && !errors.Is(err, ErrUnavailable) {
+		snapshot(ctx, env)
 		err = fmt.Errorf("%w\n%s", err, w.describe())
 	}
 	if closed := w.close(alive); closed != nil {
+		snapshot(ctx, env)
 		if err == nil {
 			return fmt.Errorf("cleaning up after the scenario:\n%w\n%s", closed, w.describe())
 		}

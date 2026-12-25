@@ -5,6 +5,7 @@ package scenarios
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -103,9 +104,15 @@ func TestLeaks(t *testing.T) {
 	logs.KeepOfFailed(t, env.Dir())
 	fails := func(t *testing.T, want []string, steps func(context.Context, *world) error) {
 		t.Helper()
+		t.Setenv(logs.Dir, t.TempDir())
 		r := scenario("leaks", "", steps).Check(t.Context(), env, Fixture{})
 		if r.Outcome != Fail {
 			t.Fatalf("it is a %s", r.Outcome)
+		}
+		for file, want := range map[string]string{"sim.log": "", "central.yaml": "kind: ComputeCell\n", "cell-1.yaml": "kind: Host\n"} {
+			if b, err := os.ReadFile(filepath.Join(r.Kept, file)); err != nil || !strings.Contains(string(b), want) {
+				t.Errorf("what is kept in %q: %d bytes of %s, without %q: %v", r.Kept, len(b), file, want, err)
+			}
 		}
 		for _, s := range want {
 			if !strings.Contains(r.Reason, s) {
@@ -118,8 +125,34 @@ func TestLeaks(t *testing.T) {
 		r := scenario("leaks nothing", "", func(ctx context.Context, w *world) error {
 			return w.create(ctx, w.machine("vm", w.cells))
 		}).Check(t.Context(), env, Fixture{})
-		if r.Outcome != Pass || len(r.LeftOut)+len(r.Blocks) > 0 {
+		if r.Outcome != Pass || len(r.LeftOut)+len(r.Blocks) > 0 || r.Kept != "" {
 			t.Fatalf("%+v", r)
+		}
+	})
+	t.Run("the objects of the moment", func(t *testing.T) {
+		t.Setenv(logs.Dir, t.TempDir())
+		r := scenario("fails", "", func(ctx context.Context, w *world) error {
+			if err := w.volume(ctx, "disk"); err != nil {
+				return err
+			}
+			vm := w.machine("vm", w.cells, withVolume("disk"))
+			if err := w.create(ctx, vm); err != nil {
+				return err
+			}
+			if err := w.holds(ctx, vm, "disk", 1); err != nil {
+				return err
+			}
+			return errors.New("on purpose")
+		}).Check(t.Context(), env, Fixture{})
+		b, err := os.ReadFile(filepath.Join(r.Kept, "central.yaml"))
+		if r.Outcome != Fail || err != nil {
+			t.Fatalf("%+v: %v", r, err)
+		}
+		// The Machine is deleted when Check returns.
+		for _, want := range []string{"kind: Machine\n", "kind: VolumeAttachment\n", "credential: left out\n", "kind: Lease\n"} {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("central.yaml is without %q", want)
+			}
 		}
 	})
 	t.Run("a Fence that came and went", func(t *testing.T) {
@@ -225,6 +258,7 @@ func TestLeaks(t *testing.T) {
 			t.Errorf("without holdings: %+v", r)
 		}
 		asked := 0
+		t.Setenv(logs.Dir, t.TempDir())
 		f.Holdings = func(context.Context, *sim.Env) ([]sim.Holdings, error) {
 			asked++
 			return []sim.Holdings{{Part: "its backend", Blocked: asked}}, nil

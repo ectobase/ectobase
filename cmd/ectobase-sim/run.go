@@ -72,6 +72,9 @@ func runScenarios(args []string) (code int) {
 		for _, block := range r.Blocks {
 			_, _ = fmt.Fprintf(progress, "    still blocked: %s\n", block)
 		}
+		if r.Kept != "" {
+			_, _ = fmt.Fprintf(progress, "    its log and objects are kept in %s\n", r.Kept)
+		}
 	}
 	var report *scenarios.Report
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -163,7 +166,7 @@ const inconclusive = 3
 // keepLogs keeps the log of the environment in dir, and the report if there is one. The
 // rest of the environment is of no use once it ended.
 func keepLogs(dir string, report *scenarios.Report) {
-	kept, err := logs.Keep(dir)
+	kept, err := logs.Keep(dir, nil)
 	if err == nil && kept != "" && report != nil {
 		var out []byte
 		if out, err = json.MarshalIndent(report, "", "  "); err == nil {

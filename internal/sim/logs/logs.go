@@ -18,9 +18,9 @@ import (
 // kept where the system has its temporary files.
 const Dir = "ECTOBASE_SIM_LOGS"
 
-// Keep copies the log of every environment in or below root to a new directory, which it
-// returns: empty if there is no log.
-func Keep(root string) (kept string, err error) {
+// Keep copies the log of every environment in or below root to a new directory, with the
+// files in more, by name. It returns the directory: empty if there is nothing to keep.
+func Keep(root string, more map[string][]byte) (kept string, err error) {
 	var found []string
 	if err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
 		if err == nil && e.Type().IsRegular() && e.Name() == wire.LogFile {
@@ -28,7 +28,7 @@ func Keep(root string) (kept string, err error) {
 		}
 		// What cannot be read is not there: the environment may be ending.
 		return nil //nolint:nilerr // see above
-	}); err != nil || len(found) == 0 {
+	}); err != nil || len(found)+len(more) == 0 {
 		return "", err
 	}
 	parent := os.Getenv(Dir)
@@ -49,6 +49,11 @@ func Keep(root string) (kept string, err error) {
 			}
 		}
 		if err := copyFile(path, filepath.Join(to, wire.LogFile)); err != nil {
+			return "", err
+		}
+	}
+	for name, content := range more {
+		if err := os.WriteFile(filepath.Join(kept, name), content, 0o600); err != nil {
 			return "", err
 		}
 	}
@@ -89,7 +94,7 @@ func KeepOfFailed(t Test, root string) {
 		if !t.Failed() {
 			return
 		}
-		switch kept, err := Keep(root); {
+		switch kept, err := Keep(root, nil); {
 		case err != nil:
 			t.Logf("the simulator's log is lost: %v", err)
 		case kept != "":

@@ -493,8 +493,22 @@ func nothingLeft(t *testing.T, tmp string) {
 	}
 }
 
-func TestAFailedStartLeavesNothing(t *testing.T) {
-	tmp, o := temporary(t), small
+// keeps sets the directory for the logs. The function checks that err names the one log there.
+func keeps(t *testing.T) (check func(err error)) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("ECTOBASE_SIM_LOGS", dir)
+	return func(err error) {
+		t.Helper()
+		kept, _ := filepath.Glob(filepath.Join(dir, "*", "sim.log"))
+		if len(kept) != 1 || err == nil || !strings.Contains(err.Error(), "all of it is kept in "+filepath.Dir(kept[0])) {
+			t.Errorf("it kept %v, and said %v", kept, err)
+		}
+	}
+}
+
+func TestAFailedStartLeavesItsLog(t *testing.T) {
+	tmp, o, logKept := temporary(t), small, keeps(t)
 	// etcd runs when kube-apiserver fails.
 	real := os.Getenv("ECTOBASE_SIM_KUBERNETES_BINARIES")
 	o.KubernetesBinaries = t.TempDir()
@@ -510,6 +524,10 @@ func TestAFailedStartLeavesNothing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "central: ") {
 		t.Errorf("the error does not name the part that failed: %v", err)
 	}
+	if !errors.Is(err, sim.ErrStart) {
+		t.Errorf("it is no ErrStart: %v", err)
+	}
+	logKept(err)
 	nothingLeft(t, tmp)
 }
 
@@ -530,11 +548,13 @@ func TestAStartThatIsCancelledLeavesNothing(t *testing.T) {
 }
 
 func TestTheStartHasALimit(t *testing.T) {
-	tmp, o := temporary(t), small
+	tmp, o, logKept := temporary(t), small, keeps(t)
 	o.StartTimeout = time.Second
-	if _, err := sim.Start(t.Context(), o); err == nil || !strings.Contains(err.Error(), "not ready after 1s") {
+	_, err := sim.Start(t.Context(), o)
+	if err == nil || !strings.Contains(err.Error(), "not ready after 1s") {
 		t.Errorf("Start returned %v", err)
 	}
+	logKept(err)
 	nothingLeft(t, tmp)
 }
 

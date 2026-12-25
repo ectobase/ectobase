@@ -135,6 +135,8 @@ Its exit code says how it ended:
 
 If it does not end with 0, it copies the environment's log and the report to a new directory and says where: in `$ECTOBASE_SIM_LOGS`, or where the system has its temporary files. The rest of the environment goes, unless you named its directory with `--dir`. The Go tests of the simulator, and those that use `pkg/simtest`, keep the log of a failure the same way.
 
+A scenario that is a FAIL or INCONCLUSIVE keeps more, also in a Go test. Its result names a directory (`kept` in the JSON) with the log and with `central.yaml` and a file for each cell: all objects of Ectobase's APIs, the Leases and the Events, as they were when it failed and before it was cleaned up. The credentials in the grants are left out.
+
 In a Go test:
 
 ```go
