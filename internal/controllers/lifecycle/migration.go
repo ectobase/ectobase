@@ -41,7 +41,9 @@ type Request struct {
 //  1. the annotation compute.ectobase.dev/migrate naming N: Manual, in the
 //     mode compute.ectobase.dev/migrate-mode names (Auto without it), with
 //     the migrate-cell and migrate-host hints
-//  2. inst's MigrationRequested, which its cell sets while its host drains:
+//  2. the annotation compute.ectobase.dev/reschedule, as it was recorded for what
+//     runs now (RescheduleAsked): Manual, Auto, without hints
+//  3. inst's MigrationRequested, which its cell sets while its host drains:
 //     Drain, Auto, without hints
 //
 // The apiserver rejects malformed migrate annotations; one met anyway is
@@ -69,6 +71,9 @@ func Requested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance
 			Cell:    m.Annotations[computev1alpha1.AnnotationMigrateCell],
 			Host:    m.Annotations[computev1alpha1.AnnotationMigrateHost],
 		}
+	}
+	if RescheduleAsked(m, inst) {
+		return &Request{Trigger: computev1alpha1.MigrationTriggerManual, Mode: computev1alpha1.MigrationModeAuto}
 	}
 	if drainRequest(inst) {
 		return &Request{Trigger: computev1alpha1.MigrationTriggerDrain, Mode: computev1alpha1.MigrationModeAuto}
@@ -100,7 +105,7 @@ func migrateAnnotations(m *computev1alpha1.Machine) map[string]string {
 func StillRequested(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, trigger computev1alpha1.MigrationTrigger) bool {
 	switch trigger {
 	case computev1alpha1.MigrationTriggerManual:
-		return manualRequest(m)
+		return manualRequest(m) || RescheduleAsked(m, inst)
 	case computev1alpha1.MigrationTriggerDrain:
 		return drainRequest(inst)
 	default:

@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/binding"
@@ -221,7 +222,8 @@ func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.H
 			return waits, nil, err
 		}
 		if held != "" {
-			return outcome{after: brakePoll}, waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost with its host %s, and %s%s", s.record().Epoch, host.Name, held, s.wayOut()), nil
+			return outcome{after: brakePoll}, waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost with its host %s, and %s. Or an operator can annotate the Machine in central with a new value of %s, which cuts its host off",
+				s.record().Epoch, host.Name, held, computev1alpha1.AnnotationReschedule), nil
 		}
 	}
 	if hosteligibility.Ended(s.asg, *host) {

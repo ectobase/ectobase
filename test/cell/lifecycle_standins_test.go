@@ -245,9 +245,10 @@ func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost, 
 	c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 	Expect(c).NotTo(BeNil())
 	Expect(c.Reason).To(Equal(reason))
-	Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=5"))
 	if reason == runtimev1alpha1.ReasonAwaitingOperator {
-		Expect(c.Message).To(And(ContainSubstring(old.name), ContainSubstring("Manual")))
+		Expect(c.Message).To(And(ContainSubstring(old.name), ContainSubstring("Manual"), ContainSubstring(computev1alpha1.AnnotationRecover+"=5")))
+	} else {
+		Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationReschedule))
 	}
 	Expect(m.volumes.Usable("c-disk.8")).To(BeTrue(), "nobody else gets the disk meanwhile")
 }

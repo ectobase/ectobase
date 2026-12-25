@@ -412,6 +412,51 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		Expect(m.why(ctx)).To(BeEmpty())
 	})
 
+	// Central's label on one assignment is an operator's go-ahead (reschedule). It ends the
+	// host's generation, and so every Machine there: the brake protects them no longer.
+	It("recovers every Machine of a host whose generation was ordered to end, and no other one, while more than half of the hosts are Lost", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 3)
+		on := map[*labHost][]*labMachine{}
+		var shared *labHost
+		for range 4 {
+			l.deliver(ctx)
+		}
+		for _, m := range l.machines {
+			h := l.starts(ctx, m, 6)
+			if on[h] = append(on[h], m); len(on[h]) == 2 {
+				shared = h
+			}
+		}
+		Expect(shared).NotTo(BeNil(), "two of four Machines on one of three hosts")
+		var other *labHost
+		for _, h := range l.hosts {
+			if h != shared && other == nil {
+				other = h
+			}
+		}
+		l.lose(ctx, shared)
+		l.lose(ctx, other)
+		l.settle(ctx)
+		for _, m := range append(slices.Clone(on[shared]), on[other]...) {
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
+		}
+
+		ordered := on[shared][0]
+		asg := ordered.assignment(ctx)
+		Expect(ordered.broker.Patch(ctx, asg, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"labels":{%q:%q}}}`,
+			runtimev1alpha1.LabelEndHostGeneration, asg.Status.Execution.HostRef.Generation)))).To(Succeed())
+		for _, m := range on[shared] {
+			Expect(l.starts(ctx, m, 7)).NotTo(Equal(shared))
+		}
+		l.settle(ctx)
+		Expect(l.ended(ctx, other)).To(BeFalse())
+		for _, m := range on[other] {
+			Expect(l.runs(m, 6)).To(Equal(other))
+			Expect(m.fences(ctx)).To(BeEmpty())
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
+		}
+	})
+
 	It("waits in a full cell, and starts the execution when there is room", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 3)
 		m := l.deliver(ctx)

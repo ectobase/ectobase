@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -487,6 +488,79 @@ var _ = Describe("a delegated Machine", func() {
 		})).To(Satisfy(apierrors.IsConflict), "an addition")
 		Expect(k8sClient.Create(ctx, lifecycle.DelegationFenceFor(m, frozen, lifecycle.HostCut{}))).To(Satisfy(apierrors.IsAlreadyExists), "a second Fence")
 		Expect(instance.RecordOf(assignment(Default, 1))).To(Equal(instance.RecordOf(frozen)))
+	})
+
+	Describe("with the reschedule annotation", func() {
+		// onHost reports the execution of epoch on host n, which its connected cell cc lists.
+		onHost := func(cc *computev1alpha1.ComputeCell, epoch int64, n int, lost bool, conditions ...*metav1ac.ConditionApplyConfiguration) {
+			GinkgoHelper()
+			ref := runtimev1alpha1.HostReference{Name: host(n), UID: types.UID("uid-" + host(n)), Generation: "x"}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+				cc.Status.Hosts = []computev1alpha1.CellHost{{Name: ref.Name, UID: ref.UID, Generation: ref.Generation, Lost: lost, Addresses: []string{address(n)}}}
+				g.Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
+			}).Should(Succeed())
+			asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(ref.Name).WithHostAddresses(address(n)).WithState(runtimev1alpha1.InstanceStateRunning).
+				WithExecution(runtimeac.InstanceExecution().WithEpoch(epoch).
+					WithHostRef(runtimeac.HostReference().WithName(ref.Name).WithUID(ref.UID).WithGeneration(ref.Generation))).
+				WithConditions(conditions...))
+		}
+		order := func(g Gomega) string { return assignment(g, 1).Labels[runtimev1alpha1.LabelEndHostGeneration] }
+		recorded := func(g Gomega, m *computev1alpha1.Machine) *computev1alpha1.MachineReschedule {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			return got.Status.Reschedule
+		}
+		start := func() (*computev1alpha1.Machine, *computev1alpha1.ComputeCell) {
+			GinkgoHelper()
+			m, _ := machine()
+			active(1)
+			cc, _ := connectedCell("hosts-"+ns.Name, hostRange())
+			place(cc)
+			return m, cc
+		}
+
+		It("moves as planned while its host works", func() {
+			m, cc := start()
+			onHost(cc, 2, 1, false)
+			reschedule(m, "a")
+			Eventually(recorded).WithArguments(m).Should(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2}))
+			expectMigration(m, string(computev1alpha1.MigrationPhasePreparing), "")
+			Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1002"), &runtimev1alpha1.MachineInstance{}).Should(Succeed(), "the next place is held first")
+			noFence(Default, "web.e1")
+			Expect(order(Default)).To(BeEmpty())
+		})
+
+		It("has the generation of its lost host ended if the cell holds the recovery back, and keeps the delegation", func() {
+			hostwatchHeld.Store(true)
+			m, cc := start()
+			held := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
+				WithReason(runtimev1alpha1.ReasonHostsLost).WithMessage("3 of the cell's 4 hosts are lost").WithLastTransitionTime(metav1.Now())
+			onHost(cc, 2, 1, true, held)
+			Eventually(func(g Gomega) {
+				g.Expect(recoveryOf(g, m)).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
+			}).Should(Succeed())
+			Expect(order(Default)).To(BeEmpty())
+
+			reschedule(m, "a")
+			Eventually(func(g Gomega) { g.Expect(order(g)).To(Equal("x")) }).Should(Succeed())
+			Expect(recorded(Default, m)).To(Equal(&computev1alpha1.MachineReschedule{Value: "a", Epoch: 2, WhileHeld: true}))
+			itsCells := func(g Gomega) {
+				noFence(g, "web.e1")
+				g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
+				_, st := migrationOf(g, m)
+				g.Expect(st).To(BeNil())
+			}
+			Consistently(itsCells).WithTimeout(2 * time.Second).Should(Succeed())
+
+			By("its cell recovering it")
+			hostwatchHeld.Store(false)
+			onHost(cc, 3, 2, false)
+			Eventually(func(g Gomega) {
+				g.Expect(recoveryOf(g, m)).To(Or(BeNil(), HaveValue(HaveField("Status", metav1.ConditionTrue))))
+			}).Should(Succeed())
+			Consistently(itsCells).WithTimeout(time.Second).Should(Succeed(), "it has a new place already")
+		})
 	})
 
 	Describe("a planned move", func() {

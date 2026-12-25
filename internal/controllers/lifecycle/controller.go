@@ -207,6 +207,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if res, err := r.recordReschedule(ctx, m, inst); err != nil || !res.IsZero() {
+		return res, err
+	}
 	fence, err := r.fenceOf(ctx, m, epoch)
 	if errors.Is(err, errForeignFence) {
 		ctrl.LoggerFrom(ctx).Info("waiting for the removal of a Fence of an earlier incarnation", "fence", FenceName(m, epoch))
@@ -875,11 +878,18 @@ func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, ins
 }
 
 // showHeld shows on m that the cell of its epoch's instance inst recovers nobody from
-// its lost host now (RecoveryHeld), and reports whether that is so. Once it is not any
-// more, and the machine runs, the word goes.
+// its lost host now (RecoveryHeld), and reports whether that is so. On the operator's
+// word it goes ahead (goAhead). Once it is not so any more, and the machine runs, the
+// word goes.
 func (r *Reconciler) showHeld(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (bool, ctrl.Result, error) {
 	if held := RecoveryHeld(inst); held != nil {
-		res, err := r.setRecovery(ctx, m, m.Status.Epoch, HostsLost(m.Status.Epoch, held.Message))
+		c := HostsLost(m, held.Message)
+		if waits, err := r.goAhead(ctx, m, inst); err != nil {
+			return true, ctrl.Result{}, err
+		} else if waits != "" {
+			c.Message = fmt.Sprintf("epoch %d is recovered as an operator ordered (%s): waiting for %s", m.Status.Epoch, computev1alpha1.AnnotationReschedule, waits)
+		}
+		res, err := r.setRecovery(ctx, m, m.Status.Epoch, c)
 		return true, res, err
 	}
 	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c == nil || c.Reason != computev1alpha1.ReasonHostsLost {

@@ -113,15 +113,19 @@ func AwaitingOperator(epoch int64, why Ending, policy runtimev1alpha1.RecoveryPo
 	}
 }
 
-// HostsLost is the Recovery condition of an epoch whose host is lost while the cell
-// holds every recovery back, as too many of its hosts are. why is the cell's own word.
-func HostsLost(epoch int64, why string) metav1.Condition {
-	recovers := fmt.Sprintf("%s=%d", computev1alpha1.AnnotationRecover, epoch)
-	if !strings.Contains(why, recovers) {
-		why += fmt.Sprintf(", or an operator can annotate the Machine %s to cut its host off", recovers)
+// HostsLost is the Recovery condition of m while the host of its epoch is lost and the
+// cell holds every recovery back, as too many of its hosts are. why is the cell's own
+// word.
+func HostsLost(m *computev1alpha1.Machine, why string) metav1.Condition {
+	const annotation = computev1alpha1.AnnotationReschedule
+	msg := fmt.Sprintf("epoch %d is not recovered: %s", m.Status.Epoch, why)
+	if !strings.Contains(why, annotation) { // a cell that recovers the Machine itself says it
+		msg += fmt.Sprintf(". Or an operator can annotate the Machine in central with a new value of %s, which cuts its host off", annotation)
 	}
-	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonHostsLost,
-		Message: fmt.Sprintf("epoch %d is not recovered: %s", epoch, why)}
+	if v, ok := m.Annotations[annotation]; ok && (m.Status.Reschedule == nil || !m.Status.Reschedule.WhileHeld) {
+		msg += fmt.Sprintf("; its value %q does not, as it was set before that", v)
+	}
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonHostsLost, Message: msg}
 }
 
 // WasOff says, for a Machine that waits for its lost host, that the last word of the

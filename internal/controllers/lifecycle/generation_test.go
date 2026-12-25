@@ -357,7 +357,7 @@ var _ = Describe("a lost host's generation", func() {
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonHostsLost))
-			g.Expect(c.Message).To(And(ContainSubstring("3 of the cell's 4 hosts"), ContainSubstring(computev1alpha1.AnnotationRecover+"=1")))
+			g.Expect(c.Message).To(And(ContainSubstring("3 of the cell's 4 hosts"), ContainSubstring(computev1alpha1.AnnotationReschedule)))
 			inst := &runtimev1alpha1.MachineInstance{}
 			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
 			g.Expect(inst.Labels).NotTo(HaveKey(runtimev1alpha1.LabelEndHostGeneration))

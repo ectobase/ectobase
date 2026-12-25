@@ -186,7 +186,8 @@ func (w *world) fence(ctx context.Context) *runtimev1alpha1.Fence {
 	return f
 }
 
-// report writes the status of the instance of epoch as the broker does.
+// report writes the status of the instance of epoch as the broker does. The cell asks for
+// its recovery for the reason recovery, or says for HostsLost that it holds that back.
 func (w *world) report(ctx context.Context, inst *runtimev1alpha1.MachineInstance, state runtimev1alpha1.InstanceState, recovery string) {
 	GinkgoHelper()
 	host := fmt.Sprintf("host-%d", inst.Spec.Epoch)
@@ -197,7 +198,11 @@ func (w *world) report(ctx context.Context, inst *runtimev1alpha1.MachineInstanc
 			WithReason(runtimev1alpha1.ReasonReady).WithMessage("machine is Stopped").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
 	}
 	if recovery != "" {
-		status.WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).
+		asks := metav1.ConditionTrue
+		if recovery == runtimev1alpha1.ReasonHostsLost {
+			asks = metav1.ConditionFalse
+		}
+		status.WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(asks).
 			WithReason(recovery).WithMessage("reported by the test").WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))
 	}
 	obj := runtimeac.MachineInstance(inst.Name, w.ns).WithUID(inst.UID).WithStatus(status)
@@ -219,6 +224,9 @@ func (w *world) annotate(ctx context.Context, key string) {
 func (w *world) play(ctx context.Context) {
 	GinkgoHelper()
 	insts := w.instances(ctx)
+	if inst := insts[1]; inst != nil && lifecycle.RecoveryHeld(inst) != nil && inst.Status.EndedHostGeneration != "" {
+		w.report(ctx, inst, inst.Status.State, runtimev1alpha1.ReasonHostLost) // nothing is left to protect there
+	}
 	if inst := insts[1]; inst != nil && inst.Spec.Power == runtimev1alpha1.PowerOff && inst.Status.State == runtimev1alpha1.InstanceStateRunning {
 		if !w.e.deaf {
 			w.report(ctx, inst, runtimev1alpha1.InstanceStateStopped, "")
@@ -288,6 +296,12 @@ func (w *world) check(ctx context.Context) {
 	m := w.machine(ctx)
 	f := w.fence(ctx)
 	left := w.grants(ctx, "1")
+	if inst := w.instances(ctx)[1]; m != nil && inst != nil && lifecycle.RecoveryHeld(inst) != nil {
+		Expect(f).To(BeNil(), "the recovery is held back")
+		if hosteligibility.OrderedEnd(inst, inst.Status.HostRef) != nil {
+			Expect(m.Status.Reschedule).To(HaveValue(HaveField("WhileHeld", BeTrue())), "the go-ahead is recorded before it is acted on")
+		}
+	}
 	if f != nil {
 		Expect(f.Spec.Reason).To(Equal(w.e.fence), "the Fence of epoch 1")
 		if inst := w.instances(ctx)[1]; inst != nil && lifecycle.HostLossRequested(inst) {
@@ -446,6 +460,23 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 	remove := func(w *world) { Expect(unlimited.Delete(ctx, w.machine(ctx))).To(Succeed()) }
 	recoverIt := func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationRecover) }
 	hostLost := requested(runtimev1alpha1.ReasonHostLost)
+	// goAhead has web's cell lose too many hosts, web's too, and the operator reschedule
+	// web once it says so.
+	goAhead := func(w *world) {
+		cell := testenv.CreateCell(ctx, unlimited, w.ns, nil)
+		cell.Status.Conditions = append(cell.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue,
+			Reason: "Test", LastTransitionTime: metav1.Now()})
+		Expect(unlimited.Status().Update(ctx, cell)).To(Succeed())
+		inst := w.instances(ctx)[1]
+		Expect(unlimited.Apply(ctx, runtimeac.MachineInstance(inst.Name, w.ns).WithUID(inst.UID).WithSpec(runtimeac.MachineInstanceSpec().
+			WithCellRef(runtimeac.CellObjectReference().WithName(cell.Name).WithUID(cell.UID))), client.FieldOwner("test-scheduler"), client.ForceOwnership)).To(Succeed())
+		w.report(ctx, w.instances(ctx)[1], runtimev1alpha1.InstanceStateRunning, runtimev1alpha1.ReasonHostsLost)
+		before := &lifecycle.Reconciler{Client: unlimited, APIReader: unlimited}
+		_, err := before.Reconcile(ctx, ctrl.Request{NamespacedName: w.key("web")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(w.machine(ctx).Status.Conditions).To(ContainElement(HaveField("Reason", computev1alpha1.ReasonHostsLost)))
+		w.annotate(ctx, computev1alpha1.AnnotationReschedule)
+	}
 	// detach leaves a volume's grant on its way out, with its host not letting
 	// go, as detaching the volume from the running Machine does.
 	detach := func(w *world) {
@@ -488,6 +519,11 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 		Entry("an offline migration", ending{class: "crash-recover",
 			start:   func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationMigrate) },
 			release: computev1alpha1.ReleaseReasonMigration}),
+		Entry("a Machine that is rescheduled", ending{class: "crash-recover",
+			start:   func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationReschedule) },
+			release: computev1alpha1.ReleaseReasonMigration}),
+		Entry("a Machine that is rescheduled while too many hosts are lost", ending{class: "crash-recover",
+			start: goAhead, stuck: true, fence: runtimev1alpha1.FenceReasonHostLost}),
 		Entry("a machine that terminated", ending{class: "crash-recover",
 			start: requested(runtimev1alpha1.ReasonTerminated), release: computev1alpha1.ReleaseReasonTerminated}),
 		Entry("a target without its guest's memory, whatever the policy", ending{class: "crash-manual",

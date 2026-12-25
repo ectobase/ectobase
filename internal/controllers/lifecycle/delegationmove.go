@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -91,8 +92,24 @@ func (r *Reconciler) moveDelegated(ctx context.Context, m *computev1alpha1.Machi
 	if a.Spec.CellRef == nil {
 		return false, ctrl.Result{}, true, nil // its placement enqueues m
 	}
+	if !manualRequest(m) && RescheduleAsked(m, a) {
+		cell, err := r.cellOf(ctx, a)
+		if err != nil {
+			return false, ctrl.Result{}, true, err
+		}
+		if lostHost(a, cell) != nil || cellMoves(a) {
+			return false, ctrl.Result{}, false, nil // that gives it a new place
+		}
+	}
 	res, err = r.startAttempt(ctx, m, a, *req, mode, offlineReason)
 	return false, res, true, err
+}
+
+// cellMoves reports whether the cell of the assignment a says that it recovers or moves
+// the Machine itself. NoPlaceInCell is no move: it has nowhere to go there.
+func cellMoves(a *runtimev1alpha1.MachineInstance) bool {
+	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason != runtimev1alpha1.ReasonNoPlaceInCell
 }
 
 // ExecutionFieldManager owns Machine.status.executionEpoch and responsible.

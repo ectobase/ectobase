@@ -77,6 +77,9 @@ func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}
+	if res, err := r.recordReschedule(ctx, m, a); err != nil || !res.IsZero() {
+		return res, err
+	}
 	if !instance.DelegationEnding(a) {
 		if res, ending, err := r.decideEnd(ctx, m, a); err != nil || !ending {
 			if err == nil && earlier != nil && instance.DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhasePreparing {

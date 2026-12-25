@@ -38,6 +38,9 @@ const MigrationFieldManager = "ectobase-lifecycle-migration"
 // that an apply without the label takes the order back.
 const GenerationFieldManager = "ectobase-lifecycle-generation"
 
+// RescheduleFieldManager owns Machine.status.reschedule.
+const RescheduleFieldManager = FieldManager + "-reschedule"
+
 // ReasonSharedHostAddresses is the reason of the Warning event the lifecycle
 // controller records on a Machine when the HostLost or CellLost Fence it
 // creates leaves out addresses of the lost host that a host which is not lost
