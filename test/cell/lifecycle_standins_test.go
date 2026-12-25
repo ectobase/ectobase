@@ -131,6 +131,9 @@ type labMachine struct {
 	arrives map[string]bool
 }
 
+// labs are those of the running spec, which may make one after the other in the same cell.
+var labs []*lab
+
 const labContext = "what central's provider prepared for eth0"
 
 func newLab(ctx context.Context, c *testenv.Cell, hosts int) *lab {
@@ -139,7 +142,9 @@ func newLab(ctx context.Context, c *testenv.Cell, hosts int) *lab {
 	for range hosts {
 		l.addHost(ctx)
 	}
+	labs = append(labs, l)
 	DeferCleanup(func(ctx context.Context) {
+		labs = slices.DeleteFunc(labs, func(o *lab) bool { return o == l })
 		for _, h := range l.hosts {
 			Expect(client.IgnoreNotFound(l.admin.Delete(ctx, &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}}))).To(Succeed())
 		}
@@ -385,9 +390,16 @@ func (l *lab) elect(ctx context.Context) {
 
 // renew has the computelet of every host that is not away renew its Lease, if it has
 // one yet (testenv.Bind makes it): the brake counts those that do not.
+// Those of the spec's earlier labs in this cell do so too.
 func (l *lab) renew(ctx context.Context) {
 	GinkgoHelper()
-	for _, h := range l.hosts {
+	var hosts []*labHost
+	for _, o := range labs {
+		if o.c == l.c {
+			hosts = append(hosts, o.hosts...)
+		}
+	}
+	for _, h := range hosts {
 		lease := &coordinationv1.Lease{}
 		err := l.admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)
 		if h.away || apierrors.IsNotFound(err) {
