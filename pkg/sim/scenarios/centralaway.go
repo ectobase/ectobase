@@ -13,6 +13,8 @@ import (
 	"slices"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -21,7 +23,7 @@ import (
 )
 
 var centralAway = scenario("central-away",
-	"Central is away for longer than a cell's authority lasts, and no host is lost. The VM runs on, and a computelet that restarts meanwhile adopts it. Once central is back, every object is the one from before, no cell or host is lost, and nothing was fenced or blocked. Then the Machine gets a volume with an off and on, and gives it back.",
+	"Central is away for longer than a cell's authority lasts, and no host is lost. The VM runs on, and a computelet that restarts meanwhile adopts it. Central is back before the cell reaches it, and does not take its own absence for the cell's. Then every object is the one from before, no cell or host is lost, and nothing was fenced or blocked. Then the Machine gets a volume with an off and on, and gives it back.",
 	func(ctx context.Context, w *world) error {
 		const more = "more"
 		for _, name := range []string{"disk", more} {
@@ -49,10 +51,22 @@ var centralAway = scenario("central-away",
 			return err
 		}
 
+		lease := &coordinationv1.Lease{}
+		key := client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(c.Name())}
+		if err := w.central.Get(ctx, key, lease); err != nil {
+			return err
+		}
+		if lease.Spec.LeaseDurationSeconds == nil {
+			return errors.New("the Lease " + key.String() + " has no duration")
+		}
+		lasts := time.Duration(*lease.Spec.LeaseDurationSeconds) * time.Second
+
+		w.atTheEnd(c.Connect)
 		w.atTheEnd(w.env.Central().Start)
 		if err := w.env.Central().Stop(ctx); err != nil {
 			return err
 		}
+		stopped := time.Now()
 		if err := w.authority(ctx, c, "without central, the authority of "+c.Name()+" to start Machines runs out", func(a *runtimev1alpha1.CellAuthority) bool {
 			return a.ValidUntil != nil && !a.ValidUntil.After(time.Now())
 		}); err != nil {
@@ -69,7 +83,30 @@ var centralAway = scenario("central-away",
 			return err
 		}
 
-		if err := w.env.Central().Start(ctx); err != nil {
+		// Two Leases are, with fast timings, longer than a cell may be silent. By the
+		// renewal that central has stored, the cell is lost now, so central must count from
+		// its own start. A cell that renews before central looks would hide it if it does not.
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(time.Until(stopped.Add(2 * lasts))):
+		}
+		if err := errors.Join(c.Disconnect(ctx), w.env.Central().Start(ctx)); err != nil {
+			return err
+		}
+		if err := w.await(ctx, "central, back before "+c.Name()+" reaches it, waits for a renewal of the cell's Lease", func() error {
+			got := &computev1alpha1.ComputeCell{}
+			if err := w.central.Get(ctx, client.ObjectKey{Name: c.Name()}, got); err != nil {
+				return err
+			}
+			if r := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionConnected); r == nil || r.Reason != computev1alpha1.ReasonObserving {
+				return errors.New(conditions(got.Status.Conditions))
+			}
+			return nil
+		}, w.inCentral("get computecell "+c.Name()+" -o yaml")); err != nil {
+			return err
+		}
+		if err := c.Connect(ctx); err != nil {
 			return err
 		}
 		if err := w.whole(ctx); err != nil {
