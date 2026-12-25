@@ -20,6 +20,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `PlannedMove.tla` | a planned move that reserves first: the attempt, the reservation, the release and the lost target; live, offline and a guest that stands still; several Machines after one place; the same course by a cell inside a delegated range | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `PlannedMoveCells.tla` | the offline move of a delegated Machine to another cell: a reservation beside the loan, the end of the loan, the next loan and its first run in the reserved room; each cell cut off or lost at any step | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `CellLive.tla` | the live move of a delegated Machine inside its cell: the cell's record and its range, the backend's record, calls that arrive late, the loss of either host and the end of the loan at any step | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
+| `Handover.tla` | who is responsible for a VM that moves live between two cells: the loan prepared beside the old one, the change of hands with the promotion of the first disk, and central as the tiebreaker | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
 | `HostRejoin.tla` | a lost host comes back, or one restarts uncleanly, under a new generation; the race between its return and the end of its generation; an entry for each attachment, made by the call that relies on it; the loss of the whole cell, a restored cell and a lost record of ended names; only an operator removes an entry | M5 plan 10.22; docs/specs/2026-12-24-ectobase-client-fencing-study.md |
 | `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
@@ -216,6 +217,11 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `CellLiveReachSecond` | quick | reachability: the second attempt moves the guest, at the epoch after the first one's | fails: `NeverSecondTry` | 4,740 (to the violation) | < 1 s |
 | `CellLiveReachForward` | quick | reachability: the attempt is given up, but the guest had left already | fails: `NeverRollsForward` | 1,331 (to the violation) | < 1 s |
 | `CellLiveLarge` | full | four hosts, three attempts, three faults | pass | 720,473 | 40 s |
+| `Handover` | quick | two disks, two attempts, three faults (failed transfer, a guest's process, a host or a cell lost, the new cell declared Lost while it lives, anybody cut off from the backends, a deletion); liveness, and that a loan that is over never becomes valid | pass | 197,364 | 58 s with other load beside it |
+| `HandoverCentralAway` | quick | central goes for good at any moment: the move ends without it | pass | 166 | < 1 s |
+| `HandoverMany` | quick | the same with four faults, central lost for good among them; safety only | pass | 806,428 | 8 s |
+| `HandoverInterface` | quick | the same for a VM that has one grant, whose backend gives no help: it ends whatever loan a release names, as networks do today | pass | 296,316 | 3 s |
+| `HandoverReachMoved`, `HandoverReachBack`, `HandoverReachCentralAway`, `HandoverReachAnew`, `HandoverReachSecond`, `HandoverReachLateTake`, `HandoverReachNextCell` | quick | reachability: the guest runs in the new cell; the old one starts it again after its process ended; the new cell takes over while central is away; central starts the VM anew; the second attempt moves it; and it does so while a promotion of the first may still arrive; the first new cell is Lost before the order, and the second attempt moves it | fail: the invariant of the same name without `Handover` | up to 1,056 (to the violation) | < 1 s |
 | `DelegationReachLocal` | quick | reachability: a local move with central down (the invariant that denies it must fail; so for all five) | fails: `NeverMovedWithoutCentral` | 2,795 (to the violation) | 1 s |
 | `DelegationReachRevoke` | quick | reachability: central crashes with one of two backends revoked | fails: `NeverCrashedHalfRevoked` | 235 (to the violation) | 1 s |
 | `DelegationReachReplace` | quick | reachability: a replacement runs in the other cell | fails: `NeverReplacementRuns` | 6,808 (to the violation) | 2 s |
@@ -372,6 +378,28 @@ name the property; the table names the one the configuration checks.
 | `reusesEpoch`: the next attempt takes the epoch of the one that failed | section 10 | `CellLive` | liveness (`Settles`) fails: the backend refuses it for good |
 | `promotesOverHolder`: the target is promoted while the source still holds the disk | section 10 | `CellLive` | `OneWriter` fails |
 | `advancesUnsaid`: the cell switches over without the word that the guest left | section 10 | `CellLive` | `OneGuest` fails |
+| `noNote`: the old cell sends the guest without giving up first | plan, section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails |
+| `noteAfterSend`: it gives up only after the guest was sent | section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails |
+| `takeWhileHeld`: the new cell is promoted while a run of the old one holds the disk | section 10 | `HandoverMany` | `OneWriter` fails |
+| `backWithoutWord`: the old cell takes the VM back without the source's word | section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails |
+| `backAfterLeft`: it takes the VM back after it said that the guest left | section 10 | `HandoverMany` | `OneResponsible` fails |
+| `decideWithoutWord`: central decides while the old cell may still go on | section 10 | `HandoverMany` | `SparesTheLiving` fails |
+| `decideBlind`: central's decision ends the new cell's valid loan too | section 10 | `HandoverMany` | `SparesTheLiving` fails |
+| `preparedStays`: central's decision ends only the old loan | section 10 | `HandoverMany` | `AllOrNothing` fails |
+| `anyDiskFirst`: the new cell promotes the disks in any order | section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails |
+| `decidingDiskFirst`: the old cell lets go of the deciding disk first | section 10 | `HandoverMany` | `AllOrNothing` fails |
+| `centralStep`: the promotion ends the old loan, and central makes the new one valid later | section 10 | `HandoverCentralAway` | liveness (`EndsWithoutCentral`) fails |
+| `resumeEarly`: the guest runs before every disk is promoted | section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails |
+| `ownBeforeAnswer`: the new cell notes that it is responsible before the backend answered | section 10 | `HandoverMany` | `OneResponsible` fails |
+| `giveUpUnrecorded`: central gives an attempt up without that keeping it from giving the order later | section 10 | `HandoverMany`, `HandoverInterface` | `SparesTheLiving` fails: the release ends the loan of a new cell that took over |
+| `giveUpOldRead`: central gives an attempt up by an old read, from before the order | section 10 | `HandoverMany`, `HandoverInterface` | `SparesTheLiving` fails, the same way |
+| `fencePrepared`: the loss of the new cell is answered by a Fence although its loan is only prepared | section 10 | `HandoverMany`, `HandoverInterface` | `SparesTheLiving` fails: the Fence ends the old cell's loan as well |
+| `targetSaysNothing`: the guest's process ends in the new cell before the promotion, and the cell doesn't say so | section 10 | `Handover` | liveness (`Ends`) fails: nobody ever decides |
+| `outIsFinal`: the new cell said that it has no guest, and stays with that although a promotion of its own came late | section 10 | `Handover` | liveness (`Ends`) fails: nobody is responsible |
+| `notWithdrawn`: the loan of an attempt that failed stays prepared | section 10 | `Handover` | liveness (`NothingLeft`) fails |
+| `latePrepare`: a backend takes a loan again whose attempt is over | section 10 | `HandoverMany` | `SparesTheLiving` fails: the release of the attempt that is over ends the loan of a VM that runs |
+| `anyLoanPromotes`: a promotion is taken for another loan than the one it names | section 10 | `HandoverMany` | `SparesTheLiving` fails, the same way |
+| `deletedStartsAnew`: central starts a Machine anew that is to go | section 10 | `HandoverMany` | `OnlyTheResponsibleStarts` fails |
 | `dropByName`: "the entry's grant" is matched by name | rule 11 | `SubjectRecordCentral`, `SubjectRecordCell` | `HolderRecorded` fails |
 | `brokerOverwrites`: the broker writes the phase with the whole status it once read | rule 12 | `SubjectRecordCell` | `HolderRecorded` fails |
 | `oldRangeIsStale`: a cell's release or Fence below the base of its own active delegation is `STALE_EPOCH` | rule 13 | `CellAnswers` | `AnswerEndsIt` fails (D11) |
@@ -1329,6 +1357,43 @@ corrected wording.
   - *A lost name is named at last.* `Closed` needs that somebody makes the Fence with the name
     on record. Core has it in its grants. For a name that a restored cell forgot nobody has
     it (`HostRejoinForgets`).
+
+**Handover.tla**
+
+- Two attempts, to the same cell or to another one: what a target cell that is
+  lost for good (`dead`) is then said to have lost is both. If the first one is
+  only declared Lost (`lostT`), the second attempt goes elsewhere.
+- **What the model missed.** In its first version central knew at once, and
+  without a record, whether it had given the order, and the loss of the new cell
+  only ever met a valid loan. So it did not show that the code answered a confirmed
+  loss with a Fence of the prepared loan, which would have cut off the healthy VM
+  in the old cell. `GiveUp` and `fencePrepared` are there since.
+- A backend is a disk, and gives no help: `WithdrawTaken` ends a valid loan if it
+  is asked to. Volume backends refuse that while somebody holds the disk; the
+  design does not count on it. A delegated VM always has a disk that decides;
+  `HandoverInterface` is the case of one grant for its own sake.
+- The transfer is one step, and the source's word about it is final and always
+  right; `Migration` has the detail. How the guest's writes are known to have
+  arrived is `WriterHandoff`'s.
+- A promotion that was sent can arrive at any time from then on, and again after
+  it was refused. Of the other calls only the preparation of a loan can be late.
+- A cell that is lost for good stays lost, and central knows it because an operator
+  confirmed it. One that is only declared Lost may live, take over and come back at
+  any moment. A cell that comes back finds its calls refused, as in
+  `Delegation`.
+- `Decide` can happen at any moment once it is allowed. That is wider than the
+  design, which decides only for a reason (`Needed`); that the reasons are enough
+  is what `Ends` shows.
+- That the new cell never promotes after it said that it has no guest is not
+  needed: with `outTooEarly`, which breaks that order, everything still holds,
+  as the record decides.
+- `Withdraw` and `Retire` are one call at a backend, central's release of a base
+  grant with `ends_delegation`, and `past` is the end of the ended delegation that
+  it leaves. The call does not look which loan is valid: `OverStaysOver` is why it
+  need not. `Decide` is central's Fence up to the base epoch of the prepared loan,
+  which a backend refuses once that loan is valid.
+- A power-off is not in the model. It is carried out by the same party as a
+  deletion.
 
 **PlannedMove.tla**
 
