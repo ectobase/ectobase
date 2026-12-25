@@ -58,11 +58,7 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// unset in the cell that a live migration goes to, until that has the Machine. It
 	// repeats what the record says, and nothing is decided by it.
 	Responsible *ResponsibilityApplyConfiguration `json:"responsible,omitempty"`
-	// EndedHostGeneration is the answer to LabelEndHostGeneration: this
-	// generation of the instance's host is over. Nothing starts under it any
-	// more, so a Fence may name the host as lost. The hostwatch writes it.
-	EndedHostGeneration *string                          `json:"endedHostGeneration,omitempty"`
-	Conditions          []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+	Conditions  []v1.ConditionApplyConfiguration  `json:"conditions,omitempty"`
 }
 
 // MachineInstanceStatusApplyConfiguration constructs a declarative configuration of the MachineInstanceStatus type for use with
@@ -160,14 +156,6 @@ func (b *MachineInstanceStatusApplyConfiguration) WithExecution(value *InstanceE
 // If called multiple times, the Responsible field is set to the value of the last call.
 func (b *MachineInstanceStatusApplyConfiguration) WithResponsible(value *ResponsibilityApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
 	b.Responsible = value
-	return b
-}
-
-// WithEndedHostGeneration sets the EndedHostGeneration field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the EndedHostGeneration field is set to the value of the last call.
-func (b *MachineInstanceStatusApplyConfiguration) WithEndedHostGeneration(value string) *MachineInstanceStatusApplyConfiguration {
-	b.EndedHostGeneration = &value
 	return b
 }
 

@@ -28,7 +28,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
-	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -53,7 +52,7 @@ var _ = Describe("a network grant whose Host is deleted before the host let go",
 	)
 
 	BeforeAll(func() {
-		network = testnetwork.Start(central, centralCfg, "gone", func(b *fake.NetworkRuntime) { b.FenceByGeneration(fake.NewGenerations()) })
+		network = testnetwork.Start(central, centralCfg, "gone")
 		testenv.CreateNetworkClass(ctx, central, "gone", "gone", networkingv1alpha1.HostFencingRequired)
 		status := computeac.ComputeCell(servedCell).WithStatus(computeac.ComputeCellStatus().WithClasses(
 			computeac.CellClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile(),
@@ -143,11 +142,9 @@ var _ = Describe("a network grant whose Host is deleted before the host let go",
 		return host.Name
 	}
 
-	// looks is one pass of the hostwatch at host, and at the order about it.
+	// looks is one pass of the hostwatch at host.
 	looks := func(g Gomega, host string) {
-		_, err := watched.ReconcileOrder(ctx, ctrl.Request{NamespacedName: key("web.e1")})
-		g.Expect(err).NotTo(HaveOccurred())
-		_, err = watched.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: host}})
+		_, err := watched.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: host}})
 		g.Expect(err).NotTo(HaveOccurred())
 	}
 	cutOff := func(g Gomega) {

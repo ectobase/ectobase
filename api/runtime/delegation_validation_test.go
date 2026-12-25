@@ -334,11 +334,6 @@ func TestSubjectRecord(t *testing.T) {
 			i.Status.Execution.Epoch, i.Status.Execution.FenceReason, i.Status.Execution.Subjects = 1007, FenceReasonHostLost, subjects(1003)
 		}, []string{"status.execution.fenceReason: Forbidden"}},
 		{"frozen for another binding", validCopy, func(i *MachineInstance) { i.Status.Execution.FenceReason = "BindingChanged" }, []string{"status.execution.fenceReason: Unsupported"}},
-		{"an order to end the host's generation", validCopy, func(i *MachineInstance) { i.Status.Execution.EndHostGeneration = true }, nil},
-		{"an order to end no host's generation", validCopy, func(i *MachineInstance) {
-			i.Status.Execution.EndHostGeneration, i.Status.Execution.HostRef = true, nil
-		}, []string{"status.execution.hostRef: Required"}},
-		{"the cell's order reported to central", validRecorded, func(i *MachineInstance) { i.Status.Execution.EndHostGeneration = true }, []string{"status.execution.endHostGeneration: Forbidden"}},
 		{"released", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionTerminated) }, nil},
 		{"released, never bound", validCopy, func(i *MachineInstance) {
 			i.Status.Execution.Release, i.Status.Execution.HostRef = releasedFor(ExecutionBindingChanged), nil
@@ -429,7 +424,6 @@ func TestSubjectRecordUpdate(t *testing.T) {
 	cellReleased := func(i *MachineInstance) { i.Status.Execution.Subjects.Volumes = nil }
 	frozen := func(i *MachineInstance) { i.Status.Execution.FenceReason = FenceReasonHostLost }
 	release := func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionTerminated) }
-	order := func(i *MachineInstance) { i.Status.Execution.EndHostGeneration = true }
 	unbound := func(i *MachineInstance) { i.Status.Execution.HostRef = nil }
 	none := func(i *MachineInstance) { i.Status.Execution = nil }
 	at := func(epoch int64) func(*MachineInstance) {
@@ -487,9 +481,6 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"another host under a release", validCopy, release, func(i *MachineInstance) { release(i); i.Status.Execution.HostRef.UID = "h2" }, []string{"status.execution.hostRef: Forbidden"}},
 		{"the cell adds under a release", validCopy, release, both(release, cellAdded), []string{cell + ": Forbidden"}},
 		{"a released epoch's host is lost", validCopy, release, both(release, frozen), nil},
-		{"the order to end the host's generation", validCopy, same, order, nil},
-		{"the order taken back: the host returned", validCopy, order, same, nil},
-		{"the order names the host that was bound while the release was written", validCopy, both(release, unbound), both(release, order), nil},
 		{"the freeze names the host that was bound while the release was written", validCopy, both(release, unbound), both(release, frozen), nil},
 		{"a host named under a release, without a freeze", validCopy, both(release, unbound), release, []string{"status.execution.hostRef: Forbidden"}},
 		{"another host in the freeze of a released epoch", validCopy, release, func(i *MachineInstance) { release(i); frozen(i); i.Status.Execution.HostRef.UID = "h2" }, []string{"status.execution.hostRef: Forbidden"}},

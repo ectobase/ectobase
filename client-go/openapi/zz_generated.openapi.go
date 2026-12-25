@@ -5260,7 +5260,7 @@ func schema_ectobase_api_runtime_v1alpha1_HostStatus(ref common.ReferenceCallbac
 					},
 					"endedHostGeneration": {
 						SchemaProps: spec.SchemaProps{
-							Description: "EndedHostGeneration is a generation of the host that is over although the host may still have worked under it. If it is the present one, nothing may start on the host until it takes another. The hostwatch writes it, or the host itself if it does not work under the name shown (after a restore of the cell), and only with the present generation's name. It never says that the host is cut off.",
+							Description: "EndedHostGeneration is a generation of the host that is over although the host may still have worked under it. If it is the present one, nothing may start on the host until it takes another. The host itself writes it if it does not work under the name shown (after a restore of the cell), and only with the present generation's name. It never says that the host is cut off.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -5509,13 +5509,6 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 						SchemaProps: spec.SchemaProps{
 							Description: "Previous is how the epoch before this one ended, unset for the first.",
 							Ref:         ref(runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName()),
-						},
-					},
-					"endHostGeneration": {
-						SchemaProps: spec.SchemaProps{
-							Description: "EndHostGeneration is the cell's order to end the generation of HostRef, which is lost (M5 contracts, 13.17): the epoch is frozen once the hostwatch answered that it is over (status.endedHostGeneration). The cell takes the order back if the host returns first. On the cell's copy only.",
-							Type:        []string{"boolean"},
-							Format:      "",
 						},
 					},
 					"fenceReason": {
@@ -6278,13 +6271,6 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 						SchemaProps: spec.SchemaProps{
 							Description: "Responsible is, on an assignment, who has its Machine, as its cell knows it: unset in the cell that a live migration goes to, until that has the Machine. It repeats what the record says, and nothing is decided by it.",
 							Ref:         ref(runtimev1alpha1.Responsibility{}.OpenAPIModelName()),
-						},
-					},
-					"endedHostGeneration": {
-						SchemaProps: spec.SchemaProps{
-							Description: "EndedHostGeneration is the answer to LabelEndHostGeneration: this generation of the instance's host is over. Nothing starts under it any more, so a Fence may name the host as lost. The hostwatch writes it.",
-							Type:        []string{"string"},
-							Format:      "",
 						},
 					},
 					"conditions": {

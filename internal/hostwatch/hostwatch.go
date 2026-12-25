@@ -20,8 +20,6 @@
 //     (MigrationRequested=True/Drain), and reports Drained: False with how
 //     many copies are still bound, True once none is. Both are taken back
 //     once the drain is unset.
-//   - the end of a host's generation, by an order or because a provider refuses
-//     it, is decided here alone (see generation.go)
 //
 // Only declaring a host Lost needs the cell's CellConfiguration; without
 // one the rest goes on.
@@ -215,7 +213,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	// Once its generation is over, nothing runs there that the brake could protect.
+	// A host without a generation to work under runs nothing that the brake could protect.
 	if hosteligibility.Reference(host) != nil {
 		held, err := r.Brake(ctx)
 		if err != nil {
@@ -315,8 +313,7 @@ func (r *Reconciler) unmark(ctx context.Context, lease *coordinationv1.Lease) er
 }
 
 // withdrawRecovery takes back what was said of the recovery as host was lost, for each
-// copy bound to this incarnation: host is not Lost any more. So whoever waits for
-// the end of its generation on that request learns that the order is void. A copy
+// copy bound to this incarnation: host is not Lost any more. A copy
 // whose generation is over is asked for by the computelet, with its own reason.
 func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1.Host) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
@@ -438,13 +435,13 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 
 // report is requestRecovery (True/HostLost), or says that host is lost while the brake
 // holds the recovery back (False/HostsLost). That never replaces a request for a lost
-// host: central may have ordered the end of the host's generation.
+// host: central may have closed the epoch for it.
 //
 // Like the request, it does replace one of the computelet (Terminated, BindingChanged,
 // MemoryDropped). If central began on that, it goes on: it recorded the epoch's end on
 // the Machine (status.release). It waits for the host to let go, though, which a lost one
-// does not, and only this word tells central that. Then an operator's order names the
-// host in its Fence. If the host returns, the computelet asks again.
+// does not, and only this word tells central that. Then the Fence of an operator's order
+// requires the exclusion of the host. If the host returns, the computelet asks again.
 func (r *Reconciler) report(ctx context.Context, reader client.Reader, host string, status metav1.ConditionStatus, reason string,
 	msg func(*runtimev1alpha1.MachineInstance) string, only func(*runtimev1alpha1.MachineInstance) bool) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
@@ -670,9 +667,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: host}}}
 	})
-	if err := r.setupGenerations(mgr); err != nil {
-		return err
-	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("hostwatch").
 		For(&runtimev1alpha1.Host{}).

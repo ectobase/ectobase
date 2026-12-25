@@ -270,7 +270,6 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if !isCopy(inst) {
 		f := forbidden{errs: errs, why: "only on the cell's copy: central has the epoch and the host as a report"}
 		f.when(e.FenceReason != "", p.Child("fenceReason"))
-		f.when(e.EndHostGeneration, p.Child("endHostGeneration"))
 		f.when(e.Release != nil, p.Child("release"))
 		f.when(e.Previous != nil, p.Child("previous"))
 		f.when(e.Subjects != nil, p.Child("subjects"))
@@ -307,9 +306,6 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if l := e.Previous; l != nil {
 		errs = append(errs, validateExecutionEnd(l.Reason, append([]ExecutionEndReason{ExecutionHostLost}, releaseReasons...),
 			map[string]metav1.Time{"endedAt": l.EndedAt, "advancedAt": l.AdvancedAt}, p.Child("previous"))...)
-	}
-	if e.EndHostGeneration && e.HostRef == nil {
-		errs = append(errs, field.Required(p.Child("hostRef"), "the lost host whose generation is to end"))
 	}
 	switch why := p.Child("fenceReason"); {
 	case e.FenceReason == "":
@@ -553,7 +549,7 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 		errs = append(errs, field.Forbidden(p.Child("release"), "is set once, and goes only with the next epoch; an epoch frozen for its Fence is not released"))
 	}
 	// The execution may have been bound while its release was written.
-	named := was.HostRef == nil && was.FenceReason == "" && (now.FenceReason != "" || now.EndHostGeneration)
+	named := was.HostRef == nil && was.FenceReason == "" && now.FenceReason != ""
 	if ended && !named && !apiequality.Semantic.DeepEqual(now.HostRef, was.HostRef) {
 		errs = append(errs, field.Forbidden(p.Child("hostRef"), "is frozen with release and fenceReason"))
 	}

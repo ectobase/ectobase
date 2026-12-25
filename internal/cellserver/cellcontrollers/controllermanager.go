@@ -24,7 +24,6 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 	"github.com/ectobase/ectobase/internal/fieldallow"
-	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
@@ -133,9 +132,6 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 // hostLoss: a Host's Lost and Drained conditions. It may declare a Host
 // Lost, and clear a Lost that it declared once the host has returned
 // (lostRevalidated).
-//
-// It also marks the present generation as ended. That it is the present one, and
-// that no mark goes, holds for every writer (validation).
 func hostLoss(old, cur *runtimeapi.Host) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -152,49 +148,10 @@ func hostLoss(old, cur *runtimeapi.Host) error {
 	}
 	want := old.DeepCopy()
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, hostLossConditions...)
-	want.Status.EndedHostGeneration = cur.Status.EndedHostGeneration
-	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions and its endedHostGeneration"); err != nil {
+	if err := same(want, cur, "the cell controller manager reports only a Host's Lost and Drained conditions"); err != nil {
 		return err
 	}
-	return ownership("the cell controller manager", old, cur,
-		append(fieldallow.ConditionPaths(hostLossConditions...), endedPath))
-}
-
-// endedPath is, on a Host, the mark that a generation is over, and on an instance the
-// answer to the order to end one.
-var endedPath = fieldallow.Path("status", "endedHostGeneration")
-
-// endAnswer: status.endedHostGeneration of an instance changes only to the generation
-// whose end is ordered on it, which is the one of its binding ref, and only once
-// that is over by a fresh read of the Host: a Fence that names the host as lost
-// counts on it.
-func (p *Plugin) endAnswer(ctx context.Context, old, cur *runtimeapi.MachineInstance, ref *runtimeapi.HostReference) error {
-	x := cur.Status.EndedHostGeneration
-	if x == old.Status.EndedHostGeneration {
-		return nil
-	}
-	ordered := ref != nil && old.Labels[runtimeapi.LabelEndHostGeneration] == ref.Generation
-	if e := old.Status.Execution; old.Spec.Role == runtimeapi.RoleAssignment && e != nil {
-		ordered = ordered || e.EndHostGeneration
-	}
-	if x == "" || ref == nil || x != ref.Generation || !ordered {
-		return errors.New("the cell controller manager answers only the order to end the generation of the host that the instance is bound to")
-	}
-	h, err := p.host(ctx, ref.Name, "an answer that a host's generation is over")
-	if err != nil {
-		return err
-	}
-	var host *runtimev1alpha1.Host
-	if h != nil {
-		host = &runtimev1alpha1.Host{}
-		if err := runtimev1alpha1.Convert_runtime_Host_To_v1alpha1_Host(h, host, nil); err != nil {
-			return err
-		}
-	}
-	if !hosteligibility.Over(host, runtimev1alpha1.HostReference(*ref)) {
-		return fmt.Errorf("generation %s of host %s is not over", x, ref.Name)
-	}
-	return nil
+	return ownership("the cell controller manager", old, cur, fieldallow.ConditionPaths(hostLossConditions...))
 }
 
 // instanceRequests: RecoveryRequested=True/HostLost and MigrationRequested
@@ -225,14 +182,10 @@ func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.Mach
 	types := []string{runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ConditionMigrationRequested}
 	want := old.DeepCopy()
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, types...)
-	want.Status.EndedHostGeneration = cur.Status.EndedHostGeneration
-	if err := same(want, cur, "the cell controller manager reports only an instance's RecoveryRequested and MigrationRequested conditions and its endedHostGeneration"); err != nil {
+	if err := same(want, cur, "the cell controller manager reports only an instance's RecoveryRequested and MigrationRequested conditions"); err != nil {
 		return err
 	}
-	if err := ownership("the cell controller manager", old, cur, append(fieldallow.ConditionPaths(types...), endedPath)); err != nil {
-		return err
-	}
-	if err := p.endAnswer(ctx, old, cur, old.Spec.HostRef); err != nil {
+	if err := ownership("the cell controller manager", old, cur, fieldallow.ConditionPaths(types...)); err != nil {
 		return err
 	}
 	if !upgraded && !withdrawn {

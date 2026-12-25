@@ -65,32 +65,6 @@ func Over(h *runtimev1alpha1.Host, ref runtimev1alpha1.HostReference) bool {
 	return g == nil || g.Name != ref.Generation || h.Status.EndedHostGeneration == ref.Generation
 }
 
-// OrderedEnd is the binding of inst whose generation is ordered to end, nil if
-// there is no order that is still open (M5 contracts, 13.17.12). The order is
-// central's label, or in a cell the word of its recovery in the record of an
-// assignment. It counts only for the generation that inst is bound to: an
-// assignment's is that of its execution. ref is that binding: a copy's
-// spec.hostRef, or what central reflects of it.
-func OrderedEnd(inst *runtimev1alpha1.MachineInstance, ref *runtimev1alpha1.HostReference) *runtimev1alpha1.HostReference {
-	own := false
-	if inst.Spec.Role == runtimev1alpha1.RoleAssignment {
-		if ref = nil; inst.Status.Execution != nil {
-			ref, own = inst.Status.Execution.HostRef, inst.Status.Execution.EndHostGeneration
-		}
-	}
-	if ref == nil || !own && inst.Labels[runtimev1alpha1.LabelEndHostGeneration] != ref.Generation || Ended(inst, *ref) {
-		return nil
-	}
-	return ref
-}
-
-// Ended reports whether inst has the hostwatch's answer that the generation of
-// ref, the binding that is asked about, is over. An answer about another one,
-// which the instance was bound to before, says nothing.
-func Ended(inst *runtimev1alpha1.MachineInstance, ref runtimev1alpha1.HostReference) bool {
-	return inst.Status.EndedHostGeneration != "" && inst.Status.EndedHostGeneration == ref.Generation
-}
-
 // Lost reports whether the hostwatch declared h lost (Lost=True), and h has not
 // returned since.
 func Lost(h *runtimev1alpha1.Host) bool {

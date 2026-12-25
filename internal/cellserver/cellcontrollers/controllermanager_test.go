@@ -142,6 +142,7 @@ func TestControllerManager(t *testing.T) {
 		{"Ready", update(controllerManager, "status", with(h, func(x *runtimeapi.Host) {
 			x.Status.Conditions[0].Status = metav1.ConditionFalse
 		}), h), false},
+		{"mark its generation as ended", update(controllerManager, "status", with(h, func(x *runtimeapi.Host) { x.Status.EndedHostGeneration = "x" }), h), false},
 		{"the addresses", update(controllerManager, "status", with(h, func(x *runtimeapi.Host) { x.Status.Addresses = nil }), h), false},
 		{"owning Ready", update(controllerManager, "status", with(lostHost("live"), func(x *runtimeapi.Host) {
 			x.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-hostwatch", "status",
@@ -274,52 +275,6 @@ func TestControllerManager(t *testing.T) {
 		}), electionLease(policy.LeaseControllerManagerProgress)), true},
 		{"create the scheduler's progress Lease", create(controllerManager, electionLease(policy.LeaseSchedulerProgress)), false},
 		{"create the broker's election Lease", create(controllerManager, electionLease(policy.LeaseBroker)), false},
-	})
-}
-
-// TestEndOfAGeneration: the controller manager marks a Host's present generation as
-// ended, and answers an order to end one only once it is over, by the Host as it is
-// now (M5 contracts, 13.17.9).
-func TestEndOfAGeneration(t *testing.T) {
-	working := func(h *runtimeapi.Host) { h.Status.HostGeneration = &runtimeapi.HostGeneration{Name: "x", BootID: "1"} }
-	ended := func(h *runtimeapi.Host) { working(h); h.Status.EndedHostGeneration = "x" }
-	recreated := func(h *runtimeapi.Host) { working(h); h.UID = "another" }
-	p := testPlugin(hosts{"works": with(storedHost("works"), working), "lost": with(lostHost("lost"), working),
-		"ended": with(lostHost("ended"), ended), "recreated": with(storedHost("recreated"), recreated)})
-	ordered := func(host, x string) *runtimeapi.MachineInstance {
-		return with(bound(host), func(i *runtimeapi.MachineInstance) { i.Labels[runtimeapi.LabelEndHostGeneration] = x })
-	}
-	answered := func(old *runtimeapi.MachineInstance, x string) admission.Attributes {
-		return update(controllerManager, "status", with(old, func(i *runtimeapi.MachineInstance) {
-			i.Status.EndedHostGeneration = x
-			i.ManagedFields = []metav1.ManagedFieldsEntry{managed("ectobase-hostwatch-generation", "status", `{"f:status":{"f:endedHostGeneration":{}}}`)}
-		}), old)
-	}
-	// An assignment is about the host of its execution.
-	assigned := func(host string) *runtimeapi.MachineInstance {
-		return with(assignment(), func(i *runtimeapi.MachineInstance) {
-			i.Labels[runtimeapi.LabelEndHostGeneration] = "x"
-			if host != "" {
-				i.Status.Execution = &runtimeapi.InstanceExecution{Epoch: 1, HostRef: bound(host).Spec.HostRef}
-			}
-		})
-	}
-	check(t, p, []row{
-		{"mark the generation", update(controllerManager, "status", with(lostHost("lost"), ended), with(lostHost("lost"), working)), true},
-		{"a host that is lost, before the mark", answered(ordered("lost", "x"), "x"), false},
-		{"a host that works", answered(ordered("works", "x"), "x"), false},
-		{"a generation that ended", answered(ordered("ended", "x"), "x"), true},
-		{"a generation that the host has left", answered(with(ordered("works", "w"), func(i *runtimeapi.MachineInstance) { i.Spec.HostRef.Generation = "w" }), "w"), true},
-		{"one that the instance is not bound to, though it is ordered", answered(ordered("works", "w"), "w"), false},
-		{"a Host of another incarnation", answered(ordered("recreated", "x"), "x"), true},
-		{"a Host that is gone", answered(ordered("gone", "x"), "x"), true},
-		{"without an order", answered(bound("ended"), "x"), false},
-		{"another one than ordered", answered(ordered("ended", "x"), "w"), false},
-		{"an answer taken back", update(controllerManager, "status", ordered("ended", "x"),
-			with(ordered("ended", "x"), func(i *runtimeapi.MachineInstance) { i.Status.EndedHostGeneration = "x" })), false},
-		{"an assignment on a host whose generation ended", answered(assigned("ended"), "x"), true},
-		{"an assignment on a host that works", answered(assigned("works"), "x"), false},
-		{"an assignment without an execution", answered(assigned(""), "x"), false},
 	})
 }
 

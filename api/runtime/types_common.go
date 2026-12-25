@@ -232,11 +232,6 @@ type InstanceExecution struct {
 	Release *ExecutionRelease
 	// Previous is how the epoch before this one ended, unset for the first.
 	Previous *ExecutionEnd
-	// EndHostGeneration is the cell's order to end the generation of HostRef, which
-	// is lost (M5 contracts, 13.17): the epoch is frozen once the hostwatch
-	// answered that it is over (status.endedHostGeneration). The cell takes the
-	// order back if the host returns first. On the cell's copy only.
-	EndHostGeneration bool
 	// FenceReason, once set, freezes the epoch, and is the reason of the Fence
 	// that is then made of this record: HostLost (of HostRef). That cuts off a
 	// host that will not let go, also after a Release. No subject is added any
@@ -614,12 +609,6 @@ const LabelMachineUID = "runtime.ectobase.dev/machine-uid"
 // LabelHost, on a cell instance copy, carries the host the cell
 // scheduler bound it to; on a grant copy, its owner's host.
 const LabelHost = "runtime.ectobase.dev/host"
-
-// LabelEndHostGeneration, on a MachineInstance, orders the end of a generation of
-// its host, by name: the instance is to be fenced, and the host is lost. The
-// hostwatch answers in status.endedHostGeneration. Until then no Fence may name the
-// host as lost.
-const LabelEndHostGeneration = "runtime.ectobase.dev/end-host-generation"
 
 // AnnotationHostUID, on a cell grant copy, carries the UID of the
 // Host incarnation its host label names (cell allocation and fencing design

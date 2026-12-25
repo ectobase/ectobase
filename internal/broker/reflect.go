@@ -248,8 +248,8 @@ func cutMessage(message string) string {
 
 // statusApply is the apply of all the status the broker owns on central, nil
 // if central shows exactly that. facts nil keeps what central shows of the
-// host; execution is only an assignment's. Of copied (nil: unknown) it takes the
-// answer about a host's generation, and who an assignment's cell says has the Machine.
+// host; execution is only an assignment's. Of copied (nil: unknown) it takes
+// who an assignment's cell says has the Machine.
 func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState, migration *runtimev1alpha1.InstanceMigrationStatus,
 	facts *HostFacts, execution *runtimev1alpha1.InstanceExecution, conditions []metav1.Condition) *runtimeac.MachineInstanceApplyConfiguration {
 	if facts == nil {
@@ -272,15 +272,11 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 		execution.Handover.Message = cutMessage(execution.Handover.Message)
 	}
 
-	ended := central.Status.EndedHostGeneration
-	if copied != nil && copied.Status.EndedHostGeneration != "" {
-		ended = copied.Status.EndedHostGeneration
-	}
 	responsible := central.Status.Responsible
 	if copied != nil && central.Spec.Role == runtimev1alpha1.RoleAssignment {
 		responsible = copied.Status.Responsible
 	}
-	if ended == central.Status.EndedHostGeneration && apiequality.Semantic.DeepEqual(responsible, central.Status.Responsible) && host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
+	if apiequality.Semantic.DeepEqual(responsible, central.Status.Responsible) && host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
 		len(conditions) == reflectedCount(central.Status.Conditions) &&
 		apiequality.Semantic.DeepEqual(migration, central.Status.Migration) &&
 		slices.Equal(facts.Capabilities, central.Status.HostCapabilities) &&
@@ -341,9 +337,6 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 	}
 	if facts.Draining {
 		status.WithHostDraining(true)
-	}
-	if ended != "" {
-		status.WithEndedHostGeneration(ended)
 	}
 	if r := responsible; r != nil {
 		says := runtimeac.Responsibility().WithName(r.Name).WithMovingTo(r.MovingTo).WithSinceEpoch(r.SinceEpoch)

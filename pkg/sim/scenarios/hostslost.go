@@ -69,16 +69,13 @@ func (w *world) takenForWorking(ctx context.Context, l *lostHosts, h *sim.Host) 
 	}
 	m, other := l.on[h.Name()][0], l.on[h.Name()][1]
 	name := copyName(m.Name, 1)
-	if err := w.await(ctx, "central has no request to recover "+name+", and no order to end the generation of its host, which returned", func() error {
+	if err := w.await(ctx, "central has no request to recover "+name+", whose host returned", func() error {
 		inst := &runtimev1alpha1.MachineInstance{}
 		if err := w.central.Get(ctx, w.key(name), inst); err != nil {
 			return err
 		}
 		if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil {
 			return errors.New(condition(inst.Status.Conditions, c.Type))
-		}
-		if g, ok := inst.Labels[runtimev1alpha1.LabelEndHostGeneration]; ok {
-			return fmt.Errorf("the end of generation %s is ordered", g)
 		}
 		return nil
 	}, w.inCentral("get machineinstance "+name+" -o yaml")); err != nil {
@@ -97,7 +94,7 @@ func (w *world) takenForWorking(ctx context.Context, l *lostHosts, h *sim.Host) 
 }
 
 var hostsLostOrder = withLoss("hosts-lost-order",
-	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator reschedules one Machine of a host, first one that central recovers, then one that its cell does: the others of its host follow, without an order, and no other host is touched. Once the Hosts that do not come back are deleted, the rest is recovered too.",
+	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator reschedules one Machine of a host, first one that central recovers, then one that its cell does. Only that one goes on elsewhere: the other Machine of its host waits on, as those of the other hosts do. Once the Hosts that do not come back are deleted, the rest is recovered too.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.manyLost(ctx)
 		if err != nil {
@@ -112,12 +109,13 @@ var hostsLostOrder = withLoss("hosts-lost-order",
 			if err := w.annotate(ctx, w.central, order, computev1alpha1.AnnotationReschedule, "power cut"); err != nil {
 				return err
 			}
-			if err := w.elsewhere(ctx, c, h, l.on[h.Name()]...); err != nil {
+			if err := w.elsewhere(ctx, c, h, order); err != nil {
 				return fmt.Errorf("an operator rescheduled the Machine %s:\n%w", order.Name, err)
 			}
-			for _, other := range l.cut[i+1:] {
-				if err := w.waiting(ctx, l, other); err != nil {
-					return fmt.Errorf("an operator rescheduled the Machine %s of another host:\n%w", order.Name, err)
+			l.on[h.Name()] = []*computev1alpha1.Machine{l.on[h.Name()][1-i]}
+			for _, lost := range l.cut {
+				if err := w.waiting(ctx, l, lost); err != nil {
+					return fmt.Errorf("an operator rescheduled only the Machine %s, of the host %s:\n%w", order.Name, h.Name(), err)
 				}
 			}
 		}
@@ -131,8 +129,10 @@ var hostsLostOrder = withLoss("hosts-lost-order",
 			// ends them: it has to boot.
 			w.atTheEnd(h.Reboot)
 		}
-		if err := w.elsewhere(ctx, c, last, l.on[last.Name()]...); err != nil {
-			return fmt.Errorf("the Hosts %s were deleted, and of those left only %s is lost:\n%w", hostNames(gone), last.Name(), err)
+		for _, h := range l.cut {
+			if err := w.elsewhere(ctx, c, h, l.on[h.Name()]...); err != nil {
+				return fmt.Errorf("the Hosts %s were deleted, and of those left only %s is lost:\n%w", hostNames(gone), last.Name(), err)
+			}
 		}
 		return nil
 	}, FourHosts, Delegation)
@@ -143,7 +143,7 @@ type lostHosts struct {
 	// cut are the hosts that are lost, the first one first.
 	cut []*sim.Host
 	// on are the Machines of each host, one that central recovers and one that its cell
-	// recovers.
+	// recovers. An ordered one is taken out.
 	on map[string][]*computev1alpha1.Machine
 }
 
@@ -274,22 +274,9 @@ func (w *world) waiting(ctx context.Context, l *lostHosts, h *sim.Host) error {
 	return nil
 }
 
-// untouched checks that nobody cut off machines or their host h of c, and that their VMs
-// never left it.
-func (w *world) untouched(ctx context.Context, c *cell, h *sim.Host, machines ...*computev1alpha1.Machine) error {
-	host := &runtimev1alpha1.Host{}
-	if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, host); err != nil {
-		return err
-	}
-	if g := host.Status.HostGeneration; g == nil || host.Status.EndedHostGeneration == g.Name {
-		return w.unexpected("nobody ends the generation of the host "+h.Name(), fmt.Errorf("%s was ended", host.Status.EndedHostGeneration), 0, w.in(c, "get host "+h.Name()+" -o yaml"))
-	}
-	return w.stillThere(ctx, c, h, machines...)
-}
-
-// stillThere checks that nobody cut off machines, and that each is at its first epoch and
+// untouched checks that nobody cut off machines, and that each is at its first epoch and
 // execution, on the host h of c.
-func (w *world) stillThere(ctx context.Context, c *cell, h *sim.Host, machines ...*computev1alpha1.Machine) error {
+func (w *world) untouched(ctx context.Context, c *cell, h *sim.Host, machines ...*computev1alpha1.Machine) error {
 	if err := w.notCutOff(ctx, c, machines...); err != nil {
 		return err
 	}

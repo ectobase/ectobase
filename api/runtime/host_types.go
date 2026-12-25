@@ -25,8 +25,7 @@ type HostStatus struct {
 	// its computelet before any work.
 	HostGeneration *HostGeneration
 	// EndedHostGeneration is a generation of the host that is over although
-	// the host may still have worked under it, written by the hostwatch or by the host
-	// itself.
+	// the host may still have worked under it, written by the host itself.
 	EndedHostGeneration string
 	// ReturnedFrom is the loss that the host has returned from, written by its
 	// computelet: the lost marker of its Lease.

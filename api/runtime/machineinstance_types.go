@@ -140,11 +140,7 @@ type MachineInstanceStatus struct {
 	// unset in the cell that a live migration goes to, until that has the Machine. It
 	// repeats what the record says, and nothing is decided by it.
 	Responsible *Responsibility
-	// EndedHostGeneration is the answer to LabelEndHostGeneration: this
-	// generation of the instance's host is over. Nothing starts under it any
-	// more, so a Fence may name the host as lost. The hostwatch writes it.
-	EndedHostGeneration string
-	Conditions          []metav1.Condition
+	Conditions  []metav1.Condition
 }
 
 // HostCapabilityLiveMigration is the host capability, in a central

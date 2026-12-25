@@ -26,7 +26,7 @@ import (
 )
 
 var uncutHost = withLoss("uncut-host",
-	"The network of some VMs cannot cut off a lost host. They stay off, or run on there, until the host is back: nobody starts them elsewhere or cuts off their disks, also if another VM of the host is recovered. A host that was only away keeps them. After a reboot, or if its generation was ended meanwhile, they start again by themselves. If the host never comes back, an operator orders the recovery, which cuts off the disks, and confirms that the host is off. Until then nothing starts elsewhere, also if the order comes before anybody noticed the loss.",
+	"The network of some VMs cannot cut off a lost host. They stay off, or run on there, until the host is back: nobody starts them elsewhere or cuts off their disks, also if another VM of the host is recovered. A host that was only away keeps them, and drops only the VM that was recovered. After a reboot they start again by themselves. If the host never comes back, an operator orders the recovery, which cuts off the disks, and confirms that the host is off. Until then nothing starts elsewhere, also if the order comes before anybody noticed the loss.",
 	func(ctx context.Context, w *world) error {
 		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-fenced"},
 			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: sim.FlatNetworkPlugin, HostFencing: networkingv1alpha1.HostFencingRequired}}
@@ -57,7 +57,7 @@ var uncutHost = withLoss("uncut-host",
 			unnoticed bool
 		}{
 			{"away", false, (*sim.Host).Pause, (*sim.Host).Resume, w.ranOn, false},
-			{"ended", true, (*sim.Host).Pause, (*sim.Host).Resume, w.beganAgain, false},
+			{"beside", true, (*sim.Host).Pause, (*sim.Host).Resume, w.ranOn, false},
 			{"rebooted", false, (*sim.Host).Kill, (*sim.Host).Reboot, w.beganAgain, false},
 			{"unnoticed", false, (*sim.Host).Kill, (*sim.Host).Reboot, w.byHand, true},
 			{"gone", false, (*sim.Host).Kill, nil, w.byHand, false},
@@ -190,8 +190,7 @@ func (w *world) waitsForItsHost(ctx context.Context, u *uncut) error {
 		if err := w.elsewhere(ctx, u.cell, u.host, u.neighbour); err != nil {
 			return err
 		}
-		// The generation of the host is over by now.
-		if err := w.stillThere(ctx, u.cell, u.host, u.machines...); err != nil {
+		if err := w.untouched(ctx, u.cell, u.host, u.machines...); err != nil {
 			return err
 		}
 		for _, m := range u.machines {
@@ -224,10 +223,16 @@ func (w *world) ranNowhereElse(ctx context.Context, u *uncut) error {
 	return nil
 }
 
-// ranOn: the host was only away, and its VMs never stopped.
+// ranOn: the host was only away, and its VMs never stopped. It drops only the neighbour,
+// which was recovered.
 func (w *world) ranOn(ctx context.Context, u *uncut) error {
 	for _, m := range u.machines {
 		if err := w.recoveryIsOver(ctx, m); err != nil {
+			return err
+		}
+	}
+	if u.neighbour != nil {
+		if err := w.nothingOf(ctx, copyName(u.neighbour.Name, 1), u.cell); err != nil {
 			return err
 		}
 	}

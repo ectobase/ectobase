@@ -359,8 +359,7 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 			h.start(ctx, d.admin)
 		}
 	}
-	// next ends execution k, which runs on from, and that host's generation, and brings
-	// up the next one, unbound.
+	// next ends execution k, which runs on from, and brings up the next one, unbound.
 	next := func(ctx context.Context, k int64, from *executionHost) *runtimev1alpha1.MachineInstance {
 		GinkgoHelper()
 		last, lastDisk := x, v
@@ -400,7 +399,7 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Expect(h2.Calls()).To(ContainElements("Attach c-eth0.7", "Stage c-disk.9", "CreateMachine "+string(x.UID)))
 		Expect(h1.machines(ctx)).To(ConsistOf(string(old.UID)), "the host is away: the Fence of its epoch does the work")
 
-		By("the host is back, and its generation over")
+		By("the host is back")
 		h1.start(ctx, d.admin)
 		Expect(d.manager.Delete(ctx, old)).To(Succeed())
 		gone(ctx, d, old)
@@ -427,21 +426,12 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		Eventually(unstages).WithTimeout(time.Minute).Should(BeNumerically(">", tried+1))
 		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit)
 		Expect(x.Spec.HostRef).To(BeNil())
-		// Two things keep the successor off: the host's generation is over, and stays so
-		// while it holds anything, and its record has the old execution's entry.
+		// What keeps the successor off is the old execution's entry in the host's record.
 		rec, host := &runtimev1alpha1.HostAllocation{}, &runtimev1alpha1.Host{}
 		Expect(d.admin.Get(ctx, client.ObjectKey{Name: h2.name}, rec)).To(Succeed())
 		Expect(rec.Spec.Entries).To(ContainElement(HaveField("InstanceUID", old.UID)))
 		Expect(d.admin.Get(ctx, client.ObjectKey{Name: h2.name}, host)).To(Succeed())
 		Expect(host.Status.HostGeneration.Name).To(Equal(h2.ref.Generation))
-		Expect(host.Status.EndedHostGeneration).To(Equal(h2.ref.Generation))
-		Eventually(func(g Gomega) {
-			g.Expect(d.admin.Get(ctx, client.ObjectKey{Name: h2.name}, host)).To(Succeed())
-			c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionReady)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostGenerationEnded), c.Message)
-			g.Expect(c.Message).To(ContainSubstring("c-disk.9"))
-		}).WithTimeout(30 * time.Second).Should(Succeed())
 
 		By("it can")
 		h2.volumes.SetInUse("c-disk.9", false)
