@@ -56,6 +56,7 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 	ctx := context.Background()
 	var (
 		backend *fake.VolumeRuntime
+		inCell  client.Client
 		pair    []*fakeHost
 		ns      string
 	)
@@ -66,12 +67,16 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 		backend = fake.NewVolumeRuntime()
 		backend.NeedStatements(cas.Roots)
 		DeferCleanup(removePool, "vpool-word")
-		teststorage.Serve(testenv.RegisterVolumePool(ctx, central, centralCfg, "vpool-word", "vpool-word"), "vpool-word", provisioner, backend)
+		identity := testenv.RegisterVolumePool(ctx, central, centralCfg, "vpool-word", "vpool-word")
+		teststorage.Serve(identity, "vpool-word", provisioner, backend, testenv.NewProviderCells(ctx, central, "vpool-word", runtimev1alpha1.VolumePoolEnforcer("vpool-word")))
 		class := &storagev1alpha1.VolumeClass{ObjectMeta: metav1.ObjectMeta{Name: "word"}, Spec: storagev1alpha1.VolumeClassSpec{Provisioner: provisioner}}
 		Expect(central.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 
 		c, cell := testenv.StartCellClient(scheme)
+		inCell = c
+		cells.add(cellName, c)
+		DeferCleanup(cells.remove, cellName)
 		var ranges []string
 		for _, name := range []string{"host-w1", "host-w2"} {
 			h := newFakeHost(name, c, cell)
@@ -111,52 +116,24 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 		Expect(central.Create(ctx, vol)).To(Succeed())
 		return vol
 	}
-	grantOf := func(m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.VolumeAttachment, error) {
-		va := &runtimev1alpha1.VolumeAttachment{}
-		return va, central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d.data", m.Name, epoch)}, va)
+	// assigned is the grant of m's volume in central, for the whole range, and first that
+	// of its first run in the cell.
+	assigned := func(g Gomega, m *computev1alpha1.Machine) {
+		g.Expect(central.Get(ctx, client.ObjectKey{Namespace: ns, Name: assignmentKey(m).Name + ".data"}, &runtimev1alpha1.VolumeAttachment{})).To(Succeed())
 	}
-	// goes deletes m and waits until it and what central made of its epochs is
-	// gone. Nobody helps: it deletes only the Machine's dependents, as the
-	// garbage collector would, which envtest does not run.
-	goes := func(m *computev1alpha1.Machine, epochs int64) {
-		GinkgoHelper()
-		Expect(client.IgnoreNotFound(central.Delete(ctx, m))).To(Succeed())
-		Eventually(func(g Gomega) {
-			objs := []client.Object{m.DeepCopy()}
-			for e := int64(1); e <= epochs; e++ {
-				at := metav1.ObjectMeta{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, e)}
-				nic, disk := at, at
-				nic.Name, disk.Name = at.Name+".eth0", at.Name+".data"
-				objs = append(objs, &runtimev1alpha1.MachineInstance{ObjectMeta: at}, &runtimev1alpha1.Fence{ObjectMeta: at},
-					&runtimev1alpha1.NetworkAttachment{ObjectMeta: nic}, &runtimev1alpha1.VolumeAttachment{ObjectMeta: disk})
-			}
-			for _, obj := range objs {
-				g.Expect(client.IgnoreNotFound(central.Delete(ctx, obj))).To(Succeed())
-			}
-			for _, obj := range objs {
-				err := central.Get(ctx, client.ObjectKeyFromObject(obj), obj)
-				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%T %s: %v", obj, obj.GetName(), err)
-			}
-		}).WithTimeout(recoveryTimeout).Should(Succeed())
+	first := func(g Gomega, m *computev1alpha1.Machine) *runtimev1alpha1.VolumeAttachment {
+		va := &runtimev1alpha1.VolumeAttachment{}
+		g.Expect(inCell.Get(ctx, runKey(m, 1, "data"), va)).To(Succeed())
+		return va
 	}
 
 	It("ends a Machine deleted at any moment after its creation, with no Fence, no exclusion and no operator", func() {
 		for name, reached := range map[string]func(g Gomega, m *computev1alpha1.Machine){
-			"at-once": func(Gomega, *computev1alpha1.Machine) {},
-			"granted": func(g Gomega, m *computev1alpha1.Machine) {
-				_, err := grantOf(m, 1)
-				g.Expect(err).NotTo(HaveOccurred())
-			},
-			"bound": func(g Gomega, m *computev1alpha1.Machine) {
-				va, err := grantOf(m, 1)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(va.Status.HostBinding).NotTo(BeNil())
-			},
-			"authorized": func(g Gomega, m *computev1alpha1.Machine) {
-				va, err := grantOf(m, 1)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(va.Status.Authorization).NotTo(BeNil())
-			},
+			"at-once":    func(Gomega, *computev1alpha1.Machine) {},
+			"assigned":   assigned,
+			"granted":    func(g Gomega, m *computev1alpha1.Machine) { first(g, m) },
+			"bound":      func(g Gomega, m *computev1alpha1.Machine) { g.Expect(first(g, m).Status.HostBinding).NotTo(BeNil()) },
+			"authorized": func(g Gomega, m *computev1alpha1.Machine) { g.Expect(first(g, m).Status.Authorization).NotTo(BeNil()) },
 			"running": func(g Gomega, m *computev1alpha1.Machine) {
 				got := &computev1alpha1.Machine{}
 				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
@@ -165,47 +142,51 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 		} {
 			By("deleting it: " + name)
 			vol := newVolume(name)
-			m := recoveryMachine(ns, name, "small", vol, selector)
+			m := machineWith(ns, name, "small", vol, selector)
 			Eventually(reached).WithArguments(m).WithPolling(10 * time.Millisecond).Should(Succeed())
-			goes(m, 1)
+			releaseMachine(m, pair)
 			Expect(central.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed())
 			Expect(backend.Exclusions(string(vol.UID))).To(BeEmpty(), name)
+			Expect(backend.FencedUpTo(string(vol.UID))).To(BeZero(), name)
 
 			// The next holder takes the Volume without waiting for anything.
-			next := waitRunning(recoveryMachine(ns, name+"-next", "small", vol, selector), 1)
-			goes(next, 1)
+			next := waitRunning(machineWith(ns, name+"-next", "small", vol, selector), 1)
+			releaseMachine(next, pair)
 			Expect(backend.Exclusions(string(vol.UID))).To(BeEmpty(), name)
+			Expect(backend.FencedUpTo(string(vol.UID))).To(BeZero(), name)
 			deleteVolume(vol)
 		}
-		fences := &runtimev1alpha1.FenceList{}
-		Expect(central.List(ctx, fences, client.InNamespace(ns))).To(Succeed())
-		Expect(fences.Items).To(BeEmpty())
+		for _, c := range []client.Client{central, inCell} {
+			fences := &runtimev1alpha1.FenceList{}
+			Expect(c.List(ctx, fences, client.InNamespace(ns))).To(Succeed())
+			Expect(fences.Items).To(BeEmpty())
+		}
 		Expect(backend.AttachmentIDs()).To(BeEmpty())
 	})
 
 	It("ends the grant of a lost host by its Fence, without that host's word", func() {
 		vol := newVolume("data")
-		m := waitRunning(recoveryMachine(ns, "lost", "small", vol, selector), 1)
+		m := waitRunning(machineWith(ns, "lost", "small", vol, selector), 1)
+		releaseAtEnd(m, vol, func() []*fakeHost { return pair })
 		lostHost := hostNamed(pair, m.Status.Host)
-		lostHost.stop()
-		back := false
-		DeferCleanup(func() {
-			if !back {
-				lostHost.returnToService()
-			}
-		})
+		back := away(lostHost)
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns, "lost.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer("vpool-word"))
-		Eventually(func() bool { _, err := grantOf(m, 1); return apierrors.IsNotFound(err) }).Should(BeTrue(), "the fenced grant goes without the lost host")
+		expectFenced(inCell, runKey(m, 1), runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer("vpool-word"))
+		// Its own finalizer keeps the object until the host is back and says that it let go.
+		va := &runtimev1alpha1.VolumeAttachment{}
+		if err := inCell.Get(ctx, runKey(m, 1, "data"), va); !apierrors.IsNotFound(err) {
+			Expect(err).NotTo(HaveOccurred())
+			Expect(letGo(va)).To(BeTrue(), "the provider let go of the fenced grant without the lost host")
+		}
 		Expect(backend.Exclusions(string(vol.UID))).To(HaveLen(1), "the lost host's client stays cut off")
 
-		lostHost.returnToService()
-		back = true
-		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
-		goes(m, 2)
-		deleteVolume(vol)
+		back()
+		Eventually(func(g Gomega) {
+			g.Expect(machineOn(g, lostHost, m)).To(BeFalse())
+			g.Expect(inCell.Get(ctx, runKey(m, 1, "data"), &runtimev1alpha1.VolumeAttachment{})).To(Satisfy(apierrors.IsNotFound))
+		}).Should(Succeed())
 	})
 
 	// Its word would be false: it says NEVER_STAGED of a volume that it staged. Nothing
@@ -219,7 +200,7 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 			By(fmt.Sprintf("a Machine whose host restarts first: %v", restartFirst))
 			name := fmt.Sprintf("forgot-%d", i)
 			vol := newVolume(name)
-			m := waitRunning(recoveryMachine(ns, name, "small", vol, selector), 1)
+			m := waitRunning(machineWith(ns, name, "small", vol, selector), 1)
 			host := hostNamed(pair, m.Status.Host)
 
 			By("the plugin losing its state, and the Machine being deleted")
@@ -247,8 +228,8 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 				g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover))
 			}).WithTimeout(recoveryTimeout).Should(Succeed())
 			waits := func(g Gomega) {
-				_, err := grantOf(m, 1)
-				g.Expect(err).NotTo(HaveOccurred(), "the grant stays")
+				assigned(g, m)
+				first(g, m)
 				g.Expect(backend.AttachmentIDs()).To(HaveLen(1))
 			}
 			Consistently(func(g Gomega) {
@@ -269,24 +250,16 @@ var _ = Describe("a storage backend that needs its hosts' word", Ordered, func()
 				restart()
 			} else {
 				By("the operator ordering the recovery")
-				Eventually(func() error {
-					if err := central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
-						return err
-					}
-					metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
-					return central.Update(ctx, m)
-				}).Should(Succeed())
-			}
-			goes(m, 1)
-			Expect(backend.Exclusions(string(vol.UID))).To(HaveLen(1), "nobody knows that the client is gone")
-			if !restartFirst {
+				annotate(m, computev1alpha1.AnnotationRecover, "1")
+				Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{}).WithTimeout(recoveryTimeout).Should(Satisfy(apierrors.IsNotFound))
 				restart()
 			}
-
+			releaseMachine(m, pair)
+			Expect(backend.Exclusions(string(vol.UID))).To(HaveLen(1), "nobody knows that the client is gone")
 			By("the plugin serving again, and the host and the volume going on")
 			conn.on.Store(false)
-			next := waitRunning(recoveryMachine(ns, name+"-next", "small", vol, selector), 1)
-			goes(next, 1)
+			next := waitRunning(machineWith(ns, name+"-next", "small", vol, selector), 1)
+			releaseMachine(next, pair)
 			deleteVolume(vol)
 		}
 	})

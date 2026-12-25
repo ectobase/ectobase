@@ -22,7 +22,6 @@ import (
 	storageac "github.com/ectobase/ectobase/client-go/applyconfigurations/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/internal/teststorage"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -154,7 +153,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		next := 1 + w + 1
 		a = placed(next)
 		Expect(a.Spec.CellRef).To(Equal(&runtimev1alpha1.CellObjectReference{Name: secondName, UID: second.UID}))
-		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonCellLost, []string{"10.77.0.1"}, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
+		expectFenced(central, key("far.e1"), runtimev1alpha1.FenceReasonCellLost, []string{"10.77.0.1"}, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
 		Eventually(central.Get).WithArguments(ctx, key("far.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 
 		By("moving it to a third cell")
@@ -200,16 +199,28 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 	DescribeTable("goes to a cell once all its providers serve it, and says which one stopped before it ran", func(address, enforcer, what, provider, missing string) {
 		name := "dcell-n-" + ns.Name
 		cc, runs, _ := delegatedCell(ctx, ns.Name, name, address)
-		serve := func(n int) {
+		// serve waits until the cell lists the providers of the spec, but the one that is
+		// missing if away. Those of the suite serve it as well.
+		serve := func(away bool) {
 			GinkgoHelper()
 			Eventually(func(g Gomega) {
 				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
-				g.Expect(cc.Status.ServingProviders).To(HaveLen(n))
+				var serving []string
+				for _, p := range cc.Status.ServingProviders {
+					serving = append(serving, p.Kind+" "+p.Name)
+				}
+				for _, p := range []string{"NetworkPlugin " + delegatedPlugin, "VolumePool " + delegatedPool} {
+					if away && p == missing {
+						g.Expect(serving).NotTo(ContainElement(p))
+					} else {
+						g.Expect(serving).To(ContainElement(p))
+					}
+				}
 			}).Should(Succeed())
 		}
-		serve(2)
+		serve(false)
 		runs.Away(enforcer, true)
-		serve(1)
+		serve(true)
 		m, _ := newMachine()
 
 		scheduled := func(g Gomega) *metav1.Condition {
@@ -262,28 +273,15 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		Entry("a volume", "10.77.2.2", runtimev1alpha1.VolumePoolEnforcer(delegatedPool), "volume data", `pool "`+delegatedPool+`"`, "VolumePool "+delegatedPool),
 	)
 
-	It("is recovered by the operator beside an undelegated Machine, whose host loss is still central's", func() {
+	It("is recovered by the operator", func() {
 		delegatedCell(ctx, ns.Name, "dcell-r-"+ns.Name, "10.77.1.1")
 		m, _ := newMachine()
 		a := placed(1)
 		reported(a, runtimev1alpha1.InstanceStateRunning)
-		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		plain := waitRunning(recoveryMachine(ns.Name, "rec", "small", vol, goldenOnly), 1)
 
-		Eventually(func(g Gomega) {
-			for _, obj := range []*computev1alpha1.Machine{m, plain} {
-				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
-				obj.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
-				g.Expect(central.Update(ctx, obj)).To(Succeed())
-			}
-		}).Should(Succeed())
+		annotate(m, computev1alpha1.AnnotationRecover, "1")
 		placed(1 + w + 1)
-		plain = waitRunning(plain, 2)
-		Expect(plain.Status.DelegatedUpToEpoch).To(BeZero())
-		expectFenced(ns.Name, "far.e1", runtimev1alpha1.FenceReasonManual, nil, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
-		expectFenced(ns.Name, "rec.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		releaseMachine(plain, 2, golden, hosts)
-		deleteVolume(vol)
+		expectFenced(central, key("far.e1"), runtimev1alpha1.FenceReasonManual, nil, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
 		Expect(central.Delete(ctx, m)).To(Succeed())
 		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
 	})

@@ -29,7 +29,6 @@ var _ = Describe("host fencing", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
 
-	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
 	subjectFencing := func(declared bool) {
 		GinkgoHelper()
 		value, want := "", ConsistOf(networkingv1alpha1.NetworkPluginCapabilityDelegation)
@@ -62,26 +61,12 @@ var _ = Describe("host fencing", func() {
 		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 		return meta.FindStatusCondition(got.Status.Conditions, name)
 	}
-	networkEntry := func(g Gomega, fence string) *runtimev1alpha1.FenceEnforcerStatus {
+	networkEntry := func(g Gomega, c client.Client, fence client.ObjectKey) *runtimev1alpha1.FenceEnforcerStatus {
 		f := &runtimev1alpha1.Fence{}
-		g.Expect(central.Get(ctx, key(fence), f)).To(Succeed())
+		g.Expect(c.Get(ctx, fence, f)).To(Succeed())
 		e := runtimev1alpha1.EnforcerStatus(f, network.Plugin)
 		g.Expect(e).NotTo(BeNil())
 		return e
-	}
-	// stop stops h, which returns to service at the end of the spec at the
-	// latest; back returns it earlier.
-	stop := func(h *fakeHost) (back func()) {
-		h.stop()
-		stopped := true
-		back = func() {
-			if stopped {
-				stopped = false
-				h.returnToService()
-			}
-		}
-		DeferCleanup(back)
-		return back
 	}
 	// waits stops the host of m, a Machine whose class requires host fencing,
 	// and waits until the recovery waits for that host, with nothing cut off;
@@ -89,10 +74,12 @@ var _ = Describe("host fencing", func() {
 	waits := func(m *computev1alpha1.Machine) (lostHost *fakeHost, back func()) {
 		GinkgoHelper()
 		lostHost = hostNamed(hosts, m.Status.Host)
-		back = stop(lostHost)
+		back = away(lostHost)
 		held := func(g Gomega) {
-			err := central.Get(ctx, key(m.Name+".e1"), &runtimev1alpha1.Fence{})
-			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Fence: %v", err)
+			for at, c := range map[client.ObjectKey]client.Client{assignmentKey(m): central, runKey(m, 1): golden} {
+				err := c.Get(ctx, at, &runtimev1alpha1.Fence{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Fence %s: %v", at, err)
+			}
 			c := condition(g, m, computev1alpha1.ConditionRecovery)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonHostFencingUnavailable))
@@ -100,6 +87,7 @@ var _ = Describe("host fencing", func() {
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
 			g.Expect(got.Status.Epoch).To(Equal(int64(1)))
+			g.Expect(recordOf(g, m).Epoch).To(Equal(runEpoch(1)))
 			g.Expect(machineOn(g, otherHost(lostHost), m)).To(BeFalse())
 		}
 		Eventually(held).WithTimeout(recoveryTimeout).Should(Succeed())
@@ -125,36 +113,32 @@ var _ = Describe("host fencing", func() {
 		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachineOn(ns.Name, "unfenced", "small", class.Name, vol, goldenOnly), 1)
-		pinned := &runtimev1alpha1.NetworkAttachment{}
-		Expect(golden.Get(ctx, key("unfenced.e1.eth0"), pinned)).To(Succeed())
-		Expect(pinned.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired), "the cell's copy carries the pin")
-		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
+		m := waitRunning(createMachineOn(ns.Name, "unfenced", "small", class.Name, goldenOnly, dataVolume(vol.Name)), 1)
+		releaseAtEnd(m, vol, goldenHosts)
+		Expect(networkGrant(Default, m, 1).Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired), "the cell's grant carries the pin")
+		violation := atMostOneHolder(vol, goldenHosts)
 		lostHost := hostNamed(hosts, m.Status.Host)
-		back := stop(lostHost)
+		back := away(lostHost)
 
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns.Name, "unfenced.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		Expect(networkEntry(Default, "unfenced.e1").Message).To(And(
+		expectFenced(golden, runKey(m, 1), runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(networkEntry(Default, golden, runKey(m, 1)).Message).To(And(
 			ContainSubstring("its interfaces were not cut off from the network on the lost host"), ContainSubstring("does not declare subject-fencing")))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the storage is fenced as ever")
-		next := &runtimev1alpha1.NetworkAttachment{}
-		Expect(central.Get(ctx, key("unfenced.e2.eth0"), next)).To(Succeed())
-		Expect(next.Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
+		Expect(networkGrant(Default, m, 2).Spec.HostFencing).To(Equal(runtimev1alpha1.HostFencingNotRequired))
 		expectRoute(m, 2)
 
 		back()
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).WithTimeout(30 * time.Second).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
-		releaseMachine(m, 2, golden, hosts)
-		deleteVolume(vol)
 	})
 
 	It("holds the recovery of a Machine that requires it while its plugin no longer declares it, and goes on once it does", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "required", "small", vol, goldenOnly), 1)
-		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
+		m := waitRunning(machineWith(ns.Name, "required", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, goldenHosts)
+		violation := atMostOneHolder(vol, goldenHosts)
 		subjectFencing(false)
 		lostHost, back := waits(m)
 
@@ -162,56 +146,49 @@ var _ = Describe("host fencing", func() {
 		subjectFencing(true)
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns.Name, "required.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		Expect(networkEntry(Default, "required.e1").Message).To(ContainSubstring("; its interfaces were cut off from the network"))
+		expectFenced(golden, runKey(m, 1), runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		Expect(networkEntry(Default, golden, runKey(m, 1)).Message).To(ContainSubstring("; its interfaces were cut off from the network"))
 
 		back()
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).WithTimeout(30 * time.Second).Should(Succeed())
 		Expect(violation()).NotTo(HaveOccurred())
-		releaseMachine(m, 2, golden, hosts)
-		deleteVolume(vol)
 	})
 
 	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, and the confirmation on the Fence", func() {
 		subjectFencing(false)
 		reported(runtimev1alpha1.ExclusionNotProvided)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "byhand", "small", vol, goldenOnly), 1)
+		m := waitRunning(machineWith(ns.Name, "byhand", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, goldenHosts)
 		lostHost, back := waits(m)
-
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			metav1.SetMetaDataAnnotation(&m.ObjectMeta, computev1alpha1.AnnotationRecover, "1")
-			g.Expect(central.Update(ctx, m)).To(Succeed())
-		}).Should(Succeed())
+		annotate(m, computev1alpha1.AnnotationRecover, "1")
 
 		By("the operator's word on the Fence, which requires the exclusion of a lost host too")
 		Eventually(func(g Gomega) {
 			f := &runtimev1alpha1.Fence{}
-			g.Expect(central.Get(ctx, key("byhand.e1"), f)).To(Succeed())
+			g.Expect(central.Get(ctx, assignmentKey(m), f)).To(Succeed())
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
 			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
 			metav1.SetMetaDataAnnotation(&f.ObjectMeta, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off")
 			g.Expect(central.Update(ctx, f)).To(Succeed())
 		}).Should(Succeed())
 
-		m = waitRunning(m, 2)
+		m = waitRecovered(m)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns.Name, "byhand.e1", runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
+		expectFenced(central, assignmentKey(m), runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the way out fences the storage as HostLost does")
-		Expect(networkEntry(Default, "byhand.e1").Message).To(ContainSubstring("its interfaces were not cut off from the network on the lost host"), "its plugin still cannot")
+		Expect(networkEntry(Default, central, assignmentKey(m)).Message).To(ContainSubstring("its interfaces were not cut off from the network on the lost host"), "its plugin still cannot")
 
 		back()
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).WithTimeout(30 * time.Second).Should(Succeed())
-		releaseMachine(m, 2, golden, hosts)
-		deleteVolume(vol)
 	})
 
 	It("starts a Machine that requires it on a plugin that does not declare it, and has it run on once its lost host is back", func() {
 		subjectFencing(false)
 		reported(runtimev1alpha1.ExclusionNotProvided)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "returns", "small", vol, goldenOnly), 1)
+		m := waitRunning(machineWith(ns.Name, "returns", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, goldenHosts)
 		lostHost, back := waits(m)
 
 		back()
@@ -222,7 +199,6 @@ var _ = Describe("host fencing", func() {
 		}).WithTimeout(recoveryTimeout).Should(Succeed())
 		m = waitRunning(m, 1)
 		Expect(m.Status.Host).To(Equal(lostHost.name))
-		releaseMachine(m, 1, golden, hosts)
-		deleteVolume(vol)
+		Expect(meta.IsStatusConditionTrue(runOf(Default, m, 1).Status.Conditions, runtimev1alpha1.ConditionReady)).To(BeTrue())
 	})
 })

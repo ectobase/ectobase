@@ -124,8 +124,8 @@ func start(ctx context.Context, central client.Client, cfg *rest.Config, pool, c
 // Serve runs a volumeprovider serving pool on backend as providerCfg's
 // identity, without leader election and with a 1s resync, until the suite,
 // or the spec that called it, ends.
-func Serve(providerCfg *rest.Config, pool, provisioner string, backend *fake.VolumeRuntime) {
-	ginkgo.DeferCleanup(run(providerCfg, pool, provisioner, fake.Serve(ginkgo.GinkgoT(), backend.Register), nil))
+func Serve(providerCfg *rest.Config, pool, provisioner string, backend *fake.VolumeRuntime, cells *testenv.ProviderCells) {
+	ginkgo.DeferCleanup(run(providerCfg, pool, provisioner, fake.Serve(ginkgo.GinkgoT(), backend.Register), cells))
 }
 
 // run is Serve on conn, a backend's, until stop.

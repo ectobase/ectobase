@@ -133,7 +133,7 @@ var _ = Describe("a registered cell", Ordered, func() {
 		startGoldenBroker()
 		expectPlaceable()
 		waitRunning(m, 1)
-		releaseMachine(m, 1, golden, hosts)
+		releaseMachine(m, hosts)
 	})
 
 	It("keeps the heartbeat and renews no authority while central's ectobase API is down", func() { // plan C adds the authority half

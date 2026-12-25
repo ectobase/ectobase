@@ -44,7 +44,7 @@ var _ = Describe("a provider's identity", func() {
 		testenv.RegisterNetworkPlugin(ctx, central, centralCfg, otherPlugin, otherPlugin)
 
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(liveMachine(ns.Name, "web", "small", vol, goldenOnly), 1)
+		m := waitRunning(machineWith(ns.Name, "web", "small", vol, goldenOnly), 1)
 
 		meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: ns.Name, Name: name} }
 		const phase = `{"status":{"phase":"Pending"}}`
@@ -88,7 +88,7 @@ var _ = Describe("a provider's identity", func() {
 			refused("its own", "the deletion", x.own.Delete(ctx, x.obj.DeepCopyObject().(client.Object)))
 		}
 
-		releaseMachine(m, 1, golden, hosts)
+		releaseMachine(m, hosts)
 		deleteVolume(vol)
 	})
 })

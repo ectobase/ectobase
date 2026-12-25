@@ -28,7 +28,6 @@ var _ = Describe("host authorization", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
-	goldenHosts := func() []*fakeHost { return hosts }
 
 	BeforeEach(func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "authorize-"}}
@@ -110,8 +109,8 @@ var _ = Describe("host authorization", func() {
 			}
 			expectPlaceable()
 		})
-		m := recoveryMachine(ns.Name, "guarded", "small", vol, goldenOnly)
-		releaseAtEnd(m, vol, golden, goldenHosts)
+		m := machineWith(ns.Name, "guarded", "small", vol, goldenOnly)
+		releaseAtEnd(m, vol, goldenHosts)
 		Eventually(func(g Gomega) {
 			va := &runtimev1alpha1.VolumeAttachment{}
 			g.Expect(central.Get(ctx, key("guarded.e1.data"), va)).To(Succeed())
@@ -194,8 +193,8 @@ var _ = Describe("host authorization", func() {
 
 	It("leaves a running Machine alone while its authorization is out, and while its computelet restarts meanwhile", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := recoveryMachine(ns.Name, "steady", "small", vol, goldenOnly)
-		releaseAtEnd(m, vol, golden, goldenHosts)
+		m := machineWith(ns.Name, "steady", "small", vol, goldenOnly)
+		releaseAtEnd(m, vol, goldenHosts)
 		m = waitRunning(m, 1)
 		host := hostNamed(hosts, m.Status.Host)
 		before := authorizedAgain(m)

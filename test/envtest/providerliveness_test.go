@@ -134,13 +134,13 @@ var _ = Describe("a provider whose assessments stall", func() {
 		network.ResumeAssessments()
 		allCurrent(runtimev1alpha1.ProviderNetworkPlugin)
 		blocked = waitRunning(blocked, 1)
-		releaseMachine(free, 1, golden, hosts)
+		releaseMachine(free, hosts)
 		Eventually(func(g Gomega) {
 			g.Expect(providerreport.Sequence(lease(g))).To(BeNumerically(">", providerreport.Sequence(stalled)))
 		}).Should(Succeed())
 
-		releaseMachine(blocked, 1, golden, hosts)
-		releaseMachine(keeper, 1, golden, hosts)
+		releaseMachine(blocked, hosts)
+		releaseMachine(keeper, hosts)
 		deleteVolume(vol)
 	})
 })

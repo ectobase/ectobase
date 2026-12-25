@@ -14,7 +14,7 @@
 //     controller manager (hostwatch.Assemble); and two computelets on fake
 //     hosts
 //
-// The cell loss spec starts a second cell of its own. The network-plugins
+// Some specs start a second cell of their own. The network-plugins
 // spec runs its first slice on a cell of its own, cell-slice: three hosts
 // with the fake plugins evpn.test and routed.test, and a networkprovider per
 // plugin.
@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -203,26 +204,26 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	By("starting central's network provider: a networkprovider of the plugin evpn on a fake NetworkRuntime")
 	network = testnetwork.Start(central, centralCfg, "evpn")
+	network.FindCells(testenv.NewProviderCells(ctx, central, network.Plugin, network.Plugin))
 	testenv.CreateNetworkClass(ctx, central, "evpn", "evpn", networkingv1alpha1.HostFencingRequired)
 
 	By("starting central's storage: a volumeprovider on a fake VolumeRuntime")
 	storage = teststorage.StartProvider(ctx, central, centralCfg, "vpool-golden", func(b *fake.VolumeRuntime) {
 		b.NeedStatements(func(string) *x509.CertPool { return signing.Roots("") })
 	})
+	storage.FindCells(testenv.NewProviderCells(ctx, central, storage.Pool, runtimev1alpha1.VolumePoolEnforcer(storage.Pool)))
 
-	Expect(central.Create(ctx, &computev1alpha1.MachineClass{
-		ObjectMeta: metav1.ObjectMeta{Name: "small"},
-		Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("1"),
-			corev1.ResourceMemory: resource.MustParse("1Gi"),
-		}},
-	})).To(Succeed())
+	Expect(central.Create(ctx, machineClass("small", "1", "1Gi"))).To(Succeed())
 	// No status: the cell's capacity reporter reports it. Its label is
 	// what the specs' cell selectors match.
 	testenv.CreateCell(ctx, central, goldenName, map[string]string{"golden": goldenName}, "10.0.0.0/16", "fd00:10::/64")
 
 	By("starting the golden cell with its broker, a registered cell principal, its cell scheduler and its cell controller manager")
 	golden, goldenEnv = testenv.StartCellClient(scheme)
+	cells.add(goldenName, golden)
+	inCell, err := client.NewWithWatch(goldenEnv.AdminConfig(), client.Options{Scheme: scheme})
+	Expect(err).NotTo(HaveOccurred())
+	pastInCell.record(inCell)
 	startGoldenBroker()
 	DeferCleanup(func() { stopGoldenBroker() })
 	startGoldenScheduler()
@@ -240,6 +241,14 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 		hosts = append(hosts, h)
 	}
 })
+
+// machineClass is a MachineClass of that size whose Machines their cells run.
+func machineClass(name, cpu, memory string) *computev1alpha1.MachineClass {
+	return &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: computev1alpha1.MachineClassSpec{
+		Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
+		Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true},
+	}}
+}
 
 // startGoldenBroker runs a new broker for the golden cell, and returns once that
 // reported. Until then central shows the report of the one before it, and a new
@@ -505,30 +514,26 @@ func routeOf(m *computev1alpha1.Machine) (fake.Route, bool) {
 }
 
 // expectRoute waits until the network backend prefers, for each interface
-// of m, the central grant of epoch, committed with the binding the
-// NetworkPlugin of the host m's instance at epoch runs on answers for it:
+// of m, the grant of run n, committed with the binding the
+// NetworkPlugin of the host that run is on answers for it:
 // one route per interface, at the Machine's epoch, where it runs.
-func expectRoute(m *computev1alpha1.Machine, epoch int64) {
+func expectRoute(m *computev1alpha1.Machine, n int64) {
+	GinkgoHelper()
 	Expect(m.Spec.Interfaces).NotTo(BeEmpty())
 	Eventually(func(g Gomega) {
-		name := fmt.Sprintf("%s.e%d", m.Name, epoch)
-		inst := &runtimev1alpha1.MachineInstance{}
-		g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: name}, inst)).To(Succeed())
-		var h *fakeHost
-		for _, candidate := range hosts {
-			if candidate.name == inst.Status.Host {
-				h = candidate
-			}
-		}
-		g.Expect(h).NotTo(BeNil(), "the instance runs on a golden host")
+		x := runOf(g, m, n)
+		g.Expect(x.Spec.HostRef).NotTo(BeNil())
+		i := slices.IndexFunc(hosts, func(h *fakeHost) bool { return h.name == x.Spec.HostRef.Name })
+		g.Expect(i).To(BeNumerically(">=", 0), "the instance runs on a golden host")
 		for _, iface := range m.Spec.Interfaces {
 			na := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(central.Get(context.Background(), client.ObjectKey{Namespace: m.Namespace, Name: name + "." + iface.Name}, na)).To(Succeed())
-			g.Expect(na.Status.Binding).NotTo(BeNil(), "the broker reflected the binding of %s", iface.Name)
-			g.Expect(na.Status.CommittedEpoch).To(Equal(epoch))
+			g.Expect(golden.Get(context.Background(), runKey(m, n, iface.Name), na)).To(Succeed())
+			g.Expect(na.Status.Binding).NotTo(BeNil(), "the computelet reported the binding of %s", iface.Name)
+			g.Expect(na.Status.CommittedEpoch).To(Equal(runEpoch(n)))
 			route, ok := network.Backend.Preferred(&corev1alpha1.NetworkSubject{MachineId: string(m.UID), Interface: iface.Name})
 			g.Expect(ok).To(BeTrue(), "the backend prefers a route for %s", iface.Name)
-			g.Expect(route).To(Equal(fake.Route{AttachmentID: string(na.UID), Binding: string(h.network.Binding(string(na.UID)))}), iface.Name)
+			id := na.BackendAttachmentID()
+			g.Expect(route).To(Equal(fake.Route{AttachmentID: id, Binding: string(hosts[i].network.Binding(id))}), iface.Name)
 		}
 	}).Should(Succeed())
 }

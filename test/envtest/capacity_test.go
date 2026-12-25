@@ -65,7 +65,7 @@ var _ = Describe("a host without room", func() {
 		func() {
 			mu.Lock() // no host creates it before its uid is known
 			defer mu.Unlock()
-			m = liveMachine(ns.Name, "full", "small", vol, goldenOnly)
+			m = machineWith(ns.Name, "full", "small", vol, goldenOnly)
 			uid = string(m.UID)
 		}()
 
@@ -81,7 +81,7 @@ var _ = Describe("a host without room", func() {
 		Expect(golden.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "full.e1"}, copied)).To(Succeed())
 		Expect(copied.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, rejecting))
 
-		releaseMachine(m, 1, golden, hosts)
+		releaseMachine(m, hosts)
 		deleteVolume(vol)
 	})
 
@@ -106,7 +106,7 @@ var _ = Describe("a host without room", func() {
 		func() {
 			mu.Lock() // no host creates it before its uid is known
 			defer mu.Unlock()
-			m = liveMachine(ns.Name, "nofit", "small", vol, goldenOnly)
+			m = machineWith(ns.Name, "nofit", "small", vol, goldenOnly)
 			uid = string(m.UID)
 		}()
 
@@ -129,7 +129,7 @@ var _ = Describe("a host without room", func() {
 		}).Should(Succeed())
 		m = waitRunning(m, 2)
 
-		releaseMachine(m, 2, golden, hosts)
+		releaseMachine(m, hosts)
 		deleteVolume(vol)
 	})
 })
@@ -190,7 +190,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		DeferCleanup(l2.Stop)
 
 		m := createMachine(ns.Name, "crash", "small", goldenOnly)
-		DeferCleanup(func() { releaseMachine(m, 1, golden, hosts) })
+		DeferCleanup(func() { releaseMachine(m, hosts) })
 		Eventually(l1.Exited()).WithTimeout(recoveryTimeout).Should(BeClosed())
 		Expect(l1.Killed()).To(BeTrue(), "L1 crashed after its bind")
 		key := client.ObjectKey{Namespace: ns.Name, Name: "crash.e1"}
@@ -241,7 +241,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		Expect(central.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 		first := createMachine(ns.Name, "first", class.Name, goldenOnly)
-		DeferCleanup(func() { releaseMachine(first, 1, golden, hosts) })
+		DeferCleanup(func() { releaseMachine(first, hosts) })
 		on := waitRunning(first, 1).Status.Host
 		other := hosts[0]
 		if other.name == on {
@@ -256,7 +256,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		}).Should(Succeed(), "central knows that the cell is full")
 
 		second := createMachine(ns.Name, "second", class.Name, goldenOnly)
-		DeferCleanup(func() { releaseMachine(second, 1, golden, hosts) })
+		DeferCleanup(func() { releaseMachine(second, hosts) })
 		noRoom := func(g Gomega) *metav1.Condition {
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(second), got)).To(Succeed())
@@ -319,7 +319,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		var ms []*computev1alpha1.Machine
 		for _, name := range []string{"w1", "w2", "w3"} {
 			m := createMachine(ns.Name, name, "whole", goldenOnly)
-			DeferCleanup(func() { releaseMachine(m, 1, golden, hosts) })
+			DeferCleanup(func() { releaseMachine(m, hosts) })
 			ms = append(ms, m)
 		}
 		running := func(g Gomega) []string {

@@ -14,9 +14,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/teststorage"
 
@@ -27,8 +27,8 @@ import (
 // The live migration's downtime per phase (cell allocation and fencing
 // design §7 #49, plan B B7.4b.13 Step 5b), with the fake runtime: the guest
 // stops at the end of its transfer and runs again once the target's
-// runtime Promote returned. Between them: central's commit (the Machine's
-// epoch advanced), the assignment's propagation to the target's computelet
+// runtime Promote returned. Between them: the cell's commit (the epoch in its
+// record advanced), its propagation to the target's computelet
 // (its first network Promote), the network and storage Promotes, and the
 // resume (the runtime Promote). It is measured plain and with the broker
 // restarted during each attempt. Run it with ECTOBASE_CELL_MEASURE=1; the
@@ -60,10 +60,10 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 	type phases struct {
 		transfer, commit, propagation, network, storage, other, resume, downtime time.Duration
 	}
-	// measure migrates m live from epoch to epoch+1, recording the hosts'
-	// ERI calls and when central's Machine shows the new epoch; during
-	// calls disturb runs once the source's Migrate was sent.
-	measure := func(m *computev1alpha1.Machine, epoch int64, disturb func()) phases {
+	// measure drains the host of run n of m, which goes on live as run n+1 on the
+	// other one, recording the hosts' ERI calls and when the cell's record shows the
+	// new epoch; during calls disturb runs once the source's Migrate was sent.
+	measure := func(m *computev1alpha1.Machine, n int64, disturb func()) phases {
 		stop := recordCalls()
 		var (
 			mu       sync.Mutex
@@ -74,8 +74,8 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 		defer cancel()
 		go func() {
 			for pctx.Err() == nil {
-				got := &computev1alpha1.Machine{}
-				if central.Get(pctx, client.ObjectKeyFromObject(m), got) == nil && got.Status.Epoch > epoch {
+				got := &runtimev1alpha1.MachineInstance{}
+				if golden.Get(pctx, assignmentKey(m), got) == nil && got.Status.Execution != nil && got.Status.Execution.Epoch > runEpoch(n) {
 					mu.Lock()
 					commitAt = time.Now()
 					mu.Unlock()
@@ -86,7 +86,7 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 			}
 		}()
 		source := hostNamed(hosts, m.Status.Host)
-		annotateMigrate(m, epoch, map[string]string{computev1alpha1.AnnotationMigrateMode: string(computev1alpha1.MigrationModeLive)})
+		setDrain(source, true)
 		if disturb != nil {
 			Eventually(func() bool {
 				callsMu.Lock()
@@ -96,11 +96,9 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 			disturb()
 		}
 		Eventually(migrated).WithTimeout(migrationTimeout).Should(BeClosed())
-		waitMigrated(m, epoch+1)
+		target := waitRunning(m, n+1).Status.Host
 		calls := stop()
-		got := &computev1alpha1.Machine{}
-		Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-		target := got.Status.Host
+		undrain(source)
 
 		var migrateAt, doneAt, netStart, netEnd, volStart, volEnd, resumeStart, resumeEnd time.Time
 		succeeded := func(st *machinev1alpha1.MigrationStatus) bool {
@@ -183,7 +181,7 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 		report("downtime per phase, %s, n=%d (fake runtime; no VolumePlugin on the golden hosts, so no storage Promote on the host):", name, len(ps))
 		for _, line := range []string{
 			field("final transfer (source Migrate sent -> source success observed)", func(p phases) time.Duration { return p.transfer }),
-			field("central commit (source success observed -> Machine epoch advanced)", func(p phases) time.Duration { return p.commit }),
+			field("the cell's commit (source success observed -> its record's epoch advanced)", func(p phases) time.Duration { return p.commit }),
 			field("assignment propagation (epoch advanced -> target's first network Promote)", func(p phases) time.Duration { return p.propagation }),
 			field("network promote", func(p phases) time.Duration { return p.network }),
 			field("storage promote", func(p phases) time.Duration { return p.storage }),
@@ -197,15 +195,15 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 
 	It("measures each phase over repeated live migrations, plain and with the broker restarted during each", func() {
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(liveMachine(ns.Name, "dt", "small", vol, goldenOnly), 1)
-		releaseAtEnd(m, vol, golden, func() []*fakeHost { return hosts })
-		epoch := int64(1)
-		run := func(name string, n int, disturb func()) {
+		m := waitRunning(machineWith(ns.Name, "dt", "small", vol, goldenOnly), 1)
+		releaseAtEnd(m, vol, goldenHosts)
+		runs := int64(1)
+		run := func(name string, times int, disturb func()) {
 			var ps []phases
-			for range n {
-				ps = append(ps, measure(m, epoch, disturb))
-				epoch++
-				m = waitRunning(m, epoch)
+			for range times {
+				ps = append(ps, measure(m, runs, disturb))
+				runs++
+				m = waitRunning(m, runs)
 			}
 			summarize(name, ps)
 		}
@@ -214,7 +212,5 @@ var _ = Describe("the live migration's downtime measurement", Ordered, func() {
 			stopGoldenBroker()
 			startGoldenBroker()
 		})
-		releaseMachine(m, epoch, golden, hosts)
-		deleteVolume(vol)
 	})
 })

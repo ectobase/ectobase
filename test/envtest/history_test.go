@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -23,27 +24,36 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// history is when central's instances, grants and Fences were created and when
+// history is when one cluster's instances, grants and Fences were created and when
 // they went, by resourceVersion: one order over all kinds, as one etcd counts
 // it. So a spec can check afterwards what was there first, and that something
-// never was.
+// never was. Two clusters have no common order.
 type history struct {
+	c    client.Client
 	mu   sync.Mutex
 	seen map[string]span
 	err  error
 }
 
-// span is the resourceVersion an object was first created at, and the one it
-// was last deleted at, 0 while it is there.
-type span struct{ created, deleted int64 }
+// span is the resourceVersion an object was first created at, the one from which its
+// provider had let go of it, and the one it was last deleted at, 0 for what did not
+// happen yet. A grant that its provider let go of stays a moment for the bookkeeping.
+type span struct{ created, released, deleted int64 }
 
-// past is the history of the suite.
-var past = &history{seen: map[string]span{}}
+// past is the history of central, and pastInCell that of the golden cell.
+var past, pastInCell = &history{seen: map[string]span{}}, &history{seen: map[string]span{}}
 
 func entryOf(obj client.Object, key client.ObjectKey) string { return fmt.Sprintf("%T %s", obj, key) }
 
-// record follows central from now until the suite ends.
+// letGo reports whether obj, a grant, is deleted and its provider let go of it.
+func letGo(obj client.Object) bool {
+	return !obj.GetDeletionTimestamp().IsZero() &&
+		!controllerutil.ContainsFinalizer(obj, storagev1alpha1.FinalizerVolumeProvider) && !controllerutil.ContainsFinalizer(obj, runtimev1alpha1.FinalizerNetworkProvider)
+}
+
+// record follows the cluster of c from now until the suite ends.
 func (h *history) record(c client.WithWatch) {
+	h.c = c
 	ctx, cancel := context.WithCancel(context.Background())
 	var done sync.WaitGroup
 	for _, list := range []client.ObjectList{&runtimev1alpha1.MachineInstanceList{}, &runtimev1alpha1.NetworkAttachmentList{},
@@ -95,9 +105,16 @@ func (h *history) follow(ctx context.Context, c client.WithWatch, list client.Ob
 			if s.created == 0 {
 				s.created = at
 			}
-			s.deleted = 0
+			s.released, s.deleted = 0, 0
+		case watch.Modified:
+			if s.released == 0 && letGo(obj) {
+				s.released = at
+			}
 		case watch.Deleted:
 			s.deleted = at
+			if s.released == 0 {
+				s.released = at
+			}
 		}
 		if ev.Type != watch.Bookmark {
 			h.seen[entryOf(obj, client.ObjectKeyFromObject(obj))] = s
@@ -132,70 +149,70 @@ func (h *history) grantsOf(at client.ObjectKey) map[string]span {
 	return out
 }
 
-// expectReleased checks that the epoch from of m ended by its host's release:
-// it never had a Fence, its instance and its grants are gone, and every one of
-// the grants was gone before the epoch next first had a grant, so that no host
-// was ever to run next beside from. (A move makes the next instance earlier, to
-// hold a place.)
+// expectReleased checks that the assignment of m at epoch from ended by its cell's
+// release: it never had a Fence, and it let go of everything before the one at next had
+// anything. (A move makes an instance earlier, to hold a place.)
 func expectReleased(m *computev1alpha1.Machine, from, next int64) {
 	GinkgoHelper()
-	expectEndedBefore(m, from, next)
-	expectNoFence(m, from)
+	past.expectEndedBefore(m, from, next)
+	past.expectNoFence(m, from)
+}
+
+// expectRunReleased checks that run n of m, in the golden cell, ended by its host's
+// release: neither the cell nor central ever had a Fence of it, and it let go of
+// everything before the run after it had anything, so that no host was ever to run that
+// one beside it.
+func expectRunReleased(m *computev1alpha1.Machine, n int64) {
+	GinkgoHelper()
+	pastInCell.expectEndedBefore(m, runEpoch(n), runEpoch(n+1))
+	pastInCell.expectNoFence(m, runEpoch(n))
+	past.expectNoFence(m, 1)
 }
 
 // expectEndedBefore checks that the epoch from of m let go of everything before next had
 // anything, whether it was released or cut off.
-func expectEndedBefore(m *computev1alpha1.Machine, from, next int64) {
+func (h *history) expectEndedBefore(m *computev1alpha1.Machine, from, next int64) {
 	GinkgoHelper()
 	at := func(epoch int64) client.ObjectKey {
 		return client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, epoch)}
 	}
 	Eventually(func(g Gomega) {
 		var began int64
-		for _, s := range past.grantsOf(at(next)) {
+		for _, s := range h.grantsOf(at(next)) {
 			if began == 0 || s.created < began {
 				began = s.created
 			}
 		}
 		g.Expect(began).NotTo(BeZero(), "epoch %d never had a grant", next)
-		grants := past.grantsOf(at(from))
-		g.Expect(grants).To(HaveLen(len(m.Spec.Interfaces)+volumeGrants(m)), "the grants of epoch %d", from)
+		grants := h.grantsOf(at(from))
+		g.Expect(grants).To(HaveLen(len(m.Spec.Interfaces)+len(m.Spec.Volumes)), "the grants of epoch %d", from)
 		for name, s := range grants {
+			g.Expect(s.released).NotTo(BeZero(), "the provider still has %s", name)
+			g.Expect(s.released).To(BeNumerically("<", began), "the provider let go of %s only after epoch %d had a grant", name, next)
 			g.Expect(s.deleted).NotTo(BeZero(), "%s is still there", name)
-			g.Expect(s.deleted).To(BeNumerically("<", began), "%s went only after epoch %d had a grant", name, next)
 		}
-		g.Expect(past.of(g, &runtimev1alpha1.MachineInstance{}, at(from)).deleted).NotTo(BeZero(), "the instance of epoch %d is still there", from)
+		g.Expect(h.of(g, &runtimev1alpha1.MachineInstance{}, at(from)).deleted).NotTo(BeZero(), "the instance of epoch %d is still there", from)
 	}).Should(Succeed())
 }
 
-// expectNoFence checks that the epoch of m never had a Fence. The history may
-// not show the latest one yet, so central is read too.
-func expectNoFence(m *computev1alpha1.Machine, epoch int64) {
+// expectNoFence checks that the epoch of m never had a Fence.
+func (h *history) expectNoFence(m *computev1alpha1.Machine, epoch int64) {
 	GinkgoHelper()
 	at := client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, epoch)}
-	Expect(central.Get(context.Background(), at, &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "epoch %d is fenced", epoch)
-	Expect(past.of(Default, &runtimev1alpha1.Fence{}, at).created).To(BeZero(), "epoch %d was fenced", epoch)
+	// The history may not show the latest one yet, so the cluster is read too.
+	Expect(h.c.Get(context.Background(), at, &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "epoch %d is fenced", epoch)
+	Expect(h.of(Default, &runtimev1alpha1.Fence{}, at).created).To(BeZero(), "epoch %d was fenced", epoch)
 }
 
-// volumeGrants is how many volumes of m have a grant.
-func volumeGrants(m *computev1alpha1.Machine) int {
-	n := 0
-	for _, v := range m.Spec.Volumes {
-		if v.VolumeRef != nil {
-			n++
-		}
-	}
-	return n
-}
-
-// expectNothingFenced checks that nothing of m, whose epochs so far are those up
-// to epoch, was ever fenced, that neither backend was asked for a Fence, of vol,
+// expectNothingFenced checks that nothing of m, whose runs so far are those up to n in
+// the golden cell, was ever fenced, that neither backend was asked for a Fence, of vol,
 // m's volume, or of an interface of m, and that nobody is excluded from vol: a
 // planned move leaves nothing behind.
-func expectNothingFenced(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, epoch int64) {
+func expectNothingFenced(m *computev1alpha1.Machine, vol *storagev1alpha1.Volume, n int64) {
 	GinkgoHelper()
-	for e := int64(1); e <= epoch; e++ {
-		expectNoFence(m, e)
+	past.expectNoFence(m, 1)
+	for i := int64(1); i <= n; i++ {
+		pastInCell.expectNoFence(m, runEpoch(i))
 	}
 	Expect(network.Fenced()).NotTo(ContainElement(HaveField("Subject.MachineId", string(m.UID))), "the network backend was asked to fence the Machine")
 	Expect(storage.Backend.FencedUpTo(string(vol.UID))).To(BeZero(), "the backend was asked to fence the volume")

@@ -154,7 +154,7 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 	})
 	AfterAll(func() {
 		for _, m := range running {
-			releaseMachine(m, 1, golden, hosts)
+			releaseMachine(m, hosts)
 		}
 		for _, v := range volumes {
 			deleteVolume(v)
@@ -276,7 +276,7 @@ var _ = Describe("the readiness matrix", Ordered, func() {
 		}
 		undisturbed(Default)
 		for _, m := range fresh {
-			releaseMachine(m, 1, golden, hosts)
+			releaseMachine(m, hosts)
 		}
 	}
 

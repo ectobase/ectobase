@@ -674,7 +674,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 	It("turns SchedulingReady False while the cell scheduler is down, and guests run on (§8)", func() {
 		expectPlaceable()
 		m := createMachine(ns.Name, "steady", "small", goldenSel)
-		DeferCleanup(func() { releaseMachine(m, 1, golden, hosts) })
+		DeferCleanup(func() { releaseMachine(m, hosts) })
 		waitRunning(m, 1)
 
 		processesReported()
@@ -697,7 +697,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 
 		By("a new Machine: the cell takes no placement")
 		late := createMachine(ns.Name, "late", "small", goldenSel)
-		DeferCleanup(func() { releaseMachine(late, 1, golden, hosts) })
+		DeferCleanup(func() { releaseMachine(late, hosts) })
 		unschedulable("late")
 
 		By("starting the cell scheduler again")
@@ -711,7 +711,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 	It("turns RecoveryControllerReady False while the cell controller manager is down, and guests run on (§8)", func() {
 		expectPlaceable()
 		m := createMachine(ns.Name, "watched", "small", goldenSel)
-		DeferCleanup(func() { releaseMachine(m, 1, golden, hosts) })
+		DeferCleanup(func() { releaseMachine(m, hosts) })
 		waitRunning(m, 1)
 
 		processesReported()
@@ -826,7 +826,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Eventually(func(g Gomega) { migrationRequested(g, central) }).Should(Succeed())
 		moved := waitRunning(m, 2)
 		Expect(moved.Status.Host).NotTo(Equal(drained.name))
-		releaseMachine(m, 2, golden, hosts)
+		releaseMachine(m, hosts)
 	})
 })
 
