@@ -72,9 +72,6 @@ var twoNetworks = scenario("two-networks",
 			}
 		}
 
-		if err := says(); err != nil {
-			return w.unexpected(expected, err, 0, look)
-		}
 		grants, insts := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.MachineInstanceList{}
 		if err := w.central.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
 			return err
@@ -91,6 +88,9 @@ var twoNetworks = scenario("two-networks",
 			if i.Spec.MachineRef.Name == refused.Name && (i.Spec.CellRef != nil || i.Status.Host != "") {
 				return w.unexpected("the Machine "+refused.Name+" has no place", errors.New(line(&i)), 0, w.inCentral("get machineinstances -o yaml"))
 			}
+		}
+		if err := says(); err != nil {
+			return w.unexpected(expected, err, 0, look)
 		}
 		return nil
 	})
