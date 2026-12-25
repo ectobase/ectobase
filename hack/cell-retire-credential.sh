@@ -8,7 +8,7 @@
 #
 #   1. creates the RevokedHostCredential named after CERT's fingerprint
 #      ("sha256-" and the hex SHA-256 of its DER encoding), for the host its
-#      CN names, with CERT's expiry as spec.notAfter;
+#      CN names (system:hypervisor:<host>), with CERT's expiry as spec.notAfter;
 #   2. reads its resourceVersion R;
 #   3. polls every ready endpoint of the cell-apiserver Service until each
 #      answers /readyz/fence?revision=R with OK: each replica has applied the
@@ -41,6 +41,7 @@ timeout=${TIMEOUT:-300}
 
 fingerprint="sha256-$(openssl x509 -in "$cert" -outform der | sha256sum | cut -d' ' -f1)"
 host=$(openssl x509 -in "$cert" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= *//p')
+host=${host#system:hypervisor:}
 not_after=$(date -u -d "$(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)" +%Y-%m-%dT%H:%M:%SZ)
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 if [ -z "$host" ]; then
