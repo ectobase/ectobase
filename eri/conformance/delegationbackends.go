@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -197,6 +198,12 @@ func (s volumeDelegation) rows(t *testing.T) {
 			sub.serves(grantCall{id: unique("att"), epoch: delegatedEnd + 1, mode: active, host: healthy}, "on the first host after the Fence")
 		})
 
+		s.halfPromotedRow(t, func(t *testing.T) (*delegated, delegatedVolume) {
+			t.Helper()
+			sub := suite.subject(t)
+			return sub, volume
+		})
+
 		t.Run("Delegate, Publish and Fence of an unknown volume are NotFound", func(t *testing.T) {
 			v := s.named(unique("vol"))
 			verbs, d := v.verbs(s.client(t)), newDelegation(delegatedBase, delegatedEnd)
@@ -313,6 +320,111 @@ func (s volumeDelegation) rows(t *testing.T) {
 			assessSameNamed(t, sub, d.GetCellUid(), &corev1alpha1.HostTarget{Host: own.GetHost(), Addresses: own.GetAddresses()})
 			sub.serves(next, "on a host whose name other callers' hosts have too")
 		})
+	})
+}
+
+// halfPromotedRow checks the target of a prepared delegation whose Promote began and
+// did not finish: its client may write, though the delegation is not the active one.
+func (s volumeDelegation) halfPromotedRow(t *testing.T, subject func(t *testing.T) (*delegated, delegatedVolume)) {
+	t.Run("nobody writes beside a target of another cell whose promotion began", func(t *testing.T) {
+		f := s.f.Release
+		if f == nil || f.HoldPromotion == nil {
+			t.Skip("ReleaseFixture.HoldPromotion is not set")
+		}
+		first := func(a *corev1alpha1.Delegation) grantCall { return at(a, 12) }
+		central := func(*corev1alpha1.Delegation) grantCall {
+			return grantCall{id: unique("att"), epoch: preparedEnd + 1, mode: active}
+		}
+		for what, row := range map[string]struct {
+			// end ends the target, by its host's word or by a call of central.
+			end func(sub *delegated, b *corev1alpha1.Delegation, word func() error) error
+			// excluded: the target's client is cut off by it.
+			excluded bool
+			// next is who writes after it.
+			next func(a *corev1alpha1.Delegation) grantCall
+		}{
+			"until its host's word": {
+				end:  func(_ *delegated, _ *corev1alpha1.Delegation, word func() error) error { return word() },
+				next: first,
+			},
+			"until the release of its base grant cuts it off": {
+				end: func(sub *delegated, b *corev1alpha1.Delegation, _ func() error) error {
+					return sub.release(t.Context(), baseRelease(b))
+				},
+				excluded: true, next: first,
+			},
+			"until central's Fence at its base epoch cuts it off": {
+				end: func(sub *delegated, b *corev1alpha1.Delegation, _ func() error) error {
+					return sub.fence(t.Context(), fenceCall{upTo: b.GetBaseEpoch()})
+				},
+				excluded: true, next: central,
+			},
+		} {
+			t.Run(what, func(t *testing.T) {
+				sub, v := subject(t)
+				a := sub.give(newDelegation(delegatedBase, delegatedEnd))
+				sub.serves(at(a, 11), "of the first cell")
+				b := sub.give(beside(a, preparedBase, preparedEnd))
+				dst := receiving(b, preparedBase+1)
+				sub.serves(dst, "of the second cell, as a target")
+				binding := v.authorizeReq(dst)
+				var clients []string
+				if f.Connect != nil {
+					resp, err := s.client(t).AuthorizeHost(t.Context(), binding)
+					expectOK(t, err, "AuthorizeHost of the target")
+					clients = append(clients, f.Connect(t, binding, resp.GetCredential()))
+				}
+				sub.mustRelease(at(a, 11))
+
+				works := f.HoldPromotion(t, dst.id)
+				t.Cleanup(works)
+				if err := sub.promote(t.Context(), dst); err == nil {
+					t.Fatal("Promote is OK although it was held")
+				}
+				works()
+				for range 2 {
+					expectOK(t, sub.tryAcquire(first(a)), "Publish of the first cell's next holder")
+					expectRequired(t, sub.authorize(t.Context(), first(a)), "its AuthorizeHost beside a target whose promotion began")
+					sub.restart()
+				}
+
+				for range 2 { // the first answer may be lost
+					expectOK(t, row.end(sub, b, func() error {
+						st := releaseOf(binding, flushed, clients...)
+						st.NoClientLeft = f.ExcludesCredentials
+						_, err := s.client(t).Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: dst.id, VolumeId: v.id, Epoch: dst.epoch,
+							Delegation: dst.cell, Statements: []*corev1alpha1.SignedStatement{f.Sign(t, binding.GetCellUid(), st)}})
+						return err
+					}), "the end of the target")
+				}
+				if f.Connect != nil {
+					var want []string
+					if row.excluded {
+						want = clients
+					}
+					if got := f.Exclusions(t, v.id); !slices.Equal(got, want) {
+						t.Fatalf("the backend keeps %q excluded, want %q, the target's client", got, want)
+					}
+				}
+				if err := sub.promote(t.Context(), dst); err == nil {
+					t.Fatal("the target is promoted after its end")
+				}
+				if row.excluded {
+					// Its host may never come back to say anything.
+					raw := volumeruntimev1alpha1.NewVolumeRuntimeClient(connect(t, s.f.Dial, s.tm.call))
+					for range 2 {
+						_, err := raw.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: dst.id, VolumeId: v.id, Epoch: dst.epoch, Delegation: dst.cell})
+						expectOK(t, err, "Unpublish of the target that is cut off, without its host's word")
+					}
+					if f.Connect != nil {
+						if got := f.Exclusions(t, v.id); !slices.Equal(got, clients) {
+							t.Fatalf("after its cell's Unpublish the backend keeps %q excluded, want %q", got, clients)
+						}
+					}
+				}
+				sub.serves(row.next(a), "of the next holder")
+			})
+		}
 	})
 }
 

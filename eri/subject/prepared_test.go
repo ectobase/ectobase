@@ -186,3 +186,27 @@ func TestPreparedDelegations(t *testing.T) {
 		}
 	}
 }
+
+// TestEndedUnderAPreparedDelegation: a target of a prepared delegation is over with that
+// one, though its epoch lies above the watermark. A target whose delegation goes on is not,
+// nor is it for a caller that names no delegation.
+func TestEndedUnderAPreparedDelegation(t *testing.T) {
+	ref := &corev1alpha1.DelegationRef{AssignmentUid: "a2", CellUid: "c2"}
+	target := &volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Delegation: ref}
+	r := load(t, prepared())
+	if err := r.Acquire(&volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Mode: corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, Delegation: ref}); err != nil {
+		t.Fatal(err)
+	}
+	if r.Ended(target) {
+		t.Error("over while its delegation is prepared")
+	}
+	if _, err := r.Fence(&volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 21, Reason: "HostLost"}); err != nil {
+		t.Fatal(err)
+	}
+	if up := r.State().FencedUpTo; up >= 22 || !r.Ended(target) {
+		t.Errorf("not over after central's Fence at the base epoch, up to %d", up)
+	}
+	if r.Ended(&volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22}) {
+		t.Error("over for a caller without the delegation")
+	}
+}

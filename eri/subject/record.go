@@ -244,7 +244,9 @@ func (r *Record) PreviousWriter(epoch int64) *volumeruntimev1alpha1.PreviousWrit
 }
 
 // Ended reports whether req's attachment is released or fenced already, so
-// that its Release needs nobody's word.
+// that its Release needs nobody's word. Neither does a cell's of a target of its
+// prepared delegation that ended, whatever its epoch: it never could write, or the
+// backend cut it off before it stored that end (NeverWrote).
 func (r *Record) Ended(req ReleaseRequest) bool {
 	s := r.t.lookup(r.name)
 	if s == nil {
@@ -255,7 +257,7 @@ func (r *Record) Ended(req ReleaseRequest) bool {
 		epoch = h.epoch
 	}
 	_, released := s.releasedIDs[req.GetAttachmentId()]
-	return released || epoch <= s.fencedUpTo
+	return released || epoch <= s.fencedUpTo || r.ownOfEnded(r.prepared(), req)
 }
 
 // State is what the backend stores, in one write, before it answers OK. It is
@@ -697,7 +699,9 @@ func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation
 }
 
 // releasePrepared ends the prepared delegation, given with grant id, and releases
-// what is held under it: nobody could write there.
+// what is held under it: nobody could write there. A backend that raises a target's
+// credential before it stores the Promote has to see to one that it began to raise
+// itself, as with NeverWrote.
 func (r *Record) releasePrepared(id string) []string {
 	s := r.t.state(r.name)
 	s.prepared.Ended = true

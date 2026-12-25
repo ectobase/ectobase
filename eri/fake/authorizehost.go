@@ -116,6 +116,9 @@ func (f *VolumeRuntime) authorizeHost(req *volumeruntimev1alpha1.AuthorizeHostRe
 		if err := f.excludeFenced(req.GetVolumeId()); err != nil {
 			return nil, err
 		}
+		if err := f.raisedBeside(epochs.State(), req.GetVolumeId(), id); err != nil {
+			return nil, err
+		}
 	}
 	if newer {
 		if _, _, err := f.letGo(id, req.GetStatements(), true); err != nil {

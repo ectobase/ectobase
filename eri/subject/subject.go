@@ -147,7 +147,8 @@ type state struct {
 // left reports whether holder id, at h, may still write, or may have lost a
 // write nobody accepted yet: it is neither released nor fenced, and not cut off
 // without a doubt. The target of a prepared delegation that ended never could, and
-// its epoch may lie above the watermark.
+// its epoch may lie above the watermark. A backend that raises its credential before
+// it stores the Promote has to see to one that it began to raise itself (NeverWrote).
 func (s *state) left(id string, h holder) bool {
 	if p := s.prepared; h.mode == MigrationTarget && p != nil && p.Ended && isOf(p.BaseAttachmentID, id) {
 		return false

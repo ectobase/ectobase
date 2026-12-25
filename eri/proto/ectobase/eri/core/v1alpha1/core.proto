@@ -140,11 +140,18 @@ enum GrantMode {
 //   - Unpublish or Withdraw with ends_delegation of a prepared delegation ends that
 //     one alone and releases what is held under it. The watermark and the active
 //     delegation stay as they are. One of a range above every range on record,
-//     which the backend never heard of, is noted as ended;
+//     which the backend never heard of, is noted as ended. It is OK also if a
+//     Promote under it began and did not finish: the backend cuts off first what
+//     that target may write. RELEASE_REQUIRED says that the delegation is the
+//     active one, and has a holder;
 //   - a Fence of central's at or above its base_epoch ends it, together with the
 //     active one that lies below. So with the watermark at base_epoch, central
 //     decides who has the Machine: if the prepared delegation became active before,
-//     the answer is DELEGATED_RANGE_NOT_COVERED, and nothing changes.
+//     the answer is DELEGATED_RANGE_NOT_COVERED, and nothing changes. It cuts off
+//     a target whose Promote began too, though its epoch lies above.
+// While such a target is neither released nor cut off, nobody else gets write
+// access. Once it is cut off, its cell's Unpublish needs no statement.
+//
 // An ended one stays on record. A call under it is DELEGATION_ENDED, also of an
 // epoch above the watermark, and so is a Delegate of a range that does not start
 // above it.

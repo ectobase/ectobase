@@ -453,6 +453,9 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	if err := f.excludeFenced(volumeID, gone...); err != nil {
 		return nil, err
 	}
+	if err := f.excludeRaised(volumeID, rec.State()); err != nil {
+		return nil, err
+	}
 	if slices.Contains(gone, req.GetAttachmentId()) && req.GetEndsDelegation() == nil && !ended {
 		outcome, over, err := f.letGo(req.GetAttachmentId(), req.GetStatements(), !neverWrote)
 		if err != nil && !neverWrote {
@@ -584,7 +587,7 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 	}
 	covered := func(id string) bool {
 		vol, epoch, ok := f.live(id)
-		return ok && vol == req.GetVolumeId() && epoch <= req.GetUpToEpoch()
+		return ok && vol == req.GetVolumeId() && (epoch <= req.GetUpToEpoch() || f.raisedUnder(rec.State(), id))
 	}
 	missing, ends := "", map[string]bool{}
 	for id, auth := range f.authorizations {
@@ -624,33 +627,73 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 	return &volumeruntimev1alpha1.FenceResponse{}, f.excludeFenced(req.GetVolumeId())
 }
 
+// raisedUnder reports whether id is a target that a Promote began to give the right to
+// write, of the prepared delegation in st, which has ended: the epochs do not say that
+// it is over, as it may lie above the watermark.
+func (f *VolumeRuntime) raisedUnder(st *subject.SubjectState, id string) bool {
+	return f.raising[id] && st != nil && st.Prepared != nil && st.Prepared.Ended && strings.HasPrefix(id, st.Prepared.BaseAttachmentID+".")
+}
+
+// raisedBeside refuses that attachment id of a volume in state st gets the right to
+// write beside a target that a Promote began to give it, and did not finish with. A
+// Promote meets none: the record has one target at a time.
+func (f *VolumeRuntime) raisedBeside(st *subject.SubjectState, volumeID, id string) error {
+	for _, other := range slices.Sorted(maps.Keys(f.raising)) {
+		vol, epoch, ok := f.live(other)
+		if other != id && ok && vol == volumeID && !f.excluded[other] && st.Holders[other].Mode == subject.MigrationTarget {
+			return eristatus.ReleaseRequired("migration target %s of volume %s at epoch %d may write, and is neither released nor fenced", other, volumeID, epoch)
+		}
+	}
+	return nil
+}
+
+// excludeRaised cuts off the targets of raisedUnder.
+func (f *VolumeRuntime) excludeRaised(volumeID string, st *subject.SubjectState) error {
+	for id := range f.publications {
+		if vol, _, _ := f.live(id); vol == volumeID && !f.excluded[id] && f.raisedUnder(st, id) {
+			if err := f.excludeOne(volumeID, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // excludeFenced finishes the Fences of a volume whose watermark is on record: of
 // the attachments ids, or of all. While one cannot be finished nobody gets
 // write access: Unavailable.
 func (f *VolumeRuntime) excludeFenced(volumeID string, ids ...string) error {
-	upTo := f.records.state(volumeID).FencedUpTo
+	st := f.records.state(volumeID)
 	for id := range f.publications {
 		vol, epoch, _ := f.live(id)
-		if vol != volumeID || epoch > upTo || f.excluded[id] || len(ids) > 0 && !slices.Contains(ids, id) {
+		if vol != volumeID || epoch > st.FencedUpTo || f.excluded[id] || len(ids) > 0 && !slices.Contains(ids, id) {
 			continue
 		}
-		if auth := f.authorizations[id]; auth != nil && f.generations.isEnded(auth.binding.GetHost().GetGeneration()) {
-			if err := f.generations.block(auth.binding.GetHost().GetGeneration(), id); err != nil {
-				return err
-			}
-			if b := f.binding(id); f.roots != nil && b != nil {
-				f.fencedOn[id] = b
-			}
-			f.excluded[id] = true
-			delete(f.wanting, id)
-			continue
+		if err := f.excludeOne(volumeID, id); err != nil {
+			return err
 		}
-		if f.heldExclusions[volumeID] || f.wanting[id] {
-			return status.Errorf(codes.Unavailable, "volume %s is fenced up to epoch %d, but attachment %s is not excluded yet", volumeID, upTo, id)
-		}
-		f.exclude(id)
-		f.excluded[id] = true
 	}
+	return f.excludeRaised(volumeID, &st)
+}
+
+// excludeOne cuts off the clients of attachment id, which is over.
+func (f *VolumeRuntime) excludeOne(volumeID, id string) error {
+	if auth := f.authorizations[id]; auth != nil && f.generations.isEnded(auth.binding.GetHost().GetGeneration()) {
+		if err := f.generations.block(auth.binding.GetHost().GetGeneration(), id); err != nil {
+			return err
+		}
+		if b := f.binding(id); f.roots != nil && b != nil {
+			f.fencedOn[id] = b
+		}
+		f.excluded[id] = true
+		delete(f.wanting, id)
+		return nil
+	}
+	if f.heldExclusions[volumeID] || f.wanting[id] {
+		return status.Errorf(codes.Unavailable, "attachment %s of volume %s is over, but not excluded yet", id, volumeID)
+	}
+	f.exclude(id)
+	f.excluded[id] = true
 	return nil
 }
 
