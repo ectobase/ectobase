@@ -17,11 +17,17 @@
 (*  5. with that ticket a question to every OSD of the map: no connection  *)
 (*     of the user, by its name. An OSD keeps the last few secrets,        *)
 (*     without gaps. One that takes the new ticket has none up to N;       *)
-(*  6. the obligation goes, and the entry with the last one.               *)
+(*  6. the user goes, if the Fence kept it for its host;                   *)
+(*  7. the obligation goes, and the entry with the last one. The pass may  *)
+(*     die before this: the obligation leads the next one to the user.     *)
 (*                                                                         *)
 (* If the highest number is below N, the numbers began anew (an operator   *)
 (* threw all secrets away): N is read again. Secrets are told apart here   *)
 (* by a serial that goes on; the provider sees only the numbers.           *)
+(*                                                                         *)
+(* A kept user can log in at any time and gets tickets of now, without the *)
+(* right to write. Its connections look like the old ones in step 5, so    *)
+(* they keep the entry. One that it opens later does no harm.              *)
 (*                                                                         *)
 (* A monitor that lags still gives tickets to a user that is over, but     *)
 (* only with secrets that it knew before: none is above N.                 *)
@@ -51,8 +57,8 @@ VARIABLES
     \* the monitors
     hi,         \* they have the secrets {hi - 1, hi}, and seal tickets with either
     base,       \* the number of secret s is s - base
-    user,       \* per attachment: "none" | "rw" | "over" (deleted, or only ExcludedCaps)
-    last,       \* the highest secret there was as the user ended
+    user,       \* per attachment: "none" | "rw" | "kept" (only ExcludedCaps) | "gone" (deleted)
+    last,       \* the highest secret there was as the user lost its rights
     key,        \* the highest secret there was as the provider's user got its present key
     listed,     \* the entry is on the blocklist
     map,        \* the OSDs in the map
@@ -63,7 +69,8 @@ VARIABLES
     pend,       \* an answer with secrets on its way to it, likewise; 0: none
     stray,      \* one of a session that is over, likewise: thrown away as it arrives
     conn,       \* per OSD and attachment, a connection with the right to write:
-                \* "none" | "half" (the ticket is checked, no address stated) | "open"
+                \* "none" | "half" (the ticket is checked, no address stated) | "open";
+                \* or one without it, of a kept user: "idle"
     \* the provider's record
     rec,        \* the obligation: "none" | "owed" | "in" (the entry was seen) | "gone"
     n,          \* N; 0: not read yet
@@ -128,12 +135,18 @@ Purge(o) ==
 Grant(a) == user[a] = "none" /\ user' = [user EXCEPT ![a] = "rw"] /\ UNCHANGED <<hi, base, last, key, listed, place, osd, prov, loc>>
 \* The tickets that its client may have, by the secret that seals them. Any monitor gives one, also
 \* one that lags, and that so does not know of the user's end: it may have all there ever were.
+Over(a) == user[a] \in {"kept", "gone"}
 Tickets(a) == 1..(IF user[a] = "none" THEN 0 ELSE IF user[a] = "rw" THEN hi ELSE last[a])
 \* An OSD looks at the ticket's seal, and at nothing else.
 Connect(o, a) ==
     /\ o \in alive /\ conn[o][a] = "none" /\ sec[o] # 0
     /\ Tickets(a) \cap {sec[o] - 1, sec[o]} # {}
     /\ conn' = [conn EXCEPT ![o][a] = "half"]
+    /\ UNCHANGED <<mons, place, sec, pend, stray, prov, loc>>
+\* A kept user logs in anew, and its tickets outlive it. No right comes with them.
+Idler(o, a) ==
+    /\ o \in alive /\ conn[o][a] = "none" /\ sec[o] # 0 /\ Over(a)
+    /\ conn' = [conn EXCEPT ![o][a] = "idle"]
     /\ UNCHANGED <<mons, place, sec, pend, stray, prov, loc>>
 State(o, a) ==
     /\ conn[o][a] = "half" /\ conn' = [conn EXCEPT ![o][a] = "open"]
@@ -156,7 +169,7 @@ Answer(a) ==
     /\ rec[a] = "in" /\ ~relied[a] /\ relied' = [relied EXCEPT ![a] = TRUE]
     /\ UNCHANGED <<mons, place, osd, rec, n, loc>>
 EndUser(a) ==
-    /\ rec[a] = "in" /\ user[a] = "rw" /\ user' = [user EXCEPT ![a] = "over"]
+    /\ rec[a] = "in" /\ user[a] = "rw" /\ (\E u \in {"kept", "gone"} : user' = [user EXCEPT ![a] = u])
     /\ last' = [last EXCEPT ![a] = hi] /\ UNCHANGED <<hi, base, key, listed, place, osd, prov, loc>>
 
 Do(p, l) == loc' = [loc EXCEPT ![p] = l]
@@ -164,7 +177,7 @@ At(p, s) == loc[p].s = s
 \* Step 2: one answer of the leading monitor has the users and the secrets.
 ReadN(p, a) ==
     /\ At(p, "idle") /\ rec[a] = "in" /\ (n[a] = 0 \/ (hi - base < n[a] /\ ~Mut("nKept")))
-    /\ user[a] = "over" \/ Mut("nBeforeTheUsersEnd")
+    /\ Over(a) \/ Mut("nBeforeTheUsersEnd")
     /\ Do(p, [Idle EXCEPT !.s = "n", !.a = a, !.v = hi - base])
     /\ UNCHANGED <<mons, place, osd, prov>>
 WriteN(p) ==
@@ -205,9 +218,15 @@ Look(p, o) ==
        \/ Answers(o) /\ Takes(o, loc[p].v) /\ (~Sees(o, loc[p].a) \/ Mut("connectionsStay"))
     /\ Do(p, [loc[p] EXCEPT !.todo = @ \ {o}])
     /\ UNCHANGED <<mons, place, osd, prov>>
-\* Step 6. The entry goes only with the last obligation, and Owe waits for that.
+\* Step 6.
+EndKept(p) ==
+    /\ At(p, "look") /\ loc[p].todo = {} /\ user[loc[p].a] = "kept"
+    /\ user' = [user EXCEPT ![loc[p].a] = "gone"]
+    /\ UNCHANGED <<hi, base, last, key, listed, place, osd, prov, loc>>
+\* Step 7. The entry goes only with the last obligation, and Owe waits for that.
 Release(p) ==
     /\ At(p, "look") /\ loc[p].todo = {} /\ Do(p, Idle)
+    /\ user[loc[p].a] # "kept" \/ Mut("userLast")
     /\ LET a == loc[p].a
            left == [b \in Atts |-> IF b = a \/ (Mut("oneForAll") /\ Owed(b)) THEN "gone" ELSE rec[b]] IN
        /\ rec[a] = "in" /\ rec' = left
@@ -217,10 +236,10 @@ Release(p) ==
 Drop(p) == ~At(p, "idle") /\ Do(p, Idle) /\ UNCHANGED <<mons, place, osd, prov>>
 
 Ceph == Rotate \/ Anew \/ \E o \in Osds : Ask(o) \/ Deliver(o) \/ Switch(o) \/ Stray(o) \/ MarkDown(o) \/ MarkUp(o) \/ Stop(o) \/ Start(o) \/ Purge(o)
-Client == \E a \in Atts : Grant(a) \/ \E o \in Osds : Connect(o, a) \/ State(o, a) \/ Close(o, a)
+Client == \E a \in Atts : Grant(a) \/ \E o \in Osds : Connect(o, a) \/ Idler(o, a) \/ State(o, a) \/ Close(o, a)
 FenceIt == Add \/ \E a \in Atts : Owe(a) \/ Seen(a) \/ Answer(a) \/ EndUser(a)
 Pass(p) ==
-    \/ WriteN(p) \/ NewKey(p) \/ Release(p) \/ \E s \in 1..Max : Login(p, s)
+    \/ WriteN(p) \/ NewKey(p) \/ EndKept(p) \/ Release(p) \/ \E s \in 1..Max : Login(p, s)
     \/ \E a \in Atts : ReadN(p, a) \/ Begin(p, a)
     \/ \E o \in Osds : Look(p, o)
 Next == Ceph \/ Client \/ FenceIt \/ \E p \in Procs : Pass(p) \/ Drop(p)
@@ -233,15 +252,18 @@ CanWrite(a) == ~listed /\ \E o \in up \cap alive : conn[o][a] = "open"
 NoLateWrite == \A a \in Atts : relied[a] => ~CanWrite(a)
 \* An obligation goes only once nobody can ever come back with the old rights.
 GoneIsGone == \A a \in Atts : rec[a] = "gone" =>
-    /\ user[a] = "over"
-    /\ \A o \in map : /\ conn[o][a] = "none"
+    /\ Over(a)
+    /\ \A o \in map : /\ conn[o][a] \in {"none", "idle"}
                       /\ Tickets(a) \cap {sec[o] - 1, sec[o], pend[o] - 1, pend[o], hi - 1, hi} = {}
+\* A kept user does not outlive its obligation: nobody would delete it any more.
+NoUserLeft == \A a \in Atts : rec[a] = "gone" => user[a] = "gone"
 \* While one is owed, the entry that was seen stays.
 OwedIsListed == \A a \in Atts : rec[a] = "in" => listed
 \* What step 5 rests on: an OSD that takes a ticket of now has none of the old secrets.
-TakenIsFresh == \A a \in Atts, o \in Osds : user[a] = "over" /\ Dead(a) /\ (Takes(o, hi - 1) \/ Takes(o, hi)) => Tickets(a) \cap {sec[o] - 1, sec[o]} = {}
+TakenIsFresh == \A a \in Atts, o \in Osds : Over(a) /\ Dead(a) /\ (Takes(o, hi - 1) \/ Takes(o, hi)) => Tickets(a) \cap {sec[o] - 1, sec[o]} = {}
 \* To be violated: the rule does end an entry, also beside a connection of another's.
 NeverGoes == ~(\E a \in Atts : rec[a] = "gone" /\ relied[a])
+NeverIdle == ~(\E a \in Atts : rec[a] = "gone" /\ relied[a] /\ \E o \in up : conn[o][a] = "idle")
 NeverGoesBeside == ~(\E a, b \in Atts : a # b /\ rec[a] = "gone" /\ user[b] = "rw" /\ \E o \in map : conn[o][b] = "open")
 
 ----------------------------------------------------------------------------

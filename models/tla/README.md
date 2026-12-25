@@ -22,7 +22,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `CellLive.tla` | the live move of a delegated Machine inside its cell: the cell's record and its range, the backend's record, calls that arrive late, the loss of either host and the end of the loan at any step | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `Handover.tla` | who is responsible for a VM that moves live between two cells: the loan prepared beside the old one, the change of hands with the promotion of the first disk, and central as the tiebreaker | plan `2026-12-24-ectobase-sim-scenarios.md`, section 10 |
 | `ReleaseRecord.tla` | a volume backend's record against every way to write access, under any caller: a rebind, a superseded holder, a target's Promote, the end of a delegation's range | M5 plan 10.20; contracts 13.12 |
-| `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
+| `TicketRule.tla` | the end of an entry on Ceph's blocklist without anybody's word: tickets that seal old rights, open and half-open connections, OSDs that are silent, down, late or purged, monitors that lag, the user that a Fence keeps for its host, and a provider that dies between any two steps | docs/specs/2026-12-24-ectobase-client-fencing-study.md, the ticket rule |
 | `ByBinding.tla` | one volume at its provider: each binding has an address of its own, and is over once its host let go of it, or once its entry was made and read back. | M5 plan 10.22, contracts 13.17 |
 
 ## Running
@@ -145,13 +145,14 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseRecord` | full | three epochs, two binding revisions: every call of a backend in any order | not run in full: 503,664,494 distinct states without a violation, stopped by a full disk | 39,328,467 were left in the queue | 3 h 2 min |
 | `ReleaseRecordSmall` | quick | the same with two epochs | pass | 552,905 | 3 s |
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
-| `TicketRuleOne` | quick | one attachment, one OSD, two processes of the provider: every fault at any step | pass | 37,514 | 1 s (4 workers) |
-| `TicketRuleShared` | quick | two attachments that state one address, one process | pass | 694,248 | 7 s (4 workers) |
-| `TicketRuleLive` | quick | two OSDs: once the client has let go and every OSD answers, the entry goes; liveness | pass | 899,722 | 1 min 10 s (4 workers) |
-| `TicketRuleRestart` | quick | one OSD, and the numbers of the secrets begin anew once; safety and liveness | pass | 751,450 | about 1 min (4 workers) |
-| `TicketRuleReach` | quick | the rule does end an entry | fails `NeverGoes` as expected | 733,442 (to the violation) | 6 s (4 workers) |
-| `TicketRuleReachBeside` | quick | also while another attachment with the same address has a connection | fails `NeverGoesBeside` as expected | 444,636 (to the violation) | 4 s (4 workers) |
-| `TicketRule` | full | one attachment, two OSDs, two processes | pass | 6,082,814 | 1 min 04 s (4 workers) |
+| `TicketRuleOne` | quick | one attachment, one OSD, two processes of the provider: every fault at any step | pass | 94,314 | 5 s (2 workers) |
+| `TicketRuleShared` | quick | two attachments that state one address, one process | pass | 4,135,804 | 1 min 19 s (2 workers) |
+| `TicketRuleLive` | quick | two OSDs: once the client has let go and every OSD answers, the entry goes; liveness | pass | 2,751,250 | 9 min 20 s (2 workers, a busy machine) |
+| `TicketRuleRestart` | quick | one OSD, and the numbers of the secrets begin anew once; safety and liveness | pass | 1,926,062 | 7 min 10 s (2 workers, a busy machine) |
+| `TicketRuleReach` | quick | the rule does end an entry | fails `NeverGoes` as expected | 2,227,134 (to the violation) | 42 s (2 workers) |
+| `TicketRuleReachBeside` | quick | also while another attachment with the same address has a connection | fails `NeverGoesBeside` as expected | 2,284,992 (to the violation) | 43 s (2 workers) |
+| `TicketRuleReachIdle` | quick | also while a client of the kept user has logged in anew and is connected, without the right to write | fails `NeverIdle` as expected | 2,404,257 (to the violation) | 1 min 00 s (2 workers) |
+| `TicketRule` | full | one attachment, two OSDs, two processes | pass | 19,742,738 | 10 min 00 s (2 workers, a busy machine) |
 | `ByBinding` | quick | two bindings of one volume, two hosts that restart once each: every call from anybody, late or again, for an earlier boot too; the plugin's record may go with a restart; two volumes' attachments may have one address; safety | pass | 709,247 | 8 s (4 workers) |
 | `ByBindingEpochs` | full | the same with three bindings, each of an epoch of its own | pass | 50,421,170 | 10 min (4 workers) |
 | `ByBindingAgain` | full | the same with three bindings of two epochs, one of them bound again | pass | 11,786,337 | 1 min 27 s (4 workers) |
@@ -313,6 +314,7 @@ name the property; the table names the one the configuration checks.
 | `downLeftOut`: an OSD that is marked down is not asked | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
 | `silenceIsConsent`: one that does not answer counts as done | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
 | `oneForAll`: what is shown for one obligation ends all of the entry | T1 | `TicketRuleSharedHarm` | `NoLateWrite` fails |
+| `userLast`: the obligation goes before the user that the Fence kept | T5 | `TicketRuleOne` | `NoUserLeft` fails |
 | `purgedAsked`: an OSD that was purged is still waited for | - | `TicketRuleLive` | `Goes` fails |
 | `nKept`: N stays although the numbers began anew | - | `TicketRuleRestart` | `NotOfBefore` fails |
 | `beforeReadBack`: a binding is over once its entry is on record | R8 | `ByBinding` | `OneWriter` fails |
@@ -825,7 +827,8 @@ one open. The head of the model has the steps. Nothing in it is a time.
 | Property | Meaning |
 |---|---|
 | `NoLateWrite` | once a Fence was answered, the old holder never writes again, whatever goes afterwards |
-| `GoneIsGone` | an obligation goes only if no OSD of the map has a connection of the user, and no ticket of it opens one |
+| `GoneIsGone` | an obligation goes only if no OSD of the map has a connection of the user with the right to write, and no ticket of it opens one |
+| `NoUserLeft` | an obligation goes only after the user that the Fence kept |
 | `OwedIsListed` | the entry stays while anybody owes it, also for another attachment with the same address |
 | `TakenIsFresh` | an OSD that takes a ticket of now has no secret that seals an old one |
 | `Goes` (liveness) | the entry goes by itself, once the client has let go for good and every OSD of the map answers |
@@ -856,6 +859,11 @@ an old ticket; an OSD that is cut off too takes it, and has no connection; the e
 the client opens a connection with its own old ticket. A monitor that knows a key of after step 3
 has seen step 3. A pass that finds the key replaced begins anew, and a key is lost with its process. A new user for
 each pass says the same: a monitor of before does not know the user.
+
+**T5. The kept user goes before its obligation.** The obligation is all that leads a later pass to the user. If it went
+first and the process died, the user would stay for good (`userLast`). A kept user can log in anew at any time and
+gets tickets of now, without the right to write. A connection of it at the time of the question keeps the entry, as the
+name is the same. One that it opens later does no harm (`TicketRuleReachIdle`).
 
 ### Lost serialized on the Lease (`HostLost.tla`)
 
@@ -1642,17 +1650,19 @@ computelet; `ColdStart` central's recovery.
 
 ### TicketRule.tla
 
-Not built yet: the right column is the plan.
+`blockend.go` of Ceph's provider, on a branch and not released yet.
 
 | Model action | Ceph's provider |
 |---|---|
-| `Owe`, `Add`, `Seen`, `Answer`, `EndUser` | the Fence as it is (`entries.go`, `cut`) |
-| `ReadN`, `WriteN` | one `auth dump-keys`: the user is gone or has only `ExcludedCaps`, and the highest secret of the OSDs' tickets; onto the obligation |
+| `Owe`, `Add`, `Seen`, `Answer`, `EndUser` | the Fence as it is (`entries.go`, `cut`). "kept" is a user with only `ExcludedCaps` |
+| `Idler` | a host of the kept user that logs in to hear that it is excluded |
+| `ReadN`, `WriteN` | one `auth dump-keys`: the user is gone or has only `ExcludedCaps`, and the highest secret of the OSDs' tickets; onto the obligation (`noteSecrets`) |
 | `Begin` | another `auth dump-keys`: every secret is N + 2 or above; if all are below N, `ReadN` again |
 | `NewKey`, `Login` | a new user for each pass, its key in memory only, and a new connection to the cluster with it. To a monitor of before, an unknown user is what an unknown key is |
 | `Look` | over that connection, `messenger dump client` to every OSD of the map: no connection of the user, in any of its lists. No answer, or a refusal, ends the pass |
-| `Release` | the release of the obligation, and the end of the entry with the last one (`finishRelease`) |
-| `Drop` | the process dies, or the audit gives the pass up |
+| `EndKept` | `auth rm` of the attachment's users |
+| `Release` | the release of the obligation, and the end of the entry with the last one (`releaseProven`) |
+| `Drop` | the process dies, or gives the pass up |
 
 ### PlannedMove.tla
 
