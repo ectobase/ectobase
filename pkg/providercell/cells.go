@@ -21,7 +21,6 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -146,7 +145,9 @@ func (c *Cells) observe(all []computev1alpha1.ComputeCell) {
 	var cells []Cell
 	for i := range all {
 		cc := &all[i]
-		if retiredAndEmpty(cc) || cc.Spec.Revoked {
+		// While something names a Retired cell the provider has to stay: the cell's grants
+		// end only once it has answered for them.
+		if computev1alpha1.RetiredAndEmpty(cc) || cc.Spec.Revoked {
 			continue
 		}
 		known, before := c.known[cc.UID]
@@ -169,12 +170,6 @@ func (c *Cells) observe(all []computev1alpha1.ComputeCell) {
 		cells = append(cells, cell)
 	}
 	c.set(cells)
-}
-
-// retiredAndEmpty reports whether nothing names cc any more. Until then the provider has
-// to stay: the cell's grants end only once it has answered for them.
-func retiredAndEmpty(cc *computev1alpha1.ComputeCell) bool {
-	return cc.Spec.Lifecycle == computev1alpha1.CellRetired && meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionRetired)
 }
 
 // set makes cells the known ones, but for those with a CA or host ranges of another:

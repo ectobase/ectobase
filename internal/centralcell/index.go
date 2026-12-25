@@ -115,7 +115,9 @@ func (x *Index) classify(name, user string) (Scope, error) {
 		return Scope{}, ErrPrincipalMismatch
 	case cell.Spec.Revoked:
 		return Scope{}, ErrRevoked
-	case retiredAndEmpty(cell):
+	case computev1alpha1.RetiredAndEmpty(cell):
+		// Its principal is denied. One that is not empty yet keeps the Draining
+		// scope, to clean up.
 		return Scope{}, ErrRetired
 	}
 	return Scope{Cell: name, CellUID: cell.UID, Hosts: cell.Status.Hosts, Registered: cell.Status.Registration != nil}, nil

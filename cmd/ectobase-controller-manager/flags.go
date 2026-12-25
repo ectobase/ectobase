@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -34,6 +35,7 @@ type config struct {
 	migrationTimeout        time.Duration
 	drainConcurrency        int
 	maxClockSkew            time.Duration
+	providerCAs             []string
 	zap                     zap.Options
 }
 
@@ -68,6 +70,15 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 	fs.DurationVar(&c.migrationTimeout, "migration-timeout", lifecycle.DefaultMigrationTimeout, "How long a live migration may take before it rolls back.")
 	fs.IntVar(&c.drainConcurrency, "drain-concurrency", lifecycle.DefaultDrainConcurrency, "How many Machines of one cell leave a draining host at once; the draining hosts of a cell share it.")
 	fs.DurationVar(&c.maxClockSkew, "max-clock-skew", cellauthority.DefaultMaxClockSkew, "The clock skew assumed between any two clocks of a cell and central; checked, with --cell-lease-duration-max and --cell-grace, against the timing of cells' execution authority at startup.")
+	fs.Func("provider-cas", "Names of the providers' CAs, separated by commas: every cell lets in the providers of these. NAME is the tls.crt of the Secret ectobase-provider-ca-NAME in "+runtimev1alpha1.ProviderNamespace+".", func(s string) error {
+		c.providerCAs = nil
+		for _, name := range strings.Split(s, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				c.providerCAs = append(c.providerCAs, name)
+			}
+		}
+		return nil
+	})
 	c.zap.BindFlags(fs)
 	return fs, func() (*config, error) {
 		switch {
@@ -102,4 +113,4 @@ func newFlagSet() (*flag.FlagSet, func() (*config, error)) {
 }
 
 // usage is the command line, as printed when it does not parse.
-const usage = "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--cell-grace=5m] [--provider-lease-namespace=NS] [--cell-health-deadline=100s] [--cell-lease-duration-max=2m] [--advance-backoff=10s] [--max-advance-backoff=5m] [--migration-prepare-timeout=5m] [--migration-timeout=30m] [--drain-concurrency=1] [--max-clock-skew=2s]"
+const usage = "usage: ectobase-controller-manager [--leader-elect=false] [--leader-election-namespace=NS] [--cell-grace=5m] [--provider-lease-namespace=NS] [--cell-health-deadline=100s] [--cell-lease-duration-max=2m] [--advance-backoff=10s] [--max-advance-backoff=5m] [--migration-prepare-timeout=5m] [--migration-timeout=30m] [--drain-concurrency=1] [--max-clock-skew=2s] [--provider-cas=NAME,...]"

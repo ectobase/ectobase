@@ -74,12 +74,17 @@ func grants(rule map[string]any, resource, verb string) bool {
 }
 
 // No core component reads Secrets, but a cell's broker the one of its join
-// (TestCellBroker): no other role of the chart grants any access to them.
+// (TestCellBroker), and central's controller manager the providers' CAs, by
+// name: no other role of the chart grants any access to them.
 func TestNoRoleGrantsSecrets(t *testing.T) {
 	for render, objs := range renders(t) {
 		for role, rs := range rules(t, objs) {
 			for _, r := range rs {
 				if role == "Role "+charttest.Release+"-broker" && r["resourceNames"] != nil {
+					continue
+				}
+				if role == "Role "+charttest.Release+"-provider-ca" && slices.Equal(strs(r["verbs"]), []string{"get"}) &&
+					slices.Equal(strs(r["resources"]), []string{"secrets"}) && slices.Equal(strs(r["resourceNames"]), []string{"ectobase-provider-ca-a"}) {
 					continue
 				}
 				for _, verb := range []string{"get", "list", "watch", "create", "update", "patch", "delete"} {

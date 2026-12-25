@@ -11,7 +11,9 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,6 +27,7 @@ import (
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/controllers/scheduler"
 	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
+	"github.com/ectobase/ectobase/internal/trust"
 )
 
 // Options are what Assemble runs the controllers with. A zero field means
@@ -36,6 +39,9 @@ type Options struct {
 	// CellGrace, CellHealthDeadline and CellLeaseDurationMax are when
 	// central takes a cell for Lost or for silent (cell.Reconciler).
 	CellGrace, CellHealthDeadline, CellLeaseDurationMax time.Duration
+
+	// ProviderCAs are the names of the providers' CAs (cell.Reconciler).
+	ProviderCAs []string
 
 	// AssessmentDeadline is how long a provider's assessments may stand
 	// still (cellproviders.LivenessReconciler). The binary has no flag for
@@ -59,13 +65,15 @@ func (o Options) providerLeaseNamespace() string {
 
 // CacheOptions limit the manager's cache to the objects the controllers
 // read, for a manager that Assemble is called with: the providers' Leases,
-// and of the cells their heartbeat Leases and RBAC objects (cell.Objects).
-// Central's RBAC allows no more.
+// and of the cells their heartbeat Leases, RBAC objects (cell.Objects) and trust
+// bundle. Central's RBAC allows no more.
 func CacheOptions(o Options) cache.Options {
 	return cache.Options{ByObject: map[client.Object]cache.ByObject{
 		&coordinationv1.Lease{}: {Namespaces: map[string]cache.Config{o.providerLeaseNamespace(): {}, computev1alpha1.CellNamespace: {}}},
-		&rbacv1.Role{}:          {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
-		&rbacv1.RoleBinding{}:   {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
+		&corev1.ConfigMap{}: {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {
+			FieldSelector: fields.OneTermEqualSelector("metadata.name", trust.CentralConfigMap)}}},
+		&rbacv1.Role{}:        {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
+		&rbacv1.RoleBinding{}: {Namespaces: map[string]cache.Config{computev1alpha1.CellNamespace: {}}},
 	}}
 }
 
@@ -97,6 +105,7 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 			CellGrace:        o.CellGrace,
 			HealthDeadline:   o.CellHealthDeadline,
 			LeaseDurationMax: o.CellLeaseDurationMax,
+			ProviderCAs:      o.ProviderCAs,
 		}).SetupWithManager},
 		{"approver of the cells' certificates", (&celljoin.Approver{Client: c, APIReader: mgr.GetAPIReader()}).SetupWithManager},
 		// The providers each cell's broker discovers (design §4.26).

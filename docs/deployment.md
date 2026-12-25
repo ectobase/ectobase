@@ -173,11 +173,15 @@ Secrets, whoever fills them. Each holds `tls.crt`, `tls.key` and the cell CA as
 | the volume plugin's on the host, per host whose storage provider needs [release statements](#release-statements) | the host's volume plugin; extended key usage code signing, **not** client authentication | `system:volumeplugin:<host>` | exactly `ectobase:volume-plugins` |
 | the provider's, in central ([below](#a-provider-that-serves-cells-directly)) | a provider that serves the cell's own executions: `<enforcer>` is its name on a Fence, `volumepool/<pool>` or the network plugin's | `system:provider:<enforcer>` | exactly `ectobase:cell-providers` |
 | (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
+| (yours) | monitoring or support, which only reads: `/metrics`, and every object but VolumeAttachments, as those hold the volumes' credentials | any | `ectobase:cell-viewers` |
+
+All are of the cell's CA but one: a provider's is of the [providers' CA](#the-providers-ca).
+The cell takes nobody else from that CA, and no provider from its own.
 
 **With cert-manager** (`certManager.enabled`; it has to be installed in the
 cell's Kubernetes before the chart) the chart makes the CA, an `Issuer` for it in
 the release's namespace, and a `Certificate` for every Secret of the table down
-to the volume plugins'. The last two, a provider's and a cell admin's, you
+to the volume plugins'. An admin's or a viewer's you
 [request yourself](#a-certificate-that-the-chart-does-not-make). The CA lives ten
 years and is renewed after two thirds of them, with the key it has. All others live
 90 days, and get a new key every 60. Watch for a `Certificate` that is not Ready:
@@ -198,8 +202,7 @@ runs each computelet with exactly its entry's `storageAddresses` as
 `--storage-address`, at most 16; a certificate of your own PKI has to name the
 same. `hack/cellpki` issues a cell's certificates for tests, by the rules in
 `internal/cellpki` (`go run ./hack/cellpki --out DIR --server URL --san IP --host
-NAME=IP,...`, and `--provider ENFORCER` for a provider, with its kubeconfig; each
-`--host` also gets its volume plugin's).
+NAME=IP,...`; each `--host` also gets its volume plugin's).
 
 A provider serves a cell only if the CellIdentity behind the address that the cell
 publishes has the UID of its ComputeCell. For any other it logs whose API it is, sets
@@ -213,9 +216,11 @@ controller group together with `ectobase:hypervisors` or
 `ectobase:cell-admins`, a CN that is not its group, and the retired group
 `ectobase:cell-controllers`.
 
-Nothing restarts for a new certificate: replace the Secret. The
+Nothing restarts for a new certificate: replace the Secret. The kubelet updates
+the mounted files within 1 to 1.5 minutes. The
 cell-apiserver takes up its serving certificate and the cell CA bundle
-(`--client-ca-file`) as soon as the kubelet has updated the mounted files.
+(`--client-ca-file`) as soon as the kubelet has updated the mounted files, and
+the providers' CA (`--provider-client-ca-file`) too.
 Open connections go on; every request on them is verified against the
 present bundle. The broker, the cell scheduler and the cell controller
 manager name their certificates and the CA as files in the cell kubeconfig.
@@ -406,12 +411,10 @@ providers serve directly](#adding-a-cell-that-providers-serve-directly).
 
 ### A certificate that the chart does not make
 
-For a cell admin use the `Certificate` of step 5 above. For a provider that [serves the
-cell directly](#a-provider-that-serves-cells-directly) use the same one with its own
-name, `system:provider:volumepool/<pool>` or `system:provider:<plugin>`, the group
-`ectobase:cell-providers`, no `duration`, and a `secretName` of your choice. A name has
-at most 64 characters here too, so a pool's has at most 37. Copy the Secret's three
-files to central, and again after each renewal.
+For a cell admin use the `Certificate` of step 5 above. For monitoring or support, who
+only read, use the same one with the group `ectobase:cell-viewers`, a name and a
+`secretName` of your choice, and no `duration`: cert-manager then renews it. A
+provider's comes [from central](#the-providers-ca).
 
 Whoever may create a `Certificate` in this namespace can make itself a cell admin.
 Give that right to the cell's operators only.
@@ -430,7 +433,7 @@ a second CA. Each step is a change of the values and an upgrade:
 The render fails for step 2 before the ConfigMap has both CAs, and for step 3 while a
 Secret of the chart still has a certificate of a. The chart cannot see who trusts the
 CA outside of the cell: the [volume providers](#release-statements) and the
-kubeconfigs of the providers that serve the cell need both before step 2, and
+Secrets of the providers that serve the cell need both before step 2, and
 certificates that you requested yourself need `ectobase-cell-ca-b` as their issuer
 before step 3. The chart reads the cluster for all this, so these upgrades need `helm
 upgrade`; the output of `helm template` never has the ConfigMap.
@@ -438,6 +441,67 @@ upgrade`; the output of `helm template` never has the ConfigMap.
 If a CA's key was stolen, go to `names: [b]`, `signer: b` at once. The cell's
 processes do not reach the cell-apiserver until all have restarted with a certificate
 of b. The VMs run on.
+
+### The providers' CA
+
+A provider that [serves cells directly](#a-provider-that-serves-cells-directly) has
+one certificate for all of them, from a CA in central. Every cell gets that CA by
+itself: the controller manager puts it, with the CAs of all cells, into the ConfigMap
+`ectobase-trust` in `ectobase-cells`, and the broker of each cell copies that into the
+ConfigMap `ectobase-central-trust` beside the cell-apiserver, within ten seconds. The
+kubelet then takes 1 to 1.5 minutes to show it to the cell-apiserver, the first time
+too; nothing restarts. So a new cell refuses every provider for up to two minutes after
+it has joined, and so does every cell with a provider of a CA that is new. A cell that
+does not reach central goes on with the copy it has.
+
+**With cert-manager** (`certManager.enabled` of central's release) the chart makes the
+CA in `ectobase-providers`, and the `Issuer` `ectobase-provider-ca`. A provider's
+certificate is then:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: ceph-a-cells, namespace: ectobase-providers}
+spec:
+  secretName: ceph-a-cells
+  commonName: system:provider:volumepool/ceph-a   # or system:provider:<plugin>
+  subject: {organizations: ["ectobase:cell-providers"]}
+  usages: [digital signature, client auth]
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {kind: Issuer, name: ectobase-provider-ca}
+```
+
+A name has at most 64 characters, so a pool's has at most 37.
+
+**With a PKI of your own** put the CA's certificate as `tls.crt` into the Secret
+`ectobase-provider-ca-a` in `ectobase-providers`, or `-<name>` for each of
+`providerCA.names`. The key can stay out. It is the only kind of Secret that a
+component of ectobase reads through the API: the controller manager may get exactly
+these.
+
+Whoever may read the CA's Secret, or create a `Certificate` in `ectobase-providers`, can
+be any provider in every cell. Give that to operators only.
+
+### A new key for the providers' CA
+
+A renewal keeps the key and needs nothing. For a new key, each step is a change of
+the values of central's release and an upgrade:
+
+| | `providerCA` | What happens |
+|---|---|---|
+| 1 | `names: [a, b]`, `signer: a` | cert-manager makes the second CA, and every cell gets both |
+| 2 | `names: [a, b]`, `signer: b` | once every cell has b: new certificates are of b. Have all issued anew: `cmctl renew --all -n ectobase-providers` |
+| 3 | `names: [b]`, `signer: b` | when every `Certificate` there is Ready: every cell drops a. Delete the Secret `ectobase-provider-ca-a` |
+
+The render fails for step 2 until each ComputeCell's `status.trustConfirmed` has
+reached the number b came with. That waits for a cell that is cut off too, because a
+provider reaches that cell without central. A cell that is revoked, or Retired and
+empty, does not count. It fails for step 3 while a Secret in `ectobase-providers` has a
+certificate of a. With a PKI of your own look at `trustConfirmed` yourself: the number
+is in `cas.json` of `ectobase-trust`.
+
+If a's key was stolen, go to `names: [b]`, `signer: b` in two upgrades: first both
+names with signer a, then only b. A cell that is cut off admits a until it is back.
 
 ### Release statements
 
@@ -1642,7 +1706,8 @@ served until central answers.
 says: its UID goes into every call the provider makes for the cell.
 
 **The certificate.** In each cell the provider is `system:provider:<enforcer>`
-in the group `ectobase:cell-providers`. The enforcer is `volumepool/<pool>` or the
+in the group `ectobase:cell-providers`, by a client certificate of the
+[providers' CA](#the-providers-ca). The enforcer is `volumepool/<pool>` or the
 network plugin's name, so every pool and every plugin has one certificate, for all
 cells. The directory holds `tls.crt` and `tls.key`. They are mounted, so replace the
 Secret to renew the certificate: the provider takes it up within a few minutes (the
@@ -1772,15 +1837,14 @@ the providers, or when it is deleted.
    plugins need their certificates, or a drained host never gets rid of a volume
    ([Release statements](#release-statements)).
 
-3. **Issue a client certificate for each provider**, one for all cells:
-   `system:provider:volumepool/<pool>` for each pool and
-   `system:provider:evpn.ectobase.dev` for evpn, both in the group
-   `ectobase:cell-providers`. Put each into a Secret in central.
+3. **Issue a client certificate for each provider**, one for all cells, of the
+   [providers' CA](#the-providers-ca): `system:provider:volumepool/<pool>` for each
+   pool and `system:provider:evpn.ectobase.dev` for evpn. With cert-manager its Secret
+   is in central already.
 
-   Keep the CA's key away from both clusters, as it can issue every identity of the
-   cell. And let only operators read the Secrets of the providers' namespace: whoever
-   reads one has the provider's identity in that cell, and it cannot be retired before
-   it expires.
+   Let only operators read the Secrets of the providers' namespace: whoever reads
+   one has the provider's identity in every cell, and it cannot be retired before it
+   expires.
 
 4. **Let the provider reach the cell's API**, if `cell.networkPolicy` or the
    provider's `egressPolicy` is set
@@ -1935,7 +1999,8 @@ In a cell the chart grants one thing: the broker reads and updates the Secret
 clients by their certificates (the broker as a cell controller, each
 computelet as its host, restricted to what its bindings give it), and the
 other components' ServiceAccounts mount no token. No component reads
-any other Secret: the kubeconfigs and certificates are mounted, not read
+any other Secret, but central's controller manager the certificate of the [providers'
+CA](#the-providers-ca): the kubeconfigs and certificates are mounted, not read
 through the API. Narrower rules for the controller manager on the ectobase
 groups are a follow-up.
 

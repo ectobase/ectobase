@@ -69,6 +69,17 @@ apiserver:
 certManager:
   enabled: false
 
+# The CA of the providers, in central: every cell admits the providers with a
+# certificate of it, and gets it through its broker. Each of names is a CA with a
+# key of its own, in the Secret ectobase-provider-ca-<name> of the namespace
+# ectobase-providers. With certManager.enabled the chart makes them, and the
+# Issuer ectobase-provider-ca signs with signer; otherwise the Secrets are yours,
+# with a tls.crt at least. For a new key see docs/deployment.md, "A new key for
+# the providers' CA".
+providerCA:
+  names: [a]
+  signer: a
+
 # The controller manager (central).
 controllerManager:
   enabled: true
@@ -234,9 +245,9 @@ cell:
   schedulerSecret: ectobase-cell-scheduler
   controllerManagerSecret: ectobase-cell-controller-manager
   # A provider that serves the cell directly has a client certificate too (CN
-  # system:provider:<enforcer>, O ectobase:cell-providers). No pod of this
-  # chart uses it: its Secret is the provider's, in central
-  # (docs/deployment.md, "A provider that serves cells directly").
+  # system:provider:<enforcer>, O ectobase:cell-providers), of the providers' CA
+  # and not of this one. It is the provider's, in central (docs/deployment.md,
+  # "A provider that serves cells directly").
   #
   # hosts are the cell's hosts: one computelet Deployment each, pinned to
   # its node, mounting only the Secret ectobase-hypervisor-<name> (tls.crt,

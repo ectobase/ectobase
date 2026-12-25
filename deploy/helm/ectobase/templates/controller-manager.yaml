@@ -112,6 +112,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             {{- include "ectobase.flags" .Values.controllerManager.flags | trim | nindent 12 }}
+            - --provider-cas={{ join "," .Values.providerCA.names }}
             {{- with .Values.controllerManager.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

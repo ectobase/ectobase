@@ -34,14 +34,6 @@ func NewCellSource() *CellSource {
 	return &CellSource{cells: map[string]*computev1alpha1.ComputeCell{}}
 }
 
-// retiredAndEmpty reports whether c is Retired and the CellReconciler
-// found it empty (its Retired condition is True): only then is Retired
-// final, and its principal denied. A Retired cell that is not empty yet
-// keeps the Draining scope, to clean up.
-func retiredAndEmpty(c *computev1alpha1.ComputeCell) bool {
-	return c.Spec.Lifecycle == computev1alpha1.CellRetired && emptied(c)
-}
-
 // emptied reports whether c's Retired condition is True.
 func emptied(c *computev1alpha1.ComputeCell) bool {
 	return meta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionRetired)

@@ -55,6 +55,7 @@ func main() {
 		MigrationPrepareTimeout: c.migrationPrepareTimeout,
 		MigrationTimeout:        c.migrationTimeout,
 		DrainConcurrency:        c.drainConcurrency,
+		ProviderCAs:             c.providerCAs,
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                  scheme,

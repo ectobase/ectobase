@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/ectobase/ectobase/internal/charttest"
@@ -25,13 +26,14 @@ import (
 type cluster struct {
 	t          *testing.T
 	kubernetes kubernetes.Interface
+	config     *rest.Config
 	kubeconfig string
 	cas        map[string]*issued
 }
 
-func startCluster(t *testing.T) *cluster {
+func startCluster(t *testing.T, crds ...string) *cluster {
 	t.Helper()
-	env := &envtest.Environment{CRDDirectoryPaths: []string{"testdata/cert-manager.yaml"}, ErrorIfCRDPathMissing: true}
+	env := &envtest.Environment{CRDDirectoryPaths: append(crds, "testdata/cert-manager.yaml"), ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +47,7 @@ func startCluster(t *testing.T) *cluster {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &cluster{t: t, kubernetes: kubernetes.NewForConfigOrDie(cfg), kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), cas: map[string]*issued{}}
+	c := &cluster{t: t, kubernetes: kubernetes.NewForConfigOrDie(cfg), config: cfg, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), cas: map[string]*issued{}}
 	if err := os.WriteFile(c.kubeconfig, kubeconfig, 0o600); err != nil {
 		t.Fatal(err)
 	}

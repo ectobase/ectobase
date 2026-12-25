@@ -5,11 +5,13 @@ package cell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,6 +19,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -73,6 +76,9 @@ type Reconciler struct {
 	// HealthDeadline is how long a health sequence may stand still before
 	// HealthReported turns False (DefaultHealthDeadline if zero).
 	HealthDeadline time.Duration
+	// ProviderCAs are the names of the providers' CAs (ProviderCASecret) that
+	// every cell gets.
+	ProviderCAs []string
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
@@ -81,6 +87,7 @@ type Reconciler struct {
 	// renewal by that cell (lapse).
 	unrenewed liveness.Observer
 	reports   SequenceObserver
+	providers providerCAs
 }
 
 // forget drops what was seen of the heartbeat Lease key, which is gone.
@@ -151,10 +158,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.writeConditions(ctx, cc, set, drop); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Last too: it reads what was just written, and nothing above waits for it.
+	if _, err := r.updateTrust(ctx); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{RequeueAfter: time.Second}, published
+		}
+		return ctrl.Result{}, errors.Join(published, err)
+	}
 	if published != nil {
 		return ctrl.Result{}, published
 	}
-	return ctrl.Result{RequeueAfter: minPositive(next, reportNext, loss.next)}, nil
+	return ctrl.Result{RequeueAfter: minPositive(next, reportNext, loss.next, trustPoll)}, nil
 }
 
 // registeredHolder reports whether lease is renewed by the cell's
@@ -304,8 +318,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("cell").
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1}). // updateTrust counts on it
 		For(&computev1alpha1.ComputeCell{}).
 		Watches(&coordinationv1.Lease{}, byLease).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.cellsOfTrust)).
 		Watches(&runtimev1alpha1.MachineInstance{}, byWorkload, deletions).
 		Watches(&runtimev1alpha1.NetworkAttachment{}, byWorkload, deletions).
 		Watches(&runtimev1alpha1.VolumeAttachment{}, byWorkload, deletions).

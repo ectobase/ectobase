@@ -16,7 +16,7 @@ const chart = "../../deploy/helm/ectobase"
 func TestChartFlags(t *testing.T) {
 	objs := charttest.Render(t, chart)
 	d := charttest.Find(t, objs, "Deployment", charttest.Release+"-controller-manager")
-	charttest.FlagsAreTheDefaults(t, charttest.ContainerArgs(t, d, "controller-manager"), parseFlags)
+	charttest.FlagsAreTheDefaults(t, charttest.ContainerArgs(t, d, "controller-manager"), parseFlags, "provider-cas")
 	fs, _ := newFlagSet()
-	charttest.EveryFlagIsAValue(t, fs, charttest.Flags(t, chart+"/values.yaml", "controllerManager"))
+	charttest.EveryFlagIsAValue(t, fs, charttest.Flags(t, chart+"/values.yaml", "controllerManager"), "provider-cas")
 }

@@ -1,0 +1,215 @@
+{{- /*
+Who a cell trusts beside its own CA. The controller manager keeps one ConfigMap,
+ectobase-trust, with the providers' CA and the CAs of all cells; every broker
+reads it and copies it into its cell (internal/trust).
+
+The providers' CA: a cell admits from it providers only, and providers only from
+it. With cert-manager the chart makes it here, with the Issuer
+ectobase-provider-ca that the providers' charts take their certificates from;
+otherwise another PKI fills the Secrets ectobase-provider-ca-<name> with a
+tls.crt. A CA keeps its key when it is renewed; another key takes another name
+in providerCA.names.
+*/ -}}
+{{- if eq (include "ectobase.mode" .) "central" }}
+{{- $ca := .Values.providerCA }}
+{{- $labels := include "ectobase.labels" (list . "providers") }}
+{{- if ne (len $ca.names) (len (uniq $ca.names)) }}{{ fail "providerCA.names has a name twice" }}{{ end }}
+{{- range $ca.names }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$" (toString .)) }}{{ fail (printf "providerCA.names: %q is not a name of at most 20 lower case letters, digits and dashes" (toString .)) }}{{ end }}
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-trust
+  namespace: ectobase-cells
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ectobase-trust"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-trust
+  namespace: ectobase-cells
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-trust
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: ectobase:cells
+{{- if .Values.controllerManager.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-trust-keeper
+  namespace: ectobase-cells
+  labels:
+    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ectobase-trust"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"] # which has no name yet
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-trust-keeper
+  namespace: ectobase-cells
+  labels:
+    {{- include "ectobase.labels" (list . "controller-manager") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-trust-keeper
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-controller-manager
+    namespace: {{ .Release.Namespace }}
+{{- with $ca.names }}
+---
+# The one right of a component of ours to read Secrets, and only these. They
+# cannot be mounted instead: the CA has to be in the namespace of its Issuer,
+# which is that of the providers' certificates, and the controller manager runs
+# in another one. It reads tls.crt alone; another PKI can leave the key out.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $.Release.Name }}-provider-ca
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      {{- range . }}
+      - ectobase-provider-ca-{{ . }}
+      {{- end }}
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Release.Name }}-provider-ca
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $.Release.Name }}-provider-ca
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Release.Name }}-controller-manager
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- if and .Values.certManager.enabled $ca.names }}
+{{- if not (has $ca.signer $ca.names) }}{{ fail (printf "providerCA.signer: %q is not in providerCA.names" (toString $ca.signer)) }}{{ end }}
+{{- /*
+A new key, step by step (docs/deployment.md, "A new key for the providers' CA"):
+it signs nothing before every cell has it, also one that is cut off now, as a
+provider reaches that cell without central; and the old one stays while a
+provider's certificate is from it.
+*/}}
+{{- $secret := printf "ectobase-provider-ca-%s" $ca.signer }}
+{{- $issuer := lookup "cert-manager.io/v1" "Issuer" "ectobase-providers" "ectobase-provider-ca" }}
+{{- if $issuer }}
+{{- if ne $issuer.spec.ca.secretName $secret }}
+{{- $since := 0 }}
+{{- $bundle := lookup "v1" "ConfigMap" "ectobase-cells" "ectobase-trust" }}
+{{- if $bundle }}
+{{- range get $bundle.data "cas.json" | fromJsonArray }}
+{{- if eq .owner (printf "provider/%s" $ca.signer) }}{{ $since = int64 .number }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if not $since }}{{ fail (printf "providerCA.signer: ConfigMap ectobase-trust does not have CA %q yet; upgrade with it in providerCA.names and the present signer first" $ca.signer) }}{{ end }}
+{{- range (lookup "compute.ectobase.dev/v1alpha1" "ComputeCell" "" "").items }}
+{{- $empty := false }}
+{{- range (.status | default dict).conditions }}
+{{- if and (eq .type "Retired") (eq .status "True") }}{{ $empty = true }}{{ end }}
+{{- end }}
+{{- if not (or .spec.revoked (and $empty (eq (toString .spec.lifecycle) "Retired"))) }}
+{{- if lt (int64 ((.status | default dict).trustConfirmed | default 0)) $since }}
+{{- fail (printf "providerCA.signer: cell %s has not confirmed CA %q yet: its status.trustConfirmed has to reach %d" .metadata.name $ca.signer $since) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $secrets := dict }}
+{{- range (lookup "v1" "Secret" "ectobase-providers" "").items }}
+{{- $_ := set $secrets .metadata.name . }}
+{{- end }}
+{{- range $name, $old := $secrets }}
+{{- $was := trimPrefix "ectobase-provider-ca-" $name }}
+{{- if and (hasPrefix "ectobase-provider-ca-" $name) (not (has $was $ca.names)) }}
+{{- range $user, $s := $secrets }}
+{{- $by := get ($s.metadata.annotations | default dict) "cert-manager.io/issuer-name" }}
+{{- if and (eq $by "ectobase-provider-ca") (eq (toString (get ($s.data | default dict) "ca.crt")) (toString (get ($old.data | default dict) "tls.crt"))) }}
+{{- fail (printf "providerCA.names: Secret %s in ectobase-providers still has a certificate of CA %q; renew it before that CA goes (cmctl renew --all -n ectobase-providers)" $user $was) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ectobase-provider-selfsigned
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selfSigned: {}
+{{- range $ca.names }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ectobase-provider-ca-{{ . }}
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  secretName: ectobase-provider-ca-{{ . }}
+  isCA: true
+  commonName: ectobase-provider-ca-{{ . }}
+  duration: 87600h
+  usages: [digital signature, cert sign]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  revisionHistoryLimit: 2
+  issuerRef:
+    kind: Issuer
+    name: ectobase-provider-selfsigned
+{{- end }}
+---
+# One name for all providers: their charts need no change for a new signer.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ectobase-provider-ca
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ $secret }}
+{{- end }}
+{{- end }}

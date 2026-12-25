@@ -109,7 +109,7 @@ func (d *discovery) Start(ctx context.Context) error {
 // differs reports whether a and b are different to a provider.
 func differs(a, b *computev1alpha1.ComputeCell) bool {
 	ea, eb := a.Status.Endpoint, b.Status.Endpoint
-	return a.UID != b.UID || retiredAndEmpty(a) != retiredAndEmpty(b) || a.Spec.Revoked != b.Spec.Revoked ||
+	return a.UID != b.UID || computev1alpha1.RetiredAndEmpty(a) != computev1alpha1.RetiredAndEmpty(b) || a.Spec.Revoked != b.Spec.Revoked ||
 		!slices.Equal(a.Spec.HostRanges, b.Spec.HostRanges) || (ea == nil) != (eb == nil) ||
 		ea != nil && (ea.Server != eb.Server || !slices.Equal(ea.CABundle, eb.CABundle))
 }

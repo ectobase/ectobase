@@ -46,3 +46,11 @@ func ExclusionConfirmed(cell *ComputeCell) bool {
 	id := LossID(cell)
 	return id != "" && cell.Annotations[AnnotationExclusionConfirmed] == id
 }
+
+// RetiredAndEmpty reports whether c is Retired and nothing names it any more, as
+// the CellReconciler found (its condition Retired). Until then Retired is not
+// final, and all that serves the cell stays: what is left there ends only with
+// their answers.
+func RetiredAndEmpty(c *ComputeCell) bool {
+	return c.Spec.Lifecycle == CellRetired && meta.IsStatusConditionTrue(c.Status.Conditions, ConditionRetired)
+}

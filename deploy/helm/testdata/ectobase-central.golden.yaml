@@ -433,6 +433,71 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "delete"]
 
 ---
+# Source: ectobase/templates/trust.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ectobase-trust
+  namespace: ectobase-cells
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cells
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ectobase-trust"]
+    verbs: ["get"]
+
+---
+# Source: ectobase/templates/trust.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ectobase-trust-keeper
+  namespace: ectobase-cells
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ectobase-trust"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"] # which has no name yet
+
+---
+# Source: ectobase/templates/trust.yaml
+# The one right of a component of ours to read Secrets, and only these. They
+# cannot be mounted instead: the CA has to be in the namespace of its Issuer,
+# which is that of the providers' certificates, and the controller manager runs
+# in another one. It reads tls.crt alone; another PKI can leave the key out.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ectobase-provider-ca
+  namespace: ectobase-providers
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: providers
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      - ectobase-provider-ca-a
+    verbs: ["get"]
+
+---
 # Source: ectobase/templates/apiserver.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -471,6 +536,72 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: ectobase-controller-manager
+subjects:
+  - kind: ServiceAccount
+    name: ectobase-controller-manager
+    namespace: ectobase-system
+
+---
+# Source: ectobase/templates/trust.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ectobase-trust
+  namespace: ectobase-cells
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cells
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ectobase-trust
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: ectobase:cells
+
+---
+# Source: ectobase/templates/trust.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ectobase-trust-keeper
+  namespace: ectobase-cells
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: controller-manager
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ectobase-trust-keeper
+subjects:
+  - kind: ServiceAccount
+    name: ectobase-controller-manager
+    namespace: ectobase-system
+
+---
+# Source: ectobase/templates/trust.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ectobase-provider-ca
+  namespace: ectobase-providers
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: providers
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ectobase-provider-ca
 subjects:
   - kind: ServiceAccount
     name: ectobase-controller-manager
@@ -664,6 +795,7 @@ spec:
             - "--migration-prepare-timeout=5m"
             - "--migration-timeout=30m"
             - "--provider-lease-namespace=ectobase-system"
+            - --provider-cas=a
           ports:
             - name: probes
               containerPort: 8081
