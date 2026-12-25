@@ -65,7 +65,7 @@ func SourceRefused(pool string) string {
 
 // Accepted reports whether vol's backend has its volume: a CreateVolume
 // answered, and its handle was recorded. A sourced Volume's import has then
-// started, so its pull Secret no longer blocks the polls.
+// started, so a missing or unusable pull Secret no longer blocks the polls.
 //
 // Decision: the handle, not Ready's Importing reason, says the backend has
 // the volume. Importing is overwritten by any later outcome (a Conflict, a

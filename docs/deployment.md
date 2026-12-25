@@ -1638,7 +1638,9 @@ Central's chart creates the namespace and the ClusterRoles
 `ectobase-volume-provider` and `ectobase-network-provider`. A provider's
 own chart brings the rest: its ServiceAccount and the binding to its
 ClusterRole, its registration, a Role on its provider Lease (below), its
-leader election and, for a volume provider, the pull Secrets it reads.
+leader election and, for a volume provider, the pull Secrets it reads (a
+Volume whose pull Secret it may not read waits with
+`Ready=False/SourcePullFailed`).
 Whatever registers a provider, a chart's hook for example, runs in another
 namespace than `ectobase-providers`, where every ServiceAccount counts as a
 provider. It must be allowed to update the VolumePool or NetworkPlugin of

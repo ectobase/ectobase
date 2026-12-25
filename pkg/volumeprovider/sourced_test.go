@@ -411,33 +411,96 @@ func TestEndpointsRecordReadinessAndCapabilitiesTogether(t *testing.T) {
 	}
 }
 
-func TestForbiddenPullSecretReadIsRetriedWithBackoff(t *testing.T) {
-	for name, vol := range map[string]*storagev1alpha1.Volume{
-		"before the import": sourcedVolume(),
-		"accepted import":   importingVolume(),
+// forbidSecrets makes the API server refuse h's reads of Secrets while *forbidden.
+func (h *harness) forbidSecrets(forbidden *bool) {
+	h.getErr = func(obj client.Object) error {
+		if _, ok := obj.(*corev1.Secret); ok && *forbidden {
+			return apierrors.NewForbidden(corev1.Resource("secrets"), "regcred", errors.New("RBAC: the-account has no get"))
+		}
+		return nil
+	}
+}
+
+// A Volume whose pull Secret the provider may not read says so, and goes on once the right
+// is there. Until then the backend is not called, also for an accepted import: a poll
+// without credentials would resume one that was interrupted, and end it for good.
+func TestForbiddenPullSecretWaitsAndRecovers(t *testing.T) {
+	refused := failedVolume(storagev1alpha1.ReasonSourceTooLarge)
+	refused.Status.Handle = ""
+	for name, c := range map[string]struct {
+		vol   *storagev1alpha1.Volume
+		phase storagev1alpha1.VolumePhase
+	}{
+		"before the import":               {sourcedVolume(), storagev1alpha1.VolumePhasePending},
+		"accepted import":                 {importingVolume(), storagev1alpha1.VolumePhaseProvisioning},
+		"refused as too large, and grown": {refused, storagev1alpha1.VolumePhasePending},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, vol, standardClass(), pullSecret())
-			h.getErr = func(obj client.Object) error {
-				if _, ok := obj.(*corev1.Secret); ok {
-					return apierrors.NewForbidden(corev1.Resource("secrets"), "regcred", errors.New("RBAC: no get"))
-				}
-				return nil
-			}
+			h := newHarness(t, c.vol, standardClass(), pullSecret())
+			forbidden := true
+			h.forbidSecrets(&forbidden)
 
 			res, err := h.volumes.Reconcile(t.Context(), volumeKey)
-			if !apierrors.IsForbidden(err) || res != (ctrl.Result{}) {
-				t.Fatalf("Reconcile = %+v, %v; want the Forbidden error, retried with backoff", res, err)
+			if err != nil || res.RequeueAfter != DefaultResyncInterval {
+				t.Fatalf("Reconcile = %+v, %v; want a requeue after the resync interval", res, err)
 			}
 			if n := h.calls.count(createMethod); n != 0 {
 				t.Fatalf("%d CreateVolume calls while the pull Secret cannot be read", n)
 			}
-			for _, a := range h.applies() {
-				if v, ok := a.(*storageac.VolumeApplyConfiguration); ok && v.Status != nil {
-					t.Fatalf("a status was written: %+v; want the conditions left as they are", v.Status)
+			phase, reason, message := h.lastVolumeStatus(t)
+			if phase != c.phase || reason != storagev1alpha1.ReasonSourcePullFailed || message != "pull secret ns/regcred: the provider may not read it" {
+				t.Fatalf("status %s, %s %q; want %s, SourcePullFailed, in our own words", phase, reason, message, c.phase)
+			}
+			waiting := c.vol.DeepCopy()
+			waiting.Status.Phase = phase
+			waiting.Status.Conditions = []metav1.Condition{{Type: storagev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: waiting.Generation}}
+			if HeldVolume(waiting) {
+				t.Fatal("the Volume is held, and not looked at again")
+			}
+
+			// The backend forgot the import, as after a restart: the poll that begins it
+			// again has the credentials, and the one after it finds the volume ready.
+			forbidden = false
+			for range 2 {
+				if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+					t.Fatal(err)
 				}
 			}
+			if auth := h.backend.Source("v-uid").GetOci().GetRegistryAuth(); auth.GetUsername() != "alice" {
+				t.Fatalf("the backend holds %v, want alice's credentials", auth)
+			}
+			if phase, reason, message := h.lastVolumeStatus(t); phase != storagev1alpha1.VolumePhaseAvailable {
+				t.Fatalf("status %s, %s %q; want Available", phase, reason, message)
+			}
 		})
+	}
+}
+
+// A Volume that the backend Failed keeps its reason: nothing is left to wait for.
+func TestForbiddenPullSecretKeepsAFailedImport(t *testing.T) {
+	h := newHarness(t, failedVolume(storagev1alpha1.ReasonSourceTooLarge), standardClass(), pullSecret())
+	h.backend.FailImport(testReference, "", "the disk is 2 TiB")
+	h.startImport(t)
+	forbidden := true
+	h.forbidSecrets(&forbidden)
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatal(err)
+	}
+	if phase, reason, message := h.lastVolumeStatus(t); phase != storagev1alpha1.VolumePhaseFailed || reason != storagev1alpha1.ReasonSourceTooLarge {
+		t.Fatalf("status %s, %s %q; want Failed, SourceTooLarge as before", phase, reason, message)
+	}
+}
+
+// A missing pull Secret does not hold a Volume that was refused as too large and grown since.
+func TestMissingPullSecretDoesNotHoldAGrownVolume(t *testing.T) {
+	vol := failedVolume(storagev1alpha1.ReasonSourceTooLarge)
+	vol.Status.Handle = ""
+	h := newHarness(t, vol, standardClass())
+	if _, err := h.volumes.Reconcile(t.Context(), volumeKey); err != nil {
+		t.Fatal(err)
+	}
+	if phase, reason, message := h.lastVolumeStatus(t); phase != storagev1alpha1.VolumePhasePending || reason != storagev1alpha1.ReasonSourcePullFailed {
+		t.Fatalf("status %s, %s %q; want Pending, SourcePullFailed", phase, reason, message)
 	}
 }
 

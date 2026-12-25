@@ -161,13 +161,16 @@ func (r *volumeReconciler) class(ctx context.Context, vol *storagev1alpha1.Volum
 // A sourced Volume needs its pool to import OCI disks (the backstop of the
 // volume scheduler's placement: Ready=False/SourceInvalid, looked at again
 // every resync interval), and the credentials of its pull Secret, read
-// past the cache (Ready=False/SourcePullFailed while they cannot be read).
+// past the cache (Ready=False/SourcePullFailed while it does not give them).
 // Neither calls the backend, and neither changes the phase. Once the
 // backend accepted the import (see Accepted), neither blocks: the backend
 // took the source, so the backstop has nothing left to refuse, and the
 // import is polled without credentials when the pull Secret is missing or
 // unusable, the Secret's problem added to Ready's message unless the volume
-// is READY (see PolledWithoutCredentials). capabilities are the pool's, from
+// is READY (see PolledWithoutCredentials). A Secret that the provider may not
+// read still blocks: the missing right says nothing of the credentials, and a
+// poll without them would resume an interrupted import, which then fails for
+// good (ERI CreateVolume, Progress). capabilities are the pool's, from
 // the endpoint state the reconcile read once (see endpoints). A backend
 // that refuses the source with UNSUPPORTED anyway gets the backstop's
 // answer too: SourceInvalid, the phase kept, retried every resync interval.
@@ -195,10 +198,10 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 	if vol.Spec.Source != nil {
 		auth, err := r.pullAuth(ctx, vol)
 		switch {
-		case errors.Is(err, errPullSecret) && Accepted(vol):
+		case errors.Is(err, errPullSecret) && Accepted(vol) && (!errors.Is(err, errMayNotRead) || FailedForSource(vol)):
 			secretErr = err
 		case errors.Is(err, errPullSecret):
-			return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, CurrentPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
+			return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, vol, waitingPhase(vol), CurrentCapacity(vol), vol.Status.Handle,
 				notReady(storagev1alpha1.ReasonSourcePullFailed, err.Error()))
 		case err != nil:
 			return ctrl.Result{}, err
@@ -248,17 +251,39 @@ func (r *volumeReconciler) provision(ctx context.Context, vol *storagev1alpha1.V
 }
 
 // errPullSecret marks a pull Secret that does not give a sourced Volume its
-// credentials: missing, of another type, or malformed. The Volume shows
-// Ready=False/SourcePullFailed and is looked at again every resync interval:
-// the volumeprovider does not watch Secrets.
-var errPullSecret = errors.New("pull secret")
+// credentials: missing, one the provider may not read (errMayNotRead), of
+// another type, or malformed. The Volume shows Ready=False/SourcePullFailed and
+// is looked at again every resync interval: the volumeprovider does not watch
+// Secrets.
+var (
+	errPullSecret = errors.New("pull secret")
+	errMayNotRead = errors.New("the provider may not read it")
+)
+
+// waitingPhase is vol's phase while it waits for its pull Secret: the current
+// one, but never Failed, which with SourcePullFailed is final (see HeldVolume).
+// So a Volume that was refused as too large, and was grown since, is looked at
+// again.
+func waitingPhase(vol *storagev1alpha1.Volume) storagev1alpha1.VolumePhase {
+	switch phase := CurrentPhase(vol); {
+	case phase != storagev1alpha1.VolumePhaseFailed:
+		return phase
+	case Accepted(vol):
+		return storagev1alpha1.VolumePhaseProvisioning
+	default:
+		return storagev1alpha1.VolumePhasePending
+	}
+}
 
 // pullAuth returns the credentials vol's pull Secret holds for the registry
 // of vol's source, or nil when vol names no pull Secret, or its Secret has
 // no entry for that registry (an anonymous pull). The Secret is read past
 // the cache, from vol's namespace: the manager caches no Secrets.
 //
-// The credentials are never logged, nor put in a condition or an error.
+// The credentials are never logged, nor put in a condition or an error. A
+// Secret that does not give them is an errPullSecret, whose text the user sees:
+// for a refused read it is ours, not the API server's, which names the
+// provider's account.
 func (r *volumeReconciler) pullAuth(ctx context.Context, vol *storagev1alpha1.Volume) (*volumeruntimev1alpha1.RegistryAuth, error) {
 	img := vol.Spec.Source.Image
 	if img == nil || img.PullSecretRef == nil {
@@ -273,6 +298,9 @@ func (r *volumeReconciler) pullAuth(ctx context.Context, vol *storagev1alpha1.Vo
 	if err := r.reader.Get(ctx, key, secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("%w %s: not found", errPullSecret, key)
+		}
+		if apierrors.IsForbidden(err) {
+			return nil, fmt.Errorf("%w %s: %w", errPullSecret, key, errMayNotRead)
 		}
 		return nil, fmt.Errorf("reading pull secret %s: %w", key, err)
 	}

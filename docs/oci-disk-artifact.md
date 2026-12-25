@@ -86,6 +86,12 @@ On the Volume, the volumeprovider shows the import as `Provisioning` with
 `Ready=False/Importing`, then `Available`, or `Failed` with
 `Ready=False/SourceTooLarge` or `Ready=False/SourcePullFailed`.
 
+If the Volume names a pull Secret that is missing, has no usable credentials, or that the
+provider may not read, the Volume is not `Failed`: it shows `Ready=False/SourcePullFailed`,
+its message names the Secret and what is wrong with it, and the volumeprovider looks again
+at every resync. An import that has begun goes on without the Secret, unless the provider
+lost the right to read it: then the Volume waits until it may again.
+
 ## Example
 
 Push a qcow2 disk with [oras](https://oras.land):
