@@ -244,6 +244,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		m := newMachine("small")
 		handedOff(m, nil)
 		annotateMigrate(m, "", nil)
+		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
 
 		By("no broker reflecting anything of the source: silence is no answer")
 		Consistently(func(g Gomega) {
