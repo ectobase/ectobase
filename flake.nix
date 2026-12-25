@@ -49,6 +49,8 @@
             protoc-gen-go
             protoc-gen-go-grpc
             tlaplus18 # TLC for make models (models/tla)
+            distribution # the registry of pkg/ocidisk's tests
+            qemu-utils # qemu-img, for the disks they push
           ];
           # hack/test-chart.sh validates against these.
           ECTOBASE_K8S_SCHEMAS = k8sSchemas;
