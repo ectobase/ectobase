@@ -145,10 +145,11 @@ enum GrantMode {
 //     that target may write. RELEASE_REQUIRED says that the delegation is the
 //     active one, and has a holder;
 //   - a Fence of central's at or above its base_epoch ends it, together with the
-//     active one that lies below. So with the watermark at base_epoch, central
-//     decides who has the Machine: if the prepared delegation became active before,
-//     the answer is DELEGATED_RANGE_NOT_COVERED, and nothing changes. It cuts off
-//     a target whose Promote began too, though its epoch lies above.
+//     active one that lies below, and releases what is held under it above
+//     up_to_epoch, as the release does. So with the watermark at base_epoch,
+//     central decides who has the Machine: if the prepared delegation became active
+//     before, the answer is DELEGATED_RANGE_NOT_COVERED, and nothing changes. It
+//     cuts off a target whose Promote began too, though its epoch lies above.
 // While such a target is neither released nor cut off, nobody else gets write
 // access. Once it is cut off, its cell's Unpublish needs no statement.
 //
