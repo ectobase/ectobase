@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
+
+	"github.com/ectobase/ectobase/eri/subject"
 )
 
 // Held is what a backend keeps because of attachments, for a test that checks
@@ -18,6 +21,12 @@ type Held struct {
 	Blocks []string
 	// Blocked is how many blocks the backend ever made, also those that ended.
 	Blocked int
+	// HalfPromoted are the attachments that a Promote began to give the right to write
+	// and did not finish with, sorted, as long as they are published.
+	HalfPromoted []string
+	// Contested say, one line for each, which volumes clients of more than one
+	// attachment can write to now.
+	Contested []string
 }
 
 // Held returns the attachments the fake publishes, and its blocks: the excluded
@@ -38,6 +47,25 @@ func (f *VolumeRuntime) Held() Held {
 		}
 	}
 	f.generations.addTo(&h)
+	writers := map[string]map[string]bool{}
+	for name, c := range f.clients {
+		if f.canWrite(name) {
+			if writers[c.volume] == nil {
+				writers[c.volume] = map[string]bool{}
+			}
+			writers[c.volume][c.attachment] = true
+		}
+	}
+	for _, volume := range slices.Sorted(maps.Keys(writers)) {
+		if by := slices.Sorted(maps.Keys(writers[volume])); len(by) > 1 {
+			h.Contested = append(h.Contested, fmt.Sprintf("volume %s by attachments %s", volume, strings.Join(by, " and ")))
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(f.raising)) {
+		if vol, _, ok := f.live(id); ok && f.records.state(vol).Holders[id].Mode == subject.MigrationTarget {
+			h.HalfPromoted = append(h.HalfPromoted, id)
+		}
+	}
 	return h
 }
 

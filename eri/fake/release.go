@@ -37,8 +37,9 @@ type client struct {
 	// generation is its host's; empty without FenceByGeneration.
 	generation string
 	excluded   bool
-	// onlyReads: its attachment ended before it ever got the right to write.
-	onlyReads bool
+	// writable: it was given the right to write, by an active attachment or by a Promote,
+	// from the moment on that this began. Only its exclusion or its end takes that away.
+	writable bool
 }
 
 // bound is an attachment's binding as a statement has to name it.
@@ -61,10 +62,13 @@ func (f *VolumeRuntime) Connect(id, name string, credential []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	auth := f.authorizations[id]
-	if auth == nil || auth.binding.GetEpoch() <= f.records.state(auth.binding.GetVolumeId()).FencedUpTo {
+	if auth == nil || f.excluded[id] || auth.binding.GetEpoch() <= f.records.state(auth.binding.GetVolumeId()).FencedUpTo {
 		return eristatus.New(codes.FailedPrecondition, eristatus.ReasonHostNotAuthorized, "attachment %s is authorized on no host", id)
 	}
-	f.clients[name] = &client{volume: auth.binding.GetVolumeId(), attachment: id, credential: string(credential), generation: auth.binding.GetHost().GetGeneration()}
+	h, held := f.records.state(auth.binding.GetVolumeId()).Holders[id]
+	target := auth.binding.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET && (!held || h.Mode == subject.MigrationTarget)
+	f.clients[name] = &client{volume: auth.binding.GetVolumeId(), attachment: id, credential: string(credential), generation: auth.binding.GetHost().GetGeneration(),
+		writable: !target || f.raising[id]}
 	return nil
 }
 
@@ -88,12 +92,12 @@ func (f *VolumeRuntime) Excluded(name string) bool {
 func (f *VolumeRuntime) CanWrite(name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.canWrite(name)
+}
+
+func (f *VolumeRuntime) canWrite(name string) bool {
 	c := f.clients[name]
-	if c == nil || c.onlyReads || f.disconnected[name] || !f.serves(c) {
-		return false
-	}
-	h, held := f.records.state(c.volume).Holders[c.attachment]
-	return !held || h.Mode != subject.MigrationTarget || f.raising[c.attachment]
+	return c != nil && c.writable && !f.disconnected[name] && f.serves(c)
 }
 
 // serves reports whether the backend still answers c.
@@ -224,11 +228,10 @@ func (f *VolumeRuntime) doubt(b *bound) error {
 	return f.records.store(b.holder.VolumeID, rec)
 }
 
-// onlyRead notes that the clients of attachment id, which ended as a target that
-// was never promoted, write nothing, whatever happens to the volume.
-func (f *VolumeRuntime) onlyRead(id string) {
+// raise gives the clients of attachment id the right to write.
+func (f *VolumeRuntime) raise(id string) {
 	for _, c := range f.clientsOf(func(c *client) bool { return c.attachment == id }) {
-		c.onlyReads = true
+		c.writable = true
 	}
 }
 

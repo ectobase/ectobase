@@ -4,8 +4,12 @@
 package fake_test
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
+	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 )
 
@@ -50,4 +54,93 @@ func TestHeld(t *testing.T) {
 		}
 		held("an address", len(before.Attachments), len(before.Blocks)+1, before.Blocked+1)
 	})
+}
+
+// TestHeldAfterAFailedHandover: central ends the prepared delegation of a volume, and
+// starts anew. The client of the target may be left on a host that is lost. It counts as
+// one that can write from the moment on that a Promote began to let it, until it is cut
+// off, and never without one.
+func TestHeldAfterAFailedHandover(t *testing.T) {
+	first := &corev1alpha1.Delegation{AssignmentUid: "a1", CellUid: "c1", BaseEpoch: 10, UpToEpoch: 20, BaseAttachmentId: "g1"}
+	second := &corev1alpha1.Delegation{AssignmentUid: "a2", CellUid: "c2", BaseEpoch: 22, UpToEpoch: 30, BaseAttachmentId: "g2", HandoverFromAssignmentUid: "a1"}
+	toSecond := &corev1alpha1.DelegationRef{AssignmentUid: "a2", CellUid: "c2"}
+	for what, end := range map[string]func(ctx context.Context, c volumeruntimev1alpha1.VolumeRuntimeClient) error{
+		"a Fence at its base epoch": func(ctx context.Context, c volumeruntimev1alpha1.VolumeRuntimeClient) error {
+			_, err := c.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 22, Reason: "HostLost"})
+			return err
+		},
+		"the release of its base grant": func(ctx context.Context, c volumeruntimev1alpha1.VolumeRuntimeClient) error {
+			_, err := c.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g2", VolumeId: "vol", Epoch: 22,
+				EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: "a2", UpToEpoch: 30}})
+			return err
+		},
+	} {
+		for _, half := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, promotion begun: %v", what, half), func(t *testing.T) {
+				f := fake.NewVolumeRuntime()
+				f.NeedStatements(fake.NewCellCAs().Roots)
+				c := newVolume(t, f)
+				must := func(what string, err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatalf("%s: %v", what, err)
+					}
+				}
+				attach := func(id, client string, epoch int64, mode corev1alpha1.GrantMode, d *corev1alpha1.DelegationRef) (credential []byte) {
+					t.Helper()
+					_, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: mode, Delegation: d})
+					must("Publish of "+id, err)
+					resp, err := c.AuthorizeHost(t.Context(), &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, VolumeId: "vol", Epoch: epoch, Mode: mode, Delegation: d,
+						Host: incarnation("host-of-" + client), Addresses: []string{"192.0.2.1"}, CellUid: "c2", InstanceUid: id, MachineEpoch: epoch, BindingRevision: 1})
+					must("AuthorizeHost of "+id, err)
+					must("Connect of "+id, f.Connect(id, client, resp.GetCredential()))
+					return resp.GetCredential()
+				}
+				promote := func() error {
+					_, err := c.Promote(t.Context(), &volumeruntimev1alpha1.PromoteRequest{AttachmentId: "g2.23", VolumeId: "vol", Epoch: 23, Delegation: toSecond,
+						Host: incarnation("host-of-target"), BindingRevision: 1})
+					return err
+				}
+				for _, d := range []*corev1alpha1.Delegation{first, second} {
+					_, err := c.Delegate(t.Context(), &volumeruntimev1alpha1.DelegateRequest{VolumeId: "vol", Delegation: d})
+					must("Delegate", err)
+				}
+				// The source, which no host ever got.
+				toFirst := &corev1alpha1.DelegationRef{AssignmentUid: "a1", CellUid: "c1"}
+				_, err := c.Publish(t.Context(), &volumeruntimev1alpha1.PublishRequest{AttachmentId: "g1.11", VolumeId: "vol", Epoch: 11, Mode: modeActive, Delegation: toFirst})
+				must("Publish of the source", err)
+				credential := attach("g2.23", "target", 23, modeTarget, toSecond)
+				_, err = c.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g1.11", VolumeId: "vol", Epoch: 11, Delegation: toFirst})
+				must("Unpublish of the source", err)
+				if half {
+					f.HoldPromotion("g2.23", true)
+					if promote() == nil {
+						t.Fatal("a held Promote is OK")
+					}
+					f.HoldPromotion("g2.23", false)
+				}
+				if got := f.CanWrite("target"); got != half {
+					t.Fatalf("the target can write: %v, want %v", got, half)
+				}
+				must("central's end", end(t.Context(), c))
+				if err := f.Connect("g2.23", "late", credential); err == nil && f.CanWrite("late") {
+					t.Error("a client of the target that connects after central's end can write")
+				}
+				_, err = c.Unpublish(t.Context(), &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g2.23", VolumeId: "vol", Epoch: 23, Delegation: toSecond})
+				must("its cell's Unpublish", err)
+				_, err = c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 30, Reason: "HostLost"})
+				must("central's Fence of both", err)
+				attach("g3", "next", 31, modeActive, nil)
+				if promote() == nil {
+					t.Fatal("the old target is promoted beside the next holder")
+				}
+				if f.CanWrite("target") || !f.CanWrite("next") {
+					t.Fatalf("the old target can write: %v, the next holder: %v", f.CanWrite("target"), f.CanWrite("next"))
+				}
+				if h := f.Held(); len(h.Contested) > 0 || len(h.HalfPromoted) > 0 {
+					t.Fatalf("held after it: %+v", h)
+				}
+			})
+		}
+	}
 }

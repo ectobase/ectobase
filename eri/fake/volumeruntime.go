@@ -88,7 +88,7 @@ type VolumeRuntime struct {
 	// (HOST_ADDRESSES_REQUIRED), and heldExclusions the volumes HoldExclusion
 	// names.
 	wanting, heldExclusions map[string]bool
-	// heldPromotions are the attachments HoldPromotion names, and raising those
+	// heldPromotions are the attachments HoldPromotion names ("": all), and raising those
 	// a Promote began to give the right to write and did not finish.
 	heldPromotions, raising map[string]bool
 	// outcomes is what the hosts said of the attachments that ended.
@@ -464,9 +464,6 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 		if err != nil && !neverWrote {
 			return nil, err
 		}
-		if neverWrote {
-			f.onlyRead(req.GetAttachmentId())
-		}
 		f.outcomes[req.GetAttachmentId()], f.overs[req.GetAttachmentId()] = outcome, over
 		if auth := f.authorizations[req.GetAttachmentId()]; auth != nil {
 			rec.Said(req.GetAttachmentId(), auth.binding.GetBindingRevision(), outcome)
@@ -549,11 +546,16 @@ func (f *VolumeRuntime) promote(req *volumeruntimev1alpha1.PromoteRequest) (*vol
 	if err := f.excludeFenced(volumeID); err != nil {
 		return nil, err
 	}
-	if f.heldPromotions[req.GetAttachmentId()] {
+	if f.heldPromotions[req.GetAttachmentId()] || f.heldPromotions[""] {
 		f.raising[req.GetAttachmentId()] = true
+		f.raise(req.GetAttachmentId())
 		return nil, status.Errorf(codes.Unavailable, "the credential of attachment %s may be raised, and the promotion is not finished", req.GetAttachmentId())
 	}
-	return &volumeruntimev1alpha1.PromoteResponse{PreviousWriter: rec.PreviousWriter(epoch)}, f.records.store(volumeID, rec)
+	if err := f.records.store(volumeID, rec); err != nil {
+		return nil, err
+	}
+	f.raise(req.GetAttachmentId())
+	return &volumeruntimev1alpha1.PromoteResponse{PreviousWriter: rec.PreviousWriter(epoch)}, nil
 }
 
 func (f *VolumeRuntime) Fence(_ context.Context, req *volumeruntimev1alpha1.FenceRequest) (*volumeruntimev1alpha1.FenceResponse, error) {
@@ -709,7 +711,7 @@ func (f *VolumeRuntime) HoldExclusion(id string, hold bool) {
 	f.heldExclusions[id] = hold
 }
 
-// HoldPromotion makes every Promote of attachment id stop, until hold is false,
+// HoldPromotion makes every Promote of attachment id, or of all with "", stop, until hold is false,
 // after it began to give it the right to write, as in a crash.
 func (f *VolumeRuntime) HoldPromotion(id string, hold bool) {
 	f.mu.Lock()
