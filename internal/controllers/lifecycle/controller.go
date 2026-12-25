@@ -1463,7 +1463,8 @@ func controllerOptions() controller.Options {
 // as lost: central learns of an assignment's host only there (lostHost). So does a
 // cell that connects or disconnects: an offline move gives up a place in a cell that
 // is away (TargetAway), and a lost host is acted on once its cell is connected
-// (hostCut), which may follow on a time when nobody knew. Health and capacity reports, the bulk
+// (hostCut), which may follow on a time when nobody knew. And so does one that becomes
+// Trusted: Machines wait to leave it live (SourceNotTrusted). Health and capacity reports, the bulk
 // of a cell's updates, enqueue nothing. A cell deleted triggers nothing.
 func lostChanged() predicate.Predicate {
 	return predicate.Funcs{
@@ -1481,7 +1482,8 @@ func lostChanged() predicate.Predicate {
 			if !slices.Equal(lostHostsOf(e.ObjectOld), lostHostsOf(e.ObjectNew)) {
 				return true
 			}
-			if disconnected(e.ObjectOld) != disconnected(e.ObjectNew) || isConnected(e.ObjectOld) != isConnected(e.ObjectNew) {
+			if disconnected(e.ObjectOld) != disconnected(e.ObjectNew) || isConnected(e.ObjectOld) != isConnected(e.ObjectNew) ||
+				notTrusted(e.ObjectOld) != notTrusted(e.ObjectNew) {
 				return true
 			}
 			old, cur := lostOf(e.ObjectOld), lostOf(e.ObjectNew)
@@ -1520,6 +1522,12 @@ func disconnected(obj client.Object) bool {
 func isConnected(obj client.Object) bool {
 	c, ok := obj.(*computev1alpha1.ComputeCell)
 	return ok && connected(c)
+}
+
+// notTrusted is SourceNotTrusted of obj if it is a ComputeCell.
+func notTrusted(obj client.Object) string {
+	c, _ := obj.(*computev1alpha1.ComputeCell)
+	return SourceNotTrusted(c)
 }
 
 // lostOf returns obj's Lost condition if obj is a ComputeCell that has one.

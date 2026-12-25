@@ -4,6 +4,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -138,6 +139,9 @@ func (r *Reconciler) moveLive(ctx context.Context, m *computev1alpha1.Machine, a
 			return res, err
 		}
 		return ctrl.Result{RequeueAfter: max(at.Deadline().Sub(at.Now), time.Second)}, nil
+	}
+	if held, res, err := r.heldBeforeHandOff(ctx, m, a, p); held || err != nil {
+		return cmp.Or(res, ctrl.Result{RequeueAfter: max(at.Deadline().Sub(at.Now), time.Second)}), err
 	}
 	// As in any live migration the endpoint is recorded before the order is given.
 	next := *st

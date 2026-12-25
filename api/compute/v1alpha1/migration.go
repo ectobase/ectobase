@@ -34,8 +34,8 @@ const (
 	// ReasonBlocked: the Machine is asked to migrate but cannot; the message
 	// names the level that refuses.
 	ReasonBlocked = "Blocked"
-	// ReasonQueued: the Machine waits for its draining host's migration
-	// concurrency.
+	// ReasonQueued: the Machine waits, and goes on by itself: for its draining host's
+	// migration concurrency, or to move live, until its cell is Connected and Trusted.
 	ReasonQueued = "Queued"
 
 	// AnnotationMigrate on a Machine asks the lifecycle controller to

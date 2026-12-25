@@ -685,6 +685,35 @@ func TestTargetLost(t *testing.T) {
 	}
 }
 
+// A guest leaves a cell live only while central hears from the cell and its CAs are
+// everywhere; what is not known counts as no.
+func TestSourceNotTrusted(t *testing.T) {
+	cell := func(connected, trusted metav1.ConditionStatus) *computev1alpha1.ComputeCell {
+		c := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a"}}
+		for n, s := range map[string]metav1.ConditionStatus{computev1alpha1.ConditionConnected: connected, computev1alpha1.ConditionTrusted: trusted} {
+			if s != "" {
+				c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: n, Status: s, Message: "because of " + n})
+			}
+		}
+		return c
+	}
+	for _, tt := range []struct {
+		cell *computev1alpha1.ComputeCell
+		want string
+	}{
+		{nil, ""},
+		{cell(metav1.ConditionTrue, metav1.ConditionTrue), ""},
+		{cell(metav1.ConditionTrue, metav1.ConditionFalse), "its cell cell-a is not Trusted: because of Trusted"},
+		{cell(metav1.ConditionTrue, ""), "its cell cell-a is not Trusted"},
+		{cell(metav1.ConditionUnknown, metav1.ConditionTrue), "its cell cell-a is not Connected: because of Connected"},
+		{cell(metav1.ConditionFalse, metav1.ConditionFalse), "its cell cell-a is not Connected: because of Connected"},
+	} {
+		if got := SourceNotTrusted(tt.cell); got != tt.want {
+			t.Errorf("%+v: %q, want %q", tt.cell, got, tt.want)
+		}
+	}
+}
+
 // TestDrainBusy pins that the Machines that leave the draining hosts of a cell
 // share its limit, and that no other move counts.
 func TestDrainBusy(t *testing.T) {

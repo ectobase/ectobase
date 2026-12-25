@@ -1479,7 +1479,7 @@ supports it. Operator policy can take it away but never add it:
 ```
 live migration allowed =
   the MachineClass allows Live
-  AND the source host's MachineRuntime supports the protocol
+  AND the source host's MachineRuntime supports the protocol, with the newest CAs of its cell
   AND a destination host's MachineRuntime supports it, in the source's migration group
   AND every volume's storage provider supports writer handoff
   AND every network provider supports the transfer
@@ -1501,6 +1501,11 @@ migration-group choice each removes live migration. A
 `runtime.ectobase.dev/live-migration=true` label set on a Host by hand is
 removed by the host's computelet at its next heartbeat when its runtime
 lacks the protocol.
+
+One more thing only delays a live move, and refuses none: the source's cell has to be
+`Connected` and `Trusted` in central, so that the hosts of every cell know the CA of its
+hosts. Until then the Machine waits with `Migration=False`, reason `Queued`. A move to
+another cell needs it once more before the guest is sent.
 
 When a term fails:
 

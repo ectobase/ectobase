@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -237,13 +238,22 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			g.Expect(va.Status.LiveMigration && na.Status.LiveMigration).To(BeTrue(), "not Ready yet: %+v and %+v", va.Status, na.Status)
 		}).Should(Succeed())
 	})
-	// The place that is held is in the other cell.
+	// The place that is held is in the other cell, whenever the spec gets it.
 	JustBeforeEach(func() {
+		name, during, over := key(fmt.Sprintf("web.e%d", held)), make(chan struct{}), make(chan struct{})
 		go func() {
 			defer GinkgoRecover()
-			Eventually(func(g Gomega) { get(g, held) }).WithTimeout(20 * time.Second).Should(Succeed())
-			placeOn(fmt.Sprintf("web.e%d", held), to)
+			defer close(over)
+			for k8sClient.Get(ctx, name, &runtimev1alpha1.MachineInstance{}) != nil {
+				select {
+				case <-during:
+					return
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+			placeOn(name.Name, to)
 		}()
+		DeferCleanup(func() { close(during); <-over })
 	})
 
 	It("prepares the other cell first, orders the guest there, and follows it once that cell has it", func() {
@@ -282,6 +292,67 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			epochIs(1)(g)
 			noFence(g, fenceOfNext)
 		}).WithTimeout(time.Second).Should(Succeed(), "the word that the guest left does not say that it arrived")
+		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverTookOver, "", ""))
+		runsInTheOtherCell()
+	})
+
+	// notTrusted waits until central hears nothing from the source's cell; back has it renew
+	// its Lease again.
+	notTrusted := func() {
+		GinkgoHelper()
+		fromAway()
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(from), from)).To(Succeed())
+			g.Expect(lifecycle.SourceNotTrusted(from)).NotTo(BeEmpty())
+		}).Should(Succeed())
+	}
+	back := func() { testenv.StartCellHeartbeat(ctx, k8sClient, from.Name, "identity-"+from.Name, 5) }
+
+	It("prepares nothing while the cell that has the Machine is cut off, and begins once it is back", func() {
+		notTrusted()
+		annotateMigrate(m, "1", nil)
+		st := expectMigration(m, computev1alpha1.ReasonQueued, "waiting to move live: its cell "+from.Name+" is not Connected")
+		Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		Consistently(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key(fmt.Sprintf("web.e%d", held)), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound), "no place is asked for")
+			epochIs(1)(g)
+		}).WithTimeout(time.Second).Should(Succeed())
+
+		back()
+		expectMigration(m, computev1alpha1.ReasonPreparing, "")
+	})
+
+	It("prepares nothing while the hosts of the cell that has the Machine lack the CA of a new cell", func() {
+		notTrusted()
+		_, gone := connectedCell("new-" + ns.Name)
+		DeferCleanup(gone)
+		// The cell is back, and says nothing of the new bundle yet.
+		Eventually(func(g Gomega) {
+			testenv.RenewCellLease(ctx, k8sClient, from.Name, "identity-"+from.Name, 30, time.Now())
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(from), from)).To(Succeed())
+			g.Expect(meta.IsStatusConditionTrue(from.Status.Conditions, computev1alpha1.ConditionConnected)).To(BeTrue())
+		}).Should(Succeed())
+		annotateMigrate(m, "1", nil)
+		st := expectMigration(m, computev1alpha1.ReasonQueued, "waiting to move live: its cell "+from.Name+" is not Trusted: waiting for "+from.Name+" to confirm")
+		Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+
+		back()
+		expectMigration(m, computev1alpha1.ReasonPreparing, "")
+	})
+
+	It("keeps the guest while the cell that has it is cut off, although the other one is ready, and sends it once the cell is back", func() {
+		prepared()
+		notTrusted()
+		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverReceiving, endpoint, ""))
+		expectMigration(m, computev1alpha1.ReasonPreparing, "the target is ready, but the guest waits: its cell "+from.Name+" is not Connected")
+		Consistently(func(g Gomega) {
+			_, st := migrationOf(g, m)
+			g.Expect(st.HandedOff).To(BeEmpty())
+			g.Expect(get(g, 1).Spec.Migration).To(BeNil(), "that cell would send the guest as soon as it is back, whatever has changed by then")
+		}).WithTimeout(time.Second).Should(Succeed())
+
+		back()
+		Expect(expectMigration(m, computev1alpha1.ReasonMigrating, "").HandedOff).To(Equal(endpoint))
 		theTarget(runtimev1alpha1.InstanceStatePending, handover(runtimev1alpha1.HandoverTookOver, "", ""))
 		runsInTheOtherCell()
 	})

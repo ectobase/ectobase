@@ -213,8 +213,9 @@ func atHome() *computev1alpha1.ComputeCell {
 	return home
 }
 
-// connectedCell creates the cell name, which is connected until away is called: an
-// offline move takes no place in a cell that is not.
+// connectedCell creates the cell name, which is Connected until away is called, and Trusted:
+// an offline move takes no place in a cell that is not connected, and no guest leaves one
+// live that is not both.
 func connectedCell(name string, ranges ...string) (cc *computev1alpha1.ComputeCell, away func()) {
 	GinkgoHelper()
 	cc = testenv.CreateCell(ctx, k8sClient, name, nil, ranges...)
@@ -222,7 +223,7 @@ func connectedCell(name string, ranges ...string) (cc *computev1alpha1.ComputeCe
 	away = testenv.StartCellHeartbeat(ctx, k8sClient, name, "identity-"+name, 5)
 	Eventually(func(g Gomega) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
-		g.Expect(meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionConnected)).To(BeTrue())
+		g.Expect(lifecycle.SourceNotTrusted(cc)).To(BeEmpty())
 	}).Should(Succeed())
 	return cc, away
 }

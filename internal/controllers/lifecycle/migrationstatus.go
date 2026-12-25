@@ -127,6 +127,12 @@ func MigrationQueued(cell string, busy, limit int) metav1.Condition {
 		Message: fmt.Sprintf("%d Machines of cell %s leave a draining host already, at most %d at once", busy, cell, limit)}
 }
 
+// MigrationHeld is the Migration condition of a Machine that is to move live, but waits
+// before that for why (see SourceNotTrusted).
+func MigrationHeld(why string) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonQueued, Message: "waiting to move live: " + why}
+}
+
 // MigrationSucceeded is the Migration condition once the attempt st moved
 // the Machine to epoch: it runs there, or, with recovering set, the epoch is
 // being recovered, which only recovery handles after the commit point. Its

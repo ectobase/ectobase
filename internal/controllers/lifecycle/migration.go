@@ -581,6 +581,26 @@ func TargetAway(cell *computev1alpha1.ComputeCell) string {
 	return fmt.Sprintf("the target's cell %s is disconnected", cell.Name)
 }
 
+// SourceNotTrusted says why no guest leaves the cell live now: it is not connected, or not
+// Trusted, so the hosts of the other cells may not have its CA yet, or its hosts not
+// theirs. "" if one may, or if the cell is gone, which other checks see. It is a reason to
+// wait and none to refuse: Auto would then stop a guest that could move live soon.
+func SourceNotTrusted(cell *computev1alpha1.ComputeCell) string {
+	if cell == nil {
+		return ""
+	}
+	for _, t := range []string{computev1alpha1.ConditionConnected, computev1alpha1.ConditionTrusted} {
+		if c := meta.FindStatusCondition(cell.Status.Conditions, t); c == nil || c.Status != metav1.ConditionTrue {
+			why := fmt.Sprintf("its cell %s is not %s", cell.Name, t)
+			if c != nil && c.Message != "" {
+				why += ": " + c.Message
+			}
+			return why
+		}
+	}
+	return ""
+}
+
 // Endpoint returns the endpoint a live target reports, "" until it is
 // prepared.
 func Endpoint(target *runtimev1alpha1.MachineInstance) string {

@@ -4,6 +4,7 @@
 package lifecycle
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -96,10 +97,20 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 }
 
 // startAttempt starts an attempt to move m away from where inst, the instance of
-// its epoch, is, in mode. One for a drain waits while enough others of the same
-// cell are on their way.
+// its epoch, is, in mode. A live one waits while no guest may leave its cell live, also
+// where it could stay in the cell: its target would not be placed there either. One for a
+// drain waits while enough others of the same cell are on their way.
 func (r *Reconciler) startAttempt(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, req Request, mode computev1alpha1.MigrationMode, offlineReason string) (ctrl.Result, error) {
 	st, sourceCell := m.Status.Migration, cellName(inst)
+	if mode == computev1alpha1.MigrationModeLive {
+		cell, err := r.cellOf(ctx, inst)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if why := SourceNotTrusted(cell); why != "" {
+			return r.setMigration(ctx, m, st, ptr.To(MigrationHeld(why))) // the cell enqueues m
+		}
+	}
 	if req.Trigger == computev1alpha1.MigrationTriggerDrain {
 		busy, err := r.drainBusy(ctx, sourceCell, m.UID)
 		if err != nil {
@@ -170,6 +181,9 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 	}
 	again := ctrl.Result{RequeueAfter: max(a.Deadline().Sub(a.Now), time.Second)}
 	if st.Phase == computev1alpha1.MigrationPhasePreparing && a.Endpoint != "" {
+		if held, res, err := r.heldBeforeHandOff(ctx, m, source, target); held || err != nil {
+			return cmp.Or(res, again), err
+		}
 		// The hand-off: the endpoint is recorded (handedOff) with the move to
 		// Migrating first, then handed to the source. A rollback from then on
 		// keeps the target until the source's outcome for it is known.
@@ -193,6 +207,29 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 		}
 	}
 	return again, nil
+}
+
+// heldBeforeHandOff reports whether the live attempt of m from source to target, which is
+// prepared, waits with the order to send the guest, and says so on m: the guest would leave
+// its cell, and none may now (see SourceNotTrusted). That was so when the attempt started,
+// but the cell may have been cut off since, and would carry the order out as soon as it is
+// back. The attempt's own time limit ends the wait.
+func (r *Reconciler) heldBeforeHandOff(ctx context.Context, m *computev1alpha1.Machine, source, target *runtimev1alpha1.MachineInstance) (bool, ctrl.Result, error) {
+	if cellName(source) == cellName(target) {
+		return false, ctrl.Result{}, nil
+	}
+	cell, err := r.cellOf(ctx, source)
+	if err != nil {
+		return false, ctrl.Result{}, err
+	}
+	why := SourceNotTrusted(cell)
+	if why == "" {
+		return false, ctrl.Result{}, nil
+	}
+	c := MigrationProgress(m.Status.Migration)
+	c.Message += "; the target is ready, but the guest waits: " + why
+	res, err := r.setMigration(ctx, m, m.Status.Migration, &c)
+	return true, res, err
 }
 
 // attempt is what the pass knows of m's attempt in progress, whose source is

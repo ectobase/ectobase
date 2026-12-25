@@ -431,7 +431,13 @@ the cell. Bring central back: the move goes on, and the VM starts at its new pla
 at the old one if the move is given up. A move inside the cell of a delegated Machine
 does not need central.
 
-`Queued` says only how many Machines are ahead, as a tenant reads it and the others may
+`Queued` with `waiting to move live` means that the Machine's own cell is not `Connected`,
+or not `Trusted`: then the hosts of other cells may not know the CA of its hosts. The move
+starts by itself once both are True. If the cell is cut off while the target is being made
+ready in another cell, the guest stays where it is as well, and the message of `Migration`
+says so; the time limit of the attempt still counts. A move within the cell goes on.
+
+`Queued` for a drain says only how many Machines are ahead, as a tenant reads it and the others may
 be another tenant's. To find the one that holds the turn, look for a Machine of the
 cell whose `Migration` is `Stopping`. Its message names the host and what that still
 has. Then go on as in the next section, or take its request back: end the drain of its
