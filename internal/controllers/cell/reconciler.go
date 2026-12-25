@@ -149,7 +149,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	set := append([]metav1.Condition{registered, connected, reported}, conditionsOf(retired)...)
+	trusted, err := r.trusted(ctx, cc, connected)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	set := append([]metav1.Condition{registered, connected, reported, trusted}, conditionsOf(retired)...)
 	set = append(set, conditionsOf(loss.lost)...)
 	drop := retiredUnlessSet(retired)
 	if loss.clear {
@@ -159,7 +163,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	// Last too: it reads what was just written, and nothing above waits for it.
-	if _, err := r.updateTrust(ctx); err != nil {
+	if err := r.updateTrust(ctx); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
 			return ctrl.Result{RequeueAfter: time.Second}, published
 		}

@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/pem"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,36 +97,29 @@ func (c *trustCentral) providerSecret(name string, crt []byte) {
 // is stored.
 func (c *trustCentral) want(number, everywhere int, since map[string]int) {
 	c.Helper()
-	b, err := c.r.updateTrust(context.Background())
+	if err := c.r.updateTrust(context.Background()); err != nil {
+		c.Fatal(err)
+	}
+	cm, b, err := readTrust(context.Background(), c)
 	if err != nil {
 		c.Fatal(err)
 	}
-	cm := &corev1.ConfigMap{}
-	if err := c.Get(context.Background(), trustKey, cm); err != nil {
-		if number == 0 {
-			return
-		}
-		c.Fatal(err)
-	}
-	stored, err := trust.Parse(cm.Data)
-	if err != nil {
-		c.Fatal(err)
+	if cm == nil && number == 0 {
+		return
 	}
 	switch last := c.numbers[len(c.numbers)-1]; {
-	case stored.Number < last:
-		c.Fatalf("the number fell from %d to %d", last, stored.Number)
-	case stored.Number > last:
-		c.numbers = append(c.numbers, stored.Number)
+	case b.Number < last:
+		c.Fatalf("the number fell from %d to %d", last, b.Number)
+	case b.Number > last:
+		c.numbers = append(c.numbers, b.Number)
 	}
 	nth := func(n int64) int { return slices.Index(c.numbers, n) }
-	for what, b := range map[string]trust.Bundle{"returned": b, "stored": stored} {
-		if nth(b.Number) != number || nth(b.Everywhere) != everywhere {
-			c.Errorf("%s: number %d, everywhere %d; want %d and %d", what, nth(b.Number), nth(b.Everywhere), number, everywhere)
-		}
-		for owner, want := range since {
-			if got := nth(b.Since(owner)); got != want {
-				c.Errorf("%s: %s since %d, want %d", what, owner, got, want)
-			}
+	if nth(b.Number) != number || nth(b.Everywhere) != everywhere {
+		c.Errorf("number %d, everywhere %d; want %d and %d", nth(b.Number), nth(b.Everywhere), number, everywhere)
+	}
+	for owner, want := range since {
+		if got := nth(b.Since(owner)); got != want {
+			c.Errorf("%s since %d, want %d", owner, got, want)
 		}
 	}
 }
@@ -215,11 +210,122 @@ func TestProviderCAWithoutAKey(t *testing.T) {
 	crt := c.ca("a")
 	c.providerSecret("a", crt)
 	c.want(1, 0, map[string]int{trust.ProviderOwner("a"): 1})
-	b, err := c.r.updateTrust(context.Background())
+	_, b, err := readTrust(context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if block, _ := pem.Decode(crt); string(block.Bytes) != string(b.CAs[0].Cert.Raw) {
 		t.Error("the bundle has another certificate")
+	}
+}
+
+// Trusted by the bundle alone: what each cell waits for, and for whom.
+func TestTrusted(t *testing.T) {
+	c := newTrustCentral(t)
+	ctx := context.Background()
+	is := func(name string, status metav1.ConditionStatus, message string) {
+		t.Helper()
+		cells := &computev1alpha1.ComputeCellList{}
+		if err := c.List(ctx, cells); err != nil {
+			t.Fatal(err)
+		}
+		_, bundle, err := readTrust(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range cells.Items {
+			if cells.Items[i].Name != name {
+				continue
+			}
+			got := Trusted(&cells.Items[i], bundle, cells.Items)
+			for n, number := range c.numbers[1:] {
+				got.Message = strings.ReplaceAll(got.Message, strconv.FormatInt(number, 10), "#"+strconv.Itoa(n+1))
+			}
+			if got.Status != status || got.Message != message {
+				t.Errorf("%s: %s, %q; want %s, %q", name, got.Status, got.Message, status, message)
+			}
+		}
+	}
+	const yes = "every connected cell has the CA of this one, and it has theirs"
+	ofX, ofY, ofZ := c.ca("x"), c.ca("y"), c.ca("z")
+
+	c.cell("x", nil, true, 0)
+	is("x", metav1.ConditionFalse, "x has published no CA")
+	c.cell("x", ofX, true, 0)
+	is("x", metav1.ConditionFalse, "the CA of x is not in central's trust bundle")
+	c.want(1, 0, nil)
+	is("x", metav1.ConditionFalse, "waiting for x to confirm trust bundle #1")
+	c.cell("x", ofX, true, 1)
+	is("x", metav1.ConditionFalse, "waiting for the connected cells to confirm trust bundle #1")
+	c.want(1, 1, nil)
+	is("x", metav1.ConditionTrue, yes)
+
+	// A new cell is ready once the others have its CA; they stay ready.
+	c.cell("y", ofY, true, 0)
+	c.want(2, 1, nil)
+	is("x", metav1.ConditionTrue, yes)
+	is("y", metav1.ConditionFalse, "waiting for y to confirm trust bundle #2")
+	c.cell("y", ofY, true, 2)
+	is("y", metav1.ConditionFalse, "waiting for x to confirm trust bundle #2")
+	c.want(2, 1, nil)
+	c.cell("x", ofX, true, 2)
+	c.want(2, 2, nil)
+	is("y", metav1.ConditionTrue, yes)
+
+	// x is away while z comes: it holds up nobody, and has to catch up.
+	c.cell("x", ofX, false, 2)
+	c.cell("z", ofZ, true, 0)
+	c.want(3, 2, nil)
+	c.cell("y", ofY, true, 3)
+	c.cell("z", ofZ, true, 3)
+	c.want(3, 3, nil)
+	is("z", metav1.ConditionTrue, yes)
+	is("x", metav1.ConditionFalse, "waiting for x to confirm trust bundle #3")
+}
+
+// staleTrust is a cache that shows the bundle as it was.
+type staleTrust struct {
+	client.Client
+	was *corev1.ConfigMap
+}
+
+func (s staleTrust) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if cm, ok := obj.(*corev1.ConfigMap); ok && key == trustKey {
+		s.was.DeepCopyInto(cm)
+		return nil
+	}
+	return s.Client.Get(ctx, key, obj, opts...)
+}
+
+// A cell that comes back is not taken for connected and trusted by a cache that
+// has not seen how far the others went on without it.
+func TestTrustedReadsPastTheCache(t *testing.T) {
+	c := newTrustCentral(t)
+	ctx := context.Background()
+	ofX, ofY := c.ca("x"), c.ca("y")
+	c.cell("x", ofX, true, 0)
+	c.cell("y", ofY, true, 0)
+	c.want(1, 0, nil)
+	c.cell("x", ofX, true, 1)
+	c.cell("y", ofY, true, 1)
+	c.want(1, 1, nil)
+	was := &corev1.ConfigMap{}
+	if err := c.Get(ctx, trustKey, was); err != nil {
+		t.Fatal(err)
+	}
+	c.cell("y", ofY, false, 1)
+	c.cell("z", c.ca("z"), true, 0)
+	c.want(2, 1, nil)
+	c.cell("x", ofX, true, 2)
+	c.want(2, 2, nil)
+
+	c.r.Client = staleTrust{Client: c.Client, was: was}
+	y := &computev1alpha1.ComputeCell{}
+	if err := c.Get(ctx, types.NamespacedName{Name: "y"}, y); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.r.trusted(ctx, y, metav1.Condition{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue})
+	if err != nil || got.Status != metav1.ConditionFalse {
+		t.Errorf("a cell that comes back behind the others is %+v (%v)", got, err)
 	}
 }

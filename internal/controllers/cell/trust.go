@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,24 +47,93 @@ type providerCAs struct {
 
 var trustKey = client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: trust.CentralConfigMap}
 
-// updateTrust keeps the bundle that every cell copies (package trust) and
-// returns it as it is now. The cells' conditions count as they were last
-// written, which only this controller does, one cell after the other: so when
-// Everywhere rises, no cell below it is taken for connected.
-func (r *Reconciler) updateTrust(ctx context.Context) (trust.Bundle, error) {
+// trusted is the cell's condition Trusted, to be written in one update with
+// connected.
+//
+// The two belong together. updateTrust raises Everywhere without a cell that is
+// not connected, so whoever takes a cell for connected again has to know how far
+// it rose meanwhile: the cache is not enough for a condition that turns True.
+func (r *Reconciler) trusted(ctx context.Context, cc *computev1alpha1.ComputeCell, connected metav1.Condition) (metav1.Condition, error) {
+	c := metav1.Condition{}
+	turns := func(now metav1.Condition) bool {
+		return now.Status == metav1.ConditionTrue && !meta.IsStatusConditionTrue(cc.Status.Conditions, now.Type)
+	}
+	for _, reader := range []client.Reader{r.Client, r.APIReader} {
+		_, bundle, err := readTrust(ctx, reader)
+		if err != nil {
+			return c, err
+		}
+		cells := &computev1alpha1.ComputeCellList{}
+		if err := r.List(ctx, cells); err != nil {
+			return c, fmt.Errorf("listing the cells: %w", err)
+		}
+		if c = Trusted(cc, bundle, cells.Items); !turns(c) && !turns(connected) {
+			break
+		}
+	}
+	return c, nil
+}
+
+// Trusted is the cell's Trusted condition by bundle: every cell that takes work
+// has a CA of this one, and this one has all of theirs. cells are named in the
+// message, when this one waits for them.
+func Trusted(cc *computev1alpha1.ComputeCell, bundle trust.Bundle, cells []computev1alpha1.ComputeCell) metav1.Condition {
+	c := metav1.Condition{Type: computev1alpha1.ConditionTrusted, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonTrustPending, ObservedGeneration: cc.Generation}
+	since, confirmed := bundle.Since(trust.CellOwner(cc.Name, string(cc.UID))), cc.Status.TrustConfirmed
+	switch {
+	case cc.Status.Endpoint == nil:
+		c.Reason, c.Message = computev1alpha1.ReasonNoEndpoint, cc.Name+" has published no CA"
+	case since == 0:
+		c.Message = "the CA of " + cc.Name + " is not in central's trust bundle"
+	case confirmed == 0 || confirmed < bundle.Everywhere:
+		c.Message = fmt.Sprintf("waiting for %s to confirm trust bundle %d", cc.Name, max(bundle.Everywhere, since))
+	case since > bundle.Everywhere:
+		var behind []string
+		for i := range cells {
+			if s := trustState(&cells[i]); s.Counts(bundle) && s.Confirmed < since {
+				behind = append(behind, cells[i].Name)
+			}
+		}
+		slices.Sort(behind)
+		if more := len(behind) - 3; more > 0 {
+			behind = append(behind[:3], fmt.Sprintf("%d more", more))
+		}
+		if len(behind) == 0 {
+			behind = []string{"the connected cells"} // for a moment, until Everywhere has risen
+		}
+		c.Message = fmt.Sprintf("waiting for %s to confirm trust bundle %d", strings.Join(behind, ", "), since)
+	default:
+		c.Status, c.Reason, c.Message = metav1.ConditionTrue, computev1alpha1.ReasonTrusted, "every connected cell has the CA of this one, and it has theirs"
+	}
+	return c
+}
+
+// trustState is what cc says to the bundle.
+func trustState(cc *computev1alpha1.ComputeCell) trust.Cell {
+	return trust.Cell{
+		Out:       cc.Spec.Revoked || computev1alpha1.RetiredAndEmpty(cc),
+		Connected: meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionConnected),
+		Confirmed: cc.Status.TrustConfirmed,
+	}
+}
+
+// updateTrust keeps the bundle that every cell copies (package trust). The
+// cells' conditions count as they were last written, which only this controller
+// does, one cell after the other: so when Everywhere rises, no cell below it is
+// taken for connected.
+func (r *Reconciler) updateTrust(ctx context.Context) error {
 	r.readProviderCAs(ctx)
 	// Mostly nothing changed, and the cache is enough to see that.
-	_, now, next, err := r.nextTrust(ctx, r.Client)
-	if err != nil || next == nil {
-		return now, err
+	if _, next, err := r.nextTrust(ctx, r.Client); err != nil || next == nil {
+		return err
 	}
-	stored, now, next, err := r.nextTrust(ctx, r.APIReader)
+	stored, next, err := r.nextTrust(ctx, r.APIReader)
 	if err != nil || next == nil {
-		return now, err
+		return err
 	}
 	data, err := next.Data()
 	if err != nil {
-		return now, err
+		return err
 	}
 	if stored == nil {
 		err = r.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: trustKey.Namespace, Name: trustKey.Name,
@@ -73,42 +143,47 @@ func (r *Reconciler) updateTrust(ctx context.Context) (trust.Bundle, error) {
 		err = r.Update(ctx, stored) // at the version it was read at
 	}
 	if err != nil {
-		return now, fmt.Errorf("writing ConfigMap %s: %w", trustKey, err)
+		return fmt.Errorf("writing ConfigMap %s: %w", trustKey, err)
 	}
 	log.FromContext(ctx).Info("The cells' trust bundle changed", "number", next.Number, "everywhere", next.Everywhere, "cas", len(next.CAs))
-	return *next, nil
+	return nil
 }
 
-// nextTrust reads with c and returns the ConfigMap (nil: none), the bundle in it
-// and the one that has to follow it (nil: it stays).
-func (r *Reconciler) nextTrust(ctx context.Context, c client.Reader) (*corev1.ConfigMap, trust.Bundle, *trust.Bundle, error) {
-	cm, now := &corev1.ConfigMap{}, trust.Bundle{}
-	switch err := c.Get(ctx, trustKey, cm); {
-	case apierrors.IsNotFound(err):
-		cm = nil
-	case err != nil:
-		return nil, now, nil, fmt.Errorf("reading ConfigMap %s: %w", trustKey, err)
-	default:
-		if now, err = trust.Parse(cm.Data); err != nil {
-			// As if it was gone: the cells say which number they have seen.
-			log.FromContext(ctx).Error(err, "ConfigMap is no trust bundle and is made anew", "configMap", trustKey)
-			now = trust.Bundle{}
+// readTrust reads the ConfigMap (nil: there is none) and the bundle in it.
+func readTrust(ctx context.Context, c client.Reader) (*corev1.ConfigMap, trust.Bundle, error) {
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(ctx, trustKey, cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, trust.Bundle{}, nil
 		}
+		return nil, trust.Bundle{}, fmt.Errorf("reading ConfigMap %s: %w", trustKey, err)
+	}
+	bundle, err := trust.Parse(cm.Data)
+	if err != nil {
+		// As if it was gone: the cells say which number they have seen.
+		log.FromContext(ctx).Error(err, "ConfigMap is no trust bundle and is made anew", "configMap", trustKey)
+	}
+	return cm, bundle, nil
+}
+
+// nextTrust reads with c and returns the ConfigMap (nil: none) and the bundle
+// that has to follow the one in it (nil: it stays).
+func (r *Reconciler) nextTrust(ctx context.Context, c client.Reader) (*corev1.ConfigMap, *trust.Bundle, error) {
+	cm, now, err := readTrust(ctx, c)
+	if err != nil {
+		return nil, nil, err
 	}
 	cells := &computev1alpha1.ComputeCellList{}
 	if err := c.List(ctx, cells); err != nil {
-		return nil, now, nil, fmt.Errorf("listing the cells: %w", err)
+		return nil, nil, fmt.Errorf("listing the cells: %w", err)
 	}
 	cas := r.namedProviderCAs(now)
 	var states []trust.Cell
 	for i := range cells.Items {
 		cc := &cells.Items[i]
-		out := cc.Spec.Revoked || computev1alpha1.RetiredAndEmpty(cc)
-		states = append(states, trust.Cell{
-			Out:       out,
-			Connected: meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionConnected), Confirmed: cc.Status.TrustConfirmed,
-		})
-		if out || cc.Status.Endpoint == nil {
+		state := trustState(cc)
+		states = append(states, state)
+		if state.Out || cc.Status.Endpoint == nil {
 			continue
 		}
 		published, err := cabundle.Parse(cc.Status.Endpoint.CABundle)
@@ -122,16 +197,16 @@ func (r *Reconciler) nextTrust(ctx context.Context, c client.Reader) (*corev1.Co
 	}
 	next := now.Next(cas, states, r.now())
 	if next.Number == 0 {
-		return cm, now, nil, nil // no CA yet, and an empty bundle is none
+		return cm, nil, nil // no CA yet, and an empty bundle is none
 	}
 	data, err := next.Data()
 	if err != nil {
-		return nil, now, nil, err
+		return nil, nil, err
 	}
 	if cm != nil && maps.Equal(cm.Data, data) {
-		return cm, now, nil, nil
+		return cm, nil, nil
 	}
-	return cm, now, &next, nil
+	return cm, &next, nil
 }
 
 // namedProviderCAs are the CAs in ProviderCAs. One whose Secret cannot be read

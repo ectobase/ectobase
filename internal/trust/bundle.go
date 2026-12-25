@@ -93,6 +93,12 @@ type Cell struct {
 	Confirmed int64
 }
 
+// Counts reports whether Everywhere of b waits for c: it is connected, and has
+// kept up so far. One that has confirmed nothing yet is new.
+func (c Cell) Counts(b Bundle) bool {
+	return c.Connected && !c.Out && c.Confirmed >= max(b.Everywhere, 1)
+}
+
 // Next returns the bundle that follows b when the CAs are those of cas (their
 // numbers do not count), cells are all there are, and it is now. It returns b
 // if nothing changed.
@@ -143,7 +149,7 @@ func (b Bundle) Next(cas []CA, cells []Cell, now time.Time) Bundle {
 	})
 	lowest := int64(math.MaxInt64)
 	for _, c := range cells {
-		if c.Connected && !c.Out && c.Confirmed >= max(b.Everywhere, 1) {
+		if c.Counts(b) {
 			lowest = min(lowest, c.Confirmed)
 		}
 	}
