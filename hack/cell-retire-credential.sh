@@ -20,7 +20,7 @@
 #
 # Environment:
 #   CELL_APISERVER_SERVICE  namespace/name of the cell-apiserver Service
-#                           (default ectobase-system/ectobase-cell-apiserver)
+#                           (default ectobase-system/ectobase-apiserver)
 #   CELL_APISERVER_TLS_NAME the name its serving certificate carries, for
 #                           the per-endpoint checks (default the Service's
 #                           cluster DNS name)
@@ -33,7 +33,7 @@ if [ $# -ne 2 ]; then
 fi
 cert=$1
 reason=$2
-svc=${CELL_APISERVER_SERVICE:-ectobase-system/ectobase-cell-apiserver}
+svc=${CELL_APISERVER_SERVICE:-ectobase-system/ectobase-apiserver}
 ns=${svc%%/*}
 name=${svc#*/}
 tls_name=${CELL_APISERVER_TLS_NAME:-$name.$ns.svc}
