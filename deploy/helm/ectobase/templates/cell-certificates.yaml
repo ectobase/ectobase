@@ -1,0 +1,167 @@
+{{- /*
+A cell's certificates, issued by cert-manager (certManager.enabled): the
+cell's CA, an Issuer of this namespace for it, and one Certificate for every
+Secret a process of the cell mounts, named like the Secret. Without
+cert-manager another PKI fills the same Secrets (docs/deployment.md, "A cell").
+
+A CA keeps its key when it is renewed: what either certificate signed then
+verifies against both. Another key takes another name in cell.ca.names.
+
+Two certificates of a host can be valid at once: revisionHistoryLimit keeps
+both in their CertificateRequests, for hack/cell-retire-credential.sh.
+*/ -}}
+{{- if and .Values.certManager.enabled (eq (include "ectobase.mode" .) "cell") }}
+{{- $cell := .Values.cell }}
+{{- $labels := include "ectobase.labels" (list . "cell") }}
+{{- $names := $cell.ca.names }}
+{{- if not $names }}{{ fail "cell.ca.names is required with certManager.enabled" }}{{ end }}
+{{- if ne (len $names) (len (uniq $names)) }}{{ fail "cell.ca.names has a name twice" }}{{ end }}
+{{- range $names }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$" (toString .)) }}{{ fail (printf "cell.ca.names: %q is not a name of at most 20 lower case letters, digits and dashes" (toString .)) }}{{ end }}
+{{- end }}
+{{- if not (has $cell.ca.signer $names) }}{{ fail (printf "cell.ca.signer: %q is not in cell.ca.names" (toString $cell.ca.signer)) }}{{ end }}
+
+{{- /* What the CA signs. A subject is one name and its one group. */}}
+{{- $url := urlParse (required "cell.server is required in cell mode" $cell.server) }}
+{{- $svc := printf "%s-apiserver" .Release.Name }}
+{{- $dns := list $svc (printf "%s.%s" $svc .Release.Namespace) (printf "%s.%s.svc" $svc .Release.Namespace) }}
+{{- $ips := list }}
+{{- if or (contains ":" $url.hostname) (regexMatch "^[0-9.]+$" $url.hostname) }}
+{{- $ips = append $ips $url.hostname }}
+{{- else }}
+{{- $dns = append $dns $url.hostname }}
+{{- end }}
+{{- $leaves := list (dict "secret" $cell.tlsSecret "cn" "ectobase-cell-apiserver" "usage" "server auth" "dns" (uniq $dns) "ips" $ips) }}
+{{- $leaves = append $leaves (dict "secret" $cell.brokerSecret "cn" "ectobase:cell-broker" "group" "ectobase:cell-broker" "usage" "client auth") }}
+{{- $leaves = append $leaves (dict "secret" $cell.schedulerSecret "cn" "ectobase:cell-scheduler" "group" "ectobase:cell-scheduler" "usage" "client auth") }}
+{{- $leaves = append $leaves (dict "secret" $cell.controllerManagerSecret "cn" "ectobase:cell-controller-manager" "group" "ectobase:cell-controller-manager" "usage" "client auth") }}
+{{- range $h := $cell.hosts }}
+{{- /* A CN has at most 64 characters, "system:volumeplugin:" takes 20. */}}
+{{- if gt (len (toString $h.name)) 44 }}{{ fail (printf "cell.hosts: %q has more than 44 characters: its certificates' names would have more than 64" (toString $h.name)) }}{{ end }}
+{{- if not $h.storageAddresses }}{{ fail "cell.hosts[].storageAddresses is required: the host's certificate names them (cell-apiserver spec §4.2)" }}{{ end }}
+{{- $leaves = append $leaves (dict "secret" (printf "ectobase-hypervisor-%s" $h.name) "cn" (printf "system:hypervisor:%s" $h.name) "group" "ectobase:hypervisors" "usage" "client auth" "ips" $h.storageAddresses) }}
+{{- $leaves = append $leaves (dict "secret" (printf "ectobase-volumeplugin-%s" $h.name) "cn" (printf "system:volumeplugin:%s" $h.name) "group" "ectobase:volume-plugins" "usage" "code signing") }}
+{{- end }}
+
+{{- /*
+A new CA key, step by step (docs/deployment.md, "A new key for the cell's
+CA"): nothing is signed by a CA that is not in the bundle of the upgrade
+before, and none leaves the bundle while a certificate of it is in use.
+cert-manager notes on each Secret which Issuer it was signed by.
+*/}}
+{{- $bundle := include "ectobase.cellCABundle" . }}
+{{- $before := lookup "v1" "ConfigMap" .Release.Namespace "ectobase-cell-ca" }}
+{{- $trusted := "" }}
+{{- if $before }}{{ $trusted = get ($before.data | default dict) "ca.crt" }}{{ end }}
+{{- range $l := $leaves }}
+{{- $s := lookup "v1" "Secret" $.Release.Namespace $l.secret }}
+{{- if $s }}
+{{- $by := get ($s.metadata.annotations | default dict) "cert-manager.io/issuer-name" | trimPrefix "ectobase-cell-ca-" }}
+{{- if and $by $before (not (has $by $names)) }}
+{{- fail (printf "cell.ca.names: Secret %s still has a certificate of CA %q; drop that CA when every Certificate is Ready" $l.secret $by) }}
+{{- end }}
+{{- if and $by (ne $by $cell.ca.signer) (gt (len $names) 1) }}
+{{- $ca := include "ectobase.cellCA" (list $ $cell.ca.signer) }}
+{{- if or (not $ca) (not (contains $ca $trusted)) }}
+{{- fail (printf "cell.ca.signer: the cell's processes do not have CA %q yet; upgrade with signer %q first, until ConfigMap ectobase-cell-ca has both" $cell.ca.signer $by) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ectobase-cell-selfsigned
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selfSigned: {}
+{{- range $names }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ectobase-cell-ca-{{ . }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  secretName: ectobase-cell-ca-{{ . }}
+  isCA: true
+  commonName: ectobase-cell-ca-{{ . }}
+  subject:
+    organizations: [{{ required "cell.name is required in cell mode" $cell.name | quote }}]
+  duration: 87600h
+  usages: [digital signature, cert sign]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  revisionHistoryLimit: 2
+  issuerRef:
+    kind: Issuer
+    name: ectobase-cell-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ectobase-cell-ca-{{ . }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  ca:
+    secretName: ectobase-cell-ca-{{ . }}
+{{- end }}
+{{- range $l := $leaves }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $l.secret }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  secretName: {{ $l.secret }}
+  commonName: {{ $l.cn | quote }}
+  {{- with $l.group }}
+  subject:
+    organizations: [{{ . | quote }}]
+  {{- end }}
+  {{- with $l.dns }}
+  dnsNames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $l.ips }}
+  ipAddresses:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  duration: 2160h
+  usages: [digital signature, {{ $l.usage }}]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  revisionHistoryLimit: 2
+  issuerRef:
+    kind: Issuer
+    name: ectobase-cell-ca-{{ $cell.ca.signer }}
+{{- end }}
+{{- with $bundle }}
+---
+# Both CAs while the cell's CA gets a new key: every process of the cell reads
+# its ca.crt from here instead of its Secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ectobase-cell-ca
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+data:
+  ca.crt: |
+    {{- . | nindent 4 }}
+{{- end }}
+{{- end }}

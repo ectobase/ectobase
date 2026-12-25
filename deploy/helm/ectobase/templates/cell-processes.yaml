@@ -87,8 +87,6 @@ spec:
             name: {{ $.Release.Name }}-cell-kubeconfig
         # The process's certificate (cell-controllers spec §5.2).
         - name: cell
-          secret:
-            secretName: {{ $p.secret }}
-            defaultMode: 0440
+          {{- include "ectobase.cellCertificate" (list $ $p.secret) | nindent 10 }}
 {{- end }}
 {{- end }}

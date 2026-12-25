@@ -1,7 +1,7 @@
 # A cell: the standalone cell-apiserver, a computelet per host and the
 # cell's broker, the principal of ComputeCell cell-a in central, with its
-# credential agent. Every certificate is installer-issued (the Secrets
-# ectobase-cell-tls, ectobase-cell-broker and ectobase-hypervisor-<host>;
+# credential agent. Not cert-manager but another PKI fills the Secrets
+# (ectobase-cell-tls, ectobase-cell-broker and ectobase-hypervisor-<host>;
 # central's CA in ectobase-central-ca, the agent's bootstrap token in
 # ectobase-cell-bootstrap); the etcd certificates are supplied too
 # (deterministic output).

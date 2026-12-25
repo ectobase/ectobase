@@ -160,7 +160,7 @@ func automount(obj map[string]any, path ...string) bool {
 }
 
 // TestCellMode: a cell (cell-apiserver spec §5, §7) is a standalone
-// cell-apiserver on a NodePort with installer-issued certificates, a
+// cell-apiserver on a NodePort with certificates of the cell's own CA, a
 // computelet Deployment per host with that host's certificate alone, and
 // nothing granted in the Kubernetes the cell runs in.
 func TestCellMode(t *testing.T) {
@@ -264,7 +264,6 @@ func TestCellRejects(t *testing.T) {
 		want string
 	}{
 		"no server":                    {cell("--set", "cell.server="), "cell.server is required in cell mode"},
-		"cert-manager":                 {cell("--set", "certManager.enabled=true"), "certManager.enabled needs apiserver.mode central"},
 		"a supplied serving secret":    {cell("--set", "apiserver.tls.existingSecret=mine"), "apiserver.tls.existingSecret needs apiserver.mode central"},
 		"a host name that is no label": {cell("--set-json", `cell.hosts=[{"name":"Host_1","node":"n","storageAddresses":["10.0.0.1"]}]`), `"Host_1" is not a host name`},
 		"a host without a node":        {cell("--set-json", `cell.hosts=[{"name":"host-1","storageAddresses":["10.0.0.1"]}]`), "cell.hosts[].node is required"},

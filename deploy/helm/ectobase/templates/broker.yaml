@@ -176,7 +176,5 @@ spec:
             name: {{ .Release.Name }}-cell-kubeconfig
         # The broker's certificate (cell-apiserver spec §5).
         - name: cell
-          secret:
-            secretName: {{ .Values.cell.brokerSecret }}
-            defaultMode: 0440
+          {{- include "ectobase.cellCertificate" (list . .Values.cell.brokerSecret) | nindent 10 }}
 {{- end }}

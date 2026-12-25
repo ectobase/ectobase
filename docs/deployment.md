@@ -83,7 +83,7 @@ the apiserver uses no TLS for etcd).
 ## The apiserver's serving certificate
 
 Central's APIServices need the CA of the apiserver's certificate (a
-cell's is installer-issued, see [A cell](#a-cell)). One of:
+cell's is issued by its own CA, see [A cell](#a-cell)). One of:
 - by default the chart generates a CA and a certificate once, keeps them in
   the Secret `<release>-apiserver-tls`, and reuses them on upgrades;
 - `apiserver.tls.existingSecret` (a `kubernetes.io/tls` Secret) with
@@ -128,6 +128,8 @@ apiserver:
   mode: cell
 controllerManager:
   enabled: false
+certManager:
+  enabled: true                     # cert-manager issues the cell's certificates
 cell:
   name: cell-a                      # its ComputeCell in central
   server: https://<node IP>:30443   # what every cell client dials
@@ -158,11 +160,12 @@ the host network) reach it at `cell.server`. Its readiness (`/readyz`) and
 liveness (`/livez`) probes are anonymous; every other request needs a
 client certificate of the cell's CA.
 
-**Certificates are installer-issued** (cell-apiserver spec §5): the chart
-issues none, and `certManager.enabled` and `apiserver.tls.existingSecret`
-fail the render in a cell. One CA per cell; a certificate of another cell's
-CA never authenticates, even for a host of the same name. Each Secret holds
-`tls.crt`, `tls.key` and the cell CA as `ca.crt`:
+[Installing a cell](#installing-a-cell) has every step from an empty cluster.
+
+**Certificates.** Every cell has a CA of its own; a certificate of another cell's
+CA never authenticates, even for a host of the same name. The processes read
+Secrets, whoever fills them. Each holds `tls.crt`, `tls.key` and the cell CA as
+`ca.crt`:
 
 | Secret | Certificate | CN | O |
 |---|---|---|---|
@@ -175,17 +178,32 @@ CA never authenticates, even for a host of the same name. Each Secret holds
 | the provider's, in central ([below](#a-provider-that-serves-cells-directly)) | a provider that serves the cell's own executions: `<enforcer>` is its name on a Fence, `volumepool/<pool>` or the network plugin's | `system:provider:<enforcer>` | exactly `ectobase:cell-providers` |
 | (kept by the operator) | a cell admin | any | `ectobase:cell-admins` |
 
+**With cert-manager** (`certManager.enabled`; it has to be installed in the
+cell's Kubernetes before the chart) the chart makes the CA, an `Issuer` for it in
+the release's namespace, and a `Certificate` for every Secret of the table down
+to the volume plugins'. The last two, a provider's and a cell admin's, you
+[request yourself](#a-certificate-that-the-chart-does-not-make). The CA lives ten
+years and is renewed after two thirds of them, with the key it has. All others live
+90 days, and get a new key every 60. Watch for a `Certificate` that is not Ready:
+when a renewal first fails, 30 days are left. A name in a certificate has at most
+64 characters, so a host's has at most 44; the render fails for a longer one.
+`helm uninstall` leaves the Secrets, and a new installation takes the same CA.
+
+**With a PKI of your own** leave `certManager.enabled` off (the default). The chart
+then makes no certificate and changes no Secret: fill the same ones, by the same
+rules, and replace them in time. Nothing else is different. For the volume
+plugin the Ceph chart mounts `ectobase-volumeplugin-<host>` (`tls.crt`,
+`tls.key`).
+
 A host's certificate names its storage addresses as IP SANs, and the cell
 admits on its Host only addresses its certificate names (spec §4.2: a lost
 host is fenced at them, so a host must not report another's). The chart
 runs each computelet with exactly its entry's `storageAddresses` as
-`--storage-address`, at most 16; issue its certificate for the same. `hack/cellpki`
-issues a cell's certificates for the kind smoke test (`go run
-./hack/cellpki --out DIR --server URL --san IP --host NAME=IP,...`, and
-`--provider ENFORCER` for a provider, with its kubeconfig; each `--host` also
-gets its volume plugin's);
-production installers issue their own with the same rules
-(`internal/cellpki`).
+`--storage-address`, at most 16; a certificate of your own PKI has to name the
+same. `hack/cellpki` issues a cell's certificates for tests, by the rules in
+`internal/cellpki` (`go run ./hack/cellpki --out DIR --server URL --san IP --host
+NAME=IP,...`, and `--provider ENFORCER` for a provider, with its kubeconfig; each
+`--host` also gets its volume plugin's).
 
 A provider serves a cell only if the CellIdentity behind the kubeconfig it was
 given has the ComputeCell UID it was given. For any other it logs `wrong
@@ -211,7 +229,8 @@ ones within five minutes; it reads the CA file every five minutes.
 
 A CA that is renewed with its old key can replace the old one at once: what
 either of the two issued verifies against both. A CA with a new key has to be
-in the bundle beside the old one, on both sides, before it issues anything.
+in the bundle beside the old one, on both sides, before it issues anything:
+[A new key for the cell's CA](#a-new-key-for-the-cells-ca).
 
 **The computelets.** One Deployment per `cell.hosts` entry,
 `<release>-computelet-<host>`: one replica, `strategy: Recreate`, pinned to
@@ -305,6 +324,123 @@ central as the cell's principal ([The broker and its
 credentials](#the-broker-and-its-credentials)). It elects its leader on a
 Lease in the cell's `ectobase-election`, creates no Namespaces (a cell has
 none) and emits no Events.
+
+### Installing a cell
+
+From an empty Kubernetes to a cell that takes work. `C` is a kubectl context of
+central, `A` one of the Kubernetes the cell runs in.
+
+1. **Create the ComputeCell** in central. Its ranges are fixed from then on
+   ([Cells](#cells)).
+
+   ```sh
+   kubectl --context C apply -f - <<EOF
+   apiVersion: compute.ectobase.dev/v1alpha1
+   kind: ComputeCell
+   metadata: {name: cell-a}
+   spec: {hostRanges: [10.0.0.0/24]}
+   EOF
+   ```
+
+2. **Install cert-manager** in the cell's Kubernetes, as its documentation says.
+   With a PKI of your own, fill the Secrets of [the table](#a-cell) instead, and
+   leave out `certManager` below.
+
+3. **Give the cell its credentials for central** ([The broker and its
+   credentials](#the-broker-and-its-credentials)).
+
+   ```sh
+   kubectl --context C config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ca.crt
+   kubectl --context C -n ectobase-cell-agents create token cell-a --duration=720h > token
+   kubectl --context A create namespace ectobase-system
+   kubectl --context A -n ectobase-system create secret generic ectobase-central-ca --from-file=ca.crt
+   kubectl --context A -n ectobase-system create secret generic ectobase-cell-bootstrap --from-file=token
+   ```
+
+4. **Install the chart**, with the values [above](#a-cell) in `cell-a.yaml`. The
+   pods wait until cert-manager has filled their Secrets.
+
+   ```sh
+   helm --kube-context A install ectobase deploy/helm/ectobase -n ectobase-system -f cell-a.yaml
+   kubectl --context A -n ectobase-system wait certificate --all --for=condition=Ready --timeout=2m
+   kubectl --context A -n ectobase-system rollout status deployment/ectobase-apiserver
+   ```
+
+5. **Get a certificate as a cell admin** and [create the cell's
+   configuration](#a-cell) with it. Without a configuration the cell takes no work.
+
+   ```sh
+   kubectl --context A apply -f - <<EOF
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
+   metadata: {name: ectobase-cell-admin, namespace: ectobase-system}
+   spec:
+     secretName: ectobase-cell-admin
+     commonName: alice
+     subject: {organizations: ["ectobase:cell-admins"]}
+     usages: [digital signature, client auth]
+     duration: 24h
+     privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+     issuerRef: {kind: Issuer, name: ectobase-cell-ca-a}
+   EOF
+   kubectl --context A -n ectobase-system wait certificate/ectobase-cell-admin --for=condition=Ready
+   for f in ca.crt tls.crt tls.key; do
+     (umask 077; kubectl --context A -n ectobase-system get secret ectobase-cell-admin -o go-template="{{index .data \"$f\" | base64decode}}" > admin-$f)
+   done
+   kubectl --server https://<node IP>:30443 --certificate-authority admin-ca.crt \
+     --client-certificate admin-tls.crt --client-key admin-tls.key apply -f configuration.yaml
+   ```
+
+   When you are done, delete the `Certificate`, its Secret and the files. The
+   certificate itself is valid until it runs out.
+
+6. **See it take work**, once its hosts have their [plugins](#a-hosts-plugins) and
+   are Ready:
+
+   ```sh
+   kubectl --context C wait computecell/cell-a --for=condition=SchedulingReady --timeout=10m
+   ```
+
+   If it does not, its conditions say what is missing.
+
+A **new host** is an entry in `cell.hosts` and an upgrade; its certificates come with
+it. For providers that serve the cell directly go on with [Adding a cell that
+providers serve directly](#adding-a-cell-that-providers-serve-directly).
+
+### A certificate that the chart does not make
+
+For a cell admin use the `Certificate` of step 5 above. For a provider that [serves the
+cell directly](#a-provider-that-serves-cells-directly) use the same one with its own
+name, `system:provider:volumepool/<pool>` or `system:provider:<plugin>`, the group
+`ectobase:cell-providers`, no `duration`, and a `secretName` of your choice. A name has
+at most 64 characters here too, so a pool's has at most 37. Copy the Secret's three
+files to central, and again after each renewal.
+
+Whoever may create a `Certificate` in this namespace can make itself a cell admin.
+Give that right to the cell's operators only.
+
+### A new key for the cell's CA
+
+A routine renewal keeps the key and needs nothing. To change the key, give the cell
+a second CA. Each step is a change of the values and an upgrade:
+
+| | `cell.ca` | What happens |
+|---|---|---|
+| 1 | `names: [a, b]`, `signer: a` | cert-manager makes the second CA. Wait until `Certificate` `ectobase-cell-ca-b` is Ready, then **upgrade again** with the same values: the chart now writes both CAs into the ConfigMap `ectobase-cell-ca`, and every process of the cell restarts and trusts both |
+| 2 | `names: [a, b]`, `signer: b` | once all of step 1 runs, and who else trusts this cell's CA has both: cert-manager issues every certificate anew, from b |
+| 3 | `names: [b]`, `signer: b` | the next day, when every `Certificate` is Ready: a goes, and every process restarts once more. Delete the Secret `ectobase-cell-ca-a` |
+
+The render fails for step 2 before the ConfigMap has both CAs, and for step 3 while a
+Secret of the chart still has a certificate of a. The chart cannot see who trusts the
+CA outside of the cell: the [volume providers](#release-statements) and the
+kubeconfigs of the providers that serve the cell need both before step 2, and
+certificates that you requested yourself need `ectobase-cell-ca-b` as their issuer
+before step 3. The chart reads the cluster for all this, so these upgrades need `helm
+upgrade`; the output of `helm template` never has the ConfigMap.
+
+If a CA's key was stolen, go to `names: [b]`, `signer: b` at once. The cell's
+processes do not reach the cell-apiserver until all have restarted with a certificate
+of b. The VMs run on.
 
 ### Release statements
 
@@ -1134,7 +1270,13 @@ The host's certificate authenticates only its name. Two machines holding
 valid certificates for one name are indistinguishable to the cell. To
 replace or decommission a host's machine:
 
-1. Issue the new machine's certificate.
+1. Issue the new machine's certificate. With cert-manager, first keep the old one:
+   `kubectl -n ectobase-system get secret ectobase-hypervisor-<host> -o
+   jsonpath='{.data.tls\.crt}' | base64 -d > old-cert.pem`. Then `cmctl renew
+   ectobase-hypervisor-<host> -n ectobase-system`, and wait until the `Certificate`
+   is Ready. The certificate of the renewal before may be valid too: retire every one
+   that the host's `CertificateRequest`s have in `status.certificate`, except the
+   newest.
 2. Retire the old one: `hack/cell-retire-credential.sh <old-cert.pem>
    "<reason>"`, as a cell admin. It creates the `RevokedHostCredential`
    named after the certificate's fingerprint, then waits until every ready

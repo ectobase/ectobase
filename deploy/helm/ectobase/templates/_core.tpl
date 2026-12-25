@@ -147,3 +147,45 @@ contexts:
       user: cell
 current-context: central
 {{- end -}}
+
+{{/* ectobase.cellCA is the certificate (PEM) of the CA name of
+cell.ca.names, or nothing before cert-manager has made it: (list $ name). */}}
+{{- define "ectobase.cellCA" -}}
+{{- $s := lookup "v1" "Secret" (index . 0).Release.Namespace (printf "ectobase-cell-ca-%s" (index . 1)) -}}
+{{- if $s -}}{{ get ($s.data | default dict) "tls.crt" | b64dec | trim }}{{- end -}}
+{{- end -}}
+
+{{/* ectobase.cellCABundle is every CA of cell.ca.names, once there are several
+and cert-manager has made them all; otherwise nothing, and ca.crt in each
+certificate's Secret is the cell's one CA. */}}
+{{- define "ectobase.cellCABundle" -}}
+{{- if and .Values.certManager.enabled (gt (len .Values.cell.ca.names) 1) -}}
+{{- $pems := list -}}
+{{- range .Values.cell.ca.names -}}
+{{- with include "ectobase.cellCA" (list $ .) -}}{{- $pems = append $pems . -}}{{- end -}}
+{{- end -}}
+{{- if eq (len $pems) (len .Values.cell.ca.names) -}}{{ join "\n" $pems }}{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ectobase.cellCertificate is the source of a volume with a certificate of
+the cell (tls.crt, tls.key) and the cell's CAs (ca.crt): (list $ secret). */}}
+{{- define "ectobase.cellCertificate" -}}
+{{- $root := index . 0 -}}
+{{- if include "ectobase.cellCABundle" $root -}}
+projected:
+  defaultMode: 0440
+  sources:
+    - secret:
+        name: {{ index . 1 }}
+        items:
+          - {key: tls.crt, path: tls.crt}
+          - {key: tls.key, path: tls.key}
+    - configMap:
+        name: ectobase-cell-ca
+{{- else -}}
+secret:
+  secretName: {{ index . 1 }}
+  defaultMode: 0440
+{{- end -}}
+{{- end -}}

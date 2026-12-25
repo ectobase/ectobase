@@ -3,7 +3,7 @@ The serving certificate's Secret (unless supplied or issued by
 cert-manager) and the APIServices, in one template: the CA generated here
 is the APIServices' caBundle. A generated certificate is made once and
 kept: an upgrade reads it back (lookup). Central only: a cell's
-certificates are installer-issued (cell.tlsSecret).
+serving certificate is cell.tlsSecret.
 */ -}}
 {{- if and .Values.apiserver.enabled (eq (include "ectobase.mode" .) "central") }}
 {{- $ca := "" }}

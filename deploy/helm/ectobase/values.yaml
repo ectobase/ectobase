@@ -39,7 +39,7 @@ apiserver:
   # What the apiserver serves: "central", the region's compute, storage,
   # networking and runtime groups, aggregated behind its kube-apiserver; or
   # "cell", a cell's runtime group and Leases, standalone on its own TLS
-  # endpoint with installer-issued certificates (see cell).
+  # endpoint with certificates of its own CA (see cell).
   mode: central
   securePort: 8443
   # etcd URLs; empty: the chart's etcd.
@@ -62,8 +62,10 @@ apiserver:
   # Other flags of the generic apiserver (--help lists them).
   extraArgs: []
 
-# cert-manager issues the serving certificate (self-signed) and injects its
-# CA into the APIServices (central).
+# cert-manager issues the certificates. Central: the serving certificate
+# (self-signed), with its CA injected into the APIServices. A cell: its CA and
+# every certificate of the cell (cell.ca); without it another PKI fills the
+# Secrets named under cell.
 certManager:
   enabled: false
 
@@ -186,8 +188,7 @@ credentialAgent:
     requests: {cpu: 10m, memory: 32Mi}
     limits: {memory: 128Mi}
 
-# cell configures a cell (apiserver.mode: cell). Its certificates are
-# installer-issued (cell-apiserver spec §5): the chart issues none.
+# cell configures a cell (apiserver.mode: cell).
 cell:
   # name is the cell's ComputeCell (required in cell mode): its broker is
   # system:serviceaccount:ectobase-cells:<name> in central.
@@ -239,6 +240,17 @@ cell:
     # connections arrive with. With externalTrafficPolicy Cluster a NodePort
     # shows every client as a node.
     providers: []
+  # ca is the cell's CA, with certManager.enabled. Each of names is a CA with
+  # a key of its own, in the Secret ectobase-cell-ca-<name>; signer is the one
+  # that signs. One is enough. For a new key add a second one, change signer,
+  # then drop the first, with an upgrade each (docs/deployment.md, "A new key
+  # for the cell's CA").
+  ca:
+    names: [a]
+    signer: a
+  # The Secrets of the cell's certificates. With certManager.enabled the chart
+  # has them issued; otherwise they are yours to fill and to renew.
+  #
   # tlsSecret holds the serving certificate (tls.crt, tls.key) and the
   # cell CA (ca.crt) every client certificate is verified against.
   tlsSecret: ectobase-cell-tls
@@ -262,7 +274,10 @@ cell:
   # tls.key, ca.crt). The names are Host names: DNS-1123 labels.
   # storageAddresses are the host's storage-network addresses: its
   # certificate names each as an IP SAN, and the cell admits no other
-  # (cell-apiserver spec §4.2). A lost host is fenced at them.
+  # (cell-apiserver spec §4.2). A lost host is fenced at them. With
+  # certManager.enabled each host also gets ectobase-volumeplugin-<name>, which
+  # its storage provider's volume plugin mounts, and a name has at most 44
+  # characters.
   hosts: []
   # - name: host-1
   #   node: worker-1

@@ -150,9 +150,7 @@ spec:
             type: DirectoryOrCreate
         # This host's certificate, and no other host's (cell-apiserver spec §5).
         - name: cell
-          secret:
-            secretName: ectobase-hypervisor-{{ $h.name }}
-            defaultMode: 0440
+          {{- include "ectobase.cellCertificate" (list $ (printf "ectobase-hypervisor-%s" $h.name)) | nindent 10 }}
         - name: cell-kubeconfig
           configMap:
             name: {{ $.Release.Name }}-cell-kubeconfig
