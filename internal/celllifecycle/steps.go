@@ -58,6 +58,9 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	if err != nil {
 		return waits, err
 	}
+	if next, err := r.arrive(ctx, s, x); err != nil || next != waits {
+		return next, err
+	}
 	var why *metav1.Condition
 	// The last epoch of the range has none after it: only central can move
 	// the Machine then (LocalEpochsAvailable says so).
@@ -67,7 +70,12 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 			return next, err
 		}
 		why = wait
-		if t := s.target(); t != nil { // it does not go there while that waits
+		if s.record().Migration != nil && x != nil {
+			m, err := r.live(ctx, s, x, lifecycle.Ending(l.reason))
+			if err != nil || m.next != waits {
+				return m.next, err
+			}
+		} else if t := s.target(); t != nil && t.Spec.Reservation != nil { // it does not go there while that waits
 			if m, err := r.giveUp(ctx, t); err != nil || m.next != waits {
 				return m.next, err
 			}
@@ -106,6 +114,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		// no grant, whatever state that is in.
 		for _, do := range []func() (outcome, error){
 			func() (outcome, error) { return r.project(ctx, s, x, power) },
+			func() (outcome, error) { return r.activate(ctx, s, x) },
 			func() (outcome, error) { return r.createGrants(ctx, s, x) },
 			func() (outcome, error) { return r.bind(ctx, s, x) },
 		} {
@@ -243,7 +252,7 @@ func waiting(reason, format string, args ...any) *metav1.Condition {
 // as it stands now. There is no way back, also if the host returns.
 func (r *Reconciler) freeze(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (outcome, error) {
 	e := s.record().DeepCopy()
-	e.FenceReason, e.HostRef = runtimev1alpha1.FenceReasonHostLost, host.DeepCopy()
+	e.FenceReason, e.HostRef, e.Migration = runtimev1alpha1.FenceReasonHostLost, host.DeepCopy(), nil
 	ctrl.LoggerFrom(ctx).Info("cutting an epoch off", "epoch", e.Epoch, "reason", e.FenceReason)
 	return r.write(ctx, s, e, s.said())
 }
@@ -263,7 +272,7 @@ func (r *Reconciler) write(ctx context.Context, s *state, e *runtimev1alpha1.Ins
 func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.InstanceExecution, why *metav1.Condition) (outcome, error) {
 	asg := s.asg.DeepCopy()
 	asg.Status.Execution = e
-	meta.SetStatusCondition(&asg.Status.Conditions, epochsAvailable(s.asg.Spec.Epoch, e.Epoch))
+	meta.SetStatusCondition(&asg.Status.Conditions, epochsAvailable(s.asg.Spec.Epoch, e.Used()))
 	if why != nil {
 		meta.SetStatusCondition(&asg.Status.Conditions, *why)
 	} else {
@@ -314,14 +323,14 @@ func (r *Reconciler) createExecution(ctx context.Context, s *state) (outcome, er
 	return done(r.Create(ctx, x), "creating the execution "+x.Name)
 }
 
-// createGrants creates the grant of every recorded subject that has none. The
+// createGrants creates x's grant of every recorded subject that has none. The
 // entry came first, so whatever its backend may have got is on record. One of
 // a subject that is no longer wanted is created too, to be released: a create
 // of it may still be under way (M5 contracts, 2.5).
 func (r *Reconciler) createGrants(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
 	next := waits
 	var errs []error
-	for _, e := range entries(s.record()) {
+	for _, e := range s.entriesOf(x) {
 		if s.grantOf(e) != nil {
 			continue
 		}
@@ -348,7 +357,7 @@ func (r *Reconciler) createGrants(ctx context.Context, s *state, x *runtimev1alp
 func (r *Reconciler) bind(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
 	next := waits
 	var errs []error
-	for _, e := range entries(s.record()) {
+	for _, e := range s.entriesOf(x) {
 		g := s.grantOf(e)
 		if g == nil || g.deleting() || g.owner != x.UID {
 			continue
@@ -464,6 +473,12 @@ func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceE
 // last, as it has the record.
 func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 	x, list := s.current(), entries(s.record())
+	if e := s.record(); e != nil && e.Migration != nil {
+		// The guest goes nowhere any more. One that has left is not started again.
+		e = e.DeepCopy()
+		e.Migration = nil
+		return r.write(ctx, s, e, nil)
+	}
 	completes := len(list) > 0 && !s.frozen() // and says what it waits for
 	if s.said() != nil && s.record() != nil && !completes {
 		return r.write(ctx, s, s.record().DeepCopy(), nil)
@@ -587,7 +602,9 @@ func (r *Reconciler) clear(ctx context.Context, s *state) (bool, error) {
 		switch {
 		case s.recorded(g):
 		case !g.deleting():
-			if s.unused(g) {
+			unused, err := r.unused(ctx, s, g)
+			errs = append(errs, err)
+			if unused {
 				did(done(r.delete(ctx, g.Object), "deleting the grant "+g.GetName()))
 			}
 		case g.released() && g.has(runtimev1alpha1.FinalizerDelegation):
@@ -606,6 +623,23 @@ func (r *Reconciler) clear(ctx context.Context, s *state) (bool, error) {
 		}
 	}
 	return cleared, errors.Join(errs...)
+}
+
+// unused is state.unused, also for the grants of a live migration's target that the
+// Machine does not go to, on a host that is lost. That never got the right to write,
+// so nobody waits for its host, and no Fence is needed (see volumeprovider).
+func (r *Reconciler) unused(ctx context.Context, s *state, g *grant) (bool, error) {
+	if s.unused(g) {
+		return true, nil
+	}
+	if g.mode == runtimev1alpha1.GrantModeMigrationTarget {
+		for _, x := range s.executions {
+			if x.UID == g.owner && receives(x) {
+				return r.hostLost(ctx, x.Spec.HostRef)
+			}
+		}
+	}
+	return false, nil
 }
 
 // over: nothing needs f any more. The grants it covers are gone, and the next

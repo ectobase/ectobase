@@ -102,17 +102,23 @@ func (s *state) grantFor(e entry, base *grant, x *runtimev1alpha1.MachineInstanc
 	labels := maps.Clone(base.GetLabels())
 	delete(labels, runtimev1alpha1.LabelCentralUID) // this one is no copy of central's
 	delete(labels, runtimev1alpha1.LabelHost)
-	maps.Copy(labels, s.labels(s.record().Epoch))
-	o := metav1.ObjectMeta{Namespace: x.Namespace, Name: s.rename(base.GetName()), Labels: labels, OwnerReferences: owner(x),
+	maps.Copy(labels, s.labels(x.Spec.Epoch))
+	o := metav1.ObjectMeta{Namespace: x.Namespace, Name: s.renameTo(x.Spec.Epoch, base.GetName()), Labels: labels, OwnerReferences: owner(x),
 		Finalizers: []string{base.finalizer, runtimev1alpha1.FinalizerDelegation}}
 	ref := &runtimev1alpha1.GrantAssignmentReference{Name: s.asg.Name, UID: s.uid(), GrantUID: base.centralUID()}
+	mode := runtimev1alpha1.GrantModeActive
+	if receives(x) {
+		mode = runtimev1alpha1.GrantModeMigrationTarget
+	}
 	switch b := base.Object.(type) {
 	case *runtimev1alpha1.NetworkAttachment:
 		g := &runtimev1alpha1.NetworkAttachment{ObjectMeta: o, Spec: *b.Spec.DeepCopy()}
+		g.Spec.Mode = mode
 		g.Spec.InstanceName, g.Spec.InstanceUID, g.Spec.Epoch, g.Spec.Delegation, g.Spec.AssignmentRef = x.Name, x.UID, e.epoch, nil, ref
 		return g
 	case *runtimev1alpha1.VolumeAttachment:
 		g := &runtimev1alpha1.VolumeAttachment{ObjectMeta: o, Spec: *b.Spec.DeepCopy()}
+		g.Spec.Mode = mode
 		g.Spec.InstanceName, g.Spec.InstanceUID, g.Spec.Epoch, g.Spec.Delegation, g.Spec.AssignmentRef = x.Name, x.UID, e.epoch, nil, ref
 		return g
 	}

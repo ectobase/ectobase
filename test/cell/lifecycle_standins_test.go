@@ -91,6 +91,8 @@ type labHost struct {
 	stubborn bool
 	c        client.Client
 	vms      map[types.UID]*labVM // by the UID of their execution
+	// sends is what becomes of a guest that it is told to send (lab.send).
+	sends sending
 }
 
 type labVM struct {
@@ -100,6 +102,9 @@ type labVM struct {
 	dead  bool     // it terminated, and never runs again
 	has   []string // the grants it uses
 	named []string // the grants its execution named last
+	// received: it came by a live migration, and stands still until its grants are
+	// Active. left: it went by one.
+	received, left bool
 }
 
 // labMachine is a delegated Machine and its two backends.
@@ -120,6 +125,9 @@ type labMachine struct {
 	// standing are the network's Fences that were enforced and not let go.
 	standing map[types.UID]*runtimev1alpha1.Fence
 	lifted   []string
+	// arrives are the target attachments that the volume backend holds: they write
+	// nothing until they are promoted.
+	arrives map[string]bool
 }
 
 const labContext = "what central's provider prepared for eth0"
@@ -252,7 +260,7 @@ func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost, 
 func (l *lab) deliver(ctx context.Context, change ...func(*runtimev1alpha1.MachineInstance)) *labMachine {
 	GinkgoHelper()
 	m := &labMachine{delegated: deliverCopies(ctx, l.c, change...), volumes: fake.NewVolumeRuntime(), networks: fake.NewNetworkRuntime(),
-		away: map[string]bool{}, answers: map[string]int{}, standing: map[types.UID]*runtimev1alpha1.Fence{}}
+		away: map[string]bool{}, answers: map[string]int{}, arrives: map[string]bool{}, standing: map[types.UID]*runtimev1alpha1.Fence{}}
 	m.broker, m.pool, m.evpn = fast(l.c.BrokerConfig()), fast(l.c.ProviderConfig(ssd)), fast(l.c.ProviderConfig(evpn))
 	m.volumes.SetCapability("eri.ectobase.dev/delegation", "true")
 	m.networks.SetCapability("eri.ectobase.dev/delegation", "true")
@@ -453,7 +461,7 @@ func (l *lab) check(_ context.Context, m *labMachine) {
 	GinkgoHelper()
 	var holders []string
 	for _, id := range m.volumes.AttachmentIDs() {
-		if e := m.volumeEpoch(id); e > m.fencedUpTo && strings.HasPrefix(id, "c-disk") {
+		if e := m.volumeEpoch(id); e > m.fencedUpTo && strings.HasPrefix(id, "c-disk") && !m.arrives[id] {
 			holders = append(holders, id)
 		}
 	}
@@ -478,7 +486,7 @@ func (m *labMachine) executions(ctx context.Context) []*runtimev1alpha1.MachineI
 	m.list(ctx, l)
 	var out []*runtimev1alpha1.MachineInstance
 	for i := range l.Items {
-		if l.Items[i].Spec.Role == runtimev1alpha1.RoleExecution {
+		if l.Items[i].Spec.AssignmentRef != nil {
 			out = append(out, &l.Items[i])
 		}
 	}
@@ -585,7 +593,8 @@ func (m *labMachine) volumePass(ctx context.Context) {
 	for _, g := range m.volumeGrants(ctx) {
 		id, volume, ref := g.BackendAttachmentID(), g.Labels[storagev1alpha1.LabelVolumeUID], delegationRef(g.Spec.AssignmentRef.UID)
 		if !g.DeletionTimestamp.IsZero() {
-			if !controllerutil.ContainsFinalizer(g, storagev1alpha1.FinalizerVolumeProvider) || m.held(ctx, g) || m.forgetful {
+			target := g.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget && g.Status.PromotedEpoch == 0 // it cannot write
+			if !controllerutil.ContainsFinalizer(g, storagev1alpha1.FinalizerVolumeProvider) || m.held(ctx, g) && !target || m.forgetful {
 				continue
 			}
 			_, err := m.volumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Delegation: ref, Statements: volumeprovider.Statements(g)})
@@ -596,20 +605,28 @@ func (m *labMachine) volumePass(ctx context.Context) {
 				continue
 			}
 			Expect(over(err)).To(BeTrue(), "%v", err)
+			delete(m.arrives, id)
 			Expect(applyutil.DropFinalizer(ctx, m.pool, m.admin, g, storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
 			continue
 		}
 		was := g.DeepCopy()
-		if _, err := m.volumes.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Delegation: ref}); err != nil {
+		mode, as := modeOf(g.Spec.Mode)
+		err := m.promoteVolume(ctx, g)
+		if err == nil {
+			_, err = m.volumes.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Mode: mode, Delegation: ref})
+		}
+		if err != nil {
 			meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err))
 			g.Status.Phase = runtimev1alpha1.GrantPhasePending
 		} else {
-			meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady})
+			if mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+				m.arrives[id] = true
+			}
+			meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: as})
 			g.Status.Phase, g.Status.Context = runtimev1alpha1.GrantPhaseReady, fakes.VolumeContext(volume)
 			if b := g.Status.HostBinding; b != nil && m.held(ctx, g) && binding.HeldFor(g, b.HostRef) {
 				answer, err := m.volumes.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch,
-					Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, Addresses: m.addressOf(ctx, b.HostRef),
+					Mode: mode, Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, Addresses: m.addressOf(ctx, b.HostRef),
 					CellUid: "cell-uid", InstanceUid: string(b.InstanceUID), MachineEpoch: b.MachineEpoch, BindingRevision: b.Revision, Delegation: ref, Statements: volumeprovider.Statements(g)})
 				if err != nil {
 					g.Status.Authorization = nil
@@ -670,7 +687,8 @@ func (m *labMachine) networkPass(ctx context.Context) {
 	for _, g := range m.networkGrants(ctx) {
 		id, ref := g.BackendAttachmentID(), delegationRef(g.Spec.AssignmentRef.UID)
 		if !g.DeletionTimestamp.IsZero() {
-			if !controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerNetworkProvider) || m.held(ctx, g) {
+			target := g.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget && g.Status.PromotedEpoch == 0
+			if !controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerNetworkProvider) || m.held(ctx, g) && !target {
 				continue
 			}
 			_, err := m.networks.Withdraw(ctx, &networkruntimev1alpha1.WithdrawRequest{AttachmentId: id, Subject: m.nic(g.Spec.Interface), Epoch: g.Spec.Epoch, Delegation: ref})
@@ -680,14 +698,17 @@ func (m *labMachine) networkPass(ctx context.Context) {
 		}
 		was := g.DeepCopy()
 		g.Status.Phase, g.Status.Context = runtimev1alpha1.GrantPhaseReady, []byte(labContext)
-		said := metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonReady}
+		mode, as := modeOf(g.Spec.Mode)
+		said := metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: as}
 		if b := g.Status.HostBinding; b != nil {
 			host := &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}
 			_, err := m.networks.AssessHosts(ctx, &networkruntimev1alpha1.AssessHostsRequest{CellUid: ref.GetCellUid(), Hosts: []*corev1alpha1.HostTarget{{Host: host}}})
 			Expect(err).NotTo(HaveOccurred())
-			if _, err := m.networks.Commit(ctx, &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: m.nic(g.Spec.Interface), Epoch: g.Spec.Epoch,
-				Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: []byte(labContext), Binding: []byte("tap"),
-				Host: host, Delegation: ref}); err != nil {
+			if err = m.promoteNetwork(ctx, g); err == nil {
+				_, err = m.networks.Commit(ctx, &networkruntimev1alpha1.CommitRequest{AttachmentId: id, Subject: m.nic(g.Spec.Interface), Epoch: g.Spec.Epoch,
+					Mode: mode, Context: []byte(labContext), Binding: []byte("tap"), Host: host, Delegation: ref})
+			}
+			if err != nil {
 				g.Status.Phase, said = runtimev1alpha1.GrantPhasePending, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err)
 			}
 		}
@@ -780,8 +801,11 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 	}
 	for _, x := range m.executions(ctx) {
 		epoch := asg.Status.Execution.Epoch
+		if x.Spec.Role == runtimev1alpha1.RoleMigrationTarget && x.Spec.Reservation == nil {
+			epoch = asg.Status.Execution.LastEpoch
+		}
 		if x.Spec.Reservation != nil {
-			epoch++ // it holds a place for the next one
+			epoch = asg.Status.Execution.Used() + 1 // it holds a place for the next one
 			if !x.DeletionTimestamp.IsZero() {
 				Expect(applyutil.DropFinalizer(ctx, l.admin, l.admin, x, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
 			}
@@ -791,7 +815,7 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 		}
 		grants := m.grantsOf(ctx, x)
 		if x.Spec.HostRef == nil {
-			if l.full && x.Spec.Reservation != nil {
+			if (l.full || len(l.room(ctx, x.Spec.MigrationGroup)) == 0) && x.Spec.Reservation != nil {
 				if x.Status.Conditions == nil {
 					Expect(writeStatus(ctx, m.delegated, l.admin, x, func(x *runtimev1alpha1.MachineInstance) {
 						meta.SetStatusCondition(&x.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoFit, Message: "no host has room"})
@@ -803,7 +827,7 @@ func (l *lab) schedule(ctx context.Context, m *labMachine) {
 				continue
 			}
 			l.freed(ctx, m)
-			for _, h := range l.room(ctx) {
+			for _, h := range l.room(ctx, x.Spec.MigrationGroup) {
 				err := testenv.Bind(ctx, l.admin, x, h.name)
 				if err == nil {
 					// Held for the host with the binding, also one that only holds a place.
@@ -847,8 +871,9 @@ func (l *lab) freed(ctx context.Context, m *labMachine) {
 	}
 }
 
-// room are the hosts that take work, the one with the fewest instances first.
-func (l *lab) room(ctx context.Context) []*labHost {
+// room are the hosts that take work, and receive guests in group if that is set, the
+// one with the fewest instances first.
+func (l *lab) room(ctx context.Context, group string) []*labHost {
 	GinkgoHelper()
 	load := map[types.UID]int{}
 	for _, m := range l.machines {
@@ -861,7 +886,8 @@ func (l *lab) room(ctx context.Context) []*labHost {
 	var out []*labHost
 	for _, h := range l.hosts {
 		obj := &runtimev1alpha1.Host{}
-		if !h.away && l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj) == nil && !obj.Spec.Drain && !meta.IsStatusConditionTrue(obj.Status.Conditions, runtimev1alpha1.ConditionLost) {
+		if !h.away && l.admin.Get(ctx, client.ObjectKey{Name: h.name}, obj) == nil && !obj.Spec.Drain && !meta.IsStatusConditionTrue(obj.Status.Conditions, runtimev1alpha1.ConditionLost) &&
+			(group == "" || obj.Labels[runtimev1alpha1.LabelLiveMigration] == "true" && obj.Labels[runtimev1alpha1.LabelMigrationGroup] == group) {
 			out = append(out, h)
 		}
 	}
@@ -940,14 +966,19 @@ func (l *lab) computelet(ctx context.Context, h *labHost, m *labMachine) {
 		}
 		vm := h.vms[x.UID]
 		if vm == nil && l.usable(ctx, x, grants) && !slices.ContainsFunc(slices.Collect(maps.Values(grants)), func(g *labGrant) bool { return !g.of(h) }) {
+			if x.Spec.Role == runtimev1alpha1.RoleMigrationTarget {
+				l.awaitsGuest(ctx, h, m, x, grants)
+				continue
+			}
+			Expect(x.Spec.Migration == nil || x.Spec.Migration.ReceiveAttemptID == "").To(BeTrue(), "%s became the execution without its guest", x.Name)
 			vm = &labVM{m: m, epoch: x.Spec.Epoch}
 			h.vms[x.UID] = vm
 		}
-		if vm == nil {
+		if vm == nil || !l.migrates(ctx, h, m, x, vm, grants) {
 			continue
 		}
 		// An off guest waits for every disk before it starts.
-		vm.off = x.Spec.Power == runtimev1alpha1.PowerOff && !h.stubborn || vm.off && !l.usable(ctx, x, grants)
+		vm.off = vm.left || x.Spec.Power == runtimev1alpha1.PowerOff && !h.stubborn || vm.off && !l.usable(ctx, x, grants)
 		vm.has = nil
 		for name, g := range grants {
 			switch {
@@ -1055,7 +1086,7 @@ func (m *labMachine) reserved(ctx context.Context) *runtimev1alpha1.MachineInsta
 func (l *lab) runs(m *labMachine, epoch int64) *labHost {
 	for _, h := range l.hosts {
 		for _, vm := range h.vms {
-			if vm.m == m && vm.epoch == epoch && !vm.off && !vm.dead {
+			if vm.m == m && vm.epoch == epoch && vm.goes() {
 				return h
 			}
 		}
@@ -1094,13 +1125,13 @@ func (l *lab) dump(ctx context.Context) string {
 			line(asg, asg.Status.Delegation, asg.Status.Execution, asg.Status.Conditions)
 		}
 		for _, x := range m.executions(ctx) {
-			line(x, x.Spec.HostRef, x.Status.Conditions)
+			line(x, x.Spec.HostRef, x.Spec.Role, x.Spec.Migration, x.Status.Migration, x.Status.Conditions)
 		}
 		for _, g := range m.volumeGrants(ctx) {
-			line(g, g.Spec.Epoch, g.Status.Conditions)
+			line(g, g.Spec.Epoch, g.Spec.Mode, g.Status.Conditions)
 		}
 		for _, g := range m.networkGrants(ctx) {
-			line(g, g.Spec.Epoch, g.Status.Conditions)
+			line(g, g.Spec.Epoch, g.Spec.Mode, g.Status.Conditions)
 		}
 		for _, f := range m.fences(ctx) {
 			line(f, f.Spec.Reason, f.Spec.HostAddresses, f.Status)

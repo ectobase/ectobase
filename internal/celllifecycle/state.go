@@ -44,6 +44,7 @@ type grant struct {
 	owner      types.UID // spec.instanceUID
 	delegation bool      // the copy of an assignment's grant
 	ref        *runtimev1alpha1.GrantAssignmentReference
+	mode       runtimev1alpha1.GrantMode
 	phase      runtimev1alpha1.GrantPhase
 	conditions []metav1.Condition
 	finalizer  string // its provider's
@@ -51,7 +52,7 @@ type grant struct {
 
 func networkGrant(g *runtimev1alpha1.NetworkAttachment) *grant {
 	return &grant{Object: g, subject: subject{nic: g.Spec.Interface, provider: g.Spec.PluginName()}, epoch: g.Spec.Epoch,
-		instance: g.Spec.InstanceName, owner: g.Spec.InstanceUID, delegation: g.Spec.Delegation != nil, ref: g.Spec.AssignmentRef,
+		instance: g.Spec.InstanceName, owner: g.Spec.InstanceUID, delegation: g.Spec.Delegation != nil, ref: g.Spec.AssignmentRef, mode: g.Spec.Mode,
 		phase: g.Status.Phase, conditions: g.Status.Conditions, finalizer: runtimev1alpha1.FinalizerNetworkProvider}
 }
 
@@ -61,7 +62,7 @@ func volumeGrant(g *runtimev1alpha1.VolumeAttachment) *grant {
 		pool = g.Spec.StorageProviderRef.Name
 	}
 	return &grant{Object: g, subject: subject{volume: types.UID(g.Labels[storagev1alpha1.LabelVolumeUID]), provider: pool}, epoch: g.Spec.Epoch,
-		instance: g.Spec.InstanceName, owner: g.Spec.InstanceUID, delegation: g.Spec.Delegation != nil, ref: g.Spec.AssignmentRef,
+		instance: g.Spec.InstanceName, owner: g.Spec.InstanceUID, delegation: g.Spec.Delegation != nil, ref: g.Spec.AssignmentRef, mode: g.Spec.Mode,
 		phase: g.Status.Phase, conditions: g.Status.Conditions, finalizer: storagev1alpha1.FinalizerVolumeProvider}
 }
 
@@ -217,12 +218,25 @@ func (s *state) record() *runtimev1alpha1.InstanceExecution {
 
 func (s *state) frozen() bool { e := s.record(); return e != nil && e.FenceReason != "" }
 
-// used is k, how many epochs of the range are used.
+// used is k, where the current epoch is in the range.
 func (s *state) used() int64 { return s.record().Epoch - s.asg.Spec.Epoch }
 
-// lastEpoch: the current epoch is the last of the range. It has no successor,
+// nextEpoch is the one that the Machine goes to next.
+func (s *state) nextEpoch() int64 { return s.record().Used() + 1 }
+
+// lastEpoch: no epoch of the range is left. The current one has no successor,
 // so it is never frozen.
-func (s *state) lastEpoch() bool { return s.record().Epoch >= s.asg.Spec.Delegation.UpToEpoch }
+func (s *state) lastEpoch() bool { return s.nextEpoch() > s.asg.Spec.Delegation.UpToEpoch }
+
+// entriesOf are the recorded subjects at the epochs that the execution x has them at:
+// the current one, or the target of a live migration, which has the same.
+func (s *state) entriesOf(x *runtimev1alpha1.MachineInstance) []entry {
+	list := entries(s.record())
+	for i := range list {
+		list[i].epoch += x.Spec.Epoch - s.record().Epoch
+	}
+	return list
+}
 
 // ending: the assignment is over, or about to be. Nothing runs then, and no
 // epoch follows.
@@ -278,11 +292,14 @@ func (s *state) base(name string) *grant {
 }
 
 // baseOf is the copy of the assignment's grant that e was recorded from: of
-// its subject, k epochs below. A volume that was removed and added again has
-// a grant at another epoch.
+// its subject, k epochs below, or as many as the target of a live migration is. A
+// volume that was removed and added again has a grant at another epoch.
 func (s *state) baseOf(e entry) *grant {
 	for _, g := range s.bases {
-		if g.subject == e.subject && g.epoch+s.used() == e.epoch {
+		if g.subject != e.subject {
+			continue
+		}
+		if k := e.epoch - g.epoch; k == s.used() || s.record().Migration != nil && k == s.record().LastEpoch-s.asg.Spec.Epoch {
 			return g
 		}
 	}
@@ -310,9 +327,15 @@ func (s *state) grantOf(e entry) *grant {
 	return nil
 }
 
-// recorded: g is the grant of an entry of the record.
+// recorded: g is the grant of an entry of the record, for the current execution or for
+// the target of a live migration.
 func (s *state) recorded(g *grant) bool {
-	return slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.is(g, e) })
+	is := func(e entry) bool { return s.is(g, e) }
+	if slices.ContainsFunc(entries(s.record()), is) {
+		return true
+	}
+	t := s.target()
+	return t != nil && s.keepsTarget() && s.record().Migration != nil && slices.ContainsFunc(s.entriesOf(t), is)
 }
 
 // unused: no machine of the cell's making can still use g, or it is cut off
@@ -375,7 +398,7 @@ func (s *state) first() (record []entry, missing string) {
 // Ready. It waits for the former (missing), as a Machine never comes back
 // without a disk it had; an added one that is not Ready holds back nothing.
 func (s *state) next() (record []entry, missing string) {
-	k := s.used() + 1
+	k := s.nextEpoch() - s.asg.Spec.Epoch
 	had := entries(s.record())
 	for _, name := range s.attachments() {
 		switch base := s.base(name); {

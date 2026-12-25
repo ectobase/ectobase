@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -23,9 +24,9 @@ import (
 )
 
 // A drain of a host moves its Machines inside the cell. The execution of the next
-// epoch is made first and only holds a place (its target). Once it has a host, the VM
-// stops, its epoch is released, and the target runs the next one. Without a place
-// the VM is not touched.
+// epoch is made first and only holds a place (its target). Once it has a host, the
+// Machine goes there live (see live.go); or the VM stops, its epoch is released, and
+// the target runs the next one. Without a place the VM is not touched.
 
 // drainPoll is when a drain is looked at again that waits for other Machines to move.
 const drainPoll = 5 * time.Second
@@ -43,15 +44,21 @@ type move struct {
 func drains(s *state, x *runtimev1alpha1.MachineInstance) bool {
 	c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
 	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonDrain && x.Spec.HostRef != nil &&
-		x.DeletionTimestamp.IsZero() && !s.lastEpoch() && s.phase() == runtimev1alpha1.DelegationPhaseActive
+		x.DeletionTimestamp.IsZero() && s.phase() == runtimev1alpha1.DelegationPhaseActive
 }
 
-// target is the execution that holds a place for the epoch after the current one, nil
-// if there is none. One that is being deleted is no place to go to, but as long as it
-// is there its name is taken.
+// target is the execution that holds a place for the next epoch, or that a live
+// migration goes to, nil if there is none. One that is being deleted is no place to go
+// to, but as long as it is there its name is taken.
 func (s *state) target() *runtimev1alpha1.MachineInstance {
+	e := s.record()
+	if e == nil {
+		return nil
+	}
 	for _, x := range s.executions {
-		if s.record() != nil && x.Spec.Reservation != nil && x.Spec.Epoch == s.record().Epoch+1 && s.mine(x.Spec.AssignmentRef.UID) {
+		switch {
+		case !s.mine(x.Spec.AssignmentRef.UID):
+		case e.Migration != nil && x.Spec.Epoch == e.LastEpoch, e.Migration == nil && x.Spec.Epoch == s.nextEpoch() && x.Spec.Reservation != nil:
 			return x
 		}
 	}
@@ -77,8 +84,11 @@ func (s *state) keepsTarget() bool {
 // the stop everything the next epoch needs has to be there; until the release the
 // drain can be taken back, and the VM is powered on again.
 func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
+	if s.record().Migration != nil {
+		return r.live(ctx, s, x, "")
+	}
 	t := s.target()
-	if !drains(s, x) {
+	if !drains(s, x) || s.lastEpoch() {
 		if t != nil {
 			return r.giveUp(ctx, t)
 		}
@@ -92,6 +102,9 @@ func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.Mac
 			x.Spec.Epoch, x.Spec.HostRef.Name, missing)}, nil
 	}
 	if t == nil {
+		if x.Status.State == runtimev1alpha1.InstanceStatePaused {
+			return move{why: stays(x, runtimev1alpha1.ReasonAwaitingOperator, lifecycle.PausedMessage)}, nil
+		}
 		return r.reserve(ctx, s, x)
 	}
 	if !t.DeletionTimestamp.IsZero() {
@@ -107,6 +120,9 @@ func (r *Reconciler) drain(ctx context.Context, s *state, x *runtimev1alpha1.Mac
 	if t.Spec.HostRef == nil {
 		// What was said of the attempt before stays until this one has a place.
 		return move{why: s.noPlace(), after: max(a.Deadline().Sub(a.Now), time.Second)}, nil
+	}
+	if receives(t) {
+		return r.begin(ctx, s, t)
 	}
 	if x.Spec.Power != runtimev1alpha1.PowerOff {
 		return move{off: true}, nil
@@ -129,7 +145,7 @@ func (r *Reconciler) attempt(ctx context.Context, t *runtimev1alpha1.MachineInst
 		TargetNoFit:      lifecycle.TargetNoFit(t),
 		Started:          t.CreationTimestamp.Time,
 		Now:              time.Now(),
-		NoFitTimeout:     cmp.Or(r.NoFitTimeout, lifecycle.DefaultMigrationNoFitTimeout),
+		NoFitTimeout:     r.noFitTimeout(),
 		PrepareTimeout:   lifecycle.DefaultMigrationPrepareTimeout,
 		MigrationTimeout: lifecycle.DefaultMigrationTimeout,
 	}
@@ -147,8 +163,15 @@ func (r *Reconciler) attempt(ctx context.Context, t *runtimev1alpha1.MachineInst
 // noMove ends the attempt to move x to t, for cause. If that is the want of a place,
 // it says so before t goes, and the word stays until there is one.
 func (r *Reconciler) noMove(ctx context.Context, s *state, x, t *runtimev1alpha1.MachineInstance, cause lifecycle.Cause) (move, error) {
-	if cause.Unplaced || cause.TargetTimedOut {
-		why := waiting(runtimev1alpha1.ReasonNoPlaceInCell, "epoch %d stays on host %s, which is drained: %s", x.Spec.Epoch, x.Spec.HostRef.Name, cause.Message)
+	unplaced := cause.Unplaced || cause.TargetTimedOut
+	if unplaced && receives(t) && lifecycle.ModeAllowed(x, computev1alpha1.MigrationModeOffline) {
+		// Any host that has room will do for a VM that stops. It looks for one now.
+		r.note(s, func(l *lives) { l.unplaced = true })
+		return r.giveUp(ctx, t)
+	}
+	if unplaced {
+		r.note(s, func(l *lives) { l.unplaced = false })
+		why := stays(x, runtimev1alpha1.ReasonNoPlaceInCell, cause.Message)
 		if was := s.said(); was == nil || was.Reason != why.Reason || was.Message != why.Message {
 			next, err := r.write(ctx, s, s.kept(), why)
 			return move{next: next, why: why, after: again}, err
@@ -169,6 +192,11 @@ func (r *Reconciler) noMove(ctx context.Context, s *state, x, t *runtimev1alpha1
 	return r.giveUp(ctx, t)
 }
 
+// stays says why x stays on its host, which is drained.
+func stays(x *runtimev1alpha1.MachineInstance, reason, why string) *metav1.Condition {
+	return waiting(reason, "epoch %d stays on host %s, which is drained: %s", x.Spec.Epoch, x.Spec.HostRef.Name, why)
+}
+
 // giveUp deletes t, which only holds a place. No host has anything of it, and the
 // scheduler lets go of it, also if its host is Lost.
 func (r *Reconciler) giveUp(ctx context.Context, t *runtimev1alpha1.MachineInstance) (move, error) {
@@ -185,6 +213,10 @@ func (s *state) noPlace() *metav1.Condition {
 		return c
 	}
 	return nil
+}
+
+func (r *Reconciler) noFitTimeout() time.Duration {
+	return cmp.Or(r.NoFitTimeout, lifecycle.DefaultMigrationNoFitTimeout)
 }
 
 func (r *Reconciler) retryDelay() time.Duration {
@@ -211,7 +243,14 @@ func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.M
 	if wait, err = r.turn(ctx, r.APIReader, s); err != nil || wait != "" {
 		return move{why: s.noPlace(), after: drainPoll}, err
 	}
-	t, err := s.reservation(x)
+	live, blocked, err := r.goesLive(ctx, s, x)
+	if err != nil {
+		return move{}, err
+	}
+	if blocked != "" {
+		return move{why: stays(x, runtimev1alpha1.ReasonAwaitingOperator, blocked), after: r.retryDelay()}, nil
+	}
+	t, err := s.reservation(x, live)
 	if err != nil {
 		return move{}, err
 	}
@@ -251,7 +290,7 @@ func (r *Reconciler) turn(ctx context.Context, c client.Reader, s *state) (strin
 func onTheirWay(instances []runtimev1alpha1.MachineInstance, self client.ObjectKey) int {
 	executions := map[client.ObjectKey]*runtimev1alpha1.MachineInstance{}
 	for i := range instances {
-		if x := &instances[i]; x.Spec.Role == runtimev1alpha1.RoleExecution {
+		if x := &instances[i]; x.Spec.AssignmentRef != nil {
 			executions[client.ObjectKeyFromObject(x)] = x
 		}
 	}
@@ -264,7 +303,7 @@ func onTheirWay(instances []runtimev1alpha1.MachineInstance, self client.ObjectK
 		at := func(epoch int64) *runtimev1alpha1.MachineInstance {
 			return executions[client.ObjectKey{Namespace: a.Namespace, Name: fmt.Sprintf("%s.e%d", a.Spec.MachineRef.Name, epoch)}]
 		}
-		if moves(a, at(a.Status.Execution.Epoch), at(a.Status.Execution.Epoch+1)) {
+		if moves(a, at(a.Status.Execution.Epoch), at(a.Status.Execution.Used()+1)) {
 			busy++
 		}
 	}
@@ -281,6 +320,8 @@ func moves(a, o, t *runtimev1alpha1.MachineInstance) bool {
 		return false
 	case e.Release != nil:
 		return e.Release.Reason == runtimev1alpha1.ExecutionMigration
+	case e.Migration != nil:
+		return true
 	case t != nil && t.Spec.Reservation != nil:
 		return true
 	}
@@ -293,12 +334,17 @@ func started(x *runtimev1alpha1.MachineInstance) bool {
 		(x.Spec.Power == runtimev1alpha1.PowerOff || x.Status.State != "" && x.Status.State != runtimev1alpha1.InstanceStatePending)
 }
 
-// reservation is the execution of the epoch after x's, as long as it only holds a
-// place: it says what its grants will ask of a host, as the Ready ones of x do. What
-// has none yet gets its room with its grant, as for any execution that runs.
-func (s *state) reservation(x *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.MachineInstance, error) {
-	spec := s.specAt(x.Spec.Epoch + 1)
+// reservation is the execution of the next epoch, as long as it only holds a place: it
+// says what its grants will ask of a host, as the Ready ones of x do. What has none yet
+// gets its room with its grant, as for any execution that runs. If live is not empty,
+// it is the target of a live migration, on a host of that migration group.
+func (s *state) reservation(x *runtimev1alpha1.MachineInstance, live string) (*runtimev1alpha1.MachineInstance, error) {
+	spec := s.specAt(s.nextEpoch())
 	spec.Reservation = &runtimev1alpha1.InstanceReservation{}
+	if live != "" {
+		spec.Role, spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, live
+		spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: string(uuid.NewUUID())}
+	}
 	granted := func(name string) *grant {
 		if base := s.base(name); base != nil {
 			if g := s.grantOf(at(base, s.used())); g.ready() {

@@ -171,7 +171,7 @@ func TestWhatAPlaceIsHeldFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x, err := s.reservation(s.current())
+	x, err := s.reservation(s.current(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

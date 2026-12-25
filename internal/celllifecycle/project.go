@@ -18,9 +18,22 @@ import (
 // its grant (createGrants), and is given to x once that is Ready, so that x
 // never waits for it. An execution that held a place until its epoch
 // came gets its grants by that. One that went leaves x first, or x stops, then its grant is
-// deleted, and its entry goes last, once the backend released it.
+// deleted, and its entry goes last, once the backend released it. While a live
+// migration is under way, only its power follows: the target has the same disks. A
+// target that was reached is an execution from now on.
 func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance, power runtimev1alpha1.Power) (outcome, error) {
 	want := x.DeepCopy()
+	if s.record().Migration != nil {
+		if want.Spec.Power = power; x.Spec.Power != power {
+			return done(r.Update(ctx, want), "changing the power of the execution "+x.Name)
+		}
+		return waits, nil
+	}
+	want.Spec.Migration = received(x)
+	if receives(x) {
+		want.Spec.Role = runtimev1alpha1.RoleExecution
+		want.Spec.Migration.DurableWrites = s.record().Previous != nil && s.record().Previous.DurableWrites
+	}
 	want.Spec.Power, want.Spec.Reservation, want.Spec.Volumes, want.Spec.Interfaces = power, nil, nil, nil
 	for _, v := range s.asg.Spec.Volumes {
 		if v.AttachmentName != "" {
@@ -99,6 +112,9 @@ func (s *state) named(name string) *grant {
 // Only a grant with the finalizer of its provider gone was released; one that
 // does not exist is created first, to be released.
 func (s *state) follow() []entry {
+	if s.record().Migration != nil {
+		return entries(s.record())
+	}
 	list := slices.DeleteFunc(entries(s.record()), func(e entry) bool {
 		g := s.grantOf(e)
 		return !s.wanted(e) && g != nil && g.released()

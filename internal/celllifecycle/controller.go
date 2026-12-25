@@ -73,11 +73,14 @@ type Reconciler struct {
 	DrainConcurrency         int
 	NoFitTimeout, RetryDelay time.Duration
 
-	// mu guards gaveUp, when a Machine of a drained host last found no place, by the
-	// assignment's UID, and the start of a move (see reserve). What is lost with the
-	// process is only the pace.
+	// mu guards lives, gaveUp and the start of a move (see reserve). gaveUp is when a
+	// Machine of a drained host last found no place, by the assignment's UID. What is
+	// lost with the process is only the pace.
 	mu     sync.Mutex
 	gaveUp map[types.UID]time.Time
+	// lives is what became of the live attempts of a Machine, by the assignment's UID.
+	// If that is lost, a Machine tries once more to move live before it stops.
+	lives map[types.UID]lives
 }
 
 // SetupWithManager registers the controller. Whatever happens to an object of

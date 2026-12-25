@@ -94,7 +94,7 @@ func (r *Reconciler) leave(ctx context.Context, s *state, l leaves) (next outcom
 // again, and what there is goes. There is no way back.
 func (r *Reconciler) release(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, host *runtimev1alpha1.HostReference) (outcome, error) {
 	e := s.record().DeepCopy()
-	e.Release, e.HostRef = &runtimev1alpha1.ExecutionRelease{Reason: reason, Since: metav1.Now().Rfc3339Copy()}, host.DeepCopy()
+	e.Release, e.HostRef, e.Migration = &runtimev1alpha1.ExecutionRelease{Reason: reason, Since: metav1.Now().Rfc3339Copy()}, host.DeepCopy(), nil
 	ctrl.LoggerFrom(ctx).Info("releasing an epoch", "epoch", e.Epoch, "reason", reason)
 	return r.write(ctx, s, e, waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s)", e.Epoch, reason))
 }
@@ -203,7 +203,7 @@ func (g *grant) what() string {
 	return "interface " + g.subject.nic
 }
 
-// advance raises the epoch by one, now that the current one is over: it ended at
+// advance takes the next epoch, now that the current one is over: it ended at
 // ended for reason, and nothing is left of it, or its Fence is Complete. ordered:
 // the class's recovery policy, which is for losses, has no word.
 func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, ended time.Time, ordered bool) (outcome, error) {
@@ -235,7 +235,7 @@ func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alph
 			return outcome{after: wait}, nil
 		}
 	}
-	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: epoch + 1, Subjects: recordOf(next),
+	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.nextEpoch(), Subjects: recordOf(next),
 		Previous: &runtimev1alpha1.ExecutionEnd{Reason: reason, EndedAt: metav1.NewTime(ended).Rfc3339Copy(), AdvancedAt: metav1.Now().Rfc3339Copy()}}, nil)
 }
 

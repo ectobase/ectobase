@@ -53,9 +53,6 @@ func validateMachineClass(c *MachineClass) field.ErrorList {
 			}
 			seen.Insert(mode)
 		}
-		if r := c.Spec.Recovery; r != nil && r.Delegated && seen.Has(MigrationModeLive) {
-			errs = append(errs, field.Forbidden(field.NewPath("spec", "migration", "modes"), "a Machine whose cell recovers it (spec.recovery.delegated) never migrates live: allow Offline only, or leave spec.migration unset"))
-		}
 	}
 	return errs
 }
