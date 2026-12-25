@@ -85,7 +85,7 @@ func TestCellsFollowCentral(t *testing.T) {
 		"a new cell":               {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{a, b}, []string{"a", "b"}, false},
 		"nothing new":              {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{b, a}, []string{"a", "b"}, true},
 		"no endpoint yet":          {nil, []computev1alpha1.ComputeCell{computeCell("a", 1, "10.1.0.0/16")}, nil, true},
-		"no host ranges":           {nil, []computev1alpha1.ComputeCell{computeCell("a", 1, "", caA)}, nil, true},
+		"no host ranges":           {nil, []computev1alpha1.ComputeCell{computeCell("a", 1, "", caA)}, []string{"a"}, false},
 		"an endpoint that is gone": {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{computeCell("a", 1, "10.1.0.0/16")}, []string{"a"}, true},
 		"gone":                     {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{b}, []string{"b"}, false},
 		"made anew under its name": {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{with(computeCell("a", 3, "10.1.0.0/16", caA2), func(cc *computev1alpha1.ComputeCell) { cc.UID = "uid-a2" })}, []string{"a"}, false},
@@ -150,7 +150,7 @@ func TestKnownCells(t *testing.T) {
 	if got, _ := next.Known(); !slices.EqualFunc(got, want, Cell.Equal) {
 		t.Errorf("started with %+v, want %+v", got, want)
 	}
-	if got, _ := next.Served(); got != nil {
+	if got, _ := next.Served(); len(got) != 0 {
 		t.Errorf("%d cells served without a certificate", len(got))
 	}
 	for name, content := range map[string]string{"empty": "", "no YAML": "cells: [", "an unknown field": "cells: [{name: a, kubeconfig: x}]", "not complete": "cells: [{name: a, uid: u}]"} {
@@ -287,5 +287,18 @@ func TestCachedCells(t *testing.T) {
 	}
 	if differs(cached(a), cached(draining)) {
 		t.Error("Draining differs from Retired, which is not empty")
+	}
+}
+
+// TestServed: a cell without host ranges is not served, but what its hosts say of their
+// volumes counts.
+func TestServed(t *testing.T) {
+	c := New(Config{CertificateDir: "/certificate"})
+	c.observe([]computev1alpha1.ComputeCell{computeCell("a", 1, "10.1.0.0/16", newCA(t)), computeCell("b", 2, "", newCA(t))})
+	if served, _ := c.Served(); len(served) != 1 || served[0].Name != "a" {
+		t.Errorf("it serves %v, want a alone", served)
+	}
+	if _, err := c.Roots("uid-b"); err != nil {
+		t.Error(err)
 	}
 }

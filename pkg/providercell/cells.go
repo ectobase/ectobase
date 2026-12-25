@@ -64,8 +64,8 @@ type Config struct {
 }
 
 // Cells are the cells a provider knows. They are those of central's ComputeCells
-// that are neither Retired and empty nor revoked and publish an endpoint and host
-// ranges, and they stay as they are while central is away.
+// that are neither Retired and empty nor revoked and publish an endpoint, and they stay as
+// they are while central is away.
 //
 // A cell that publishes the CA or the host ranges of one that is known already is
 // left out: it could speak for the other one's hosts.
@@ -99,14 +99,11 @@ func (c *Cells) Known() ([]Cell, <-chan struct{}) {
 	return sorted(maps.Values(c.known)), c.changed
 }
 
-// Served are the Known cells that the provider connects to: all, or none without
-// a certificate.
+// Served are the Known cells that the provider connects to: those with host ranges, or none
+// without a certificate.
 func (c *Cells) Served() ([]Cell, <-chan struct{}) {
 	cells, changed := c.Known()
-	if c.cfg.CertificateDir == "" {
-		cells = nil
-	}
-	return cells, changed
+	return slices.DeleteFunc(cells, func(cell Cell) bool { return c.cfg.CertificateDir == "" || len(cell.HostRanges) == 0 }), changed
 }
 
 // Roots returns the CAs of the cell uid. Its hosts sign with a certificate of them
@@ -163,9 +160,7 @@ func (c *Cells) observe(all []computev1alpha1.ComputeCell) {
 		cell := Cell{Name: cc.Name, UID: cc.UID, Server: cc.Status.Endpoint.Server, CABundle: cc.Status.Endpoint.CABundle,
 			HostRanges: hostrange.ParseStored(cc.Spec.HostRanges)}
 		if err := cell.check(); err != nil {
-			if len(cell.HostRanges) > 0 {
-				c.log.Error(err, "central admitted a cell that cannot be served", "cell", cc.Name, "uid", cc.UID)
-			}
+			c.log.Error(err, "central admitted a cell that cannot be served", "cell", cc.Name, "uid", cc.UID)
 			if before {
 				cells = append(cells, known)
 			}

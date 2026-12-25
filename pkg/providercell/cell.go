@@ -39,7 +39,8 @@ type Cell struct {
 	// and those its hosts sign release statements with.
 	CABundle []byte
 	// HostRanges hold the storage-network addresses the cell's hosts may have.
-	// The provider sends its backend no other address for the cell.
+	// The provider sends its backend no other address for the cell. Without any
+	// it does not serve the cell: only its CA counts.
 	HostRanges []netip.Prefix
 }
 
@@ -50,8 +51,6 @@ func (c Cell) check() error {
 		return errors.New("it has no name or no UID")
 	case c.Server == "":
 		return errors.New("it has no address")
-	case len(c.HostRanges) == 0:
-		return errors.New("it has no host ranges")
 	}
 	if _, err := cabundle.Parse(c.CABundle); err != nil {
 		return fmt.Errorf("its CA bundle: %w", err)
