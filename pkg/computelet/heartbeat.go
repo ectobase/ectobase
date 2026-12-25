@@ -188,6 +188,13 @@ func (e *endpoints) LiveMigrationRefusal() string {
 	return ""
 }
 
+// lacksLiveMigration: a check passed, and the runtime said that it has no live migration.
+func (e *endpoints) lacksLiveMigration() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.liveKnown && len(e.liveMissing) > 0
+}
+
 // Ready reports whether the last check passed and the Host was registered.
 func (e *endpoints) Ready() bool {
 	e.mu.RLock()

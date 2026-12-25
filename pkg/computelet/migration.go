@@ -509,7 +509,11 @@ func (r *instanceReconciler) migrateSource(ctx context.Context, inst *runtimev1a
 		// central's timeout rolls it back, and the withdrawn endpoint is
 		// answered as any other (answerWithdrawn).
 		if why := r.eps.LiveMigrationRefusal(); why != "" {
-			return nil, fmt.Errorf("refusing to migrate to %s as attempt %s: %s", endpoint, attempt, why)
+			err := fmt.Errorf("refusing to migrate to %s as attempt %s: %s", endpoint, attempt, why)
+			if r.eps.lacksLiveMigration() {
+				err = fmt.Errorf("%w: %w", errCannotMigrate, err)
+			}
+			return nil, err
 		}
 		st, report, err := r.migrate(ctx, ref, attempt, endpoint, refused)
 		if err != nil || report != nil {

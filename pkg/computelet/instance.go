@@ -364,7 +364,7 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 	if r.now != nil {
 		now = r.now()
 	}
-	since := r.terminated.observe(inst.UID, ended(inst, machine), now)
+	since := r.terminated.observe(inst.UID, Terminated(inst, machine) || Unanswered(inst, machine), now)
 	if since.IsZero() {
 		return r.resync, nil
 	}

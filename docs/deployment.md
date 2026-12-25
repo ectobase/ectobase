@@ -694,7 +694,8 @@ epoch stays used (`status.execution.lastEpoch`). If the old host is lost before 
 said anything, its epoch is cut off like any other, and the VM starts anew. It does so
 too if the VM ended on the old host, say as that was restarted, and the host cannot say
 whether the guest had left: the host asks for the recovery (`RecoveryRequested=True`,
-reason `Terminated`; the message says it) and lets go of the epoch. What it says later
+reason `Terminated`; the message says it) and lets go of the epoch. A VM that is to be off
+does the same, so that it keeps no place on the new host. What it says later
 changes nothing, and the target is never promoted. In a move to another cell, central
 then asks the backend of the first disk, which gives the Machine either to the other cell
 or to nobody, and in that case the VM starts anew. After two

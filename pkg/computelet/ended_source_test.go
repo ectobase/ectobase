@@ -8,7 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	"github.com/ectobase/ectobase/eri/fake"
 )
 
@@ -21,6 +25,8 @@ func TestASourceThatEnds(t *testing.T) {
 		stayed  = "the guest never left"
 		unknown = "nobody can say"
 		left    = "it left"
+		// The attempt is over, and a VM that is to be off needs no recovery.
+		stayedOff = "the guest never left, and is off"
 	)
 	begun := func(outcome fake.MigrationOutcome) func(*testing.T, *harness) {
 		return func(t *testing.T, h *harness) {
@@ -34,6 +40,7 @@ func TestASourceThatEnds(t *testing.T) {
 	}
 	withdrawn := func(i *runtimev1alpha1.MachineInstance) { i.Spec.Migration.Withdrawn = true }
 	keep := func(*runtimev1alpha1.MachineInstance) {}
+	off := func(i *runtimev1alpha1.MachineInstance) { i.Spec.Power = runtimev1alpha1.PowerOff }
 	for _, tc := range []struct {
 		name  string
 		inst  func(*runtimev1alpha1.MachineInstance)
@@ -53,7 +60,10 @@ func TestASourceThatEnds(t *testing.T) {
 		{"before the attempt began, and the runtime cannot migrate", keep, func(t *testing.T, h *harness) {
 			h.running(t)
 			h.r.eps.setRuntime(nil)
-		}, unknown, ""},
+		}, unknown, unknown},
+		{"while the guest is sent, and is to be off", off, stops, unknown, unknown},
+		{"after the attempt failed, and is to be off", off, begun(fake.MigrationFails), stayedOff, stayedOff},
+		{"and the runtime forgot it, and it is to be off", off, nil, "", unknown},
 		{"and the runtime forgot it", keep, nil, "", unknown},
 		{"and the runtime forgot it, and the order is taken back", withdrawn, nil, "", unknown},
 	} {
@@ -94,13 +104,13 @@ func TestASourceThatEnds(t *testing.T) {
 					now = now.Add(time.Minute)
 				}
 				_, _ = h.reconcile(t)
-				if got := asked(); got != want {
+				if got := asked(); got != want && (got != left || want != stayedOff) {
 					t.Fatalf("the host says %q, want %q", got, want)
 				}
 				// What the instance reports of the attempt is what the cell and central go by.
 				r, ok := h.migrationReport()
 				never := ok && r != nil && NeverHandedOver(&runtimev1alpha1.InstanceMigrationStatus{Phase: *r.Phase, Durable: r.Durable != nil && *r.Durable, TransferStarted: r.TransferStarted != nil && *r.TransferStarted})
-				if never != (want == stayed) {
+				if never != (want == stayed || want == stayedOff) {
 					t.Fatalf("the attempt's report %+v, and the host says %q", r, want)
 				}
 				if generation == "over" {
@@ -108,6 +118,41 @@ func TestASourceThatEnds(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestARuntimeThatKnowsNoMigrationHasNoAnswer: the host restarted with a runtime that has
+// no live migration, or refuses it, or has not been asked yet what it can do.
+func TestARuntimeThatKnowsNoMigrationHasNoAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		inst    func(*runtimev1alpha1.MachineInstance)
+		unknown bool // no check of the runtime passed yet
+		asks    bool
+	}{
+		"it has no such call":            {err: status.Error(codes.Unimplemented, "unknown method"), asks: true},
+		"it does not support it":         {err: eristatus.Unsupported("no live migration"), asks: true},
+		"the same for a withdrawn order": {err: status.Error(codes.Unimplemented, "unknown method"), inst: func(i *runtimev1alpha1.MachineInstance) { i.Spec.Migration.Withdrawn = true }, asks: true},
+		"it is away":                     {err: status.Error(codes.Unavailable, "down")},
+		"it was not asked yet":           {unknown: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inst := func(*runtimev1alpha1.MachineInstance) {}
+			if tc.inst != nil {
+				inst = tc.inst
+			}
+			h := newHarness(t, boundInstance(migratingTo(testEndpoint), inst), boundGrant(withFinalizer))
+			h.r.eps.setGeneration(testGeneration, true)
+			if tc.unknown {
+				h.r.eps.liveKnown = false
+			} else {
+				h.calls.failWith(cancelMethod, tc.err)
+			}
+			_, err := h.reconcile(t)
+			if asks := h.conditionApplied(runtimev1alpha1.ConditionRecoveryRequested) != nil; asks != tc.asks || (err == nil) != tc.asks {
+				t.Fatalf("its recovery is asked for: %t, %v; want %t", asks, err, tc.asks)
+			}
+		})
 	}
 }
 

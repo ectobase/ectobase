@@ -222,6 +222,39 @@ func TestAnEndedSourceDoesNotWaitForALostTarget(t *testing.T) {
 	}
 }
 
+// A VM that was powered off on its way does not keep the place on the target's host, or the
+// drain, until somebody powers it on. Its next epoch is off as well.
+func TestAnEndedSourceThatIsOffKeepsNoPlace(t *testing.T) {
+	r, _ := inCell(other(false))
+	a := &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e5"}, a); err != nil {
+		t.Fatal(err)
+	}
+	a.Spec.Power = runtimev1alpha1.PowerOff
+	if err := r.Update(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		pass(t, r)
+	}
+	if e := recordOfWeb(t, r); e.Epoch != 6 || e.Migration == nil || e.Release != nil {
+		t.Fatalf("record %+v: want the live migration to wait for its host's word", e)
+	}
+	says(t, r, "web.e6", asksAnew)
+	pass(t, r)
+	letGoOf(t, r, 6)
+	for range 6 {
+		pass(t, r)
+	}
+	y, x := &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.MachineInstance{}
+	if err := r.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e7"}, y); err != nil || y.DeletionTimestamp.IsZero() {
+		t.Fatalf("the target %+v, %v: want it to go", y.Spec, err)
+	}
+	if err := r.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "web.e8"}, x); err != nil || x.Spec.Power != runtimev1alpha1.PowerOff {
+		t.Fatalf("the next execution %+v, %v: want it off", x.Spec, err)
+	}
+}
+
 func TestTheFirstWordOfAnEndedSourceIsFinalBetweenCells(t *testing.T) {
 	left := func(x *runtimev1alpha1.MachineInstance) {
 		x.Status.Migration.Phase = runtimev1alpha1.InstanceMigrationSucceeded

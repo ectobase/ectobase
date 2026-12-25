@@ -21,6 +21,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/eri/subject"
@@ -362,12 +363,12 @@ func (r *instanceReconciler) letGoOver(ctx context.Context, inst *runtimev1alpha
 // endMigration reports how the live migration of inst's machine, whose generation
 // is over, as over says, ended. One that still runs is cancelled first, and one that
 // was not begun is refused. There is no answer to wait for, and none is reported, if the
-// runtime does not know the machine any more, or if the migration still does not end
-// although was, the state that it has the machine in, says that this has ended.
+// runtime has none (see noAnswer), or if the migration still does not end although was,
+// the state that it has the machine in, says that this has ended.
 func (r *instanceReconciler) endMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, was machinev1alpha1.MachineState, over string) error {
 	if mig := machine.GetMigration(); running(mig) {
 		st, err := r.cancelMigration(ctx, machine.GetRef(), mig.GetAttemptId(), mig.GetTargetEndpoint())
-		if status.Code(err) == codes.NotFound {
+		if noAnswer(err) {
 			return nil
 		}
 		if err != nil {
@@ -382,13 +383,27 @@ func (r *instanceReconciler) endMigration(ctx context.Context, inst *runtimev1al
 		}
 	}
 	report, err := r.migrateSource(ctx, inst, machine, over)
-	if report == nil && status.Code(err) == codes.NotFound {
+	if report == nil && noAnswer(err) {
 		return nil
 	}
 	if err != nil && report == nil {
 		return err
 	}
 	return r.setMigration(ctx, inst, withDurableWrites(report, inst.Status.Migration, machine), Promoted(inst))
+}
+
+// errCannotMigrate: the host's MachineRuntime takes no part in live migrations.
+var errCannotMigrate = errors.New("the host cannot migrate live")
+
+// noAnswer reports whether err, of a call for a migration attempt, says that the runtime
+// will never tell how that ended: it does not know the machine, or it cannot migrate live,
+// as after a restart of the host with another one. An outage is no such answer.
+func noAnswer(err error) bool {
+	switch status.Code(err) {
+	case codes.NotFound, codes.Unimplemented:
+		return true
+	}
+	return errors.Is(err, errCannotMigrate) || eristatus.Reason(err) == eristatus.ReasonUnsupported
 }
 
 // overMachine is the machine of inst, whose generation is over: the one the host

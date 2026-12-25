@@ -33,24 +33,28 @@ const RecoveryFieldManager = "ectobase-computelet-recovery"
 // machine is held ACTIVE at inst's epoch; and its guest did not leave in a live
 // migration, nor may it have (MigrationHolds).
 func Terminated(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
-	return ended(inst, machine) && !MigrationHolds(inst, machine)
+	return machine.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED && inst.Spec.Power != runtimev1alpha1.PowerOff &&
+		runsAt(inst, machine) && !MigrationHolds(inst, machine)
 }
 
-// Unanswered reports whether machine terminated as in Terminated, but its host cannot
-// say, or not yet, whether the guest had left in the live migration that inst was in. If
-// it stays so, nobody ever will, and the live migration has failed. Whether the Machine
-// starts anew then is not for this host to say (see its RecoveryRequested).
+// Unanswered reports whether machine ended, but its host cannot say, or not yet, whether
+// the guest had left in the live migration that inst was in. If it stays so, nobody ever
+// will, and the live migration has failed. That is asked for also if inst is to be off: the
+// target keeps its place, and the drain waits, until the migration is over. Whether the
+// Machine starts anew then is not for this host to say (see its RecoveryRequested). A
+// machine that is known to have migrated away is not meant: its guest is on the target.
 func Unanswered(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
-	return ended(inst, machine) && MigrationHolds(inst, machine)
+	switch machine.GetState() {
+	case machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED, machinev1alpha1.MachineState_MACHINE_STATE_STOPPED:
+		return runsAt(inst, machine) && MigrationHolds(inst, machine) && !MigratedAway(inst, machine)
+	}
+	return false
 }
 
-// ended is Terminated or Unanswered. A machine that is known to have migrated away is
-// neither: its guest is on the target.
-func ended(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
-	return machine.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED &&
-		holdsActive(inst) && inst.Spec.Power != runtimev1alpha1.PowerOff && !NeedsPromote(inst) &&
-		machine.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && machine.GetRef().GetEpoch() == inst.Spec.Epoch &&
-		!MigratedAway(inst, machine)
+// runsAt: machine is the one by which inst runs its Machine, held ACTIVE at its epoch.
+func runsAt(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
+	return holdsActive(inst) && !NeedsPromote(inst) &&
+		machine.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && machine.GetRef().GetEpoch() == inst.Spec.Epoch
 }
 
 // unansweredMessage is what a recovery request says of a source that is Unanswered.
