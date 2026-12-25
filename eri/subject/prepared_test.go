@@ -66,8 +66,9 @@ func TestLoadRecordOfAPreparedDelegation(t *testing.T) {
 
 // TestPreparedDelegations sends the calls of two cells and of central, each of which may
 // come late, again or out of order, in a random order and reads the record back after
-// every one. Whoever may write does so alone, under the active delegation, and a
-// delegation that is over never comes back.
+// every one. Whoever may write does so alone, under the active delegation, a delegation
+// that is over never comes back, the active one is never called ended, and what a cell
+// released, or took as released, is never held again.
 func TestPreparedDelegations(t *testing.T) {
 	give := func(n int, from string) *corev1alpha1.Delegation {
 		base := int64(10*n + 1)
@@ -75,11 +76,16 @@ func TestPreparedDelegations(t *testing.T) {
 			HandoverFromAssignmentUid: from}
 	}
 	all := []*corev1alpha1.Delegation{give(0, ""), give(1, "a0"), give(2, "a0"), give(2, "a1"), give(3, "a2"), give(3, "")}
+	// Of a volume that was removed and added again: an assignment with a second range.
+	again := give(4, "")
+	again.AssignmentUid, again.CellUid = "a2", "c0"
+	all = append(all, again, give(5, "a2"))
+	second := []*corev1alpha1.Delegation{all[0], all[2], again, all[len(all)-1]} // half of the walks go there
 	reached := map[string]int{}
 	for seed := range uint64(6000) {
 		rnd := rand.New(rand.NewPCG(seed, 1))
 		var st *subject.SubjectState
-		over, trace := map[string]bool{}, []string{}
+		over, given, released, trace := map[int64]bool{}, map[int64]bool{}, map[string]bool{}, []string{}
 		var writing string // the attachment that may write
 		var under string   // its assignment
 		for range 60 {
@@ -88,6 +94,9 @@ func TestPreparedDelegations(t *testing.T) {
 				t.Fatalf("seed %d: %v\n%v", seed, err, trace)
 			}
 			d := all[min(rnd.IntN(len(all)), rnd.IntN(len(all)), rnd.IntN(len(all)))]
+			if seed%2 == 1 {
+				d = second[min(rnd.IntN(len(second)), rnd.IntN(len(second)))]
+			}
 			epoch := d.GetBaseEpoch() + 1 + rnd.Int64N(3)
 			id, ref := fmt.Sprintf("%s.%d", d.GetBaseAttachmentId(), epoch), &corev1alpha1.DelegationRef{AssignmentUid: d.GetAssignmentUid(), CellUid: d.GetCellUid()}
 			mode := []corev1alpha1.GrantMode{activeMode, corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET}[rnd.IntN(2)]
@@ -96,6 +105,10 @@ func TestPreparedDelegations(t *testing.T) {
 			case op < 3:
 				what = fmt.Sprintf("Delegate %s from %q", d.GetAssignmentUid(), d.GetHandoverFromAssignmentUid())
 				err = rec.Delegate(d)
+				given[d.GetUpToEpoch()] = given[d.GetUpToEpoch()] || err == nil
+				if p := rec.State(); err == nil && d == again && p.Prepared != nil && p.Prepared.CellUID == again.GetCellUid() {
+					reached["given again"]++
+				}
 			case op < 7:
 				what = fmt.Sprint("Publish ", mode, " ", id)
 				err = rec.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: id, Epoch: epoch, Mode: mode, Delegation: ref})
@@ -117,6 +130,10 @@ func TestPreparedDelegations(t *testing.T) {
 				if err == nil && writing == id {
 					writing = ""
 				}
+				switch eristatus.Reason(err) {
+				case "", eristatus.ReasonDelegationEnded, eristatus.ReasonDelegatedToAnother:
+					released[id] = released[id] || given[d.GetUpToEpoch()] // the cell asks no more
+				}
 			case op < 14:
 				what = "Unpublish with the end of " + d.GetAssignmentUid()
 				before, ids := subject.SubjectState{}, []string(nil)
@@ -126,8 +143,8 @@ func TestPreparedDelegations(t *testing.T) {
 				ids, err = rec.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: d.GetBaseAttachmentId(), Epoch: d.GetBaseEpoch(),
 					EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: d.GetAssignmentUid(), UpToEpoch: d.GetUpToEpoch()}})
 				if err == nil {
-					over[d.GetAssignmentUid()] = true
-					if before.Prepared != nil && !before.Prepared.Ended && before.Prepared.AssignmentUID == d.GetAssignmentUid() {
+					over[d.GetUpToEpoch()] = true
+					if before.Prepared != nil && !before.Prepared.Ended && before.Prepared.UpToEpoch == d.GetUpToEpoch() {
 						reached["withdrawn"]++
 						if rec.State().FencedUpTo != before.FencedUpTo {
 							t.Fatalf("seed %d: the release of a prepared delegation raised the watermark\n%v", seed, trace)
@@ -149,6 +166,9 @@ func TestPreparedDelegations(t *testing.T) {
 				}
 			}
 			trace = append(trace, fmt.Sprintf("%s: %v", what, eristatus.Reason(err)))
+			if st != nil && st.Delegation != nil && !st.Delegation.Ended && st.Delegation.UpToEpoch == d.GetUpToEpoch() && eristatus.Reason(err) == eristatus.ReasonDelegationEnded {
+				t.Fatalf("seed %d: %s is refused as ended under the active delegation\n%v", seed, what, trace)
+			}
 			if err != nil {
 				continue // nothing is stored
 			}
@@ -171,16 +191,21 @@ func TestPreparedDelegations(t *testing.T) {
 					continue
 				}
 				if on.Ended {
-					over[on.AssignmentUID] = true
-				} else if over[on.AssignmentUID] {
+					over[on.UpToEpoch] = true
+				} else if over[on.UpToEpoch] {
 					t.Fatalf("seed %d: %s is over, and on record as %+v\n%v", seed, on.AssignmentUID, on, trace)
+				}
+			}
+			for id, h := range next.Holders {
+				if released[id] && h.Epoch > next.FencedUpTo {
+					t.Fatalf("seed %d: %s holds the subject again\n%v", seed, id, trace)
 				}
 			}
 			back := roundTrip(t, *next)
 			st = &back
 		}
 	}
-	for _, what := range []string{"promoted", "withdrawn", "decided"} {
+	for _, what := range []string{"promoted", "withdrawn", "decided", "given again"} {
 		if reached[what] < 50 {
 			t.Errorf("%s only %d times", what, reached[what])
 		}
@@ -209,4 +234,79 @@ func TestEndedUnderAPreparedDelegation(t *testing.T) {
 	if r.Ended(&volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22}) {
 		t.Error("over for a caller without the delegation")
 	}
+}
+
+// TestANewRangeOfAnAssignmentWhosePreparedOneEnded: a disk that was removed while its
+// Machine moved live, and added again, has a second range of the same assignment, active
+// at once. Its cell's calls are judged by that one. What the cell released under it stays
+// out for good, also once another prepared delegation has taken the place of the ended one.
+func TestANewRangeOfAnAssignmentWhosePreparedOneEnded(t *testing.T) {
+	give := func(r *subject.Record, assignment, cell, grant, from string, base int64) {
+		t.Helper()
+		if err := r.Delegate(&corev1alpha1.Delegation{AssignmentUid: assignment, CellUid: cell, BaseAttachmentId: grant, BaseEpoch: base, UpToEpoch: base + 9,
+			HandoverFromAssignmentUid: from}); err != nil {
+			t.Fatalf("Delegate %s from %d: %v", assignment, base, err)
+		}
+	}
+	end := func(r *subject.Record, assignment, grant string, base int64) {
+		t.Helper()
+		if _, err := r.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: grant, Epoch: base,
+			EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: assignment, UpToEpoch: base + 9}}); err != nil {
+			t.Fatalf("releasing %s: %v", grant, err)
+		}
+	}
+	ref := &corev1alpha1.DelegationRef{AssignmentUid: "a2", CellUid: "c2"}
+	publish := func(r *subject.Record, epoch int64) error {
+		return r.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: fmt.Sprint("g3.", epoch), Epoch: epoch, Mode: activeMode, Delegation: ref})
+	}
+	again := func() *subject.Record {
+		r := load(t, nil)
+		give(r, "a1", "c1", "g1", "", 11)
+		give(r, "a2", "c2", "g2", "a1", 21)
+		end(r, "a2", "g2", 21)
+		end(r, "a1", "g1", 11)
+		give(r, "a2", "c2", "g3", "", 41)
+		return r
+	}
+
+	t.Run("its cell holds and fences", func(t *testing.T) {
+		r := again()
+		if err := publish(r, 42); err != nil {
+			t.Errorf("Publish: %v", err)
+		}
+		if err := r.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: "g3.42", Epoch: 42, CellUid: "c2", Delegation: ref}); err != nil {
+			t.Errorf("AuthorizeHost: %v", err)
+		}
+		if above, err := r.Unfence(&volumeruntimev1alpha1.UnfenceRequest{Delegation: ref}); err != nil || above != 41 {
+			t.Errorf("Unfence above %d, %v", above, err)
+		}
+		if fenced, err := r.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: 42, Delegation: ref}); err != nil || !fenced {
+			t.Errorf("Fence: %v, %v", fenced, err)
+		}
+	})
+	t.Run("the ended range stays over", func(t *testing.T) {
+		r := again()
+		late := &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g2.22", Epoch: 22, Delegation: ref}
+		if _, err := r.Release(late); err != nil || !r.Ended(late) {
+			t.Errorf("a late Unpublish: %v, over: %v", err, r.Ended(late))
+		}
+		if err := r.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: "g2.22", Epoch: 22, Mode: activeMode, Delegation: ref}); eristatus.Reason(err) != eristatus.ReasonStaleEpoch {
+			t.Errorf("a late Publish: %v", err)
+		}
+		end(r, "a2", "g2", 21) // central's late release
+		if err := publish(r, 42); err != nil {
+			t.Errorf("Publish after the late release of the ended range: %v", err)
+		}
+	})
+	t.Run("what was released stays out", func(t *testing.T) {
+		r := again()
+		if _, err := r.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: "g3.42", Epoch: 42, Delegation: ref}); err != nil &&
+			eristatus.Reason(err) != eristatus.ReasonDelegationEnded { // which the cell takes as done
+			t.Fatal(err)
+		}
+		give(r, "a3", "c3", "g4", "a2", 51)
+		if err := publish(r, 42); err == nil {
+			t.Error("the Publish that the release overtook is OK")
+		}
+	})
 }

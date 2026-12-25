@@ -170,6 +170,26 @@ func takeoverRows(t *testing.T, s delegationSuite) {
 		sub.serves(grantCall{id: unique("att"), epoch: 31, mode: active}, "of central, above both ranges")
 		sub.over(b, "beside central's new run")
 	})
+
+	t.Run("an assignment whose prepared delegation ended can have a new one, active at once", func(t *testing.T) {
+		// A volume or an interface was removed while its Machine moved live, and added again.
+		sub, a, b := handedOver(t, s)
+		sub.mustRelease(baseRelease(b))
+		sub.mustRelease(at(a, 11))
+		sub.mustRelease(baseRelease(a))
+		again := newDelegation(31, 40)
+		again.AssignmentUid, again.CellUid = b.GetAssignmentUid(), b.GetCellUid()
+		sub.give(again)
+		sub.restart()
+		sub.mustRelease(at(again, 33)) // it overtook the Publish or Commit
+		sub.serves(at(again, 32), "under the new delegation of the same assignment")
+		sub.mustRelease(at(b, 22))
+		sub.mustRelease(baseRelease(b))
+		sub.serves(at(again, 32), "after the late releases of the ended one")
+		sub.mustRelease(at(again, 32))
+		sub.give(beside(again, 41, 50))
+		expectReason(t, sub.tryAcquire(at(again, 33)), eristatus.ReasonConflict, "the "+s.acquireVerb+" that its release overtook, beside the next prepared delegation")
+	})
 }
 
 // overBeside is over beside next, prepared for a second attempt: the late Delegate meets

@@ -390,23 +390,26 @@ func (r *Record) delegatedToAnother() error {
 }
 
 // delegated returns the delegation ref names, active or prepared, or refuses the
-// cell's call.
+// cell's call. The active one goes first: an assignment whose prepared range ended may
+// have a new one, active at once, as of a volume that was removed and added again.
 func (r *Record) delegated(ref *corev1alpha1.DelegationRef) (*DelegationState, error) {
+	d := r.delegation()
+	if d.active() && d.names(ref) {
+		return d, nil
+	}
 	if p := r.prepared(); p != nil && p.names(ref) {
 		if p.Ended {
 			return nil, eristatus.DelegationEnded("the delegation of subject %s has ended", r.name)
 		}
 		return p, nil
 	}
-	switch d := r.delegation(); {
+	switch {
 	case d == nil:
 		return nil, eristatus.NotDelegated("subject %s is not delegated", r.name)
 	case d.Ended:
 		return nil, eristatus.DelegationEnded("the delegation of subject %s has ended", r.name)
-	case !d.names(ref):
-		return nil, r.delegatedToAnother()
 	default:
-		return d, nil
+		return nil, r.delegatedToAnother()
 	}
 }
 
