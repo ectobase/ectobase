@@ -237,13 +237,15 @@ func deliveredCondition(central *runtimev1alpha1.MachineInstance, now metav1.Tim
 	return delivered
 }
 
-// cutMessage is message, or as much of its beginning as central takes of it.
+// cutMessage is message, without its middle if central does not take all of it. The end
+// often says what to do.
 func cutMessage(message string) string {
-	const cut = " [cut]"
+	const gap, tail = " [...] ", 300
 	if len(message) <= runtimev1alpha1.MaxReportedMessageLength {
 		return message
 	}
-	return strings.ToValidUTF8(message[:runtimev1alpha1.MaxReportedMessageLength-len(cut)], "") + cut
+	head := message[:runtimev1alpha1.MaxReportedMessageLength-len(gap)-tail]
+	return strings.ToValidUTF8(head, "") + gap + strings.ToValidUTF8(message[len(message)-tail:], "")
 }
 
 // statusApply is the apply of all the status the broker owns on central, nil

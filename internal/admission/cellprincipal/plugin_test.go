@@ -621,6 +621,7 @@ func TestReportedText(t *testing.T) {
 			s.Migration = &runtimeapi.InstanceMigrationStatus{Message: v}
 		}},
 		"a condition's message": {1024, func(s *runtimeapi.MachineInstanceStatus, v string) { s.Conditions[1].Message = v }},
+		"a condition's reason":  {128, func(s *runtimeapi.MachineInstanceStatus, v string) { s.Conditions[1].Reason = v }},
 	} {
 		for _, n := range []int{tc.most, tc.most + 1} {
 			cur := old.DeepCopy()
@@ -636,6 +637,25 @@ func TestReportedText(t *testing.T) {
 	cur.Status.State = "Running"
 	if err := validate(p, attrs(cellA, "status", cur, old)); err != nil {
 		t.Errorf("a report beside a long message of central's: %v", err)
+	}
+
+	// The scheduler copies the message of the cell's own SchedulingReady.
+	was := cell()
+	was.Status.Conditions[0].Message = strings.Repeat("x", 2000)
+	for name, tc := range map[string]struct {
+		most int
+		set  func(*metav1.Condition, string)
+	}{
+		"message": {1024, func(c *metav1.Condition, v string) { c.Message = v }},
+		"reason":  {128, func(c *metav1.Condition, v string) { c.Reason = v }},
+	} {
+		for _, n := range []int{tc.most, tc.most + 1} {
+			now := was.DeepCopy()
+			tc.set(&now.Status.Conditions[1], strings.Repeat("x", n))
+			if err := validate(p, attrs(cellA, "status", now, was)); (err == nil) != (n == tc.most) || err != nil && !strings.Contains(err.Error(), fmt.Sprintf("at most %d are allowed", tc.most)) {
+				t.Errorf("a %s of a cell's condition with %d bytes: %v", name, n, err)
+			}
+		}
 	}
 }
 
@@ -657,8 +677,8 @@ func TestObjectSize(t *testing.T) {
 		{"the hosts of a ComputeCell", "status", cell(), func(o runtime.Object, n int) {
 			o.(*compute.ComputeCell).Status.Hosts = []compute.CellHost{{Name: "h1", UID: types.UID(long(n))}}
 		}},
-		{"a condition of a ComputeCell", "status", cell(), func(o runtime.Object, n int) {
-			o.(*compute.ComputeCell).Status.Conditions[1].Message = long(n)
+		{"the networks of a ComputeCell", "status", cell(), func(o runtime.Object, n int) {
+			o.(*compute.ComputeCell).Status.NetworkProfiles = []compute.CellNetworkProfile{{Plugins: []compute.CellNetworkPlugin{{Name: long(n)}}}}
 		}},
 		{"the host's capabilities on an instance", "status", instance(), func(o runtime.Object, n int) {
 			o.(*runtimeapi.MachineInstance).Status.HostCapabilities = []string{long(n)}

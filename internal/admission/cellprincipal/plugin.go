@@ -386,8 +386,7 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 // reportedText refuses a longer endpoint or message than central can pass on. The
 // endpoint of a live move goes to the source's cell, which has to repeat it, and the
 // messages go into the Machine. An honest cell has neither: its computelet takes no longer
-// endpoint, and its broker cuts the messages (cutMessage). A condition that the write
-// leaves alone may be central's own.
+// endpoint, and its broker cuts the messages (cutMessage).
 func reportedText(old, cur *runtimeapi.MachineInstance) error {
 	var endpoints, messages []string
 	if m := cur.Status.Migration; m != nil {
@@ -396,20 +395,43 @@ func reportedText(old, cur *runtimeapi.MachineInstance) error {
 	if e := cur.Status.Execution; e != nil && e.Handover != nil {
 		endpoints, messages = append(endpoints, e.Handover.Endpoint), append(messages, e.Handover.Message)
 	}
-	for _, c := range cur.Status.Conditions {
-		if was := meta.FindStatusCondition(old.Status.Conditions, c.Type); was == nil || was.Message != c.Message {
-			messages = append(messages, c.Message)
-		}
-	}
 	for _, e := range endpoints {
 		if n := len(e); n > runtimeapi.MaxEndpointLength {
 			return fmt.Errorf("the endpoint of a live migration has %d bytes, at most %d are allowed", n, runtimeapi.MaxEndpointLength)
 		}
 	}
 	for _, m := range messages {
-		if n := len(m); n > runtimeapi.MaxReportedMessageLength {
-			return fmt.Errorf("a message has %d bytes, at most %d are allowed", n, runtimeapi.MaxReportedMessageLength)
+		if err := message(m); err != nil {
+			return err
 		}
+	}
+	return conditionText(old.Status.Conditions, cur.Status.Conditions)
+}
+
+// conditionText refuses longer reasons and messages of conditions. What the write leaves
+// alone may be central's own.
+func conditionText(old, cur []metav1.Condition) error {
+	for _, c := range cur {
+		was := meta.FindStatusCondition(old, c.Type)
+		if was == nil {
+			was = &metav1.Condition{}
+		}
+		if n := len(c.Reason); n > runtimeapi.MaxReportedReasonLength && c.Reason != was.Reason {
+			return fmt.Errorf("a reason has %d bytes, at most %d are allowed", n, runtimeapi.MaxReportedReasonLength)
+		}
+		if c.Message == was.Message {
+			continue
+		}
+		if err := message(c.Message); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func message(m string) error {
+	if n := len(m); n > runtimeapi.MaxReportedMessageLength {
+		return fmt.Errorf("a message has %d bytes, at most %d are allowed", n, runtimeapi.MaxReportedMessageLength)
 	}
 	return nil
 }
@@ -435,6 +457,10 @@ func cellStatus(uid types.UID, old, cur *compute.ComputeCell) error {
 		if err := hostAddresses("host "+h.Name, h.Addresses); err != nil {
 			return err
 		}
+	}
+	// The scheduler repeats that of SchedulingReady on every instance it cannot place.
+	if err := conditionText(old.Status.Conditions, cur.Status.Conditions); err != nil {
+		return err
 	}
 	want := old.DeepCopy()
 	if old.Status.Registration == nil {

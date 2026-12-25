@@ -10,4 +10,5 @@ const (
 	MaxHostAddresses         = runtimeapi.MaxHostAddresses
 	MaxEndpointLength        = runtimeapi.MaxEndpointLength
 	MaxReportedMessageLength = runtimeapi.MaxReportedMessageLength
+	MaxReportedReasonLength  = runtimeapi.MaxReportedReasonLength
 )

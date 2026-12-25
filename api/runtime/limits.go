@@ -14,6 +14,11 @@ const MaxHostAddresses = 16
 // bytes. Central hands it to the source, whose report repeats it.
 const MaxEndpointLength = 512
 
-// MaxReportedMessageLength is how long a message of a cell's report on an instance may be,
-// in bytes. Central repeats it on the Machine. The broker cuts longer ones.
+// MaxReportedMessageLength is how long a message of a cell's report on itself or on an
+// instance may be, in bytes. Central repeats it on Machines and instances. The broker cuts
+// longer ones.
 const MaxReportedMessageLength = 1024
+
+// MaxReportedReasonLength is how long the reason of a condition in such a report may be, in
+// bytes. The longest of an honest cell has less than 40.
+const MaxReportedReasonLength = 128

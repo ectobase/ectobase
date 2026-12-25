@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -300,6 +301,25 @@ func TestHealthWriteKeepsUnknownFields(t *testing.T) {
 		if types[typ] == nil {
 			t.Fatalf("the report writes %s: %v", typ, conditions)
 		}
+	}
+}
+
+// Central refuses a report with a longer message, and with it the cell's health.
+func TestHealthWriteCutsLongMessages(t *testing.T) {
+	ctx := context.Background()
+	central := newCentral(&computev1alpha1.CellRegistration{CellIdentityUID: "i1", PrincipalUID: "p1"}, nil, interceptor.Funcs{})
+	rep := report(nil, nil, time.Now(), true)
+	rep.SchedulingReady.Message = strings.Repeat("x", 5000) + "; then do that"
+	if err := (&broker.HealthReporter{Central: central, Reader: central, CellName: regCell}).Write(ctx, rep); err != nil {
+		t.Fatal(err)
+	}
+	cc := &computev1alpha1.ComputeCell{}
+	if err := central.Get(ctx, client.ObjectKey{Name: regCell}, cc); err != nil {
+		t.Fatal(err)
+	}
+	c := meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionSchedulingReady)
+	if c == nil || len(c.Message) != 1024 || !strings.HasSuffix(c.Message, "; then do that") {
+		t.Errorf("SchedulingReady %+v, want its message cut to 1024 bytes", c)
 	}
 }
 

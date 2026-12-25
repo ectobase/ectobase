@@ -549,7 +549,7 @@ func (r *HealthReporter) Write(ctx context.Context, rep HealthReport) error {
 		if c.Type == "" {
 			continue // a report that does not carry it
 		}
-		c.ObservedGeneration = u.GetGeneration()
+		c.ObservedGeneration, c.Message = u.GetGeneration(), cutMessage(c.Message)
 		if conditions, err = setCondition(conditions, c); err != nil {
 			return err
 		}

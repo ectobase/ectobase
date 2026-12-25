@@ -410,9 +410,14 @@ func TestCentralStatusClearsAMigrationReportTheCopyCleared(t *testing.T) {
 // broker cuts it, once: what central shows then is not written again.
 func TestReportsCutLongMessages(t *testing.T) {
 	long := strings.Repeat("ü", runtimev1alpha1.MaxReportedMessageLength)
-	cut := cutMessage("x" + long)
-	if len(cut) > runtimev1alpha1.MaxReportedMessageLength || !utf8.ValidString(cut) || !strings.HasPrefix(cut, "xüü") || !strings.HasSuffix(cut, "ü [cut]") {
-		t.Errorf("cut to %d bytes: %q", len(cut), cut)
+	do := "; then annotate it" // what to do often comes last
+	for _, m := range []string{"x" + long + do, long + do, "x" + long + do + "!", long + do + "!"} {
+		cut := cutMessage(m)
+		if len(cut) > runtimev1alpha1.MaxReportedMessageLength || len(cut) < runtimev1alpha1.MaxReportedMessageLength-2 || !utf8.ValidString(cut) ||
+			!strings.HasPrefix(cut, m[:101]) && !strings.HasPrefix(cut, m[:100]) || !strings.HasSuffix(cut, m[len(m)-101:]) && !strings.HasSuffix(cut, m[len(m)-100:]) ||
+			!strings.Contains(cut, "ü [...] ü") {
+			t.Errorf("cut to %d bytes: %q", len(cut), cut)
+		}
 	}
 	if fits := long[:runtimev1alpha1.MaxReportedMessageLength]; cutMessage(fits) != fits {
 		t.Error("a message that fits was cut")
