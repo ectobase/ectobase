@@ -5,6 +5,7 @@ package fake_test
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"slices"
 	"testing"
@@ -183,11 +184,14 @@ func TestDelegatedAddressFences(t *testing.T) {
 	expect("after central's Unfence")
 }
 
-// TestAHalfPromotedTargetIsCutOff: central's Fence at the base epoch of a prepared
-// delegation cuts off a target whose Promote began, also for a backend that needs no
-// statements. Its epoch lies above the watermark.
-func TestAHalfPromotedTargetIsCutOff(t *testing.T) {
+// halfPromoted is volume vol, with a client of a target that may write as its Promote
+// began. The delegation of a2, from epoch 21, is prepared beside the one of a1.
+func halfPromoted(t *testing.T, how ...func(*fake.VolumeRuntime)) (*fake.VolumeRuntime, volumeruntimev1alpha1.VolumeRuntimeClient) {
+	t.Helper()
 	f := fake.NewVolumeRuntime()
+	for _, set := range how {
+		set(f)
+	}
 	c := newVolume(t, f)
 	ok := func(_ any, err error) {
 		t.Helper()
@@ -211,9 +215,41 @@ func TestAHalfPromotedTargetIsCutOff(t *testing.T) {
 	if _, err := c.Promote(t.Context(), &volumeruntimev1alpha1.PromoteRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Host: host, BindingRevision: 1, Delegation: ref}); err == nil || !f.CanWrite("client") {
 		t.Fatalf("a held Promote: %v, the target may write: %v", err, f.CanWrite("client"))
 	}
-	ok(c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 21}))
+	return f, c
+}
+
+// TestAHalfPromotedTargetIsCutOff: central's Fence at the base epoch of a prepared
+// delegation cuts off a target whose Promote began, also for a backend that needs no
+// statements. Its epoch lies above the watermark.
+func TestAHalfPromotedTargetIsCutOff(t *testing.T) {
+	f, c := halfPromoted(t)
+	if _, err := c.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 21}); err != nil {
+		t.Fatal(err)
+	}
 	if f.CanWrite("client") {
 		t.Error("the target may write after central's Fence")
+	}
+}
+
+// TestAHalfPromotedTargetIsCutOffBeforeTheNextMove: while a target whose Promote began is
+// not cut off, though the Fence is on record, no other delegation is accepted: nothing
+// would remember the target then.
+func TestAHalfPromotedTargetIsCutOffBeforeTheNextMove(t *testing.T) {
+	f, c := halfPromoted(t, func(f *fake.VolumeRuntime) {
+		f.NeedStatements(func(string) *x509.CertPool { return x509.NewCertPool() })
+	})
+	f.HoldExclusion("vol", true)
+	fence := &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 21}
+	if _, err := c.Fence(t.Context(), fence); status.Code(err) != codes.Unavailable || !f.CanWrite("client") {
+		t.Fatalf("a Fence that cuts nobody off yet: %v, the target may write: %v", err, f.CanWrite("client"))
+	}
+	next := &volumeruntimev1alpha1.DelegateRequest{VolumeId: "vol", Delegation: &corev1alpha1.Delegation{AssignmentUid: "a3", CellUid: "c1", BaseEpoch: 31, UpToEpoch: 40, BaseAttachmentId: "i"}}
+	if _, err := c.Delegate(t.Context(), next); status.Code(err) != codes.Unavailable {
+		t.Fatalf("Delegate meanwhile: %v", err)
+	}
+	f.HoldExclusion("vol", false)
+	if _, err := c.Delegate(t.Context(), next); err != nil || f.CanWrite("client") {
+		t.Fatalf("Delegate: %v, the target may write: %v", err, f.CanWrite("client"))
 	}
 }
 

@@ -6,6 +6,8 @@ package subject_test
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ectobase/ectobase/eri/eristatus"
@@ -67,8 +69,8 @@ func TestLoadRecordOfAPreparedDelegation(t *testing.T) {
 // TestPreparedDelegations sends the calls of two cells and of central, each of which may
 // come late, again or out of order, in a random order and reads the record back after
 // every one. Whoever may write does so alone, under the active delegation, a delegation
-// that is over never comes back, the active one is never called ended, and what a cell
-// released, or took as released, is never held again.
+// that is over never comes back, and nobody holds the subject under it. The active one is never
+// called ended, and what a cell released, or took as released, is never held again.
 func TestPreparedDelegations(t *testing.T) {
 	give := func(n int, from string) *corev1alpha1.Delegation {
 		base := int64(10*n + 1)
@@ -159,10 +161,14 @@ func TestPreparedDelegations(t *testing.T) {
 			default:
 				what = fmt.Sprint("Fence up to ", d.GetBaseEpoch())
 				var fenced bool
+				targeted := rec.State() != nil && rec.State().Target > d.GetBaseEpoch()
 				fenced, err = rec.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: d.GetBaseEpoch()})
 				if fenced {
 					writing = ""
 					reached["decided"]++
+					if targeted {
+						reached["target cut off"]++
+					}
 				}
 			}
 			trace = append(trace, fmt.Sprintf("%s: %v", what, eristatus.Reason(err)))
@@ -200,12 +206,17 @@ func TestPreparedDelegations(t *testing.T) {
 				if released[id] && h.Epoch > next.FencedUpTo {
 					t.Fatalf("seed %d: %s holds the subject again\n%v", seed, id, trace)
 				}
+				if h.Epoch > next.FencedUpTo && !slices.ContainsFunc([]*subject.DelegationState{next.Delegation, next.Prepared}, func(on *subject.DelegationState) bool {
+					return on != nil && !on.Ended && strings.HasPrefix(id, on.BaseAttachmentID+".")
+				}) {
+					t.Fatalf("seed %d: %s holds the subject under a delegation that is over\n%v", seed, id, trace)
+				}
 			}
 			back := roundTrip(t, *next)
 			st = &back
 		}
 	}
-	for _, what := range []string{"promoted", "withdrawn", "decided", "given again"} {
+	for _, what := range []string{"promoted", "withdrawn", "decided", "given again", "target cut off"} {
 		if reached[what] < 50 {
 			t.Errorf("%s only %d times", what, reached[what])
 		}
@@ -213,26 +224,95 @@ func TestPreparedDelegations(t *testing.T) {
 }
 
 // TestEndedUnderAPreparedDelegation: a target of a prepared delegation is over with that
-// one, though its epoch lies above the watermark. A target whose delegation goes on is not,
-// nor is it for a caller that names no delegation.
+// one, whether central released or fenced it, and though its epoch lies above the
+// watermark. Its release needs nobody's word then, whoever asks. A target whose
+// delegation goes on is not over.
 func TestEndedUnderAPreparedDelegation(t *testing.T) {
 	ref := &corev1alpha1.DelegationRef{AssignmentUid: "a2", CellUid: "c2"}
 	target := &volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Delegation: ref}
-	r := load(t, prepared())
-	if err := r.Acquire(&volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Mode: corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, Delegation: ref}); err != nil {
-		t.Fatal(err)
+	for how, end := range map[string]func(*subject.Record) error{
+		"Fence": func(r *subject.Record) error {
+			_, err := r.Fence(&volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 21, Reason: "HostLost"})
+			return err
+		},
+		"release": func(r *subject.Record) error {
+			_, err := r.Release(&volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "h", Epoch: 21, EndsDelegation: &corev1alpha1.EndedDelegation{AssignmentUid: "a2", UpToEpoch: 30}})
+			return err
+		},
+	} {
+		r := load(t, prepared())
+		if err := r.Acquire(&volumeruntimev1alpha1.PublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22, Mode: corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, Delegation: ref}); err != nil {
+			t.Fatal(err)
+		}
+		if r.Ended(target) {
+			t.Error("over while its delegation is prepared")
+		}
+		if err := end(r); err != nil {
+			t.Fatal(err)
+		}
+		if up := r.State().FencedUpTo; up >= 22 || !r.Ended(target) {
+			t.Errorf("%s: not over, fenced up to %d", how, up)
+		}
+		if !r.Ended(&volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22}) {
+			t.Errorf("%s: not over for a caller without the delegation", how)
+		}
 	}
-	if r.Ended(target) {
-		t.Error("over while its delegation is prepared")
-	}
-	if _, err := r.Fence(&volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: 21, Reason: "HostLost"}); err != nil {
-		t.Fatal(err)
-	}
-	if up := r.State().FencedUpTo; up >= 22 || !r.Ended(target) {
-		t.Errorf("not over after central's Fence at the base epoch, up to %d", up)
-	}
-	if r.Ended(&volumeruntimev1alpha1.UnpublishRequest{VolumeId: "vol", AttachmentId: "h.22", Epoch: 22}) {
-		t.Error("over for a caller without the delegation")
+}
+
+// TestATargetThatCentralsFenceCutOff: central's Fence at the base epoch of a prepared
+// delegation ends the targets under it, as its release does, though their epochs lie above
+// the watermark. Nothing remembers them once the next prepared delegation has taken the
+// place of that one: they may not stand in the way of its calls then.
+func TestATargetThatCentralsFenceCutOff(t *testing.T) {
+	for _, writer := range []bool{true, false} {
+		for _, promotes := range []bool{true, false} {
+			t.Run(fmt.Sprintf("writer record %v, Promote %v", writer, promotes), func(t *testing.T) {
+				open := subject.LoadRecord
+				if writer {
+					open = subject.LoadWriterRecord
+				}
+				r, err := open("vol", prepared())
+				if err != nil {
+					t.Fatal(err)
+				}
+				ok := func(what string, err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatalf("%s: %v", what, err)
+					}
+				}
+				publish := func(assignment, id string, epoch int64, mode corev1alpha1.GrantMode) {
+					t.Helper()
+					ref := &corev1alpha1.DelegationRef{AssignmentUid: assignment, CellUid: "c2"}
+					ok("Publish "+id, r.Acquire(&volumeruntimev1alpha1.PublishRequest{AttachmentId: id, Epoch: epoch, Mode: mode, Delegation: ref}))
+					ok("AuthorizeHost "+id, r.Authorize(&volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, Epoch: epoch, CellUid: "c2", Delegation: ref}))
+				}
+				unpublish := func(assignment, id string, epoch int64) {
+					t.Helper()
+					_, err := r.Release(&volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, Epoch: epoch, Delegation: &corev1alpha1.DelegationRef{AssignmentUid: assignment, CellUid: "c2"}})
+					ok("Unpublish "+id, err)
+				}
+				const target = corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
+				publish("a2", "h.22", 22, target)
+				_, err = r.Fence(&volumeruntimev1alpha1.FenceRequest{UpToEpoch: 21})
+				ok("Fence", err)
+				if st := r.State(); len(st.Holders) != 1 || st.Holders["g.11"].Epoch != 11 || st.TargetID != "" || st.FencedUpTo != 21 || !slices.Contains(st.ReleasedIDs, "h.22") {
+					t.Errorf("after central's Fence: %+v", st)
+				}
+
+				ok("Delegate a3", r.Delegate(&corev1alpha1.Delegation{AssignmentUid: "a3", CellUid: "c2", BaseEpoch: 31, UpToEpoch: 40, BaseAttachmentId: "i"}))
+				publish("a3", "i.32", 32, activeMode)
+				ok("Delegate a4", r.Delegate(&corev1alpha1.Delegation{AssignmentUid: "a4", CellUid: "c2", BaseEpoch: 41, UpToEpoch: 50, BaseAttachmentId: "j", HandoverFromAssignmentUid: "a3"}))
+				if !promotes {
+					unpublish("a3", "i.32", 32)
+					publish("a4", "j.42", 42, activeMode)
+					return
+				}
+				publish("a4", "j.42", 42, target)
+				unpublish("a3", "i.32", 32)
+				ok("Promote", r.Promote(&volumeruntimev1alpha1.PromoteRequest{AttachmentId: "j.42", Epoch: 42, Delegation: &corev1alpha1.DelegationRef{AssignmentUid: "a4", CellUid: "c2"}}))
+			})
+		}
 	}
 }
 

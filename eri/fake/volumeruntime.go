@@ -326,6 +326,9 @@ func (f *VolumeRuntime) delegate(req *volumeruntimev1alpha1.DelegateRequest) (*v
 	if err != nil {
 		return nil, err
 	}
+	if err := f.excludeRaised(req.GetVolumeId(), rec.State()); err != nil {
+		return nil, err
+	}
 	if err := rec.Delegate(req.GetDelegation()); err != nil {
 		return nil, err
 	}
@@ -596,7 +599,8 @@ func (f *VolumeRuntime) fence(req *volumeruntimev1alpha1.FenceRequest) (*volumer
 		}
 		delete(f.wanting, id)
 		host := auth.binding.GetHost()
-		couldWrite := rec.State().Holders[id].Mode != subject.MigrationTarget || f.generations != nil && f.raising[id]
+		target := rec.State().Holders[id].Mode == subject.MigrationTarget || f.raisedUnder(rec.State(), id)
+		couldWrite := !target || f.generations != nil && f.raising[id]
 		mayWrite := couldWrite && !f.excluded[id]
 		switch {
 		case f.generations.isEnded(host.GetGeneration()):

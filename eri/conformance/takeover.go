@@ -171,6 +171,23 @@ func takeoverRows(t *testing.T, s delegationSuite) {
 		sub.over(b, "beside central's new run")
 	})
 
+	t.Run("a target that central's Fence cut off stands in the way of no later move", func(t *testing.T) {
+		// Its cell is lost, and never releases it. Its epoch lies above the Fence.
+		sub, _, b := handedOver(t, s)
+		sub.serves(receiving(b, 22), "of the second cell, as a target")
+		sub.mustFence(fenceCall{upTo: preparedBase})
+		sub.restart()
+		c := sub.give(newDelegation(31, 40))
+		sub.serves(at(c, 32), "of the cell that has the Machine next")
+		next := sub.give(beside(c, 41, 50))
+		sub.serves(receiving(next, 42), "of the next move, as a target")
+		sub.mustRelease(at(c, 32))
+		expectOK(t, sub.promote(t.Context(), receiving(next, 42)), "Promote of the next move")
+		sub.serves(at(next, 42), "of the next move")
+		sub.mustRelease(baseRelease(b))
+		sub.serves(at(next, 42), "after the late release of the one that central fenced")
+	})
+
 	t.Run("an assignment whose prepared delegation ended can have a new one, active at once", func(t *testing.T) {
 		// A volume or an interface was removed while its Machine moved live, and added again.
 		sub, a, b := handedOver(t, s)

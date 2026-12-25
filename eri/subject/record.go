@@ -244,9 +244,7 @@ func (r *Record) PreviousWriter(epoch int64) *volumeruntimev1alpha1.PreviousWrit
 }
 
 // Ended reports whether req's attachment is released or fenced already, so
-// that its Release needs nobody's word. Neither does a cell's of a target of its
-// prepared delegation that ended, whatever its epoch: it never could write, or the
-// backend cut it off before it stored that end (NeverWrote).
+// that its Release needs nobody's word.
 func (r *Record) Ended(req ReleaseRequest) bool {
 	s := r.t.lookup(r.name)
 	if s == nil {
@@ -257,7 +255,7 @@ func (r *Record) Ended(req ReleaseRequest) bool {
 		epoch = h.epoch
 	}
 	_, released := s.releasedIDs[req.GetAttachmentId()]
-	return released || epoch <= s.fencedUpTo || r.ownOfEnded(r.prepared(), req)
+	return released || epoch <= s.fencedUpTo
 }
 
 // State is what the backend stores, in one write, before it answers OK. It is
@@ -688,8 +686,10 @@ func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation
 	}
 	s := r.t.state(r.name)
 	s.endDelegation(ends)
-	s.endPrepared(end)
 	released := map[string]struct{}{id: {}}
+	for _, holder := range r.endPrepared(end) {
+		released[holder] = struct{}{}
+	}
 	for holder, h := range s.holders {
 		if h.epoch <= end {
 			released[holder] = struct{}{}
@@ -701,23 +701,13 @@ func (r *Record) releaseDelegation(id string, ends *corev1alpha1.EndedDelegation
 	return slices.Sorted(maps.Keys(released)), nil
 }
 
-// releasePrepared ends the prepared delegation, given with grant id, and releases
-// what is held under it: nobody could write there. A backend that raises a target's
-// credential before it stores the Promote has to see to one that it began to raise
-// itself, as with NeverWrote.
+// releasePrepared ends the prepared delegation, given with grant id, and releases what is
+// held under it.
 func (r *Record) releasePrepared(id string) []string {
-	s := r.t.state(r.name)
-	s.prepared.Ended = true
-	released := map[string]struct{}{id: {}}
-	for holder := range s.holders {
-		if isOf(s.prepared.BaseAttachmentID, holder) {
-			released[holder] = struct{}{}
-		}
-	}
-	for holder := range released {
-		r.t.Release(r.name, holder)
-	}
-	return slices.Sorted(maps.Keys(released))
+	r.t.Release(r.name, id)
+	released := append(r.releaseTargets(0), id)
+	slices.Sort(released)
+	return slices.Compact(released)
 }
 
 // endDelegation ends the active delegation, and records the one ends names,
@@ -731,12 +721,34 @@ func (s *state) endDelegation(ends *corev1alpha1.EndedDelegation) {
 	}
 }
 
-// endPrepared ends the prepared delegation if the watermark upTo reaches its base
-// epoch.
-func (s *state) endPrepared(upTo int64) {
-	if s.prepared.active() && upTo >= s.prepared.BaseEpoch {
-		s.prepared.Ended = true
+// endPrepared ends the prepared delegation if the watermark upTo reaches its base epoch,
+// and returns the targets that it releases for that: those above the watermark, which says
+// of the others that they are over.
+func (r *Record) endPrepared(upTo int64) []string {
+	if p := r.prepared(); !p.active() || upTo < p.BaseEpoch {
+		return nil
 	}
+	return r.releaseTargets(upTo)
+}
+
+// releaseTargets ends the prepared delegation, and releases and returns what is held
+// under it above epoch: nobody could write there. It is done with the end, as nothing
+// remembers them once another prepared delegation took its place. A backend that raises a
+// target's credential before it stores the Promote has to see to one that it began to
+// raise itself, as with NeverWrote.
+func (r *Record) releaseTargets(above int64) []string {
+	s := r.t.state(r.name)
+	s.prepared.Ended = true
+	var released []string
+	for id, h := range s.holders {
+		if h.epoch > above && isOf(s.prepared.BaseAttachmentID, id) {
+			released = append(released, id)
+		}
+	}
+	for _, id := range released {
+		r.t.Release(r.name, id)
+	}
+	return released
 }
 
 // validEnds checks the ends_delegation of a call.
@@ -754,7 +766,7 @@ func validEnds(ref *corev1alpha1.DelegationRef, ends *corev1alpha1.EndedDelegati
 
 // Fence revokes every holder at or below req's up_to_epoch: Tracker.Fence.
 // Central's, at or above the end of the active delegation, ends it, and from the
-// base epoch of a prepared one on also that.
+// base epoch of a prepared one on also that, with the targets under it.
 //
 // If fenced is false, the answer is OK and nothing changes: the backend does
 // nothing with the request's host_addresses either.
@@ -792,7 +804,7 @@ func (r *Record) Fence(req FenceRequest) (fenced bool, err error) {
 	if !d.active() || upTo >= d.UpToEpoch {
 		r.t.state(r.name).endDelegation(ends)
 	}
-	r.t.state(r.name).endPrepared(upTo)
+	r.endPrepared(upTo)
 	return true, nil
 }
 
