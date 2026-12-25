@@ -170,6 +170,8 @@ type Request struct {
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt
 	On     bool   `json:",omitempty"` // HostIgnoreStops
+	// Machine is the UID of a Machine.
+	Machine string `json:",omitempty"` // HostEndMachine
 }
 
 // What a Request can ask for. The faults of "ectobase-sim ctl" have their
@@ -190,6 +192,7 @@ const (
 	HostCrashAt     = "host crash-at"
 	HostIgnoreStops = "host ignore-stops"
 	HostRuns        = "host runs"
+	HostEndMachine  = "host end-machine"
 	CellCut         = "cell cut"
 	CellJoin        = "cell join"
 	CentralStop     = "central stop"

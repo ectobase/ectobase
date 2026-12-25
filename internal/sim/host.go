@@ -150,6 +150,20 @@ func (r *runs) list() []wire.Run {
 	return slices.Clone(r.all)
 }
 
+// active is the runtime's id of the copy of the Machine uid that runs on h.
+func (h *host) active(uid string) (string, error) {
+	all, err := h.machines.ListMachines(context.Background(), &machinev1alpha1.ListMachinesRequest{})
+	if err != nil {
+		return "", err
+	}
+	for _, m := range all.GetMachines() {
+		if m.GetRef().GetMachineId() == uid && m.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_RUNNING {
+			return m.GetRef().GetId(), nil
+		}
+	}
+	return "", fmt.Errorf("the Machine %q does not run on %s", uid, h.name)
+}
+
 func serve(path string, register func(*grpc.Server), options ...grpc.ServerOption) (stop func()) {
 	lis, err := socket.Listen("unix://" + path)
 	succeed(err)

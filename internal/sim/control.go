@@ -196,6 +196,12 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 		return nil, fmt.Errorf("no host %q", r.Name)
 	}
 	switch r.Do {
+	case wire.HostEndMachine:
+		id, err := h.active(r.Machine)
+		if err != nil {
+			return nil, err
+		}
+		return func() { h.machines.SetTerminated(id, true) }, nil
 	case wire.HostKill:
 		return h.kill, nil
 	case wire.HostStart:

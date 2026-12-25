@@ -117,6 +117,7 @@ func TestFaults(t *testing.T) {
 		}
 		must(host.Kill(ctx))
 		refused(host.Pause(ctx), "does not run")
+		refused(host.EndMachine(ctx, "missing"), `the Machine "missing" does not run on`)
 		must(host.Reboot(ctx))
 		renews(hostRenewed)
 	})
