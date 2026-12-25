@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -24,8 +25,13 @@ import (
 // behind sends an event, and nothing was written on it. Else the pass is made anew, on
 // what the apiserver has.
 func (r *Reconciler) atRest(ctx context.Context, m *computev1alpha1.Machine, earlier endState) bool {
+	return r.rehearse(func(r *Reconciler) (ctrl.Result, error) { return r.passDelegated(ctx, m.DeepCopy(), earlier) })
+}
+
+// rehearse reports whether pass has nothing to do, going by the cache.
+func (r *Reconciler) rehearse(pass func(*Reconciler) (ctrl.Result, error)) bool {
 	c := &rehearsal{cache: r.Client}
-	res, err := r.rehearsing(c).passDelegated(ctx, m.DeepCopy(), earlier)
+	res, err := pass(r.rehearsing(c))
 	return err == nil && res.IsZero() && !c.stopped
 }
 

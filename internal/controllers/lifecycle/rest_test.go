@@ -19,6 +19,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	computeac "github.com/ectobase/ectobase/client-go/applyconfigurations/compute/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 )
 
@@ -127,6 +128,59 @@ func TestARehearsalHasTheSettingsOfTheReconciler(t *testing.T) {
 		f := settings.Type().Field(i)
 		if f.Name != "Recorder" && f.IsExported() && rehearsed.Field(i).IsZero() {
 			t.Errorf("a rehearsal goes without %s", f.Name)
+		}
+	}
+}
+
+// What only a pass may do ends a rehearsal, also if the code that did it goes on
+// without its error. No read of the cache does.
+func TestARehearsalRemembersWhatItRefused(t *testing.T) {
+	w := newAtRest()
+	server := theApiserver(w.objects(w.fence())...)
+	rest := func(do func(*Reconciler) error) bool {
+		return (&Reconciler{Client: server, APIReader: server}).rehearse(func(r *Reconciler) (ctrl.Result, error) {
+			_ = do(r)
+			return ctrl.Result{}, nil
+		})
+	}
+	ctx, key, cell := t.Context(), client.ObjectKeyFromObject(w.a), client.ObjectKeyFromObject(w.cell)
+	apply := computeac.Machine("web", "ns")
+	for name, do := range map[string]func(*Reconciler) error{
+		"apply":              func(r *Reconciler) error { return r.Apply(ctx, apply) },
+		"create":             func(r *Reconciler) error { return r.Create(ctx, w.m) },
+		"delete":             func(r *Reconciler) error { return r.Delete(ctx, w.m) },
+		"update":             func(r *Reconciler) error { return r.Update(ctx, w.m) },
+		"patch":              func(r *Reconciler) error { return r.Patch(ctx, w.m, client.Merge) },
+		"delete all":         func(r *Reconciler) error { return r.DeleteAllOf(ctx, w.m) },
+		"status, apply":      func(r *Reconciler) error { return r.Status().Apply(ctx, apply) },
+		"status, create":     func(r *Reconciler) error { return r.Status().Create(ctx, w.m, w.m) },
+		"status, update":     func(r *Reconciler) error { return r.Status().Update(ctx, w.m) },
+		"status, patch":      func(r *Reconciler) error { return r.Status().Patch(ctx, w.m, client.Merge) },
+		"subresource, apply": func(r *Reconciler) error { return r.SubResource("status").Apply(ctx, apply) },
+		"subresource, get":   func(r *Reconciler) error { return r.SubResource("status").Get(ctx, w.m, w.m) },
+		"a cell past the cache": func(r *Reconciler) error {
+			return r.APIReader.Get(ctx, cell, &computev1alpha1.ComputeCell{})
+		},
+		"a list past the cache": func(r *Reconciler) error {
+			return r.APIReader.List(ctx, &runtimev1alpha1.MachineInstanceList{})
+		},
+		"whether it can be delegated": func(r *Reconciler) error {
+			_, err := r.ineligible(ctx, w.m, 2)
+			return err
+		},
+	} {
+		if rest(do) {
+			t.Errorf("%s: the rehearsal says that nothing is to be done", name)
+		}
+	}
+	for name, do := range map[string]func(*Reconciler) error{
+		"a cell":      func(r *Reconciler) error { return r.Get(ctx, cell, &computev1alpha1.ComputeCell{}) },
+		"instances":   func(r *Reconciler) error { return r.List(ctx, &runtimev1alpha1.MachineInstanceList{}) },
+		"an instance": func(r *Reconciler) error { return r.APIReader.Get(ctx, key, &runtimev1alpha1.MachineInstance{}) },
+		"a Fence":     func(r *Reconciler) error { return r.APIReader.Get(ctx, key, &runtimev1alpha1.Fence{}) },
+	} {
+		if !rest(do) {
+			t.Errorf("reading %s from the cache ends the rehearsal", name)
 		}
 	}
 }
