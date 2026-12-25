@@ -428,7 +428,8 @@ func (w *world) leaves(ctx context.Context, m *computev1alpha1.Machine, from *si
 }
 
 // runsAfresh waits until m, whose execution old ended while it was to leave the host from
-// for the cell to, runs again as another one, and no move of it is under way.
+// for the cell to, runs again as another one, and no move of it is under way. What central
+// shows has to be of that run: Running alone may be the last word of the old one.
 func (w *world) runsAfresh(ctx context.Context, m *computev1alpha1.Machine, from *sim.Host, to *cell, old string) (now *runtimev1alpha1.MachineInstance, err error) {
 	err = w.await(ctx, "the VM of "+m.Name+" runs again, and no move of it is under way", func() error {
 		if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
@@ -447,6 +448,9 @@ func (w *world) runsAfresh(ctx context.Context, m *computev1alpha1.Machine, from
 		}
 		if now.Name == old || !running(now) || !now.DeletionTimestamp.IsZero() || now.Spec.HostRef == nil || to == w.cells[0] && now.Spec.HostRef.Name == from.Name() {
 			return fmt.Errorf("%w; in %s: %s", said, in.Name(), line(now))
+		}
+		if m.Status.ExecutionEpoch != now.Spec.Epoch || m.Status.Host != now.Spec.HostRef.Name {
+			return fmt.Errorf("central shows the run at epoch %d on host %q: %w; in %s: %s", m.Status.ExecutionEpoch, m.Status.Host, said, in.Name(), line(now))
 		}
 		return nil
 	}, w.lookBetween(w.cells[0], to)...)
