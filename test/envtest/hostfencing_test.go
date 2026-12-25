@@ -155,9 +155,9 @@ var _ = Describe("host fencing", func() {
 	})
 
 	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, and the confirmation on the Fence", func() {
+		subjectFencing(false)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "byhand", "small", vol, goldenOnly), 1)
-		subjectFencing(false)
 		lostHost, back := waits(m)
 
 		Eventually(func(g Gomega) {
