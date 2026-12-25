@@ -130,4 +130,11 @@ message ProbeResponse {
   // instance_id is GetInfoResponse.instance_id of the process that answers,
   // so that a caller holding a GetInfo answer sees a restart in its probe.
   string instance_id = 2;
+  // trust_number is the number of the bundle of CAs by which the live
+  // migrations that a MachineRuntime starts from now on check the other host. The
+  // cell keeps it with the CAs, and it rises with every change of them. The
+  // runtime reads the number before the CAs, so that it never names a bundle
+  // newer than the one it uses. 0: it has none, or needs none. A host whose
+  // runtime supports live migration and is behind its cell takes nothing new.
+  int64 trust_number = 3;
 }

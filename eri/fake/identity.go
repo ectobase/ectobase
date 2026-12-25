@@ -29,6 +29,8 @@ type Identity struct {
 	instanceID string
 	// unready: see SetUnready.
 	unready bool
+	// trust: see SetTrustNumber.
+	trust int64
 }
 
 // instance returns the fake's instance_id, the same until Restart.
@@ -99,7 +101,15 @@ func (i *Identity) Probe(context.Context, *identityv1alpha1.ProbeRequest) (*iden
 	instance := i.instance()
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	return &identityv1alpha1.ProbeResponse{Ready: !i.unready, InstanceId: instance}, nil
+	return &identityv1alpha1.ProbeResponse{Ready: !i.unready, InstanceId: instance, TrustNumber: i.trust}, nil
+}
+
+// SetTrustNumber makes Probe answer from now on that live migrations use the
+// bundle of CAs of that number. It is safe while the fake serves.
+func (i *Identity) SetTrustNumber(number int64) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.trust = number
 }
 
 // capability returns the value GetInfo reports under key.

@@ -286,7 +286,14 @@ type ProbeResponse struct {
 	Ready bool                   `protobuf:"varint,1,opt,name=ready,proto3" json:"ready,omitempty"`
 	// instance_id is GetInfoResponse.instance_id of the process that answers,
 	// so that a caller holding a GetInfo answer sees a restart in its probe.
-	InstanceId    string `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	InstanceId string `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	// trust_number is the number of the bundle of CAs by which the live
+	// migrations that a MachineRuntime starts from now on check the other host. The
+	// cell keeps it with the CAs, and it rises with every change of them. The
+	// runtime reads the number before the CAs, so that it never names a bundle
+	// newer than the one it uses. 0: it has none, or needs none. A host whose
+	// runtime supports live migration and is behind its cell takes nothing new.
+	TrustNumber   int64 `protobuf:"varint,3,opt,name=trust_number,json=trustNumber,proto3" json:"trust_number,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -335,6 +342,13 @@ func (x *ProbeResponse) GetInstanceId() string {
 	return ""
 }
 
+func (x *ProbeResponse) GetTrustNumber() int64 {
+	if x != nil {
+		return x.TrustNumber
+	}
+	return 0
+}
+
 var File_ectobase_eri_identity_v1alpha1_identity_proto protoreflect.FileDescriptor
 
 const file_ectobase_eri_identity_v1alpha1_identity_proto_rawDesc = "" +
@@ -352,11 +366,12 @@ const file_ectobase_eri_identity_v1alpha1_identity_proto_rawDesc = "" +
 	"\x11CapabilitiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x0e\n" +
-	"\fProbeRequest\"F\n" +
+	"\fProbeRequest\"i\n" +
 	"\rProbeResponse\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
-	"instanceId2\xdc\x01\n" +
+	"instanceId\x12!\n" +
+	"\ftrust_number\x18\x03 \x01(\x03R\vtrustNumber2\xdc\x01\n" +
 	"\bIdentity\x12j\n" +
 	"\aGetInfo\x12..ectobase.eri.identity.v1alpha1.GetInfoRequest\x1a/.ectobase.eri.identity.v1alpha1.GetInfoResponse\x12d\n" +
 	"\x05Probe\x12,.ectobase.eri.identity.v1alpha1.ProbeRequest\x1a-.ectobase.eri.identity.v1alpha1.ProbeResponseB\xa4\x02\n" +
