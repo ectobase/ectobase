@@ -187,7 +187,7 @@ What a provider keeps shows in no API. The simulated ones answer `sim.Env.Holdin
 
 `hosts-lost` and `hosts-lost-order` need four hosts in a cell, and are SKIPPED with fewer: `ectobase-sim run --cells 1 --hosts 4 hosts-lost hosts-lost-order`.
 
-The scenarios need the fast timings, except `silent-connection`, which needs `--timings default` and is SKIPPED without; name it alone then: `ectobase-sim run --timings default silent-connection` takes about three minutes. All of them need an environment without other Machines: they fill hosts, stop central and lose cells.
+The scenarios need the fast timings, except `silent-connection` and `no-cell-fits`, which need `--timings default` and are SKIPPED without; name only them then: `ectobase-sim run --timings default silent-connection no-cell-fits` takes about seven minutes. All of them need an environment without other Machines: they fill hosts, stop central and lose cells.
 
 ## What a green run proves
 

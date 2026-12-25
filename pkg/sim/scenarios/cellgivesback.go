@@ -772,6 +772,8 @@ func (w *world) stays(ctx context.Context, d time.Duration, expected string, che
 
 // mostHandovers is how often the VM of no-cell-fits may change hands in its second minute.
 // The first two rounds of all cells go at once, and then central backs off between them.
+// It needs the timings of the deployed binaries: with the fast ones the longest backoff is
+// 10 seconds, and nothing can be seen to grow.
 const mostHandovers = 4
 
 var noCellFits = scenario("no-cell-fits",
@@ -863,4 +865,4 @@ var noCellFits = scenario("no-cell-fits",
 			}
 			return nil
 		}, w.inCentral("get machine,machineinstances -o yaml"))
-	}, TwoCells, Delegation)
+	}, TwoCells, Delegation, DefaultTimings)
