@@ -13,7 +13,6 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/ectobase/ectobase/eri/fake"
-	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 func validOptions(t *testing.T) Options {
@@ -70,9 +69,6 @@ func TestOptionsRejects(t *testing.T) {
 		"no volume runtime":     {func(o *Options) { o.VolumeRuntime = nil }, "VolumeRuntime"},
 		"no capacity":           {func(o *Options) { o.Capacity = resource.Quantity{} }, "Capacity"},
 		"negative call timeout": {func(o *Options) { o.CallTimeout = -time.Second }, "CallTimeout"},
-		"a cell without hosts": {func(o *Options) {
-			o.Cells = []providercell.Cell{{Name: "a", UID: "u", Config: &rest.Config{}}}
-		}, "Cells"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

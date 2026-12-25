@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
@@ -28,6 +29,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/election"
 	"github.com/ectobase/ectobase/internal/informer"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 // ManagerOptions are the options of the manager of one cell's connection, on
@@ -131,8 +133,15 @@ type Connection struct {
 	New func(context.Context) (manager.Manager, error)
 }
 
-// Run serves every connection until ctx is done, each on its own: one that is
-// down, slow or broken changes nothing for another.
+// Served are the cells to connect to, and a channel that is closed when they change:
+// providercell.Cells.
+type Served interface {
+	Served() ([]providercell.Cell, <-chan struct{})
+}
+
+// Run serves central, and every cell that cells has at the time, until ctx is done,
+// each on its own: one that is down, slow or broken changes nothing for another.
+// newCell is New of a cell's Connection.
 //
 // A manager needs no API server to be created and started: central's tries to
 // become leader for as long as its API is unreachable. A cell's is created once
@@ -140,18 +149,68 @@ type Connection struct {
 // itself when it loses its Lease, or when a cache does not sync in time after
 // it became leader. In a process that serves one API that ends the process;
 // here only the connection starts again, with a new manager.
-func Run(ctx context.Context, connections []Connection) error {
+func Run(ctx context.Context, central Connection, cells Served, newCell func(context.Context, providercell.Cell) (manager.Manager, error)) error {
 	var wg sync.WaitGroup
-	for _, c := range connections {
-		wg.Go(func() { c.keep(ctx) })
+	defer wg.Wait()
+	wg.Go(func() { central.keep(ctx) })
+	type connection struct {
+		cell providercell.Cell
+		stop context.CancelFunc
+		done chan struct{}
 	}
-	wg.Wait()
-	return nil
+	running := map[types.UID]connection{}
+	log := ctrl.Log.WithName("provider-connection")
+	for {
+		served, changed := cells.Served()
+		now := map[types.UID]providercell.Cell{}
+		for _, c := range served {
+			now[c.UID] = c
+		}
+		// What the next connection to a cell waits for: that its last one ended.
+		ended := map[types.UID]chan struct{}{}
+		for uid, r := range running {
+			c, still := now[uid]
+			if still && c.Equal(r.cell) {
+				continue
+			}
+			if still {
+				log.Info("the cell has another address or CA: connecting anew", "cell", c.Name, "uid", uid, "server", c.Server)
+			} else {
+				log.Info("the cell is not served any more: ending the connection", "cell", r.cell.Name, "uid", uid)
+			}
+			r.stop()
+			ended[uid] = r.done
+			delete(running, uid)
+		}
+		for uid, c := range now {
+			if _, ok := running[uid]; ok {
+				continue
+			}
+			cctx, cancel := context.WithCancel(ctx)
+			r := connection{cell: c, stop: cancel, done: make(chan struct{})}
+			running[uid] = r
+			last := ended[uid]
+			wg.Go(func() {
+				defer close(r.done)
+				defer cancel()
+				if last != nil {
+					<-last
+				}
+				defer wrongCell.DeleteLabelValues(c.Name)
+				Connection{Name: "cell/" + c.Name, New: func(ctx context.Context) (manager.Manager, error) { return newCell(ctx, c) }}.keep(cctx)
+			})
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-changed:
+		}
+	}
 }
 
 func (c Connection) keep(ctx context.Context) {
 	log := ctrl.Log.WithName("provider-connection").WithValues("connection", c.Name)
-	for {
+	for ctx.Err() == nil {
 		mgr, err := c.New(ctx)
 		if err == nil {
 			err = mgr.Start(ctx)

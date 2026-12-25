@@ -26,7 +26,6 @@ import (
 	"github.com/ectobase/ectobase/internal/controllers/volumescheduler"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 )
 
@@ -45,7 +44,7 @@ type Storage struct {
 	// Backend is the fake VolumeRuntime the volumeprovider drives.
 	Backend *fake.VolumeRuntime
 
-	cells     []providercell.Cell
+	cells     *testenv.ProviderCells
 	run, stop func()
 }
 
@@ -65,9 +64,10 @@ func (s *Storage) Restart() {
 	}
 }
 
-// ServeCells restarts the volumeprovider: from now on it serves cells directly as
-// well, which delegation needs, and elects a leader in central and in each of them.
-func (s *Storage) ServeCells(cells ...providercell.Cell) {
+// FindCells restarts the volumeprovider: from now on it finds the cells in central and
+// serves them directly as well, which delegation needs, and elects a leader in central
+// and in each of them.
+func (s *Storage) FindCells(cells *testenv.ProviderCells) {
 	s.Stop()
 	s.cells = cells
 	s.Restart()
@@ -128,17 +128,20 @@ func Serve(providerCfg *rest.Config, pool, provisioner string, backend *fake.Vol
 }
 
 // run is Serve on conn, a backend's, until stop.
-func run(providerCfg *rest.Config, pool, provisioner string, conn grpc.ClientConnInterface, cells []providercell.Cell) (stop func()) {
-	p, err := volumeprovider.New(volumeprovider.Options{
+func run(providerCfg *rest.Config, pool, provisioner string, conn grpc.ClientConnInterface, cells *testenv.ProviderCells) (stop func()) {
+	opts := volumeprovider.Options{
 		Pool:                  pool,
 		Provisioner:           provisioner,
 		Capacity:              resource.MustParse("1Ti"),
 		Config:                providerCfg,
 		VolumeRuntime:         conn,
 		ResyncInterval:        time.Second,
-		DisableLeaderElection: len(cells) == 0,
-		Cells:                 cells,
-	})
+		DisableLeaderElection: cells == nil,
+	}
+	if cells != nil {
+		opts.Cells = cells.Open()
+	}
+	p, err := volumeprovider.New(opts)
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 	pctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

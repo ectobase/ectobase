@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,10 +19,6 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
-
-func cellAt(cfg *rest.Config) providercell.Cell {
-	return providercell.Cell{Name: "a", UID: "uid-a", Config: cfg, HostRanges: []netip.Prefix{netip.MustParsePrefix("10.1.0.0/24")}}
-}
 
 // misconfigured is the metric of cell a.
 func misconfigured(t *testing.T) float64 {
@@ -59,8 +54,7 @@ func TestConnect(t *testing.T) {
 	}))
 	defer api.Close()
 	connect := func() error {
-		_, err := cellconn.Connect(t.Context(), cellAt(&rest.Config{Host: api.URL}))
-		return err
+		return cellconn.Connect(t.Context(), &rest.Config{Host: api.URL}, providercell.Cell{Name: "a", UID: "uid-a"})
 	}
 
 	if err := connect(); err == nil || !strings.Contains(err.Error(), "no identity yet") {
@@ -68,7 +62,7 @@ func TestConnect(t *testing.T) {
 	}
 	answer = http.StatusOK
 	id.Spec.ComputeCellRef = runtimev1alpha1.CellObjectReference{Name: "a", UID: "uid-b"} // re-created under its name
-	if err := connect(); err == nil || !strings.Contains(err.Error(), "wrong configuration of cell a") || !strings.Contains(err.Error(), "uid-b") {
+	if err := connect(); err == nil || !strings.Contains(err.Error(), "which cell a (UID uid-a) publishes") || !strings.Contains(err.Error(), "uid-b") {
 		t.Errorf("another cell's API: %v", err)
 	}
 	if got := misconfigured(t); got != 1 {

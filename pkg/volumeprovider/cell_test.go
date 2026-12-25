@@ -33,8 +33,9 @@ func TestNewCellAsksWhoseAPIItIs(t *testing.T) {
 		_, _ = w.Write([]byte(`{"apiVersion":"runtime.ectobase.dev/v1alpha1","kind":"CellIdentity","metadata":{"name":"local"},"spec":{"computeCellRef":{"name":"b","uid":"uid-b"}}}`))
 	}))
 	defer api.Close()
-	_, err := newCell(t.Context(), Options{}, providercell.Cell{Name: "a", UID: "uid-a", Config: &rest.Config{Host: api.URL}}, &endpoints{})
-	if err == nil || !strings.Contains(err.Error(), "wrong configuration of cell a") {
+	cells := providercell.New(providercell.Config{Wrap: func(_ string, cfg *rest.Config) { *cfg = rest.Config{Host: api.URL} }})
+	_, err := newCell(t.Context(), Options{Cells: cells}, providercell.Cell{Name: "a", UID: "uid-a"}, &endpoints{})
+	if err == nil || !strings.Contains(err.Error(), "which cell a (UID uid-a) publishes") {
 		t.Errorf("the API of another cell: %v", err)
 	}
 	if want := []string{"GET /apis/runtime.ectobase.dev/v1alpha1/cellidentities/local"}; !slices.Equal(asked, want) {

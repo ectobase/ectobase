@@ -20,7 +20,8 @@
 //
 // One instance per plugin is active (leader election).
 //
-// With Options.Cells it also serves each of those cells straight from its API:
+// With Options.Cells it also finds the cells in central (pkg/providercell) and serves each
+// straight from its API:
 // it commits and withdraws the grants of the cell's own executions, with the
 // base grant's context, enforces their Fences, and reports on the
 // cell's hosts. No Hook is called for them. The rest is as in
@@ -55,8 +56,9 @@
 // apply, which RBAC does restrict by name), in the provider Lease namespace,
 // which must be central's --provider-lease-namespace; get its NetworkPlugin
 // and update its status subresource; get, list and watch
-// HostProviderStatuses and patch their status subresource. It
-// never writes a Fence's spec or metadata. Central's chart has the rights but
+// HostProviderStatuses and patch their status subresource. With
+// Options.Cells: get, list and watch ComputeCells, and get and update its ConfigMap of
+// the known cells. It never writes a Fence's spec or metadata. Central's chart has the rights but
 // the Leases' as ClusterRole ectobase-network-provider.
 // In a cell the provider is system:provider:<plugin>, in the group
 // ectobase:cell-providers, by its client certificate, and its Leases are in the

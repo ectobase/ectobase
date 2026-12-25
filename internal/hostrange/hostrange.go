@@ -3,8 +3,8 @@
 
 // Package hostrange holds the rules for a cell's host ranges, the prefixes
 // that the storage-network addresses of its hosts are in (M5 contracts, 12.1).
-// Central's ComputeCells and a provider's cells file obey the same ones, so a
-// range that one of them accepts means the same addresses to the other.
+// Central, which admits them, and the providers, which hold addresses against
+// them, obey the same ones.
 package hostrange
 
 import (

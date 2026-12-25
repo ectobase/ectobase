@@ -4,6 +4,8 @@
 package cellprovider_test
 
 import (
+	"time"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -52,35 +54,62 @@ var _ = Describe("connections that fail", func() {
 		})
 	}
 
-	It("serve no cell through another's API: only the connection with the wrong kubeconfig stands still", func() {
+	It("serve no cell that publishes the API of another, and the other as before", func() {
 		b, i := newBackends(), newIDs()
-		b.delegate(i, siteB.uid)
-		wrong := *siteB
-		wrong.name, wrong.uid, wrong.ranges = siteA.name, siteA.uid, siteA.ranges
-		b.start(nil, link{site: &wrong}, link{site: siteB})
+		b.delegate(i, siteA.uid)
+		b.start(nil, reach(siteA, siteB)...)
 		h := siteB.host(siteB.prefix + "9.1")
 		b.reports(siteB, h)
-		e := b.deliver(siteB, i).run(1)
-		e.bind(h)
-		e.serving()
-
-		misconfigured := func() map[string]float64 {
-			families, err := metrics.Registry.Gather()
-			Expect(err).NotTo(HaveOccurred())
-			got := map[string]float64{}
-			for _, f := range families {
-				if f.GetName() == "ectobase_provider_cell_misconfigured" {
-					for _, m := range f.GetMetric() {
-						got[m.GetLabel()[0].GetValue()] = m.GetGauge().GetValue()
+		gauge := func(name string) func() map[string]float64 {
+			return func() map[string]float64 {
+				families, err := metrics.Registry.Gather()
+				Expect(err).NotTo(HaveOccurred())
+				got := map[string]float64{}
+				for _, f := range families {
+					if f.GetName() == name {
+						for _, m := range f.GetMetric() {
+							got[m.GetLabel()[0].GetValue()] = m.GetGauge().GetValue()
+						}
 					}
 				}
+				return got
 			}
-			return got
 		}
-		Eventually(misconfigured).Should(And(HaveKeyWithValue(siteA.name, 1.0), HaveKeyWithValue(siteB.name, 0.0)))
-		for _, req := range b.calls.of("", "AssessHosts") {
-			Expect(req.(interface{ GetCellUid() string }).GetCellUid()).NotTo(Equal(siteA.uid))
+		connected, refused := gauge("ectobase_provider_cell_misconfigured"), gauge("ectobase_provider_cell_refused")
+		Eventually(connected).Should(And(HaveKeyWithValue(siteA.name, 0.0), HaveKeyWithValue(siteB.name, 0.0)))
+
+		asked := func() (n int) {
+			for _, req := range b.calls.of("", "AssessHosts") {
+				if req.(interface{ GetCellUid() string }).GetCellUid() == siteB.uid {
+					n++
+				}
+			}
+			return n
 		}
+		Eventually(asked).ShouldNot(BeZero())
+
+		DeferCleanup(siteB.publish, siteB)
+		siteB.publish(siteA)
+		Eventually(connected).Should(And(HaveKey(siteA.name), Not(HaveKey(siteB.name))))
+		Expect(refused()).To(And(HaveKeyWithValue(siteB.name, 1.0), Not(HaveKey(siteA.name))))
+		// Both providers of this process have the metric. It is over when none asks any more.
+		var before int
+		Eventually(func() bool {
+			before = asked()
+			time.Sleep(3 * time.Second)
+			return asked() == before
+		}).Should(BeTrue())
+		h = siteA.host(siteA.prefix + "9.1")
+		b.reports(siteA, h)
+		e := b.deliver(siteA, i).run(1)
+		e.bind(h)
+		e.serving()
+		Expect(asked()).To(Equal(before), "the provider goes on serving the cell with another's API")
+
+		siteB.publish(siteB)
+		Eventually(connected).Should(HaveKeyWithValue(siteB.name, 0.0))
+		Eventually(asked).Should(BeNumerically(">", before))
+		Expect(refused()).NotTo(HaveKey(siteB.name))
 	})
 
 	It("finish what was under way: central gone in the middle of a Delegate, a cell in the middle of a Fence", func() {

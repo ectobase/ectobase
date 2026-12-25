@@ -20,6 +20,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/providerreport"
 )
 
@@ -33,9 +34,8 @@ const FieldManager = "ectobase-networkprovider"
 // New and run it with Start, or both with Run.
 type NetworkProvider struct {
 	// mgr serves central; nil with cells.
-	mgr manager.Manager
-	// connections are central and the cells, each kept up on its own.
-	connections []cellconn.Connection
+	mgr  manager.Manager
+	opts Options
 	// cells is what the cells' side knows of the backend. It is checked by
 	// this process itself: central's check needs central.
 	cells *endpoint
@@ -46,22 +46,14 @@ func New(opts Options) (*NetworkProvider, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
 	}
-	if len(opts.Cells) == 0 {
+	if opts.Cells == nil {
 		mgr, err := newCentral(opts)
 		if err != nil {
 			return nil, err
 		}
 		return &NetworkProvider{mgr: mgr}, nil
 	}
-	p := &NetworkProvider{
-		connections: []cellconn.Connection{{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(opts) }}},
-		cells:       &endpoint{plugin: opts.Plugin, conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout},
-	}
-	for _, cell := range opts.Cells {
-		p.connections = append(p.connections, cellconn.Connection{Name: "cell/" + cell.Name,
-			New: func(ctx context.Context) (manager.Manager, error) { return newCell(ctx, opts, cell, p.cells) }})
-	}
-	return p, nil
+	return &NetworkProvider{opts: opts, cells: &endpoint{plugin: opts.Plugin, conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout}}, nil
 }
 
 // Start runs the networkprovider until ctx is done. Without cells it also ends,
@@ -72,7 +64,10 @@ func (p *NetworkProvider) Start(ctx context.Context) error {
 		return p.mgr.Start(ctx)
 	}
 	go func() { _ = p.cells.Start(ctx) }()
-	return cellconn.Run(ctx, p.connections)
+	central := cellconn.Connection{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(p.opts) }}
+	return cellconn.Run(ctx, central, p.opts.Cells, func(ctx context.Context, cell providercell.Cell) (manager.Manager, error) {
+		return newCell(ctx, p.opts, cell, p.cells)
+	})
 }
 
 // newCentral returns a manager that serves central.
@@ -86,6 +81,11 @@ func newCentral(opts Options) (manager.Manager, error) {
 	mgr, err := ctrl.NewManager(opts.Config, opts.managerOptions(scheme))
 	if err != nil {
 		return nil, fmt.Errorf("creating the networkprovider's manager: %w", err)
+	}
+	if opts.Cells != nil {
+		if err := opts.Cells.Discover(mgr); err != nil {
+			return nil, fmt.Errorf("adding the discovery of the cells: %w", err)
+		}
 	}
 	eps := &endpoint{client: mgr.GetClient(), reader: mgr.GetAPIReader(), plugin: opts.Plugin,
 		conn: opts.NetworkRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout}

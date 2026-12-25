@@ -14,7 +14,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -65,12 +64,24 @@ type link struct {
 	via *proxy
 }
 
-func (l link) cell(enforcer string) providercell.Cell {
-	cfg := l.env.ProviderConfig(enforcer)
-	if l.via != nil {
-		cfg = l.via.config(cfg)
+// cells are how the provider enforcer finds its cells: it knows the sites of links from the
+// start, by their way, and has no certificate for another one that central knows.
+func cells(enforcer string, links []link) *providercell.Cells {
+	GinkgoHelper()
+	p := testenv.NewProviderCells(ctx, central, "suite-"+short(), enforcer)
+	var known []providercell.Cell
+	via := map[string]*proxy{}
+	for _, l := range links {
+		known = append(known, l.known())
+		p.Reach(l.name, l.env)
+		via[l.name] = l.via
 	}
-	return providercell.Cell{Name: l.name, UID: types.UID(l.uid), Config: cfg, HostRanges: l.ranges}
+	p.Know(ctx, known...)
+	return p.Via(func(cell string, cfg *rest.Config) {
+		if way := via[cell]; way != nil {
+			cfg.Host = way.config(cfg).Host
+		}
+	})
 }
 
 // reach is links that nothing is in the way of.
@@ -93,14 +104,14 @@ func (b *backends) centralVia(via *proxy) (volumes, network *rest.Config) {
 	return volumes, network
 }
 
-// start runs both providers of b, for central over via and the cells, as one
+// start runs both providers of b, for central over via and the sites of links, as one
 // replica, until stop or the end of the spec.
-func (b *backends) start(via *proxy, cells ...link) (stop func()) {
+func (b *backends) start(via *proxy, links ...link) (stop func()) {
 	GinkgoHelper()
 	volumes, network := b.centralVia(via)
-	var ofPool, ofPlugin []providercell.Cell
-	for _, l := range cells {
-		ofPool, ofPlugin = append(ofPool, l.cell(b.volumeEnforcer())), append(ofPlugin, l.cell(b.plugin))
+	var ofPool, ofPlugin *providercell.Cells
+	if len(links) > 0 {
+		ofPool, ofPlugin = cells(b.volumeEnforcer(), links), cells(b.plugin, links)
 	}
 	vp, err := volumeprovider.New(volumeprovider.Options{Pool: b.pool, Provisioner: b.class + ".storage.ectobase.dev", Capacity: resource.MustParse("100Gi"),
 		ReachableFrom: &metav1.LabelSelector{}, Config: volumes, VolumeRuntime: b.calls.over(b.volumeConn), ResyncInterval: time.Second, CallTimeout: 5 * time.Second,

@@ -12,7 +12,8 @@
 //     (Delegate), and ends the delegation with the grant's release or a Fence of
 //     the whole range, if the backend declares eri.ectobase.dev/delegation
 //
-// With Options.Cells it also serves each of those cells straight from its API:
+// With Options.Cells it also finds the cells in central (pkg/providercell) and serves each
+// straight from its API:
 // it publishes, authorizes and unpublishes the grants of the cell's own
 // executions, enforces their Fences, and reports on the cell's hosts. Every
 // connection, central's too, has a manager, caches and a leader election of its
@@ -42,6 +43,7 @@
 // by a server-side apply, which RBAC does restrict by name), in the provider
 // Lease namespace, which must be central's --provider-lease-namespace, and
 // create and update on Leases in its leader-election namespace.
+// With Options.Cells it also needs get and update on its ConfigMap of the known cells.
 //
 // A published VolumeAttachment's status.context is the encoded
 // VolumeConnection, without a credential: an answer of Publish that carries

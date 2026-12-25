@@ -152,7 +152,8 @@ func TestFaults(t *testing.T) {
 		if _, err := kube(t, central.Config()).CoreV1().Namespaces().Get(ctx, "default", metav1.GetOptions{}); err == nil {
 			t.Error("central's API answers")
 		}
-		refused(env.Provider("fake.network.ectobase.dev").Start(ctx), "while central is stopped")
+		must(env.Provider("fake.network.ectobase.dev").Stop(ctx))
+		must(env.Provider("fake.network.ectobase.dev").Start(ctx))
 		must(central.Start(ctx))
 		must(central.Start(ctx))
 		var after *corev1.Namespace

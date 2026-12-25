@@ -198,6 +198,19 @@ func (h *Host) ask(ctx context.Context, do string) error {
 	return h.env.ask(ctx, wire.Request{Do: do, Name: h.name})
 }
 
+// AddCell starts one more cell, with as many hosts as the others, while they run, and
+// returns once central places Machines on it. It is not for use beside Cells.
+func (e *Env) AddCell(ctx context.Context) (*Cell, error) {
+	answer, err := e.query(ctx, wire.Request{Do: wire.CellAdd})
+	if err != nil {
+		return nil, err
+	}
+	if err := e.addCells(answer.Cells); err != nil {
+		return nil, err
+	}
+	return e.cells[len(e.cells)-1], nil
+}
+
 // Disconnect cuts the cell off from central. Its own control plane and its
 // hosts run on, and other cells are not affected.
 func (c *Cell) Disconnect(ctx context.Context) error {

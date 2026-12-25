@@ -303,7 +303,7 @@ func (l *lab) runLibrary(ctx context.Context, m *labMachine) {
 	}})
 	m.grants, m.cutsOff, err = volumeprovider.CellReconcilers(ctx, volumeprovider.Options{Pool: "ssd", Provisioner: "fake", Capacity: resource.MustParse("1Ti"),
 		Config: cfg, VolumeRuntime: &overheard{ClientConnInterface: fake.Serve(GinkgoT(), m.volumes.Register), m: m}, HandoverDeadline: time.Hour},
-		cellconn.ByHand{Client: pool, Cell: providercell.Cell{Name: "cell-a", UID: cellUID, Config: cfg,
+		cellconn.ByHand{Client: pool, Cell: providercell.Cell{Name: "cell-a", UID: cellUID,
 			HostRanges: []netip.Prefix{netip.MustParsePrefix("10.9.0.0/16"), netip.MustParsePrefix("10.252.0.0/16")}}})
 	Expect(err).NotTo(HaveOccurred())
 }

@@ -30,8 +30,8 @@ import (
 // cellconn.Conn, so nothing the cell writes becomes a call of central's or of
 // another cell's.
 func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *endpoints) (manager.Manager, error) {
-	cfg, err := cellconn.Connect(ctx, cell)
-	if err != nil {
+	cfg := opts.Cells.RESTConfig(cell)
+	if err := cellconn.Connect(ctx, cfg, cell); err != nil {
 		return nil, err
 	}
 	electionID := opts.electionID()

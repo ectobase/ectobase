@@ -116,6 +116,7 @@ func run(ctx context.Context, end context.CancelCauseFunc, c wire.Config, log lo
 		links: map[string]*testenv.Link{}, hosts: map[string]*host{}, providers: map[string]provider{}, backends: map[string]backend{}, external: map[string]bool{}}
 	b := &builder{Config: c, program: program, log: log, env: parts}
 	cells, err := b.build(ctx)
+	parts.cells, parts.add = cells, b.addCell
 	if err == nil {
 		err = parts.operate(ctx, c, wire.Status{Cells: cells, Timings: c.Timings, SocketDir: c.SocketDir}, ready)
 	}

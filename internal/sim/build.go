@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"slices"
 	"time"
 
@@ -42,7 +41,6 @@ import (
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
 	"github.com/ectobase/ectobase/internal/teststorage"
-	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 const (
@@ -72,6 +70,8 @@ type builder struct {
 	// signing has the CAs of the cells, whose hosts tell the storage backend that
 	// they let go of a volume.
 	signing *fake.CellCAs
+	// finds is how each simulated provider finds its cells.
+	finds []*testenv.ProviderCells
 }
 
 type simulatedCell struct {
@@ -109,16 +109,10 @@ func (b *builder) build(ctx context.Context) ([]wire.Cell, error) {
 	}
 	cells := make([]*simulatedCell, b.Cells)
 	for i := range cells {
-		name := wire.CellName(i + 1)
-		if err := step(name, func(ctx context.Context) { cells[i] = b.startCell(ctx, name, i) }); err != nil {
+		var err error
+		if cells[i], err = b.startWhole(i, step); err != nil {
 			return nil, err
 		}
-		if err := step("the hosts of "+name, func(context.Context) { b.startHosts(cells[i]) }); err != nil {
-			return nil, err
-		}
-	}
-	if err := step("the providers in the cells", func(context.Context) { b.serveCells(cells) }); err != nil {
-		return nil, err
 	}
 	out := make([]wire.Cell, len(cells))
 	for i, c := range cells {
@@ -128,6 +122,38 @@ func (b *builder) build(ctx context.Context) ([]wire.Cell, error) {
 		out[i] = c.Cell
 	}
 	return out, nil
+}
+
+// startWhole starts the cell of this index, with its hosts.
+func (b *builder) startWhole(index int, step func(string, func(context.Context)) error) (c *simulatedCell, err error) {
+	name := wire.CellName(index + 1)
+	if err := step(name, func(ctx context.Context) { c = b.startCell(ctx, name, index) }); err != nil {
+		return nil, err
+	}
+	return c, step("the hosts of "+name, func(context.Context) { b.startHosts(c) })
+}
+
+// addCell starts one more cell while the others run, and returns once central places
+// Machines on it.
+func (b *builder) addCell(ctx context.Context) wire.Cell {
+	c, _ := b.startWhole(b.Cells, func(_ string, f func(context.Context)) error { f(ctx); return nil })
+	b.Cells++
+	b.waitPlaceable(ctx, c)
+	return c.Cell
+}
+
+// findCells has the simulated providers find the cells in central and serve them directly,
+// as delegation needs it: a cell recovers and moves its delegated Machines also while
+// central is away.
+func (b *builder) findCells(ctx context.Context) {
+	find := func(name, enforcer string) *testenv.ProviderCells {
+		p := testenv.NewProviderCells(ctx, b.central, name, enforcer)
+		b.finds = append(b.finds, p)
+		return p
+	}
+	b.network.FindCells(find(wire.NetworkPlugin, wire.NetworkPlugin))
+	b.flat.FindCells(find(wire.FlatNetworkPlugin, wire.FlatNetworkPlugin))
+	b.storage.FindCells(find(wire.VolumePool, runtimev1alpha1.VolumePoolEnforcer(wire.VolumePool)))
 }
 
 func (b *builder) startControllers(ctx context.Context) {
@@ -152,6 +178,7 @@ func (b *builder) startControllers(ctx context.Context) {
 	}
 	b.storage = teststorage.StartProvider(ctx, b.central, b.config, wire.VolumePool, func(f *fake.VolumeRuntime) { f.NeedStatements(b.signing.Roots) })
 	b.env.providers[wire.VolumePool], b.env.backends[wire.VolumePool] = b.storage, b.storage.Backend
+	b.findCells(ctx)
 	b.chartRights(ctx)
 	b.withdrawRights(ctx)
 	succeed(b.central.Create(ctx, &computev1alpha1.MachineClass{
@@ -235,6 +262,10 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	}
 	harness.DeferCleanup(testenv.StartBroker(c.env, b.scheme, bc))
 	harness.DeferCleanup(testenv.StartCellControllers(c.env, b.scheme))
+	for _, p := range b.finds {
+		p.Reach(name, c.env)
+	}
+	testenv.PublishEndpoint(ctx, b.central, name, c.env.Host, c.env.CA.PEM)
 	return c
 }
 
@@ -254,21 +285,6 @@ func (b *builder) join(ctx context.Context, cc *computev1alpha1.ComputeCell, lin
 	credential, err := celljoin.Load(ctx, celljoin.Options{Secrets: secrets, Cell: cc.Name, Dial: link.Dial, Wrap: link.Wrap})
 	succeed(err)
 	return credential
-}
-
-// serveCells has both providers serve the cells directly, as delegation needs it: a
-// cell recovers and moves its delegated Machines also while central is away.
-func (b *builder) serveCells(cells []*simulatedCell) {
-	served := func(enforcer string) (out []providercell.Cell) {
-		for _, c := range cells {
-			out = append(out, providercell.Cell{Name: c.Name, UID: c.uid, Config: c.env.ProviderConfig(enforcer),
-				HostRanges: []netip.Prefix{netip.MustParsePrefix(c.hostRange())}})
-		}
-		return out
-	}
-	b.network.ServeCells(served(wire.NetworkPlugin)...)
-	b.flat.ServeCells(served(wire.FlatNetworkPlugin)...)
-	b.storage.ServeCells(served(runtimev1alpha1.VolumePoolEnforcer(wire.VolumePool))...)
 }
 
 // hostRange has the storage addresses of the cell's hosts: a /20 of 10.0.0.0/8,

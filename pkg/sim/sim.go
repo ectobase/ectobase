@@ -558,7 +558,11 @@ func (e *Env) connect(s wire.Status) error {
 		return err
 	}
 	e.central, e.timings, e.sockets = &Central{env: e, config: config}, Timings(s.Timings), s.SocketDir
-	for _, c := range s.Cells {
+	return e.addCells(s.Cells)
+}
+
+func (e *Env) addCells(cells []wire.Cell) error {
+	for _, c := range cells {
 		config, err := load(wire.CellKubeconfig(e.dir, c.Name))
 		if err != nil {
 			return err

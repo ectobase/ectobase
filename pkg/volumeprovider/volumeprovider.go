@@ -19,11 +19,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/providerreport"
 )
 
@@ -34,9 +36,8 @@ const FieldManager = "ectobase-volumeprovider"
 // with Start.
 type VolumeProvider struct {
 	// mgr serves central; nil with cells.
-	mgr manager.Manager
-	// connections are central and the cells, each kept up on its own.
-	connections []cellconn.Connection
+	mgr  manager.Manager
+	opts Options
 	// cells is what the cells' side knows of the backend. It is checked by
 	// this process itself: central's check needs central.
 	cells *cellEndpoint
@@ -85,24 +86,14 @@ func New(opts Options) (*VolumeProvider, error) {
 	if err := opts.complete(); err != nil {
 		return nil, err
 	}
-	if len(opts.Cells) == 0 {
+	if opts.Cells == nil {
 		mgr, err := newCentral(opts)
 		if err != nil {
 			return nil, err
 		}
 		return &VolumeProvider{mgr: mgr}, nil
 	}
-	p := &VolumeProvider{
-		connections: []cellconn.Connection{{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(opts) }}},
-		cells:       &cellEndpoint{conn: opts.VolumeRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout},
-	}
-	for _, cell := range opts.Cells {
-		p.connections = append(p.connections, cellconn.Connection{Name: "cell/" + cell.Name,
-			New: func(ctx context.Context) (manager.Manager, error) {
-				return newCell(ctx, opts, cell, &p.cells.endpoints)
-			}})
-	}
-	return p, nil
+	return &VolumeProvider{opts: opts, cells: &cellEndpoint{conn: opts.VolumeRuntime, interval: opts.ResyncInterval, timeout: opts.CallTimeout}}, nil
 }
 
 // Start runs the volumeprovider until ctx is done. Without cells it also ends,
@@ -113,7 +104,10 @@ func (p *VolumeProvider) Start(ctx context.Context) error {
 		return p.mgr.Start(ctx)
 	}
 	go p.cells.run(ctx)
-	return cellconn.Run(ctx, p.connections)
+	central := cellconn.Connection{Name: "central", New: func(context.Context) (manager.Manager, error) { return newCentral(p.opts) }}
+	return cellconn.Run(ctx, central, p.opts.Cells, func(ctx context.Context, cell providercell.Cell) (manager.Manager, error) {
+		return newCell(ctx, p.opts, cell, &p.cells.endpoints)
+	})
 }
 
 // apis is what a reconciler takes of the manager it runs in.
@@ -156,7 +150,7 @@ func (o *Options) fenceReconciler(mgr apis, inCell bool, eps *endpoints, backend
 func newCentral(opts Options) (manager.Manager, error) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		clientgoscheme.AddToScheme, storagev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme,
+		clientgoscheme.AddToScheme, computev1alpha1.AddToScheme, storagev1alpha1.AddToScheme, runtimev1alpha1.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			return nil, err
@@ -165,6 +159,11 @@ func newCentral(opts Options) (manager.Manager, error) {
 	mgr, err := ctrl.NewManager(opts.Config, opts.managerOptions(scheme))
 	if err != nil {
 		return nil, fmt.Errorf("creating the volumeprovider's manager: %w", err)
+	}
+	if opts.Cells != nil {
+		if err := opts.Cells.Discover(mgr); err != nil {
+			return nil, fmt.Errorf("adding the discovery of the cells: %w", err)
+		}
 	}
 	eps := &endpoints{}
 

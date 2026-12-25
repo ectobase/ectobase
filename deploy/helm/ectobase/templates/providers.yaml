@@ -29,6 +29,10 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "providers") | nindent 4 }}
 rules:
+  # Which cells there are, and where (a provider that serves them directly).
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["computecells"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["storage.ectobase.dev"]
     resources: ["volumepools", "volumes"]
     verbs: ["get", "list", "watch", "patch"]
@@ -62,6 +66,10 @@ metadata:
   labels:
     {{- include "ectobase.labels" (list . "providers") | nindent 4 }}
 rules:
+  # Which cells there are, and where (a provider that serves them directly).
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["computecells"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["networking.ectobase.dev"]
     resources: ["networkplugins"]
     verbs: ["get"]

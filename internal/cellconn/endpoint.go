@@ -21,41 +21,37 @@ import (
 
 var wrongCell = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "ectobase_provider_cell_misconfigured",
-	Help: "1 while the API configured for a cell is another cell's: the provider does not serve the cell.",
+	Help: "1 while the API at the address a cell publishes is another cell's: the provider does not serve the cell.",
 }, []string{"cell"})
 
 func init() { metrics.Registry.MustRegister(wrongCell) }
 
-// Connect returns the configuration of a new connection to cell's API, after
-// that API showed that it is cell's. With the kubeconfigs of two cells swapped,
-// each would otherwise be served with the other's UID and host ranges. Until
-// then nothing is written there and no call goes to the backend.
+// Connect asks the API at cfg, the configuration of a new connection to cell,
+// whether it is cell's. Until it is, nothing is written there and no call goes to
+// the backend: a cell with the address of another would otherwise be served with
+// its own UID and host ranges, and with the other's grants.
 //
-// This finds a mistake in the provider's own configuration. It is no proof
-// against a cell that lies: what one may do is bounded by Conn.
-func Connect(ctx context.Context, cell providercell.Cell) (*rest.Config, error) {
-	cfg, err := cell.RESTConfig()
-	if err != nil {
-		return nil, err
-	}
+// This finds a mistake in what a cell publishes. It is no proof against a cell
+// that lies: what one may do is bounded by Conn.
+func Connect(ctx context.Context, cfg *rest.Config, cell providercell.Cell) error {
 	one := rest.CopyConfig(cfg)
 	one.Timeout = election.RenewDeadline / 2
 	c, err := runtimeclient.NewForConfig(one)
 	if err != nil {
-		return nil, fmt.Errorf("the client of cell %s: %w", cell.Name, err)
+		return fmt.Errorf("the client of cell %s: %w", cell.Name, err)
 	}
 	id, err := c.CellIdentities().Get(ctx, runtimev1alpha1.CellIdentityName, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		return nil, fmt.Errorf("cell %s has no identity yet: its broker creates it", cell.Name)
+		return fmt.Errorf("cell %s has no identity yet: its broker creates it", cell.Name)
 	case err != nil:
-		return nil, fmt.Errorf("reading the identity of cell %s: %w", cell.Name, err)
+		return fmt.Errorf("reading the identity of cell %s: %w", cell.Name, err)
 	}
 	if ref := id.Spec.ComputeCellRef; ref.UID != cell.UID {
 		wrongCell.WithLabelValues(cell.Name).Set(1)
-		return nil, fmt.Errorf("wrong configuration of cell %s: its UID is %s, but the API at %s is that of cell %.253s with UID %.64s; check the kubeconfig and the UID",
-			cell.Name, cell.UID, cfg.Host, ref.Name, ref.UID)
+		return fmt.Errorf("the API at %s, which cell %s (UID %s) publishes as its own, is that of cell %.253s with UID %.64s: check cell.server of both",
+			cfg.Host, cell.Name, cell.UID, ref.Name, ref.UID)
 	}
 	wrongCell.WithLabelValues(cell.Name).Set(0)
-	return cfg, nil
+	return nil
 }

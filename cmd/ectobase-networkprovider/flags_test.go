@@ -5,8 +5,6 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,22 +84,17 @@ func TestAnyPool(t *testing.T) {
 	}
 }
 
-// TestCellsConfig: the file's cells reach the options, and overlapping host
-// ranges stop the process.
-func TestCellsConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cells.yaml")
-	load := func(ranges string) (*config, error) {
-		content := "cells: [{name: a, uid: u-a, kubeconfig: a, hostRanges: [10.1.0.0/16]}, {name: b, uid: u-b, kubeconfig: b, hostRanges: [" + ranges + "]}]"
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return parseFlags([]string{"--plugin=evpn.ectobase.dev", "--cells-config=" + path})
+// TestCells: a provider that serves cells has to keep which ones it knows.
+func TestCells(t *testing.T) {
+	args := []string{"--plugin=evpn.ectobase.dev", "--cell-certificate-dir=/certs", "--known-cells=/known", "--known-cells-configmap=ns/known"}
+	c, err := parseFlags(args)
+	if err != nil {
+		t.Fatal(err)
 	}
-	c, err := load("10.2.0.0/16")
-	if err != nil || len(c.options.Cells) != 2 || c.options.Cells[1].UID != "u-b" {
-		t.Errorf("two cells: %v", err)
+	if c.cells.CertificateDir != "/certs" || c.cells.KnownCells != "/known" || c.cells.ConfigMap.String() != "ns/known" {
+		t.Errorf("the cells %+v", c.cells)
 	}
-	if _, err := load("10.1.4.0/24"); err == nil || !strings.Contains(err.Error(), "overlaps") {
-		t.Errorf("overlapping ranges: %v", err)
+	if _, err := parseFlags(args[:len(args)-1]); err == nil {
+		t.Error("cells that are kept nowhere were accepted")
 	}
 }

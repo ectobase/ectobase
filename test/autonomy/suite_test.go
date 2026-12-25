@@ -27,7 +27,6 @@ package autonomy_test
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"path"
 	"sync"
 	"testing"
@@ -39,7 +38,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -54,7 +52,6 @@ import (
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
-	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -156,19 +153,23 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	watch.watch(cell, volumes, network)
 	volumeConn, networkConn := fake.Serve(GinkgoT(), volumes.Register), fake.Serve(GinkgoT(), network.Register)
 	rawVolumes, rawNetwork = volumeruntimev1alpha1.NewVolumeRuntimeClient(volumeConn), networkruntimev1alpha1.NewNetworkRuntimeClient(networkConn)
-	served := func(enforcer string) []providercell.Cell {
-		return []providercell.Cell{{Name: cellName, UID: types.UID(cellUID), Config: cell.ProviderConfig(enforcer), HostRanges: []netip.Prefix{netip.MustParsePrefix(hostRange)}}}
+	testenv.PublishEndpoint(ctx, central, cellName, cell.Host, cell.CA.PEM)
+	finds := func(name, enforcer string) *testenv.ProviderCells {
+		p := testenv.NewProviderCells(ctx, central, name, enforcer)
+		p.Reach(cellName, cell)
+		return p
 	}
+	storageCells, networkCells := finds(pool, runtimev1alpha1.VolumePoolEnforcer(pool)), finds(plugin, plugin)
 	storageProvider = &provider{make: func() (func(context.Context) error, error) {
 		p, err := volumeprovider.New(volumeprovider.Options{Pool: pool, Provisioner: provisioner, Capacity: resource.MustParse("1Ti"), Config: storageIdentity,
 			VolumeRuntime: calls.over(volumeConn), ResyncInterval: time.Second, CallTimeout: 5 * time.Second,
-			LeaderElectionNamespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Cells: served(runtimev1alpha1.VolumePoolEnforcer(pool))})
+			LeaderElectionNamespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Cells: storageCells.Open()})
 		return p.Start, err
 	}}
 	networkProvider = &provider{make: func() (func(context.Context) error, error) {
 		p, err := networkprovider.New(networkprovider.Options{Plugin: plugin, Hooks: hooks{}, Config: networkIdentity,
 			NetworkRuntime: calls.over(networkConn), ResyncInterval: time.Second, CallTimeout: 5 * time.Second,
-			LeaderElectionNamespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Cells: served(plugin)})
+			LeaderElectionNamespace: runtimev1alpha1.DefaultProviderLeaseNamespace, Cells: networkCells.Open()})
 		return p.Start, err
 	}}
 	for _, p := range []*provider{storageProvider, networkProvider} {

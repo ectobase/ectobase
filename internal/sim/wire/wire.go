@@ -251,13 +251,15 @@ const (
 	HostRuns       = "host runs"
 	HostDevices    = "host devices"
 	HostEndMachine = "host end-machine"
-	CellCut        = "cell cut"
-	CellJoin       = "cell join"
-	CellStall      = "cell stall"
-	CentralStop    = "central stop"
-	CentralStart   = "central start"
-	ProviderStop   = "provider stop"
-	ProviderStart  = "provider start"
+	// CellAdd is answered with the new cell.
+	CellAdd       = "cell add"
+	CellCut       = "cell cut"
+	CellJoin      = "cell join"
+	CellStall     = "cell stall"
+	CentralStop   = "central stop"
+	CentralStart  = "central start"
+	ProviderStop  = "provider stop"
+	ProviderStart = "provider start"
 	// ProviderHalfPromotes is Provider.HalfPromotes of pkg/sim.
 	ProviderHalfPromotes = "provider half-promotes"
 )

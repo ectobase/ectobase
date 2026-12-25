@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 // TestNoRedirects: a cell's API sends no request of the provider's elsewhere,
@@ -47,11 +48,8 @@ func TestNoRedirects(t *testing.T) {
 					given.BearerToken = "secret"
 					given.CAData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 				}
-				cell := cellAt(given)
-				cfg, err := cell.RESTConfig()
-				if err != nil {
-					t.Fatal(err)
-				}
+				cell := providercell.Cell{Name: "a", UID: "uid-a"}
+				cfg := providercell.New(providercell.Config{Wrap: func(_ string, cfg *rest.Config) { *cfg = *given }}).RESTConfig(cell)
 				o, err := cellconn.ManagerOptions(cfg, "a", "lead", nil)
 				if err != nil {
 					t.Fatal(err)
@@ -68,7 +66,7 @@ func TestNoRedirects(t *testing.T) {
 				leases := kubernetes.NewForConfigOrDie(cfg).CoordinationV1().Leases("ns")
 				lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "l"}}
 				for what, call := range map[string]func(context.Context) error{
-					"the identity": func(ctx context.Context) error { _, err := cellconn.Connect(ctx, cell); return err },
+					"the identity": func(ctx context.Context) error { return cellconn.Connect(ctx, cfg, cell) },
 					"a get": func(ctx context.Context) error {
 						return own.Get(ctx, client.ObjectKeyFromObject(lease), lease.DeepCopy())
 					},

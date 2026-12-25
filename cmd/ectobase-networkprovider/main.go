@@ -20,12 +20,13 @@ import (
 
 	"github.com/ectobase/ectobase/eri/socket"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
+	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-networkprovider --plugin=PLUGIN [--network-runtime-endpoint=unix:///...] [--leader-elect=false] [--provider-lease-namespace=NS] [--cells-config=FILE]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-networkprovider --plugin=PLUGIN [--network-runtime-endpoint=unix:///...] [--leader-elect=false] [--provider-lease-namespace=NS] [--cell-certificate-dir=DIR --known-cells=DIR --known-cells-configmap=NS/NAME]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -47,6 +48,9 @@ func main() {
 		os.Exit(1)
 	}
 	opts.NetworkRuntime = conn
+	if c.cells.CertificateDir != "" {
+		opts.Cells = providercell.New(c.cells)
+	}
 	opts.Hooks = anyPool{plugin: opts.Plugin}
 
 	if err := networkprovider.Run(ctrl.SetupSignalHandler(), opts); err != nil {

@@ -27,7 +27,6 @@ import (
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
-	"github.com/ectobase/ectobase/pkg/providercell"
 )
 
 // Network is the network provider Start runs.
@@ -43,7 +42,7 @@ type Network struct {
 
 	c     client.Client
 	hooks *hooks
-	cells []providercell.Cell
+	cells *testenv.ProviderCells
 	run   func() (stop func())
 	// stop stops the running networkprovider; nil while none runs.
 	stop func()
@@ -62,7 +61,7 @@ type Network struct {
 }
 
 // Start runs, against central at cfg until the suite ends, a networkprovider
-// serving plugin on a fake NetworkRuntime: no cells (ServeCells), no leader
+// serving plugin on a fake NetworkRuntime: no cells (FindCells), no leader
 // election, a 1s resync.
 // Its hooks allow every grant on any pool, held from two hosts unless
 // DenyLiveMigration says otherwise, and prepare the context
@@ -81,15 +80,18 @@ func Start(c client.Client, cfg *rest.Config, plugin string, setUp ...func(*fake
 	n.Provider = testenv.ProviderClient(providerCfg, c.Scheme())
 	conn := &holdingConn{ClientConnInterface: fake.Serve(ginkgo.GinkgoT(), n.Backend.Register), n: n}
 	n.run = func() func() {
-		p, err := networkprovider.New(networkprovider.Options{
+		opts := networkprovider.Options{
 			Plugin:                plugin,
 			Hooks:                 n.hooks,
 			Config:                providerCfg,
 			NetworkRuntime:        conn,
 			ResyncInterval:        time.Second,
-			DisableLeaderElection: len(n.cells) == 0,
-			Cells:                 n.cells,
-		})
+			DisableLeaderElection: n.cells == nil,
+		}
+		if n.cells != nil {
+			opts.Cells = n.cells.Open()
+		}
+		p, err := networkprovider.New(opts)
 		gomega.Expect(err).NotTo(gomega.HaveOccurred())
 		pctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -132,9 +134,10 @@ func (n *Network) Restart() {
 	}
 }
 
-// ServeCells restarts the networkprovider: from now on it serves cells directly as
-// well, which delegation needs, and elects a leader in central and in each of them.
-func (n *Network) ServeCells(cells ...providercell.Cell) {
+// FindCells restarts the networkprovider: from now on it finds the cells in central and
+// serves them directly as well, which delegation needs, and elects a leader in central
+// and in each of them.
+func (n *Network) FindCells(cells *testenv.ProviderCells) {
 	n.Stop()
 	n.cells = cells
 	n.Restart()

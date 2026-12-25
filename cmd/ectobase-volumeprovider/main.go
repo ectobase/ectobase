@@ -18,13 +18,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/ectobase/ectobase/eri/socket"
+	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 )
 
 func main() {
 	c, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, "usage: ectobase-volumeprovider --pool=POOL --provisioner=NAME --capacity=SIZE [--volume-runtime-endpoint=unix:///...] [--reachable-from=SELECTOR] [--leader-elect=false] [--provider-lease-namespace=NS] [--cells-config=FILE]")
+		fmt.Fprintln(os.Stderr, "usage: ectobase-volumeprovider --pool=POOL --provisioner=NAME --capacity=SIZE [--volume-runtime-endpoint=unix:///...] [--reachable-from=SELECTOR] [--leader-elect=false] [--provider-lease-namespace=NS] [--cell-certificate-dir=DIR --known-cells=DIR --known-cells-configmap=NS/NAME]")
 		os.Exit(0)
 	}
 	if err != nil {
@@ -46,6 +47,9 @@ func main() {
 		os.Exit(1)
 	}
 	opts.VolumeRuntime = conn
+	if c.cells.CertificateDir != "" {
+		opts.Cells = providercell.New(c.cells)
+	}
 
 	p, err := volumeprovider.New(opts)
 	if err != nil {

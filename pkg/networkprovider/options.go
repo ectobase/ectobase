@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/internal/informer"
@@ -103,12 +104,12 @@ type Options struct {
 	// MetricsBindAddress is where the networkprovider serves metrics; "0" or
 	// empty disables them.
 	MetricsBindAddress string
-	// Cells are the cells the networkprovider serves directly: the grants and
-	// Fences of a cell's own executions, from the cell's API, also while
+	// Cells are the cells the networkprovider finds in central and serves directly: the
+	// grants and Fences of a cell's own executions, from the cell's API, also while
 	// central is unreachable. In each it elects a leader and renews a provider
 	// Lease, as in central, in the namespace ectobase-election. No hook is
-	// called for them. Default: none, and everything goes over central.
-	Cells []providercell.Cell
+	// called for them. Default: nil, and everything goes over central.
+	Cells *providercell.Cells
 }
 
 // complete validates o and fills in its defaults.
@@ -131,9 +132,6 @@ func (o *Options) complete() error {
 	}
 	if err := capability.ValidName(o.Plugin); err != nil {
 		return fmt.Errorf("networkprovider options: Plugin: %w", err)
-	}
-	if err := providercell.Validate(o.Cells); err != nil {
-		return fmt.Errorf("networkprovider options: Cells: %w", err)
 	}
 	if o.CallTimeout < 0 {
 		return errors.New("networkprovider options: CallTimeout must not be negative")
@@ -180,6 +178,8 @@ func (o *Options) managerOptions(scheme *runtime.Scheme) ctrl.Options {
 			&runtimev1alpha1.NetworkAttachment{}: {Label: ofPlugin},
 			// The plugin's reports, which central labels with it (design §4.26).
 			&runtimev1alpha1.HostProviderStatus{}: {Label: ofPlugin},
+			// Read only with Cells.
+			&computev1alpha1.ComputeCell{}: providercell.ByObject(),
 		}},
 	}
 }

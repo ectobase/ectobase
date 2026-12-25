@@ -42,6 +42,9 @@ type environment struct {
 	backends map[string]backend
 	// external are the providers that the caller runs.
 	external map[string]bool
+	// cells are those that run, for a caller that attaches; add starts one more.
+	cells []wire.Cell
+	add   func(context.Context) wire.Cell
 	// silences are in the order in which they began.
 	silences []wire.Silence
 }
@@ -106,6 +109,9 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 		return
 	}
 	if r.Do == wire.AttachRequest {
+		e.mu.Lock()
+		status.Cells = slices.Clone(e.cells)
+		e.mu.Unlock()
 		_ = json.NewEncoder(conn).Encode(status)
 		_, _ = io.Copy(io.Discard, conn)
 		return
@@ -130,6 +136,10 @@ func (e *environment) serve(ctx context.Context, conn net.Conn, status wire.Stat
 	default:
 		if err := e.act(ctx, r); err != nil {
 			answer.Error, answer.External = err.Error(), errors.Is(err, errExternal)
+		} else if r.Do == wire.CellAdd {
+			e.mu.Lock()
+			answer.Cells = e.cells[len(e.cells)-1:]
+			e.mu.Unlock()
 		}
 		e.log.Info("fault", "do", r.Do, "name", r.Name, "error", answer.Error)
 	}
@@ -185,7 +195,7 @@ func (e *environment) act(ctx context.Context, r wire.Request) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := e.fault(r)
+	f, err := e.fault(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -223,12 +233,15 @@ func (e *environment) silence(r wire.Request, before bool) {
 }
 
 // fault is what r asks for, if it can be done.
-func (e *environment) fault(r wire.Request) (func(), error) {
+func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error) {
 	switch r.Do {
 	case wire.CentralStop:
 		return e.central.stop, nil
 	case wire.CentralStart:
 		return e.central.start, nil
+
+	case wire.CellAdd:
+		return func() { e.cells = append(e.cells, e.add(ctx)) }, nil
 
 	case wire.CellCut, wire.CellJoin, wire.CellStall:
 		link, ok := e.links[r.Name]
@@ -253,9 +266,6 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 		}
 		if r.Do == wire.ProviderStop {
 			return p.Stop, nil
-		}
-		if e.central.down {
-			return nil, errors.New("a provider cannot start while central is stopped")
 		}
 		return p.Restart, nil
 

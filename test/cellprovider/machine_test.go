@@ -33,6 +33,7 @@ import (
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/providercell"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -53,19 +54,32 @@ type site struct {
 
 func newSite(name, prefix string) *site {
 	GinkgoHelper()
-	s := &site{name: name, uid: "cell-" + name + "-uid", prefix: prefix, ranges: []netip.Prefix{netip.MustParsePrefix(prefix + "0.0/16")}, env: testenv.StartCell()}
+	s := &site{name: name, prefix: prefix, ranges: []netip.Prefix{netip.MustParsePrefix(prefix + "0.0/16")}, env: testenv.StartCell()}
 	as := func(cfg *rest.Config) client.Client {
 		cfg.QPS = -1
 		c, err := client.New(cfg, client.Options{Scheme: testenv.CellScheme()})
 		Expect(err).NotTo(HaveOccurred())
 		return c
 	}
+	s.uid = string(testenv.CreateCell(ctx, central, name, nil, prefix+"0.0/16").UID)
+	s.publish(s)
 	s.admin, s.broker = as(s.env.AdminConfig()), as(s.env.BrokerConfig())
 	testenv.IdentifyCell(ctx, s.broker, runtimev1alpha1.CellObjectReference{Name: name, UID: types.UID(s.uid)})
 	s.env.GrantAuthority(ctx)
 	s.scheduler = as(s.env.Fenced(ctx, s.env.SchedulerConfig(), policy.GroupCellScheduler))
 	s.manager = as(s.env.Fenced(ctx, s.env.ControllerManagerConfig(), policy.GroupCellControllerManager))
 	return s
+}
+
+// publish has s say in central that its API is that of o.
+func (s *site) publish(o *site) {
+	GinkgoHelper()
+	testenv.PublishEndpoint(ctx, central, s.name, o.env.Host, o.env.CA.PEM)
+}
+
+// known is s as a provider keeps it.
+func (s *site) known() providercell.Cell {
+	return providercell.Cell{Name: s.name, UID: types.UID(s.uid), Server: s.env.Host, CABundle: s.env.CA.PEM, HostRanges: s.ranges}
 }
 
 // host registers a fresh host in s, with addresses.
