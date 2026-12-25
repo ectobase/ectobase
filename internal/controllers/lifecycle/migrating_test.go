@@ -275,8 +275,10 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		st = expectMigration(m, computev1alpha1.ReasonMigrating, "migrating live to epoch 2")
 		Expect(st.AttemptID).NotTo(BeEmpty())
 		src := &runtimev1alpha1.MachineInstance{}
-		Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
-		Expect(src.Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://web.e2", AttemptID: st.AttemptID}))
+		Eventually(func(g Gomega) { // the source gets the endpoint after the Machine says Migrating
+			g.Expect(k8sClient.Get(ctx, key("web.e1"), src)).To(Succeed())
+			g.Expect(src.Spec.Migration).To(Equal(&runtimev1alpha1.InstanceMigration{TargetEndpoint: "fake://web.e2", AttemptID: st.AttemptID}))
+		}).Should(Succeed())
 		Expect(src.ManagedFields).To(ContainElement(HaveField("Manager", lifecycle.MigrationFieldManager)))
 
 		By("reporting the source's migration Succeeded")
