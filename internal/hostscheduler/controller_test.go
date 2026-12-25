@@ -937,6 +937,46 @@ var _ = Describe("host scheduler", func() {
 		return meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionInterfacesReserved)
 	}
 
+	It("gives a returned host nothing new until it let go of the Machine that was recovered elsewhere, and leaves the others alone", func() {
+		h := newHost("returned", "4", "4Gi")
+		renew(h)
+		for _, name := range []string{"gone", "kept"} {
+			newGrant(newInstance(name, "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+			Eventually(hostOf).WithArguments(name).Should(Equal(h))
+		}
+		By("the host is lost, one Machine is recovered, and the host is back")
+		gone := &runtimev1alpha1.MachineInstance{}
+		Expect(pool.Get(ctx, key("gone"), gone)).To(Succeed())
+		patch := client.MergeFrom(gone.DeepCopy())
+		metav1.SetMetaDataAnnotation(&gone.ObjectMeta, testenv.AnnotationNotLetGo, "")
+		Expect(pool.Patch(ctx, gone, patch)).To(Succeed())
+		Expect(pool.Status().Apply(ctx, runtimeac.MachineInstance(gone.Name, ns.Name).WithUID(gone.UID).WithStatus(runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonHostLost).
+			WithMessage("").WithLastTransitionTime(metav1.Now()))), client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
+		Expect(pool.Delete(ctx, gone)).To(Succeed())
+		Expect(pool.Status().Apply(ctx, runtimeac.Host(h).WithStatus(runtimeac.HostStatus().WithConditions(metav1ac.Condition().
+			WithType(runtimev1alpha1.ConditionLost).WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonHostReturned).
+			WithMessage("").WithLastTransitionTime(metav1.Now()))), client.FieldOwner("test-hostwatch"), client.ForceOwnership)).To(Succeed())
+
+		newGrant(newInstance("new", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
+		appendNIC("kept", "eth1")
+		Eventually(hostScheduledReason).WithArguments("new").Should(Equal(runtimev1alpha1.ReasonNoFit))
+		Eventually(func(g Gomega) {
+			c := interfacesReserved(g, "kept")
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Message).To(ContainSubstring("still lets go of " + ns.Name + "/gone"))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(hostOf("new")).To(BeEmpty())
+			g.Expect(slotsOf(g, h, "kept")).To(HaveLen(1))
+			g.Expect(hostOf("kept")).To(Equal(h))
+		}).WithTimeout(time.Second).Should(Succeed())
+
+		letGo("gone")
+		Eventually(hostOf).WithArguments("new").Should(Equal(h))
+		Eventually(func(g Gomega) { g.Expect(slotsOf(g, h, "kept")).To(HaveLen(2)) }).WithTimeout(30 * time.Second).Should(Succeed())
+	})
+
 	It("reserves a NIC slot for an interface added to a bound instance before it labels its grant copy (§4.16 NIC delta)", func() {
 		h := newHost("a", "2", "2Gi")
 		renew(h)

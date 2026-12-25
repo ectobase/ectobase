@@ -314,7 +314,9 @@ func (r *Reconciler) unmark(ctx context.Context, lease *coordinationv1.Lease) er
 
 // withdrawRecovery takes back what was said of the recovery as host was lost, for each
 // copy bound to this incarnation: host is not Lost any more. A copy
-// whose generation is over is asked for by the computelet, with its own reason.
+// whose generation is over is asked for by the computelet, with its own reason. On one that
+// is being deleted it stays: its Machine was recovered, and the host takes nothing new
+// before it let go of it (hostscheduler, lettingGo).
 func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1.Host) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host.Name}); err != nil {
@@ -323,7 +325,7 @@ func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1
 	for i := range instances.Items {
 		inst := &instances.Items[i]
 		c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
-		if c == nil || c.Reason != runtimev1alpha1.ReasonHostLost && c.Reason != runtimev1alpha1.ReasonHostsLost || inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != host.UID {
+		if c == nil || c.Reason != runtimev1alpha1.ReasonHostLost && c.Reason != runtimev1alpha1.ReasonHostsLost || !inst.DeletionTimestamp.IsZero() || inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != host.UID {
 			continue
 		}
 		// The whole condition goes, also what the computelet still owns of a request

@@ -654,10 +654,13 @@ func LabelVolume(ctx context.Context, c client.Client, va *runtimev1alpha1.Volum
 	return c.Get(ctx, client.ObjectKeyFromObject(va), va)
 }
 
+// AnnotationNotLetGo on an instance has LetGoOfDeleted leave it: its host still has it.
+const AnnotationNotLetGo = "test.ectobase.dev/not-let-go"
+
 // LetGoOfDeleted stands in for the computelets of hosts that run none: until ctx
 // is done, it drops the finalizer the scheduler puts on with a binding from every
 // instance and volume grant copy being deleted. One that is not deleted stays
-// held.
+// held, and so does one with AnnotationNotLetGo.
 //
 // Never use it in a cell that has a computelet: it would hide one that does not
 // let go.
@@ -673,7 +676,7 @@ func LetGoOfDeleted(ctx context.Context, c client.Client) {
 			held = append(held, &vols.Items[i])
 		}
 		for _, obj := range held {
-			if !obj.GetDeletionTimestamp().IsZero() && binding.Holds(obj) {
+			if _, stays := obj.GetAnnotations()[AnnotationNotLetGo]; !stays && !obj.GetDeletionTimestamp().IsZero() && binding.Holds(obj) {
 				// A failure is tried again with the next list.
 				_ = applyutil.DropFinalizer(ctx, c, c, obj, runtimev1alpha1.FinalizerComputelet)
 			}

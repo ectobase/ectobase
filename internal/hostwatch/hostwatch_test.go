@@ -262,12 +262,15 @@ var _ = Describe("hostwatch", func() {
 		says(h, "x", "")
 		renew(h, 10*time.Second, 5)
 		uid := hostOf(Default, h).UID
-		mine := newCopy("mine", h, uid)
+		mine, elsewhere := newCopy("mine", h, uid), newCopy("elsewhere", h, uid)
 		Eventually(func(g Gomega) {
 			g.Expect(isLost(g, h)).To(BeTrue())
-			c, _ := recoveryOf(g, mine.Name)
-			g.Expect(c).To(HaveValue(HaveField("Reason", runtimev1alpha1.ReasonHostLost)))
+			for _, inst := range []*runtimev1alpha1.MachineInstance{mine, elsewhere} {
+				c, _ := recoveryOf(g, inst.Name)
+				g.Expect(c).To(HaveValue(HaveField("Reason", runtimev1alpha1.ReasonHostLost)))
+			}
 		}).Should(Succeed())
+		Expect(pool.Delete(ctx, elsewhere)).To(Succeed()) // held by the computelet's finalizer
 
 		stays := func(why string) {
 			GinkgoHelper()
@@ -290,6 +293,8 @@ var _ = Describe("hostwatch", func() {
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(isLost(g, h)).To(BeFalse())
+			c, _ := recoveryOf(g, elsewhere.Name)
+			g.Expect(c).To(HaveValue(HaveField("Reason", runtimev1alpha1.ReasonHostLost)), "the host takes nothing new before it let go of this one")
 		}).WithTimeout(2 * grace).Should(Succeed())
 	})
 

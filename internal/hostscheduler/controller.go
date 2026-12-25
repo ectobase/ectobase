@@ -301,8 +301,8 @@ const nicRetry = 10 * time.Second
 // read uncached, and the cell admits the write again (capacity on the
 // plugin, the grant owned, the plugin matching). It returns the grant
 // copies holding a slot now, and why the others hold none ("" if none is
-// missing): the plugin is full, the record would be over in any
-// dimension or full, or the cell refused. A record of another
+// missing): the host lets go of something first (lettingGo), the plugin is full, the
+// record would be over in any dimension or full, or the cell refused. A record of another
 // incarnation, or an entry not yet Bound, takes no slot here: confirm
 // and the sweep come first.
 func (r *Reconciler) growNICs(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host runtimev1alpha1.HostReference) (sets.Set[string], string, error) {
@@ -356,6 +356,15 @@ func (r *Reconciler) growNICs(ctx context.Context, inst *runtimev1alpha1.Machine
 			// The cache shows a slot missing: decide on the record as stored.
 			reader, uncached = r.reader(), true
 			continue
+		}
+		h := &runtimev1alpha1.Host{}
+		if err := r.reader().Get(ctx, client.ObjectKey{Name: host.Name}, h); err != nil {
+			return nil, "", client.IgnoreNotFound(err)
+		}
+		if why, err := lettingGo(ctx, r.reader(), h); err != nil {
+			return nil, "", err
+		} else if why != "" {
+			return held, fmt.Sprintf("no further interface on host %s yet: %s", host.Name, why), nil
 		}
 		for _, f := range missing {
 			e.Interfaces = slices.DeleteFunc(e.Interfaces, func(o runtimev1alpha1.AllocationInterface) bool { return o.Name == f.Name })
@@ -579,6 +588,9 @@ func (r *Reconciler) reserve(ctx context.Context, host string, entry runtimev1al
 		if ref == nil || unplaceable(h.UID, rec) != "" {
 			return nil, nil
 		}
+		if why, err := lettingGo(ctx, r.reader(), h); err != nil || why != "" {
+			return nil, err
+		}
 		i := slices.IndexFunc(rec.Spec.Entries, func(e runtimev1alpha1.AllocationEntry) bool {
 			return e.InstanceUID == entry.InstanceUID && e.Epoch == entry.Epoch
 		})
@@ -706,8 +718,8 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 }
 
 // candidates returns the cell's hosts in service (inServiceHosts: a Lease seen
-// renewed; one that is not Ready is marked, for ProviderFit to refuse) that
-// their allocation records, as the cache shows them, give room
+// renewed; one that is not Ready is marked, for ProviderFit to refuse) that have
+// nothing to let go of first (lettingGo) and that their allocation records, as the cache shows them, give room
 // (FromRecords), with each record's capacity and usage; the records by host
 // name; and why the others were left out. The cache only proposes: each
 // placement reads its host's record and Host again (place).
@@ -733,9 +745,12 @@ func (r *Reconciler) candidates(ctx context.Context, own ...types.UID) ([]HostIn
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-	inService := inServiceHosts(hosts.Items, leases.Items, nil, live)
+	inService, busy, err := withoutLettingGo(ctx, r.Client, inServiceHosts(hosts.Items, leases.Items, nil, live), hosts.Items)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	roomy, misfits := FromRecords(inService, records, own...)
-	return roomy, records, misfits, nil
+	return roomy, records, append(misfits, busy...), nil
 }
 
 // PluginUsageOf is, per host, the NIC slots its record holds per plugin:
