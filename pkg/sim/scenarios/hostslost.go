@@ -25,7 +25,7 @@ import (
 )
 
 var hostsLost = withLoss("hosts-lost",
-	"More than half of the hosts of a cell are cut off, some seconds apart. Nobody is recovered or cut off, not even on the first of them, whoever recovers it: central or the cell. Each Machine says why. Once half of the hosts work again, it goes on by itself: what is on the hosts that stay away is recovered, and the VMs of the others never stopped.",
+	"More than half of the hosts of a cell are cut off, some seconds apart. Nobody is recovered or cut off, not even on the first of them, whoever recovers it: central or the cell. Each Machine says why. Once half of the hosts work again, it goes on by itself: what is on the hosts that stay away is recovered, and the VMs of the others never stopped. Nobody takes the host that returned for lost any more: a VM that is rescheduled there moves as planned.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.manyLost(ctx)
 		if err != nil {
@@ -55,8 +55,46 @@ var hostsLost = withLoss("hosts-lost",
 				}
 			}
 		}
-		return nil
+		return w.takenForWorking(ctx, l, back)
 	}, FourHosts, Delegation)
+
+// takenForWorking waits until central has forgotten that the host h of l, which returned,
+// was lost, and reschedules the Machine there that central recovers: it moves as from any
+// host that works, and h and its other Machine are not touched.
+func (w *world) takenForWorking(ctx context.Context, l *lostHosts, h *sim.Host) error {
+	for _, m := range l.on[h.Name()] {
+		if err := w.recoveryIsOver(ctx, m); err != nil {
+			return fmt.Errorf("the host %s returned:\n%w", h.Name(), err)
+		}
+	}
+	m, other := l.on[h.Name()][0], l.on[h.Name()][1]
+	name := copyName(m.Name, 1)
+	if err := w.await(ctx, "central has no request to recover "+name+", and no order to end the generation of its host, which returned", func() error {
+		inst := &runtimev1alpha1.MachineInstance{}
+		if err := w.central.Get(ctx, w.key(name), inst); err != nil {
+			return err
+		}
+		if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil {
+			return errors.New(condition(inst.Status.Conditions, c.Type))
+		}
+		if g, ok := inst.Labels[runtimev1alpha1.LabelEndHostGeneration]; ok {
+			return fmt.Errorf("the end of generation %s is ordered", g)
+		}
+		return nil
+	}, w.inCentral("get machineinstance "+name+" -o yaml")); err != nil {
+		return err
+	}
+	if err := w.annotate(ctx, w.central, m, computev1alpha1.AnnotationReschedule, "after the return"); err != nil {
+		return err
+	}
+	if err := w.elsewhere(ctx, l.cell, h, m); err != nil {
+		return fmt.Errorf("an operator rescheduled the Machine %s, whose host returned:\n%w", m.Name, err)
+	}
+	if err := w.notCutOff(ctx, l.cell, m); err != nil {
+		return fmt.Errorf("an operator rescheduled the Machine %s, whose host returned:\n%w", m.Name, err)
+	}
+	return w.untouched(ctx, l.cell, h, other)
+}
 
 var hostsLostOrder = withLoss("hosts-lost-order",
 	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator reschedules one Machine of a host, first one that central recovers, then one that its cell does: the others of its host follow, without an order, and no other host is touched. Once the Hosts that do not come back are deleted, the rest is recovered too.",
