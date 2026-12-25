@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -654,6 +656,52 @@ func TestAnEndLetsTheGuestStop(t *testing.T) {
 		if off, going := x.Spec.Power == runtimev1alpha1.PowerOff, !x.DeletionTimestamp.IsZero(); off != tc.stops || going == tc.stops {
 			t.Errorf("%s: off %v, being deleted %v, want to stop first: %v", name, off, going, tc.stops)
 		}
+	}
+}
+
+// The end of a delegated Machine does not wait for the brake: its execution is being
+// deleted as soon as the assignment said what holds the epoch, and the brake is asked
+// again.
+func TestAnEndGoesOnWhileTheBrakeHolds(t *testing.T) {
+	a, x := assignment(6), execution(6)
+	a.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoked
+	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	r := reconciler(a, base(), x, executionGrant(6, "base"), host(true))
+	r.Brake = func(context.Context) (string, error) { return "3 of 4 hosts are lost", nil }
+	var res ctrl.Result
+	for range 5 {
+		a, res = pass(t, r)
+	}
+	if c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c == nil || c.Reason != runtimev1alpha1.ReasonHostsLost {
+		t.Errorf("LocalRecovery %+v, want HostsLost", c)
+	}
+	if err := r.Get(context.Background(), client.ObjectKeyFromObject(x), x); err != nil {
+		t.Fatal(err)
+	}
+	if x.DeletionTimestamp.IsZero() || a.Status.Execution.FenceReason != "" {
+		t.Errorf("the execution is being deleted: %v, frozen: %q, want the first and not the second", !x.DeletionTimestamp.IsZero(), a.Status.Execution.FenceReason)
+	}
+	if res.RequeueAfter != brakePoll {
+		t.Errorf("the next look after %v, want %v", res.RequeueAfter, brakePoll)
+	}
+}
+
+// A create that comes too late is read again first. Until then the entry it was for
+// stays on record: what it made is there, though this pass does not see it.
+func TestAnEndReadsAgainAfterARefusedWrite(t *testing.T) {
+	a, x := assignment(6), execution(6)
+	a.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoked
+	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	r := reconciler(a, base(), x, host(false))
+	if err := r.Delete(context.Background(), x); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+		return apierrors.NewAlreadyExists(schema.GroupResource{}, obj.GetName())
+	}})
+	a, res := pass(t, r)
+	if s := a.Status.Execution.Subjects; s == nil || len(s.Volumes) != 1 || res.RequeueAfter != again {
+		t.Errorf("subjects on record: %+v, the next look after %v, want the volume still there, and one after %v", s, res.RequeueAfter, again)
 	}
 }
 

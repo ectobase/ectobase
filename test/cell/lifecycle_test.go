@@ -1067,12 +1067,33 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 				Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
 				l.waitsForTheHost(ctx, m, old)
 				Expect(m.assignment(ctx).Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
+				Expect(m.executions(ctx)[0].DeletionTimestamp.IsZero()).To(BeFalse(), "its end waits for no brake")
 				goesOn(ctx, l, m)
 				gone(ctx, l, m)
 			},
 			Entry("more than half of the hosts are Lost, and come back: it lets go without any Fence", back),
 			Entry("more than half of the hosts are Lost, and the operator orders the recovery", recovered),
 		)
+
+		It("waits for a lost host that the network cannot cut off, and ends all else meanwhile", func(ctx SpecContext) {
+			l := newLab(ctx, cc, 3)
+			l.declares(ctx, runtimev1alpha1.ExclusionNotProvided, metav1.ConditionTrue)
+			m := l.deliver(ctx)
+			old := l.starts(ctx, m, 6)
+			l.lose(ctx, old)
+			m.revoke(ctx)
+			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
+			l.settle(ctx)
+			c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+			Expect(c).NotTo(BeNil())
+			Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostFencingUnavailable))
+			Expect(m.assignment(ctx).Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
+			Expect(m.executions(ctx)).To(HaveLen(1))
+			Expect(m.executions(ctx)[0].DeletionTimestamp.IsZero()).To(BeFalse())
+			Expect(m.fences(ctx)).To(BeEmpty())
+			old.away = false
+			gone(ctx, l, m)
+		})
 
 		It("cuts a lost host off, and lets go of what is over once that is back", func(ctx SpecContext) {
 			l := newLab(ctx, cc, 3)

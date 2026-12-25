@@ -544,9 +544,10 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 		return next, err
 	}
 	var err error
+	var poll time.Duration
 	if completes {
 		var next outcome
-		if next, err = r.complete(ctx, s, x); next != waits {
+		if next, poll, err = r.complete(ctx, s, x); next != waits {
 			return next, err
 		}
 	}
@@ -593,7 +594,7 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 		}
 	}
 	if len(left)+len(s.executions)+len(s.grants)+len(s.fences) > 0 || !controllerutil.ContainsFinalizer(s.asg, runtimev1alpha1.FinalizerDelegation) {
-		return waits, err
+		return outcome{after: poll}, err
 	}
 	return r.drop(ctx, s.asg.DeepCopy(), runtimev1alpha1.FinalizerDelegation)
 }
@@ -603,42 +604,46 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 // a recovery, brake included; and a recorded subject without a grant gets one, whose release
 // ends at the backend what a create under way may still begin. That is not
 // possible for a released epoch, or once the copy of the assignment's grant is
-// gone.
-func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (outcome, error) {
+// gone. poll is when to ask again what holds the lost host's epoch: the end does not
+// stop for that.
+func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (next outcome, poll time.Duration, err error) {
 	host := s.record().HostRef
 	if x != nil {
 		host = x.Spec.HostRef
 	}
 	gone, err := r.hostLost(ctx, host)
 	if err != nil {
-		return waits, err
+		return waits, 0, err
 	}
-	lost, after := gone && !s.lastEpoch(), time.Duration(0)
+	lost := gone && !s.lastEpoch()
 	if lost {
 		// With a brake the host may still come back and let go. The assignment says
 		// what it waits for, and the operator can have it cut off in central.
 		next, wait, err := r.lose(ctx, s, host)
 		if err != nil || wait == nil && next != waits {
-			return next, err
+			return next, 0, err
 		}
 		if wait != nil {
-			after = next.after
+			poll = next.after
 			if next, err := r.writeWhy(ctx, s, s.kept(), wait); err != nil || next != waits {
-				return next, err
+				return next, 0, err
 			}
 		}
 	}
 	if !lost && (s.record().EndHostGeneration || s.said() != nil) {
-		return r.write(ctx, s, s.kept(), nil)
+		next, err = r.write(ctx, s, s.kept(), nil)
+		return next, 0, err
 	}
 	if s.record().Release != nil || !slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil }) {
-		return outcome{after: after}, nil
+		return waits, poll, nil
 	}
 	if x == nil {
 		// Only to own the grant. No host takes it: its assignment ends.
-		return r.createExecution(ctx, s)
+		next, err = r.createExecution(ctx, s)
+		return next, poll, err
 	}
-	return r.createGrants(ctx, s, x)
+	next, err = r.createGrants(ctx, s, x)
+	return next, poll, err
 }
 
 // clear lets go of what is not of the recorded epoch: the executions before
