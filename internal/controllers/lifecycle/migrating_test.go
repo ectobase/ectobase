@@ -215,6 +215,47 @@ func targetOf(m *computev1alpha1.Machine, epoch int64) *runtimev1alpha1.MachineI
 }
 
 var _ = Describe("lifecycle controller: live migration", func() {
+	// The reason here is one that only holds a placement up: for want of room the attempt
+	// would be given up in the middle of this.
+	It("says why no host takes the target while it prepares, writes that once, and drops it once the target has a host", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		held := func(message string) reflection {
+			return reflection{conditions: []*metav1ac.ConditionApplyConfiguration{condition("web.e2", runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonAuthorityUnavailable).
+				WithStatus(metav1.ConditionFalse).WithMessage(message)}}
+		}
+		const word = "; no place for the target yet: AuthorityUnavailable: "
+		reflectOnto("web.e2", held("first"))
+		expectMigration(m, computev1alpha1.ReasonPreparing, word+"first")
+
+		By("passes that find nothing new")
+		shown := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), shown)).To(Succeed())
+		for i := range 5 {
+			target := targetOf(m, 2)
+			target.Annotations = map[string]string{"test/pass": strconv.Itoa(i)}
+			Expect(k8sClient.Update(ctx, target)).To(Succeed())
+			time.Sleep(100 * time.Millisecond)
+		}
+		now := &computev1alpha1.Machine{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), now)).To(Succeed())
+		Expect(now.ResourceVersion).To(Equal(shown.ResourceVersion), "nothing was written")
+
+		reflectOnto("web.e2", held("second"))
+		expectMigration(m, computev1alpha1.ReasonPreparing, word+"second")
+
+		By("the target getting its host")
+		reflectOnto("web.e2", reflection{host: host(2), state: runtimev1alpha1.InstanceStatePending})
+		Eventually(func(g Gomega) {
+			c, _ := migrationOf(g, m)
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonPreparing))
+			g.Expect(c.Message).To(Equal("preparing epoch 2 on a target host"))
+		}).Should(Succeed())
+		annotateMigrate(m, "", nil)
+	})
+
 	It("migrates live: expands the target, hands its endpoint to the source, switches over at the commit point, and succeeds once the target runs", func() {
 		m := newMachine("small")
 		source("web.e1")

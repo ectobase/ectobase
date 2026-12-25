@@ -53,6 +53,24 @@ func MigrationProgress(st *computev1alpha1.MachineMigrationStatus) metav1.Condit
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: string(st.Phase), Message: msg}
 }
 
+// MigrationWaiting is MigrationProgress of the attempt st, whose target is target (nil
+// while it is not there). While st prepares and no host takes the target, it says why,
+// in the scheduler's words, which it follows: it changes when they do.
+func MigrationWaiting(st *computev1alpha1.MachineMigrationStatus, target *runtimev1alpha1.MachineInstance) metav1.Condition {
+	c := MigrationProgress(st)
+	if target == nil || target.Status.Host != "" || st.Phase != computev1alpha1.MigrationPhasePreparing {
+		return c
+	}
+	why := meta.FindStatusCondition(target.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+	if why == nil {
+		why = meta.FindStatusCondition(target.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+	}
+	if why != nil && why.Status == metav1.ConditionFalse {
+		c.Message += fmt.Sprintf("; no place for the target yet: %s: %s", why.Reason, why.Message)
+	}
+	return c
+}
+
 // StoppingMessage says what the offline attempt st waits for before it releases
 // the epoch: the guest's own shutdown, which has no limit. Until then the
 // migration can be taken back.

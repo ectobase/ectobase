@@ -195,7 +195,7 @@ func (r *Reconciler) driveLive(ctx context.Context, m *computev1alpha1.Machine, 
 	// endpoint it was handed: a target whose report changes after the hand-off
 	// changes nothing the source was told. The source is handed the recorded
 	// endpoint again, idempotently, should the hand-off not have landed.
-	if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
+	if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationWaiting(st, target))); err != nil || !res.IsZero() {
 		return res, err
 	}
 	if st.HandedOff != "" {
@@ -371,7 +371,7 @@ func (r *Reconciler) stopForPlace(ctx context.Context, m *computev1alpha1.Machin
 	}
 	if st.Phase == computev1alpha1.MigrationPhasePreparing {
 		if !placed(target) && (needsPlace || a.TargetNoFit == "") {
-			if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
+			if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationWaiting(st, target))); err != nil || !res.IsZero() {
 				return false, res, err
 			}
 			return false, ctrl.Result{RequeueAfter: max(a.Deadline().Sub(a.Now), time.Second)}, nil

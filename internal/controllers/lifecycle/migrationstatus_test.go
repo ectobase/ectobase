@@ -50,6 +50,42 @@ func TestMigrationProgress(t *testing.T) {
 	}
 }
 
+// While an attempt prepares, its message says why no host takes the target, until one does.
+func TestMigrationWaiting(t *testing.T) {
+	st := &computev1alpha1.MachineMigrationStatus{TargetEpoch: 3, SourceEpoch: 2, Mode: offline, Phase: computev1alpha1.MigrationPhasePreparing}
+	target := func(host string, conditions ...metav1.Condition) *runtimev1alpha1.MachineInstance {
+		return &runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{Host: host, Conditions: conditions}}
+	}
+	says := func(kind string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
+		return metav1.Condition{Type: kind, Status: status, Reason: reason, Message: message}
+	}
+	const cell, host = runtimev1alpha1.ConditionScheduled, runtimev1alpha1.ConditionHostScheduled
+	placed := says(cell, metav1.ConditionTrue, runtimev1alpha1.ReasonScheduled, "placed on cell cell-b")
+	noFit := says(host, metav1.ConditionFalse, runtimev1alpha1.ReasonNoFit, "no host has room")
+	const plain = "preparing epoch 3 on a target host"
+	for name, tt := range map[string]struct {
+		target *runtimev1alpha1.MachineInstance
+		want   string
+	}{
+		"no target yet":         {nil, plain},
+		"nothing said yet":      {target(""), plain},
+		"in a cell, no more":    {target("", placed), plain},
+		"no cell":               {target("", says(cell, metav1.ConditionFalse, runtimev1alpha1.ReasonUnschedulable, "no cell fits")), plain + "; no place for the target yet: Unschedulable: no cell fits"},
+		"no room in the cell":   {target("", placed, noFit), plain + "; no place for the target yet: NoFit: no host has room"},
+		"a provider not ready":  {target("", placed, says(host, metav1.ConditionFalse, runtimev1alpha1.ReasonProviderIneligible, "provider VolumePool ceph-a: ProviderNotReady")), plain + "; no place for the target yet: ProviderIneligible: provider VolumePool ceph-a: ProviderNotReady"},
+		"it has its host":       {target("host-2", placed, says(host, metav1.ConditionTrue, runtimev1alpha1.ReasonHostScheduled, "bound to host host-2")), plain},
+		"its host, an old word": {target("host-2", placed, noFit), plain},
+	} {
+		if c := MigrationWaiting(st, tt.target); c.Message != tt.want || c.Reason != computev1alpha1.ReasonPreparing || c.Status != metav1.ConditionFalse {
+			t.Errorf("%s: %+v, want %q", name, c, tt.want)
+		}
+	}
+	st.Phase = computev1alpha1.MigrationPhaseMigrating
+	if c := MigrationWaiting(st, target("", noFit)); c != MigrationProgress(st) {
+		t.Errorf("no longer preparing: %+v", c)
+	}
+}
+
 func TestMigrationSucceeded(t *testing.T) {
 	if c := MigrationSucceeded(&computev1alpha1.MachineMigrationStatus{Mode: offline}, 3, ""); c.Status != metav1.ConditionTrue ||
 		c.Reason != computev1alpha1.ReasonSucceeded || !strings.HasPrefix(c.Message, "offline") {

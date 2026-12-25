@@ -1223,7 +1223,8 @@ When a term fails:
 - `Auto` moves the Machine Offline when its class allows Offline, with
   `offlineReason: live refused: <reasons>`, and is `Blocked` otherwise;
 - a live target that no host can receive reports
-  `HostScheduled=False`, naming each host and what it lacks, and the
+  `HostScheduled=False`, naming each host and what it lacks. The Machine's
+  `Migration` condition repeats it while the attempt prepares, and the
   attempt rolls back with that message; an explicit `Live` never turns
   into `Offline`.
 
