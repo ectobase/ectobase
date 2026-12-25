@@ -153,6 +153,8 @@ func (l loss) ordered(silences []sim.Silence) bool {
 // lease is what is known of one Lease.
 type lease struct {
 	heard time.Time
+	// lasts is how long the last renewal holds.
+	lasts time.Duration
 	lost  bool
 }
 
@@ -164,7 +166,8 @@ type losses struct {
 
 // watch follows the Leases in namespace until ctx ends. marker is the annotation of those
 // whose holder is lost, and prefix what a Lease's name has before the holder's. A loss
-// that the first look at a Lease shows is an earlier one.
+// that the first look at a Lease shows is an earlier one. Central empties the Lease of a
+// cell when it marks it, so what the Lease no longer says is as it was last seen.
 func (l *losses) watch(ctx context.Context, api client.WithWatch, namespace, marker, what, prefix string) {
 	leases := map[string]lease{}
 	for ; ctx.Err() == nil; time.Sleep(200 * time.Millisecond) {
@@ -175,22 +178,31 @@ func (l *losses) watch(ctx context.Context, api client.WithWatch, namespace, mar
 		}
 		for e := range events.ResultChan() {
 			o, ok := e.Object.(*coordinationv1.Lease)
-			if !ok || o.Spec.RenewTime == nil || o.Spec.LeaseDurationSeconds == nil {
+			if !ok {
 				continue
 			}
 			known, before := leases[o.Name]
 			now := time.Now()
 			lost := o.Annotations[marker] != ""
+			if !before && !lost && (o.Spec.RenewTime == nil || o.Spec.LeaseDurationSeconds == nil) {
+				continue // nobody has renewed it yet
+			}
+			if o.Spec.RenewTime != nil {
+				known.heard = later(known.heard, o.Spec.RenewTime.Time)
+			}
+			if o.Spec.LeaseDurationSeconds != nil {
+				known.lasts = time.Duration(*o.Spec.LeaseDurationSeconds) * time.Second
+			}
 			switch {
 			case lost && !known.lost && before:
 				l.mu.Lock()
-				l.seen = append(l.seen, loss{what: what, name: strings.TrimPrefix(o.Name, prefix), since: later(known.heard, o.Spec.RenewTime.Time), at: now,
-					lease: time.Duration(*o.Spec.LeaseDurationSeconds) * time.Second})
+				l.seen = append(l.seen, loss{what: what, name: strings.TrimPrefix(o.Name, prefix), since: known.heard, at: now, lease: known.lasts})
 				l.mu.Unlock()
 			case !lost && known.lost:
-				known.heard = now
+				known.heard = later(known.heard, now)
 			}
-			leases[o.Name] = lease{heard: later(known.heard, o.Spec.RenewTime.Time), lost: lost}
+			known.lost = lost
+			leases[o.Name] = known
 		}
 		events.Stop()
 	}

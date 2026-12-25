@@ -54,11 +54,14 @@ func (w *world) outlasts(ctx context.Context, who string, stall func(context.Con
 	if err := api.Get(ctx, key, l); err != nil {
 		return err
 	}
+	if l.Annotations[lost] != "" || l.Spec.RenewTime == nil {
+		return fmt.Errorf("the %s does not renew its Lease %s, or is lost already", who, key)
+	}
+	last := l.Spec.RenewTime.Time
 	if err := stall(ctx); err != nil {
 		return err
 	}
 	stalled := time.Now()
-	last := l.Spec.RenewTime.Time
 	var declared error
 	if err := w.await(ctx, "the "+who+", whose connections went silent, renews its Lease again", func() error {
 		if err := api.Get(ctx, key, l); err != nil {
@@ -67,6 +70,9 @@ func (w *world) outlasts(ctx context.Context, who string, stall func(context.Con
 		if l.Annotations[lost] != "" {
 			declared = fmt.Errorf("it was declared lost %.1f s after its last renewal", time.Since(last).Seconds())
 			return nil
+		}
+		if l.Spec.RenewTime == nil {
+			return errors.New("its Lease shows no renewal")
 		}
 		if !l.Spec.RenewTime.After(stalled) {
 			last = l.Spec.RenewTime.Time

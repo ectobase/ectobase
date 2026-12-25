@@ -13,6 +13,12 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -96,5 +102,88 @@ func TestWitness(t *testing.T) {
 	}
 	if err := round(f); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("a round that cannot write: %v", err)
+	}
+}
+
+// leaseAPI shows one Lease, and what is sent of it.
+type leaseAPI struct {
+	client.WithWatch
+	now    *coordinationv1.Lease
+	events watch.Interface
+}
+
+func (a leaseAPI) Get(_ context.Context, _ client.ObjectKey, o client.Object, _ ...client.GetOption) error {
+	a.now.DeepCopyInto(o.(*coordinationv1.Lease))
+	return nil
+}
+
+func (a leaseAPI) Watch(context.Context, client.ObjectList, ...client.ListOption) (watch.Interface, error) {
+	return a.events, nil
+}
+
+// cellLease is the Lease of the cell c, last renewed at renewed; none if that is zero.
+func cellLease(renewed time.Time, lost bool) *coordinationv1.Lease {
+	l := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "cell-c"}}
+	if !renewed.IsZero() {
+		l.Spec = coordinationv1.LeaseSpec{RenewTime: ptr.To(metav1.NewMicroTime(renewed)), LeaseDurationSeconds: ptr.To[int32](12)}
+	}
+	if lost {
+		l.Annotations = map[string]string{"lost": "id"}
+	}
+	return l
+}
+
+// TestWatch: central empties a cell's Lease when it marks it. The loss is seen then, and
+// it began with the last renewal before.
+func TestWatch(t *testing.T) {
+	began := time.Now()
+	last, back := began.Add(-time.Minute), began.Add(time.Hour)
+	for name, c := range map[string]struct {
+		shown []*coordinationv1.Lease
+		since []time.Time
+	}{
+		"marked and emptied":              {[]*coordinationv1.Lease{cellLease(last, false), cellLease(time.Time{}, true)}, []time.Time{last}},
+		"and back later":                  {[]*coordinationv1.Lease{cellLease(last, false), cellLease(time.Time{}, true), cellLease(back, true), cellLease(back, false)}, []time.Time{last}},
+		"marked with its last renewal":    {[]*coordinationv1.Lease{cellLease(last, false), cellLease(last, true)}, []time.Time{last}},
+		"lost before the scenario":        {[]*coordinationv1.Lease{cellLease(time.Time{}, true), cellLease(back, true)}, nil},
+		"not renewed yet":                 {[]*coordinationv1.Lease{cellLease(time.Time{}, false), cellLease(last, false)}, nil},
+		"lost, back, and lost once again": {[]*coordinationv1.Lease{cellLease(last, false), cellLease(time.Time{}, true), cellLease(back, false), cellLease(time.Time{}, true)}, []time.Time{last, back}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := watch.NewFake()
+			ctx, stop := context.WithCancel(t.Context())
+			l := &losses{}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				l.watch(ctx, leaseAPI{events: events}, "cells", "lost", "cell", "cell-")
+			}()
+			for _, o := range c.shown {
+				events.Modify(o)
+			}
+			stop()
+			events.Stop()
+			<-done
+			if len(l.seen) != len(c.since) {
+				t.Fatalf("it saw %d losses, want %d: %v", len(l.seen), len(c.since), l.seen)
+			}
+			for i, s := range l.seen {
+				if d := s.since.Sub(c.since[i]).Abs(); d > time.Millisecond || s.name != "c" || s.lease != 12*time.Second {
+					t.Errorf("loss %d is %v, with a Lease of %s; want it since %s, of 12 s", i, s, s.lease, c.since[i])
+				}
+			}
+		})
+	}
+}
+
+// TestOutlastsNeedsARenewal: nothing is learned from the silence of a cell that is lost.
+func TestOutlastsNeedsARenewal(t *testing.T) {
+	stall := func(context.Context) error {
+		t.Error("its connections were stalled")
+		return nil
+	}
+	err := (&world{}).outlasts(t.Context(), "cell c", stall, leaseAPI{now: cellLease(time.Time{}, true)}, client.ObjectKey{Name: "cell-c"}, "lost")
+	if err == nil || !strings.Contains(err.Error(), "lost already") {
+		t.Errorf("got %v", err)
 	}
 }
