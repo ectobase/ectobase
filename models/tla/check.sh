@@ -91,6 +91,7 @@ quick=(
   "CellLive CellLiveReachSecond NeverSecondTry"
   "CellLive CellLiveReachForward NeverRollsForward"
   "Handover Handover pass"
+  "Handover HandoverTargetHost pass"
   "Handover HandoverCentralAway pass"
   "Handover HandoverMany pass"
   "Handover HandoverReachMoved ReachMoved"
@@ -162,6 +163,7 @@ quick=(
   "SubjectRecord SubjectRecordFrozenEntry RecordEmpties"
 )
 full=(
+  "Handover HandoverTargetHostLarge pass"
   "CellLive CellLiveLarge pass"
   "MCMigration MigrationFixedPaused pass"
   "MCMigration MigrationFixedTwo pass"
@@ -281,6 +283,7 @@ mutations=(
   "Handover HandoverInterface SparesTheLiving giveUpUnrecorded"
   "Handover HandoverInterface SparesTheLiving giveUpOldRead"
   "Handover HandoverInterface SparesTheLiving fencePrepared"
+  "Handover HandoverTargetHost Ends targetNotCutOff"
   "Handover Handover Ends targetSaysNothing"
   "Handover Handover Ends outIsFinal"
   "Handover Handover NothingLeft notWithdrawn"
