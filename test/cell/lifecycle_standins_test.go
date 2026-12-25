@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -363,12 +364,34 @@ func (l *lab) elect(ctx context.Context) {
 			return testenv.DefaultCellConfiguration(), nil
 		}}
 	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, Brake: l.watch.Brake, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
+	// It holds every recovery until it saw the hosts renew once (hostwatch.Brake). The
+	// hostwatch's specs show that. Here it has seen them already.
+	_, err = l.watch.Brake(ctx)
+	Expect(err).NotTo(HaveOccurred())
+	l.renew(ctx)
+}
+
+// renew has the computelet of every host that is not away renew its Lease, if it has
+// one yet (testenv.Bind makes it): the brake counts those that do not.
+func (l *lab) renew(ctx context.Context) {
+	GinkgoHelper()
+	for _, h := range l.hosts {
+		lease := &coordinationv1.Lease{}
+		err := l.admin.Get(ctx, client.ObjectKey{Namespace: runtimev1alpha1.DefaultHostLeaseNamespace, Name: h.name}, lease)
+		if h.away || apierrors.IsNotFound(err) {
+			continue
+		}
+		Expect(err).NotTo(HaveOccurred())
+		lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		Expect(l.admin.Update(ctx, lease)).To(Succeed())
+	}
 }
 
 // round has everyone do one pass, and checks after each that no volume has two
 // holders.
 func (l *lab) round(ctx context.Context) {
 	GinkgoHelper()
+	l.renew(ctx)
 	for _, m := range l.machines {
 		if l.leader == nil || *l.dead {
 			l.elect(ctx)
