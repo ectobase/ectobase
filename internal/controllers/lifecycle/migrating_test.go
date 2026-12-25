@@ -454,6 +454,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 
+		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed()) // to be held
 		requestRecovery("web.e2")
 		Eventually(func(g Gomega) {
 			c, st := migrationOf(g, m)

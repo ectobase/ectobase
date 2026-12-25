@@ -110,11 +110,6 @@ var _ = Describe("a Lost cell", func() {
 		m = newMachineNamed("hostlost", "small")
 		cc = testenv.CreateCell(ctx, k8sClient, "hostlost-"+ns.Name, nil, hostRange())
 		place("hostlost.e1", cc)
-		// Without the broker's hold its grant may go before the Fence is made, and the epoch
-		// is over without one.
-		grant := &runtimev1alpha1.NetworkAttachment{}
-		Expect(k8sClient.Get(ctx, key("hostlost.e1.eth0"), grant)).To(Succeed())
-		holdAsBroker(grant)
 		testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-hl-"+ns.Name, time.Now().Add(time.Second))
 		asBroker("hostlost.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonHostLost).

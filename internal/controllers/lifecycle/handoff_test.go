@@ -61,8 +61,9 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		}
 	}
 	// rolledForward waits until m switched over to epoch 2, whose target is
-	// Active, and then, once it runs, Succeeded.
-	rolledForward := func(m *computev1alpha1.Machine) {
+	// Active, and then, once it runs, Succeeded. The source goes then, once its host let go of
+	// the grants held.
+	rolledForward := func(m *computev1alpha1.Machine, held ...string) {
 		Eventually(func(g Gomega) {
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 			target := &runtimev1alpha1.MachineInstance{}
@@ -77,6 +78,9 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 			g.Expect(c.Message).To(Equal("live: the Machine runs at epoch 2"))
 			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
 		}).Should(Succeed())
+		for _, grant := range held {
+			letGrantGo(grant)
+		}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
 	}
 
@@ -417,7 +421,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 				condition("web.e1", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
 			}
 		})
-		rolledForward(m)
+		rolledForward(m, "web.e1.eth0")
 		noFence(Default, "web.e1")
 	})
 

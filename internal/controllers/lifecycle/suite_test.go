@@ -11,6 +11,7 @@ package lifecycle_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -276,8 +277,15 @@ func networkCutsOffNoHost() {
 
 // asBroker applies status to the central instance name, as the broker
 // reflects its cell copy, under the broker's field manager. A copy that reports
-// a host is bound to it, and one with addresses of its host is in a cell.
+// a host is bound to it, and one with addresses of its host is in a cell. The interfaces of
+// one whose host is lost stay held (keepsGrants).
 func asBroker(name string, status *runtimeac.MachineInstanceStatusApplyConfiguration) {
+	if slices.ContainsFunc(status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool {
+		return *c.Type == runtimev1alpha1.ConditionRecoveryRequested &&
+			(*c.Reason == runtimev1alpha1.ReasonHostLost || *c.Reason == runtimev1alpha1.ReasonHostsLost)
+	}) {
+		keepsGrants(name)
+	}
 	if status.Host != nil && *status.Host != "" && status.HostRef == nil {
 		status.WithHostRef(runtimeac.HostReference().WithName(*status.Host).WithUID(types.UID("uid-" + *status.Host)).WithGeneration("x"))
 	}
@@ -313,9 +321,6 @@ func requestRecoveryFor(name, host, reason string, addrs ...string) {
 	if reason == runtimev1alpha1.ReasonTerminated {
 		msg = "the machine on host " + host + " terminated"
 	}
-	if reason == runtimev1alpha1.ReasonHostLost {
-		keepsGrants(name)
-	}
 	inst := &runtimev1alpha1.MachineInstance{}
 	Expect(k8sClient.Get(ctx, key(name), inst)).To(Succeed())
 	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host).WithHostAddresses(addrs...).WithConditions(metav1ac.Condition().
@@ -329,7 +334,6 @@ func requestRecoveryFor(name, host, reason string, addrs ...string) {
 // (hostwatch.Brake).
 func heldBack(name string) {
 	GinkgoHelper()
-	keepsGrants(name)
 	asBroker(name, runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
 		WithType(runtimev1alpha1.ConditionRecoveryRequested).WithStatus(metav1.ConditionFalse).WithReason(runtimev1alpha1.ReasonHostsLost).
 		WithMessage("host a is lost, and 3 of the cell's 4 hosts are lost").WithLastTransitionTime(metav1.Now())))
@@ -444,8 +448,9 @@ func holdGrant(name string) {
 	holdAsBroker(grant)
 }
 
-// keepsGrants has the broker hold the interfaces of the central instance name, whose host is
-// lost: it lets go of nothing, so only a Fence ends its closed epoch.
+// keepsGrants has the broker hold the interfaces that the central instance name has, whose
+// host is lost: it lets go of nothing, so only a Fence ends its closed epoch. Held by nobody,
+// they could go before central looks again, and the epoch would be over without a Fence.
 func keepsGrants(name string) {
 	GinkgoHelper()
 	grants := &runtimev1alpha1.NetworkAttachmentList{}
