@@ -341,6 +341,7 @@ func TestAssignment(t *testing.T) {
 		{"no execution any more", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil }, false},
 		{"LocalEpochsAvailable", assignment, cond(runtimev1alpha1.ConditionLocalEpochsAvailable), true},
 		{"LocalRecovery", assignment, cond(runtimev1alpha1.ConditionLocalRecovery), true},
+		{"VolumesAuthorized", assignment, cond(runtimev1alpha1.ConditionVolumesAuthorized), true},
 		{"Ready", assignment, func(i *runtimeapi.MachineInstance) { i.Status.Conditions[1].Status = metav1.ConditionTrue }, true},
 		{"another condition", assignment, cond(runtimev1alpha1.ConditionLost), false},
 		{"a recovery the cell does itself", assignment, cond(runtimev1alpha1.ConditionRecoveryRequested), false},

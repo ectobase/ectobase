@@ -522,6 +522,31 @@ var _ = Describe("a delegated Machine", func() {
 		}).Should(Succeed())
 	})
 
+	It("shows a volume that is refused in its cell, and that it no longer is", func() {
+		newVolume("web-root", pool)
+		m := machine()
+		a := active()
+		says := func(conditions ...*metav1ac.ConditionApplyConfiguration) {
+			Expect(k8sClient.Status().Apply(ctx, runtimeac.MachineInstance(a.Name, a.Namespace).WithUID(a.UID).
+				WithStatus(runtimeac.MachineInstanceStatus().WithConditions(conditions...)),
+				client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+		}
+		says(metav1ac.Condition().WithType(runtimev1alpha1.ConditionVolumesAuthorized).WithStatus(metav1.ConditionFalse).
+			WithReason(runtimev1alpha1.ReasonIntegrityIncident).WithMessage("volume root: incident i-1").WithLastTransitionTime(metav1.Now()))
+		Eventually(func(g Gomega) {
+			c := condition(g, m, computev1alpha1.ConditionVolumesAuthorized)
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonIntegrityIncident))
+			g.Expect(c.Message).To(Equal("volume root: incident i-1"))
+		}).Should(Succeed())
+		says()
+		Eventually(func(g Gomega) {
+			got := &computev1alpha1.Machine{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionVolumesAuthorized)).To(BeNil())
+		}).Should(Succeed())
+	})
+
 	Describe("the record", func() {
 		records := func() instance.Records {
 			return instance.Records{Client: k8sClient, Reader: k8sClient, Owner: client.FieldOwner(instance.FieldManager)}

@@ -685,6 +685,44 @@ func TestAnEndSaysThatTheGuestIsToStop(t *testing.T) {
 	}
 }
 
+// A volume that is refused is said on the assignment, also of a guest that runs on, and
+// only for as long as the provider refuses it.
+func TestARefusedVolumeIsSaid(t *testing.T) {
+	a, x, g := assignment(6), execution(6), executionGrant(6, "base")
+	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	x.Status.State = runtimev1alpha1.InstanceStateRunning
+	g.Spec.Volume = "disk"
+	r := reconciler(a, base(), x, g, host(false))
+	says := func(status metav1.ConditionStatus, reason string) *metav1.Condition {
+		t.Helper()
+		if err := r.Get(t.Context(), client.ObjectKeyFromObject(g), g); err != nil {
+			t.Fatal(err)
+		}
+		meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionAuthorized, Status: status, Reason: reason, Message: "incident i-1 is open"})
+		if err := r.Status().Update(t.Context(), g); err != nil {
+			t.Fatal(err)
+		}
+		var a *runtimev1alpha1.MachineInstance
+		for range 3 {
+			a, _ = pass(t, r)
+		}
+		if a.Status.Execution.Epoch != 6 || a.Status.Execution.FenceReason != "" || a.Status.Execution.Release != nil {
+			t.Fatalf("record %+v, want epoch 6 to run on", a.Status.Execution)
+		}
+		return meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionVolumesAuthorized)
+	}
+	c := says(metav1.ConditionFalse, runtimev1alpha1.ReasonIntegrityIncident)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonIntegrityIncident || c.Message != "volume disk: incident i-1 is open" {
+		t.Errorf("VolumesAuthorized %+v, want the refusal with its volume", c)
+	}
+	if c := says(metav1.ConditionFalse, runtimev1alpha1.ReasonReleaseRequired); c == nil || !strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=5") {
+		t.Errorf("VolumesAuthorized %+v, want the annotation with the epoch of the assignment", c)
+	}
+	if c := says(metav1.ConditionTrue, runtimev1alpha1.ReasonAuthorized); c != nil {
+		t.Errorf("VolumesAuthorized %+v once it is authorized, want none", c)
+	}
+}
+
 // The end of a delegated Machine does not wait for the brake: its execution is being
 // deleted as soon as the assignment said what holds the epoch, and the brake is asked
 // again.

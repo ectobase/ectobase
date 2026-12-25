@@ -796,7 +796,8 @@ no longer names it, the record has no entry of it and no execution's grant
 refers to it. Central's grant, and with it the claim at the backend, is held
 as long (`runtime.ectobase.dev/broker`). In central the assignment shows the
 current execution: its epoch and host, its state, and the conditions
-`LocalEpochsAvailable` and `LocalRecovery`.
+`LocalEpochsAvailable` and `LocalRecovery`. While a provider refuses that execution's
+host a volume, it shows `VolumesAuthorized=False` as well, and so does the Machine.
 
 All Leases are in the cell's `ectobase-election`, which is the only
 namespace the cell admits them in: each binary refuses another
@@ -1478,7 +1479,7 @@ A refused call is reported on the instance as `Ready=False`:
 | `AllocationQuarantined` | the record has an inventory quarantine, or `restorePending` | wait for the host's inventory to clear it, or resolve what it reports ([Operating a cell](operations.md)) |
 | `Overcommitted` | the record is over its capacity; nothing new starts on it | free capacity, or wait for the scheduler to move instances away |
 | `AuthorityUnavailable` | the cell holds no valid execution authority: expired, never granted, or revoked by central's loss of the cell | wait for the broker to synchronize with central; after a loss, readmit the cell ([Execution authority and a cell's loss](#execution-authority-and-a-cells-loss)) |
-| `WaitingForAuthorization` | the volume provider has not authorized this host for a volume of the copy | usually transient, right after the bind; if it stays, the message, which the Machine's `InstanceReady` repeats, says why ([A volume that is not authorized](operations.md#a-volume-that-is-not-authorized)) |
+| `WaitingForAuthorization` | the volume provider has not authorized this host for a volume of the copy | usually transient, right after the bind; if it stays, the message says why, as do the Machine's `VolumesAuthorized` and `InstanceReady` ([A volume that is not authorized](operations.md#a-volume-that-is-not-authorized)) |
 
 An `Overcommitted` record, or an allocation quarantine whose entry
 matches, still lets a committed live migration complete its promotion on

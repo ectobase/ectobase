@@ -189,7 +189,7 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 		}
 	}
 	volumesReady, networkReady := p.conditions()
-	res, err := r.applyStatus(ctx, projectStatus(m, a, &volumesReady, networkReady, nil, metav1.Now(), ready, localEpochs(a)))
+	res, err := r.applyStatus(ctx, projectStatus(m, a, &volumesReady, networkReady, refusedVolumes(a), metav1.Now(), ready, localEpochs(a)))
 	if len(p.refused) > 0 || p.noClass != nil {
 		res = sooner(res, ineligibleRetry)
 	}
@@ -263,7 +263,7 @@ func (r *Reconciler) delegationEnding(ctx context.Context, m *computev1alpha1.Ma
 			Reason: computev1alpha1.ReasonDelegationRevoking, Message: revokingMessage(a)}
 	}
 	network := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionNetworkReady).DeepCopy()
-	res, err := r.applyStatus(ctx, projectStatus(m, a, nil, network, nil, metav1.Now(), ready, localEpochs(a)))
+	res, err := r.applyStatus(ctx, projectStatus(m, a, nil, network, refusedVolumes(a), metav1.Now(), ready, localEpochs(a)))
 	if refused {
 		res = sooner(res, ineligibleRetry)
 	}
@@ -286,11 +286,22 @@ func revokingMessage(a *runtimev1alpha1.MachineInstance) string {
 // localEpochs is the assignment's LocalEpochsAvailable for its Machine, nil
 // while the cell reported none.
 func localEpochs(a *runtimev1alpha1.MachineInstance) *metav1.Condition {
-	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalEpochsAvailable)
+	return passedOn(a, runtimev1alpha1.ConditionLocalEpochsAvailable, computev1alpha1.ConditionLocalEpochsAvailable)
+}
+
+// refusedVolumes is the assignment's VolumesAuthorized for its Machine, nil while
+// no volume of the epoch that its cell runs is refused.
+func refusedVolumes(a *runtimev1alpha1.MachineInstance) *metav1.Condition {
+	return passedOn(a, runtimev1alpha1.ConditionVolumesAuthorized, computev1alpha1.ConditionVolumesAuthorized)
+}
+
+// passedOn is a's condition of the type from as one of the type to, nil without it.
+func passedOn(a *runtimev1alpha1.MachineInstance, from, to string) *metav1.Condition {
+	c := meta.FindStatusCondition(a.Status.Conditions, from)
 	if c == nil {
 		return nil
 	}
-	return &metav1.Condition{Type: computev1alpha1.ConditionLocalEpochsAvailable, Status: c.Status, Reason: c.Reason, Message: c.Message}
+	return &metav1.Condition{Type: to, Status: c.Status, Reason: c.Reason, Message: c.Message}
 }
 
 func (r *Reconciler) records() Records {

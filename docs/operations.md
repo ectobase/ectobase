@@ -360,9 +360,9 @@ CAs. Look at:
 ## A volume that is not authorized
 
 A bound instance that stays `Ready=False/WaitingForAuthorization` waits for
-its volume provider to authorize the host. The Machine's `InstanceReady=False` has
-the same reason, and its message names the volume and gives the reason and the message
-of the `Authorized` condition of the grant in the cell. Core repeats the call, so most
+its volume provider to authorize the host. The Machine's `VolumesAuthorized=False` names
+the volume, and its reason is that of the `Authorized` condition of the grant in its cell.
+`InstanceReady=False` says the same in its message. Core repeats the call, so most
 causes clear on their own:
 
 | Reason | What to do |

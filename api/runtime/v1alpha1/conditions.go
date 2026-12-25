@@ -366,6 +366,13 @@ const (
 	ReasonLocalEpochsUsedUp = "LocalEpochsUsedUp"
 )
 
+// ConditionVolumesAuthorized reports, on an assignment and while it is False, that the
+// provider of a volume of the epoch that runs refuses its host; it is absent otherwise.
+// Reason and message are those of the Machine's condition of that name, which shows it:
+// the grants of that epoch are the cell's, and central has none of them. The cell's
+// controller manager writes it and the broker reflects it. Nothing is decided by it.
+const ConditionVolumesAuthorized = "VolumesAuthorized"
+
 // ConditionLocalRecovery says, on an assignment, why its cell has not moved
 // the Machine yet although something asks for it. It is absent while there is
 // nothing to say, and goes once the next execution exists. While the assignment ends,

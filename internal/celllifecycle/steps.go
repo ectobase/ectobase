@@ -328,6 +328,11 @@ func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.
 	} else if s.said() != nil || s.record() == nil || s.record().Epoch != e.Epoch { // else it stays (see lost)
 		meta.RemoveStatusCondition(&asg.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 	}
+	if refused := s.unauthorized(e); refused != nil {
+		meta.SetStatusCondition(&asg.Status.Conditions, *refused)
+	} else {
+		meta.RemoveStatusCondition(&asg.Status.Conditions, runtimev1alpha1.ConditionVolumesAuthorized)
+	}
 	if why != nil && why.Reason == runtimev1alpha1.ReasonNoPlaceInCell {
 		// Central is asked for a place in another cell, for as long as that holds.
 		meta.SetStatusCondition(&asg.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionMigrationRequested,
@@ -342,6 +347,22 @@ func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.
 		ctrl.LoggerFrom(ctx).Info("a recovery waits", "reason", why.Reason, "message", why.Message)
 	}
 	return done(r.Status().Update(ctx, asg), "writing the record")
+}
+
+// unauthorized is VolumesAuthorized=False while a provider refuses the host of e's epoch a
+// volume, else nil. The guest may run all the same: a refusal takes nothing from it.
+func (s *state) unauthorized(e *runtimev1alpha1.InstanceExecution) *metav1.Condition {
+	var vols []runtimev1alpha1.VolumeAttachment
+	for _, en := range entries(e) {
+		if g := s.grantOf(en); g != nil && en.volume != "" {
+			vols = append(vols, *g.Object.(*runtimev1alpha1.VolumeAttachment))
+		}
+	}
+	c := instance.VolumesAuthorized(vols, s.asg.Spec.Epoch)
+	if c != nil {
+		c.Type = runtimev1alpha1.ConditionVolumesAuthorized
+	}
+	return c
 }
 
 // said is why a recovery waits, as it was last written; nil: nothing.

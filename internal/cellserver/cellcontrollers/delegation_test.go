@@ -271,6 +271,9 @@ func TestManagerDelegation(t *testing.T) {
 		{"the end of its range", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
 			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionLocalEpochsAvailable, metav1.ConditionFalse, "Exhausted"))
 		}), asg), true},
+		{"that a volume of it is refused", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
+			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionVolumesAuthorized, metav1.ConditionFalse, runtimev1alpha1.ReasonIntegrityIncident))
+		}), asg), true},
 		{"another condition of it", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
 			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionRecoveryRequested, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost))
 		}), asg), false},
