@@ -453,6 +453,9 @@ func (f *VolumeRuntime) unpublish(req *volumeruntimev1alpha1.UnpublishRequest) (
 	if err != nil {
 		return nil, err
 	}
+	if f.wanting[req.GetAttachmentId()] && f.saidGone(req.GetAttachmentId(), req.GetStatements()) {
+		delete(f.wanting, req.GetAttachmentId()) // no client is left that an address would have to cut off
+	}
 	if err := f.excludeFenced(volumeID, gone...); err != nil {
 		return nil, err
 	}

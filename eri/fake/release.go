@@ -181,6 +181,18 @@ func (f *VolumeRuntime) letGo(id string, signed []*corev1alpha1.SignedStatement,
 	return outcome, false, nil
 }
 
+// saidGone reports whether the host of attachment id says that it let go of it, with
+// every write in the volume. Then a Fence that waits for the address of that host has
+// nobody left to cut off: it may be of another lost host, that of a migration's target.
+func (f *VolumeRuntime) saidGone(id string, signed []*corev1alpha1.SignedStatement) bool {
+	b := f.binding(id)
+	if b == nil || f.roots == nil {
+		return false
+	}
+	_, err := statement.Judge(signed, f.roots(b.cell), time.Now(), b.holder)
+	return err == nil
+}
+
 // unsure judges a statement about b that says UNSURE for a reason, where refusal
 // is the answer of a backend that takes none. The attachment is forgotten after it, so
 // it is blocked first. Its clients stay on record: the block is on them.

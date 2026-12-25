@@ -554,3 +554,36 @@ func TestReleaseLateStatement(t *testing.T) {
 		w.moved(source, target)
 	})
 }
+
+// TestReleaseBesideALostTarget: the host of a migration's target is lost once its guest
+// has arrived. The Fence for it covers the source too, whose host is alive, and nobody
+// names that one's address. The source's own word ends it, and with that the Fence.
+func TestReleaseBesideALostTarget(t *testing.T) {
+	onBothBackends(t, func(t *testing.T, w *releaseWorld, needs bool) {
+		if !needs {
+			t.Skip("the backend has no word of the source's host")
+		}
+		source, target := w.migrating("vol")
+		fence := func() error {
+			_, err := w.runtime.Fence(w.t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "vol", UpToEpoch: target.epoch, Reason: "HostLost",
+				HostAddresses: []string{"192.0.2.9"}, HostExclusionRequired: true})
+			return err
+		}
+		if err := fence(); eristatus.Reason(err) != eristatus.ReasonHostAddressesRequired {
+			t.Fatalf("Fence = %v, want %s: the source may still write", err, eristatus.ReasonHostAddressesRequired)
+		}
+		if err := w.unpublish(source, nil); status.Code(err) != codes.Unavailable {
+			t.Fatalf("Unpublish without the host's word = %v, want Unavailable", err)
+		}
+		if !w.writes(source) {
+			t.Fatal("the source is cut off: the test shows nothing")
+		}
+		signed := w.letsGo(source)
+		w.must("Unpublish of the source with its host's word", func() error { return w.unpublish(source, signed) })
+		w.must("the Fence, repeated", fence)
+		next := w.attach("vol", "c", target.epoch+1, modeActive)
+		if !w.writes(next) || w.writes(source) || w.writes(target) {
+			t.Error("not only the next holder can write")
+		}
+	})
+}
