@@ -120,7 +120,7 @@ func (w *world) enter(ctx context.Context, k phase, name string) (*computev1alph
 	}
 	m := w.machine(name, w.cells, withVolume(name))
 	if k.begins == nil {
-		return m, w.central.Create(ctx, m)
+		return m, w.add(ctx, m)
 	}
 	return m, w.create(ctx, m)
 }

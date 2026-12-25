@@ -60,7 +60,7 @@ var placement = scenario("placement",
 		for _, c := range w.cells {
 			for i := range c.Hosts() {
 				m := w.machine(fmt.Sprintf("%s-%d", c.Name(), i), []*cell{c}, ofClass(big))
-				if err := w.central.Create(ctx, m); err != nil {
+				if err := w.add(ctx, m); err != nil {
 					return err
 				}
 				machines = append(machines, m)
@@ -87,7 +87,7 @@ var placement = scenario("placement",
 		}
 
 		late := w.machine("late", []*cell{first}, ofClass(big))
-		if err := w.central.Create(ctx, late); err != nil {
+		if err := w.add(ctx, late); err != nil {
 			return err
 		}
 		if err := w.unplaced(ctx, late); err != nil {
@@ -109,7 +109,7 @@ var placement = scenario("placement",
 			return err
 		}
 		never := w.machine("never", w.cells, ofClass(huge))
-		if err := w.central.Create(ctx, never); err != nil {
+		if err := w.add(ctx, never); err != nil {
 			return err
 		}
 		return w.unplaced(ctx, never)
@@ -191,7 +191,7 @@ var lifecycle = scenario("lifecycle",
 
 		// Another Machine gets the volume, at the volume's next epoch.
 		second := w.machine("second", w.cells, withVolume("disk"))
-		if err := w.central.Create(ctx, second); err != nil {
+		if err := w.add(ctx, second); err != nil {
 			return err
 		}
 		if err := w.await(ctx, "the Machine second waits, because the first has the Volume (VolumesReady is VolumeInUse)", func() error {
@@ -268,7 +268,7 @@ var providerIndependence = scenario("provider-independence",
 			return err
 		}
 
-		if err := w.central.Create(ctx, needs); err != nil {
+		if err := w.add(ctx, needs); err != nil {
 			return err
 		}
 		waits := []string{computev1alpha1.ReasonNoProvider, computev1alpha1.ReasonProviderUnavailable, runtimev1alpha1.ReasonProviderIneligible}
@@ -309,19 +309,9 @@ var providerIndependence = scenario("provider-independence",
 		return nil
 	}, SimulatedProvider)
 
-// alwaysRecovers is a class whose Machines central recovers, whatever the environment's
-// own class delegates.
-func (w *world) alwaysRecovers(ctx context.Context) (string, error) {
-	return w.class(ctx, "recovers", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: resource.MustParse("1Gi")})
-}
-
 var hostLoss = withLoss("host-loss",
-	"After the loss of a host, a Machine's old epoch is fenced before it runs on another host with its volume; the host returns, and what was left on it is removed.",
+	"After the loss of a host, its cell fences a Machine's old epoch before the Machine runs on another host with its volume; the host returns, and what was left on it is removed. Central gives the Machine no new epoch.",
 	func(ctx context.Context, w *world) error {
-		class, err := w.alwaysRecovers(ctx)
-		if err != nil {
-			return err
-		}
 		if err := w.volume(ctx, "disk"); err != nil {
 			return err
 		}
@@ -329,7 +319,7 @@ var hostLoss = withLoss("host-loss",
 		if err != nil {
 			return err
 		}
-		m := w.machine("stateful", w.cells[:1], withVolume("disk"), ofClass(class))
+		m := w.machine("stateful", w.cells[:1], withVolume("disk"))
 		if err := w.create(ctx, m); err != nil {
 			return err
 		}
@@ -337,6 +327,7 @@ var hostLoss = withLoss("host-loss",
 		if err != nil {
 			return err
 		}
+		loss := w.hostLost(c, m)
 		w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, c, lost) })
 
 		// The host is lost at the moment when it has a reservation for
@@ -345,7 +336,7 @@ var hostLoss = withLoss("host-loss",
 		var elsewhere []*computev1alpha1.Machine
 		var reserved *computev1alpha1.Machine
 		for i := range 4 * len(c.Hosts()) {
-			reserved = w.machine(fmt.Sprintf("reserved-%d", i), w.cells[:1], ofClass(class))
+			reserved = w.machine(fmt.Sprintf("reserved-%d", i), w.cells[:1])
 			wait, err := w.on(ctx, c.api, &runtimev1alpha1.HostAllocationList{}, "a host of "+c.Name()+" has a reservation for the Machine "+reserved.Name,
 				func(o client.Object) bool { return w.entry(o, reserved.Name) != nil },
 				func(o client.Object) error {
@@ -357,7 +348,7 @@ var hostLoss = withLoss("host-loss",
 			if err != nil {
 				return err
 			}
-			if err := w.central.Create(ctx, reserved); err != nil {
+			if err := w.add(ctx, reserved); err != nil {
 				return err
 			}
 			if err := wait(); err != nil {
@@ -380,10 +371,10 @@ var hostLoss = withLoss("host-loss",
 			return err
 		}
 
-		if err := w.recovered(ctx, m, "disk", runtimev1alpha1.FenceReasonHostLost); err != nil {
+		if err := w.recovered(ctx, m, "disk", loss); err != nil {
 			return fmt.Errorf("after the loss of the host %s:\n%w", lost.Name(), err)
 		}
-		if err := w.fencedFirst(ctx, order, m.Name); err != nil {
+		if err := w.fencedFirst(ctx, order, loss); err != nil {
 			return err
 		}
 		// This one may never have been bound to the lost host: then it
@@ -411,28 +402,23 @@ var hostLoss = withLoss("host-loss",
 			func(i *runtimev1alpha1.HostInventory) bool { return i.Machines == 0 && len(i.ForeignAttachments) == 0 }); err != nil {
 			return err
 		}
-		if err := w.await(ctx, "the grants of the lost epoch are gone", func() error {
-			return errors.Join(
-				isGone(ctx, w.central, w.key(m.Name+".e1."+volumeName), &runtimev1alpha1.VolumeAttachment{}),
-				isGone(ctx, w.central, w.key(m.Name+".e1."+interfaceName), &runtimev1alpha1.NetworkAttachment{}),
-				isGone(ctx, w.central, w.key(m.Name+".e1"), &runtimev1alpha1.MachineInstance{}))
-		}, w.inCentral("get machineinstances,volumeattachments,networkattachments -o yaml")); err != nil {
-			return err
+		if err := w.nothingOf(ctx, w.run(m, 1), c); err != nil {
+			return fmt.Errorf("the lost epoch of %s is over:\n%w", m.Name, err)
 		}
-		return w.runs(ctx, m, 2)
+		return w.runsAt(ctx, m, 2)
 	}, TwoHosts)
 
 var centralDisconnection = withLoss("central-disconnection",
-	"Central stops as soon as it began to recover a Machine. VMs run on, the cell's authority runs out and it starts nothing, also not on a host that rebooted; once central is back, the VM of that host starts afresh at a new epoch, and the recovery goes on.",
+	"Central is away, and nothing waits for it. A cell recovers the VM of a lost host by itself. Its authority of central runs out, which ends nothing. A host reboots, and the cell starts its VMs afresh there, each at a new epoch. Once central is back, it shows what the cell did and gives no Machine a new epoch, and the cell takes new Machines.",
 	func(ctx context.Context, w *world) error {
-		class, err := w.alwaysRecovers(ctx)
-		if err != nil {
-			return err
-		}
 		if err := w.volume(ctx, "disk"); err != nil {
 			return err
 		}
-		m := w.machine("recovers", w.cells[:1], withVolume("disk"), ofClass(class))
+		order, err := w.record(ctx)
+		if err != nil {
+			return err
+		}
+		m := w.machine("recovers", w.cells[:1], withVolume("disk"))
 		if err := w.create(ctx, m); err != nil {
 			return err
 		}
@@ -440,6 +426,7 @@ var centralDisconnection = withLoss("central-disconnection",
 		if err != nil {
 			return err
 		}
+		loss := w.hostLost(c, m)
 		w.atTheEnd(func(ctx context.Context) error { return w.returnHost(ctx, c, lost) })
 		w.atTheEnd(w.env.Central().Start)
 
@@ -451,7 +438,7 @@ var centralDisconnection = withLoss("central-disconnection",
 			if i == 4*len(c.Hosts()) {
 				return w.unexpected("the cell "+c.Name()+" uses another host than "+lost.Name(), fmt.Errorf("it placed %d Machines there", i+1), 0)
 			}
-			steady = w.machine(fmt.Sprintf("steady-%d", i), []*cell{c}, ofClass(class))
+			steady = w.machine(fmt.Sprintf("steady-%d", i), []*cell{c})
 			if err := w.create(ctx, steady); err != nil {
 				return err
 			}
@@ -462,106 +449,98 @@ var centralDisconnection = withLoss("central-disconnection",
 				onLost = append(onLost, steady)
 			}
 		}
-		// They would need room on the one host that is left.
+		// They would need room on the hosts that are left.
 		if err := w.remove(ctx, onLost...); err != nil {
 			return err
 		}
-		first := copyName(steady.Name, 1)
+		runsOn, err := w.watchRunning(ctx, c, w.run(steady, 1))
+		if err != nil {
+			return err
+		}
 
 		// One outage for all of it: after two, those who watch central wait
 		// up to two minutes before they look again (see patience).
-		fence := copyName(m.Name, 1)
-		wait, err := w.on(ctx, w.central, &runtimev1alpha1.FenceList{}, "central fences the lost epoch of the Machine "+m.Name,
-			func(o client.Object) bool { return o.GetNamespace() == w.ns && o.GetName() == fence },
-			func(client.Object) error { return w.env.Central().Stop(ctx) })
-		if err != nil {
+		if err := w.env.Central().Stop(ctx); err != nil {
 			return err
 		}
 		if err := lost.Kill(ctx); err != nil {
 			return err
 		}
-		if err := wait(); err != nil {
+		if err := w.copyIn(ctx, c, w.run(m, 2), "is Running, though central is away", running); err != nil {
+			return fmt.Errorf("the host %s is lost:\n%w", lost.Name(), err)
+		}
+		if err := w.fencedFirst(ctx, order, loss); err != nil {
 			return err
 		}
-		if err := w.authority(ctx, c, "without central, the authority of "+c.Name()+" to start Machines runs out", func(a *runtimev1alpha1.CellAuthority) bool {
+		if err := w.authority(ctx, c, "without central, the authority of "+c.Name()+" for what central runs is over", func(a *runtimev1alpha1.CellAuthority) bool {
 			return a.ValidUntil != nil && !a.ValidUntil.After(time.Now())
 		}); err != nil {
 			return err
 		}
-		if err := w.inventory(ctx, c, h.Name(), "without central and without authority, the VM on "+h.Name()+" runs on", time.Now(),
-			func(i *runtimev1alpha1.HostInventory) bool { return i.Machines == 1 }); err != nil {
-			return err
-		}
-		if err := w.copyIn(ctx, c, first, "is Running", running); err != nil {
+		if err := errors.Join(runsOn(), w.copyIn(ctx, c, w.run(steady, 1), "is Running", running)); err != nil {
 			return err
 		}
 
-		// The host loses its VM. That one is over and never starts again: a host has a
+		// The host loses its VMs. Those runs are over and never start again: a host has a
 		// new generation after each boot, and what was bound to an earlier one may only
-		// be let go of, since a provider may have blocked it (M5 contracts, 13.17). So
-		// the copy is Terminated, and not waiting for the authority to start: this is
-		// no loss of the recovery, which starts the VM from its volumes at a new
-		// epoch. Only central can give that one, and does once it is back.
-		epoch, rebooted := int64(1), time.Now()
+		// be let go of, since a provider may have blocked it (M5 contracts, 13.17). The
+		// cell has the next epochs, so it waits for nobody.
+		before, err := w.execution(ctx, c, m)
+		if err != nil {
+			return err
+		}
+		onH := before.Spec.HostRef != nil && before.Spec.HostRef.Name == h.Name()
+		steadyRun, mRun := int64(1), int64(2)
 		if err := h.Reboot(ctx); errors.Is(err, sim.ErrExternal) {
 			leaveOut(ctx, "a VM whose host rebooted while central is away: %v", err)
 		} else if err != nil {
 			return err
 		} else {
-			epoch = 2
-			if err := w.copyIn(ctx, c, first, "is Terminated: its host has a new generation since it rebooted", func(i *runtimev1alpha1.MachineInstance) bool {
-				return i.Status.State == runtimev1alpha1.InstanceStateTerminated
-			}); err != nil {
-				return err
+			steadyRun = 2
+			if onH {
+				mRun = 3
 			}
-			none := func(i *runtimev1alpha1.HostInventory) bool { return i.Machines == 0 }
-			for range 3 { // looks one after the other: it stays so
-				if err := w.inventory(ctx, c, h.Name(), "without authority, the rebooted host "+h.Name()+" has no VM", rebooted, none); err != nil {
+			for x, n := range map[*computev1alpha1.Machine]int64{steady: steadyRun, m: mRun} {
+				if err := w.copyIn(ctx, c, w.run(x, n), "is Running after the reboot of "+h.Name()+", though central is away", running); err != nil {
 					return err
 				}
-				rebooted = time.Now()
-			}
-			// And had none in between.
-			if runs, err := h.Runs(ctx); err != nil {
-				return err
-			} else if len(runs) > 0 {
-				return w.unexpected("without authority, nothing starts on the rebooted host "+h.Name(), fmt.Errorf("its runtime was asked to run %+v", runs), 0)
 			}
 		}
 
 		if err := w.env.Central().Start(ctx); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, steady, epoch); err != nil {
+		if err := errors.Join(w.runsAt(ctx, steady, steadyRun), w.runsAt(ctx, m, mRun)); err != nil {
 			return fmt.Errorf("central is back:\n%w", err)
 		}
-		if err := w.recovered(ctx, m, "disk", runtimev1alpha1.FenceReasonHostLost); err != nil {
-			return fmt.Errorf("central was stopped while it recovered the Machine:\n%w", err)
+		if err := w.fenced(ctx, m, "disk", loss); err != nil {
+			return err
 		}
-		if err := w.create(ctx, w.machine("new", []*cell{c}, ofClass(class))); err != nil {
+		if err := w.holds(ctx, m, "disk", mRun); err != nil {
+			return err
+		}
+		if err := w.create(ctx, w.machine("new", []*cell{c})); err != nil {
 			return fmt.Errorf("a new Machine, after central is back:\n%w", err)
 		}
-		if epoch == 1 {
-			return w.runs(ctx, steady, 1)
+		if err := errors.Join(w.runsAt(ctx, steady, steadyRun), w.runsAt(ctx, m, mRun)); err != nil || steadyRun == 1 {
+			return err
 		}
-		// To the end, nothing asked for the VM of before the reboot.
+		// To the end, nothing asked for a VM of before the reboot.
 		runs, err := h.Runs(ctx)
 		if err != nil {
 			return err
 		}
-		if slices.Contains(runs, sim.Run{Machine: steady.UID, Epoch: 1}) || !slices.Contains(runs, sim.Run{Machine: steady.UID, Epoch: 2}) {
-			return w.unexpected("since it rebooted, the host "+h.Name()+" ran the Machine "+steady.Name+" at epoch 2 and never at epoch 1", fmt.Errorf("its runtime was asked to run %+v", runs), 0)
+		of := func(n int64) sim.Run { return sim.Run{Machine: steady.UID, Epoch: w.nth(steady, n)} }
+		if slices.Contains(runs, of(1)) || !slices.Contains(runs, of(2)) {
+			return w.unexpected(fmt.Sprintf("since it rebooted, the host %s ran the Machine %s at epoch %d and never at epoch %d", h.Name(), steady.Name, of(2).Epoch, of(1).Epoch),
+				fmt.Errorf("its runtime was asked to run %+v", runs), 0)
 		}
 		return nil
 	}, TwoHosts)
 
 var cellLoss = withLoss("cell-loss",
-	"A cell that is cut off is lost, and stays lost when it is back. Its Machines move only after an operator confirmed that nothing of it runs any more, and it starts nothing until it is readmitted. A Machine that may run nowhere else starts there again then.",
+	"A cell that is cut off is lost, and stays lost when it is back. Until an operator confirmed that nothing of it runs any more, its Machines stay with it: it runs them on by itself, and no other cell gets one. Then central ends its right to them and moves them. It gets no Machine until it is readmitted. One that may run nowhere else starts there again then.",
 	func(ctx context.Context, w *world) error {
-		class, err := w.alwaysRecovers(ctx)
-		if err != nil {
-			return err
-		}
 		if err := w.volume(ctx, "disk"); err != nil {
 			return err
 		}
@@ -569,7 +548,7 @@ var cellLoss = withLoss("cell-loss",
 		if err != nil {
 			return err
 		}
-		moves := w.machine("moves", w.cells, withVolume("disk"), ofClass(class))
+		moves := w.machine("moves", w.cells, withVolume("disk"))
 		if err := w.create(ctx, moves); err != nil {
 			return err
 		}
@@ -578,16 +557,17 @@ var cellLoss = withLoss("cell-loss",
 			return err
 		}
 		others := slices.DeleteFunc(slices.Clone(w.cells), func(o *cell) bool { return o == c })
-		stays := w.machine("stays", []*cell{c}, ofClass(class))
+		stays := w.machine("stays", []*cell{c})
 		if err := w.create(ctx, stays); err != nil {
 			return err
 		}
+		loses := map[*computev1alpha1.Machine]lossOfRun{moves: w.cellLost(moves), stays: w.cellLost(stays)}
 
 		w.atTheEnd(func(ctx context.Context) error { return w.readmit(ctx, c) })
 		if err := c.Disconnect(ctx); err != nil {
 			return err
 		}
-		if err := w.create(ctx, w.machine("elsewhere", others, ofClass(class))); err != nil {
+		if err := w.create(ctx, w.machine("elsewhere", others)); err != nil {
 			return fmt.Errorf("the cell %s is cut off, which this Machine does not need:\n%w", c.Name(), err)
 		}
 		loss, cc := "", &computev1alpha1.ComputeCell{}
@@ -614,7 +594,7 @@ var cellLoss = withLoss("cell-loss",
 				if err == nil {
 					err = isGone(ctx, w.central, w.key(copyName(m.Name, 1)), &runtimev1alpha1.Fence{})
 				}
-				if err != nil || m.Status.Epoch != 1 {
+				if err != nil || m.Status.Epoch != 1 || m.Status.ExecutionEpoch != w.nth(m, 1) {
 					return w.unexpected("nothing is recovered before the operator confirms that nothing of the lost cell runs", errors.Join(err, errors.New(machineLine(m))), 0,
 						w.inCentral("get fences,machines -o yaml"))
 				}
@@ -624,11 +604,12 @@ var cellLoss = withLoss("cell-loss",
 		if err := waits(); err != nil {
 			return err
 		}
-		if err := w.copyIn(ctx, c, copyName(moves.Name, 1), "is still Running, as its cell is only cut off", running); err != nil {
+		if err := w.copyIn(ctx, c, w.run(moves, 1), "is still Running, as its cell is only cut off", running); err != nil {
 			return err
 		}
 
-		// Connected again, and still lost, the cell may stop Machines but not start them.
+		// Connected again, and still lost, the cell stops and starts what it has: its right
+		// to it lasts until central ends that at the providers, which then refuse the cell.
 		if err := c.Connect(ctx); err != nil {
 			return err
 		}
@@ -640,14 +621,14 @@ var cellLoss = withLoss("cell-loss",
 		if err := w.power(ctx, stays, computev1alpha1.PowerOff); err != nil {
 			return err
 		}
-		if err := w.reaches(ctx, stays, computev1alpha1.MachineStateStopped, 1); err != nil {
+		if err := w.isAt(ctx, stays, computev1alpha1.MachineStateStopped, 1); err != nil {
 			return err
 		}
 		if err := w.power(ctx, stays, computev1alpha1.PowerOn); err != nil {
 			return err
 		}
-		if err := w.copyIn(ctx, c, copyName(stays.Name, 1), "is not started before the cell is readmitted (Ready is AuthorityUnavailable)", refused); err != nil {
-			return err
+		if err := w.runsAt(ctx, stays, 1); err != nil {
+			return fmt.Errorf("the lost cell %s has the Machine still:\n%w", c.Name(), err)
 		}
 		if err := waits(); err != nil {
 			return fmt.Errorf("the lost cell %s is connected again:\n%w", c.Name(), err)
@@ -660,10 +641,11 @@ var cellLoss = withLoss("cell-loss",
 		if err := w.annotate(ctx, w.central, cc, computev1alpha1.AnnotationExclusionConfirmed, loss); err != nil {
 			return err
 		}
-		if err := w.recovered(ctx, moves, "disk", runtimev1alpha1.FenceReasonCellLost); err != nil {
+		was := []string{w.run(moves, 1), w.run(stays, 1)}
+		if err := w.recovered(ctx, moves, "disk", loses[moves]); err != nil {
 			return fmt.Errorf("after the operator confirmed that nothing of the cell %s runs:\n%w", c.Name(), err)
 		}
-		if err := w.fencedFirst(ctx, order, moves.Name); err != nil {
+		if err := w.fencedFirst(ctx, order, loses[moves]); err != nil {
 			return err
 		}
 		if now, _, err := w.cellOf(ctx, moves); err != nil {
@@ -676,9 +658,9 @@ var cellLoss = withLoss("cell-loss",
 		if err := c.Connect(ctx); err != nil {
 			return err
 		}
-		if err := w.await(ctx, "the cell "+c.Name()+" removes the copies of what it had when it was lost", func() error {
-			for _, m := range []*computev1alpha1.Machine{moves, stays} {
-				if err := isGone(ctx, c.api, w.key(copyName(m.Name, 1)), &runtimev1alpha1.MachineInstance{}); err != nil {
+		if err := w.await(ctx, "the cell "+c.Name()+" removes what it had when it was lost", func() error {
+			for _, name := range append(was, copyName(moves.Name, 1), copyName(stays.Name, 1)) {
+				if err := isGone(ctx, c.api, w.key(name), &runtimev1alpha1.MachineInstance{}); err != nil {
 					return err
 				}
 			}
@@ -686,19 +668,20 @@ var cellLoss = withLoss("cell-loss",
 		}, w.in(c, "get machineinstances -o yaml")); err != nil {
 			return err
 		}
-		if err := isGone(ctx, c.api, w.key(copyName(stays.Name, 2)), &runtimev1alpha1.MachineInstance{}); err != nil {
+		if err := isGone(ctx, c.api, w.key(loses[stays].next), &runtimev1alpha1.MachineInstance{}); err != nil {
 			return w.unexpected("the cell "+c.Name()+" gets no Machine before it is readmitted", err, 0, w.in(c, "get machineinstances -o yaml"))
 		}
 		if err := w.readmit(ctx, c); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, stays, 2); err != nil {
+		w.newRange(stays, 2, false)
+		if err := w.runsAt(ctx, stays, 2); err != nil {
 			return fmt.Errorf("after the cell was readmitted:\n%w", err)
 		}
-		if err := w.fencedFirst(ctx, order, stays.Name); err != nil {
+		if err := w.fencedFirst(ctx, order, loses[stays]); err != nil {
 			return err
 		}
-		return w.runs(ctx, moves, 2)
+		return w.runsAt(ctx, moves, 2)
 	}, TwoCells)
 
 var cleanup = scenario("cleanup",
@@ -721,7 +704,7 @@ var cleanup = scenario("cleanup",
 		off.Spec.Power = computev1alpha1.PowerOff
 		waiting := w.machine("waiting", w.cells, ofClass(huge))
 		for _, m := range []*computev1alpha1.Machine{up, off, waiting} {
-			if err := w.central.Create(ctx, m); err != nil {
+			if err := w.add(ctx, m); err != nil {
 				return err
 			}
 		}
@@ -763,7 +746,7 @@ var cleanup = scenario("cleanup",
 		if err != nil {
 			return err
 		}
-		if err := w.central.Create(ctx, early); err != nil {
+		if err := w.add(ctx, early); err != nil {
 			return err
 		}
 		if err := wait(); err != nil {

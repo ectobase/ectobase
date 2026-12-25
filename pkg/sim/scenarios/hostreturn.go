@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
@@ -26,10 +24,6 @@ var hostReturn = withLoss("host-return",
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
 		}
-		class, err := w.alwaysRecovers(ctx)
-		if err != nil {
-			return err
-		}
 		if err := w.volume(ctx, "vm"); err != nil {
 			return err
 		}
@@ -37,7 +31,7 @@ var hostReturn = withLoss("host-return",
 		if err != nil {
 			return err
 		}
-		m := w.machine("vm", w.cells[:1], withVolume("vm"), ofClass(class))
+		m := w.machine("vm", w.cells[:1], withVolume("vm"))
 		if err := w.create(ctx, m); err != nil {
 			return err
 		}
@@ -58,15 +52,8 @@ var hostReturn = withLoss("host-return",
 			}); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, 1); err != nil {
+		if err := errors.Join(w.runsAt(ctx, m, 1), w.notCutOff(ctx, c, m)); err != nil {
 			return fmt.Errorf("the computelet of %s only restarted:\n%w", h.Name(), err)
-		}
-		fences := &runtimev1alpha1.FenceList{}
-		if err := w.central.List(ctx, fences, client.InNamespace(w.ns)); err != nil {
-			return err
-		}
-		if len(fences.Items) > 0 {
-			return w.unexpected("nobody is cut off as a computelet restarts", errors.New(line(&fences.Items[0])), 0, w.inCentral("get fences -o yaml"))
 		}
 
 		// Now for longer. The VM and the computelet run on, but no request leaves the host.
@@ -78,13 +65,14 @@ var hostReturn = withLoss("host-return",
 		if err != nil {
 			return err
 		}
+		loss := w.hostLost(c, m)
 		if err := h.Pause(ctx); err != nil {
 			return err
 		}
-		if err := w.recovered(ctx, m, "vm", runtimev1alpha1.FenceReasonHostLost); err != nil {
+		if err := w.recovered(ctx, m, "vm", loss); err != nil {
 			return fmt.Errorf("after the loss of the host %s:\n%w", h.Name(), err)
 		}
-		if err := w.fencedFirst(ctx, order, m.Name); err != nil {
+		if err := w.fencedFirst(ctx, order, loss); err != nil {
 			return err
 		}
 		_, now, err := w.cellOf(ctx, m)
@@ -112,10 +100,10 @@ var hostReturn = withLoss("host-return",
 			}); err != nil {
 			return err
 		}
-		if err := w.nothingOf(ctx, copyName(m.Name, 1), c); err != nil {
+		if err := w.nothingOf(ctx, w.run(m, 1), c); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, 2); err != nil {
+		if err := w.runsAt(ctx, m, 2); err != nil {
 			return fmt.Errorf("the host %s, which ran an earlier epoch, is back:\n%w", h.Name(), err)
 		}
 
@@ -145,15 +133,15 @@ var hostReturn = withLoss("host-return",
 		if err := h.Pause(ctx); err != nil {
 			return err
 		}
-		if err := w.await(ctx, "the epoch 3 on the lost host "+h.Name()+" is cut off", func() error {
-			return w.central.Get(ctx, w.key(copyName(m.Name, 3)), &runtimev1alpha1.Fence{})
-		}, w.inCentral("get machine "+m.Name+" -o yaml")); err != nil {
+		if err := w.await(ctx, "in "+c.Name()+", the third run, on the lost host "+h.Name()+", is cut off", func() error {
+			return c.api.Get(ctx, w.key(w.run(m, 3)), &runtimev1alpha1.Fence{})
+		}, w.in(c, "get machineinstances,fences -o yaml")); err != nil {
 			return err
 		}
 		if err := h.Resume(ctx); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, 4); err != nil {
+		if err := w.runsAt(ctx, m, 4); err != nil {
 			return fmt.Errorf("only the host %s takes the Machine, and it is back:\n%w", h.Name(), err)
 		}
 		if m.Status.Host != h.Name() {
@@ -162,17 +150,17 @@ var hostReturn = withLoss("host-return",
 		return w.holds(ctx, m, "vm", 4)
 	}, TwoHosts)
 
-// attachments are those of m's epoch.
+// attachments are those of m's present run.
 func (w *world) attachments(ctx context.Context, m *computev1alpha1.Machine) ([]attachment, error) {
-	name := copyName(m.Name, m.Status.Epoch)
-	va, na := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
-	if err := w.central.Get(ctx, w.key(name+"."+volumeName), va); err != nil {
-		return nil, err
+	var out []attachment
+	for _, name := range []string{volumeName, interfaceName} {
+		a, err := w.attachment(ctx, m, name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
 	}
-	if err := w.central.Get(ctx, w.key(name+"."+interfaceName), na); err != nil {
-		return nil, err
-	}
-	return []attachment{volumeAttached(va), networkAttached(na)}, nil
+	return out, nil
 }
 
 // holders are the parts of the providers that hold id: the backends and the plugins on hosts.
@@ -191,7 +179,7 @@ func holders(all []sim.Holdings, id string) (backends, plugins []string) {
 
 // onlyTheHost waits until only the lost host, which still runs the VM of the epoch that
 // was cut off, has the attachments old, which before held as well: the backends hold those
-// of m's epoch instead.
+// of m's present run instead.
 func (w *world) onlyTheHost(ctx context.Context, m *computev1alpha1.Machine, lost *sim.Host, old []attachment, before []sim.Holdings) error {
 	current, err := w.attachments(ctx, m)
 	if err != nil {

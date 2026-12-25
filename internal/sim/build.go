@@ -189,7 +189,8 @@ func (b *builder) startControllers(ctx context.Context) {
 	succeed(b.central.Create(ctx, &computev1alpha1.MachineClass{
 		ObjectMeta: metav1.ObjectMeta{Name: wire.MachineClass},
 		Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
-			corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")}},
+			corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+			Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}},
 	}))
 }
 

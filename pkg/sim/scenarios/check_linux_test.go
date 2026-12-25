@@ -268,16 +268,9 @@ func TestLeaks(t *testing.T) {
 		}
 	})
 	t.Run("a lost host, with its Fence and its block", func(t *testing.T) {
-		fails(t, []string{"cleaning up after the scenario", "1 Fences: central: Fence vm.e1: HostLost", "the providers made 2 blocks", "the backend of simulated: address", "the backend of simulated: client"},
+		fails(t, []string{"cleaning up after the scenario", "1 Fences: cell-1: Fence vm.e2: HostLost", "the providers made 2 blocks", "the backend of simulated: address", "the backend of simulated: client"},
 			func(ctx context.Context, w *world) error {
-				class, err := w.alwaysRecovers(ctx)
-				if err != nil {
-					return err
-				}
-				if err := w.volume(ctx, "disk"); err != nil {
-					return err
-				}
-				m := w.machine("vm", w.cells, withVolume("disk"), ofClass(class))
+				m := w.machine("vm", w.cells)
 				if err := w.create(ctx, m); err != nil {
 					return err
 				}
@@ -289,7 +282,7 @@ func TestLeaks(t *testing.T) {
 				if err := h.Kill(ctx); err != nil {
 					return err
 				}
-				return w.recovered(ctx, m, "disk", runtimev1alpha1.FenceReasonHostLost)
+				return w.recovered(ctx, m, m.Name, w.hostLost(c, m))
 			})
 	})
 }

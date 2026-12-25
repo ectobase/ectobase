@@ -28,7 +28,7 @@ import (
 )
 
 var isolation = scenario("isolation",
-	"The identity of each host and of each cell reads what it runs, the volumes' credentials included; it is refused what others run, and every change beyond its own report. A provider's identity writes nothing of another provider's.",
+	"The identity of each host reads what it runs in the cell, the volumes' credentials included, and that of each cell what central gave to it, without a credential; each is refused what others run, and every change beyond its own report. A provider's identity writes nothing of another provider's.",
 	func(ctx context.Context, w *world) error {
 		c := w.cells[0]
 		half, err := w.more(ctx, c, false)
@@ -57,7 +57,7 @@ var isolation = scenario("isolation",
 			if err != nil {
 				return err
 			}
-			all = append(all, &placed{cell: at, host: h, instance: copyName(name, 1)})
+			all = append(all, &placed{cell: at, host: h, assignment: copyName(name, 1), execution: w.run(m, 1)})
 		}
 		if all[0].host.Name() == all[1].host.Name() {
 			return w.unexpected("no two Machines are on a host that has room for one", errors.New("two are on "+all[0].host.Name()), 0, w.in(c, "get hostallocations -o yaml"))
@@ -76,14 +76,15 @@ var isolation = scenario("isolation",
 				return err
 			}
 		}
-		return w.providersAlone(ctx, all[0].instance, "vm-0")
+		return w.providersAlone(ctx, all[0].assignment, "vm-0")
 	}, TwoCells, TwoHosts)
 
-// placed is a Machine's instance and where it runs.
+// placed is a Machine's two instances, and where it runs. The assignment is in central, with
+// its cell's identity to read it. The execution is in the cell, with its host's.
 type placed struct {
-	cell     *cell
-	host     *sim.Host
-	instance string
+	cell                  *cell
+	host                  *sim.Host
+	assignment, execution string
 }
 
 // request is one that an API server has to refuse, with one of reasons.
@@ -139,15 +140,22 @@ func get(ctx context.Context, api client.Client, o client.Object) error {
 // breach is what a request that has to be refused would write.
 const breach = `{"metadata":{"annotations":{"breach":"1"}}}`
 
-// readsOwn checks what who reads through api of the instance own, the only one that
-// label selects: the instance, its grants and the volume's credential.
-func (w *world) readsOwn(ctx context.Context, who string, api client.Client, label client.MatchingLabels, own []string, one string) error {
+// readsOwn checks what who reads through api of the instance one: the instance and its
+// grants. own are all that label selects. credential: the volume's is in its grant, and else
+// the grant has none.
+func (w *world) readsOwn(ctx context.Context, who string, api client.Client, label client.MatchingLabels, own []string, one string, credential bool) error {
 	for _, o := range append(w.grantsOf(one), w.instance(one)) {
 		if err := get(ctx, api, o); err != nil {
 			return w.unexpected(fmt.Sprintf("%s reads its own %s %s", who, kindOf(o), o.GetName()), err, 0)
 		}
 		v, ok := o.(*runtimev1alpha1.VolumeAttachment)
 		if !ok {
+			continue
+		}
+		if !credential {
+			if v.Status.Authorization != nil {
+				return w.unexpected("central has no authorization for a volume that a cell gives to its hosts", errors.New("there is one in "+line(v)), 0)
+			}
 			continue
 		}
 		if v.Status.Authorization == nil {
@@ -201,7 +209,7 @@ func (w *world) hostAlone(ctx context.Context, own, other *placed) error {
 		}
 	}
 	label := client.MatchingLabels{runtimev1alpha1.LabelHost: own.host.Name()}
-	if err := w.readsOwn(ctx, who, api, label, []string{own.instance}, own.instance); err != nil {
+	if err := w.readsOwn(ctx, who, api, label, []string{own.execution}, own.execution, true); err != nil {
 		return err
 	}
 
@@ -212,9 +220,9 @@ func (w *world) hostAlone(ctx context.Context, own, other *placed) error {
 		{"the instances of " + other.host.Name(), api.List(ctx, &runtimev1alpha1.MachineInstanceList{}, in, theirs), []metav1.StatusReason{forbidden}},
 		{"the VolumeAttachments of " + other.host.Name(), api.List(ctx, &runtimev1alpha1.VolumeAttachmentList{}, in, theirs), []metav1.StatusReason{forbidden}},
 		{"the Fences", api.List(ctx, &runtimev1alpha1.FenceList{}, in), []metav1.StatusReason{forbidden}},
-		{"another instance's status, to write", api.Status().Patch(ctx, w.instance(other.instance), patch(`{"status":{"message":"breach"}}`)), []metav1.StatusReason{notFound}},
-		{"to move its own instance to " + other.host.Name(), api.Patch(ctx, w.instance(own.instance), patch(`{"spec":{"hostRef":{"name":%q}}}`, other.host.Name())), []metav1.StatusReason{forbidden, invalid}},
-		{"to delete its own instance", api.Delete(ctx, w.instance(own.instance)), []metav1.StatusReason{forbidden}},
+		{"another instance's status, to write", api.Status().Patch(ctx, w.instance(other.execution), patch(`{"status":{"message":"breach"}}`)), []metav1.StatusReason{notFound}},
+		{"to move its own instance to " + other.host.Name(), api.Patch(ctx, w.instance(own.execution), patch(`{"spec":{"hostRef":{"name":%q}}}`, other.host.Name())), []metav1.StatusReason{forbidden, invalid}},
+		{"to delete its own instance", api.Delete(ctx, w.instance(own.execution)), []metav1.StatusReason{forbidden}},
 		{"a new instance", api.Create(ctx, w.instance("breach")), []metav1.StatusReason{forbidden}},
 	}
 	for _, o := range of(other.host) {
@@ -222,7 +230,7 @@ func (w *world) hostAlone(ctx context.Context, own, other *placed) error {
 		requests = append(requests, request{"the " + what, get(ctx, api, o), []metav1.StatusReason{forbidden}},
 			request{"the " + what + ", to write", api.Patch(ctx, o, patch(breach)), []metav1.StatusReason{forbidden}})
 	}
-	for _, o := range append(w.grantsOf(other.instance), w.instance(other.instance)) {
+	for _, o := range append(w.grantsOf(other.execution), w.instance(other.execution)) {
 		what := kindOf(o) + " " + o.GetName()
 		requests = append(requests, request{"the " + what, get(ctx, api, o), []metav1.StatusReason{notFound}},
 			request{"the " + what + ", to write", api.Patch(ctx, o, patch(breach)), []metav1.StatusReason{notFound}})
@@ -284,7 +292,7 @@ func (w *world) cellAlone(ctx context.Context, own, other *placed) error {
 		names = append(names, i.Name)
 	}
 	slices.Sort(names)
-	if err := w.readsOwn(ctx, who, api, label, names, own.instance); err != nil {
+	if err := w.readsOwn(ctx, who, api, label, names, own.assignment, false); err != nil {
 		return err
 	}
 
@@ -303,22 +311,22 @@ func (w *world) cellAlone(ctx context.Context, own, other *placed) error {
 		{"every instance", api.List(ctx, &runtimev1alpha1.MachineInstanceList{}, in), []metav1.StatusReason{forbidden}},
 		{"the instances of " + to.Name, api.List(ctx, &runtimev1alpha1.MachineInstanceList{}, in, theirs), []metav1.StatusReason{forbidden}},
 		{"the VolumeAttachments of " + to.Name, api.List(ctx, &runtimev1alpha1.VolumeAttachmentList{}, in, theirs), []metav1.StatusReason{forbidden}},
-		{"the instance " + other.instance, get(ctx, api, w.instance(other.instance)), []metav1.StatusReason{notFound}},
+		{"the instance " + other.assignment, get(ctx, api, w.instance(other.assignment)), []metav1.StatusReason{notFound}},
 		// The authorizer or the boundary, whichever sees it first.
-		{"to delete the instance " + other.instance, api.Delete(ctx, w.instance(other.instance)), []metav1.StatusReason{forbidden, notFound}},
-		{"to delete its own instance", api.Delete(ctx, w.instance(own.instance)), []metav1.StatusReason{forbidden}},
+		{"to delete the instance " + other.assignment, api.Delete(ctx, w.instance(other.assignment)), []metav1.StatusReason{forbidden, notFound}},
+		{"to delete its own instance", api.Delete(ctx, w.instance(own.assignment)), []metav1.StatusReason{forbidden}},
 		{"a new instance", api.Create(ctx, w.instance("breach")), []metav1.StatusReason{forbidden}},
-		{"to move its own instance to " + to.Name, api.Patch(ctx, w.instance(own.instance), move), []metav1.StatusReason{forbidden}},
+		{"to move its own instance to " + to.Name, api.Patch(ctx, w.instance(own.assignment), move), []metav1.StatusReason{forbidden}},
 	}
 	for _, o := range of(other.cell) {
 		what := kindOf(o) + " of " + to.Name
 		requests = append(requests, request{"the " + what, get(ctx, api, o), []metav1.StatusReason{forbidden}},
 			request{"the " + what + ", to write", api.Patch(ctx, o, patch(breach)), []metav1.StatusReason{forbidden}})
 	}
-	for _, o := range w.grantsOf(own.instance) {
+	for _, o := range w.grantsOf(own.assignment) {
 		requests = append(requests, request{"to move its own " + kindOf(o) + " " + o.GetName() + " to " + to.Name, api.Patch(ctx, o, move), []metav1.StatusReason{forbidden, invalid}})
 	}
-	for _, o := range w.grantsOf(other.instance) {
+	for _, o := range w.grantsOf(other.assignment) {
 		what := kindOf(o) + " " + o.GetName()
 		requests = append(requests, request{"the " + what, get(ctx, api, o), []metav1.StatusReason{notFound}},
 			request{"the " + what + ", to write", api.Patch(ctx, o, patch(`{"metadata":{"finalizers":["breach.ectobase.dev/x"]}}`)), []metav1.StatusReason{notFound}},

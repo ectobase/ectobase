@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
 	"github.com/ectobase/ectobase/pkg/simtest"
 )
@@ -61,7 +62,7 @@ func TestStart(t *testing.T) {
 // runMachine creates a Machine and waits until it runs.
 func runMachine(cfg *rest.Config) error {
 	scheme := runtime.NewScheme()
-	if err := computev1alpha1.AddToScheme(scheme); err != nil {
+	if err := errors.Join(computev1alpha1.AddToScheme(scheme), storagev1alpha1.AddToScheme(scheme)); err != nil {
 		return err
 	}
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
@@ -70,11 +71,16 @@ func runMachine(cfg *rest.Config) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	boot := &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "vm"},
+		Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: sim.VolumeClass}, Size: resource.MustParse("1Gi")}}
+	if err := c.Create(ctx, boot); err != nil {
+		return err
+	}
 	m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "vm"}, Spec: computev1alpha1.MachineSpec{
 		Power:           computev1alpha1.PowerOn,
 		MachineClassRef: computev1alpha1.LocalObjectReference{Name: sim.MachineClass},
 		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}}},
-		Volumes:         []computev1alpha1.MachineVolume{{Name: "boot", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: resource.NewQuantity(1<<30, resource.BinarySI)}}},
+		Volumes:         []computev1alpha1.MachineVolume{{Name: "boot", VolumeRef: &computev1alpha1.LocalObjectReference{Name: boot.Name}}},
 	}}
 	if err := c.Create(ctx, m); err != nil {
 		return err

@@ -35,7 +35,7 @@ func (w *world) unsure(ctx context.Context, byCell bool) error {
 	var class string
 	var err error
 	if byCell {
-		class, err = w.delegated(ctx, "unsure", smallVM)
+		class, err = w.class(ctx, "unsure", smallVM)
 	} else {
 		class, err = w.class(ctx, "unsure", smallVM)
 	}

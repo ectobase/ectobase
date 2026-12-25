@@ -32,11 +32,11 @@ var cellDrain = scenario("cell-drain",
 		if err != nil {
 			return err
 		}
-		big, err := w.delegated(ctx, "big", half)
+		big, err := w.class(ctx, "big", half)
 		if err != nil {
 			return err
 		}
-		small, err := w.delegated(ctx, "small", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")})
+		small, err := w.class(ctx, "small", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")})
 		if err != nil {
 			return err
 		}
@@ -119,21 +119,6 @@ var cellDrain = scenario("cell-drain",
 		}
 		return w.leftEmpty(ctx, c, from)
 	}, TwoHosts, Delegation)
-
-// delegated makes a MachineClass whose Machines their cell recovers and moves by itself.
-func (w *world) delegated(ctx context.Context, name string, resources corev1.ResourceList) (string, error) {
-	if err := w.delegation(ctx); err != nil {
-		return "", err
-	}
-	c := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
-		Spec: computev1alpha1.MachineClassSpec{Resources: resources,
-			Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}}
-	if err := w.central.Create(ctx, c); err != nil {
-		return "", err
-	}
-	w.classes = append(w.classes, c)
-	return c.Name, nil
-}
 
 // execution is what runs now of the delegated Machine m, in its cell c.
 func (w *world) execution(ctx context.Context, c *cell, m *computev1alpha1.Machine) (*runtimev1alpha1.MachineInstance, error) {

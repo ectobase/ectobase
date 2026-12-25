@@ -36,7 +36,7 @@ var sourceLost = withLoss("source-lost",
 var sourceLostByCell = withLoss("source-lost-by-cell",
 	"An offline move, as in source-lost, of a VM that its cell may move and recover by itself: its host is lost after the VM has stopped, and before the host let go. The VM starts in its next place by itself, inside the cell and in another cell.",
 	func(ctx context.Context, w *world) error {
-		class, err := w.delegated(ctx, "by-cell", smallVM)
+		class, err := w.class(ctx, "by-cell", smallVM)
 		if err != nil {
 			return err
 		}

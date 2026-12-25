@@ -28,7 +28,7 @@ var placeLost = withLoss("place-lost",
 			return err
 		}
 		small := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")}
-		byCell, err := w.delegated(ctx, "by-cell", small)
+		byCell, err := w.class(ctx, "by-cell", small)
 		if err != nil {
 			return err
 		}

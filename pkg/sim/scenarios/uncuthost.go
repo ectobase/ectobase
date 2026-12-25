@@ -34,11 +34,11 @@ var uncutHost = withLoss("uncut-host",
 			return err
 		}
 		w.classes = append(w.classes, class)
-		central, err := w.alwaysRecovers(ctx)
+		central, err := w.class(ctx, "recovers", smallVM)
 		if err != nil {
 			return err
 		}
-		itself, err := w.delegated(ctx, "itself", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: resource.MustParse("1Gi")})
+		itself, err := w.class(ctx, "itself", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: resource.MustParse("1Gi")})
 		if err != nil {
 			return err
 		}

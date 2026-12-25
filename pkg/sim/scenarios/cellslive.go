@@ -60,7 +60,7 @@ var cellsLive = scenario("cells-live",
 // mayGoLive makes a Machine that runs in the first cell, which may move it by itself, and
 // that may go to any cell.
 func (w *world) mayGoLive(ctx context.Context) (*computev1alpha1.Machine, error) {
-	class, err := w.delegated(ctx, "live", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")})
+	class, err := w.class(ctx, "live", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")})
 	if err != nil {
 		return nil, err
 	}

@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -201,8 +202,7 @@ func delegating(t *testing.T, central client.Client) string {
 	return class.Name
 }
 
-// TestMoves: what every environment can do for a Machine that moves. One moves live, and
-// a cell may recover and move a delegated one by itself.
+// TestMoves: a cell may move and recover a Machine by itself, in every environment.
 func TestMoves(t *testing.T) {
 	env, err := sim.Start(t.Context(), sim.Options{Cells: 1})
 	if err != nil {
@@ -216,23 +216,17 @@ func TestMoves(t *testing.T) {
 	logs.KeepOfFailed(t, env.Dir())
 	central, cell := newClient(t, env.Central().Config()), env.Cells()[0]
 
-	t.Run("live", func(t *testing.T) {
-		m, _ := run(t, central, cell, "live", sim.MachineClass)
-		from := m.Status.Host
-		m.Annotations = map[string]string{computev1alpha1.AnnotationMigrate: "1", computev1alpha1.AnnotationMigrateMode: string(computev1alpha1.MigrationModeLive)}
-		if err := central.Update(t.Context(), m); err != nil {
-			t.Fatal(err)
-		}
-		becomes(t, central, m, "move live", func() bool {
-			c := apimeta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration)
-			return m.Status.Epoch == 2 && m.Status.Host != from && c != nil && c.Reason == computev1alpha1.ReasonSucceeded && strings.HasPrefix(c.Message, "live:")
-		})
-	})
-	t.Run("delegated", func(t *testing.T) {
-		m, _ := run(t, central, cell, "delegated", delegating(t, central))
-		if m.Status.DelegatedUpToEpoch <= m.Status.Epoch {
-			t.Errorf("its cell has no epochs of its own: %+v", m.Status)
-		}
+	m, _ := run(t, central, cell, "vm", sim.MachineClass)
+	if m.Status.DelegatedUpToEpoch <= m.Status.Epoch {
+		t.Fatalf("its cell has no epochs of its own: %+v", m.Status)
+	}
+	from, first := m.Status.Host, m.Status.ExecutionEpoch
+	host := &runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: from}}
+	if err := newClient(t, cell.Config()).Patch(t.Context(), host, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"drain":true}}`))); err != nil {
+		t.Fatal(err)
+	}
+	becomes(t, central, m, "leave the drained host, at an epoch of its cell", func() bool {
+		return m.Status.State == computev1alpha1.MachineStateRunning && m.Status.Host != from && m.Status.Epoch == 1 && m.Status.ExecutionEpoch == first+1
 	})
 }
 

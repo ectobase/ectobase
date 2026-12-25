@@ -65,8 +65,12 @@ type world struct {
 
 	// undo are run at the end, the last one first.
 	undo []func(context.Context) error
-	// classes are the MachineClasses that the scenario made.
+	// classes are what the scenario made that is in no namespace.
 	classes []client.Object
+	// ranges are those of the Machines that have not their first any more, and holders
+	// are of the Volumes (runs.go).
+	ranges  map[string]epochRange
+	holders map[string]holder
 }
 
 type cell struct {
@@ -89,7 +93,8 @@ func newScheme() (*runtime.Scheme, error) {
 // with comes with what the APIs showed at that moment.
 func inWorld(ctx context.Context, env *sim.Env, fixture Fixture, loss bool, f func(context.Context, *world) error) error {
 	w := &world{env: env, network: computev1alpha1.NetworkAttachmentSource{ClassName: sim.NetworkClass}, volumeClass: sim.VolumeClass,
-		fixture: fixture, loss: loss, patience: patience}
+		fixture: fixture, loss: loss, patience: patience,
+		ranges: map[string]epochRange{}, holders: map[string]holder{}}
 	scheme, err := newScheme()
 	if err != nil {
 		return err
@@ -168,6 +173,9 @@ func (w *world) prepare(ctx context.Context, f Fixture) error {
 			return fmt.Errorf("the fixture's volume class: %w", err)
 		}
 	}
+	if err := w.delegation(ctx); err != nil {
+		return err
+	}
 	return w.fencing(ctx)
 }
 
@@ -195,8 +203,8 @@ func (w *world) fencing(ctx context.Context) error {
 		class.Name, plugin.Name, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing)}
 }
 
-// delegation checks the need Delegation: without it a delegated Machine that uses the
-// network does not start.
+// delegation checks the need Delegation: without it a Machine that uses the network does
+// not start.
 func (w *world) delegation(ctx context.Context) error {
 	class := &networkingv1alpha1.NetworkAttachmentClass{}
 	if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, class); err != nil {
@@ -392,19 +400,8 @@ func (w *world) key(name string) client.ObjectKey {
 	return client.ObjectKey{Namespace: w.ns, Name: name}
 }
 
-// class makes a MachineClass for this scenario and returns its name.
-func (w *world) class(ctx context.Context, name string, resources corev1.ResourceList) (string, error) {
-	c := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
-		Spec: computev1alpha1.MachineClassSpec{Resources: resources}}
-	if err := w.central.Create(ctx, c); err != nil {
-		return "", err
-	}
-	w.classes = append(w.classes, c)
-	return c.Name, nil
-}
-
-// machine is a Machine with an interface and a disk that goes with it, for
-// one of cells. The options change it.
+// machine is a Machine with an interface and a Volume of its own name, for one of cells.
+// The options change it.
 func (w *world) machine(name string, cells []*cell, options ...func(*computev1alpha1.Machine)) *computev1alpha1.Machine {
 	names := make([]string, len(cells))
 	for i, c := range cells {
@@ -417,7 +414,7 @@ func (w *world) machine(name string, cells []*cell, options ...func(*computev1al
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: sim.MachineClass},
 			CellSelector:    &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: wire.CellLabel, Operator: metav1.LabelSelectorOpIn, Values: names}}},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: *w.network.DeepCopy()}},
-			Volumes:         []computev1alpha1.MachineVolume{{Name: "scratch", EmptyDisk: &computev1alpha1.EmptyDiskSource{Size: resource.NewQuantity(1<<30, resource.BinarySI)}}},
+			Volumes:         []computev1alpha1.MachineVolume{{Name: volumeName, VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}}},
 		},
 	}
 	for _, o := range options {
@@ -429,7 +426,7 @@ func (w *world) machine(name string, cells []*cell, options ...func(*computev1al
 // withVolume makes the Volume volume the Machine's only disk.
 func withVolume(volume string) func(*computev1alpha1.Machine) {
 	return func(m *computev1alpha1.Machine) {
-		m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: "data", VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}}}
+		m.Spec.Volumes = []computev1alpha1.MachineVolume{{Name: volumeName, VolumeRef: &computev1alpha1.LocalObjectReference{Name: volume}}}
 	}
 }
 
@@ -482,12 +479,12 @@ func (w *world) runs(ctx context.Context, m *computev1alpha1.Machine, epoch int6
 	return w.reaches(ctx, m, computev1alpha1.MachineStateRunning, epoch)
 }
 
-// create creates m and waits until it runs.
+// create adds m and waits until it runs.
 func (w *world) create(ctx context.Context, m *computev1alpha1.Machine) error {
-	if err := w.central.Create(ctx, m); err != nil {
+	if err := w.add(ctx, m); err != nil {
 		return err
 	}
-	return w.runs(ctx, m, 1)
+	return w.runsAt(ctx, m, 1)
 }
 
 // remove deletes Machines that a scenario needs no more, and waits until

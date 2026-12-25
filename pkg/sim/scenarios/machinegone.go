@@ -24,7 +24,7 @@ import (
 var machineGone = withLoss("machine-gone",
 	"A cell is lost, and a Machine that it may move and recover by itself is deleted. Once an operator confirmed that nothing of the cell runs, the Machine goes from central, though the cell still runs its VM and knows nothing of it. Then the VM's host is lost too, and the cell wants to start the VM on another host: the backends refuse it, and nothing starts. Once the cell and the host are back, nothing of the Machine is left there. This shows central's and the cell's side, with whatever providers the environment has.",
 	func(ctx context.Context, w *world) error {
-		class, err := w.delegated(ctx, "by-cell", smallVM)
+		class, err := w.class(ctx, "by-cell", smallVM)
 		if err != nil {
 			return err
 		}

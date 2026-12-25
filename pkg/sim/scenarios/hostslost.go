@@ -218,7 +218,7 @@ func (w *world) manyLost(ctx context.Context) (*lostHosts, error) {
 	if err != nil {
 		return nil, err
 	}
-	itself, err := w.delegated(ctx, "itself", size)
+	itself, err := w.class(ctx, "itself", size)
 	if err != nil {
 		return nil, err
 	}

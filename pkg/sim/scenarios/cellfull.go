@@ -27,7 +27,7 @@ var cellFull = scenario("cell-full",
 		if err != nil {
 			return err
 		}
-		big, err := w.delegated(ctx, "big", half)
+		big, err := w.class(ctx, "big", half)
 		if err != nil {
 			return err
 		}
@@ -94,7 +94,7 @@ var cellFull = scenario("cell-full",
 			return fmt.Errorf("the host %s is drained, and %s has no other place:\n%w", from.Name(), here.Name(), err)
 		}
 		rival := w.machine("rival", []*cell{there}, ofClass(others))
-		if err := w.central.Create(ctx, rival); err != nil {
+		if err := w.add(ctx, rival); err != nil {
 			return err
 		}
 		if err := w.moved(ctx, vm, next, computev1alpha1.MigrationModeOffline, "live refused: "); err != nil {

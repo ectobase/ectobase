@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -66,105 +66,126 @@ func (w *world) entry(o client.Object, machine string) *runtimev1alpha1.Allocati
 		return nil
 	}
 	for i, e := range record.Spec.Entries {
-		if e.Instance.Namespace == w.ns && slices.Contains([]string{copyName(machine, 1), copyName(machine, 2)}, e.Instance.Name) {
+		if e.Instance.Namespace == w.ns && strings.HasPrefix(e.Instance.Name, machine+".e") {
 			return &record.Spec.Entries[i]
 		}
 	}
 	return nil
 }
 
-// order records in which order central completes Fences and creates
-// instances. All of central's kinds are in one etcd, so the resource
-// versions of two objects say which was written first.
+// order records in which order central, and each cell, completes Fences and creates
+// instances. All kinds of one API are in one etcd, so the resource versions of two of its
+// objects say which was written first.
 type order struct {
 	mu sync.Mutex
 	// complete is when a Fence became Complete, created when an instance
-	// was created, both by name.
-	complete, created map[string]int64
+	// was created.
+	complete, created map[written]int64
 }
 
+// written is an object of central or of a cell.
+type written struct{ where, name string }
+
 func (w *world) record(ctx context.Context) (*order, error) {
-	r := &order{complete: map[string]int64{}, created: map[string]int64{}}
+	r := &order{complete: map[written]int64{}, created: map[written]int64{}}
 	ctx, cancel := context.WithCancel(ctx)
 	w.atTheEnd(func(context.Context) error { cancel(); return nil })
-	for _, l := range []client.ObjectList{&runtimev1alpha1.FenceList{}, &runtimev1alpha1.MachineInstanceList{}} {
-		events, err := w.central.Watch(ctx, l, client.InNamespace(w.ns))
-		if err != nil {
-			return nil, err
-		}
-		go func() {
-			defer events.Stop()
-			for e := range events.ResultChan() {
-				if o, ok := e.Object.(client.Object); ok {
-					r.see(e.Type, o)
-				}
+	apis := map[string]client.WithWatch{"central": w.central}
+	for _, c := range w.cells {
+		apis[c.Name()] = c.api
+	}
+	for where, api := range apis {
+		for _, l := range []client.ObjectList{&runtimev1alpha1.FenceList{}, &runtimev1alpha1.MachineInstanceList{}} {
+			events, err := api.Watch(ctx, l, client.InNamespace(w.ns))
+			if err != nil {
+				return nil, err
 			}
-		}()
+			go func() {
+				defer events.Stop()
+				for e := range events.ResultChan() {
+					if o, ok := e.Object.(client.Object); ok {
+						r.see(where, e.Type, o)
+					}
+				}
+			}()
+		}
 	}
 	return r, nil
 }
 
-func (r *order) see(event watch.EventType, o client.Object) {
+func (r *order) see(where string, event watch.EventType, o client.Object) {
 	revision, err := strconv.ParseInt(o.GetResourceVersion(), 10, 64)
 	if err != nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	at := written{where, o.GetName()}
 	switch o := o.(type) {
 	case *runtimev1alpha1.Fence:
-		if _, seen := r.complete[o.Name]; !seen && meta.IsStatusConditionTrue(o.Status.Conditions, runtimev1alpha1.ConditionComplete) {
-			r.complete[o.Name] = revision
+		if _, seen := r.complete[at]; !seen && meta.IsStatusConditionTrue(o.Status.Conditions, runtimev1alpha1.ConditionComplete) {
+			r.complete[at] = revision
 		}
 	case *runtimev1alpha1.MachineInstance:
 		if event == watch.Added {
-			r.created[o.Name] = revision
+			r.created[at] = revision
 		}
 	}
 }
 
-// fencedFirst checks that epoch 1 of machine was fenced before epoch 2 was
-// made.
-func (w *world) fencedFirst(ctx context.Context, r *order, machine string) error {
-	fence, next := copyName(machine, 1), copyName(machine, 2)
+// fencedFirst checks that what ended by l was fenced before the next one was made.
+func (w *world) fencedFirst(ctx context.Context, r *order, l lossOfRun) error {
+	where, _, look := w.fencedIn(l)
 	var complete, created int64
-	if err := w.await(ctx, fmt.Sprintf("the Fence %s is Complete, and the MachineInstance %s exists", fence, next), func() error {
+	if err := w.await(ctx, fmt.Sprintf("in %s, the Fence %s is Complete, and the MachineInstance %s exists", where, l.fence, l.next), func() error {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		complete, created = r.complete[fence], r.created[next]
+		complete, created = r.complete[written{where, l.fence}], r.created[written{where, l.next}]
 		if complete == 0 || created == 0 {
 			return fmt.Errorf("the Fence was Complete at resource version %d, and the instance created at %d (0 is not at all)", complete, created)
 		}
 		return nil
-	}, w.inCentral("get fences,machineinstances -o yaml")); err != nil {
+	}, look("get fences,machineinstances -o yaml")); err != nil {
 		return err
 	}
 	if complete > created {
-		return w.unexpected(fmt.Sprintf("the Fence %s is Complete before the MachineInstance %s is created: otherwise two copies of the Machine could write to its volume", fence, next),
+		return w.unexpected(fmt.Sprintf("the Fence %s is Complete before the MachineInstance %s is created: otherwise two copies of the Machine could write to its volume", l.fence, l.next),
 			fmt.Errorf("the instance was created at resource version %d, and the Fence Complete at %d", created, complete), 0,
-			w.inCentral("get fences,machineinstances -o yaml"), "the lifecycle controller of central")
+			look("get fences,machineinstances -o yaml"), "the lifecycle controller of "+where)
 	}
 	return nil
 }
 
-// recovered checks the Machine m after the loss of what epoch 1 ran on: it
-// runs at epoch 2, and everybody who has to keep epoch 1 out confirmed that
-// it does.
-func (w *world) recovered(ctx context.Context, m *computev1alpha1.Machine, volume string, reason runtimev1alpha1.FenceReason) error {
-	if err := w.runs(ctx, m, 2); err != nil {
+// recovered checks the Machine m after its first run ended by l: it runs for the second
+// time, and everybody who has to keep the first run out confirmed that it does.
+func (w *world) recovered(ctx context.Context, m *computev1alpha1.Machine, volume string, l lossOfRun) error {
+	if l.reason == runtimev1alpha1.FenceReasonCellLost {
+		w.newRange(m, 2, false)
+	}
+	if err := w.runsAt(ctx, m, 2); err != nil {
 		return err
 	}
+	if err := w.fenced(ctx, m, volume, l); err != nil {
+		return err
+	}
+	return w.holds(ctx, m, volume, 2)
+}
+
+// fenced checks that everybody who has to keep out the run of m that ended by l confirmed
+// that he does.
+func (w *world) fenced(ctx context.Context, m *computev1alpha1.Machine, volume string, l lossOfRun) error {
 	vol, fence := &storagev1alpha1.Volume{}, &runtimev1alpha1.Fence{}
 	if err := w.central.Get(ctx, w.key(volume), vol); err != nil {
 		return err
 	}
-	name := copyName(m.Name, 1)
-	if err := w.central.Get(ctx, w.key(name), fence); err != nil {
-		return w.unexpected("the Fence of the lost epoch is there while the Machine is", err, 0, w.inCentral("get fences"))
+	name := l.fence
+	where, api, look := w.fencedIn(l)
+	if err := api.Get(ctx, w.key(name), fence); err != nil {
+		return w.unexpected("the Fence "+name+" of the lost epoch of "+m.Name+" is in "+where+" while the Machine is there", err, 0, look("get fences"))
 	}
-	see := w.inCentral("get fence " + name + " -o yaml")
-	if !meta.IsStatusConditionTrue(fence.Status.Conditions, runtimev1alpha1.ConditionComplete) || fence.Spec.Reason != reason {
-		return w.unexpected(fmt.Sprintf("the Fence %s has the reason %s and is Complete", name, reason), errors.New(line(fence)), 0, see)
+	see := look("get fence " + name + " -o yaml")
+	if !meta.IsStatusConditionTrue(fence.Status.Conditions, runtimev1alpha1.ConditionComplete) || fence.Spec.Reason != l.reason {
+		return w.unexpected(fmt.Sprintf("the Fence %s has the reason %s and is Complete", name, l.reason), errors.New(line(fence)), 0, see)
 	}
 	if len(fence.Spec.HostAddresses) == 0 {
 		return w.unexpected("the Fence "+name+" names the storage addresses of the lost host", errors.New("it names none"), 0, see)
@@ -173,37 +194,41 @@ func (w *world) recovered(ctx context.Context, m *computev1alpha1.Machine, volum
 		return w.unexpected("the Volume "+volume+" has a pool", errors.New(line(vol)), 0)
 	}
 	if pool := runtimev1alpha1.VolumePoolEnforcer(vol.Status.VolumePoolRef.Name); !slices.Contains(fence.Spec.Enforcers, pool) {
-		return w.unexpected("the Fence "+name+" waits for the storage provider ("+pool+"), so that epoch 1 can no longer use the volume", errors.New(line(fence)), 0, see)
+		return w.unexpected("the Fence "+name+" waits for the storage provider ("+pool+"), so that the lost epoch can no longer use the volume", errors.New(line(fence)), 0, see)
 	}
 	for _, e := range fence.Spec.Enforcers {
 		if !runtimev1alpha1.Enforced(fence, e) {
 			return w.unexpected("the provider "+e+" confirmed the Fence "+name, errors.New(line(fence)), 0, see)
 		}
 	}
-	return w.holds(ctx, m, volume, 2)
+	return nil
 }
 
-// holds waits until the current epoch of m has its grants, the volume's at
-// the volume's epoch.
-func (w *world) holds(ctx context.Context, m *computev1alpha1.Machine, volume string, volumeEpoch int64) error {
-	name := copyName(m.Name, m.Status.Epoch)
-	return w.await(ctx, fmt.Sprintf("the Machine %s holds the Volume %s at the volume's epoch %d, and its network", m.Name, volume, volumeEpoch), func() error {
+// holds waits until the present run of m has its grants, of its cell's part of the volume's
+// epochs. It is the n-th run, of whatever Machine, that has the volume.
+func (w *world) holds(ctx context.Context, m *computev1alpha1.Machine, volume string, n int64) error {
+	return w.await(ctx, fmt.Sprintf("the Machine %s holds the Volume %s, as run %d to have it, and its network", m.Name, volume, n), func() error {
+		c, name, err := w.executionOf(ctx, m)
+		if err != nil {
+			return err
+		}
 		vol, va, na := &storagev1alpha1.Volume{}, &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
 		if err := w.central.Get(ctx, w.key(volume), vol); err != nil {
 			return err
 		}
-		if err := w.central.Get(ctx, w.key(name+"."+volumeName), va); err != nil {
+		if err := c.api.Get(ctx, w.key(name+"."+volumeName), va); err != nil {
 			return err
 		}
-		if err := w.central.Get(ctx, w.key(name+"."+interfaceName), na); err != nil {
+		if err := c.api.Get(ctx, w.key(name+"."+interfaceName), na); err != nil {
 			return err
 		}
-		if vol.Status.AttachmentEpoch != volumeEpoch || va.Spec.Epoch != volumeEpoch ||
+		// Central raised the volume to the end of the range that it gave to the cell.
+		if va.Spec.Epoch > vol.Status.AttachmentEpoch || va.Spec.Epoch <= vol.Status.AttachmentEpoch-runtimev1alpha1.DelegatedEpochs ||
 			va.Status.Phase != runtimev1alpha1.GrantPhaseReady || na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
 			return fmt.Errorf("%s; %s; %s", line(vol), line(va), line(na))
 		}
-		return nil
-	}, w.inCentral("get volumes,volumeattachments,networkattachments -o yaml"))
+		return w.heldAt(volume, n, va.Spec.Epoch)
+	}, w.inCentral("get volumes,volumeattachments,networkattachments -o yaml"), w.inCells("get volumeattachments,networkattachments -o yaml"))
 }
 
 // copyIn waits until the copy of an epoch in the cell c is as check wants it.
@@ -222,12 +247,6 @@ func (w *world) copyIn(ctx context.Context, c *cell, name, expected string, chec
 
 func running(i *runtimev1alpha1.MachineInstance) bool {
 	return i.Status.State == runtimev1alpha1.InstanceStateRunning
-}
-
-// refused: the cell does not start the instance, because it has no authority.
-func refused(i *runtimev1alpha1.MachineInstance) bool {
-	c := meta.FindStatusCondition(i.Status.Conditions, runtimev1alpha1.ConditionReady)
-	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonAuthorityUnavailable
 }
 
 // authority waits until the CellIdentity of c shows the authority to start

@@ -107,15 +107,11 @@ var drain = scenario("drain",
 		return w.leave(ctx, here, other, h, append(machines, third)...)
 	}, TwoHosts, TwoCells)
 
-// leave waits until the drain of from has moved machines to the host to, offline and with
-// the reason, and until from is empty and says that it is drained.
+// leave waits until the drain of from has moved machines to the host to, where each has its
+// next run, and until from is empty and says that it is drained.
 func (w *world) leave(ctx context.Context, c *cell, from, to *sim.Host, machines ...*computev1alpha1.Machine) error {
-	refused, err := w.refusedLive(ctx)
-	if err != nil {
-		return err
-	}
 	for _, m := range machines {
-		if err := w.moved(ctx, m, m.Status.Epoch+1, computev1alpha1.MigrationModeOffline, refused); err != nil {
+		if err := w.runsAt(ctx, m, w.count(m)+1); err != nil {
 			return fmt.Errorf("the host %s is drained:\n%w", from.Name(), err)
 		}
 		if m.Status.Host != to.Name() {

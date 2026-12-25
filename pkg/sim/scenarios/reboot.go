@@ -29,7 +29,7 @@ import (
 var hostReboot = withLoss("host-reboot",
 	"A host reboots with VMs on it, and its volume plugin knows nothing of them any more. Each VM's disk is blocked for what ran before the reboot, and only then the VM starts afresh from it: on the same host, on another one, or another VM gets the disk. One that was off during the reboot starts when it is powered on. Nobody has to help, nothing is fenced, and the VMs of other hosts run on.",
 	func(ctx context.Context, w *world) error {
-		small, err := w.alwaysRecovers(ctx)
+		small, err := w.class(ctx, "recovers", smallVM)
 		if err != nil {
 			return err
 		}

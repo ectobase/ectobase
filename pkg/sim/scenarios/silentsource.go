@@ -27,7 +27,7 @@ func (w *world) silent(ctx context.Context, byCell bool) error {
 	var class string
 	var err error
 	if byCell {
-		class, err = w.delegated(ctx, "silent", smallVM)
+		class, err = w.class(ctx, "silent", smallVM)
 	} else {
 		class, err = w.class(ctx, "silent", smallVM)
 	}

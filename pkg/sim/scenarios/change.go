@@ -234,18 +234,22 @@ func networkAttached(na *runtimev1alpha1.NetworkAttachment) attachment {
 	return a
 }
 
-// attachment is that of the grant of m's epoch for a volume or an interface, once the
+// attachment is that of the grant of m's present run for a volume or an interface, once the
 // grant is ready.
 func (w *world) attachment(ctx context.Context, m *computev1alpha1.Machine, name string) (attachment, error) {
-	key := w.key(copyName(m.Name, m.Status.Epoch) + "." + name)
+	c, run, err := w.executionOf(ctx, m)
+	if err != nil {
+		return attachment{}, err
+	}
+	key := w.key(run + "." + name)
 	va, na := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
-	if err := w.central.Get(ctx, key, va); err == nil {
+	if err := c.api.Get(ctx, key, va); err == nil {
 		if va.Status.Phase != runtimev1alpha1.GrantPhaseReady {
 			return attachment{}, errors.New(line(va))
 		}
 		return volumeAttached(va), nil
 	}
-	if err := w.central.Get(ctx, key, na); err != nil {
+	if err := c.api.Get(ctx, key, na); err != nil {
 		return attachment{}, err
 	}
 	if na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
@@ -355,13 +359,17 @@ func (w *world) givesBack(ctx context.Context, m *computev1alpha1.Machine, h *si
 	if err != nil {
 		return err
 	}
+	c, run, err := w.executionOf(ctx, m)
+	if err != nil {
+		return err
+	}
 	if err := w.edit(ctx, m, change); err != nil {
 		return err
 	}
-	key := w.key(copyName(m.Name, m.Status.Epoch) + "." + name)
+	key := w.key(run + "." + name)
 	var early error
 	err = w.await(ctx, "the grant "+key.Name+" is gone", func() error {
-		granted := isGone(ctx, w.central, key, grant)
+		granted := isGone(ctx, c.api, key, grant)
 		now, err := w.whereIs(ctx, h, a)
 		if err != nil {
 			return err

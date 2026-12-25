@@ -46,7 +46,7 @@ var centralAway = scenario("central-away",
 		if err != nil {
 			return err
 		}
-		runsOn, err := w.watchRunning(ctx, c, copyName(m.Name, 1))
+		runsOn, err := w.watchRunning(ctx, c, w.run(m, 1))
 		if err != nil {
 			return err
 		}
@@ -117,7 +117,7 @@ var centralAway = scenario("central-away",
 		}); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, 1); err != nil {
+		if err := w.runsAt(ctx, m, 1); err != nil {
 			return err
 		}
 		after, err := w.uids(ctx, c)
@@ -130,7 +130,7 @@ var centralAway = scenario("central-away",
 		// The computelet repeats what is to run, so the VM is there more than once.
 		if runs, err := h.Runs(ctx); err != nil {
 			return err
-		} else if err := nothingElse(runs, sim.Run{Machine: m.UID, Epoch: 1}); err != nil {
+		} else if err := nothingElse(runs, sim.Run{Machine: m.UID, Epoch: w.nth(m, 1)}); err != nil {
 			return w.unexpected("since the Machine "+m.Name+" runs, the runtime of "+h.Name()+" was asked to run nothing else", err, 0)
 		}
 		if err := runsOn(); err != nil {
@@ -149,13 +149,13 @@ var centralAway = scenario("central-away",
 		if err := w.power(ctx, m, computev1alpha1.PowerOff); err != nil {
 			return err
 		}
-		if err := w.reaches(ctx, m, computev1alpha1.MachineStateStopped, 1); err != nil {
+		if err := w.isAt(ctx, m, computev1alpha1.MachineStateStopped, 1); err != nil {
 			return err
 		}
 		if err := w.power(ctx, m, computev1alpha1.PowerOn); err != nil {
 			return err
 		}
-		if err := w.runs(ctx, m, 1); err != nil {
+		if err := w.runsAt(ctx, m, 1); err != nil {
 			return err
 		}
 		if err := w.devices(ctx, m, h, []string{volumeName, more, interfaceName}, nil); err != nil {
@@ -164,7 +164,7 @@ var centralAway = scenario("central-away",
 		if err := w.givesBack(ctx, m, h, more, true, &runtimev1alpha1.VolumeAttachment{}, func(s *computev1alpha1.MachineSpec) { s.Volumes = s.Volumes[:1] }); err != nil {
 			return err
 		}
-		return w.runs(ctx, m, 1)
+		return w.runsAt(ctx, m, 1)
 	})
 
 // nothingElse: only is among runs, and nothing else after it. What was there before it is

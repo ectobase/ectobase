@@ -80,7 +80,7 @@ var knownCells = withLoss("known-cells",
 // byItself starts a Machine with a volume of its name in the cell c, which recovers it by
 // itself. It also returns the class of its network.
 func (w *world) byItself(ctx context.Context, name string, c *cell) (*computev1alpha1.Machine, *networkingv1alpha1.NetworkAttachmentClass, error) {
-	class, err := w.delegated(ctx, name, smallVM)
+	class, err := w.class(ctx, name, smallVM)
 	if err != nil {
 		return nil, nil, err
 	}
