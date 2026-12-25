@@ -11,7 +11,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -57,16 +56,9 @@ var _ = Describe("a network grant whose Host is deleted before the host let go",
 		network = testnetwork.Start(central, centralCfg, "gone", func(b *fake.NetworkRuntime) { b.FenceByGeneration(fake.NewGenerations()) })
 		testenv.CreateNetworkClass(ctx, central, "gone", "gone", networkingv1alpha1.HostFencingRequired)
 		status := computeac.ComputeCell(servedCell).WithStatus(computeac.ComputeCellStatus().WithClasses(
-			computeac.CellClassStatus().WithName("manual").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile(),
+			computeac.CellClassStatus().WithName("small").WithAllocatable(1000).WithAllocated(0)).WithNetworkProfiles(testenv.EvpnProfile(),
 			computeac.CellNetworkProfile().WithPlugins(computeac.CellNetworkPlugin().WithName("gone").WithDeviceKinds("TAP"))))
 		Expect(central.Status().Apply(ctx, status, client.FieldOwner("test-gone"), client.ForceOwnership)).To(Succeed())
-		Expect(central.Create(ctx, &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "manual"},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyManual},
-			},
-		})).To(Succeed())
 		c, err := client.New(cellEnv.Fenced(ctx, cellEnv.ControllerManagerConfig(), policy.GroupCellControllerManager), client.Options{Scheme: scheme})
 		Expect(err).NotTo(HaveOccurred())
 		watched = &hostwatch.Reconciler{Client: c, LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace,
@@ -101,15 +93,15 @@ var _ = Describe("a network grant whose Host is deleted before the host let go",
 		return m
 	}
 
-	// released runs the Machine web of class with one interface on a host of its own,
+	// released runs the Machine web with one interface on a host of its own,
 	// which holds the instance and the grant, has its epoch 1 released, and deletes the
 	// Host before it let go. It returns the host's name.
-	released := func(class string) string {
+	released := func() string {
 		GinkgoHelper()
 		Expect(central.Create(ctx, &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
 			Spec: computev1alpha1.MachineSpec{
-				MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
+				MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
 				CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"broker-test": servedCell}},
 				Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "gone"}}},
 			},
@@ -178,33 +170,12 @@ var _ = Describe("a network grant whose Host is deleted before the host let go",
 		}).Should(Succeed())
 	}
 
-	It("is cut off before the next epoch starts", func() { settled(released("small")) })
-
-	It("waits for the operator under Manual, and is then cut off", func() {
-		host := released("manual")
-		Eventually(func(g Gomega) {
-			looks(g, host)
-			c := meta.FindStatusCondition(machine(g).Status.Conditions, computev1alpha1.ConditionRecovery)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Message).To(ContainSubstring("which is lost"))
-			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
-		}).Should(Succeed())
-		Consistently(func(g Gomega) {
-			looks(g, host)
-			g.Expect(machine(g).Status.Epoch).To(Equal(int64(1)))
-			g.Expect(central.Get(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{})).To(Succeed())
-		}).WithTimeout(2 * time.Second).Should(Succeed())
-
-		By("the operator ordering the recovery")
-		m := machine(Default)
-		Expect(central.Patch(ctx, m, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:"1"}}}`, computev1alpha1.AnnotationRecover)))).To(Succeed())
-		settled(host)
-	})
+	It("is cut off before the next epoch starts", func() { settled(released()) })
 
 	It("is cut off when the Machine is deleted, and goes", func() {
 		network.HoldFence(key("web.e1"))
 		DeferCleanup(network.ReleaseFence, key("web.e1"))
-		host := released("small")
+		host := released()
 		Expect(central.Delete(ctx, machine(Default))).To(Succeed())
 		Eventually(func(g Gomega) {
 			looks(g, host)

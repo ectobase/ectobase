@@ -385,7 +385,7 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 	})
 
 	It("never rolls a rollback forward once its source epoch's Fence covers the target", func() {
-		m := newMachine("careful")
+		m := newMachine("small")
 		handedOff(m, nil)
 		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
 		annotateMigrate(m, "", nil)
@@ -403,61 +403,6 @@ var _ = Describe("lifecycle controller: a rollback after the hand-off", func() {
 		Consistently(func(g Gomega) {
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)), "a fenced target never becomes the Machine's epoch")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
-	})
-
-	It("keeps waiting for the source's answer, the target kept, when the source's recovery waits for the operator", func() {
-		m := newMachine("manual")
-		handedOff(m, nil)
-		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
-		annotateMigrate(m, "", nil)
-		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
-
-		By("the source's host lost, under a Manual policy")
-		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning), func(r *reflection) {
-			r.conditions = []*metav1ac.ConditionApplyConfiguration{
-				condition("web.e1", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
-			}
-		})
-		Eventually(func(g Gomega) {
-			c := recoveryOf(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-			g.Expect(c.Message).To(ContainSubstring("waits for the source"))
-		}).Should(Succeed())
-		Consistently(func(g Gomega) {
-			targetKept(g)
-			c, _ := migrationOf(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonRollingBack), "the provider may still roll it forward")
-			noFence(g, "web.e1")
-		}).WithTimeout(3 * time.Second).Should(Succeed())
-
-		By("the operator's recover: the source epoch and the kept target are fenced, and the Machine moves past both")
-		annotate(m, "1")
-		Eventually(func(g Gomega) {
-			f := fenceOf(g, "web.e1")
-			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
-			g.Expect(f.Spec.Network.UpToEpoch).To(Equal(int64(2)))
-			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
-		}).Should(Succeed())
-		expectMigration(m, computev1alpha1.ReasonRolledBack, "cancelled")
-	})
-
-	It("rolls a rollback the operator was asked about forward when the source then reports Succeeded", func() {
-		m := newMachine("manual")
-		handedOff(m, nil)
-		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning))
-		annotateMigrate(m, "", nil)
-		expectMigration(m, computev1alpha1.ReasonRollingBack, "waiting for the source")
-		lost := func(r *reflection) {
-			r.conditions = []*metav1ac.ConditionApplyConfiguration{
-				condition("web.e1", runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost),
-			}
-		}
-		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationRunning), lost)
-		Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator)) }).Should(Succeed())
-
-		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded), lost)
-		rolledForward(m)
-		noFence(Default, "web.e1")
 	})
 
 	It("rolls a waiting rollback forward rather than recovering when the source reports Succeeded", func() {

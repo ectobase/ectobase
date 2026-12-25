@@ -25,12 +25,10 @@ import (
 // and the next epoch begins once nothing is left. Only a lost host is cut off.
 
 // leaves is why the current epoch has to be left: reason, "" for nothing. host
-// is the one it had, and ordered says that the class's recovery policy, which is
-// for losses, has no word.
+// is the one it had.
 type leaves struct {
-	reason  runtimev1alpha1.ExecutionEndReason
-	host    *runtimev1alpha1.HostReference
-	ordered bool
+	reason runtimev1alpha1.ExecutionEndReason
+	host   *runtimev1alpha1.HostReference
 }
 
 // why says why the current epoch has to be left. x is its execution, nil if that
@@ -49,7 +47,7 @@ func (r *Reconciler) why(ctx context.Context, s *state, x *runtimev1alpha1.Machi
 	case x == nil:
 		return leaves{}, nil // created again first; its grants then are another's
 	case startsAnew(s, x):
-		return leaves{reason: runtimev1alpha1.ExecutionTerminated, host: host, ordered: true}, nil
+		return leaves{reason: runtimev1alpha1.ExecutionTerminated, host: host}, nil
 	case meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested):
 		switch lifecycle.RequestedReason(x) {
 		case lifecycle.EndingBindingChanged:
@@ -62,7 +60,7 @@ func (r *Reconciler) why(ctx context.Context, s *state, x *runtimev1alpha1.Machi
 	}
 	for _, e := range entries(s.record()) {
 		if g := s.grantOf(e); g != nil && s.wanted(e) && s.unusable(g, e, x) {
-			return leaves{reason: runtimev1alpha1.ExecutionBindingChanged, host: host, ordered: true}, nil
+			return leaves{reason: runtimev1alpha1.ExecutionBindingChanged, host: host}, nil
 		}
 	}
 	return leaves{}, nil
@@ -77,14 +75,10 @@ func startsAnew(s *state, x *runtimev1alpha1.MachineInstance) bool {
 		x.Status.State == runtimev1alpha1.InstanceStateTerminated && !drains(s, x)
 }
 
-// leave ends the epoch as l says, or says what it waits for: the policy, or the
-// return of hosts.
+// leave ends the epoch as l says, or says what it waits for: the return of hosts.
 func (r *Reconciler) leave(ctx context.Context, s *state, l leaves) (next outcome, wait *metav1.Condition, err error) {
 	if l.reason == runtimev1alpha1.ExecutionHostLost {
 		return r.lose(ctx, s, l.host)
-	}
-	if !l.ordered && lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.Ending(l.reason)) == lifecycle.AwaitOperator {
-		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d has ended (%s), and the class's recovery policy leaves it to an operator", s.record().Epoch, l.reason), nil
 	}
 	next, err = r.release(ctx, s, l.reason, l.host)
 	return next, nil, err
@@ -106,8 +100,7 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 // released goes on with a released epoch: its execution and grants are deleted,
 // and the next epoch begins once nothing is left of them. Nothing but that ends
 // the wait: no time does. A host that is lost before it let go is cut off as in a
-// recovery, by the class's policy and with the brake: it takes every other Machine
-// of the host with it (see lose).
+// recovery, with the brake: it takes every other Machine of the host with it (see lose).
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
 	var left []*grant
@@ -120,7 +113,7 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		return r.gone(ctx, s)
 	}
 	if x == nil && len(left) == 0 {
-		return r.advance(ctx, s, e.Release.Reason, e.Release.Since.Time, true)
+		return r.advance(ctx, s, e.Release.Reason, e.Release.Since.Time)
 	}
 	host := e.HostRef
 	if host == nil && x != nil {
@@ -234,9 +227,8 @@ func (g *grant) what() string {
 }
 
 // advance takes the next epoch, now that the current one is over: it ended at
-// ended for reason, and nothing is left of it, or its Fence is Complete. ordered:
-// the class's recovery policy, which is for losses, has no word.
-func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, ended time.Time, ordered bool) (outcome, error) {
+// ended for reason, and nothing is left of it, or its Fence is Complete.
+func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, ended time.Time) (outcome, error) {
 	if t := s.target(); t != nil {
 		// The place it was to go to went while it left. The next execution is placed
 		// like any other.
@@ -250,9 +242,6 @@ func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alph
 	}
 	epoch := s.record().Epoch
 	stay := func(why *metav1.Condition) (outcome, error) { return r.write(ctx, s, s.record().DeepCopy(), why) }
-	if !ordered && lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost) != lifecycle.FenceThenAdvance {
-		return stay(waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d (%s) is cut off, and the class's recovery policy leaves the next one to an operator", epoch, reason))
-	}
 	if s.phase() != runtimev1alpha1.DelegationPhaseActive {
 		return waits, nil
 	}

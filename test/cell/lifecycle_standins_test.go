@@ -215,13 +215,6 @@ func (l *lab) setLost(ctx context.Context, h *labHost, lost metav1.ConditionStat
 	Expect(l.admin.Status().Update(ctx, obj)).To(Succeed())
 }
 
-// policyOf gives the class of an assignment the recovery policy p.
-func policyOf(p runtimev1alpha1.RecoveryPolicy) func(*runtimev1alpha1.MachineInstance) {
-	return func(i *runtimev1alpha1.MachineInstance) {
-		i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: p}
-	}
-}
-
 // ended says whether the present generation of h was ended.
 func (l *lab) ended(ctx context.Context, h *labHost) bool {
 	GinkgoHelper()
@@ -232,9 +225,9 @@ func (l *lab) ended(ctx context.Context, h *labHost) bool {
 }
 
 // waitsForTheHost: m's epoch is lost with its host old, and nobody orders the end of
-// that host's generation, however long, for reason. The assignment says what it waits
-// for, and what an operator can do.
-func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost, reason string) {
+// that host's generation, however long, as more than half of the hosts are Lost. The
+// assignment says so, and what an operator can do.
+func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost) {
 	GinkgoHelper()
 	l.settle(ctx)
 	e := m.assignment(ctx).Status.Execution
@@ -245,12 +238,8 @@ func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost, 
 	Expect(m.fences(ctx)).To(BeEmpty())
 	c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 	Expect(c).NotTo(BeNil())
-	Expect(c.Reason).To(Equal(reason))
-	if reason == runtimev1alpha1.ReasonAwaitingOperator {
-		Expect(c.Message).To(And(ContainSubstring(old.name), ContainSubstring("Manual"), ContainSubstring(computev1alpha1.AnnotationRecover+"=5")))
-	} else {
-		Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationReschedule))
-	}
+	Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostsLost))
+	Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationReschedule))
 	Expect(m.volumes.Usable("c-disk.8")).To(BeTrue(), "nobody else gets the disk meanwhile")
 }
 

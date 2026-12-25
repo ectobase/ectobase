@@ -324,11 +324,6 @@ func (in InstanceMigrationStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in InstanceRecovery) OpenAPIModelName() string {
-	return "dev.ectobase.runtime.v1alpha1.InstanceRecovery"
-}
-
-// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InstanceReservation) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.InstanceReservation"
 }

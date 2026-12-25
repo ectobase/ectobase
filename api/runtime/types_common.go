@@ -374,21 +374,6 @@ type EmptyDiskSource struct {
 	Size *resource.Quantity
 }
 
-// RecoveryPolicy is what the lifecycle controller does with an instance whose
-// host or cell is lost. It mirrors the compute group's.
-type RecoveryPolicy string
-
-const (
-	RecoveryPolicyFenceAndRecover RecoveryPolicy = "FenceAndRecover"
-	RecoveryPolicyWait            RecoveryPolicy = "Wait"
-	RecoveryPolicyManual          RecoveryPolicy = "Manual"
-)
-
-// InstanceRecovery is the recovery an instance's class asked for.
-type InstanceRecovery struct {
-	Policy RecoveryPolicy
-}
-
 // MigrationMode is a mode an instance's class allows it to migrate in. It
 // mirrors the compute group's Live and Offline.
 type MigrationMode string
@@ -422,9 +407,6 @@ const (
 type InstanceClass struct {
 	Name      string
 	Resources corev1.ResourceList
-	// Recovery is the class's recovery, copied with its resources; nil means
-	// FenceAndRecover.
-	Recovery *InstanceRecovery
 	// Migration is the class's migration, copied with its resources; nil
 	// allows Live and Offline.
 	Migration *InstanceClassMigration

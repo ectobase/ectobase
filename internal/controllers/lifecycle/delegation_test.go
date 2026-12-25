@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -342,38 +341,6 @@ var _ = Describe("a delegated Machine", func() {
 				g.Expect(f.Spec.CellLost).To(BeTrue(), "every host of the cell is lost, also one that central never heard of")
 				g.Expect(f.Spec.HostExclusionRequired).To(BeFalse(), "the operator confirmed the cell's exclusion")
 			}).Should(Succeed())
-			movedOn(m, vol, 1)
-		})
-
-		It("follows the class's policy: Manual ends nothing, and Wait takes no epoch, until the operator asks", func() {
-			lose := func() {
-				active(1)
-				cc := testenv.CreateCell(ctx, k8sClient, "policy-"+ns.Name, nil)
-				place(cc)
-				testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-"+ns.Name, time.Now().Add(time.Second))
-				testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, "loss-"+ns.Name)
-			}
-			awaitsOperator := func(m *computev1alpha1.Machine) {
-				Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator)) }).Should(Succeed())
-			}
-			m, vol := machineOf("delegated-manual")
-			lose()
-			awaitsOperator(m)
-			Consistently(func(g Gomega) {
-				noFence(g, "web.e1")
-				g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))
-			}).WithTimeout(time.Second).Should(Succeed())
-			annotate(m, "1")
-			movedOn(m, vol, 1)
-
-			ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
-			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-			m, vol = machineOf("delegated-careful")
-			lose()
-			inPhase(1, runtimev1alpha1.DelegationPhaseRevoked)
-			awaitsOperator(m)
-			Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(time.Second).Should(Succeed())
-			annotate(m, "1")
 			movedOn(m, vol, 1)
 		})
 

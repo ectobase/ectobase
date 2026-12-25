@@ -531,10 +531,7 @@ func (r *Reconciler) finishRollback(ctx context.Context, m *computev1alpha1.Mach
 //     Fence of the epoch while the target is kept, so it covers the target
 //     (see fenceBeforeEnd); once a Fence exists, nothing rolls forward. One
 //     from a machine that ended on a host that is alive releases the epoch,
-//     and the target with it. A
-//     recovery that waits for the operator (a Manual policy, a source gone)
-//     leaves the rollback waiting too, the target kept, and reports
-//     AwaitingOperator (AwaitingSourceAnswer)
+//     and the target with it
 func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machine, source *runtimev1alpha1.MachineInstance, trigger Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if source != nil {
@@ -580,7 +577,7 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 	if why := SourceCannotAnswer(source, m.Status.Epoch); why != "" {
 		c.Message += "; " + why
 	}
-	if trigger != "" && (trigger == EndingManual || (source != nil && Decide(PolicyOf(source), trigger) != AwaitOperator)) {
+	if trigger != "" {
 		if trigger.Releases() {
 			// The target goes with the epoch, and must never become the
 			// Machine's: once this is written, no answer rolls forward.
@@ -593,14 +590,7 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 		return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
 	}
 	// The source's report, and a trigger, enqueue m.
-	if res, err := r.setMigration(ctx, m, &next, &c); err != nil || !res.IsZero() || trigger == "" {
-		return res, err
-	}
-	// A recovery that waits for the operator (a Manual policy, or a source
-	// gone, whose policy is unknown) leaves the rollback waiting too, the
-	// target kept: the source may have handed the Machine over, and only the
-	// operator, or the source's late answer, decides.
-	return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingSourceAnswer(m.Status.Epoch, trigger, source))
+	return r.setMigration(ctx, m, &next, &c)
 }
 
 // fenceBeforeEnd creates the Fence of m's epoch for trigger before a
@@ -609,9 +599,7 @@ func (r *Reconciler) awaitOutcome(ctx context.Context, m *computev1alpha1.Machin
 // Fence covers the target's grants too (see CoversEpoch): a target that may
 // run the guest is cut off before the next epoch is staged, and its holders
 // are revoked with the source's. awaitOutcome calls it only where the
-// recovery fences: the operator's annotation, or a policy of the source
-// epoch's instance that fences (Decide); otherwise the rollback keeps
-// waiting (see AwaitingSourceAnswer). ok reports whether the rollback may end
+// recovery fences (see Decide). ok reports whether the rollback may end
 // now; otherwise res says when to look again.
 func (r *Reconciler) fenceBeforeEnd(ctx context.Context, m *computev1alpha1.Machine, trigger Ending) (res ctrl.Result, ok bool, err error) {
 	if err := r.holdDeletion(ctx, m); errors.Is(err, errStaleMachine) {

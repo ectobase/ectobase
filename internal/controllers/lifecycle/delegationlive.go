@@ -283,9 +283,6 @@ func (r *Reconciler) tookOverUnasked(ctx context.Context, m *computev1alpha1.Mac
 // an epoch above both.
 func (r *Reconciler) decide(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, why string, recovery Ending) (ctrl.Result, error) {
 	st := m.Status.Migration
-	if recovery == EndingCellLost && Decide(PolicyOf(a), recovery) == AwaitOperator {
-		return r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, recovery, PolicyOf(a), false))
-	}
 	if p == nil {
 		return ctrl.Result{RequeueAfter: staleRetry}, fmt.Errorf("the prepared assignment of epoch %d is gone, and the guest may have left for it", instance.PreparedEpoch(m))
 	}

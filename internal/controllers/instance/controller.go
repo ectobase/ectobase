@@ -587,8 +587,8 @@ func (r *Reconciler) heldByOther(ctx context.Context, grant client.Object, key c
 	return !ownedBy(grant, machineUID) || (named != "" && named != instanceUID), nil
 }
 
-// resolveClass returns the class the instance is realized with, its recovery
-// policy and migration modes included. It is fixed per Machine incarnation:
+// resolveClass returns the class the instance is realized with, its
+// migration modes included. It is fixed per Machine incarnation:
 // the instance of the first epoch reads it from the MachineClass, every later
 // epoch inherits it from the instance of the highest epoch below (see
 // instanceBelow), as the apiserver shows it, and an
@@ -611,9 +611,6 @@ func (r *Reconciler) resolveClass(ctx context.Context, m *computev1alpha1.Machin
 		return runtimev1alpha1.InstanceClass{}, fmt.Errorf("getting machine class %q: %w", m.Spec.MachineClassRef.Name, err)
 	}
 	resolved := runtimev1alpha1.InstanceClass{Name: class.Name, Resources: class.Spec.Resources.DeepCopy()}
-	if rec := class.Spec.Recovery; rec != nil && rec.Policy != "" {
-		resolved.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicy(rec.Policy)}
-	}
 	if mig := class.Spec.Migration; mig != nil {
 		modes := make([]runtimev1alpha1.MigrationMode, 0, len(mig.Modes))
 		for _, mode := range mig.Modes {

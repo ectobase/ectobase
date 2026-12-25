@@ -239,7 +239,7 @@ var _ = Describe("lifecycle controller", func() {
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(4))) }).Should(Succeed())
 	})
 
-	It("completes the Fence of an epoch whose instance is gone, then waits for the operator, as its policy is unknown", func() {
+	It("completes the Fence of an epoch whose instance is gone, then advances like any other", func() {
 		network.HoldFence(key("web.e1"))
 		m := newMachine("small")
 		requestRecovery("web.e1")
@@ -249,19 +249,16 @@ var _ = Describe("lifecycle controller", func() {
 		By("deleting the fenced epoch's instance, which the instance controller does not re-create")
 		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.MachineInstance{}).Should(Satisfy(apierrors.IsNotFound))
+		Consistently(func(g Gomega) {
+			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeFalse())
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)), "nothing starts beside what is not cut off yet")
+		}).WithTimeout(2 * time.Second).Should(Succeed())
 		network.ReleaseFence(key("web.e1"))
 
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue(), "the enforcers are done, instance or not")
-			c := recoveryOf(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonInstanceGone))
-			g.Expect(c.Message).To(ContainSubstring("instance is gone"))
-			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
 		}).Should(Succeed())
-		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(2 * time.Second).Should(Succeed())
-
-		annotate(m, "1")
-		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
 	})
 
 	It("drops the broker's hold on the fenced epoch's grants only once the Fence is Complete", func() {
@@ -334,21 +331,6 @@ var _ = Describe("lifecycle controller", func() {
 		}).WithTimeout(2 * time.Second).Should(Succeed())
 	})
 
-	It("fences, then waits for the operator, when the policy is Wait", func() {
-		m := newMachine("careful")
-		requestRecovery("web.e1")
-		Eventually(func(g Gomega) {
-			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
-			c := recoveryOf(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-			g.Expect(c.Message).To(ContainSubstring("Wait"))
-		}).Should(Succeed())
-		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(1))) }).WithTimeout(2 * time.Second).Should(Succeed())
-
-		annotate(m, "1")
-		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
-	})
-
 	It("reports a Machine every host of its cell rejected for want of room, and leaves it to the operator", func() {
 		m := newMachine("small")
 		rejected := condition("web.e1", runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonRejected).
@@ -364,28 +346,30 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("releases what a Complete Fence covers before a deleted Machine goes", func() {
-		m := newMachine("careful")
+		m := newMachine("small")
+		advancesLater(m)
 		grant := &runtimev1alpha1.NetworkAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), grant)).To(Succeed())
 		holdAsBroker(grant)
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
-			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonBackingOff))
 		}).Should(Succeed())
 
-		By("deleting the Machine while the Wait policy holds its fenced epoch, whose cell never releases the grant")
+		By("deleting the Machine while its fenced epoch waits to advance, whose cell never releases the grant")
 		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1.eth0"), &runtimev1alpha1.NetworkAttachment{}).
 			Should(Satisfy(apierrors.IsNotFound), "the Complete Fence stands in for the dead cell's release")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web"), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
-	// fencedUnderWait makes the Machine web of the Wait class, has the broker
-	// hold its grant web.e1.eth0 when held, and waits until epoch 1 is fenced
-	// and held for the operator.
-	fencedUnderWait := func(held bool) (*computev1alpha1.Machine, *runtimev1alpha1.NetworkAttachment) {
-		m := newMachine("careful")
+	// fencedAndWaiting makes the Machine web, has the broker hold its grant
+	// web.e1.eth0 when held, and waits until epoch 1 is fenced. The Machine stays at it
+	// until annotate(m, "1").
+	fencedAndWaiting := func(held bool) (*computev1alpha1.Machine, *runtimev1alpha1.NetworkAttachment) {
+		m := newMachine("small")
+		advancesLater(m)
 		grant := &runtimev1alpha1.NetworkAttachment{}
 		Expect(k8sClient.Get(ctx, key("web.e1.eth0"), grant)).To(Succeed())
 		if held {
@@ -394,13 +378,13 @@ var _ = Describe("lifecycle controller", func() {
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
-			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonBackingOff))
 		}).Should(Succeed())
 		return m, grant
 	}
 
 	It("releases a fenced grant whose Fence was deleted before it, and lets the Machine go", func() {
-		m, grant := fencedUnderWait(true)
+		m, grant := fencedAndWaiting(true)
 		Expect(fenceOf(Default, "web.e1").Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "a Complete Fence is held")
 
 		By("deleting the Fence, then the grant, then the Machine")
@@ -417,7 +401,7 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("releases what a Complete Fence covers when everything goes at once, the Fence first, as in a namespace's deletion", func() {
-		m, grant := fencedUnderWait(true)
+		m, grant := fencedAndWaiting(true)
 		for _, obj := range []client.Object{
 			fenceOf(Default, "web.e1"),
 			grant,
@@ -432,14 +416,14 @@ var _ = Describe("lifecycle controller", func() {
 	})
 
 	It("never holds a deleted Fence when the broker holds nothing it covers", func() {
-		fencedUnderWait(false)
+		fencedAndWaiting(false)
 		Expect(fenceOf(Default, "web.e1").Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "a Complete Fence is held")
 		Expect(k8sClient.Delete(ctx, fenceOf(Default, "web.e1"))).To(Succeed())
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e1"), &runtimev1alpha1.Fence{}).Should(Satisfy(apierrors.IsNotFound))
 	})
 
 	It("holds the Fence of a Machine that stays until what it covers is gone after the advance, then keeps it unheld", func() {
-		m, _ := fencedUnderWait(true)
+		m, _ := fencedAndWaiting(true)
 		Expect(fenceOf(Default, "web.e1").Finalizers).To(ConsistOf(lifecycle.FinalizerRelease), "a Complete Fence is held")
 
 		annotate(m, "1")
@@ -452,14 +436,10 @@ var _ = Describe("lifecycle controller", func() {
 		}).Should(Succeed())
 	})
 
-	It("only reports a lost host when the policy is Manual, until the operator asks", func() {
-		m := newMachine("manual")
+	It("cuts a lost host off at its addresses, also when the operator asks for the recovery", func() {
+		hostwatchHeld.Store(true)
+		m := newMachine("small")
 		requestRecovery("web.e1")
-		Eventually(func(g Gomega) {
-			c := recoveryOf(g, m)
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-			g.Expect(c.Message).To(ContainSubstring("Manual"))
-		}).Should(Succeed())
 		Consistently(func(g Gomega) {
 			noFence(g, "web.e1")
 			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
@@ -470,6 +450,7 @@ var _ = Describe("lifecycle controller", func() {
 		Expect(inst.Status.HostAddresses).To(Equal([]string{hostAddress}), "the instance shows its host's addresses")
 
 		annotate(m, "1")
+		hostwatchHeld.Store(false)
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))

@@ -267,20 +267,15 @@ func TestExpandInstancePower(t *testing.T) {
 	}
 }
 
-func TestExpandInstanceCarriesTheClassRecoveryAndThePreviousCell(t *testing.T) {
-	class := testClass()
-	class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
-	got := ExpandInstance(testMachine(), 2, class, &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"})
-	if got.Spec.Class.Recovery == nil || *got.Spec.Class.Recovery.Policy != runtimev1alpha1.RecoveryPolicyWait {
-		t.Fatalf("class = %+v, want the Wait policy copied", got.Spec.Class)
-	}
+func TestExpandInstanceCarriesThePreviousCell(t *testing.T) {
+	got := ExpandInstance(testMachine(), 2, testClass(), &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"})
 	if p := got.Spec.PreviousCellRef; p == nil || *p.Name != "cell-a" || *p.UID != "c1" {
 		t.Fatalf("previousCellRef = %+v, want cell-a (c1)", p)
 	}
 
 	first := ExpandInstance(testMachine(), 1, testClass(), nil)
-	if first.Spec.Class.Recovery != nil || first.Spec.PreviousCellRef != nil {
-		t.Fatalf("an instance without either got %+v and %+v", first.Spec.Class.Recovery, first.Spec.PreviousCellRef)
+	if first.Spec.PreviousCellRef != nil {
+		t.Fatalf("an instance without a previous cell got %+v", first.Spec.PreviousCellRef)
 	}
 }
 

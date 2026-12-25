@@ -376,8 +376,9 @@ const (
 	// like a fault of the cell's network than like the loss of so many hosts. Also a
 	// reason of RecoveryRequested=False.
 	ReasonHostsLost = "HostsLost"
-	// ReasonAwaitingOperator (False): the class's recovery policy (Wait,
-	// Manual) leaves the next step to an operator.
+	// ReasonAwaitingOperator (False): the Machine is to leave a host that is drained,
+	// and cannot go there by itself: it may only move live, which is refused, or its
+	// guest stands still. The message says which.
 	ReasonAwaitingOperator = "AwaitingOperator"
 	// ReasonWaitingForFence (False): enforcers of the epoch's Fence have not
 	// reported Enforced. The message names them.

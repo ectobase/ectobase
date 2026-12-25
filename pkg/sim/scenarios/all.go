@@ -52,7 +52,7 @@ var placement = scenario("placement",
 		if err != nil {
 			return err
 		}
-		big, err := w.class(ctx, "big", half, "")
+		big, err := w.class(ctx, "big", half)
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ var placement = scenario("placement",
 		if err != nil {
 			return err
 		}
-		huge, err := w.class(ctx, "huge", more, "")
+		huge, err := w.class(ctx, "huge", more)
 		if err != nil {
 			return err
 		}
@@ -310,10 +310,10 @@ var providerIndependence = scenario("provider-independence",
 		return nil
 	}, SimulatedProvider)
 
-// alwaysRecovers is the class whose Machines central recovers by itself.
+// alwaysRecovers is a class whose Machines central recovers, whatever the environment's
+// own class delegates.
 func (w *world) alwaysRecovers(ctx context.Context) (string, error) {
-	return w.class(ctx, "recovers", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: resource.MustParse("1Gi")},
-		computev1alpha1.RecoveryPolicyFenceAndRecover)
+	return w.class(ctx, "recovers", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: resource.MustParse("1Gi")})
 }
 
 var hostLoss = withLoss("host-loss",
@@ -709,7 +709,7 @@ var cleanup = scenario("cleanup",
 		if err != nil {
 			return err
 		}
-		huge, err := w.class(ctx, "huge", more, "")
+		huge, err := w.class(ctx, "huge", more)
 		if err != nil {
 			return err
 		}

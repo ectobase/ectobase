@@ -15,8 +15,8 @@ const (
 	// ReasonFenceFailed: an enforcer reported Failed; the controller keeps
 	// waiting for it.
 	ReasonFenceFailed = "FenceFailed"
-	// ReasonAwaitingOperator: the recovery policy waits for the
-	// compute.ectobase.dev/recover annotation.
+	// ReasonAwaitingOperator: nothing moves the Machine on by itself, only the
+	// compute.ectobase.dev/recover annotation, or what the message names.
 	ReasonAwaitingOperator = "AwaitingOperator"
 	// ReasonHostsLost: the Machine's host is lost, and with it more than half of the
 	// cell's hosts, so the cell recovers nothing: that looks more like a fault of its
@@ -33,10 +33,6 @@ const (
 	// ago and its new epochs keep getting lost: the controller waits out the
 	// Machine's advance backoff before it moves to the next epoch.
 	ReasonBackingOff = "BackingOff"
-	// ReasonInstanceGone: the epoch is fenced, but its instance was deleted
-	// after its Fence, and the recovery policy with it: only the
-	// compute.ectobase.dev/recover annotation moves the Machine on.
-	ReasonInstanceGone = "InstanceGone"
 	// ReasonRecovered (True): the Machine runs at the epoch it moved to.
 	ReasonRecovered = "Recovered"
 
@@ -97,8 +93,8 @@ const (
 
 	// AnnotationRecover on a Machine asks the lifecycle controller to recover
 	// it away from the epoch its value names, a positive integer without
-	// leading zeros, whatever the recovery policy. Setting or changing it takes
-	// the RBAC verb recover on the Machine, an operator's.
+	// leading zeros. Setting or changing it takes the RBAC verb recover on the
+	// Machine, an operator's.
 	// It is ignored once status.epoch is past that epoch.
 	AnnotationRecover = compute.AnnotationRecover
 	// AnnotationReschedule on a Machine asks for a new place for it. Its value is

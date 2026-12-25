@@ -67,7 +67,7 @@ var _ = Describe("a released epoch", func() {
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		class = &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: ns.Name}, Spec: computev1alpha1.MachineClassSpec{
 			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-			Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyWait}}}
+			Migration: &computev1alpha1.MachineClassMigration{Modes: []computev1alpha1.MigrationMode{computev1alpha1.MigrationModeOffline}}}}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 		m = &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class.Name},
@@ -109,7 +109,7 @@ var _ = Describe("a released epoch", func() {
 		status(2, "")
 		next := &runtimev1alpha1.MachineInstance{}
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2"), next).Should(Succeed())
-		Expect(next.Spec.Class.Recovery).To(HaveValue(HaveField("Policy", runtimev1alpha1.RecoveryPolicyWait)))
+		Expect(next.Spec.Class.Migration).To(HaveValue(HaveField("Modes", ConsistOf(runtimev1alpha1.MigrationModeOffline))))
 		Eventually(func(g Gomega) { gone(g, inst) }).Should(Succeed())
 	})
 

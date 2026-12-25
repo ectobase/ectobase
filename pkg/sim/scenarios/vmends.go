@@ -28,7 +28,7 @@ var vmEnds = scenario("vm-ends",
 		if err != nil {
 			return err
 		}
-		big, err := w.class(ctx, "big", half, computev1alpha1.RecoveryPolicyFenceAndRecover)
+		big, err := w.class(ctx, "big", half)
 		if err != nil {
 			return err
 		}

@@ -110,8 +110,7 @@ What you see:
 
 - the `ComputeCell` is `Lost=True/HeartbeatLost`, its message starting
   `loss <ID>:`;
-- each Machine placed on it reports `Recovery=False/AwaitingExclusion`
-  (or `AwaitingOperator` under the `Manual` policy);
+- each Machine placed on it reports `Recovery=False/AwaitingExclusion`;
 - once the cell reaches central again, its `CellIdentity` shows the
   revocation, and gated operations there report
   `Ready=False/AuthorityUnavailable`. Running guests keep running.
@@ -163,12 +162,8 @@ copy could otherwise run again beside its recovery.
    ```
 
 3. The lifecycle controller fences each Machine placed on the cell
-   (`CellLost`, at its host's storage addresses) and recovers it as its
-   class's policy says: `FenceAndRecover` moves it to another cell, `Wait`
-   fences and waits for `compute.ectobase.dev/recover=<epoch>`, `Manual`
-   waits for that annotation before fencing. The `Manual` Fence it then
-   makes names the host's storage addresses too, as the exclusion is
-   confirmed.
+   (`CellLost`, at its host's storage addresses) and starts it in another
+   cell.
 4. When the cell comes back, its broker reconnects with its authority
    still revoked and deletes the copies central retired. Check in the
    cell that none of the recovered epochs remains:
@@ -406,7 +401,7 @@ Meanwhile the Machine says which host it waits for, and for what:
 ends this wait:
 
 - When the host is declared `Lost`, central fences the epoch by itself and goes
-  on, whatever the class's recovery policy is.
+  on.
 - When the host is alive and does not let go, look at its computelet and at the
   plugin of the volume or interface. To give up on it, order the recovery of the
   Machine's current epoch (below), also for a Machine that is being deleted.
@@ -462,13 +457,7 @@ While the guest still runs, powering the Machine on again takes the power off
 back. If neither the guest nor the storage answers, the runtime ends the machine's
 process: the Machine shows `Pending` until that is certain, then `Terminated`, and
 stays off. That machine does not start again, so the next power-on releases its
-epoch and starts the Machine at the next one, whatever the recovery policy is.
-
-There is one gap. If you power the Machine on while central still shows it
-`Running` and the runtime is already ending the process, central sees a machine
-that terminated although it was to be on, and cannot know that a power off had
-asked for it. The class's recovery policy then decides: under `Manual` or `Wait`,
-order the recovery of the epoch.
+epoch and starts the Machine at the next one.
 
 ### Deleting a Machine
 
@@ -495,8 +484,8 @@ when:
   and wait until they are gone before you delete a namespace.
 
 A Machine whose guest's memory a live migration dropped (`Releasing`, reason
-`MemoryDropped` in the message) starts again from its volumes under every
-recovery policy, as nothing else can continue it. The Warning event
+`MemoryDropped` in the message) starts again from its volumes, as nothing
+else can continue it. The Warning event
 `StartedAnew` on the Machine records it.
 
 ### A volume that its last host did not let go of
@@ -726,13 +715,8 @@ when a fence ends.
 Deleting a Host says that it does not come back under that name. It does not say
 that its VM is off the network. So the host's hold on a network grant stays, on
 the grant's copy in the cell and with it on the instance's copy, until the
-interface was cut off:
-
-- With the recovery policy `FenceAndRecover` or `Wait` the epoch is fenced by
-  itself, as after any host loss, also while the Machine is being deleted.
-- With `Manual` it waits: `Recovery=False/AwaitingOperator` names the host. Order
-  the recovery of the epoch (`compute.ectobase.dev/recover=<epoch>`), also for a
-  Machine that is being deleted.
+interface was cut off. That happens by itself, as after any host loss, also while
+the Machine is being deleted.
 
 The cell refuses to drop the hold by hand, for a cell admin too. Two other
 finalizers of a NetworkAttachment say that the interface is off the network. Nothing
@@ -751,8 +735,7 @@ Machine have objects of their own, and a cell has no namespaces to delete.
 If central is gone for good, or the cell stays disconnected, nobody answers for the
 copies that central delivered, and they stay. Nothing in the cell can end them, a
 Fence there neither, as that covers delegated Machines only. Register the host
-under another name. A delegated Machine is cut off by its cell, without central,
-unless its policy is `Manual`.
+under another name. A delegated Machine is cut off by its cell, without central.
 
 ## A recovery that waits for the storage
 

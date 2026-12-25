@@ -202,19 +202,15 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 // BrakeEnds is when the brake on mass loss (Brake) lets a recovery go on.
 const BrakeEnds = "no recovery starts until at least half of the hosts work. If hosts do not come back, a cell admin can delete their Host objects"
 
-// lose takes the epoch of the lost host to its freeze. First the brake: the class
-// leaves it to an operator, or too many hosts are lost (Brake). That one protects what
-// still runs on this host: nothing any more once its generation is over, by the order
-// of another Machine or of central. Then the cell orders the end
-// of the host's generation, which ends every Machine on it, and waits for the
-// hostwatch's answer: a Fence names a host as lost only once its generation is over
-// (M5 contracts, 13.17.12). wait says why the brake holds: the caller goes on
-// without the epoch's end, and takes back an order that is still open (see kept).
+// lose takes the epoch of the lost host to its freeze. First the brake: too many
+// hosts are lost (Brake). It protects what still runs on this host: nothing any
+// more once its generation is over, by the order of another Machine or of central.
+// Then the cell orders the end of the host's generation, which ends every Machine
+// on it, and waits for the hostwatch's answer: a Fence names a host as lost only
+// once its generation is over (M5 contracts, 13.17.12). wait says why the brake
+// holds: the caller goes on without the epoch's end, and takes back an order that
+// is still open (see kept).
 func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (next outcome, wait *metav1.Condition, err error) {
-	if lifecycle.Decide(lifecycle.PolicyOf(s.asg), lifecycle.EndingHostLost) == lifecycle.AwaitOperator {
-		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d waits for its lost host %s to come back, as the class's recovery policy is Manual%s, and with it every other Machine on that host%s",
-			s.record().Epoch, host.Name, s.wayOut(), lifecycle.WasOff(s.current())), nil
-	}
 	h, err := r.host(ctx, host)
 	if err != nil {
 		return waits, nil, err
@@ -428,7 +424,7 @@ func (r *Reconciler) recover(ctx context.Context, s *state) (outcome, error) {
 	if s.left() {
 		return r.gone(ctx, s)
 	}
-	return r.advance(ctx, s, runtimev1alpha1.ExecutionHostLost, f.CreationTimestamp.Time, s.record().Release != nil)
+	return r.advance(ctx, s, runtimev1alpha1.ExecutionHostLost, f.CreationTimestamp.Time)
 }
 
 // cutOff makes the Fence of the frozen epoch and completes it. f is the

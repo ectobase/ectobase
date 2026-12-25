@@ -36,7 +36,7 @@ var isolation = scenario("isolation",
 			return err
 		}
 		// One for each host of the first cell, and one in the other.
-		big, err := w.class(ctx, "big", half, "")
+		big, err := w.class(ctx, "big", half)
 		if err != nil {
 			return err
 		}

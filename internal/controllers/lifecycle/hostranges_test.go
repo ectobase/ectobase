@@ -109,9 +109,11 @@ var _ = Describe("what a cell states of its hosts' addresses", func() {
 	})
 
 	It("requires the exclusion of a lost host the operator recovers by hand, also with none of its addresses left", func() {
-		m := on("web", "manual", a)
+		hostwatchHeld.Store(true)
+		m := on("web", "small", a)
 		requestRecoveryOn("web.e1", host(1), otherAddress(1))
 		annotate(m, "1")
+		hostwatchHeld.Store(false)
 		Eventually(func(g Gomega) {
 			f := fenceOf(g, "web.e1")
 			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))

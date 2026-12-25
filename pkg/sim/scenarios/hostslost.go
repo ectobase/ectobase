@@ -122,7 +122,7 @@ func (w *world) manyLost(ctx context.Context) (*lostHosts, error) {
 		return nil, err
 	}
 	size := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("512Mi")}
-	central, err := w.class(ctx, "central", size, computev1alpha1.RecoveryPolicyFenceAndRecover)
+	central, err := w.class(ctx, "central", size)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +134,7 @@ func (w *world) manyLost(ctx context.Context) (*lostHosts, error) {
 	if err != nil {
 		return nil, err
 	}
-	filler, err := w.class(ctx, "filler", most, computev1alpha1.RecoveryPolicyFenceAndRecover)
+	filler, err := w.class(ctx, "filler", most)
 	if err != nil {
 		return nil, err
 	}

@@ -29,7 +29,7 @@ var noRoom = scenario("no-room",
 		if err != nil {
 			return err
 		}
-		big, err := w.class(ctx, "big", half, "")
+		big, err := w.class(ctx, "big", half)
 		if err != nil {
 			return err
 		}

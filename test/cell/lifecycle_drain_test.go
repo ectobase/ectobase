@@ -44,39 +44,32 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		Expect(m.answers).To(BeEmpty())
 	}
 
-	DescribeTable("stops the VM, and starts it on another host, whatever the policy for losses is",
-		func(ctx SpecContext, policy runtimev1alpha1.RecoveryPolicy) {
-			l := newLab(ctx, cc, 2)
-			m := l.deliver(ctx, func(i *runtimev1alpha1.MachineInstance) {
-				i.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: policy}
-			})
-			old := l.starts(ctx, m, 6)
-			left := map[int64]bool{} // the epochs whose release was written
-			l.late = func(_ string, obj client.Object) {
-				a, ok := obj.(*runtimev1alpha1.MachineInstance)
-				if !ok || a.Name != m.asg.Name || a.Status.Execution == nil || a.Status.Execution.Release == nil {
-					return
-				}
-				if !left[a.Status.Execution.Epoch] {
-					left[a.Status.Execution.Epoch] = true
-					vm := l.vm(m, a.Status.Execution.Epoch)
-					Expect(vm != nil && vm.off).To(BeTrue(), "it stopped first")
-				}
+	It("stops the VM, and starts it on another host", func(ctx SpecContext) {
+		l := newLab(ctx, cc, 2)
+		m := l.deliver(ctx)
+		old := l.starts(ctx, m, 6)
+		left := map[int64]bool{} // the epochs whose release was written
+		l.late = func(_ string, obj client.Object) {
+			a, ok := obj.(*runtimev1alpha1.MachineInstance)
+			if !ok || a.Name != m.asg.Name || a.Status.Execution == nil || a.Status.Execution.Release == nil {
+				return
 			}
-			l.drains(ctx, old, true)
-			moved(ctx, l, m, old, 7)
+			if !left[a.Status.Execution.Epoch] {
+				left[a.Status.Execution.Epoch] = true
+				vm := l.vm(m, a.Status.Execution.Epoch)
+				Expect(vm != nil && vm.off).To(BeTrue(), "it stopped first")
+			}
+		}
+		l.drains(ctx, old, true)
+		moved(ctx, l, m, old, 7)
 
-			By("the other way round")
-			l.drains(ctx, old, false)
-			now := l.runs(m, 7)
-			l.drains(ctx, now, true)
-			moved(ctx, l, m, now, 8)
-			Expect(left).To(Equal(map[int64]bool{6: true, 7: true}))
-		},
-		Entry("FenceAndRecover", runtimev1alpha1.RecoveryPolicyFenceAndRecover),
-		Entry("Wait", runtimev1alpha1.RecoveryPolicyWait),
-		Entry("Manual", runtimev1alpha1.RecoveryPolicyManual),
-	)
+		By("the other way round")
+		l.drains(ctx, old, false)
+		now := l.runs(m, 7)
+		l.drains(ctx, now, true)
+		moved(ctx, l, m, now, 8)
+		Expect(left).To(Equal(map[int64]bool{6: true, 7: true}))
+	})
 
 	It("waits for a guest that does not stop, says so, and cuts nobody off", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 2)
@@ -247,10 +240,10 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 	})
 
 	// lostOnTheWay: a drained host that is lost before it let go of anything.
-	lostOnTheWay := func(ctx context.Context, policy runtimev1alpha1.RecoveryPolicy) (*lab, *labMachine, *labHost) {
+	lostOnTheWay := func(ctx context.Context) (*lab, *labMachine, *labHost) {
 		GinkgoHelper()
 		l := newLab(ctx, cc, 3)
-		m := l.deliver(ctx, policyOf(policy))
+		m := l.deliver(ctx)
 		old := l.starts(ctx, m, 6)
 		l.late = func(_ string, obj client.Object) {
 			if a, ok := obj.(*runtimev1alpha1.MachineInstance); ok && a.Name == m.asg.Name && a.Status.Execution.Release != nil {
@@ -268,7 +261,7 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 	}
 
 	It("cuts the host off by address if it is lost before it let go", func(ctx SpecContext) {
-		l, m, old := lostOnTheWay(ctx, runtimev1alpha1.RecoveryPolicyFenceAndRecover)
+		l, m, old := lostOnTheWay(ctx)
 		l.starts(ctx, m, 7)
 		Expect(m.fences(ctx)[0].Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonHostLost))
 		Expect(m.fences(ctx)[0].Spec.HostAddresses).To(Equal([]string{old.ip}))
@@ -276,9 +269,14 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		Expect(m.volumes.Usable("c-disk.9")).To(BeTrue())
 	})
 
-	It("waits for the operator with the policy Manual if the host is lost before it let go", func(ctx SpecContext) {
-		l, m, old := lostOnTheWay(ctx, runtimev1alpha1.RecoveryPolicyManual)
-		l.waitsForTheHost(ctx, m, old, runtimev1alpha1.ReasonAwaitingOperator)
+	It("waits if most hosts are lost before it let go", func(ctx SpecContext) {
+		l, m, old := lostOnTheWay(ctx)
+		for _, h := range l.hosts {
+			if h != old {
+				l.lose(ctx, h)
+			}
+		}
+		l.waitsForTheHost(ctx, m, old)
 		Expect(m.assignment(ctx).Status.Execution.Epoch).To(BeEquivalentTo(6))
 
 		By("the operator ordering the recovery in central")

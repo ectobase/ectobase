@@ -8,27 +8,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// RecoveryPolicy is what the lifecycle controller does with a Machine of the
-// class whose host or cell is lost.
-type RecoveryPolicy string
-
-const (
-	// RecoveryPolicyFenceAndRecover fences the lost epoch, then advances the
-	// Machine to the next one. An empty policy means this.
-	RecoveryPolicyFenceAndRecover RecoveryPolicy = "FenceAndRecover"
-	// RecoveryPolicyWait fences the lost epoch, then waits for an operator.
-	RecoveryPolicyWait RecoveryPolicy = "Wait"
-	// RecoveryPolicyManual does nothing about a lost host or cell until an
-	// operator asks.
-	RecoveryPolicyManual RecoveryPolicy = "Manual"
-)
-
 // MachineClassRecovery is how Machines of the class recover from a lost host
 // or cell.
 type MachineClassRecovery struct {
-	// Policy is empty or one of FenceAndRecover, Wait and Manual; empty means
-	// FenceAndRecover.
-	Policy RecoveryPolicy
 	// Delegated asks that a Machine's cell recover and move it among its
 	// hosts by itself, with or without central. Every persistent volume and
 	// every network of the Machine must support delegation, and at least one
@@ -49,8 +31,8 @@ type MachineClassMigration struct {
 type MachineClassSpec struct {
 	// Resources are the resources (cpu, memory) a Machine of this class gets.
 	Resources corev1.ResourceList
-	// Recovery is copied into each instance with the resources, and fixed
-	// for that instance. Nil means FenceAndRecover.
+	// Recovery is how Machines of the class recover. Nil means that central
+	// recovers them.
 	Recovery *MachineClassRecovery
 	// Migration is copied into each instance with the resources. Nil allows
 	// Live and Offline.

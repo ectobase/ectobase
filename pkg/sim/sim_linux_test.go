@@ -209,7 +209,7 @@ func TestMoves(t *testing.T) {
 	t.Run("delegated", func(t *testing.T) {
 		class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "delegated"}, Spec: computev1alpha1.MachineClassSpec{
 			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-			Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyFenceAndRecover, Delegated: true}}}
+			Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true}}}
 		if err := central.Create(t.Context(), class); err != nil {
 			t.Fatal(err)
 		}

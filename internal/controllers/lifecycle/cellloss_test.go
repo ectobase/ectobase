@@ -23,9 +23,8 @@ import (
 )
 
 // E4: a Lost cell's Machines wait for the operator. Nothing fences or
-// advances a Machine placed on a cell its CellReconciler declared Lost,
-// whatever its recovery policy, and the operator's recover annotation
-// included, until the operator confirms the exclusion of that loss on the
+// advances a Machine placed on a cell its CellReconciler declared Lost, on
+// the operator's recover annotation neither, until the operator confirms the exclusion of that loss on the
 // ComputeCell; a confirmation of another loss confirms nothing. Readmission
 // waits until no Machine whose current epoch is on the cell has a Fence in
 // progress.
@@ -90,37 +89,26 @@ var _ = Describe("a Lost cell", func() {
 		}).Should(Succeed())
 	})
 
-	It("holds every policy, and a host's loss in it, until confirmed, then fences CellLost", func() {
-		for _, class := range []string{"small", "careful", "manual"} {
-			By("a Machine of class " + class)
-			m := newMachineNamed("m-"+class, class)
-			cc := testenv.CreateCell(ctx, k8sClient, class+"-"+ns.Name, nil)
-			place("m-"+class+".e1", cc)
-			loss := "loss-" + class + "-" + ns.Name
-			testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
-			if class == "manual" {
-				Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator)) }).Should(Succeed())
-			} else {
-				Eventually(awaitingExclusion(m, loss)).Should(Succeed())
-			}
-			Consistently(func(g Gomega) {
-				noFence(g, "m-"+class+".e1")
-				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
-			}).WithTimeout(2 * time.Second).Should(Succeed())
+	It("holds a Machine, and a host's loss in it, until confirmed, then fences CellLost", func() {
+		m := newMachine("small")
+		cc := testenv.CreateCell(ctx, k8sClient, "small-"+ns.Name, nil)
+		place("web.e1", cc)
+		loss := "loss-" + ns.Name
+		testenv.DeclareCellLost(ctx, k8sClient, cc, loss, time.Now().Add(time.Second))
+		Eventually(awaitingExclusion(m, loss)).Should(Succeed())
+		Consistently(func(g Gomega) {
+			noFence(g, "web.e1")
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
 
-			testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
-			if class == "manual" {
-				Consistently(func(g Gomega) { noFence(g, "m-"+class+".e1") }).WithTimeout(time.Second).Should(Succeed(), "Manual still waits for its annotation")
-				continue
-			}
-			Eventually(func(g Gomega) {
-				g.Expect(fenceOf(g, "m-"+class+".e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
-			}).Should(Succeed())
-		}
+		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e1").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonCellLost))
+		}).Should(Succeed())
 
 		By("a host lost in a Lost cell")
-		m := newMachineNamed("hostlost", "small")
-		cc := testenv.CreateCell(ctx, k8sClient, "hostlost-"+ns.Name, nil, hostRange())
+		m = newMachineNamed("hostlost", "small")
+		cc = testenv.CreateCell(ctx, k8sClient, "hostlost-"+ns.Name, nil, hostRange())
 		place("hostlost.e1", cc)
 		testenv.DeclareCellLost(ctx, k8sClient, cc, "loss-hl-"+ns.Name, time.Now().Add(time.Second))
 		asBroker("hostlost.e1", runtimeac.MachineInstanceStatus().WithHost(host(1)).WithHostAddresses(hostAddress).WithConditions(metav1ac.Condition().
@@ -137,7 +125,8 @@ var _ = Describe("a Lost cell", func() {
 	})
 
 	It("is readmitted only once no Machine whose current epoch is on it has a Fence in progress", func() {
-		m := newMachine("careful")
+		m := newMachine("small")
+		advancesLater(m)
 		cc := testenv.CreateCell(ctx, k8sClient, "readmit-"+ns.Name, nil)
 		place("web.e1", cc)
 		loss := "loss-" + ns.Name
@@ -145,7 +134,7 @@ var _ = Describe("a Lost cell", func() {
 		testenv.AnnotateCell(ctx, k8sClient, cc, computev1alpha1.AnnotationExclusionConfirmed, loss)
 		Eventually(func(g Gomega) {
 			g.Expect(lifecycle.Complete(fenceOf(g, "web.e1"))).To(BeTrue())
-			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator), "Wait: fenced, and held")
+			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonBackingOff), "fenced, and held")
 		}).Should(Succeed())
 
 		By("readmitting the cell while epoch 1, fenced, is still the Machine's current one")

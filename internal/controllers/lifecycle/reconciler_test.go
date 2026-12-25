@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -308,4 +309,37 @@ func testScheme() *runtime.Scheme {
 	utilruntime.Must(computev1alpha1.AddToScheme(s))
 	utilruntime.Must(runtimev1alpha1.AddToScheme(s))
 	return s
+}
+
+// TestFenceThenHold: what Decide has for no loss yet, a Machine that stays at its fenced
+// epoch until somebody asks for the next one.
+func TestFenceThenHold(t *testing.T) {
+	ctx := context.Background()
+	for action, want := range map[Action]int64{FenceThenHold: 1, FenceThenAdvance: 2} {
+		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web", UID: "m"}, Status: computev1alpha1.MachineStatus{Epoch: 1}}
+		f := &runtimev1alpha1.Fence{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e1", UID: "f"},
+			Spec:       runtimev1alpha1.FenceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m"}, Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost},
+			Status: runtimev1alpha1.FenceStatus{Conditions: []metav1.Condition{{
+				Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonEnforced}}},
+		}
+		c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(m, f).WithStatusSubresource(m, f).Build()
+		r := &Reconciler{Client: c, APIReader: c}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.fence(ctx, m, f, EndingHostLost, action); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Status.Epoch != want {
+			t.Errorf("%s: epoch %d, want %d", action, m.Status.Epoch, want)
+		}
+		held := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
+		if waits := held != nil && held.Reason == computev1alpha1.ReasonAwaitingOperator; waits != (action == FenceThenHold) {
+			t.Errorf("%s: %+v", action, held)
+		}
+	}
 }

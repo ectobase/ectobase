@@ -156,40 +156,33 @@ var _ = Describe("recovery fields", func() {
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "expected Conflict, got %v", err)
 	})
 
-	It("carries a class's recovery policy, and an instance's class recovery and previous cell", func() {
+	It("carries a class's delegation, and an instance's previous cell", func() {
 		class := &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "careful-"},
 			Spec: computev1alpha1.MachineClassSpec{
 				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyWait},
+				Recovery:  &computev1alpha1.MachineClassRecovery{Delegated: true},
 			},
 		}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, class)
 		got := &computev1alpha1.MachineClass{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), got)).To(Succeed())
-		Expect(got.Spec.Recovery.Policy).To(Equal(computev1alpha1.RecoveryPolicyWait))
-
-		bad := class.DeepCopy()
-		bad.ObjectMeta = metav1.ObjectMeta{GenerateName: "careless-"}
-		bad.Spec.Recovery.Policy = "Pray"
-		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, bad))).To(BeTrue())
+		Expect(got.Spec.Recovery).To(HaveValue(HaveField("Delegated", BeTrue())))
 
 		inst := &runtimev1alpha1.MachineInstance{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e2"},
 			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
-				Epoch:      2,
-				Role:       runtimev1alpha1.RoleActive,
-				Class: runtimev1alpha1.InstanceClass{Name: "careful",
-					Recovery: &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}},
+				MachineRef:      runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"},
+				Epoch:           2,
+				Role:            runtimev1alpha1.RoleActive,
+				Class:           runtimev1alpha1.InstanceClass{Name: "careful"},
 				PreviousCellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, inst)).To(Succeed())
 		gotInst := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), gotInst)).To(Succeed())
-		Expect(gotInst.Spec.Class.Recovery.Policy).To(Equal(runtimev1alpha1.RecoveryPolicyWait))
 		Expect(*gotInst.Spec.PreviousCellRef).To(Equal(runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-a-uid"}))
 	})
 })

@@ -31,7 +31,7 @@ var cellFull = scenario("cell-full",
 		if err != nil {
 			return err
 		}
-		others, err := w.class(ctx, "others", half, computev1alpha1.RecoveryPolicyFenceAndRecover)
+		others, err := w.class(ctx, "others", half)
 		if err != nil {
 			return err
 		}

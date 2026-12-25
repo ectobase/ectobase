@@ -133,14 +133,6 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 	if ref := inst.Spec.HostRef; ref != nil {
 		errs = append(errs, validateHostRef(*ref, spec.Child("hostRef"))...)
 	}
-	if r := inst.Spec.Class.Recovery; r != nil {
-		switch r.Policy {
-		case "", RecoveryPolicyFenceAndRecover, RecoveryPolicyWait, RecoveryPolicyManual:
-		default:
-			errs = append(errs, field.NotSupported(spec.Child("class", "recovery", "policy"), r.Policy,
-				[]RecoveryPolicy{RecoveryPolicyFenceAndRecover, RecoveryPolicyWait, RecoveryPolicyManual}))
-		}
-	}
 
 	if inst.Status.Host != "" {
 		errs = append(errs, validateHostName(inst.Status.Host, status.Child("host"))...)

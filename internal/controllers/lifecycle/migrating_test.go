@@ -525,7 +525,7 @@ var _ = Describe("lifecycle controller: live migration", func() {
 	It("starts no migration while the epoch is being recovered", func() {
 		network.HoldFence(key("web.e1"))
 		DeferCleanup(network.ReleaseFence, key("web.e1"))
-		m := newMachine("careful")
+		m := newMachine("small")
 		source("web.e1")
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) { fenceOf(g, "web.e1") }).Should(Succeed())

@@ -335,65 +335,6 @@ var _ = Describe("recovery", func() {
 		Expect(violation()).NotTo(HaveOccurred())
 	})
 
-	It("leaves a Machine whose class says Manual waiting for the operator, and recovers it on the annotation", func() {
-		class := &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "manual"},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyManual},
-			},
-		}
-		Expect(central.Create(ctx, class)).To(Succeed())
-		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
-		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "man", "manual", vol, goldenOnly), 1)
-		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
-		lostHost := hostNamed(hosts, m.Status.Host)
-
-		By("stopping the computelet of the Machine's host")
-		lostHost.stop()
-		back := false
-		DeferCleanup(func() {
-			if !back {
-				lostHost.returnToService()
-			}
-		})
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-		}).WithTimeout(recoveryTimeout).Should(Succeed())
-		Consistently(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			g.Expect(m.Status.Epoch).To(Equal(int64(1)))
-			err := central.Get(ctx, key("man.e1"), &runtimev1alpha1.Fence{})
-			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Manual policy fences nothing on its own: %v", err)
-		}).WithTimeout(3 * time.Second).Should(Succeed())
-
-		By("annotating the Machine as an operator")
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
-			g.Expect(central.Update(ctx, m)).To(Succeed())
-		}).Should(Succeed())
-		m = waitRunning(m, 2)
-		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
-		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the operator's recovery cuts off the lost host at the storage")
-		f := &runtimev1alpha1.Fence{}
-		Expect(central.Get(ctx, key("man.e1"), f)).To(Succeed())
-		Expect(runtimev1alpha1.EnforcerStatus(f, network.Plugin).Message).To(ContainSubstring("; its interfaces were cut off from the network"), "and at the network")
-
-		lostHost.returnToService()
-		back = true
-		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
-		Expect(violation()).NotTo(HaveOccurred())
-
-		releaseMachine(m, 2, golden, hosts)
-		deleteVolume(vol)
-	})
-
 	// terminate makes m's machine on h TERMINATED, as a VM that died.
 	terminate := func(h *fakeHost, m *computev1alpha1.Machine) {
 		resp, err := h.machines.ListMachines(ctx, &machinev1alpha1.ListMachinesRequest{})
@@ -473,43 +414,6 @@ var _ = Describe("recovery", func() {
 		releaseMachine(m, 2, golden, hosts)
 		deleteVolume(vol)
 		Expect(violation()).NotTo(HaveOccurred())
-	})
-
-	It("holds a Machine whose VM terminated under Wait, with no Fence, until the operator recovers it", func() {
-		class := &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "careful-golden"},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyWait},
-			},
-		}
-		Expect(central.Create(ctx, class)).To(Succeed())
-		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
-		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "held", "careful-golden", vol, goldenOnly), 1)
-		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
-
-		terminate(hostNamed(hosts, m.Status.Host), m)
-		Eventually(recoveryReason).WithArguments(m).WithTimeout(recoveryTimeout).Should(Equal(computev1alpha1.ReasonAwaitingOperator))
-		Consistently(func(g Gomega) {
-			got := &computev1alpha1.Machine{}
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			g.Expect(got.Status.Epoch).To(Equal(int64(1)), "Wait holds the epoch")
-			g.Expect(central.Get(ctx, key("held.e1"), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound), "nothing is fenced while the operator is awaited")
-		}).WithTimeout(3 * time.Second).Should(Succeed())
-
-		By("annotating the Machine as an operator")
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
-			g.Expect(central.Update(ctx, m)).To(Succeed())
-		}).Should(Succeed())
-		m = waitRunning(m, 2)
-		expectFenced(ns.Name, "held.e1", runtimev1alpha1.FenceReasonManual, nil, "evpn", runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
-		Expect(violation()).NotTo(HaveOccurred())
-
-		releaseMachine(m, 2, golden, hosts)
-		deleteVolume(vol)
 	})
 
 	It("moves a Machine whose VM terminated as a migration races its recovery, whichever wins", func() {

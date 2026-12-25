@@ -16,8 +16,8 @@ import (
 type MachineClassSpecApplyConfiguration struct {
 	// Resources are the resources (cpu, memory) a Machine of this class gets.
 	Resources *v1.ResourceList `json:"resources,omitempty"`
-	// Recovery is copied into each instance with the resources, and fixed
-	// for that instance. Nil means FenceAndRecover.
+	// Recovery is how Machines of the class recover. Nil means that central
+	// recovers them.
 	Recovery *MachineClassRecoveryApplyConfiguration `json:"recovery,omitempty"`
 	// Migration is copied into each instance with the resources. Nil allows
 	// Live and Offline.

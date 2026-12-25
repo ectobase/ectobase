@@ -407,26 +407,6 @@ type EmptyDiskSource struct {
 	Size *resource.Quantity `json:"size,omitempty"`
 }
 
-// RecoveryPolicy is what the lifecycle controller does with an instance whose
-// host or cell is lost. It mirrors the compute group's.
-type RecoveryPolicy string
-
-const (
-	// RecoveryPolicyFenceAndRecover fences the lost epoch, then advances. An
-	// empty policy means this.
-	RecoveryPolicyFenceAndRecover RecoveryPolicy = "FenceAndRecover"
-	// RecoveryPolicyWait fences the lost epoch, then waits for an operator.
-	RecoveryPolicyWait RecoveryPolicy = "Wait"
-	// RecoveryPolicyManual waits for an operator before anything else.
-	RecoveryPolicyManual RecoveryPolicy = "Manual"
-)
-
-// InstanceRecovery is the recovery an instance's class asked for.
-type InstanceRecovery struct {
-	// +optional
-	Policy RecoveryPolicy `json:"policy,omitempty"`
-}
-
 // MigrationMode is a mode an instance's class allows it to migrate in. It
 // mirrors the compute group's Live and Offline.
 type MigrationMode string
@@ -462,10 +442,6 @@ const (
 type InstanceClass struct {
 	Name      string              `json:"name"`
 	Resources corev1.ResourceList `json:"resources"`
-	// Recovery is the class's recovery, copied with its resources; nil means
-	// FenceAndRecover.
-	// +optional
-	Recovery *InstanceRecovery `json:"recovery,omitempty"`
 	// Migration is the class's migration, copied with its resources; nil
 	// allows Live and Offline.
 	// +optional

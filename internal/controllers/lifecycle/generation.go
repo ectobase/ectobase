@@ -25,8 +25,8 @@ import (
 // contracts, 13.17.12). It orders that end on the central instance that is bound
 // there (LabelEndHostGeneration), which the broker brings to the cell, and waits for
 // the hostwatch's answer about that very generation, which the broker brings back.
-// The order ends every Machine of the host, so it is given only where the class's
-// recovery policy, or the operator, has the epoch fenced. Whoever fences derives it
+// The order ends every Machine of the host, so it is given only where the epoch is to be
+// fenced. Whoever fences derives it
 // again from what the apiserver shows: a host that is not lost any more has nothing
 // to wait for, and its order is taken back (withdrawOrders).
 
@@ -100,7 +100,7 @@ func (r *Reconciler) orderAssignmentEnd(ctx context.Context, a *runtimev1alpha1.
 
 // withdrawOrders takes back every order on an instance of the Machine name that is
 // not answered and whose host is not lost any more: it would end the generation at
-// the next loss, without a word of the policy. A host that is marked already is
+// the next loss, though nobody asked again. A host that is marked already is
 // lost to it all the same, and its answer stays true.
 func (r *Reconciler) withdrawOrders(ctx context.Context, machine types.NamespacedName) (ctrl.Result, error) {
 	insts := &runtimev1alpha1.MachineInstanceList{}

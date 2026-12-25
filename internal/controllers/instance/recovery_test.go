@@ -76,7 +76,6 @@ var _ = Describe("instance controller across epochs", func() {
 
 	BeforeEach(func() {
 		ensureClass("small", nil)
-		ensureClass("careful", &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyWait})
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "epochs-"}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, ns)
@@ -105,16 +104,6 @@ var _ = Describe("instance controller across epochs", func() {
 		Consistently(func(g Gomega) {
 			g.Expect(epochOf(g, m)).To(Equal(int64(2)), "the instance controller's status applies leave the epoch to its owner")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
-	})
-
-	It("copies the class's recovery policy into the instance", func() {
-		newMachine("careful")
-		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(k8sClient.Get(ctx, key("web.e1"), inst)).To(Succeed())
-			g.Expect(inst.Spec.Class.Recovery).NotTo(BeNil())
-			g.Expect(inst.Spec.Class.Recovery.Policy).To(Equal(runtimev1alpha1.RecoveryPolicyWait))
-		}).Should(Succeed())
 	})
 
 	It("expands the next epoch with the previous cell, then prunes the earlier epoch whole", func() {
@@ -245,22 +234,21 @@ var _ = Describe("instance controller and a recovery", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "inherit-" + ns.Name},
 			Spec: computev1alpha1.MachineClassSpec{
 				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyWait},
+				Migration: &computev1alpha1.MachineClassMigration{Modes: []computev1alpha1.MigrationMode{computev1alpha1.MigrationModeOffline}},
 			},
 		}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 		m := newMachine(class.Name, []string{"eth0"})
 		e1 := &runtimev1alpha1.MachineInstance{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), e1)).To(Succeed())
-		Expect(e1.Spec.Class.Recovery).NotTo(BeNil())
-		Expect(e1.Spec.Class.Recovery.Policy).To(Equal(runtimev1alpha1.RecoveryPolicyWait))
+		Expect(e1.Spec.Class.Migration).To(HaveValue(HaveField("Modes", ConsistOf(runtimev1alpha1.MigrationModeOffline))))
 
 		By("editing the class: the next epoch keeps what the lost one ran with")
 		Eventually(func(g Gomega) {
 			got := &computev1alpha1.MachineClass{}
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), got)).To(Succeed())
 			got.Spec.Resources[corev1.ResourceCPU] = resource.MustParse("2")
-			got.Spec.Recovery = &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyManual}
+			got.Spec.Migration = nil
 			g.Expect(k8sClient.Update(ctx, got)).To(Succeed())
 		}).Should(Succeed())
 		advance(m, 2)

@@ -124,7 +124,7 @@ var cellDrain = scenario("cell-drain",
 func (w *world) delegated(ctx context.Context, name string, resources corev1.ResourceList) (string, error) {
 	c := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
 		Spec: computev1alpha1.MachineClassSpec{Resources: resources,
-			Recovery: &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyFenceAndRecover, Delegated: true}}}
+			Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}}
 	if err := w.central.Create(ctx, c); err != nil {
 		return "", err
 	}

@@ -130,16 +130,9 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 		}
 	}
 	if reason == "" && late == "" && a.DeletionTimestamp.IsZero() && left {
-		if policy := PolicyOf(a); a.Status.Execution.Handover.State == runtimev1alpha1.HandoverLost && Decide(policy, EndingHostLost) != FenceThenAdvance {
-			res, err := r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, EndingHostLost, policy, true))
-			return res, false, err
-		}
 		return r.writeRevoking(ctx, a, "")
 	}
 	switch {
-	case reason == EndingCellLost && a.DeletionTimestamp.IsZero() && Decide(PolicyOf(a), reason) == AwaitOperator:
-		res, err := r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, reason, PolicyOf(a), false))
-		return res, false, err
 	case reason != "":
 	case !a.DeletionTimestamp.IsZero():
 		// Released, not fenced: its cell answers.
@@ -177,8 +170,7 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 //  3. a's cell is Lost, and a was placed there before (else late names it)
 //
 // What the cell reports of its hosts, their loss and their drain, is the
-// cell's to act on. The class's recovery policy, which the cell applies to a
-// lost host, is central's for a lost cell, as for any Machine.
+// cell's to act on.
 func (r *Reconciler) endReason(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (reason Ending, late string, err error) {
 	if RecoveryAsked(m) && a.Spec.Epoch == m.Status.Epoch {
 		return EndingManual, "", nil
@@ -655,9 +647,6 @@ func (r *Reconciler) nextDelegation(ctx context.Context, m *computev1alpha1.Mach
 		return r.advanceTo(ctx, m, next)
 	}
 	lost := reason == runtimev1alpha1.FenceReasonCellLost && !RecoveryAsked(m)
-	if policy := PolicyOf(a); lost && Decide(policy, EndingCellLost) != FenceThenAdvance {
-		return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingOperator(m.Status.Epoch, EndingCellLost, policy, true))
-	}
 	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
 	if err != nil && !errors.Is(err, errForeignFence) {
 		return ctrl.Result{}, err

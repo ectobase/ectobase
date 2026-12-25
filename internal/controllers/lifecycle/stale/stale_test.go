@@ -177,32 +177,30 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	recovery := func() *metav1.Condition {
 		return meta.FindStatusCondition(live().Status.Conditions, computev1alpha1.ConditionRecovery)
 	}
+	// advancesLater has web wait an hour before it leaves an epoch that is fenced, as if
+	// it had moved on again and again.
+	advancesLater := func() {
+		got := live()
+		got.Status.LastRecovery = &computev1alpha1.MachineRecoveryRecord{EndedAt: metav1.Now(), AdvancedAt: metav1.NewTime(time.Now().Add(time.Hour))}
+		Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
+	}
 	noFence := func() {
 		err := k8sClient.Get(ctx, key("web.e1"), &runtimev1alpha1.Fence{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no Fence of epoch 1, got %v", err)
 	}
 
-	It("reads the instance past the cache to decide its policy, and decides nothing without it", func() {
-		newInstance(func(inst *runtimev1alpha1.MachineInstance) {
-			inst.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
-		})
+	It("sees a lost host that only an instance past the cache reports, and recovers an epoch whose instance is gone like any other", func() {
+		newInstance(nil)
+		reader.HideInstances()
 		reconcile() // creates the Fence and, with nothing to wait for, marks it Complete
 		f := &runtimev1alpha1.Fence{}
 		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
 		Expect(lifecycle.Complete(f)).To(BeTrue())
+		Expect(live().Status.Epoch).To(Equal(int64(1)))
 
-		By("hiding the instance from the cache")
-		reader.HideInstances()
-		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "the Wait policy holds the fenced epoch")
-		Expect(recovery()).NotTo(BeNil())
-		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator), "the policy was read past the cache")
-
-		By("deleting the instance")
 		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
 		reconcile()
-		Expect(live().Status.Epoch).To(Equal(int64(1)), "a missing instance is no FenceAndRecover policy")
-		Expect(recovery().Message).To(ContainSubstring("instance is gone"), "the operator is told why only the annotation recovers it")
+		Expect(live().Status.Epoch).To(Equal(int64(2)))
 	})
 
 	It("trusts no instance of another Machine under the epoch's name", func() {
@@ -351,9 +349,8 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	})
 
 	It("drops the broker's hold only from grants being deleted", func() {
-		newInstance(func(inst *runtimev1alpha1.MachineInstance) {
-			inst.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
-		})
+		newInstance(nil)
+		advancesLater()
 		na := newGrant()
 		reconcile() // creates the Fence, which waits for evpn
 		enforce("evpn")
@@ -362,7 +359,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(k8sClient.Get(ctx, key("web.e1"), f)).To(Succeed())
 		Expect(lifecycle.Complete(f)).To(BeTrue())
 		reconcile() // holds the fenced epoch, and releases what is being deleted
-		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonBackingOff))
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(na), na)).To(Succeed())
 		Expect(na.DeletionTimestamp.IsZero()).To(BeTrue())
@@ -402,18 +399,17 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "epoch 2 was fenced for the loss of epoch 1's host, which epoch 1's Fence cut off: %v", err)
 	})
 
-	// fencedUnderWait fences epoch 1 of web, which has the broker-held grant
-	// web.e1.eth0, under the Wait policy, and holds it for the operator.
-	fencedUnderWait := func() *runtimev1alpha1.NetworkAttachment {
-		newInstance(func(inst *runtimev1alpha1.MachineInstance) {
-			inst.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyWait}
-		})
+	// fencedAndWaiting fences epoch 1 of web, which has the broker-held grant
+	// web.e1.eth0, and has web wait before it leaves that epoch.
+	fencedAndWaiting := func() *runtimev1alpha1.NetworkAttachment {
+		newInstance(nil)
+		advancesLater()
 		na := newGrant()
 		reconcile() // creates the Fence, which waits for evpn
 		enforce("evpn")
 		reconcile() // completes it
 		reconcile() // holds the fenced epoch
-		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
+		Expect(recovery().Reason).To(Equal(computev1alpha1.ReasonBackingOff))
 		return na
 	}
 	gone := func(obj client.Object) {
@@ -422,7 +418,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	}
 
 	It("lets no Machine go while its fenced epoch's instance may still get a grant", func() {
-		fencedUnderWait()
+		fencedAndWaiting()
 		Expect(k8sClient.Delete(ctx, live())).To(Succeed())
 		settle(5)
 		Expect(live().Status.Epoch).To(Equal(int64(1)))
@@ -433,7 +429,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	})
 
 	It("releases what a Complete Fence covers when the Machine is deleted in the foreground, its Fence gone first", func() {
-		na := fencedUnderWait()
+		na := fencedAndWaiting()
 
 		By("deleting the Machine in the foreground: the garbage collector deletes its dependents first, the Fence among them")
 		Expect(k8sClient.Delete(ctx, live(), client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
@@ -489,7 +485,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	})
 
 	It("drops the broker's finalizer from a covered grant being deleted, whichever manager owns it", func() {
-		na := fencedUnderWait()
+		na := fencedAndWaiting()
 		By("handing the finalizer's ownership to another manager")
 		Expect(k8sClient.Apply(ctx, runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker),
 			client.FieldOwner("test-other-broker"), client.ForceOwnership)).To(Succeed())
@@ -504,7 +500,7 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 	})
 
 	It("lets a Fence go whose Machine is gone, once what it covers is released", func() {
-		na := fencedUnderWait()
+		na := fencedAndWaiting()
 
 		By("forcing the Machine away without its release, as an operator removing its finalizer does")
 		Expect(k8sClient.Delete(ctx, live())).To(Succeed())

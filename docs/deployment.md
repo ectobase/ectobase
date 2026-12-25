@@ -390,7 +390,7 @@ in the condition `LocalRecovery=False`, in the cell and in central:
 | Reason | What it waits for |
 |---|---|
 | `HostsLost` | more than one host, and more than half of the cell's, are lost or do not renew their Leases. It goes on when hosts come back, or on [an operator's word](operations.md#many-hosts-lost-at-once). Central holds the recovery of its own Machines back for the same reason |
-| `AwaitingOperator` | the class's recovery policy leaves the Machine to an operator |
+| `AwaitingOperator` | the Machine is to leave a drained host, and cannot by itself: it may only move live, which is refused, or its guest stands still. The message says which |
 | `NoPlaceInCell` | no other host of the cell takes the Machine, which is to leave a drained host. Its VM runs on, and the cell tries again. The message has the cell scheduler's reasons, or says that most of the cell's hosts are lost |
 | `Stopping` | the guest, on a host that is drained, has not stopped yet |
 | `Releasing` | the host has not let go yet of what the message names |
@@ -408,8 +408,8 @@ says `LocalEpochsLow`, and at the last one the cell no longer moves the
 Machine: a move by central gives it a new range.
 
 A drain of a host (`spec.drain`) moves its delegated Machines inside the
-cell, whatever their recovery policy says. The next execution is made first and
-only holds a place on another host. Once it has one, the VM goes there.
+cell. The next execution is made first and only holds a place on another host. Once it
+has one, the VM goes there.
 
 It goes live if its class, its volumes, its networks and its host allow that, by the
 same rules as for a migration that central runs, and while it is running. The next
@@ -990,8 +990,8 @@ update conditional on the resourceVersion at which it saw the Lease
 expired: a renewal that commits first wins. `Lost=True` is the marker's
 projection, repaired on every pass, and its message starts `loss <ID>:`.
 While a cell is Lost, nothing fences, recovers or migrates away a Machine
-placed on it, whatever its class's recovery policy and whatever the
-Machine's `compute.ectobase.dev/recover` annotation: its `Recovery` is
+placed on it, whatever the Machine's
+`compute.ectobase.dev/recover` annotation: its `Recovery` is
 `False/AwaitingExclusion`. A Fence created before the loss completes as it
 would. Host losses inside a cell that is not Lost recover as before. The
 operator's two ComputeCell annotations, which only operators may write
@@ -1194,7 +1194,7 @@ source's answer; a source that already reported success rolls it forward.
 After the commit, a target whose received guest is lost is never
 promoted: it asks central for recovery (`RecoveryRequested=True`, reason
 `Terminated`, message `ExecutionStateLost`), and central recovers the
-Machine as its recovery policy says, once the host let go of its epoch. Live migration
+Machine once the host let go of its epoch. Live migration
 keeps a guest's memory only through a successful transfer; a target
 whose VMM dies afterwards restarts cold.
 
@@ -1397,7 +1397,7 @@ What a provider declares is on its NetworkPlugin (`status.capabilities`).
 Set `NotRequired` for a provider that cannot do it, such as the bridge
 provider, if you accept the risk: a lost host that still runs may use the
 same MAC and IP address as the recovered Machine. If that would do harm,
-give the MachineClass the recovery policy `Wait` or `Manual` as well.
+keep `Required`: the recovery then waits until you confirmed that the host is off.
 
 A change of the class affects new grants only: an interface keeps the
 policy it was created with, also across a recovery. If a provider stops
@@ -1705,8 +1705,7 @@ at the providers, or when they are deleted.
    allows `Live` and `Offline`. When a host is drained, its Machine then moves live
    inside the cell if the volumes, the networks and both hosts allow that, and
    offline otherwise. With `Live` alone it never moves offline. Between cells a
-   delegated Machine only moves offline. With the recovery policy `Wait` or `Manual`
-   the cell does not recover the Machine but waits for an operator.
+   delegated Machine only moves offline.
 
    ```yaml
    apiVersion: compute.ectobase.dev/v1alpha1

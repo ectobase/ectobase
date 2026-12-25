@@ -5,19 +5,12 @@
 
 package v1alpha1
 
-import (
-	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-)
-
 // MachineClassRecoveryApplyConfiguration represents a declarative configuration of the MachineClassRecovery type for use
 // with apply.
 //
 // MachineClassRecovery is how Machines of the class recover from a lost host
 // or cell.
 type MachineClassRecoveryApplyConfiguration struct {
-	// Policy is empty or one of FenceAndRecover, Wait and Manual; empty means
-	// FenceAndRecover.
-	Policy *computev1alpha1.RecoveryPolicy `json:"policy,omitempty"`
 	// Delegated asks that a Machine's cell recover and move it among its
 	// hosts by itself, with or without central. Every persistent volume and
 	// every network of the Machine must support delegation, and at least one
@@ -31,14 +24,6 @@ type MachineClassRecoveryApplyConfiguration struct {
 // apply.
 func MachineClassRecovery() *MachineClassRecoveryApplyConfiguration {
 	return &MachineClassRecoveryApplyConfiguration{}
-}
-
-// WithPolicy sets the Policy field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Policy field is set to the value of the last call.
-func (b *MachineClassRecoveryApplyConfiguration) WithPolicy(value computev1alpha1.RecoveryPolicy) *MachineClassRecoveryApplyConfiguration {
-	b.Policy = &value
-	return b
 }
 
 // WithDelegated sets the Delegated field in the declarative configuration to the given value

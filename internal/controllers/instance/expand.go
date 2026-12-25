@@ -80,7 +80,7 @@ type InstanceOptions struct {
 
 // ExpandInstance returns the MachineInstance fields the instance controller
 // owns for m at epoch, an Active instance realized with the resolved class
-// (its recovery and migration included). previousCell, when not nil, is
+// (its migration included). previousCell, when not nil, is
 // the cell the previous epoch's instance was placed on; the scheduler
 // prefers it.
 func ExpandInstance(m *computev1alpha1.Machine, epoch int64, class runtimev1alpha1.InstanceClass, previousCell *runtimev1alpha1.CellObjectReference) *runtimeac.MachineInstanceApplyConfiguration {
@@ -92,9 +92,6 @@ func ExpandInstanceWith(m *computev1alpha1.Machine, epoch int64, class runtimev1
 	instanceClass := runtimeac.InstanceClass().
 		WithName(class.Name).
 		WithResources(class.Resources.DeepCopy())
-	if class.Recovery != nil {
-		instanceClass.WithRecovery(runtimeac.InstanceRecovery().WithPolicy(class.Recovery.Policy))
-	}
 	if class.Migration != nil {
 		// An empty stanza stays: it means the class never migrates.
 		instanceClass.WithMigration(runtimeac.InstanceClassMigration().WithModes(class.Migration.Modes...))

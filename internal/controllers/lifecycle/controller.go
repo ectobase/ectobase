@@ -121,19 +121,17 @@ type Reconciler struct {
 //     Complete Fence, is held (FinalizerRelease) until that is done (see
 //     releaseFence). A Fence whose Machine is gone, or is an earlier
 //     incarnation, is released as one of a Machine being deleted.
-//     Before the policy: release an epoch whose machine terminated while it was
+//     Before a recovery: release an epoch whose machine terminated while it was
 //     off, once the Machine is to be on again (see instance.StartsAnew)
 //  2. without a trigger: report Recovered once epoch N runs, or
 //     AwaitingOperator while it is placed on a cell after that was Lost, or
 //     while hosts of its cell rejected it for want of room and none takes it
-//  3. with one, per the policy table: report AwaitingOperator; or fence the
-//     epoch, as its host cannot be asked, and wait until every enforcer
-//     reported (Fencing); or release it, as its host can (status.release), and
-//     wait until that let go of everything (Releasing, see released); then hold
-//     (AwaitingOperator) or advance the Machine to the next epoch (Advancing),
-//     backing off after a recent recovery unless the operator's annotation asks.
-//     An epoch whose instance is gone has its Fence completed, and waits for
-//     the annotation.
+//  3. with one (see Decide): fence the epoch, as its host cannot be asked, and
+//     wait until every enforcer reported (Fencing); or release it, as its host
+//     can (status.release), and wait until that let go of everything
+//     (Releasing, see released); then advance the Machine to the next epoch
+//     (Advancing), backing off after a recent recovery unless the operator's
+//     annotation asks
 //
 // Migration (migration spec) runs within the same pass, before recovery: an
 // attempt in progress is driven (see migrate), a recovery trigger of its source
@@ -254,34 +252,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return r.settle(ctx, m, inst)
 	}
-	if inst == nil && trigger != EndingManual {
-		// The policy is the epoch's instance's, which neither the cache nor
-		// the apiserver shows: nothing is decided without it (the default
-		// would advance a Machine whose policy may be Wait or Manual). Its
-		// creation enqueues the Machine; the annotation acts regardless.
-		if fence == nil {
-			ctrl.LoggerFrom(ctx).Info("waiting for the instance of the epoch to decide its recovery", "epoch", epoch, "trigger", trigger)
-			return ctrl.Result{}, nil
-		}
-		// A fenced epoch's instance is not re-created: its Fence is still
-		// completed, which needs no policy, and the operator is asked.
-		return r.fenceWithoutInstance(ctx, m, fence)
-	}
-	policy := PolicyOf(inst)
-	action := Decide(policy, trigger)
-	switch action {
-	case AwaitOperator:
-		c := AwaitingOperator(epoch, trigger, policy, false)
-		if trigger == EndingHostLost {
-			c.Message += WasOff(inst)
-		}
-		return r.setRecovery(ctx, m, epoch, c)
-	case ReleaseThenAdvance:
+	action := Decide(trigger)
+	if action == ReleaseThenAdvance {
 		return r.release(ctx, m, computev1alpha1.MachineReleaseReason(trigger))
 	}
+	return r.fence(ctx, m, fence, trigger, action)
+}
+
+// fence cuts m's epoch off for why, with fence if it has one already, and then does
+// what action says: hold the Machine, or advance it. An epoch whose instance is gone is
+// fenced and recovered like any other: the Fence names what is to be cut off.
+func (r *Reconciler) fence(ctx context.Context, m *computev1alpha1.Machine, fence *runtimev1alpha1.Fence, why Ending, action Action) (ctrl.Result, error) {
 	if fence == nil {
 		var res ctrl.Result
-		if fence, res, err = r.cutOff(ctx, m, trigger); fence == nil || err != nil {
+		var err error
+		if fence, res, err = r.cutOff(ctx, m, why); fence == nil || err != nil {
 			return res, err
 		}
 	}
@@ -290,9 +275,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return res, err
 	}
 	if action == FenceThenHold {
-		return r.setRecovery(ctx, m, epoch, AwaitingOperator(epoch, trigger, policy, true))
+		return r.setRecovery(ctx, m, m.Status.Epoch, AwaitingOperator(m.Status.Epoch, why))
 	}
-	return r.recoverPast(ctx, m, fencedBy(fence), NextEpoch(m), trigger == EndingManual)
+	return r.recoverPast(ctx, m, fencedBy(fence), NextEpoch(m), why == EndingManual)
 }
 
 // cutOff creates the Fence of m's epoch for why, or returns the one created
@@ -431,21 +416,6 @@ func (r *Reconciler) now() time.Time {
 	return time.Now()
 }
 
-// fenceWithoutInstance drives the Fence f of an epoch whose instance is gone,
-// so that its recovery policy cannot be read: it reports Fencing while f
-// waits for its enforcers, completes it once they are done, and then waits
-// for the operator's annotation (Decision 24). It never advances: the policy
-// may have been Wait.
-func (r *Reconciler) fenceWithoutInstance(ctx context.Context, m *computev1alpha1.Machine, f *runtimev1alpha1.Fence) (ctrl.Result, error) {
-	if !Complete(f) {
-		if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
-			return r.setRecovery(ctx, m, f.Spec.Epoch, Fencing(f))
-		}
-		return ctrl.Result{}, r.complete(ctx, f)
-	}
-	return r.setRecovery(ctx, m, f.Spec.Epoch, InstanceGone(f))
-}
-
 // fenceHolds reads f past the cache and reports whether the apiserver's
 // Fence is still f, Complete, of m's epoch, and enforced by every enforcer it
 // names. live is the apiserver's Fence, nil when it is gone.
@@ -465,8 +435,8 @@ func (r *Reconciler) fenceHolds(ctx context.Context, m *computev1alpha1.Machine,
 
 // currentInstance returns m's instance of epoch, or nil if there is none of
 // this Machine at that epoch. It reads the cache, and past it when the cache
-// shows none: the instance carries the recovery policy, which must not be
-// guessed. An instance is trusted only when its machine-uid label and its
+// shows none: an instance made a moment ago must not pass for one that is gone.
+// An instance is trusted only when its machine-uid label and its
 // spec.machineRef.uid are m's and its spec.epoch is epoch.
 func (r *Reconciler) currentInstance(ctx context.Context, m *computev1alpha1.Machine, epoch int64) (*runtimev1alpha1.MachineInstance, error) {
 	key := client.ObjectKey{Namespace: m.Namespace, Name: instance.InstanceName(m, epoch)}

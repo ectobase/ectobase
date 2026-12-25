@@ -13,63 +13,13 @@ import (
 )
 
 func TestDecide(t *testing.T) {
-	const (
-		host   = EndingHostLost
-		cell   = EndingCellLost
-		manual = EndingManual
-		dead   = EndingTerminated
-		rebind = EndingBindingChanged
-		memory = EndingMemoryDropped
-	)
-	tests := []struct {
-		policy  runtimev1alpha1.RecoveryPolicy
-		trigger Ending
-		want    Action
-	}{
-		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, host, FenceThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, cell, FenceThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, manual, FenceThenAdvance},
-		{"", host, FenceThenAdvance},
-		{"", cell, FenceThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyWait, host, FenceThenHold},
-		{runtimev1alpha1.RecoveryPolicyWait, cell, FenceThenHold},
-		{runtimev1alpha1.RecoveryPolicyWait, manual, FenceThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyManual, host, AwaitOperator},
-		{runtimev1alpha1.RecoveryPolicyManual, cell, AwaitOperator},
-		{runtimev1alpha1.RecoveryPolicyManual, manual, FenceThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, dead, ReleaseThenAdvance},
-		{"", dead, ReleaseThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyWait, dead, AwaitOperator},
-		{runtimev1alpha1.RecoveryPolicyManual, dead, AwaitOperator},
-		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, rebind, ReleaseThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyWait, rebind, AwaitOperator},
-		{runtimev1alpha1.RecoveryPolicyManual, rebind, AwaitOperator},
-		{runtimev1alpha1.RecoveryPolicyFenceAndRecover, memory, ReleaseThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyWait, memory, ReleaseThenAdvance},
-		{runtimev1alpha1.RecoveryPolicyManual, memory, ReleaseThenAdvance},
-	}
-	for _, tt := range tests {
-		if got := Decide(tt.policy, tt.trigger); got != tt.want {
-			t.Errorf("Decide(%q, %q) = %v, want %v", tt.policy, tt.trigger, got, tt.want)
+	for why, want := range map[Ending]Action{
+		EndingHostLost: FenceThenAdvance, EndingCellLost: FenceThenAdvance, EndingManual: FenceThenAdvance,
+		EndingTerminated: ReleaseThenAdvance, EndingBindingChanged: ReleaseThenAdvance, EndingMemoryDropped: ReleaseThenAdvance,
+	} {
+		if got := Decide(why); got != want {
+			t.Errorf("Decide(%q) = %v, want %v", why, got, want)
 		}
-	}
-}
-
-func TestPolicyOf(t *testing.T) {
-	if got := PolicyOf(nil); got != runtimev1alpha1.RecoveryPolicyFenceAndRecover {
-		t.Errorf("no instance: %q", got)
-	}
-	inst := &runtimev1alpha1.MachineInstance{}
-	if got := PolicyOf(inst); got != runtimev1alpha1.RecoveryPolicyFenceAndRecover {
-		t.Errorf("no recovery: %q", got)
-	}
-	inst.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{}
-	if got := PolicyOf(inst); got != runtimev1alpha1.RecoveryPolicyFenceAndRecover {
-		t.Errorf("empty policy: %q", got)
-	}
-	inst.Spec.Class.Recovery.Policy = runtimev1alpha1.RecoveryPolicyManual
-	if got := PolicyOf(inst); got != runtimev1alpha1.RecoveryPolicyManual {
-		t.Errorf("Manual: %q", got)
 	}
 }
 

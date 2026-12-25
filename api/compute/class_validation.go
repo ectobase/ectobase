@@ -38,9 +38,6 @@ func validateMachineClass(c *MachineClass) field.ErrorList {
 			errs = append(errs, field.Invalid(p.Key(string(name)), q.String(), "must be greater than zero"))
 		}
 	}
-	if r := c.Spec.Recovery; r != nil {
-		errs = append(errs, validateRecoveryPolicy(r.Policy, field.NewPath("spec", "recovery", "policy"))...)
-	}
 	if mig := c.Spec.Migration; mig != nil {
 		modes, seen := []MigrationMode{MigrationModeLive, MigrationModeOffline}, sets.New[MigrationMode]()
 		for i, mode := range mig.Modes {
@@ -79,17 +76,6 @@ func validateCellClasses(classes []CellClassStatus, p *field.Path) field.ErrorLi
 		}
 	}
 	return errs
-}
-
-// validateRecoveryPolicy accepts an empty policy (FenceAndRecover) and the
-// three named ones.
-func validateRecoveryPolicy(p RecoveryPolicy, path *field.Path) field.ErrorList {
-	switch p {
-	case "", RecoveryPolicyFenceAndRecover, RecoveryPolicyWait, RecoveryPolicyManual:
-		return nil
-	default:
-		return field.ErrorList{field.NotSupported(path, p, []RecoveryPolicy{RecoveryPolicyFenceAndRecover, RecoveryPolicyWait, RecoveryPolicyManual})}
-	}
 }
 
 // validateNetworkProfiles checks a cell's profiles: each lists a plugin

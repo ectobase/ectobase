@@ -104,7 +104,6 @@ func (s crashingStatus) Apply(ctx context.Context, obj runtime.ApplyConfiguratio
 
 // ending is one way web's epoch 1 ends.
 type ending struct {
-	class string
 	// start is what brings the end about.
 	start func(w *world)
 	// stuck has web's hosts let go of nothing; once the epoch is released (or
@@ -399,7 +398,7 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 
 		w.m = &computev1alpha1.Machine{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
-			Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: e.class},
+			Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "crash"},
 				Interfaces: []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}}}},
 		}
 		Expect(unlimited.Create(ctx, w.m)).To(Succeed())
@@ -442,14 +441,11 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 	}
 
 	BeforeEach(func() {
-		for name, policy := range map[string]computev1alpha1.RecoveryPolicy{"crash-recover": computev1alpha1.RecoveryPolicyFenceAndRecover, "crash-manual": computev1alpha1.RecoveryPolicyManual} {
-			class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: policy},
-				Migration: &computev1alpha1.MachineClassMigration{Modes: []computev1alpha1.MigrationMode{computev1alpha1.MigrationModeOffline}},
-			}}
-			Expect(client.IgnoreAlreadyExists(unlimited.Create(ctx, class))).To(Succeed())
-		}
+		class := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "crash"}, Spec: computev1alpha1.MachineClassSpec{
+			Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+			Migration: &computev1alpha1.MachineClassMigration{Modes: []computev1alpha1.MigrationMode{computev1alpha1.MigrationModeOffline}},
+		}}
+		Expect(client.IgnoreAlreadyExists(unlimited.Create(ctx, class))).To(Succeed())
 	})
 
 	requested := func(reason string) func(*world) {
@@ -516,38 +512,38 @@ var _ = Describe("a controller manager that crashes after any of its writes", fu
 			}
 			runs.Wait()
 		},
-		Entry("an offline migration", ending{class: "crash-recover",
+		Entry("an offline migration", ending{
 			start:   func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationMigrate) },
 			release: computev1alpha1.ReleaseReasonMigration}),
-		Entry("a Machine that is rescheduled", ending{class: "crash-recover",
+		Entry("a Machine that is rescheduled", ending{
 			start:   func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationReschedule) },
 			release: computev1alpha1.ReleaseReasonMigration}),
-		Entry("a Machine that is rescheduled while too many hosts are lost", ending{class: "crash-recover",
+		Entry("a Machine that is rescheduled while too many hosts are lost", ending{
 			start: goAhead, stuck: true, fence: runtimev1alpha1.FenceReasonHostLost}),
-		Entry("a machine that terminated", ending{class: "crash-recover",
+		Entry("a machine that terminated", ending{
 			start: requested(runtimev1alpha1.ReasonTerminated), release: computev1alpha1.ReleaseReasonTerminated}),
-		Entry("a target without its guest's memory, whatever the policy", ending{class: "crash-manual",
+		Entry("a target without its guest's memory", ending{
 			start: requested(runtimev1alpha1.ReasonMemoryDropped), release: computev1alpha1.ReleaseReasonMemoryDropped}),
-		Entry("a deletion", ending{class: "crash-recover", deleted: true,
+		Entry("a deletion", ending{deleted: true,
 			start: remove, release: computev1alpha1.ReleaseReasonDeleted}),
-		Entry("an offline migration whose host is lost before it lets go", ending{class: "crash-recover",
+		Entry("an offline migration whose host is lost before it lets go", ending{
 			start: func(w *world) { w.annotate(ctx, computev1alpha1.AnnotationMigrate) }, stuck: true, giveUp: hostLost,
 			release: computev1alpha1.ReleaseReasonMigration, fence: runtimev1alpha1.FenceReasonHostLost}),
-		Entry("a deletion whose host is lost", ending{class: "crash-recover", deleted: true,
+		Entry("a deletion whose host is lost", ending{deleted: true,
 			start: remove, stuck: true, giveUp: hostLost,
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonHostLost}),
-		Entry("a deletion whose host is lost before the guest stopped", ending{class: "crash-recover", deleted: true, deaf: true, stuck: true,
+		Entry("a deletion whose host is lost before the guest stopped", ending{deleted: true, deaf: true, stuck: true,
 			start: remove, giveUp: func(w *world) {
 				w.report(ctx, w.instances(ctx)[1], runtimev1alpha1.InstanceStateRunning, runtimev1alpha1.ReasonHostLost)
 			},
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonHostLost}),
-		Entry("a deletion whose host is lost, under a policy that leaves it to the operator", ending{class: "crash-manual", deleted: true,
+		Entry("a deletion whose host is lost, which the operator cuts short", ending{deleted: true,
 			start: remove, stuck: true, giveUp: func(w *world) { hostLost(w); recoverIt(w) },
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonManual}),
-		Entry("a deletion the operator cuts short", ending{class: "crash-recover", deleted: true,
+		Entry("a deletion the operator cuts short", ending{deleted: true,
 			start: remove, stuck: true, giveUp: recoverIt,
 			release: computev1alpha1.ReleaseReasonDeleted, fence: runtimev1alpha1.FenceReasonManual}),
-		Entry("the operator's recovery with a detached volume that is not let go", ending{class: "crash-recover",
+		Entry("the operator's recovery with a detached volume that is not let go", ending{
 			start: detach, stuck: true, giveUp: recoverIt, fence: runtimev1alpha1.FenceReasonManual}),
 	)
 })
@@ -571,14 +567,14 @@ var _ = Describe("a deleted Machine whose fenced epoch has a grant that its Fenc
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-missed-"}}
 			Expect(unlimited.Create(ctx, ns)).To(Succeed())
 			DeferCleanup(unlimited.Delete, ctx, ns)
-			Expect(client.IgnoreAlreadyExists(unlimited.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "crash-recover"},
+			Expect(client.IgnoreAlreadyExists(unlimited.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: "crash"},
 				Spec: computev1alpha1.MachineClassSpec{
 					Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 				}}))).To(Succeed())
 			evpn := computev1alpha1.NetworkAttachmentSource{ClassName: "evpn"}
 			w := &world{ns: ns.Name, e: ending{stuck: true}, m: &computev1alpha1.Machine{
 				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"},
-				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "crash-recover"},
+				Spec: computev1alpha1.MachineSpec{MachineClassRef: computev1alpha1.LocalObjectReference{Name: "crash"},
 					Interfaces: []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: evpn}}},
 			}}
 			Expect(unlimited.Create(ctx, w.m)).To(Succeed())

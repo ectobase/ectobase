@@ -93,19 +93,14 @@ var _ = BeforeSuite(func() {
 	c, cfg := testenv.Start(scheme)
 	k8sClient = c
 	testenv.CreateCellNamespaces(ctx, k8sClient, "ectobase-cell")
-	for name, policy := range map[string]computev1alpha1.RecoveryPolicy{
-		"small": "", "careful": computev1alpha1.RecoveryPolicyWait, "manual": computev1alpha1.RecoveryPolicyManual,
-	} {
-		class := &computev1alpha1.MachineClass{
+	for name, recovery := range map[string]*computev1alpha1.MachineClassRecovery{"small": nil, "delegated": {Delegated: true}} {
+		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
-				corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
-			}},
-		}
-		if policy != "" {
-			class.Spec.Recovery = &computev1alpha1.MachineClassRecovery{Policy: policy}
-		}
-		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+			Spec: computev1alpha1.MachineClassSpec{
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Recovery:  recovery,
+			},
+		})).To(Succeed())
 	}
 	for name, modes := range map[string][]computev1alpha1.MigrationMode{
 		"offline": {computev1alpha1.MigrationModeOffline},
@@ -116,20 +111,6 @@ var _ = BeforeSuite(func() {
 			Spec: computev1alpha1.MachineClassSpec{
 				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
 				Migration: &computev1alpha1.MachineClassMigration{Modes: modes},
-			},
-		})).To(Succeed())
-	}
-
-	for name, policy := range map[string]computev1alpha1.RecoveryPolicy{
-		"delegated":         "",
-		"delegated-careful": computev1alpha1.RecoveryPolicyWait,
-		"delegated-manual":  computev1alpha1.RecoveryPolicyManual,
-	} {
-		Expect(k8sClient.Create(ctx, &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: policy, Delegated: true},
 			},
 		})).To(Succeed())
 	}
@@ -390,6 +371,17 @@ func holdAsBroker(obj client.Object) {
 		apply = runtimeac.VolumeAttachment(o.Name, o.Namespace).WithUID(o.UID).WithFinalizers(runtimev1alpha1.FinalizerBroker)
 	}
 	Expect(k8sClient.Apply(ctx, apply, client.FieldOwner(broker.FieldManager), client.ForceOwnership)).To(Succeed())
+}
+
+// advancesLater has m wait an hour before it leaves an epoch that is fenced, unless the
+// operator asks for it: as if it had moved on again and again.
+func advancesLater(m *computev1alpha1.Machine) {
+	Eventually(func(g Gomega) {
+		got := &computev1alpha1.Machine{}
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+		got.Status.LastRecovery = &computev1alpha1.MachineRecoveryRecord{EndedAt: metav1.Now(), AdvancedAt: metav1.NewTime(time.Now().Add(time.Hour))}
+		g.Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
+	}).Should(Succeed())
 }
 
 // annotate sets m's recover annotation to value.

@@ -97,7 +97,7 @@ func StaysOff(inst *runtimev1alpha1.MachineInstance) bool {
 
 // StartsAnew reports whether m is to be on while its machine, inst's, was
 // powered off and terminated. The user asked for that end, and now for a start:
-// whatever the class's recovery policy is, it is no failure to look at.
+// it is no failure.
 func StartsAnew(m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) bool {
 	return m.Spec.Power != computev1alpha1.PowerOff && inst != nil && inst.Spec.Power == runtimev1alpha1.PowerOff &&
 		inst.Status.State == runtimev1alpha1.InstanceStateTerminated

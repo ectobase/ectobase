@@ -62,8 +62,8 @@ var _ = Describe("lifecycle controller: a machine that ended on a host that is a
 
 	// The runtime kills a VMM whose guest or storage does not answer a power off,
 	// and does not start the machine again.
-	It("starts a Machine at the next epoch, whatever its policy, that is powered on after its power off had it killed", func() {
-		m := newMachine("manual")
+	It("starts a Machine at the next epoch that is powered on after its power off had it killed", func() {
+		m := newMachine("small")
 		source("web.e1")
 		power := func(p computev1alpha1.Power) {
 			GinkgoHelper()
@@ -149,40 +149,13 @@ var _ = Describe("lifecycle controller: a machine that ended on a host that is a
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).Should(Succeed())
 	})
 
-	DescribeTable("does nothing to the epoch when its policy leaves it to the operator, whose order fences it",
-		func(class string) {
-			m := newMachine(class)
-			terminated("web.e1", runtimev1alpha1.ReasonTerminated)
-			Eventually(func(g Gomega) {
-				c := recoveryOf(g, m)
-				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-				g.Expect(c.Message).To(ContainSubstring("Terminated"))
-			}).Should(Succeed())
-			Consistently(func(g Gomega) {
-				noFence(g, "web.e1")
-				got := &computev1alpha1.Machine{}
-				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-				g.Expect(got.Status.Release).To(BeNil())
-			}).WithTimeout(2 * time.Second).Should(Succeed())
-			annotate(m, "1")
-			Eventually(func(g Gomega) {
-				f := fenceOf(g, "web.e1")
-				g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
-				g.Expect(f.Spec.HostAddresses).To(BeEmpty(), "the host is alive")
-				g.Expect(epochOf(g, m)).To(Equal(int64(2)))
-			}).Should(Succeed())
-		},
-		Entry("Wait", "careful"),
-		Entry("Manual", "manual"),
-	)
-
-	It("starts a Machine from its volumes that a live migration left without its memory, whatever its policy", func() {
-		m := newMachine("manual")
+	It("starts a Machine from its volumes that a live migration left without its memory", func() {
+		m := newMachine("small")
 		holdGrant("web.e1.eth0")
 		terminated("web.e1", runtimev1alpha1.ReasonMemoryDropped)
 		Eventually(func(g Gomega) {
 			g.Expect(releaseOf(g, m).Reason).To(Equal(computev1alpha1.ReleaseReasonMemoryDropped))
-			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("starts from its volumes, whatever its recovery policy is"))
+			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("starts from its volumes"))
 		}).Should(Succeed())
 		letGrantGo("web.e1.eth0")
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
@@ -451,7 +424,7 @@ var _ = Describe("lifecycle controller: a deleted Machine", func() {
 	)
 
 	It("waits while its host only says Pending, and goes once the machine was killed", func() {
-		m := newMachine("manual")
+		m := newMachine("small")
 		source("web.e1")
 		Expect(k8sClient.Delete(ctx, m)).To(Succeed())
 		toldToStop("web.e1")
@@ -488,11 +461,9 @@ var _ = Describe("lifecycle controller: a deleted Machine", func() {
 		gone("web.e1", &runtimev1alpha1.MachineInstance{})
 	})
 
-	// With Manual, the loss of its host alone fences nothing (13.14.3, see "a lost
-	// host's generation").
 	DescribeTable("is fenced when its host never lets go",
-		func(class string, act func(*computev1alpha1.Machine), reason runtimev1alpha1.FenceReason) {
-			m := newMachine(class)
+		func(act func(*computev1alpha1.Machine), reason runtimev1alpha1.FenceReason) {
+			m := newMachine("small")
 			source("web.e1")
 			holdGrant("web.e1.eth0")
 			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
@@ -506,7 +477,7 @@ var _ = Describe("lifecycle controller: a deleted Machine", func() {
 			gone("web.e1", &runtimev1alpha1.MachineInstance{})
 			gone("web.e1.eth0", &runtimev1alpha1.NetworkAttachment{})
 		},
-		Entry("the host is lost", "careful", func(*computev1alpha1.Machine) { requestRecovery("web.e1") }, runtimev1alpha1.FenceReasonHostLost),
-		Entry("the operator gives up on it", "manual", func(m *computev1alpha1.Machine) { annotate(m, "1") }, runtimev1alpha1.FenceReasonManual),
+		Entry("the host is lost", func(*computev1alpha1.Machine) { requestRecovery("web.e1") }, runtimev1alpha1.FenceReasonHostLost),
+		Entry("the operator gives up on it", func(m *computev1alpha1.Machine) { annotate(m, "1") }, runtimev1alpha1.FenceReasonManual),
 	)
 })

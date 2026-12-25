@@ -325,9 +325,9 @@ func (w *world) key(name string) client.ObjectKey {
 }
 
 // class makes a MachineClass for this scenario and returns its name.
-func (w *world) class(ctx context.Context, name string, resources corev1.ResourceList, policy computev1alpha1.RecoveryPolicy) (string, error) {
+func (w *world) class(ctx context.Context, name string, resources corev1.ResourceList) (string, error) {
 	c := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
-		Spec: computev1alpha1.MachineClassSpec{Resources: resources, Recovery: &computev1alpha1.MachineClassRecovery{Policy: policy}}}
+		Spec: computev1alpha1.MachineClassSpec{Resources: resources}}
 	if err := w.central.Create(ctx, c); err != nil {
 		return "", err
 	}

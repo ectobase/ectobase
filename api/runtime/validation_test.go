@@ -218,16 +218,6 @@ func TestValidateMachineInstance(t *testing.T) {
 			wantErr: "spec.power: Unsupported value",
 		},
 		{
-			name:   "a class recovery policy",
-			mutate: func(i *MachineInstance) { i.Spec.Class.Recovery = &InstanceRecovery{Policy: RecoveryPolicyWait} },
-		},
-		{name: "a class recovery without a policy", mutate: func(i *MachineInstance) { i.Spec.Class.Recovery = &InstanceRecovery{} }},
-		{
-			name:    "an unknown class recovery policy",
-			mutate:  func(i *MachineInstance) { i.Spec.Class.Recovery = &InstanceRecovery{Policy: "Pray"} },
-			wantErr: "spec.class.recovery.policy: Unsupported value",
-		},
-		{
 			name:   "a previous cell",
 			mutate: func(i *MachineInstance) { i.Spec.PreviousCellRef = &CellObjectReference{Name: "cell-a", UID: "c1"} },
 		},

@@ -11,7 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -112,57 +111,6 @@ var _ = Describe("a Fence the volume backend refuses", func() {
 		m = waitRunning(m, 2)
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
 		expectFenced(ns.Name, "lost.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, "evpn", enforcer())
-
-		lostHost.returnToService()
-		back = true
-		Eventually(func(g Gomega) { g.Expect(machineOn(g, lostHost, m)).To(BeFalse()) }).Should(Succeed())
-		Expect(violation()).NotTo(HaveOccurred())
-		releaseMachine(m, 2, golden, hosts)
-		deleteVolume(vol)
-	})
-
-	It("keeps a Machine an operator recovers under Manual at its epoch, Fencing, while the backend refuses the Manual Fence", func() {
-		class := &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "manual-refused"},
-			Spec: computev1alpha1.MachineClassSpec{
-				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi")},
-				Recovery:  &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyManual},
-			},
-		}
-		Expect(central.Create(ctx, class)).To(Succeed())
-		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
-		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
-		m := waitRunning(recoveryMachine(ns.Name, "man", "manual-refused", vol, goldenOnly), 1)
-		lift := refuse(vol)
-		violation := atMostOneHolder(vol, func() []*fakeHost { return hosts })
-		lostHost := hostNamed(hosts, m.Status.Host)
-
-		By("stopping the computelet of the Machine's host, and recovering it as an operator")
-		lostHost.stop()
-		back := false
-		DeferCleanup(func() {
-			if !back {
-				lostHost.returnToService()
-			}
-		})
-		Eventually(func(g Gomega) {
-			got := &computev1alpha1.Machine{}
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionRecovery)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-		}).WithTimeout(recoveryTimeout).Should(Succeed())
-		Eventually(func(g Gomega) {
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
-			g.Expect(central.Update(ctx, m)).To(Succeed())
-		}).Should(Succeed())
-		expectRefused(m, "man.e1", runtimev1alpha1.FenceReasonManual)
-
-		By("the backend fencing again: the same Fence completes and the Machine moves")
-		lift()
-		m = waitRunning(m, 2)
-		expectFenced(ns.Name, "man.e1", runtimev1alpha1.FenceReasonManual, lostHost.storageAddresses, "evpn", enforcer())
 
 		lostHost.returnToService()
 		back = true

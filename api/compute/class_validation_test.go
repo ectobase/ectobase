@@ -58,18 +58,7 @@ func TestValidateMachineClass(t *testing.T) {
 			mutate:  func(c *MachineClass) { c.Spec.Resources[corev1.ResourceMemory] = resource.MustParse("0") },
 			wantErr: "spec.resources[memory]: Invalid value",
 		},
-		{
-			name:   "explicit FenceAndRecover",
-			mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: RecoveryPolicyFenceAndRecover} },
-		},
-		{name: "Wait", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: RecoveryPolicyWait} }},
-		{name: "Manual", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: RecoveryPolicyManual} }},
-		{name: "recovery without a policy", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{} }},
-		{
-			name:    "unknown policy",
-			mutate:  func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Policy: "Pray"} },
-			wantErr: "spec.recovery.policy: Unsupported value",
-		},
+		{name: "an empty recovery", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{} }},
 		{
 			name: "live and offline",
 			mutate: func(c *MachineClass) {
@@ -80,8 +69,8 @@ func TestValidateMachineClass(t *testing.T) {
 			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
 		}},
 		{name: "delegated", mutate: func(c *MachineClass) { c.Spec.Recovery = &MachineClassRecovery{Delegated: true} }},
-		{name: "delegated, with a policy, offline only", mutate: func(c *MachineClass) {
-			c.Spec.Recovery = &MachineClassRecovery{Delegated: true, Policy: RecoveryPolicyWait}
+		{name: "delegated, offline only", mutate: func(c *MachineClass) {
+			c.Spec.Recovery = &MachineClassRecovery{Delegated: true}
 			c.Spec.Migration = &MachineClassMigration{Modes: []MigrationMode{MigrationModeOffline}}
 		}},
 		{name: "delegated and live", mutate: func(c *MachineClass) {

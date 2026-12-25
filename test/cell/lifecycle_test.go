@@ -205,47 +205,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 		}),
 	)
 
-	DescribeTable("follows the class's recovery policy",
-		func(ctx SpecContext, policy runtimev1alpha1.RecoveryPolicy, fenced bool) {
-			l := newLab(ctx, cc, 3)
-			m := l.deliver(ctx, policyOf(policy))
-			l.lose(ctx, l.starts(ctx, m, 6))
-			l.settle(ctx)
-			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
-			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonAwaitingOperator))
-			if fenced {
-				Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
-			} else {
-				Expect(m.fences(ctx)).To(BeEmpty())
-			}
-		},
-		Entry("Wait: cut off and held", runtimev1alpha1.RecoveryPolicyWait, true),
-		Entry("Manual: only reported", runtimev1alpha1.RecoveryPolicyManual, false),
-	)
-
-	DescribeTable("asks the class's recovery policy before it releases an epoch whose VM terminated",
-		func(ctx SpecContext, policy runtimev1alpha1.RecoveryPolicy) {
-			l := newLab(ctx, cc, 2)
-			m := l.deliver(ctx, policyOf(policy))
-			l.starts(ctx, m, 6)
-			l.asks(ctx, m, runtimev1alpha1.ReasonTerminated)
-			l.settle(ctx)
-			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
-			Expect(m.assignment(ctx).Status.Execution.Release).To(BeNil())
-			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonAwaitingOperator))
-
-			By("the user powering it off and on: that is an order to start")
-			m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOff })
-			l.settle(ctx)
-			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
-			m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOn })
-			l.starts(ctx, m, 7)
-			Expect(m.fences(ctx)).To(BeEmpty())
-		},
-		Entry("Wait", runtimev1alpha1.RecoveryPolicyWait),
-		Entry("Manual", runtimev1alpha1.RecoveryPolicyManual),
-	)
-
 	It("waits for the host, however long, until it let go of a released epoch", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 2)
 		m := l.deliver(ctx)
@@ -271,12 +230,12 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	Describe("a released epoch whose Host is deleted before the host let go of the interface", func() {
 		// released has the epoch 6 of a Machine without a disk released, and deletes the
 		// Host of its VM, which is away, before that let go.
-		released := func(ctx context.Context, p runtimev1alpha1.RecoveryPolicy) (*lab, *labMachine) {
+		released := func(ctx context.Context) (*lab, *labMachine) {
 			GinkgoHelper()
 			l := newLab(ctx, cc, 3)
-			m := l.deliver(ctx, policyOf(p), func(i *runtimev1alpha1.MachineInstance) { i.Spec.Volumes = nil })
+			m := l.deliver(ctx, func(i *runtimev1alpha1.MachineInstance) { i.Spec.Volumes = nil })
 			old := l.starts(ctx, m, 6)
-			// The guest is powered off and on again: that starts it anew, whatever the policy.
+			// The guest is powered off and on again: that starts it anew.
 			m.wants(ctx, func(s *runtimev1alpha1.MachineInstanceSpec) { s.Power = runtimev1alpha1.PowerOff })
 			old.vms[m.current(ctx).UID].dead = true
 			l.until(ctx, "the VM is terminated", func() bool {
@@ -291,9 +250,18 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			l.watched = old.name
 			return l, m
 		}
+		// loseTheRest has the brake hold: more than half of the hosts are Lost.
+		loseTheRest := func(ctx context.Context, l *lab) {
+			GinkgoHelper()
+			for _, h := range l.hosts {
+				if h.name != l.watched {
+					l.lose(ctx, h)
+				}
+			}
+		}
 
 		It("is cut off before the next epoch starts", func(ctx SpecContext) {
-			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyFenceAndRecover)
+			l, m := released(ctx)
 			l.until(ctx, "the next epoch", func() bool { return m.assignment(ctx).Status.Execution.Epoch == 7 })
 			Expect(m.fences(ctx)).To(HaveLen(1))
 			Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
@@ -302,18 +270,19 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(m.networkGrants(ctx)).To(HaveLen(1))
 		})
 
-		It("waits for the operator under Manual", func(ctx SpecContext) {
-			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyManual)
+		It("waits while more than half of the hosts are Lost", func(ctx SpecContext) {
+			l, m := released(ctx)
+			loseTheRest(ctx, l)
 			l.settle(ctx)
 			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(int64(6)))
-			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonAwaitingOperator))
+			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonHostsLost))
 			c := meta.FindStatusCondition(m.assignment(ctx).Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
 			Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=5"))
 			Expect(m.fences(ctx)).To(BeEmpty())
 		})
 
 		It("is cut off when the Machine is deleted, and goes", func(ctx SpecContext) {
-			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyFenceAndRecover)
+			l, m := released(ctx)
 			m.revoke(ctx)
 			Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
 			cut := false
@@ -324,8 +293,9 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(cut).To(BeTrue(), "the interface went without a Fence")
 		})
 
-		It("stays held under Manual when the Machine is deleted, until the operator had central cut it off", func(ctx SpecContext) {
-			l, m := released(ctx, runtimev1alpha1.RecoveryPolicyManual)
+		It("stays held while more than half of the hosts are Lost when the Machine is deleted, until the operator had central cut it off", func(ctx SpecContext) {
+			l, m := released(ctx)
+			loseTheRest(ctx, l)
 			m.revoke(ctx)
 			l.settle(ctx)
 			g := m.networkGrants(ctx)
@@ -1027,28 +997,22 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			hostsReturn(l)
 		}
 		DescribeTable("waits for a lost host, whose end nobody orders",
-			func(ctx SpecContext, policy runtimev1alpha1.RecoveryPolicy, reason string, goesOn func(context.Context, *lab, *labMachine)) {
+			func(ctx SpecContext, goesOn func(context.Context, *lab, *labMachine)) {
 				l := newLab(ctx, cc, 3)
-				m := l.deliver(ctx, policyOf(policy))
+				m := l.deliver(ctx)
 				old := l.starts(ctx, m, 6)
 				for _, h := range l.hosts {
 					l.lose(ctx, h)
 				}
 				m.revoke(ctx)
 				Expect(m.broker.Delete(ctx, m.assignment(ctx))).To(Succeed())
-				l.waitsForTheHost(ctx, m, old, reason)
+				l.waitsForTheHost(ctx, m, old)
 				Expect(m.assignment(ctx).Finalizers).To(ContainElement(runtimev1alpha1.FinalizerDelegation))
 				goesOn(ctx, l, m)
 				gone(ctx, l, m)
 			},
-			Entry("the policy is Manual, and it comes back: it lets go without any Fence",
-				runtimev1alpha1.RecoveryPolicyManual, runtimev1alpha1.ReasonAwaitingOperator, back),
-			Entry("the policy is Manual, and the operator orders the recovery",
-				runtimev1alpha1.RecoveryPolicyManual, runtimev1alpha1.ReasonAwaitingOperator, recovered),
-			Entry("more than half of the hosts are Lost, and come back: it lets go without any Fence",
-				runtimev1alpha1.RecoveryPolicyFenceAndRecover, runtimev1alpha1.ReasonHostsLost, back),
-			Entry("more than half of the hosts are Lost, and the operator orders the recovery",
-				runtimev1alpha1.RecoveryPolicyFenceAndRecover, runtimev1alpha1.ReasonHostsLost, recovered),
+			Entry("more than half of the hosts are Lost, and come back: it lets go without any Fence", back),
+			Entry("more than half of the hosts are Lost, and the operator orders the recovery", recovered),
 		)
 
 		It("cuts a lost host off, and lets go of what is over once that is back", func(ctx SpecContext) {

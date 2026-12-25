@@ -32,7 +32,7 @@ var placeLost = withLoss("place-lost",
 		if err != nil {
 			return err
 		}
-		byCentral, err := w.class(ctx, "by-central", small, computev1alpha1.RecoveryPolicyFenceAndRecover)
+		byCentral, err := w.class(ctx, "by-central", small)
 		if err != nil {
 			return err
 		}

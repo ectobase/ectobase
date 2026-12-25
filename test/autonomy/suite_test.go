@@ -135,7 +135,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	for name, delegated := range map[string]bool{delegatedClass: true, plainClass: false} {
 		Expect(central.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: computev1alpha1.MachineClassSpec{Resources: hostResources(),
-				Recovery: &computev1alpha1.MachineClassRecovery{Policy: computev1alpha1.RecoveryPolicyFenceAndRecover, Delegated: delegated}}})).To(Succeed())
+				Recovery: &computev1alpha1.MachineClassRecovery{Delegated: delegated}}})).To(Succeed())
 	}
 	central.startControllers()
 	cellUID = string(testenv.CreateCell(ctx, central, cellName, nil, hostRange).UID)

@@ -63,8 +63,7 @@ func (r *Reconciler) release(ctx context.Context, m *computev1alpha1.Machine, re
 // released goes on with m's epoch, whose instance is inst and whose Fence is
 // fence (nil if there is none), after its release. over reports that the epoch
 // is over: its hosts let go of everything, or a Fence cut off those that never
-// will. ended says which. Nothing but that ends the wait: no time does, and
-// the class's recovery policy, which had its word before, has none any more.
+// will. ended says which. Nothing but that ends the wait: no time does.
 //
 // A host that is lost meanwhile, whichever of m's epochs it had, the loss of the
 // epoch's cell, and the operator's annotation have the epoch fenced. That Fence
@@ -105,10 +104,7 @@ func (r *Reconciler) released(ctx context.Context, m *computev1alpha1.Machine, f
 
 // lossOf is why m's released epoch has to be fenced, "" for nothing. A lost host
 // counts only while a grant of its epoch is left that no Complete Fence covers:
-// what an earlier recovery cut off is no reason to fence the epoch after it. And it
-// counts by its class's recovery policy, as in any recovery: the Fence ends every
-// Machine on that host (M5 contracts, 13.14.3). Under Manual the release waits for
-// the host to come back, or for the operator (see grantsLeft).
+// what an earlier recovery cut off is no reason to fence the epoch after it.
 func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, insts []runtimev1alpha1.MachineInstance) (Ending, error) {
 	if RecoveryAsked(m) {
 		return EndingManual, nil
@@ -118,7 +114,7 @@ func (r *Reconciler) lossOf(ctx context.Context, m *computev1alpha1.Machine, ins
 		return "", err
 	}
 	if slices.ContainsFunc(insts, func(inst runtimev1alpha1.MachineInstance) bool {
-		return left.Has(inst.Spec.Epoch) && HostLossRequested(&inst) && Decide(PolicyOf(&inst), EndingHostLost) != AwaitOperator
+		return left.Has(inst.Spec.Epoch) && HostLossRequested(&inst)
 	}) {
 		return EndingHostLost, nil
 	}

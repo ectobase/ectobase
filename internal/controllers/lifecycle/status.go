@@ -94,22 +94,17 @@ func Stopping(epoch int64, host string) metav1.Condition {
 			where, computev1alpha1.AnnotationRecover, epoch)}
 }
 
-// MemoryDroppedMessage says why a Machine starts anew whatever its class says.
-const MemoryDroppedMessage = "a live migration's target lacks some of its guest's memory or writes, so the Machine starts from its volumes, whatever its recovery policy is"
+// MemoryDroppedMessage says why such a Machine starts anew.
+const MemoryDroppedMessage = "a live migration's target lacks some of its guest's memory or writes, so the Machine starts from its volumes"
 
-// AwaitingOperator is the Recovery condition while policy, the class's, leaves
-// the epoch to the operator's annotation: once it is fenced, or before
-// anything was done to it.
-func AwaitingOperator(epoch int64, why Ending, policy runtimev1alpha1.RecoveryPolicy, fenced bool) metav1.Condition {
-	state := "is not recovered"
-	if fenced {
-		state = "is fenced"
-	}
+// AwaitingOperator is the Recovery condition of a fenced epoch that is held for the
+// operator's annotation (FenceThenHold).
+func AwaitingOperator(epoch int64, why Ending) metav1.Condition {
 	return metav1.Condition{
 		Status: metav1.ConditionFalse,
 		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("epoch %d %s (%s); the recovery policy is %s: an operator can annotate %s=%d to recover",
-			epoch, state, why, policy, computev1alpha1.AnnotationRecover, epoch),
+		Message: fmt.Sprintf("epoch %d is fenced (%s): an operator can annotate %s=%d to recover",
+			epoch, why, computev1alpha1.AnnotationRecover, epoch),
 	}
 }
 
@@ -128,16 +123,6 @@ func HostsLost(m *computev1alpha1.Machine, why string) metav1.Condition {
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonHostsLost, Message: msg}
 }
 
-// WasOff says, for a Machine that waits for its lost host, that the last word of the
-// host was that the guest is off; "" if it was not. That is no proof: a start may have
-// reached the host before it was lost.
-func WasOff(inst *runtimev1alpha1.MachineInstance) string {
-	if inst == nil || inst.Status.State != runtimev1alpha1.InstanceStateStopped {
-		return ""
-	}
-	return "; the host last reported the guest as off, so a recovery most likely ends no running guest of this Machine"
-}
-
 // PlacedOnLostCell is the Recovery condition of an epoch placed on cell after
 // it was Lost: no victim of the loss, so nothing recovers it automatically,
 // and placement is sticky, so it stays there until the cell returns or the
@@ -148,18 +133,6 @@ func PlacedOnLostCell(epoch int64, cell string) metav1.Condition {
 		Reason: computev1alpha1.ReasonAwaitingOperator,
 		Message: fmt.Sprintf("epoch %d was placed on cell %s after it was Lost, and stays there: an operator can annotate %s=%d to recover",
 			epoch, cell, computev1alpha1.AnnotationRecover, epoch),
-	}
-}
-
-// InstanceGone is the Recovery condition once the Fence f of an epoch whose
-// instance is gone is Complete: the recovery policy was the instance's, so
-// nothing but the operator's annotation moves the Machine on.
-func InstanceGone(f *runtimev1alpha1.Fence) metav1.Condition {
-	return metav1.Condition{
-		Status: metav1.ConditionFalse,
-		Reason: computev1alpha1.ReasonInstanceGone,
-		Message: fmt.Sprintf("epoch %d is fenced (%s), but its instance is gone, and its recovery policy with it: an operator can annotate %s=%d to recover",
-			f.Spec.Epoch, f.Spec.Reason, computev1alpha1.AnnotationRecover, f.Spec.Epoch),
 	}
 }
 
@@ -268,26 +241,6 @@ func RecoveredStatus(m *computev1alpha1.Machine, e Ended, epoch int64, now metav
 	return RecoveryStatus(advanced, epoch, AdvancingTo(e, epoch), now)
 }
 
-// AwaitingSourceAnswer is the Recovery condition of an epoch whose recovery
-// trigger waits for the operator (a Manual policy, or a source instance gone,
-// whose policy is unknown) while a migration's rollback waits for the
-// source's answer for the endpoint it was handed: the target is kept, as the
-// source may have handed the Machine over. The operator's annotation fences
-// the epoch with the kept target and moves the Machine on; a late Succeeded
-// from the source rolls the migration forward instead.
-func AwaitingSourceAnswer(epoch int64, trigger Ending, source *runtimev1alpha1.MachineInstance) metav1.Condition {
-	why := fmt.Sprintf("the recovery policy is %s", PolicyOf(source))
-	if source == nil {
-		why = "its instance is gone, so its recovery policy is unknown"
-	}
-	return metav1.Condition{
-		Status: metav1.ConditionFalse,
-		Reason: computev1alpha1.ReasonAwaitingOperator,
-		Message: fmt.Sprintf("epoch %d is not recovered (%s), and a migration's rollback waits for the source's answer, keeping its target; %s: an operator can annotate %s=%d to fence the epoch and the target and recover",
-			epoch, trigger, why, computev1alpha1.AnnotationRecover, epoch),
-	}
-}
-
 // NoHostFits is the Recovery condition of an epoch whose copy no host of its
 // cell takes, and hosts of which rejected it for want of room (see
 // RejectedEverywhere): those never take it at this epoch, so it waits for
@@ -304,7 +257,7 @@ func NoHostFits(epoch int64, cell, why string) metav1.Condition {
 }
 
 // AwaitingExclusion is the Recovery condition of an epoch whose recovery
-// (any trigger, any policy, the operator's annotation too) would fence it
+// (any trigger, the operator's annotation too) would fence it
 // while a cell it is placed on is Lost: nothing fences or recovers it until
 // the operator confirms the exclusion of that loss on the cell (M2).
 func AwaitingExclusion(epoch int64, cell, loss string) metav1.Condition {

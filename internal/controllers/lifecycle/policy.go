@@ -37,10 +37,9 @@ func (e Ending) Releases() bool {
 type Action int
 
 const (
-	// AwaitOperator reports Recovery=False/AwaitingOperator and does nothing else.
-	AwaitOperator Action = iota + 1
-	// FenceThenHold fences the epoch, then reports AwaitingOperator.
-	FenceThenHold
+	// FenceThenHold fences the epoch, then reports AwaitingOperator. Nothing decides
+	// for it yet: it is for a VM that somebody else is to move on after a loss.
+	FenceThenHold Action = iota + 1
 	// FenceThenAdvance fences the epoch, then advances the Machine to the next.
 	FenceThenAdvance
 	// ReleaseThenAdvance has the epoch's hosts let go of everything, then
@@ -50,8 +49,6 @@ const (
 
 func (a Action) String() string {
 	switch a {
-	case AwaitOperator:
-		return "AwaitOperator"
 	case FenceThenHold:
 		return "FenceThenHold"
 	case FenceThenAdvance:
@@ -63,45 +60,14 @@ func (a Action) String() string {
 	}
 }
 
-// Decide is the policy table (recovery spec §4). The operator's annotation
-// always fences and advances. A lost host or cell does what the policy says:
-// FenceAndRecover (also the empty policy) fences and advances, Wait fences
-// and holds, Manual only reports that it waits.
-//
-// A machine that ended on a host that is alive is released and started again
-// under FenceAndRecover. Under the two other policies nothing is done to it: its
-// disks stay where they are for the operator to look at. One that a migration
-// left without some of its memory starts from its volumes whatever the policy
-// says: it was to go on running, and nothing of it is left to look at.
-func Decide(policy runtimev1alpha1.RecoveryPolicy, why Ending) Action {
-	switch {
-	case why == EndingManual:
-		return FenceThenAdvance
-	case why == EndingMemoryDropped:
-		return ReleaseThenAdvance
-	case why.Releases():
-		if policy == runtimev1alpha1.RecoveryPolicyWait || policy == runtimev1alpha1.RecoveryPolicyManual {
-			return AwaitOperator
-		}
+// Decide is what is done about an epoch that has to end. A lost host or cell, and the
+// operator's annotation, fence it. A machine that ended on a host that is alive is
+// released. Either way the Machine then goes on at the next epoch, by itself.
+func Decide(why Ending) Action {
+	if why.Releases() {
 		return ReleaseThenAdvance
 	}
-	switch policy {
-	case runtimev1alpha1.RecoveryPolicyWait:
-		return FenceThenHold
-	case runtimev1alpha1.RecoveryPolicyManual:
-		return AwaitOperator
-	default:
-		return FenceThenAdvance
-	}
-}
-
-// PolicyOf is the recovery policy inst was expanded with, from its class.
-// An instance without one, or no instance, is FenceAndRecover.
-func PolicyOf(inst *runtimev1alpha1.MachineInstance) runtimev1alpha1.RecoveryPolicy {
-	if inst == nil || inst.Spec.Class.Recovery == nil || inst.Spec.Class.Recovery.Policy == "" {
-		return runtimev1alpha1.RecoveryPolicyFenceAndRecover
-	}
-	return inst.Spec.Class.Recovery.Policy
+	return FenceThenAdvance
 }
 
 // Trigger is why m must leave its current epoch N, or "" if nothing asks it

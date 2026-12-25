@@ -31,7 +31,7 @@ var lastPlace = scenario("last-place",
 			if err != nil {
 				return err
 			}
-			if big[c], err = w.class(ctx, "big-"+c.Name(), half, ""); err != nil {
+			if big[c], err = w.class(ctx, "big-"+c.Name(), half); err != nil {
 				return err
 			}
 			for j := range c.Hosts() {

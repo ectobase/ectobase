@@ -190,7 +190,7 @@ var _ = Describe("a namespace being deleted", func() {
 	// A Machine that is being deleted itself is never fenced: what its Lost
 	// cell holds waits for that cell. Only a Fence that is due before is.
 	It("still takes the Fence of an undelegated Machine that is not deleted yet, and goes", func() {
-		newMachine("careful")
+		newMachine("small")
 		cc := testenv.CreateCell(ctx, k8sClient, "plain-"+ns.Name, nil)
 		place("web.e1", cc)
 		holdInterface()

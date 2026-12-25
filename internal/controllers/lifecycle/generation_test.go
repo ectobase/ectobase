@@ -141,7 +141,7 @@ var _ = Describe("a lost host's generation", func() {
 
 	It("is named in no Fence that the operator orders if the host is back before it was over", func() {
 		hostwatchHeld.Store(true)
-		m := newMachine("manual")
+		m := newMachine("small")
 		requestRecovery("web.e1")
 		annotate(m, "1")
 		Eventually(func(g Gomega) { g.Expect(order(g, "web.e1")).To(Equal("x")) }).Should(Succeed())
@@ -171,18 +171,19 @@ var _ = Describe("a lost host's generation", func() {
 		}).Should(Succeed())
 	})
 
-	// 13.14.3: the Fence would end every Machine on the host.
-	DescribeTable("is left to the operator by a Machine with the policy Manual, also when it is to go away or move",
+	DescribeTable("is ordered to end, and waited for, also when the Machine is to go away or move",
 		func(ask func(m *computev1alpha1.Machine), done func(m *computev1alpha1.Machine)) {
-			m := newMachine("manual")
+			hostwatchHeld.Store(true)
+			m := newMachine("small")
 			holdGrant("web.e1.eth0")
 			requestRecovery("web.e1")
 			ask(m)
-			nothingOrdered(m)
-			annotate(m, "1")
-			Eventually(func(g Gomega) {
-				g.Expect(order(g, "web.e1")).To(Equal("x"))
-			}).Should(Succeed())
+			Eventually(func(g Gomega) { g.Expect(order(g, "web.e1")).To(Equal("x")) }).Should(Succeed())
+			Consistently(func(g Gomega) {
+				noFence(g, "web.e1")
+				g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			}).WithTimeout(2 * time.Second).Should(Succeed())
+			hostwatchHeld.Store(false)
 			done(m)
 		},
 		Entry("its deletion", func(m *computev1alpha1.Machine) {

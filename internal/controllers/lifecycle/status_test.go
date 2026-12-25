@@ -84,32 +84,6 @@ func TestRecoveryStatusStampsTheGeneration(t *testing.T) {
 	}
 }
 
-func TestAwaitingOperatorNamesThePolicy(t *testing.T) {
-	if c := AwaitingOperator(3, EndingHostLost, runtimev1alpha1.RecoveryPolicyWait, true); !strings.Contains(c.Message, "is fenced") ||
-		!strings.Contains(c.Message, string(computev1alpha1.RecoveryPolicyWait)) {
-		t.Errorf("fenced: message %q, want the epoch fenced under the Wait policy", c.Message)
-	}
-	if c := AwaitingOperator(3, EndingHostLost, runtimev1alpha1.RecoveryPolicyManual, false); !strings.Contains(c.Message, "is not recovered") ||
-		!strings.Contains(c.Message, string(computev1alpha1.RecoveryPolicyManual)) {
-		t.Errorf("not fenced: message %q, want the epoch not recovered under the Manual policy", c.Message)
-	}
-}
-
-func TestWasOff(t *testing.T) {
-	for state, off := range map[runtimev1alpha1.InstanceState]bool{
-		runtimev1alpha1.InstanceStateStopped: true, runtimev1alpha1.InstanceStateRunning: false,
-		runtimev1alpha1.InstanceStatePending: false, runtimev1alpha1.InstanceStatePaused: false,
-		runtimev1alpha1.InstanceStateTerminated: false,
-	} {
-		if got := WasOff(&runtimev1alpha1.MachineInstance{Status: runtimev1alpha1.MachineInstanceStatus{State: state}}); (got != "") != off {
-			t.Errorf("state %s: %q, want the host's last word only for a guest that is off", state, got)
-		}
-	}
-	if got := WasOff(nil); got != "" {
-		t.Errorf("no instance: %q, want nothing", got)
-	}
-}
-
 func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 	f := &runtimev1alpha1.Fence{
 		ObjectMeta: metav1.ObjectMeta{Generation: 1},
@@ -126,7 +100,7 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 	if c := Fencing(f); c.Reason != computev1alpha1.ReasonFencing || !strings.Contains(c.Message, "waiting for: evpn, volumepool/a") {
 		t.Fatalf("condition = %+v, want Fencing waiting for both", c)
 	}
-	if c := AwaitingOperator(3, EndingHostLost, runtimev1alpha1.RecoveryPolicyWait, true); c.Reason != computev1alpha1.ReasonAwaitingOperator ||
+	if c := AwaitingOperator(3, EndingHostLost); c.Reason != computev1alpha1.ReasonAwaitingOperator ||
 		!strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=3") {
 		t.Fatalf("condition = %+v, want AwaitingOperator naming the annotation", c)
 	}
@@ -177,7 +151,7 @@ func TestFencingNamesTheMissingExclusion(t *testing.T) {
 	}
 }
 
-func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
+func TestBackingOff(t *testing.T) {
 	f := &runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonHostLost}}
 	if c := BackingOff(fencedBy(f), time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 3); c.Reason != computev1alpha1.ReasonBackingOff {
 		t.Errorf("BackingOff reason = %q, want %q", c.Reason, computev1alpha1.ReasonBackingOff)
@@ -186,9 +160,6 @@ func TestBackingOffAndInstanceGoneHaveTheirOwnReasons(t *testing.T) {
 	// names the epoch the advance sets (NextEpoch), not the fenced one's next.
 	if c := BackingOff(fencedBy(f), time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC), 5); !strings.Contains(c.Message, "it moves to epoch 5 at") {
 		t.Errorf("BackingOff message = %q, want it to name epoch 5", c.Message)
-	}
-	if c := InstanceGone(f); c.Reason != computev1alpha1.ReasonInstanceGone {
-		t.Errorf("InstanceGone reason = %q, want %q", c.Reason, computev1alpha1.ReasonInstanceGone)
 	}
 }
 
@@ -243,22 +214,6 @@ func TestReleaseIsKeptUntilTheNextEpoch(t *testing.T) {
 		if r := tc.got.Status.LastRecovery; r == nil || !r.EndedAt.Equal(&tc.ended) {
 			t.Errorf("%s: last recovery %+v, want the epoch's end at %s", name, r, tc.ended)
 		}
-	}
-}
-
-// TestAwaitingSourceAnswer: a recovery that waits for the operator while a
-// rollback waits for the source's answer says both, and names the remedy.
-func TestAwaitingSourceAnswer(t *testing.T) {
-	source := &runtimev1alpha1.MachineInstance{}
-	source.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: runtimev1alpha1.RecoveryPolicyManual}
-	c := AwaitingSourceAnswer(1, EndingHostLost, source)
-	if c.Status != metav1.ConditionFalse || c.Reason != computev1alpha1.ReasonAwaitingOperator ||
-		!strings.Contains(c.Message, "the recovery policy is Manual") || !strings.Contains(c.Message, "waits for the source") ||
-		!strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=1") {
-		t.Errorf("Manual policy: %+v", c)
-	}
-	if c := AwaitingSourceAnswer(1, EndingCellLost, nil); !strings.Contains(c.Message, "its instance is gone") {
-		t.Errorf("source gone: %+v", c)
 	}
 }
 

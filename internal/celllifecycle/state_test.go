@@ -280,30 +280,17 @@ func TestAReleasedEpochWaitsForItsHost(t *testing.T) {
 	}
 }
 
-// A host that is lost before it let go is cut off as in a recovery. Under Manual it is
-// waited for, also by an epoch that is over already: its end would take every other
-// Machine of the host along.
+// A host that is lost before it let go is cut off as in a recovery, also for an epoch
+// that is over already.
 func TestAReleasedEpochOfALostHostIsCutOff(t *testing.T) {
-	for _, policy := range []runtimev1alpha1.RecoveryPolicy{runtimev1alpha1.RecoveryPolicyWait, runtimev1alpha1.RecoveryPolicyManual} {
-		a := assignment(6)
-		a.Spec.Class.Recovery = &runtimev1alpha1.InstanceRecovery{Policy: policy}
-		a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
-		a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}
-		x := execution(6)
-		x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
-		r := reconciler(a, base(), x, executionGrant(6, "base"), host(true))
-		if policy != runtimev1alpha1.RecoveryPolicyManual {
-			if e := passToFreeze(t, r).Status.Execution; e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.Release == nil || e.Epoch != 6 {
-				t.Errorf("%s: record %+v, want it released and frozen for a lost host", policy, e)
-			}
-			continue
-		}
-		got, _ := pass(t, r)
-		c := meta.FindStatusCondition(got.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
-		if e := got.Status.Execution; e.EndHostGeneration || e.FenceReason != "" || c == nil || c.Reason != runtimev1alpha1.ReasonAwaitingOperator ||
-			!strings.Contains(c.Message, "host h") || !strings.Contains(c.Message, "compute.ectobase.dev/recover=5") {
-			t.Errorf("%s: record %+v, LocalRecovery %+v, want it to wait for host h or the operator", policy, e, c)
-		}
+	a := assignment(6)
+	a.Status.Execution.Release = &runtimev1alpha1.ExecutionRelease{Reason: runtimev1alpha1.ExecutionMigration, Since: metav1.Now()}
+	a.Status.Execution.HostRef = &runtimev1alpha1.HostReference{Name: "h", UID: "uid-h", Generation: "x"}
+	x := execution(6)
+	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	r := reconciler(a, base(), x, executionGrant(6, "base"), host(true))
+	if e := passToFreeze(t, r).Status.Execution; e.FenceReason != runtimev1alpha1.FenceReasonHostLost || e.Release == nil || e.Epoch != 6 {
+		t.Errorf("record %+v, want it released and frozen for a lost host", e)
 	}
 }
 

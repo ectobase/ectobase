@@ -133,7 +133,6 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.InstanceInterface{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceInterface(ref),
 		runtimev1alpha1.InstanceMigration{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref),
 		runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName():       schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref),
-		runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref),
 		runtimev1alpha1.InstanceReservation{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_InstanceReservation(ref),
 		runtimev1alpha1.InstanceVolume{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_InstanceVolume(ref),
 		runtimev1alpha1.InventoryJournal{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_InventoryJournal(ref),
@@ -1364,13 +1363,6 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassRecovery(ref common.Refere
 				Description: "MachineClassRecovery is how Machines of the class recover from a lost host or cell.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"policy": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Policy is empty or one of FenceAndRecover, Wait and Manual; empty means FenceAndRecover.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 					"delegated": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Delegated asks that a Machine's cell recover and move it among its hosts by itself, with or without central. Every persistent volume and every network of the Machine must support delegation, and at least one volume be persistent; otherwise the Machine does not start and says why (DelegationReady). Inside its cell such a Machine migrates like any other, between cells only offline.",
@@ -1407,7 +1399,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineClassSpec(ref common.ReferenceC
 					},
 					"recovery": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Recovery is copied into each instance with the resources, and fixed for that instance. Nil means FenceAndRecover.",
+							Description: "Recovery is how Machines of the class recover. Nil means that central recovers them.",
 							Ref:         ref(v1alpha1.MachineClassRecovery{}.OpenAPIModelName()),
 						},
 					},
@@ -5402,12 +5394,6 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref common.ReferenceCall
 							},
 						},
 					},
-					"recovery": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Recovery is the class's recovery, copied with its resources; nil means FenceAndRecover.",
-							Ref:         ref(runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName()),
-						},
-					},
 					"migration": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Migration is the class's migration, copied with its resources; nil allows Live and Offline.",
@@ -5419,7 +5405,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceClass(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.InstanceClassMigration{}.OpenAPIModelName(), runtimev1alpha1.InstanceRecovery{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
+			runtimev1alpha1.InstanceClassMigration{}.OpenAPIModelName(), resource.Quantity{}.OpenAPIModelName()},
 	}
 }
 
@@ -5715,25 +5701,6 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigrationStatus(ref common.Ref
 							Description: "DurableWrites, on a source whose migration Succeeded: every write its guest was told is done is at the storage (the ERI's durable_writes).",
 							Type:        []string{"boolean"},
 							Format:      "",
-						},
-					},
-				},
-			},
-		},
-	}
-}
-
-func schema_ectobase_api_runtime_v1alpha1_InstanceRecovery(ref common.ReferenceCallback) common.OpenAPIDefinition {
-	return common.OpenAPIDefinition{
-		Schema: spec.Schema{
-			SchemaProps: spec.SchemaProps{
-				Description: "InstanceRecovery is the recovery an instance's class asked for.",
-				Type:        []string{"object"},
-				Properties: map[string]spec.Schema{
-					"policy": {
-						SchemaProps: spec.SchemaProps{
-							Type:   []string{"string"},
-							Format: "",
 						},
 					},
 				},
