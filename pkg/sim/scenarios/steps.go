@@ -18,6 +18,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -284,6 +285,59 @@ func (w *world) missing(ctx context.Context, provider string) error {
 		}
 	}
 	return nil
+}
+
+// backendAway takes provider's backend away for a while. Its controller runs on, so the
+// report on each host of every cell says that the provider is not ready, with the backend's
+// reason: an Unknown one would say that the backend was not asked. The report is ready again
+// once the backend is back.
+func (w *world) backendAway(ctx context.Context, provider string) error {
+	reports := func(status metav1.ConditionStatus, reason string) func() error {
+		return func() error {
+			for _, c := range w.cells {
+				l := &runtimev1alpha1.HostProviderStatusList{}
+				if err := c.api.List(ctx, l); err != nil {
+					return err
+				}
+				n := 0
+				for _, r := range l.Items {
+					if r.Spec.ProviderRef.Name != provider {
+						continue
+					}
+					n++
+					got := meta.FindStatusCondition(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady)
+					if r.Status.ObservedGeneration != r.Generation || got == nil || got.Status != status || got.Reason != reason {
+						return fmt.Errorf("on %s in %s: %s", r.Spec.HostRef.Name, c.Name(), condition(r.Status.Conditions, runtimev1alpha1.ConditionProviderReady))
+					}
+				}
+				if n == 0 {
+					return fmt.Errorf("%s has no report of it", c.Name())
+				}
+			}
+			return nil
+		}
+	}
+	var look []string
+	for _, c := range w.cells {
+		look = append(look, w.in(c, "get hostproviderstatuses -o yaml"))
+	}
+	p, away := w.env.Provider(provider), reports(metav1.ConditionFalse, runtimev1alpha1.ReasonProviderUnavailable)
+	w.atTheEnd(func(ctx context.Context) error { return p.LosesBackend(ctx, false) })
+	if err := p.LosesBackend(ctx, true); err != nil {
+		return err
+	}
+	expected := "each host's report says that the provider " + provider + " is not ready, as its backend is away (ProviderUnavailable)"
+	if err := w.await(ctx, expected, away, look...); err != nil {
+		return err
+	}
+	// Longer than the controller takes to notice by its own check, every second.
+	if err := w.stays(ctx, 5*time.Second, expected, away, look...); err != nil {
+		return err
+	}
+	if err := p.LosesBackend(ctx, false); err != nil {
+		return err
+	}
+	return w.await(ctx, "each host's report says that the provider "+provider+" is ready again", reports(metav1.ConditionTrue, runtimev1alpha1.ReasonReady), look...)
 }
 
 // inventory waits until what a host reports of its machines, from a look at

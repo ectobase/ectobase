@@ -54,6 +54,8 @@ type Bindings struct {
 	assessed map[string]map[string]*corev1alpha1.HostTarget
 	// noExclusion: the provider declares no exclusion guarantee.
 	noExclusion bool
+	// away: see SetAway of the runtimes.
+	away bool
 }
 
 type incident struct {
@@ -98,6 +100,14 @@ func (b *Bindings) SetReady(hostUID string, ready bool, reason string) {
 		return
 	}
 	b.notReady[hostUID] = reason
+}
+
+// setAway makes the provider not Ready for any host, whatever SetReady says, or
+// ends that.
+func (b *Bindings) setAway(away bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.away = away
 }
 
 // SetExcluded makes a host-wide fence exclude the host incarnation hostUID,
@@ -292,6 +302,9 @@ func (b *Bindings) Assess(targets []*corev1alpha1.HostTarget) []*corev1alpha1.Ho
 		r := &corev1alpha1.HostReadiness{Host: proto.CloneOf(t.GetHost()), Ready: true, ExclusionGuarantee: !b.noExclusion, FenceIntegrityHealthy: true}
 		if reason, ok := b.notReady[uid]; ok {
 			r.Ready, r.ReadyReason, r.Message = false, reason, "the provider is not Ready for the host"
+		}
+		if b.away {
+			r.Ready, r.ReadyReason, r.Message = false, "ProviderUnavailable", "the backend is away"
 		}
 		ids := make([]string, 0, len(b.incidents))
 		for id := range b.incidents {

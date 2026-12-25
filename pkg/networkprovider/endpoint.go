@@ -43,16 +43,20 @@ type endpoint struct {
 	plugin            string
 	conn              grpc.ClientConnInterface
 	interval, timeout time.Duration
-	// caps are what the endpoint advertised at the last check, if that passed;
-	// nil if not.
+	// ready: the last check passed.
+	ready atomic.Bool
+	// caps are what the endpoint advertised at the last check that passed; nil
+	// before the first.
 	caps atomic.Pointer[map[string]string]
 }
 
 // Ready reports whether the last check passed; false before the first.
-func (e *endpoint) Ready() bool { return e.caps.Load() != nil }
+func (e *endpoint) Ready() bool { return e.ready.Load() }
 
 // delegates reports whether the backend advertised delegation at the last
-// check, which passed.
+// check that passed; false before the first. A failed check says nothing of
+// what the backend supports, so this is no word on whether it is there: see
+// Ready.
 func (e *endpoint) delegates() bool {
 	caps := e.caps.Load()
 	return caps != nil && (*caps)[capability.Delegation] == "true"
@@ -68,11 +72,10 @@ func (e *endpoint) Start(ctx context.Context) error {
 		if err != nil && ctx.Err() == nil {
 			log.Info("the NetworkRuntime endpoint failed its check", "error", err.Error())
 		}
-		if err != nil {
-			e.caps.Store(nil)
-		} else {
+		if err == nil {
 			e.caps.Store(&caps)
 		}
+		e.ready.Store(err == nil)
 		if ctx.Err() == nil && e.client != nil {
 			if rerr := e.report(ctx, caps, err); rerr != nil {
 				log.Error(rerr, "reporting the status of the NetworkPlugin", "plugin", e.plugin)

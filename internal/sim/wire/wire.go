@@ -233,7 +233,7 @@ type Request struct {
 	Method string `json:",omitempty"` // HostLoseAnswers, HostFailsCheck
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt, HostTransfers
-	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, HostFullOfDisks, ProviderHalfPromotes
+	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, HostFullOfDisks, ProviderHalfPromotes, ProviderLosesBackend
 	// Delay is of HostLateStatements.
 	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
@@ -303,6 +303,8 @@ const (
 	ProviderStart = "provider start"
 	// ProviderHalfPromotes is Provider.HalfPromotes of pkg/sim.
 	ProviderHalfPromotes = "provider half-promotes"
+	// ProviderLosesBackend is Provider.LosesBackend of pkg/sim.
+	ProviderLosesBackend = "provider loses-backend"
 )
 
 // The points of HostCrashAt.

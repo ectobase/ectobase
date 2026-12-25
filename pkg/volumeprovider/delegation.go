@@ -18,9 +18,10 @@ import (
 )
 
 // delegates reports whether the backend advertised delegation at the last
-// check, which passed.
+// check that passed; false before the first. It is no word on whether the
+// backend is there: see ready.
 func (s endpointState) delegates() bool {
-	return s.ready && slices.Contains(s.capabilities, storagev1alpha1.VolumePoolCapabilityDelegation)
+	return slices.Contains(s.capabilities, storagev1alpha1.VolumePoolCapabilityDelegation)
 }
 
 // delegate drives va, the base grant of an assignment: no host ever holds it.

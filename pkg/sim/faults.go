@@ -339,6 +339,12 @@ func (p *Provider) Start(ctx context.Context) error {
 	return p.env.ask(ctx, wire.Request{Do: wire.ProviderStart, Name: p.name})
 }
 
+// LosesBackend says whether the provider's backend is away from now on: its controller
+// runs on, and says of every host that the provider is not ready for it.
+func (p *Provider) LosesBackend(ctx context.Context, away bool) error {
+	return p.env.ask(ctx, wire.Request{Do: wire.ProviderLosesBackend, Name: p.name, On: away})
+}
+
 // HalfPromotes says whether a promotion at the storage provider stops half way from now
 // on, as when the provider dies in between: the target may write already, and neither the
 // record nor anybody else says so (Holdings.HalfPromoted). Asked again after that ends, the

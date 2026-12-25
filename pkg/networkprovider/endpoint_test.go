@@ -4,7 +4,9 @@
 package networkprovider
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,7 +17,52 @@ import (
 
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
+	"github.com/ectobase/ectobase/eri/fake"
 )
+
+// TestDelegatesAfterAFailedCheck: whether the backend delegates is the word of the last
+// check that passed. A failed one takes the readiness and nothing else: a cell asks an
+// endpoint that is not ready about its hosts.
+func TestDelegatesAfterAFailedCheck(t *testing.T) {
+	backend := fake.NewNetworkRuntime()
+	backend.SetUnready(true)
+	e := &endpoint{conn: fake.Serve(t, backend.Register), interval: 10 * time.Millisecond, timeout: 10 * time.Second}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- e.Start(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	// checked waits until the endpoint is ready or not, and wants delegates then and
+	// some checks later.
+	checked := func(when string, ready, delegates bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); e.Ready() != ready; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: ready is still %t", when, !ready)
+			}
+		}
+		for range 2 {
+			if e.Ready() != ready || e.delegates() != delegates {
+				t.Fatalf("%s: ready %t, delegates %t; want %t, %t", when, e.Ready(), e.delegates(), ready, delegates)
+			}
+			time.Sleep(10 * e.interval)
+		}
+	}
+	checked("before a check passed", false, false)
+	backend.SetUnready(false)
+	checked("after a check that passed", true, true)
+	backend.SetUnready(true)
+	checked("after a failed check", false, true)
+	backend.SetCapability(capability.Delegation, "")
+	checked("while the checks fail, whatever the backend supports now", false, true)
+	backend.SetUnready(false)
+	checked("after a check that passed without delegation", true, false)
+}
 
 // TestShowEndpointRegistration: once the endpoint is back, a grant that showed the
 // outage waits again, but one of an earlier registration is left to refuse: central

@@ -308,6 +308,16 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 			return nil, fmt.Errorf("no provider %q whose promotions could stop half way", r.Name)
 		}
 		return func() { b.HoldPromotion("", r.On) }, nil
+
+	case wire.ProviderLosesBackend:
+		if e.external[r.Name] {
+			return nil, errExternal
+		}
+		b, ok := e.backends[r.Name].(interface{ SetAway(away bool) })
+		if !ok {
+			return nil, fmt.Errorf("no provider %q", r.Name)
+		}
+		return func() { b.SetAway(r.On) }, nil
 	}
 
 	h, ok := e.hosts[r.Name]

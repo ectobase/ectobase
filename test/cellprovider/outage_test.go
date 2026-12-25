@@ -9,12 +9,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -206,6 +208,34 @@ var _ = Describe("connections that fail", func() {
 		By("the backend alone, with the provider running")
 		b.network.Restart()
 		Eventually(func() []*corev1alpha1.HostTarget { return b.network.Hosts.Assessed(siteA.uid) }).Should(HaveLen(1))
+	})
+
+	It("leave the backend its own word on the hosts: it is away, and the provider runs on", func() {
+		b := newBackends()
+		b.start(nil, reach(siteA)...)
+		h := siteA.host(siteA.prefix + "7.3")
+		reports := []*runtimev1alpha1.HostProviderStatus{
+			siteA.report(h, runtimev1alpha1.ProviderVolumePool, b.pool, poolUID, h.Status.Addresses...),
+			siteA.report(h, runtimev1alpha1.ProviderNetworkPlugin, b.plugin, testenv.PluginUID, h.Status.Addresses...)}
+		say := func(g Gomega, status metav1.ConditionStatus, reason, message string) {
+			for _, r := range reports {
+				c := siteA.condition(g, r, runtimev1alpha1.ConditionProviderReady)
+				g.Expect(c).NotTo(BeNil(), r.Spec.ProviderRef.Name)
+				g.Expect([]string{string(c.Status), c.Reason, c.Message}).To(Equal([]string{string(status), reason, message}), r.Spec.ProviderRef.Name)
+			}
+		}
+		Eventually(say).WithArguments(metav1.ConditionTrue, runtimev1alpha1.ReasonReady, "").Should(Succeed())
+
+		b.volumes.SetAway(true)
+		b.network.SetAway(true)
+		away := []any{metav1.ConditionFalse, runtimev1alpha1.ReasonProviderUnavailable, "the backend is away"}
+		Eventually(say).WithArguments(away...).Should(Succeed())
+		// The libraries check the endpoint every second: its failure changes nothing.
+		Consistently(say).WithArguments(away...).WithTimeout(5 * time.Second).Should(Succeed())
+
+		b.volumes.SetAway(false)
+		b.network.SetAway(false)
+		Eventually(say).WithArguments(metav1.ConditionTrue, runtimev1alpha1.ReasonReady, "").Should(Succeed())
 	})
 
 	It("pass the lead on: the next replica serves the cell, and a call of the last one that lands late changes nothing", func() {

@@ -47,26 +47,30 @@ type VolumeProvider struct {
 // VolumeRuntime endpoint. Volumes and grants are reconciled only while it
 // is ready.
 //
-// Readiness and capabilities are one state, recorded and read together: a
-// failed check stores none in the same store that makes the endpoint not
-// ready, so no reconcile sees a ready endpoint without its capabilities
-// (and refuses a sourced Volume for it). What the pool advertises is kept
-// apart, on its status (PoolStatus).
+// Readiness and capabilities are one state, recorded and read together, so no
+// reconcile sees a ready endpoint without its capabilities (and refuses a
+// sourced Volume for it). A failed check says nothing of what the backend
+// supports: the capabilities stay those of the last one that passed, as on
+// the pool's status (PoolStatus).
 type endpoints struct {
 	state atomic.Pointer[endpointState]
 }
 
-// endpointState is one check's outcome.
+// endpointState is what is known after a check.
 type endpointState struct {
 	// ready reports whether the check passed and the pool was registered.
 	ready bool
-	// capabilities are the pool capabilities the check gave (see
-	// PoolCapabilities).
+	// capabilities are the pool capabilities that the last check that passed
+	// gave (see PoolCapabilities); none before the first.
 	capabilities []string
 }
 
-// record stores a check's outcome.
+// record stores a check's outcome; capabilities count only if it is ready. One
+// goroutine records.
 func (e *endpoints) record(ready bool, capabilities []string) {
+	if !ready {
+		capabilities = e.load().capabilities
+	}
 	e.state.Store(&endpointState{ready: ready, capabilities: slices.Clone(capabilities)})
 }
 

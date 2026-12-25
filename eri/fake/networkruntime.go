@@ -342,6 +342,12 @@ func (f *NetworkRuntime) AssessHosts(_ context.Context, req *networkruntimev1alp
 	return &networkruntimev1alpha1.AssessHostsResponse{Hosts: hosts}, nil
 }
 
+// SetAway is VolumeRuntime.SetAway for a network backend.
+func (f *NetworkRuntime) SetAway(away bool) {
+	f.SetUnready(away)
+	f.Hosts.setAway(away)
+}
+
 // ReadBindings gives the fake what it cannot know of an opaque binding: the
 // address of the host it was made on, "" if it names none. From then on a
 // cell's Commit is CONFLICT unless that is an address its host was assessed

@@ -227,7 +227,7 @@ var lifecycle = scenario("lifecycle",
 	})
 
 var providerIndependence = scenario("provider-independence",
-	"While the controller of one provider is stopped, only the new Machines that need it wait, and they say so; the others start, and what runs runs on.",
+	"While the controller of one provider is stopped, only the new Machines that need it wait, and they say so; the others start, and what runs runs on. While only its backend is away, the report on each host says so.",
 	func(ctx context.Context, w *world) error {
 		if err := w.volume(ctx, "disk"); err != nil {
 			return err
@@ -305,6 +305,15 @@ var providerIndependence = scenario("provider-independence",
 		}
 		if err := w.runsAt(ctx, needs, 1); err != nil {
 			return fmt.Errorf("after the provider %s started again:\n%w", provider, err)
+		}
+
+		if err := w.backendAway(ctx, provider); err != nil {
+			return err
+		}
+		for _, m := range []*computev1alpha1.Machine{before, needs, does} {
+			if err := w.runsAt(ctx, m, 1); err != nil {
+				return fmt.Errorf("the Machine %s ran when the backend of %s went away:\n%w", m.Name, provider, err)
+			}
 		}
 		return nil
 	}, SimulatedProvider)

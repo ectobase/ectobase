@@ -846,6 +846,15 @@ func (f *VolumeRuntime) AssessHosts(_ context.Context, req *volumeruntimev1alpha
 	return &volumeruntimev1alpha1.AssessHostsResponse{Hosts: hosts}, nil
 }
 
+// SetAway takes the backend away from the endpoint, which itself runs on, or
+// gives it back: meanwhile Probe is not ready (SetUnready), and AssessHosts
+// reports every host not Ready (ProviderUnavailable). The other verbs go on
+// answering.
+func (f *VolumeRuntime) SetAway(away bool) {
+	f.SetUnready(away)
+	f.Hosts.setAway(away)
+}
+
 // ShowAddressFences makes AssessHosts report a host not Ready
 // (OutstandingHostFence) while an address fence cuts one of its addresses off,
 // as a real backend does. By default the fake leaves that to SetReady: core

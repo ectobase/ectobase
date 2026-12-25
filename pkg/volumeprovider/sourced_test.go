@@ -393,21 +393,34 @@ func TestAcceptedImportIsNotRefusedByTheBackstop(t *testing.T) {
 	}
 }
 
+// TestEndpointsRecordReadinessAndCapabilitiesTogether: a failed check takes the
+// readiness and nothing else. Whether the backend delegates is the word of the last
+// check that passed: a cell asks an endpoint that is not ready about its hosts.
 func TestEndpointsRecordReadinessAndCapabilitiesTogether(t *testing.T) {
 	eps := &endpoints{}
-	if s := eps.load(); s.ready || s.capabilities != nil {
-		t.Fatalf("a new endpoints is %+v, want not ready and no capabilities", s)
+	for range 2 {
+		if s := eps.load(); s.ready || s.capabilities != nil || s.delegates() {
+			t.Fatalf("before a check passed: %+v, want not ready and no capabilities", s)
+		}
+		eps.record(false, nil)
 	}
-	caps := []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}
+	want := []string{storagev1alpha1.VolumePoolCapabilityOCIDisk, storagev1alpha1.VolumePoolCapabilityDelegation}
+	caps := slices.Clone(want)
 	eps.record(true, caps)
 	before := eps.load()
 	caps[0] = "changed"
-	eps.record(false, nil)
-	if !before.ready || !slices.Equal(before.capabilities, []string{storagev1alpha1.VolumePoolCapabilityOCIDisk}) {
+	for range 2 {
+		eps.record(false, nil)
+		if s := eps.load(); s.ready || eps.Ready() || !slices.Equal(s.capabilities, want) || !s.delegates() {
+			t.Fatalf("after a failed check: %+v, want not ready, and the capabilities of the last one that passed", s)
+		}
+	}
+	if !before.ready || !slices.Equal(before.capabilities, want) {
 		t.Fatalf("a state read before is %+v; want it unchanged by the caller's slice or a later record", before)
 	}
-	if s := eps.load(); s.ready || s.capabilities != nil || eps.Ready() {
-		t.Fatalf("after a failed check: %+v, want not ready and no capabilities, in one state", s)
+	eps.record(true, want[:1])
+	if s := eps.load(); !s.ready || s.delegates() {
+		t.Fatalf("after a check that passed without delegation: %+v, want ready, and no delegation", s)
 	}
 }
 
