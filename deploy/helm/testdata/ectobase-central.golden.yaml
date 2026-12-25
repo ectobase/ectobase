@@ -880,6 +880,43 @@ spec:
   versionPriority: 100
 
 ---
+# Source: ectobase/templates/cells.yaml
+# A cell renews its heartbeat Lease, and changes nothing else of it. Central
+# keeps its own word on that Lease as annotations: that the cell is lost, that
+# it was readmitted, and how long a renewal counts. RBAC lets a cell update
+# the whole object, so without this rule a cell that somebody has taken over
+# could take back that it is lost.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ectobase-cell-leases
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cells
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["coordination.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["leases"]
+  matchConditions:
+    - name: cell
+      expression: has(request.userInfo.groups) && 'system:serviceaccounts:ectobase-cells' in request.userInfo.groups
+  validations:
+    - expression: >-
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
+      message: a cell renews its heartbeat Lease, and changes no annotation, label, owner or finalizer of it
+      reason: Forbidden
+
+---
 # Source: ectobase/templates/providers.yaml
 # A provider Lease is created only by who may also update the one of that
 # name. RBAC cannot restrict a plain create by name, and leader election
@@ -912,6 +949,26 @@ spec:
         authorizer.group('coordination.k8s.io').resource('leases').namespace(object.metadata.namespace).name(object.metadata.name).check('update').allowed()
       message: only a caller that may update this provider Lease creates it
       reason: Forbidden
+
+---
+# Source: ectobase/templates/cells.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ectobase-cell-leases
+  labels:
+    app.kubernetes.io/instance: ectobase
+    app.kubernetes.io/component: cells
+    app.kubernetes.io/name: ectobase
+    app.kubernetes.io/version: "dev"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  policyName: ectobase-cell-leases
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: ectobase-cells
 
 ---
 # Source: ectobase/templates/providers.yaml

@@ -53,7 +53,8 @@ const (
 //
 // Renewals of the heartbeat Lease count only from the registered holder
 // (the cell's CellIdentity UID), timed by the local clock as they are seen
-// (liveness.Observer), never by comparing a renewTime with it. After it
+// (liveness.Observer), never by comparing a renewTime with it. A Lease of a
+// registered cell that shows no renewal by that holder lapses as well (lapse). After it
 // starts, or takes leadership, nothing is seen renewed yet, so it declares
 // nothing Lost until a whole Lease duration plus CellGrace has passed
 // (Frozen): a restarted central never takes its own downtime for a loss.
@@ -76,8 +77,17 @@ type Reconciler struct {
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
-	leases  liveness.Observer
-	reports SequenceObserver
+	leases liveness.Observer
+	// unrenewed times how long a registered cell's Lease has shown no
+	// renewal by that cell (lapse).
+	unrenewed liveness.Observer
+	reports   SequenceObserver
+}
+
+// forget drops what was seen of the heartbeat Lease key, which is gone.
+func (r *Reconciler) forget(key types.NamespacedName) {
+	r.leases.Forget(key)
+	r.unrenewed.Forget(key)
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -274,6 +284,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		r.leases.Reset()
+		r.unrenewed.Reset()
 		r.reports.Reset()
 		<-ctx.Done()
 		return nil

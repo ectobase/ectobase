@@ -79,4 +79,49 @@ subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
     name: system:serviceaccounts:ectobase-cells
+---
+# A cell renews its heartbeat Lease, and changes nothing else of it. Central
+# keeps its own word on that Lease as annotations: that the cell is lost, that
+# it was readmitted, and how long a renewal counts. RBAC lets a cell update
+# the whole object, so without this rule a cell that somebody has taken over
+# could take back that it is lost.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: ectobase-cell-leases
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["coordination.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["leases"]
+  matchConditions:
+    - name: cell
+      expression: has(request.userInfo.groups) && 'system:serviceaccounts:ectobase-cells' in request.userInfo.groups
+  validations:
+    - expression: >-
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
+      message: a cell renews its heartbeat Lease, and changes no annotation, label, owner or finalizer of it
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: ectobase-cell-leases
+  labels:
+    {{- include "ectobase.labels" (list . "cells") | nindent 4 }}
+spec:
+  policyName: ectobase-cell-leases
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: ectobase-cells
 {{- end }}

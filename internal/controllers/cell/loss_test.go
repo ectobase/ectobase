@@ -5,14 +5,23 @@ package cell_test
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/charttest"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -123,6 +132,151 @@ var _ = Describe("a cell's loss marker", func() {
 		_, err = fresh.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cc)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(leaseOf(ctx, "cell-l2").Annotations).NotTo(HaveKey(computev1alpha1.AnnotationCellLost), "a renewal seen anew is no loss")
+	})
+
+	// passes runs r on cc at each of the times after started, and says when it declared
+	// the loss, or -1.
+	passes := func(ctx context.Context, r *cell.Reconciler, cc *computev1alpha1.ComputeCell, now *time.Time, started time.Time, at ...time.Duration) time.Duration {
+		GinkgoHelper()
+		for _, d := range at {
+			*now = started.Add(d)
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cc)})
+			Expect(err).NotTo(HaveOccurred())
+			if leaseOf(ctx, cc.Name).Annotations[computev1alpha1.AnnotationCellLost] != "" {
+				return d
+			}
+		}
+		return -1
+	}
+	// overwrite writes a Lease as whoever has the cell's credential may.
+	overwrite := func(ctx context.Context, name string, change func(*coordinationv1.LeaseSpec)) {
+		GinkgoHelper()
+		Eventually(func() error {
+			l := leaseOf(ctx, name)
+			change(&l.Spec)
+			return central.Update(ctx, l)
+		}).Should(Succeed())
+	}
+	// The longest duration trusted (2m) and the grace of direct (1m).
+	const silentFor = 3 * time.Minute
+
+	DescribeTable("is written as well once the registered cell stopped renewing and its Lease no longer shows that", func(ctx SpecContext, name string, change func(*coordinationv1.LeaseSpec)) {
+		cc := newCell(ctx, name)
+		register(ctx, cc, "identity-of-"+name)
+		testenv.RenewCellLease(ctx, central, name, "identity-of-"+name, 30, time.Now())
+		started := time.Now()
+		now := started
+		r := direct(central, &now)
+		Expect(passes(ctx, r, cc, &now, started, 0)).To(Equal(time.Duration(-1)))
+
+		By("one write into the Lease, and silence; what is written later is no renewal either")
+		overwrite(ctx, name, change)
+		Expect(passes(ctx, r, cc, &now, started, time.Second, 100*time.Second)).To(Equal(time.Duration(-1)))
+		overwrite(ctx, name, func(s *coordinationv1.LeaseSpec) { s.HolderIdentity = ptr.To("and-another") })
+		Expect(passes(ctx, r, cc, &now, started, 101*time.Second, silentFor, silentFor+time.Second)).To(Equal(silentFor+time.Second), "counted from when it was first seen like that")
+		Expect(computev1alpha1.LossID(cellOf(ctx, name))).NotTo(BeEmpty(), "an operator can speak for the cell")
+	},
+		Entry("another holder", "cell-s1", func(s *coordinationv1.LeaseSpec) { s.HolderIdentity = ptr.To("somebody") }),
+		Entry("no holder", "cell-s2", func(s *coordinationv1.LeaseSpec) { s.HolderIdentity = nil }),
+		Entry("no renewal", "cell-s3", func(s *coordinationv1.LeaseSpec) { s.RenewTime = nil }),
+		Entry("no duration", "cell-s4", func(s *coordinationv1.LeaseSpec) { s.LeaseDurationSeconds = nil }),
+	)
+
+	It("is written for no cell that has yet to renew before a silent one would be lost", func(ctx SpecContext) {
+		cc := newCell(ctx, "cell-s5")
+		register(ctx, cc, "identity-s5")
+		testenv.RenewCellLease(ctx, central, "cell-s5", "identity-s5", 30, time.Now())
+		started := time.Now()
+		now := started
+		r := direct(central, &now)
+		Expect(passes(ctx, r, cc, &now, started, 0, 80*time.Second)).To(Equal(time.Duration(-1)))
+
+		By("registering again: the Lease still has the earlier identity in it")
+		register(ctx, cc, "identity-s5-again")
+		again := 81 * time.Second
+		Expect(passes(ctx, r, cc, &now, started, again, again+silentFor-time.Second)).To(Equal(time.Duration(-1)))
+
+		By("another central taking over then: it has seen nothing yet")
+		next := direct(central, &now)
+		over := again + silentFor
+		Expect(passes(ctx, next, cc, &now, started, over, over+silentFor-time.Second)).To(Equal(time.Duration(-1)))
+
+		By("the first renewal of the new identity: from then on it counts like any")
+		testenv.RenewCellLease(ctx, central, "cell-s5", "identity-s5-again", 30, time.Now())
+		renewed := over + silentFor
+		Expect(passes(ctx, next, cc, &now, started, renewed, renewed+89*time.Second, renewed+90*time.Second)).To(Equal(renewed + 90*time.Second))
+	})
+
+	It("is written for no cell that is not registered", func(ctx SpecContext) {
+		cc := newCell(ctx, "cell-s6")
+		Eventually(func() error {
+			return central.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName("cell-s6")}, &coordinationv1.Lease{})
+		}).Should(Succeed())
+		started := time.Now()
+		now := started
+		Expect(passes(ctx, direct(central, &now), cc, &now, started, 0, time.Hour)).To(Equal(time.Duration(-1)))
+	})
+
+	It("cannot be removed by the cell itself, whose renewals go on", func(ctx SpecContext) {
+		cc := newCell(ctx, "cell-s7")
+		register(ctx, cc, "identity-s7")
+		for _, obj := range charttest.Render(GinkgoTB(), filepath.Join("..", "..", "..", "deploy", "helm", "ectobase"), "--show-only", "templates/cells.yaml") {
+			if strings.HasPrefix(obj.GetKind(), "ValidatingAdmissionPolicy") {
+				Expect(central.Create(ctx, obj)).To(Succeed())
+				DeferCleanup(central.Delete, obj)
+			}
+		}
+		cfg, _ := testenv.CellPrincipal(ctx, "cell-s7")
+		asCell, err := client.New(cfg, client.Options{Scheme: testenv.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		patch := func(metadata string) error {
+			l := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName("cell-s7")}}
+			return asCell.Patch(ctx, l, client.RawPatch(types.MergePatchType, []byte(`{"metadata":`+metadata+`}`)))
+		}
+		refused := func(g Gomega, err error, what string) {
+			g.Expect(err).To(Satisfy(apierrors.IsForbidden), what)
+			g.Expect(err.Error()).To(ContainSubstring("changes no annotation, label, owner or finalizer"), what)
+		}
+		n := 0
+		Eventually(func(g Gomega) {
+			n++ // one that went through changes nothing the next time, and is allowed then
+			refused(g, patch(fmt.Sprintf(`{"annotations":{"probe":"%d"}}`, n)), "the policy is in force")
+		}).WithTimeout(time.Minute).Should(Succeed())
+
+		mark(ctx, "cell-s7", "loss-s7", time.Now())
+		Eventually(func() string { return computev1alpha1.LossID(cellOf(ctx, "cell-s7")) }).Should(Equal("loss-s7"))
+		lost, readmitted := computev1alpha1.AnnotationCellLost, computev1alpha1.AnnotationCellReadmitted
+		for what, metadata := range map[string]string{
+			"the mark":         `{"annotations":{"` + lost + `":null}}`,
+			"another loss":     `{"annotations":{"` + lost + `":"loss-x"}}`,
+			"every annotation": `{"annotations":null}`,
+			"a readmission":    `{"annotations":{"` + readmitted + `":"loss-s7"}}`,
+			"the labels":       `{"labels":null}`,
+			"the owner":        `{"ownerReferences":null}`,
+			"a finalizer":      `{"finalizers":["example.org/stays"]}`,
+		} {
+			refused(Default, patch(metadata), what)
+		}
+
+		By("the broker's own heartbeat")
+		before := leaseOf(ctx, "cell-s7")
+		hctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(done)
+			hb := &broker.Heartbeat{Kube: asCell, Cell: "cell-s7", Duration: time.Second, Holder: func() (types.UID, bool) { return "identity-s7", true }}
+			Expect(hb.Start(hctx)).To(Succeed())
+		}()
+		DeferCleanup(func() {
+			stop()
+			<-done
+		})
+		Eventually(condition(ctx, cc, computev1alpha1.ConditionConnected)).Should(Equal(metav1.ConditionTrue))
+		after := leaseOf(ctx, "cell-s7")
+		Expect(after.Spec.HolderIdentity).To(Equal(ptr.To("identity-s7")))
+		Expect(after.Annotations).To(Equal(before.Annotations))
+		Expect(computev1alpha1.LossID(cellOf(ctx, "cell-s7"))).To(Equal("loss-s7"), "a renewal is no readmission")
 	})
 
 	It("projects Lost from the marker, and repairs a Lost that went missing", func(ctx SpecContext) {

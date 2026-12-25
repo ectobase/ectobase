@@ -13,8 +13,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -49,9 +49,10 @@ type lossOutcome struct {
 //   - A Lease without it, read past the cache: no Lost.
 //   - Otherwise, once the registered holder's renewals stayed away for
 //     CellGrace beyond the Lease's expiry (read past the cache, observed
-//     like any other copy), the marker is written by an update conditional
-//     on the resourceVersion the Lease was seen expired at: a renewal that
-//     commits first wins, and the next pass observes it.
+//     like any other copy, see lapse), the marker is written by an update
+//     conditional on the resourceVersion the Lease was seen expired at: a
+//     renewal that commits first wins, and the next pass observes it.
+//   - A cell that is not registered has nothing to lose.
 func (r *Reconciler) loss(ctx context.Context, cc *computev1alpha1.ComputeCell, lease *coordinationv1.Lease, now time.Time) (lossOutcome, error) {
 	if lease == nil {
 		return lossOutcome{}, nil
@@ -71,12 +72,13 @@ func (r *Reconciler) loss(ctx context.Context, cc *computev1alpha1.ComputeCell, 
 		}
 		return lossOutcome{clear: true}, nil
 	}
-	if !registeredHolder(cc, lease) {
+	if cc.Status.Registration == nil {
+		r.unrenewed.Forget(client.ObjectKeyFromObject(lease))
 		return lossOutcome{}, nil
 	}
-	if !r.leases.Lost(lease, now, r.cellGrace()) {
+	if _, next := r.lapse(cc, lease, now); next > 0 {
 		// A Lease lapsing makes no event: look again when it would be Lost.
-		return lossOutcome{next: r.leases.Next(lease, now, r.cellGrace())}, nil
+		return lossOutcome{next: next}, nil
 	}
 	// The cache only proposes the loss: the Lease read past it decides, and
 	// is observed like any other copy, so a renewal the cache missed
@@ -89,21 +91,40 @@ func (r *Reconciler) loss(ctx context.Context, cc *computev1alpha1.ComputeCell, 
 	if id := fresh.Annotations[computev1alpha1.AnnotationCellLost]; id != "" {
 		return r.declared(ctx, cc, fresh, id)
 	}
-	if !registeredHolder(cc, fresh) {
-		return lossOutcome{}, nil
+	detail, next := r.lapse(cc, fresh, now)
+	if next > 0 {
+		return lossOutcome{next: next}, nil
 	}
-	if !r.leases.Lost(fresh, now, r.cellGrace()) {
-		return lossOutcome{next: r.leases.Next(fresh, now, r.cellGrace())}, nil
-	}
-	expiry, _ := r.leases.Expiry(fresh, now)
 	id, err := r.markLost(ctx, fresh, now)
 	if err != nil || id == "" {
 		return lossOutcome{next: time.Second}, err
 	}
 	ctrl.LoggerFrom(ctx).Info("declared the cell lost", "cell", cc.Name, "loss", id)
-	c := lostCondition(cc, id, now, fmt.Sprintf("the cell's heartbeat Lease expired at %s, by this clock, and was not renewed within %s",
-		expiry.UTC().Format(time.RFC3339), r.cellGrace()))
+	c := lostCondition(cc, id, now, detail)
 	return lossOutcome{lost: &c}, nil
+}
+
+// lapse is how long after now the registered cell cc is lost unless it renews lease, and
+// why it is once that is 0. What counts is a renewal in its name. A Lease that shows none
+// (another holder or none in it, or no time or duration) is no excuse: whoever has the
+// cell's credential can write that, once, and go silent. Such a Lease counts as one whose
+// last renewal was when it was first seen like that, with the longest duration trusted.
+// So a cell that registered and has not renewed yet, and any cell after this controller
+// started or took leadership, has at least the time that a silent cell has.
+func (r *Reconciler) lapse(cc *computev1alpha1.ComputeCell, lease *coordinationv1.Lease, now time.Time) (detail string, next time.Duration) {
+	if registeredHolder(cc, lease) && lease.Spec.RenewTime != nil && lease.Spec.LeaseDurationSeconds != nil {
+		r.unrenewed.Forget(client.ObjectKeyFromObject(lease))
+		expiry, _ := r.leases.Expiry(lease, now)
+		return fmt.Sprintf("the cell's heartbeat Lease expired at %s, by this clock, and was not renewed within %s", expiry.UTC().Format(time.RFC3339), r.cellGrace()),
+			r.leases.Next(lease, now, r.cellGrace())
+	}
+	// The same whatever is written into it: only a renewal, or another registration,
+	// starts the count again.
+	silent := lease.DeepCopy()
+	silent.Spec = coordinationv1.LeaseSpec{HolderIdentity: ptr.To(string(cc.Status.Registration.CellIdentityUID)),
+		LeaseDurationSeconds: ptr.To(int32(r.leaseDurationMax() / time.Second)), RenewTime: &metav1.MicroTime{}}
+	return fmt.Sprintf("the cell's heartbeat Lease shows no renewal by the registered cell for %s, by this clock; its holder is %q",
+		r.leaseDurationMax()+r.cellGrace(), ptr.Deref(lease.Spec.HolderIdentity, "")), r.unrenewed.Next(silent, now, r.cellGrace())
 }
 
 // declared is the loss pass of a cell whose Lease (lease) carries the loss
@@ -150,7 +171,7 @@ func (r *Reconciler) freshLease(ctx context.Context, lease *coordinationv1.Lease
 	fresh := &coordinationv1.Lease{}
 	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(lease), fresh); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.leases.Forget(types.NamespacedName{Namespace: lease.Namespace, Name: lease.Name})
+			r.forget(client.ObjectKeyFromObject(lease))
 			return nil, nil
 		}
 		return nil, fmt.Errorf("reading the heartbeat Lease %s: %w", lease.Name, err)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -341,5 +342,28 @@ func TestCellBroker(t *testing.T) {
 	objs = charttest.Render(t, chart, "-f", cellValues, "--set", "cell.central.tokenLifetime=1h")
 	if aargs := charttest.ContainerArgs(t, charttest.Find(t, objs, "Deployment", charttest.Release+"-broker"), "credential-agent"); !slices.Contains(aargs, "--lifetime=1h") {
 		t.Errorf("credential-agent args %q lack --lifetime=1h", aargs)
+	}
+}
+
+// The policy on the cells' heartbeat Leases fails closed, denies, and covers the cells'
+// namespace and identities by the names that the code has for them. What it admits is
+// internal/controllers/cell's test.
+func TestCellLeasePolicy(t *testing.T) {
+	objs := charttest.Render(t, chart)
+	var p admissionregistrationv1.ValidatingAdmissionPolicy
+	decode(t, charttest.Find(t, objs, "ValidatingAdmissionPolicy", "ectobase-cell-leases"), &p)
+	if p.Spec.FailurePolicy == nil || *p.Spec.FailurePolicy != admissionregistrationv1.Fail {
+		t.Errorf("failurePolicy %v, want Fail", p.Spec.FailurePolicy)
+	}
+	if c := p.Spec.MatchConditions; len(c) != 1 || !strings.Contains(c[0].Expression, "'"+centralcell.PrincipalGroup+"'") {
+		t.Errorf("matchConditions %+v, want the cells' group %s", c, centralcell.PrincipalGroup)
+	}
+	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	decode(t, charttest.Find(t, objs, "ValidatingAdmissionPolicyBinding", "ectobase-cell-leases"), &b)
+	if got := b.Spec.MatchResources.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]; got != computev1alpha1.CellNamespace {
+		t.Errorf("the policy covers namespace %q, want the cells' %s", got, computev1alpha1.CellNamespace)
+	}
+	if b.Spec.PolicyName != p.Name || !slices.Equal(b.Spec.ValidationActions, []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}) {
+		t.Errorf("binding %+v, want it to deny by %s", b.Spec, p.Name)
 	}
 }

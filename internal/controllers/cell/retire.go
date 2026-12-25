@@ -136,7 +136,7 @@ func (r *Reconciler) finalize(ctx context.Context, cc *computev1alpha1.ComputeCe
 	if err := applyutil.DropFinalizer(ctx, r.Client, r.APIReader, cc, computev1alpha1.FinalizerCellProtection); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	r.leases.Forget(types.NamespacedName{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cc.Name)})
+	r.forget(types.NamespacedName{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(cc.Name)})
 	r.reports.Forget(cc.Name)
 	return true, nil
 }
