@@ -9,14 +9,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -26,12 +23,15 @@ import (
 var _ = Describe("a cell without its CellConfiguration", func() {
 	ctx := context.Background()
 
-	It("registers and heartbeats, tells central it takes no placement, binds nothing, and recovers once a cell admin creates it", func() {
+	// That the cell binds nothing it was given before is shown by internal/hostscheduler:
+	// central gives a cell nothing that takes no placement.
+	It("registers and heartbeats, tells central it takes no placement, gets no Machine, and recovers once a cell admin creates it", func() {
 		const name = "cell-unconfigured"
 		By("a cell whose installer has not created its CellConfiguration yet, with its three processes and one host")
 		c, cell := testenv.StartCellClient(scheme, testenv.WithoutCellConfiguration())
 		h := newFakeHost("host-u1", c, cell)
-		cc := testenv.CreateCell(ctx, central, name, map[string]string{"golden": name}, h.elsewhere()...)
+		testenv.CreateCell(ctx, central, name, map[string]string{"golden": name}, h.elsewhere()...)
+		cells.add(name, c)
 		b := testenv.RunBroker(cell, scheme, brokerConfig(name))
 		stopControllers := testenv.StartCellControllers(cell, scheme)
 		h.start()
@@ -39,6 +39,7 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 			h.stop()
 			stopControllers()
 			b.Stop()
+			cells.remove(name)
 			// Nothing renews the cell's heartbeat any more: retire and
 			// delete the cell.
 			testenv.DeleteCell(ctx, central, name)
@@ -90,48 +91,27 @@ var _ = Describe("a cell without its CellConfiguration", func() {
 			g.Expect(condition(g, computev1alpha1.ConditionConnected).Status).To(Equal(metav1.ConditionTrue))
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 
-		By("an instance committed to the cell: delivered to it, and bound to no host")
+		By("a Machine for that cell: central gives it to no cell, and says why")
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "unconfigured-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
-		inst := &runtimev1alpha1.MachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "idle.e1", Labels: map[string]string{runtimev1alpha1.LabelCell: name}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{
-				MachineRef: runtimev1alpha1.MachineReference{Name: "idle", UID: "m-idle"}, // a copy is reserved by its Machine
-				Epoch:      1,
-				Role:       runtimev1alpha1.RoleActive,
-				Class: runtimev1alpha1.InstanceClass{Name: "small", Resources: corev1.ResourceList{
-					corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"),
-				}},
-				CellRef: &runtimev1alpha1.CellObjectReference{Name: name, UID: cc.UID},
-			},
-		}
-		Expect(central.Create(ctx, inst)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(client.IgnoreNotFound(central.Delete(ctx, inst))).To(Succeed())
-			Eventually(c.Get).WithArguments(ctx, client.ObjectKeyFromObject(inst), &runtimev1alpha1.MachineInstance{}).
-				WithTimeout(recoveryTimeout).Should(Satisfy(apierrors.IsNotFound))
-		})
-		copyOf := func(g Gomega) *runtimev1alpha1.MachineInstance {
-			cp := &runtimev1alpha1.MachineInstance{}
-			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(inst), cp)).To(Succeed())
-			return cp
-		}
-		Eventually(copyOf).Should(Not(BeNil()))
-		Consistently(func(g Gomega) {
-			g.Expect(copyOf(g).Spec.HostRef).To(BeNil())
-		}).WithTimeout(3 * time.Second).Should(Succeed())
+		m := createMachine(ns.Name, "idle", "small", &metav1.LabelSelector{MatchLabels: map[string]string{"golden": name}})
+		DeferCleanup(func() { releaseMachine(m, []*fakeHost{h}) })
+		waitRefused(m, "cell "+name+" is not SchedulingReady")
 
-		By("a cell admin creating the configuration: the broker is ready, binds the instance, and the cell takes placement again")
+		By("a cell admin creating the configuration: the broker is ready, the cell takes placement again, and the Machine runs")
 		created := time.Now()
 		testenv.SetCellConfiguration(ctx, c, cellConfiguration())
 		const bound = 30 * time.Second
 		Eventually(b.Ready).WithArguments("cell-configuration").WithTimeout(bound).Should(Equal(http.StatusOK))
 		Eventually(func(g Gomega) {
-			g.Expect(copyOf(g).Spec.HostRef).To(HaveValue(HaveField("Name", h.name)))
+			got := &computev1alpha1.Machine{}
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
+			g.Expect(got.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+			g.Expect(got.Status.Host).To(Equal(h.name))
 			g.Expect(condition(g, computev1alpha1.ConditionSchedulingReady).Status).To(Equal(metav1.ConditionTrue))
 			g.Expect(condition(g, computev1alpha1.ConditionExecutionHealthy).Reason).NotTo(Equal(computev1alpha1.ReasonCellConfigurationMissing))
 			g.Expect(computeCell(g).Status.Health.Hosts.Schedulable).To(Equal(int32(1)))
-			g.Expect(room(g)).To(Equal(int64(1)), "the host's room, net of the bound instance")
+			g.Expect(room(g)).To(Equal(int64(1)), "the host's room, net of the Machine")
 		}).WithTimeout(bound).Should(Succeed())
 		Expect(time.Since(created)).To(BeNumerically("<", bound))
 	})

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 	"github.com/ectobase/ectobase/internal/testnetwork"
+	"github.com/ectobase/ectobase/internal/teststorage"
 	"github.com/ectobase/ectobase/pkg/computelet"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -84,12 +86,14 @@ func (r *pluginRecorder) detachIDs() []string {
 	return slices.Clone(r.detaches)
 }
 
-// sliceHost is a fake host of the slice cell with fake network plugins.
+// sliceHost is a fake host of the slice cell with fake network plugins, and the
+// VolumePlugin of the suite's storage.
 type sliceHost struct {
 	name        string
 	machineConn grpc.ClientConnInterface
 	plugins     map[string]*fake.NetworkPlugin
 	sockets     map[string]*pluginRecorder
+	volumes     grpc.ClientConnInterface
 	address     string
 	cell        *testenv.Cell
 	stop        func()
@@ -106,6 +110,10 @@ func newSliceHost(cell *testenv.Cell, name string, plugins ...string) *sliceHost
 	machines := fake.NewMachineRuntime()
 	machines.SetTrustNumber(fakeHostTrust)
 	h.machineConn = fake.Serve(GinkgoT(), machines.Register)
+	vp := fake.NewVolumePlugin()
+	vp.Authority, vp.CheckCredential = storage.Backend.Hosts, storage.Backend.CheckCredential
+	vp.Backend, vp.Signer = storage.Backend, signing.Signer("", name)
+	h.volumes = fake.Serve(GinkgoT(), vp.Register)
 	for _, p := range plugins {
 		np := fake.NewNetworkPlugin()
 		np.Provider = p
@@ -122,13 +130,13 @@ func newSliceHost(cell *testenv.Cell, name string, plugins ...string) *sliceHost
 	return h
 }
 
-// start runs a computelet for h with the sockets of plugins (every one of
+// start runs a computelet for h with the sockets of the network plugins (every one of
 // h's when none is named) until stop.
 func (h *sliceHost) start(plugins ...string) {
 	if len(plugins) == 0 {
 		plugins = slices.Sorted(maps.Keys(h.plugins))
 	}
-	var eps []computelet.PluginEndpoint
+	eps := []computelet.PluginEndpoint{{Endpoint: "volumes", Conn: h.volumes}}
 	for _, p := range plugins {
 		eps = append(eps, computelet.PluginEndpoint{Endpoint: "unix:///run/ectobase/" + p + ".sock", Conn: h.sockets[p]})
 	}
@@ -191,8 +199,14 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		evpnHost, routedHst *sliceHost
 		dual                *sliceHost
 		routedNet           *testnetwork.Network
+		made                []*computev1alpha1.Machine
 	)
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: ns.Name, Name: name} }
+	// run is the object key of the first run of Machine name in the cell, or of its grant
+	// for an interface.
+	run := func(name string, iface ...string) client.ObjectKey {
+		return key(strings.Join(append([]string{fmt.Sprintf("%s.e%d", name, runEpoch(1))}, iface...), "."))
+	}
 
 	newClass := func(name, plugin string, hostFencing networkingv1alpha1.HostFencing, selectors ...string) {
 		c := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -210,6 +224,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			Power:           computev1alpha1.PowerOn,
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: "small"},
 			CellSelector:    &metav1.LabelSelector{MatchLabels: map[string]string{"slice": "true"}},
+			Volumes:         []computev1alpha1.MachineVolume{dataVolume(ownVolume(name))},
 		}}
 		for i, c := range classes {
 			m.Spec.Interfaces = append(m.Spec.Interfaces, computev1alpha1.MachineInterface{Name: fmt.Sprintf("eth%d", i),
@@ -219,7 +234,9 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 	}
 	newMachine := func(name string, classes ...string) *computev1alpha1.Machine {
 		m := machine(name, classes...)
+		teststorage.NewVolume(ctx, central, ns.Name, ownVolume(name))
 		Expect(central.Create(ctx, m)).To(Succeed())
+		made = append(made, m)
 		return m
 	}
 	// inState is the host of Machine name, which is in state.
@@ -232,10 +249,13 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 	runningOn := func(g Gomega, name string) string {
 		return inState(g, name, computev1alpha1.MachineStateRunning)
 	}
-	grantUID := func(name string) string {
+	// attachment is the id by which the plugins know interface iface of the first run of
+	// Machine name.
+	attachment := func(name, iface string) string {
+		GinkgoHelper()
 		na := &runtimev1alpha1.NetworkAttachment{}
-		Expect(central.Get(ctx, key(name), na)).To(Succeed())
-		return string(na.UID)
+		Expect(slice.Get(ctx, run(name, iface), na)).To(Succeed())
+		return na.BackendAttachmentID()
 	}
 	// hostPlugins are the plugins h's Host lists as ready.
 	hostPlugins := func(g Gomega, h *sliceHost) []string {
@@ -254,25 +274,14 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		g.Expect(central.Get(ctx, client.ObjectKey{Name: sliceCell}, cc)).To(Succeed())
 		return cc.Status.NetworkProfiles
 	}
-	// expectUnschedulable waits until central reports the instance of
-	// Machine name's first epoch Unschedulable for want of a profile.
-	expectUnschedulable := func(name string) {
-		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(central.Get(ctx, key(name+".e1"), inst)).To(Succeed())
-			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
-			g.Expect(c.Message).To(ContainSubstring("1 without a network profile that realizes every interface"))
-		}).Should(Succeed())
-	}
-	// expectKept waits until the cell copy of two.e1 shows its eth1 kept on
+	const noProfile = "1 without a network profile that realizes every interface"
+	// expectKept waits until the run of two shows its eth1 kept on
 	// the dual host without routed.test, Ready, or Ready=False/Overcommitted
 	// once its machine was stopped (no power-on on an Overcommitted record).
 	expectKept := func(ready bool) {
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
+			g.Expect(slice.Get(ctx, run("two"), inst)).To(Succeed())
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
@@ -295,7 +304,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			g.Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
 			g.Expect(dual.machines()).To(HaveLen(machines))
 			na := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(slice.Get(ctx, key("two.e1.eth1"), na)).To(Succeed())
+			g.Expect(slice.Get(ctx, run("two", "eth1"), na)).To(Succeed())
 			g.Expect(na.Finalizers).To(ContainElement(runtimev1alpha1.FinalizerComputelet), "the attachment is still held")
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 	}
@@ -306,17 +315,24 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 
 		By("central: the slice cell, its classes, a networkprovider per plugin")
 		testenv.CreateCell(ctx, central, sliceCell, map[string]string{"slice": "true"}, "10.9.0.0/16")
-		testnetwork.Start(central, centralCfg, "evpn.test")
-		routedNet = testnetwork.Start(central, centralCfg, "routed.test")
+		serve := func(plugin string) *testnetwork.Network {
+			n := testnetwork.Start(central, centralCfg, plugin)
+			n.FindCells(testenv.NewProviderCells(ctx, central, plugin, plugin))
+			return n
+		}
+		serve("evpn.test")
+		routedNet = serve("routed.test")
 		newClass("slice-evpn", "evpn.test", networkingv1alpha1.HostFencingRequired, `plugin.attributes["evpn.test/fabric"].string == "default"`)
 		newClass("slice-routed", "routed.test", networkingv1alpha1.HostFencingRequired)
 
 		By("the slice cell, its broker, and three hosts: evpn only, routed only, both")
 		var cell *testenv.Cell
 		slice, cell = testenv.StartCellClient(scheme)
+		cells.add(sliceCell, slice)
 		stopBroker := startCell(cell, sliceCell)
 		DeferCleanup(func(ctx SpecContext) {
 			stopBroker()
+			cells.remove(sliceCell)
 			// Nothing renews the cell's heartbeat any more: retire and
 			// delete the cell.
 			testenv.DeleteCell(ctx, central, sliceCell)
@@ -329,27 +345,14 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 			DeferCleanup(func() { h.stop() })
 		}
 		// Runs first: the Machines go while their hosts and providers serve.
-		// envtest runs no garbage collector, so their instances and grants
-		// are deleted too, as releaseMachine does.
-		DeferCleanup(func(ctx SpecContext) {
-			for _, obj := range []client.Object{&computev1alpha1.Machine{}, &runtimev1alpha1.MachineInstance{}, &runtimev1alpha1.NetworkAttachment{}} {
-				Expect(central.DeleteAllOf(ctx, obj, client.InNamespace(ns.Name))).To(Succeed())
+		DeferCleanup(func() {
+			for _, m := range made {
+				releaseMachine(m, nil)
 			}
 			Eventually(func(g Gomega) {
-				insts := &runtimev1alpha1.MachineInstanceList{}
-				g.Expect(slice.List(ctx, insts, client.InNamespace(ns.Name))).To(Succeed())
-				g.Expect(insts.Items).To(BeEmpty(), "the cell copies are released")
 				for _, h := range []*sliceHost{evpnHost, routedHst, dual} {
 					g.Expect(h.machines()).To(BeEmpty(), h.name)
 				}
-			}).Should(Succeed())
-			Eventually(func(g Gomega) {
-				insts := &runtimev1alpha1.MachineInstanceList{}
-				g.Expect(central.List(ctx, insts, client.InNamespace(ns.Name))).To(Succeed())
-				g.Expect(insts.Items).To(BeEmpty())
-				grants := &runtimev1alpha1.NetworkAttachmentList{}
-				g.Expect(central.List(ctx, grants, client.InNamespace(ns.Name))).To(Succeed())
-				g.Expect(grants.Items).To(BeEmpty())
 			}).Should(Succeed())
 		})
 		Eventually(cellProfiles).Should(HaveLen(3), "evpn, routed, and both")
@@ -361,7 +364,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		newMachine("two", "slice-evpn", "slice-routed")
 
 		Eventually(runningOn).WithArguments("two").Should(Equal(dual.name))
-		eth0, eth1 := grantUID("two.e1.eth0"), grantUID("two.e1.eth1")
+		eth0, eth1 := attachment("two", "eth0"), attachment("two", "eth1")
 		Expect(dual.plugins["evpn.test"].AttachmentIDs()).To(ConsistOf(eth0))
 		Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1), "no duplicate after the retries")
 		for _, h := range []*sliceHost{evpnHost, routedHst} {
@@ -378,10 +381,10 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		By("routed.test, which answers no mac, no mtu and no binding, committed as evpn.test is")
 		Eventually(func(g Gomega) {
 			na := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(central.Get(ctx, key("two.e1.eth1"), na)).To(Succeed())
+			g.Expect(slice.Get(ctx, run("two", "eth1"), na)).To(Succeed())
 			g.Expect(na.Status.Binding).NotTo(BeNil())
 			g.Expect(na.Status.Binding.Data).To(BeEmpty())
-			g.Expect(na.Status.CommittedEpoch).To(Equal(int64(1)))
+			g.Expect(na.Status.CommittedEpoch).To(Equal(runEpoch(1)))
 			g.Expect(na.Status.CommittedBinding).To(Equal(na.Status.Binding))
 			m := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, key("two"), m)).To(Succeed())
@@ -397,7 +400,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 	})
 
 	It("follows a host's plugin set for new placements and Attaches, and leaves the running Machine alone", func() {
-		eth1 := grantUID("two.e1.eth1")
+		eth1 := attachment("two", "eth1")
 		two := &computev1alpha1.Machine{}
 		Expect(central.Get(ctx, key("two"), two)).To(Succeed())
 
@@ -408,8 +411,8 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		expectKept(true)
 
 		By("a new two-NIC Machine has no host to go to")
-		newMachine("later", "slice-evpn", "slice-routed")
-		expectUnschedulable("later")
+		later := newMachine("later", "slice-evpn", "slice-routed")
+		waitRefused(later, noProfile)
 		expectUntouched(eth1, 1, computev1alpha1.MachineStateRunning)
 
 		By("the running Machine is still corrected: its plugin keeps its slots, so a power-off it did not ask for is undone")
@@ -450,7 +453,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		powerOff()
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
+			g.Expect(slice.Get(ctx, run("two"), inst)).To(Succeed())
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionReady)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonOvercommitted))
@@ -459,7 +462,7 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		expectKept(false)
 		Eventually(inState).WithArguments("two", computev1alpha1.MachineStateStopped).Should(Equal(dual.name), "its host says what it sees, not what it was told")
 		expectUntouched(eth1, 1, computev1alpha1.MachineStateStopped)
-		expectUnschedulable("later")
+		waitRefused(later, noProfile)
 
 		By("giving it its routed socket back")
 		dual.stop()
@@ -467,12 +470,11 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Eventually(runningOn).WithArguments("later").Should(Equal(dual.name))
 		Eventually(func(g Gomega) {
 			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(slice.Get(ctx, key("two.e1"), inst)).To(Succeed())
+			g.Expect(slice.Get(ctx, run("two"), inst)).To(Succeed())
 			g.Expect(meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionNetworkPluginsReady)).To(BeNil())
 		}).Should(Succeed())
-		laterEth0, laterEth1 := grantUID("later.e1.eth0"), grantUID("later.e1.eth1")
-		Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1, laterEth1))
-		Expect(dual.plugins["evpn.test"].AttachmentIDs()).To(ConsistOf(grantUID("two.e1.eth0"), laterEth0))
+		Expect(dual.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(eth1, attachment("later", "eth1")))
+		Expect(dual.plugins["evpn.test"].AttachmentIDs()).To(ConsistOf(attachment("two", "eth0"), attachment("later", "eth0")))
 		Expect(dual.detachIDs()).To(BeEmpty(), "no Detach through any socket")
 		Eventually(power).Should(Equal(machinev1alpha1.Power_POWER_ON), "powered on again once its record is within capacity")
 		Eventually(runningOn).WithArguments("two").Should(Equal(dual.name))
@@ -486,25 +488,33 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(central.Update(ctx, class)).To(Succeed())
 
 		newMachine("third", "slice-routed")
+		// pinned are the grants of interface iface of Machine name: that of its assignment
+		// in central, and that of its run in the cell.
+		pinned := func(g Gomega, name, iface string) []*runtimev1alpha1.NetworkAttachment {
+			assigned, runs := &runtimev1alpha1.NetworkAttachment{}, &runtimev1alpha1.NetworkAttachment{}
+			g.Expect(central.Get(ctx, key(name+".e1."+iface), assigned)).To(Succeed())
+			g.Expect(slice.Get(ctx, run(name, iface), runs)).To(Succeed())
+			return []*runtimev1alpha1.NetworkAttachment{assigned, runs}
+		}
 		Eventually(func(g Gomega) {
-			na := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(central.Get(ctx, key("third.e1.eth0"), na)).To(Succeed())
-			g.Expect(na.Spec.LiveMigration).To(BeTrue())
-			g.Expect(na.Spec.Selectors).To(HaveLen(1))
+			for _, na := range pinned(g, "third", "eth0") {
+				g.Expect(na.Spec.LiveMigration).To(BeTrue(), na.Name)
+				g.Expect(na.Spec.Selectors).To(HaveLen(1), na.Name)
+			}
 		}).Should(Succeed())
 		Consistently(func(g Gomega) {
-			for _, name := range []string{"two.e1.eth1", "later.e1.eth1"} {
-				na := &runtimev1alpha1.NetworkAttachment{}
-				g.Expect(central.Get(ctx, key(name), na)).To(Succeed())
-				g.Expect(na.Spec.LiveMigration).To(BeFalse(), name)
-				g.Expect(na.Spec.Selectors).To(BeEmpty(), name)
+			for _, name := range []string{"two", "later"} {
+				for _, na := range pinned(g, name, "eth1") {
+					g.Expect(na.Spec.LiveMigration).To(BeFalse(), na.Name)
+					g.Expect(na.Spec.Selectors).To(BeEmpty(), na.Name)
+				}
 			}
 		}).WithTimeout(3 * time.Second).Should(Succeed())
 
 		// The dual host is full (two Machines of 1 cpu on 2): the routed host
 		// takes it, its selector true there.
 		Eventually(runningOn).WithArguments("third").Should(Equal(routedHst.name))
-		Expect(routedHst.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(grantUID("third.e1.eth0")))
+		Expect(routedHst.plugins["routed.test"].AttachmentIDs()).To(ConsistOf(attachment("third", "eth0")))
 	})
 
 	It("rejects a Machine whose interface names no class", func() {
@@ -513,23 +523,23 @@ var _ = Describe("network plugins: the first slice", Ordered, func() {
 		Expect(err.Error()).To(ContainSubstring(`"slice-nope"`))
 	})
 
-	It("reports NoProvider for a grant whose plugin is registered and no networkprovider serves", func() {
+	// Nobody ever ran a networkprovider for the plugin, so nobody said that it supports
+	// delegation. That comes before NoProvider, which one that ran once shows (matrix_test.go).
+	It("holds back a Machine whose plugin is registered and no networkprovider ever served, and names the plugin", func() {
 		testenv.RegisterNetworkPlugin(ctx, central, centralCfg, "ghost.test", "ghost.test")
 		newClass("slice-ghost", "ghost.test", networkingv1alpha1.HostFencingNotRequired) // no provider declares anything for it
 		m := newMachine("ghosted", "slice-ghost")
-		Eventually(func(g Gomega) {
-			na := &runtimev1alpha1.NetworkAttachment{}
-			g.Expect(central.Get(ctx, key("ghosted.e1.eth0"), na)).To(Succeed())
-			c := meta.FindStatusCondition(na.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoProvider))
+		held := func(g Gomega) {
 			got := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			nr := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionNetworkReady)
-			g.Expect(nr).NotTo(BeNil())
-			g.Expect(nr.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(nr.Reason).To(Equal(computev1alpha1.ReasonNoProvider))
-		}).Should(Succeed())
+			g.Expect(got.Status.Epoch).To(BeZero())
+			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionDelegationReady)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonProviderDoesNotSupportDelegation), c.Message)
+			g.Expect(c.Message).To(ContainSubstring("interface eth0: network plugin ghost.test"))
+		}
+		Eventually(held).Should(Succeed())
+		Consistently(held).WithTimeout(3 * time.Second).Should(Succeed())
 	})
 })
