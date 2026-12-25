@@ -60,6 +60,9 @@ const (
 	MachineClass = "small"
 	NetworkClass = "standard"
 	VolumeClass  = "standard"
+
+	FlatNetworkClass  = "flat"
+	FlatNetworkPlugin = "flat.network.ectobase.dev"
 )
 
 // CellLabel is on every ComputeCell, with the name of the cell.
@@ -163,8 +166,9 @@ func PluginDir(socketDir, host string) string { return filepath.Join(socketDir, 
 
 // The sockets of the simulated plugins in a PluginDir.
 const (
-	NetworkSocket = "network.sock"
-	VolumeSocket  = "volume.sock"
+	NetworkSocket     = "network.sock"
+	FlatNetworkSocket = "flat.sock"
+	VolumeSocket      = "volume.sock"
 )
 
 // IsKubeconfig reports whether name is a kubeconfig's of the directory.

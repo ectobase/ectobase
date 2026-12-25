@@ -40,7 +40,7 @@ spec:
       emptyDisk: {size: 1Gi}
 ```
 
-A persistent Volume uses the VolumeClass `standard`.
+A persistent Volume uses the VolumeClass `standard`. The network class `flat` is of a second provider, which cannot cut off a lost host.
 
 A Machine without an `emptyDisk` can migrate live. A MachineClass with `spec.recovery.delegated: true` lets the cell recover its Machines without central; such a Machine needs a persistent Volume, and moves live inside its cell and offline between cells. Deployments have delegation switched off, the simulator does not.
 

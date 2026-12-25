@@ -56,6 +56,11 @@ const (
 	MachineClass = wire.MachineClass
 	NetworkClass = wire.NetworkClass
 	VolumeClass  = wire.VolumeClass
+
+	// FlatNetworkClass is of a second network provider, that of the NetworkPlugin
+	// FlatNetworkPlugin. It cannot cut off a lost host, and the class does not ask for it.
+	FlatNetworkClass  = wire.FlatNetworkClass
+	FlatNetworkPlugin = wire.FlatNetworkPlugin
 )
 
 // Timings are how fast an environment notices and retries things.

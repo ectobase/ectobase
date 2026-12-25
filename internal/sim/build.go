@@ -28,6 +28,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
@@ -62,12 +63,12 @@ type builder struct {
 	program *harness.Program
 	log     logr.Logger
 
-	scheme  *runtime.Scheme
-	env     *environment
-	central client.Client
-	config  *rest.Config
-	network *testnetwork.Network
-	storage *teststorage.Storage
+	scheme        *runtime.Scheme
+	env           *environment
+	central       client.Client
+	config        *rest.Config
+	network, flat *testnetwork.Network
+	storage       *teststorage.Storage
 	// migrations carries the live migrations between the hosts.
 	migrations *fake.MigrationLink
 	// signing has the CAs of the cells, whose hosts tell the storage backend that
@@ -143,6 +144,9 @@ func (b *builder) startControllers(ctx context.Context) {
 	b.network = testnetwork.Start(b.central, b.config, networkPlugin)
 	b.env.providers[networkPlugin], b.env.backends[networkPlugin] = b.network, b.network.Backend
 	testenv.CreateNetworkClass(ctx, b.central, wire.NetworkClass, networkPlugin, networkingv1alpha1.HostFencingRequired)
+	b.flat = testnetwork.Start(b.central, b.config, wire.FlatNetworkPlugin, func(f *fake.NetworkRuntime) { f.SetCapability(capability.SubjectFencing, "") })
+	b.env.providers[wire.FlatNetworkPlugin], b.env.backends[wire.FlatNetworkPlugin] = b.flat, b.flat.Backend
+	testenv.CreateNetworkClass(ctx, b.central, wire.FlatNetworkClass, wire.FlatNetworkPlugin, networkingv1alpha1.HostFencingNotRequired)
 	b.storage = teststorage.StartProvider(ctx, b.central, b.config, volumePool, func(f *fake.VolumeRuntime) { f.NeedStatements(b.signing.Roots) })
 	b.env.providers[volumePool], b.env.backends[volumePool] = b.storage, b.storage.Backend
 	succeed(b.central.Create(ctx, &computev1alpha1.MachineClass{
@@ -219,6 +223,7 @@ func (b *builder) serveCells(cells []*simulatedCell) {
 		return out
 	}
 	b.network.ServeCells(served(networkPlugin)...)
+	b.flat.ServeCells(served(wire.FlatNetworkPlugin)...)
 	b.storage.ServeCells(served(runtimev1alpha1.VolumePoolEnforcer(volumePool))...)
 }
 

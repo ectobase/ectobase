@@ -28,6 +28,7 @@ func (e *environment) holdings() []wire.Holding {
 		h := e.hosts[name]
 		all = append(all,
 			wire.Holding{Part: "the network plugin of " + name, Attachments: h.network.AttachmentIDs()},
+			wire.Holding{Part: "the flat network plugin of " + name, Attachments: h.flat.AttachmentIDs()},
 			wire.Holding{Part: "the volume plugin of " + name, Attachments: h.volumes.AttachmentIDs()})
 	}
 	return all

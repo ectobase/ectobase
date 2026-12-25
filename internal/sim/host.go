@@ -41,6 +41,7 @@ type host struct {
 
 	machines    *fake.MachineRuntime
 	network     *fake.NetworkPlugin
+	flat        *fake.NetworkPlugin // of the second network
 	volumes     *fake.VolumePlugin
 	runs        *runs
 	stopServers []func()
@@ -63,7 +64,7 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	link := &testenv.Link{}
 	config.Dial = link.Dial
 	h := &host{name: name, link: link, cell: c.client, socketDir: b.SocketDir, migrations: b.migrations,
-		network: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(),
+		network: fake.NewNetworkPlugin(), flat: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(),
 		options: computelet.Options{
 			HostName:         name,
 			Resources:        corev1.ResourceList{corev1.ResourceCPU: *resource.NewQuantity(machinesPerHost, resource.DecimalSI), corev1.ResourceMemory: resource.MustParse("8Gi")},
@@ -78,6 +79,7 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 		h.options.ResyncInterval, h.options.LeaseDuration, h.options.TerminatedGrace = time.Second, 8*time.Second, 2*time.Second
 	}
 	h.network.Provider, h.network.Node = networkPlugin, name
+	h.flat.Provider, h.flat.Node = wire.FlatNetworkPlugin, name
 	backend := b.storage.Backend
 	h.volumes.Authority, h.volumes.CheckCredential = backend.Hosts, backend.CheckCredential
 	h.volumes.Backend, h.volumes.Signer = backend, b.signing.Signer(string(c.uid), name)
@@ -98,6 +100,7 @@ func (h *host) boot() {
 	h.stopServers = []func(){
 		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.UnaryInterceptor(h.runs.see)),
 		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register),
+		serve(filepath.Join(plugins, wire.FlatNetworkSocket), h.flat.Register),
 		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register),
 	}
 }
@@ -117,6 +120,7 @@ func (h *host) reboot() {
 	h.kill()
 	h.shutDown()
 	h.network.Reboot()
+	h.flat.Reboot()
 	h.boot()
 	h.start()
 }

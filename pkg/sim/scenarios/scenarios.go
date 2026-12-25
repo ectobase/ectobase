@@ -144,7 +144,7 @@ type Result struct {
 
 // All are the scenarios, in the order in which they run.
 func All() []Scenario {
-	return []Scenario{placement, lifecycle, change, drain, betweenCells, noRoom, lastPlace, cellDrain, cellLive, cellFull, deletion, isolation, providerIndependence, vmEnds, hostLoss, targetLost, placeLost, hostReturn, hostReboot, centralDisconnection, cellLoss, silentConnection, cleanup}
+	return []Scenario{placement, lifecycle, change, drain, betweenCells, noRoom, lastPlace, cellDrain, cellLive, cellFull, deletion, isolation, providerIndependence, twoNetworks, vmEnds, hostLoss, targetLost, placeLost, hostReturn, hostReboot, centralDisconnection, cellLoss, silentConnection, cleanup}
 }
 
 // Selected are the scenarios to run. It is an error if the options name
