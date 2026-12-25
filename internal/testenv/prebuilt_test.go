@@ -26,6 +26,13 @@ import (
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
 
+// stopLimit is what a stop of central may take. kube-apiserver gives its watches 2 s. Then
+// the ectobase-apiserver waits for its connections, and Go's server counts one on which no
+// request came yet as busy for up to 6 s: with such a connection a stop took 7.3 to 8.0 s,
+// and without one 2.1 s. The rest is for the two processes to end. A watch that nobody ended
+// would take a minute.
+const stopLimit = 2*time.Second + 6*time.Second + 2*time.Second
+
 // TestCentral: a central stops at once, though clients watch it, and after a
 // restart it has what it had, for the same client.
 func TestCentral(t *testing.T) {
@@ -80,7 +87,7 @@ func TestCentral(t *testing.T) {
 	for range 2 {
 		start := time.Now()
 		do(c.Stop)
-		if took := time.Since(start); took > 5*time.Second {
+		if took := time.Since(start); took > stopLimit {
 			t.Errorf("the stop took %s", took)
 		}
 		if err := c.Client.Get(context.Background(), client.ObjectKeyFromObject(class), &computev1alpha1.MachineClass{}); err == nil {
@@ -101,7 +108,7 @@ func TestCentral(t *testing.T) {
 	if err := program.Cleanup(); err != nil {
 		t.Error(err)
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > stopLimit {
 		t.Errorf("the cleanup took %s", took)
 	}
 }
