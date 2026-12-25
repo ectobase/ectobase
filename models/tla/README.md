@@ -11,7 +11,7 @@ for B7.4b.10–.16. The randomized envtest simulator comes later and is not here
 | `Allocation.tla` | fencing tokens, `HostAllocation` reserve / bind / confirm / void / remove, capacity, Host incarnations, quarantine and inventory, the computelet's activation gate | [af] §3, §4.4–4.8, §4.14–4.19 |
 | `Migration.tla` | live migration: two attempts, hand-off, cancellation, the point of no return, switch-over, paused receive and promotion, rollback, recovery, the destination's eligibility, and the approved fixes M1–M3 as switches | [af] §4.8 (T1), §4.22, the decision "paused receive mode", plan B B7.4b.13, and the code (below) |
 | `WriterHandoff.tla` | effective storage writer authority across hops A → B → C → A, separately from guest execution: the Ceph writer handoff, fence release on evidence, and the four irreversible milestones; and the signed handover, in which the source lets go and no fence is made | [af] §4.24, §4.25; M5 plan 10.20 |
-| `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease, and its return: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader; and what becomes of a run of a VM on that host, whose Fence names no host. Proposed; core still ends a lost host's generation | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72; the proposal of 2026-12-24 (a Fence cuts off attachments, not hosts) |
+| `HostLost.tla` | the Lost declaration of a host, serialized on its host Lease, and its return: the lost marker CAS, renewals of a marked Lease refused, Lost admitted only on the marker, completion by the next leader; and what becomes of a run of a VM on that host, whose Fence names no host. | [af] §4.21 "Lost serialized on the Lease", plan B B7.4b.17, spec #72; the proposal of 2026-12-24 (a Fence cuts off attachments, not hosts) |
 | `JournalResolution.tla` | the resolution of an uncertain journal entry (safe-retry repeat or release, a release after a reboot, or the delete of a machine) and the scheduler's continuous per-reason re-quarantine | [af] §4.17, §4.19, plan B B7.4c |
 | `Delegation.tla` | central delegates to a cell a range of epochs of every subject of a Machine, and the cell alone moves it inside the range: delegation, revocation, the cell's Fences, two backends that fail independently, restores of central and of a cell | the M5 plan 3A, 4, 10; its contracts note |
 | `SubjectRecord.tla` | the record of a delegation's or an execution's subjects against their grants: late creates, finalizers, releases, the freeze | the M5 plan 10.12, 10.13; contracts note 2, 6 |
@@ -158,8 +158,9 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ByBindingLive` | quick | one host; liveness: once core wants the volume free, it is | pass | 60,492 | 4 s |
 | `ByBindingRestore` | quick | the same, and the cell forgets what it granted | fails `NextGetsIn` as expected: nobody asks for the end of a binding that core forgot, and the next holder is refused until an operator has the epochs before it fenced | about 110,000 (to the violation) | 4 s |
 | `HostLost` | quick | Lost serialized on the Lease: renewals, a session restart, a Host recreation, the return, two failovers with a late write; safety and liveness (`DeadHostDeclaredLost`, `ReturnedComesBack`) | pass | 27,916 | 3 s (4 workers) |
-| `HostLostRun` | quick | the same with one failover, and a run of a VM on the host: its record is closed for a move or for the loss, on an old word too; the host may be back before the Fence is made; the Machine may be held; safety and liveness | pass | 259,802 | 42 s (4 workers) |
-| `HostLostUntold` | quick | the same | fails `WorkNeverMeets` as expected: a host is back, the Fence is enforced, and its cell was not told yet, so it places new work beside the copy | to the violation | < 5 s |
+| `HostLostRun` | quick | the same with one failover, and a run of a VM on the host: its record is closed for a move or for the loss, on an old word too; the host may be back before the Fence is made, and lets go then; the Machine may be held; safety and liveness | pass | 447,524 | 1 min 10 s (4 workers, a busy machine) |
+| `HostLostOpenFence` | quick | the same, and the Fence may stay open for good: a host that is back lets go of the closed run all the same | pass | 447,524 | 48 s (4 workers, a busy machine) |
+| `HostLostUntold` | quick | the same | fails `WorkNeverMeets` as expected: a host is back, the run's record is closed, and its cell was not told yet, so it places new work beside the copy | to the violation | < 5 s |
 | `HostLostSkew` | quick | `LostSerialized` alone (the mutations of the write skew) | pass | 27,916 | < 1 s |
 | `MCJournalResolution` | quick | one attachment at a provider promising safe retry: a timed-out attach, its delayed original, the repeat, a release and detach, foreign machines, stale inventories, a reboot at any step | pass | 350,656 | 3 s |
 | `MCJournalResolutionNoPromise` | quick | the same at a provider promising nothing | pass | 169,886 | 3 s |
@@ -329,8 +330,9 @@ name the property; the table names the one the configuration checks.
 | `blindHostWrites`: the hostwatch writes Lost or the clearing without the version of the Host it decided on | contracts 13.17 | `HostLost` | `LostSerialized` fails (the late Lost of a deposed leader lands on a host that is back) |
 | `leaseFirst`: the marker goes from the Lease before Lost goes from the Host | contracts 13.17 | `HostLost` | `LostStaysLost` fails |
 | `completesReturned`: the next leader completes a declaration although the host returned from it | contracts 13.17 | `HostLost` | `LostSerialized` fails |
-| `judgesAgain`: the Fence is made only if the host is still lost by then, whatever the closed record says | proposal, "To close first", 1 | `HostLostRun` | liveness (`ClosedEnds`) fails: the host is back, nobody cuts the run off, and nobody asks the host for it |
-| `heldKeeps`: the copy of a run that was cut off stays while its Machine is held | proposal, "To close first", 2 | `HostLostRun` | liveness (`CutOffGoes`) fails: a returned host keeps a guest on a dead disk |
+| `onlyTheFence`: a run closed for the loss is over only by its Fence, not by the word of a host that is back | proposal, "To close first", 1 | `HostLostRun` | liveness (`GoesOn`) fails: the host is back and let go, so nobody makes the Fence, and the Machine never goes on |
+| `tellsAfterFence`: the host is told to let go only once the Fence is done (the rule until then) | the same | `HostLostOpenFence` | liveness (`ClosedGoes`) fails: the Fence stays open, and a host that is back keeps the guest |
+| `heldKeeps`: the copy of a closed run stays while its Machine is held | proposal, "To close first", 2 | `HostLostRun` | liveness (`ClosedGoes`) fails: a returned host keeps a guest on a dead disk |
 | `returnIsRelease`: a host that is back counts as one that let go | the same | `HostLostRun` | `OneRun` fails |
 | `returnDropsAll`: a returned host drops every copy (the rule until then) | the same, "Core" | `HostLostRun` | `KeepsTheRest` fails |
 | `workFirst`: a returned host takes new work before it let go of the copies that its cell knows to be over | the same, "Added at the approval" | `HostLostRun` | `WorkWaits` fails |
@@ -874,7 +876,7 @@ fails over and may leave one write on its way.
 | `WorkWaits` | a host gets no new work while it has a copy that its cell knows to be over |
 | `ReturnedComesBack` (liveness) | a host that asked to come back may renew again |
 | `ClosedEnds`, `GoesOn` (liveness) | a closed run is over in the end, also if its host came back in between; then the Machine goes on, unless it is held |
-| `CutOffGoes` (liveness) | no working host keeps the guest of a run that was cut off, held or not |
+| `ClosedGoes` (liveness) | no working host keeps the guest of a closed run, held or not, whatever becomes of the Fence |
 
 **Result.** With the marker (`HostLost`), every property holds. Without it
 (`lostWithoutMarker`, the rule before B7.4b.17), TLC finds the write skew:
@@ -887,11 +889,16 @@ marked Lease and no Lost can tell a declaration that it has to complete from a r
 that it has to complete. Every write of the hostwatch on the Host needs the version it
 decided on (`blindHostWrites`): today Lost is applied with the UID alone.
 
-**The run of a VM** (`HostLostRun`). The one write that closes its record says why, and the
-Fence follows that record. Whoever closes it may have old news, so a host that is back at
-that moment has this one run restarted for nothing, and never a second writer. If the Fence
-looked at the Host again (`judgesAgain`), the Machine would be stuck: the record says that the
-host is lost, the host is back, and so nobody makes the Fence, and nobody asks the host.
+**The run of a VM** (`HostLostRun`). The one write that closes its record says why. Whoever
+closes it may have old news, so a host that is back at that moment has this one run restarted
+for nothing, and never a second writer. While the host is lost, the Fence follows. Once it is
+back, it lets go of the run itself, and that is enough: if only the Fence counted
+(`onlyTheFence`), the Machine would be stuck, as nobody makes one for a host that works.
+
+The closed record is also what tells the host to let go, not the end of the Fence. A Fence may stay open for good:
+its provider is gone, or an operator never confirms (`HostLostOpenFence`). Until then the host would keep a guest that
+nobody wants any more (`tellsAfterFence`). Nothing leads back to a closed epoch, so there is nothing to wait for. The
+next epoch still waits for the Fence. Whatever may keep the VM on its host is asked before the record is closed.
 
 A returned host gets no new work while it has a copy that its cell knows to be over. Before
 the cell knows, it cannot hold work back: central's Fence is enforced at the backends, and a

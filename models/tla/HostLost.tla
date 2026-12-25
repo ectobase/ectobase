@@ -32,9 +32,12 @@
 (* The run: epoch 1 of a Machine, on the first incarnation of the Host.    *)
 (* Its end is one write, the closed record, which says why: "asks" (a      *)
 (* move, a deletion: the host is to let go of it) or "lost". Whoever       *)
-(* closes it may learn late that the host is back. The Fence follows that  *)
-(* record, not the Host as it is by then. Its enforcement cuts off this    *)
-(* run and nothing else. The Machine may be held: its next epoch waits.    *)
+(* closes it may learn late that the host is back. Then the host lets go   *)
+(* of the run itself, and no Fence is needed. While the host is lost, the  *)
+(* Fence follows, and cuts off this run and nothing else. It may stay open *)
+(* for good (OpenFence): a provider that is gone, or an operator who never *)
+(* confirms. So the host is told by the closed record, not by the Fence.   *)
+(* The Machine may be held: its next epoch waits.                          *)
 (*                                                                         *)
 (* Time is abstracted: the hostwatch may propose Lost on any copy it sees. *)
 (* The observation window (leaseDurationSeconds + hostGracePeriod) decides *)
@@ -47,11 +50,12 @@ CONSTANTS
     Crashes,     \* controller manager failovers
     Recreate,    \* TRUE: a cell admin may delete and recreate the Host once
     Run,         \* TRUE: a run of a VM is on the host
+    OpenFence,   \* TRUE: its Fence may stay open for good
     Mutation     \* "none", or one check dropped (README, mutations)
 
 MutationSet == {"none", "lostWithoutMarker", "renewMarked", "restartRemarks",
                 "blindHostWrites", "leaseFirst", "completesReturned",
-                "judgesAgain", "heldKeeps", "returnIsRelease", "returnDropsAll", "workFirst"}
+                "onlyTheFence", "tellsAfterFence", "heldKeeps", "returnIsRelease", "returnDropsAll", "workFirst"}
 ASSUME Mutation \in MutationSet /\ MaxRv \in Nat /\ Crashes \in Nat
 
 UIDs == {1, 2}
@@ -79,8 +83,8 @@ VARIABLES
     copy,       \* the host has the copy, whose guest may run
     held,       \* the Machine is held
     next,       \* its next epoch may run, on another host
-    work        \* new work came to the host while it had the copy: "no" |
-                \* "untold" (cut off, but its cell did not know yet) | "told"
+    work        \* new work came to the host while it had the copy of a closed run: "no" |
+                \* "untold" (its cell did not know yet) | "told"
 
 hostobj == <<uid, lost, lostRv, echo>>
 run == <<rec, cut, told, copy, held, next, work>>
@@ -245,16 +249,17 @@ Close(why) ==
     /\ rec = "open" \/ (rec = "asks" /\ why = "lost")
     /\ rec' = why
     /\ UNCHANGED <<World, cut, told, copy, held, next, work>>
+\* Whoever makes it may have old news, and does not have to once the host is back.
 MakeFence ==
-    /\ rec = "lost" /\ cut = "no" /\ (Mut("judgesAgain") => lost \/ uid # 1)
+    /\ rec = "lost" /\ cut = "no" /\ ~next
     /\ cut' = "made" /\ UNCHANGED <<World, rec, told, copy, held, next, work>>
 Enforce ==
     /\ cut = "made" /\ cut' = "done"
     /\ UNCHANGED <<World, rec, told, copy, held, next, work>>
-\* The release: the copy is deleted in the cell. It may be cut off from central, so
-\* this comes any time after.
+\* The release: the copy is deleted in the cell. The closed record is enough, as nothing leads
+\* back to that epoch. The cell may be cut off from central, so this comes any time after.
 Tell ==
-    /\ ~told /\ (rec = "asks" \/ cut = "done") /\ ~(held /\ Mut("heldKeeps"))
+    /\ ~told /\ rec # "open" /\ (Mut("tellsAfterFence") => rec = "asks" \/ cut = "done") /\ ~(held /\ Mut("heldKeeps"))
     /\ told' = TRUE /\ UNCHANGED <<World, rec, cut, copy, held, next, work>>
 \* The host lets go of a deleted copy, and of what is bound to an earlier incarnation.
 LetGo ==
@@ -263,14 +268,14 @@ LetGo ==
 Unhold == held /\ held' = FALSE /\ UNCHANGED <<World, rec, cut, told, copy, next, work>>
 NextEpoch ==
     /\ ~next /\ ~held
-    /\ \/ cut = "done" \/ (rec = "asks" /\ ~copy)
+    /\ \/ cut = "done" \/ (rec # "open" /\ ~copy /\ (Mut("onlyTheFence") => rec = "asks"))
        \/ rec # "open" /\ ~lost /\ Mut("returnIsRelease")
     /\ next' = TRUE /\ UNCHANGED <<World, rec, cut, told, copy, held, work>>
 \* The cell places another VM on the host: not while it is to let go of a copy.
 Place ==
     /\ Run /\ uid = 1 /\ ~lost /\ ~Marked(uid) /\ ~dead
     /\ ~(told /\ copy) \/ Mut("workFirst")
-    /\ work = "no" /\ copy /\ cut = "done"     \* any other placement changes nothing
+    /\ work = "no" /\ copy /\ rec # "open"     \* any other placement changes nothing
     /\ work' = IF told THEN "told" ELSE "untold"
     /\ UNCHANGED <<World, rec, cut, told, copy, held, next>>
 
@@ -289,7 +294,7 @@ Next ==
 Fairness ==
     /\ WF_vars(dead /\ Observe) /\ WF_vars(Mark) /\ WF_vars(AdmitRead) /\ WF_vars(Commit)
     /\ WF_vars(Return) /\ SF_vars(DecideClear) /\ SF_vars(DecideDrop)
-    /\ WF_vars(rec = "asks" /\ copy /\ Close("lost")) /\ WF_vars(MakeFence) /\ WF_vars(Enforce)
+    /\ WF_vars(rec = "asks" /\ copy /\ Close("lost")) /\ WF_vars((lost \/ uid # 1) /\ MakeFence) /\ (OpenFence \/ WF_vars(Enforce))
     /\ WF_vars(Tell) /\ WF_vars(LetGo) /\ WF_vars(NextEpoch)
 
 Spec == Init /\ [][Next]_vars
@@ -341,7 +346,7 @@ ReturnedComesBack ==
 ClosedEnds == (Run /\ rec # "open") ~> (cut = "done" \/ ~copy)
 \* Then the Machine goes on, unless it is held.
 GoesOn == (Run /\ rec # "open" /\ ~held) ~> next
-\* No host keeps the guest of a run that was cut off, held or not.
-CutOffGoes == (cut = "done") ~> (~copy \/ dead)
+\* No host keeps the guest of a closed run, held or not, whatever becomes of the Fence.
+ClosedGoes == (Run /\ rec # "open") ~> (~copy \/ dead)
 
 =============================================================================
