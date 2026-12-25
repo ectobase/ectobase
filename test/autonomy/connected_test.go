@@ -24,6 +24,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 
@@ -204,6 +205,52 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 		Eventually(func(g Gomega) { g.Expect(m.localRecovery(ctx, g)).To(BeNil()) }).Should(Succeed())
 		Expect(m.cellFences(ctx, Default)).To(Equal([]string{"2 HostLost"}))
 		old.back(ctx)
+		m.remove(ctx)
+	})
+
+	It("stays where it is while more than half of the hosts are lost, and is cut off and runs elsewhere once the operator orders it", func(ctx SpecContext) {
+		m := newMachine(ctx, "ordered", delegatedClass)
+		old := m.starts(ctx)
+		// Its own host last, so that its cell never sees that one lost alone.
+		away := slices.DeleteFunc(slices.Clone(hosts), func(h *host) bool { return h == old.host })[:hostCount/2]
+		for _, h := range away {
+			h.lose()
+		}
+		Eventually(func(g Gomega) {
+			for _, h := range away {
+				g.Expect(h.lost(ctx, g)).To(BeTrue())
+			}
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
+		old.lose()
+		waits := func(g Gomega) {
+			c := m.localRecovery(ctx, g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonHostsLost))
+			g.Expect(m.epoch(ctx, g)).To(Equal(old.epoch))
+			g.Expect(m.cellFences(ctx, g)).To(BeEmpty())
+			g.Expect(central.fences(ctx, g, m)).To(BeEmpty())
+			g.Expect(volumes.Usable(old.disk)).To(BeTrue())
+			g.Expect(m.route()).To(Equal(old.nic))
+		}
+		Eventually(waits).WithTimeout(recoveryTimeout).Should(Succeed())
+		Consistently(waits).WithTimeout(settle).Should(Succeed())
+
+		m.recover(ctx, assigned)
+		now := replaced(ctx, m)
+		Expect(append(away, old.host)).NotTo(ContainElement(now.host))
+		Expect(old.running(ctx, Default)).To(ConsistOf(old.vm), "nobody reached the lost host")
+		f := central.fences(ctx, Default, m)[0]
+		Expect(f.Spec.HostAddresses).To(Equal(old.opts.StorageAddresses))
+		Expect(f.Spec.LostHosts).To(ConsistOf(HaveField("Name", old.name)))
+		Expect(volumes.FencedHostAddresses(m.volume)).To(Equal(old.opts.StorageAddresses), "cut off at the storage")
+		Expect(of(calls, "Fence", func(r *networkruntimev1alpha1.FenceRequest) bool {
+			return r.GetSubject().GetMachineId() == string(m.UID) && slices.ContainsFunc(r.GetLostHosts(), func(h *corev1alpha1.HostIncarnation) bool { return h.GetName() == old.name })
+		})).NotTo(BeEmpty(), "and at the network")
+		old.refused(ctx, eristatus.ReasonDelegatedToAnother)
+
+		for _, h := range append(away, old.host) {
+			h.back(ctx)
+		}
 		m.remove(ctx)
 	})
 
