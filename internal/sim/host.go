@@ -55,12 +55,15 @@ func (b *builder) startHost(c *simulatedCell, name, address string) *host {
 	_, err := computelet.InitJournal(journal, "", "ectobase-sim", "boot-1")
 	succeed(err)
 
+	config := c.env.HostConfig(name, net.ParseIP(address))
+	succeed(writeKubeconfig(config, name, wire.HostKubeconfig(b.Dir, name)))
+
 	h := &host{name: name, cell: c.client, socketDir: b.SocketDir, migrations: b.migrations,
 		network: fake.NewNetworkPlugin(), volumes: fake.NewVolumePlugin(),
 		options: computelet.Options{
 			HostName:         name,
 			Resources:        corev1.ResourceList{corev1.ResourceCPU: *resource.NewQuantity(machinesPerHost, resource.DecimalSI), corev1.ResourceMemory: resource.MustParse("8Gi")},
-			Config:           c.env.HostConfig(name, net.ParseIP(address)),
+			Config:           config,
 			PluginDir:        wire.PluginDir(b.SocketDir, name),
 			StorageAddresses: []string{address},
 			HostLockFile:     filepath.Join(dir, "lock"),

@@ -153,6 +153,7 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	link := &testenv.Link{}
 	b.env.links[name] = link
 	bc := broker.Config{Cell: name, CentralConfig: testenv.ReconciledCellPrincipal(ctx, b.central, name)}
+	succeed(writeKubeconfig(bc.CentralConfig, name, wire.PrincipalKubeconfig(b.Dir, name)))
 	bc.CentralConfig.Wrap(link.Wrap)
 	if b.fast() {
 		spec := testenv.DefaultCellConfiguration()

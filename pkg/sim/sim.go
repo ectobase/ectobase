@@ -524,7 +524,8 @@ func (e *Env) Wait() error {
 }
 
 // Dir is the environment's directory: central.kubeconfig, a kubeconfig per
-// cell, the log sim.log, and hosts/ with a directory per host.
+// cell, those of the cells' and hosts' own identities (Cell.Principal,
+// Host.Config), the log sim.log, and hosts/ with a directory per host.
 func (e *Env) Dir() string { return e.dir }
 
 // Central is the environment's central.
@@ -542,8 +543,18 @@ func (c *Cell) Name() string { return c.name }
 // Config reaches the cell as its administrator.
 func (c *Cell) Config() *rest.Config { return rest.CopyConfig(c.config) }
 
+// Principal reaches central as the cell's broker does, with no more than the
+// cell's own rights. Disconnect does not cut it off.
+func (c *Cell) Principal() (*rest.Config, error) {
+	return load(wire.PrincipalKubeconfig(c.env.dir, c.name))
+}
+
 // Hosts are the cell's hosts.
 func (c *Cell) Hosts() []*Host { return slices.Clone(c.hosts) }
+
+// Config reaches the host's cell as its computelet does, with no more than the
+// host's own rights.
+func (h *Host) Config() (*rest.Config, error) { return load(wire.HostKubeconfig(h.env.dir, h.name)) }
 
 // Name is the name of the host's Host in its cell.
 func (h *Host) Name() string { return h.name }

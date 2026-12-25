@@ -120,6 +120,13 @@ func CentralKubeconfig(dir string) string { return filepath.Join(dir, "central"+
 // CellKubeconfig is the administrator kubeconfig of cell in dir.
 func CellKubeconfig(dir, cell string) string { return filepath.Join(dir, cell+kubeconfigSuffix) }
 
+// PrincipalKubeconfig is the kubeconfig in dir with which cell's broker reaches
+// central, HostKubeconfig the one with which host's computelet reaches its cell.
+func PrincipalKubeconfig(dir, cell string) string {
+	return filepath.Join(dir, cell+"-principal"+kubeconfigSuffix)
+}
+func HostKubeconfig(dir, host string) string { return filepath.Join(dir, host+kubeconfigSuffix) }
+
 // CellName is the name of the i-th cell, from 1.
 func CellName(i int) string { return "cell-" + strconv.Itoa(i) }
 
