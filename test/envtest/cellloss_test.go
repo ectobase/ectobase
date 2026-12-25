@@ -5,14 +5,10 @@ package envtest_test
 
 import (
 	"context"
-	"time"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
-	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -58,39 +54,4 @@ func startNamedCell(ctx context.Context, name, hostName string, mutate ...func(*
 	}).Should(Succeed())
 	expectPlaceable(name)
 	return h
-}
-
-// cellReturnsToService puts the ComputeCell name back in service as an
-// operator would, once its cell's broker renews the heartbeat Lease again:
-// it readmits the cell from its current loss, which clears Lost, and waits
-// until the broker holds execution authority again.
-func cellReturnsToService(name string) {
-	ctx := context.Background()
-	Eventually(func(g Gomega) {
-		lease := &coordinationv1.Lease{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: computev1alpha1.CellLeaseName(name)}, lease)).To(Succeed())
-		g.Expect(testenv.LeaseLive(lease, time.Now())).To(BeTrue())
-	}).Should(Succeed())
-	lost := func(g Gomega) bool {
-		cc := &computev1alpha1.ComputeCell{}
-		g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, cc)).To(Succeed())
-		return meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionLost)
-	}
-	Eventually(func(g Gomega) {
-		if lost(g) {
-			cc := &computev1alpha1.ComputeCell{}
-			g.Expect(central.Get(ctx, client.ObjectKey{Name: name}, cc)).To(Succeed())
-			testenv.AnnotateCell(ctx, central, cc, computev1alpha1.AnnotationReadmit, computev1alpha1.LossID(cc))
-		}
-		g.Consistently(func(g Gomega) { g.Expect(lost(g)).To(BeFalse()) }).
-			WithTimeout(cellGrace + time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
-	}).WithTimeout(30 * time.Second).Should(Succeed())
-	if name == goldenName {
-		Eventually(func(g Gomega) {
-			id := &runtimev1alpha1.CellIdentity{}
-			g.Expect(golden.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
-			g.Expect(id.Status.Authority).NotTo(BeNil())
-			g.Expect(id.Status.Authority.ValidUntil).NotTo(BeNil(), "the readmitted cell regains its authority")
-		}).WithTimeout(30 * time.Second).Should(Succeed())
-	}
 }
