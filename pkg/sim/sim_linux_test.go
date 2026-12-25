@@ -396,6 +396,8 @@ func TestTwoEnvironments(t *testing.T) {
 	})
 
 	t.Run("a killed simulator leaves no process", func(t *testing.T) {
+		keep := t.TempDir()
+		t.Setenv(logs.Dir, keep)
 		// None was lost and started again since the start.
 		after := processes(t, envs[0].Dir())
 		simulator := 0
@@ -415,8 +417,12 @@ func TestTwoEnvironments(t *testing.T) {
 		if err := syscall.Kill(simulator, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
-		if err := envs[0].Wait(); err == nil || !strings.Contains(err.Error(), "signal: killed") {
+		err := envs[0].Wait()
+		if err == nil || !strings.Contains(err.Error(), "signal: killed") {
 			t.Errorf("Wait does not say what happened: %v", err)
+		}
+		if kept, _ := filepath.Glob(filepath.Join(keep, "*", "sim.log")); len(kept) != 1 || !strings.HasSuffix(err.Error(), filepath.Dir(kept[0])) {
+			t.Errorf("it kept %v, and said %v", kept, err)
 		}
 		noProcesses(t, envs[0].Dir())
 		gone(t, envs[0].Dir())

@@ -8,7 +8,9 @@ package scenarios
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"runtime"
 	"slices"
@@ -222,6 +224,9 @@ func watchLosses(ctx context.Context, env *sim.Env) (verdict func(Result) Result
 	}
 	// In the environment's directory, so on the disk that the environment uses.
 	f, err := os.CreateTemp(env.Dir(), "witness-")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %w", errEnded, err)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -113,6 +113,14 @@ recovers on its own across a cell's loss: an operator decides, for that
 loss, with two annotations on the `ComputeCell`. Both name the **loss
 ID**, a UUID; an annotation naming an earlier loss does nothing.
 
+Keep the duration of the Lease and its grace period together above 60 seconds, for a cell
+(`--heartbeat-duration` and `--cell-grace`) as for a host (`--lease-duration` and
+`hostGracePeriod`). If a connection goes silent without being closed, because the machine
+behind it died for example, a healthy cell or host renews nothing until its client gives the
+connection up, which takes up to 55 seconds. With a shorter time it would be declared lost.
+A cell has 40 s and 5 min by default, a host 40 s; its grace period has no default, and the
+guide uses 2 min.
+
 What you see:
 
 - the `ComputeCell` is `Lost=True/HeartbeatLost`, its message starting

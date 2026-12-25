@@ -46,6 +46,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/ectobase/ectobase/internal/sim/logs"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 )
 
@@ -98,7 +99,7 @@ type Options struct {
 	// Dir is the environment's directory (Env.Dir). It must be empty, or
 	// one that an environment used before. Its log and kubeconfigs stay
 	// after the environment ended. Empty means a temporary directory, which
-	// is removed.
+	// is removed. The log of one that ended by itself is kept (Env.Wait says where).
 	Dir string
 
 	// Binary is the ectobase-sim executable. Empty means
@@ -426,11 +427,12 @@ func (e *Env) ready(ctx context.Context, o Options) error {
 // watch passes on the simulator's first answer and waits for its end.
 func (e *Env) watch(first chan<- wire.Status) {
 	var s wire.Status
-	failure := ""
+	failure, ready := "", false
 	if err := e.answer.Decode(&s); err == nil {
 		failure = s.Error
 		if failure == "" {
 			first <- s
+			ready = true
 			if err := e.answer.Decode(&s); err == nil {
 				failure = s.Error
 			}
@@ -448,6 +450,13 @@ func (e *Env) watch(first chan<- wire.Status) {
 			failure = fmt.Sprintf("the simulator ended by itself (%s)", e.cmd.ProcessState)
 		}
 		e.err = fmt.Errorf("%s; the end of its log:\n%s", failure, e.logTail())
+		if ready && slices.Contains(e.temporary, e.dir) {
+			if kept, err := logs.Keep(e.dir); err != nil {
+				e.err = fmt.Errorf("%w\nkeeping all of it: %w", e.err, err)
+			} else {
+				e.err = fmt.Errorf("%w\nall of it is kept in %s", e.err, kept)
+			}
+		}
 	}
 	e.remove()
 	close(e.done)

@@ -108,8 +108,11 @@ func inWorld(ctx context.Context, env *sim.Env, fixture Fixture, loss bool, f fu
 	alive, end := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer end(nil)
 	go func() {
-		_ = env.Wait() // whoever stops env gets the reason
-		end(fmt.Errorf("%w; see %s", errEnded, filepath.Join(env.Dir(), wire.LogFile)))
+		err := errEnded
+		if why := env.Wait(); why != nil {
+			err = fmt.Errorf("%w: %w", errEnded, why)
+		}
+		end(err)
 	}()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
