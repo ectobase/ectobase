@@ -1000,8 +1000,9 @@ type UnpublishResponse struct {
 	// unspecified without one.
 	// FLUSHED or NEVER_STAGED: every write its guest was told of is in the volume,
 	// so that a live migration's memory matches it, also if fenced. A repeated
-	// call answers the same, or unspecified (a statement whose certificate
-	// expired since).
+	// call answers the same, or unspecified: the statement's certificate may have
+	// expired since, or the backend has dropped its record of an attachment whose
+	// epoch is over.
 	Outcome v1alpha1.ReleaseOutcome `protobuf:"varint,2,opt,name=outcome,proto3,enum=ectobase.eri.core.v1alpha1.ReleaseOutcome" json:"outcome,omitempty"`
 	// excluded: the attachment ended because the backend cut its clients off for an
 	// unsure_reason, not by a clean release. It is no flush: outcome stays UNSURE,
