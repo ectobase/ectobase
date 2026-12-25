@@ -46,7 +46,9 @@ both in their CertificateRequests, for hack/cell-retire-credential.sh.
 {{- /*
 A new CA key, step by step (docs/deployment.md, "A new key for the cell's
 CA"): nothing is signed by a CA that is not in the bundle of the upgrade
-before, and none leaves the bundle while a certificate of it is in use.
+before, nor by one that another cell or a provider may not have yet, by the
+broker's copy of central's trust bundle; and none leaves the bundle while a
+certificate of it is in use.
 cert-manager notes on each Secret which Issuer it was signed by.
 */}}
 {{- $bundle := include "ectobase.cellCABundle" . }}
@@ -64,6 +66,15 @@ cert-manager notes on each Secret which Issuer it was signed by.
 {{- $ca := include "ectobase.cellCA" (list $ $cell.ca.signer) }}
 {{- if or (not $ca) (not (contains $ca $trusted)) }}
 {{- fail (printf "cell.ca.signer: the cell's processes do not have CA %q yet; upgrade with signer %q first, until ConfigMap ectobase-cell-ca has both" $cell.ca.signer $by) }}
+{{- end }}
+{{- $sum := regexReplaceAll "-----[A-Z ]+-----|\\s" $ca "" | b64dec | sha256sum }}
+{{- $central := (lookup "v1" "ConfigMap" $.Release.Namespace "ectobase-central-trust" | default dict).data | default dict }}
+{{- $since := 0 }}
+{{- range get $central "cas.json" | default "[]" | fromJsonArray }}
+{{- if eq .sha256 $sum }}{{ $since = int64 .number }}{{ end }}
+{{- end }}
+{{- if or (not $since) (lt (int64 (get $central "everywhere" | default "0")) $since) }}
+{{- fail (printf "cell.ca.signer: not every cell and provider has CA %q yet: everywhere in ConfigMap ectobase-central-trust has to reach the number that it has there" $cell.ca.signer) }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/ectobase/ectobase/internal/charttest"
+	"github.com/ectobase/ectobase/internal/trust"
 )
 
 // cluster is a Kubernetes the chart looks things up in, with a stand-in for
@@ -92,6 +94,37 @@ func (c *cluster) upgrade(signer string, names ...string) []*unstructured.Unstru
 		c.issued(secret, i.spec.IssuerRef.Name, i)
 	}
 	return objs
+}
+
+// central writes the broker's copy of central's trust bundle: this cell's CAs, the
+// last of them new with number.
+func (c *cluster) central(t *testing.T, number, everywhere int64, names ...string) {
+	t.Helper()
+	b := trust.Bundle{Number: number, Everywhere: everywhere}
+	for i, name := range names {
+		ca := trust.CA{Owner: trust.CellOwner("cell-a", "uid"), Number: 100, Cert: c.cas["ectobase-cell-ca-"+name].cert}
+		if i == len(names)-1 {
+			ca.Number = number
+		}
+		b.CAs = append(b.CAs, ca)
+	}
+	data, err := b.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps := c.kubernetes.CoreV1().ConfigMaps(charttest.Namespace)
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: trust.CellConfigMap,
+		Labels:      map[string]string{"app.kubernetes.io/managed-by": "Helm"},
+		Annotations: map[string]string{"meta.helm.sh/release-name": charttest.Release, "meta.helm.sh/release-namespace": charttest.Namespace},
+	}, Data: data}
+	if _, err := maps.Update(context.Background(), cm, metav1.UpdateOptions{}); apierrors.IsNotFound(err) {
+		_, err = maps.Create(context.Background(), cm, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // issued writes a Secret as cert-manager does.
@@ -173,6 +206,15 @@ func TestCellCAGetsANewKey(t *testing.T) {
 		t.Fatalf("the bundle is read by %v, want %v", got, all)
 	}
 	refused(`still has a certificate of CA "a"`, "b", "b")
+
+	// Nor does b sign before every other cell has it, by the broker's copy of
+	// central's bundle.
+	refused(`not every cell and provider has CA "b" yet`, "b", "a", "b")
+	c.central(t, 100, 100, "a")
+	refused(`not every cell and provider has CA "b" yet`, "b", "a", "b")
+	c.central(t, 200, 100, "a", "b")
+	refused(`not every cell and provider has CA "b" yet`, "b", "a", "b")
+	c.central(t, 200, 200, "a", "b")
 
 	// b signs, both stay.
 	objs = c.upgrade("b", "a", "b")

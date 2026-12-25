@@ -428,15 +428,17 @@ a second CA. Each step is a change of the values and an upgrade:
 | | `cell.ca` | What happens |
 |---|---|---|
 | 1 | `names: [a, b]`, `signer: a` | cert-manager makes the second CA. Wait until `Certificate` `ectobase-cell-ca-b` is Ready, then **upgrade again** with the same values: the chart now writes both CAs into the ConfigMap `ectobase-cell-ca`, and every process of the cell restarts and trusts both |
-| 2 | `names: [a, b]`, `signer: b` | once all of step 1 runs, and who else trusts this cell's CA has both: cert-manager issues every certificate anew, from b |
+| 2 | `names: [a, b]`, `signer: b` | once all of step 1 runs, and every other cell and provider has both: cert-manager issues every certificate anew, from b |
 | 3 | `names: [b]`, `signer: b` | the next day, when every `Certificate` is Ready: a goes, and every process restarts once more. Delete the Secret `ectobase-cell-ca-a` |
 
-The render fails for step 2 before the ConfigMap has both CAs, and for step 3 while a
-Secret of the chart still has a certificate of a. The chart cannot see who trusts the
-CA outside of the cell: the [volume providers](#release-statements) and the
-Secrets of the providers that serve the cell need both before step 2, and
-certificates that you requested yourself need `ectobase-cell-ca-b` as their issuer
-before step 3. The chart reads the cluster for all this, so these upgrades need `helm
+The broker tells central of both CAs, and the cell stays `Trusted` through all steps. The
+render fails for step 2 before the ConfigMap has both CAs, and until every connected
+cell has b: then `everywhere` in the ConfigMap `ectobase-central-trust` has reached the
+number that b has in its `cas.json`, mostly within a minute. It fails for step 3 while a
+Secret of the chart still has a certificate of a. The chart cannot see all: the [volume
+providers](#release-statements) and the Secrets of the providers that serve the cell
+need both CAs before step 2, and certificates that you requested yourself need
+`ectobase-cell-ca-b` as their issuer before step 3. The chart reads the cluster for all this, so these upgrades need `helm
 upgrade`; the output of `helm template` never has the ConfigMap.
 
 If a CA's key was stolen, go to `names: [b]`, `signer: b` at once. The cell's
