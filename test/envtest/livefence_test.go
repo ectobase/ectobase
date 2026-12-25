@@ -9,6 +9,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,7 +77,14 @@ var _ = Describe("a live migration whose source never lets go of its volume", fu
 				Expect(anew).To(BeEmpty())
 			} else {
 				Expect(anew).To(ConsistOf(HavePrefix("epoch 2: ")), "the operator learns that the memory was dropped")
-				expectReleased(m, 2, 3)
+				expectEndedBefore(m, 2, 3)
+				// The source says nothing. If central comes to what it still has before the provider
+				// does, it cuts that off, for this reason and no other.
+				f := &runtimev1alpha1.Fence{}
+				if err := central.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "hang.e2"}, f); !apierrors.IsNotFound(err) {
+					Expect(err).NotTo(HaveOccurred())
+					Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonReleaseUnsure))
+				}
 			}
 			Expect(violation()).NotTo(HaveOccurred())
 		},

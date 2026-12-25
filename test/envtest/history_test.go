@@ -139,6 +139,14 @@ func (h *history) grantsOf(at client.ObjectKey) map[string]span {
 // hold a place.)
 func expectReleased(m *computev1alpha1.Machine, from, next int64) {
 	GinkgoHelper()
+	expectEndedBefore(m, from, next)
+	expectNoFence(m, from)
+}
+
+// expectEndedBefore checks that the epoch from of m let go of everything before next had
+// anything, whether it was released or cut off.
+func expectEndedBefore(m *computev1alpha1.Machine, from, next int64) {
+	GinkgoHelper()
 	at := func(epoch int64) client.ObjectKey {
 		return client.ObjectKey{Namespace: m.Namespace, Name: fmt.Sprintf("%s.e%d", m.Name, epoch)}
 	}
@@ -158,7 +166,6 @@ func expectReleased(m *computev1alpha1.Machine, from, next int64) {
 		}
 		g.Expect(past.of(g, &runtimev1alpha1.MachineInstance{}, at(from)).deleted).NotTo(BeZero(), "the instance of epoch %d is still there", from)
 	}).Should(Succeed())
-	expectNoFence(m, from)
 }
 
 // expectNoFence checks that the epoch of m never had a Fence. The history may
