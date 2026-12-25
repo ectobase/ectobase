@@ -43,6 +43,20 @@ var _ = Describe("host fencing", func() {
 			g.Expect(p.Status.Capabilities).To(want)
 		}).Should(Succeed())
 	}
+	// reported waits until the reports of the plugin say the same as its capabilities. They
+	// follow in its next round, and cannot any more once a grant depends on the guarantee.
+	reported := func(guarantee runtimev1alpha1.ExclusionGuarantee) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			l := &runtimev1alpha1.HostProviderStatusList{}
+			g.Expect(central.List(ctx, l)).To(Succeed())
+			for _, r := range l.Items {
+				if r.Spec.ProviderRef.Kind == runtimev1alpha1.ProviderNetworkPlugin && r.Spec.ProviderRef.Name == network.Plugin {
+					g.Expect(r.Status.ExclusionGuarantee).To(Equal(guarantee), r.Name)
+				}
+			}
+		}).Should(Succeed())
+	}
 	condition := func(g Gomega, m *computev1alpha1.Machine, name string) *metav1.Condition {
 		got := &computev1alpha1.Machine{}
 		g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
@@ -96,11 +110,15 @@ var _ = Describe("host fencing", func() {
 	BeforeEach(func() {
 		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "host-fencing-"}}
 		Expect(central.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(subjectFencing, true)
+		DeferCleanup(func() {
+			subjectFencing(true)
+			reported(runtimev1alpha1.ExclusionProvided)
+		})
 	})
 
 	It("recovers a Machine of a class that does not require it at the next epoch, and says that its interfaces were not cut off there", func() {
 		subjectFencing(false)
+		reported(runtimev1alpha1.ExclusionNotProvided)
 		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: "unfenced"},
 			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: network.Plugin, HostFencing: networkingv1alpha1.HostFencingNotRequired}}
 		Expect(central.Create(ctx, class)).To(Succeed())
@@ -156,6 +174,7 @@ var _ = Describe("host fencing", func() {
 
 	It("lets an operator who made sure that the host is off recover it by hand: the recover annotation, and the confirmation on the Fence", func() {
 		subjectFencing(false)
+		reported(runtimev1alpha1.ExclusionNotProvided)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "byhand", "small", vol, goldenOnly), 1)
 		lostHost, back := waits(m)
@@ -190,6 +209,7 @@ var _ = Describe("host fencing", func() {
 
 	It("starts a Machine that requires it on a plugin that does not declare it, and has it run on once its lost host is back", func() {
 		subjectFencing(false)
+		reported(runtimev1alpha1.ExclusionNotProvided)
 		vol := teststorage.NewVolume(ctx, central, ns.Name, "data")
 		m := waitRunning(recoveryMachine(ns.Name, "returns", "small", vol, goldenOnly), 1)
 		lostHost, back := waits(m)
