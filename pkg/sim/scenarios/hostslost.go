@@ -56,7 +56,7 @@ var hostsLost = withLoss("hosts-lost",
 			}
 		}
 		return nil
-	}, FourHosts)
+	}, FourHosts, Delegation)
 
 var hostsLostOrder = withLoss("hosts-lost-order",
 	"More than half of the hosts of a cell are cut off, and nobody is recovered. An operator reschedules one Machine of a host, first one that central recovers, then one that its cell does: the others of its host follow, without an order, and no other host is touched. Once the Hosts that do not come back are deleted, the rest is recovered too.",
@@ -97,7 +97,7 @@ var hostsLostOrder = withLoss("hosts-lost-order",
 			return fmt.Errorf("the Hosts %s were deleted, and of those left only %s is lost:\n%w", hostNames(gone), last.Name(), err)
 		}
 		return nil
-	}, FourHosts)
+	}, FourHosts, Delegation)
 
 // lostHosts is a cell of which more than half of the hosts are lost.
 type lostHosts struct {

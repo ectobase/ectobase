@@ -107,7 +107,7 @@ var uncutHost = withLoss("uncut-host",
 			}
 		}
 		return nil
-	}, TwoHosts)
+	}, TwoHosts, Delegation)
 
 // uncut are Machines on a host that their network cannot cut off.
 type uncut struct {

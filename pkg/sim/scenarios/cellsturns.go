@@ -68,7 +68,7 @@ var offOnItsWay = scenario("off-on-its-way",
 			return err
 		}
 		return check.end(ctx, from.Name(), "[->"+to.Name()+"]", to.Name())
-	}, TwoCells)
+	}, TwoCells, Delegation)
 
 var nextCell = withLoss("next-cell",
 	"The cell that a VM is to go to live is lost before the guest is sent. The VM runs on where it is all the while, also when an operator confirms that nothing runs in the lost cell. Then a third cell may have it: it goes there, at an epoch above the range that the lost cell was prepared for. The lost cell comes back, drops what it had of the VM, and takes a new one.",
@@ -206,7 +206,7 @@ var nextCell = withLoss("next-cell",
 			return fmt.Errorf("a new VM in the cell %s, which was lost:\n%w", first.Name(), err)
 		}
 		return w.fencedNothing(ctx)
-	}, ThreeCells)
+	}, ThreeCells, Delegation)
 
 // confirm waits until central declared the cell c lost, and has the operator say that
 // nothing of it runs.

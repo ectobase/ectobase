@@ -55,7 +55,7 @@ var cellsLive = scenario("cells-live",
 			return fmt.Errorf("central goes away while the guest is on its way:\n%w", err)
 		}
 		return w.fencedNothing(ctx)
-	}, TwoCells)
+	}, TwoCells, Delegation)
 
 // mayGoLive makes a Machine that runs in the first cell, which may move it by itself, and
 // that may go to any cell.
