@@ -82,7 +82,7 @@ env := simtest.Start(t, sim.Options{Networks: []sim.Network{
 cfg, err := env.Provider("bridge.ectobase.dev").Config()
 ```
 
-The simulator registers the NetworkPlugin with that ServiceAccount, and `cfg` reaches central as it. The ServiceAccount has no rights until you give it those of your chart. Core's ClusterRole for network providers and its rule for provider Leases are there already. Apply your CRDs, your networks and a NetworkAttachmentClass too, with `env.Central().Config()`.
+The simulator registers the NetworkPlugin with that ServiceAccount, and `cfg` reaches central as it. The ServiceAccount has no rights until you give it those of your chart. Core's ClusterRole for network providers and its rule for provider Leases are there already. Apply your CRDs, your networks and a NetworkAttachmentClass too, with `env.Central().Config()`. Prepare the cells as your provider's operator would: if it chooses cells by a label, set that label on the ComputeCells, or your Machines find no cell.
 
 With `SimulatedHostPlugin`, each host has a plugin for it that makes no device, so your controller can be tested without root. `Capabilities` are what your own plugin would say of its host, if your controller chooses hosts by it. Otherwise serve your own plugin on a socket in each `Host.PluginDir()`.
 
