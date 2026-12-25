@@ -477,11 +477,11 @@ func (w *world) endsMove(ctx context.Context, m *computev1alpha1.Machine, from *
 // became active. All are in one etcd, so the resource versions say what was first.
 type grants struct {
 	mu sync.Mutex
-	// volume is a grant's volume at its provider, said what its host said last, and gone
-	// when it was deleted, by the grant's name.
-	volume map[string]string
-	said   map[string]*corev1alpha1.ReleaseStatement
-	gone   map[string]int64
+	// volume is a grant's volume at its provider, said what its host said last, and
+	// released when its provider letGo of it, by the grant's name.
+	volume   map[string]string
+	said     map[string]*corev1alpha1.ReleaseStatement
+	released map[string]int64
 	// active is when an epoch became the one that may write: when its execution came to
 	// be more than a place that is held, or the target of a live migration. By Machine and
 	// epoch.
@@ -490,7 +490,7 @@ type grants struct {
 }
 
 func (w *world) grants(ctx context.Context, c *cell) (*grants, error) {
-	g := &grants{cell: c, volume: map[string]string{}, said: map[string]*corev1alpha1.ReleaseStatement{}, gone: map[string]int64{}, active: map[string]map[int64]int64{}}
+	g := &grants{cell: c, volume: map[string]string{}, said: map[string]*corev1alpha1.ReleaseStatement{}, released: map[string]int64{}, active: map[string]map[int64]int64{}}
 	ctx, cancel := context.WithCancel(ctx)
 	w.atTheEnd(func(context.Context) error { cancel(); return nil })
 	for _, l := range []client.ObjectList{&runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.MachineInstanceList{}} {
@@ -520,8 +520,8 @@ func (g *grants) see(event watch.EventType, o client.Object) {
 	switch o := o.(type) {
 	case *runtimev1alpha1.VolumeAttachment:
 		g.volume[o.Name] = o.Labels[storagev1alpha1.LabelVolumeUID]
-		if event == watch.Deleted {
-			g.gone[o.Name] = revision
+		if g.released[o.Name] == 0 && (event == watch.Deleted || letGo(o)) {
+			g.released[o.Name] = revision
 		}
 		for _, binding := range runtimev1alpha1.ReleaseStatements(o.Annotations) {
 			signed, err := statement.Decode(o.Annotations[runtimev1alpha1.ReleaseStatementKey(binding)])
@@ -547,10 +547,10 @@ func (g *grants) see(event watch.EventType, o client.Object) {
 
 // blockedFirst checks how the n-th run of m, whose host rebooted, ended: the host said only
 // that its boot is over, the storage blocks what it had given to that boot, and only
-// after both the grant went. If m goesOn in the same cell, no later epoch was active before
-// that. One may be there as the target of a live migration, which cannot write: a drain
-// begins one if the cell does not know of the reboot yet. blocks is how many boots have had
-// the disk and are over. Nobody made a Fence.
+// after both its provider let go of the grant. If m goesOn in the same cell, no later epoch
+// was active before that. One may be there as the target of a live migration, which cannot
+// write: a drain begins one if the cell does not know of the reboot yet. blocks is how many
+// boots have had the disk and are over. Nobody made a Fence.
 func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, n int64, goesOn bool, blocks int) error {
 	volume, err := w.wentFirst(ctx, g, m, n, goesOn, "the word of its host that the generation is over, unsettled", func(said *corev1alpha1.ReleaseStatement) bool {
 		return said.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE && said.GetUnsureReason() == corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER && !said.GetSettled()
@@ -580,34 +580,34 @@ func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.
 	return nil
 }
 
-// wentFirst checks that the volume grant of the n-th run of m went, and that is holds for the
-// last that its host said of it; word says so in the report. If m goesOn in the same cell, no
-// later epoch was active before that.
+// wentFirst checks that the provider letGo of the volume grant of the n-th run of m, and that
+// is holds for the last that its host said of it; word says so in the report. If m goesOn in
+// the same cell, no later epoch was active before that.
 // Nobody made a Fence. It returns the grant's volume at its provider.
 func (w *world) wentFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, n int64, goesOn bool, word string, is func(*corev1alpha1.ReleaseStatement) bool) (volume string, err error) {
 	epoch, look := w.nth(m, n), w.in(g.cell, "get volumeattachments,machineinstances -o yaml")
 	grant := copyName(m.Name, epoch) + "." + volumeName
-	var gone, next, active int64
-	if err := w.await(ctx, fmt.Sprintf("the VolumeAttachment %s went with %s", grant, word), func() error {
+	var released, next, active int64
+	if err := w.await(ctx, fmt.Sprintf("the provider let go of the VolumeAttachment %s, with %s", grant, word), func() error {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		volume, gone, next, active = g.volume[grant], g.gone[grant], 0, 0
+		volume, released, next, active = g.volume[grant], g.released[grant], 0, 0
 		for e, at := range g.active[m.Name] {
 			if e > epoch && (active == 0 || at < active) {
 				next, active = e, at
 			}
 		}
 		said := g.said[grant]
-		if gone == 0 || active == 0 && goesOn || !is(said) {
-			return fmt.Errorf("it went at resource version %d, the next epoch was active at %d (0 is not at all), and the host said %v", gone, active, said)
+		if released == 0 || active == 0 && goesOn || !is(said) {
+			return fmt.Errorf("it did at resource version %d, the next epoch was active at %d (0 is not at all), and the host said %v", released, active, said)
 		}
 		return nil
 	}, look); err != nil {
 		return "", err
 	}
-	if goesOn && gone > active {
-		return "", w.unexpected(fmt.Sprintf("the VolumeAttachment %s is gone before the MachineInstance %s is active: otherwise two copies of the Machine could write to its volume", grant, copyName(m.Name, next)),
-			fmt.Errorf("the instance was active at resource version %d, and the grant went at %d", active, gone), 0,
+	if goesOn && released > active {
+		return "", w.unexpected(fmt.Sprintf("the provider let go of the VolumeAttachment %s before the MachineInstance %s is active: otherwise two copies of the Machine could write to its volume", grant, copyName(m.Name, next)),
+			fmt.Errorf("the instance was active at resource version %d, and the provider let go of the grant at %d", active, released), 0,
 			look, "the lifecycle controller of "+g.cell.Name())
 	}
 	if err := w.notCutOff(ctx, g.cell, m); err != nil {

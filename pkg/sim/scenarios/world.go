@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
@@ -518,6 +519,24 @@ func (w *world) cellOf(ctx context.Context, m *computev1alpha1.Machine) (*cell, 
 
 // copyName is the name of the MachineInstance and the Fence of an epoch.
 func copyName(machine string, epoch int64) string { return fmt.Sprintf("%s.e%d", machine, epoch) }
+
+// letGo: the provider of the grant g released it, so its backend holds nothing of it any
+// more. That is what a cell waits for before the next epoch begins. The object itself stays
+// until the cell recorded that.
+func letGo(g client.Object) bool {
+	return !g.GetDeletionTimestamp().IsZero() && !controllerutil.ContainsFinalizer(g, storagev1alpha1.FinalizerVolumeProvider) && !controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerNetworkProvider)
+}
+
+// isReleased is an error unless the grant g at key is gone, or its provider letGo of it.
+func isReleased(ctx context.Context, api client.Client, key client.ObjectKey, g client.Object) error {
+	if err := api.Get(ctx, key, g); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !letGo(g) {
+		return fmt.Errorf("the provider did not let go of %s", line(g))
+	}
+	return nil
+}
 
 func isGone(ctx context.Context, api client.Client, key client.ObjectKey, o client.Object) error {
 	switch err := api.Get(ctx, key, o); {

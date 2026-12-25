@@ -13,6 +13,11 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -152,6 +157,29 @@ func TestSelected(t *testing.T) {
 	} {
 		if got := names(c.o); !strings.HasPrefix(got, c.want) || c.want == "" {
 			t.Errorf("%+v: %s, want %s", c.o, got, c.want)
+		}
+	}
+}
+
+// TestLetGo: a grant is released by its provider only, and then even while the cell still
+// has it on record.
+func TestLetGo(t *testing.T) {
+	now := metav1.Now()
+	const provider = storagev1alpha1.FinalizerVolumeProvider
+	for name, c := range map[string]struct {
+		deleted    *metav1.Time
+		finalizers []string
+		want       bool
+	}{
+		"new":                           {nil, nil, false},
+		"in use":                        {nil, []string{runtimev1alpha1.FinalizerDelegation, provider}, false},
+		"deleted":                       {&now, []string{runtimev1alpha1.FinalizerDelegation, provider}, false},
+		"released, and on record still": {&now, []string{runtimev1alpha1.FinalizerDelegation}, true},
+	} {
+		g := &grants{volume: map[string]string{}, released: map[string]int64{}}
+		g.see(watch.Modified, &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "g", ResourceVersion: "7", DeletionTimestamp: c.deleted, Finalizers: c.finalizers}})
+		if got := g.released["g"] == 7; got != c.want {
+			t.Errorf("%s: released is %t, want %t", name, got, c.want)
 		}
 	}
 }

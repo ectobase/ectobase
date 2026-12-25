@@ -12,15 +12,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -151,18 +146,8 @@ var cellLive = withLoss("cell-live",
 		// It could never write, so its backends need no word of that host. The copies stay
 		// until it is back, and has nothing of them left.
 		if err := w.await(ctx, "the backends let go of what "+target+" was to have on "+from.Name()+", which is lost", func() error {
-			for _, g := range []client.Object{&runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: target + "." + volumeName}},
-				&runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Name: target + "." + interfaceName}}} {
-				if err := c.api.Get(ctx, w.key(g.GetName()), g); apierrors.IsNotFound(err) {
-					continue
-				} else if err != nil {
-					return err
-				}
-				if g.GetDeletionTimestamp().IsZero() || controllerutil.ContainsFinalizer(g, storagev1alpha1.FinalizerVolumeProvider) || controllerutil.ContainsFinalizer(g, runtimev1alpha1.FinalizerNetworkProvider) {
-					return errors.New(line(g))
-				}
-			}
-			return nil
+			return errors.Join(isReleased(ctx, c.api, w.key(target+"."+volumeName), &runtimev1alpha1.VolumeAttachment{}),
+				isReleased(ctx, c.api, w.key(target+"."+interfaceName), &runtimev1alpha1.NetworkAttachment{}))
 		}, look...); err != nil {
 			return err
 		}

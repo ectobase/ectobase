@@ -63,21 +63,13 @@ var vmEnds = scenario("vm-ends",
 		}
 
 		old, next := w.run(m, 1), w.run(m, 2)
-		letGo, err := w.on(ctx, c.api, &runtimev1alpha1.MachineInstanceList{}, c.Name()+" makes the MachineInstance "+next,
+		over, err := w.on(ctx, c.api, &runtimev1alpha1.MachineInstanceList{}, c.Name()+" makes the MachineInstance "+next,
 			func(o client.Object) bool { return o.GetNamespace() == w.ns && o.GetName() == next },
 			func(client.Object) error {
-				// The old instance may still be there, but only to be deleted:
-				// nobody makes a grant for one of those.
-				inst := w.instance(old)
-				left := get(ctx, c.api, inst)
-				if left == nil && inst.DeletionTimestamp.IsZero() {
-					left = errors.New(line(inst) + ", and nobody deletes it")
-				} else {
-					left = client.IgnoreNotFound(left)
-				}
-				if err := errors.Join(left,
-					isGone(ctx, c.api, w.key(old+"."+volumeName), &runtimev1alpha1.VolumeAttachment{}),
-					isGone(ctx, c.api, w.key(old+"."+interfaceName), &runtimev1alpha1.NetworkAttachment{})); err != nil {
+				if err := errors.Join(
+					isGone(ctx, c.api, w.key(old), &runtimev1alpha1.MachineInstance{}),
+					isReleased(ctx, c.api, w.key(old+"."+volumeName), &runtimev1alpha1.VolumeAttachment{}),
+					isReleased(ctx, c.api, w.key(old+"."+interfaceName), &runtimev1alpha1.NetworkAttachment{})); err != nil {
 					return w.unexpected("when "+next+" begins, the host has let go of all that "+old+" had", err, 0, "the lifecycle controller of "+c.Name())
 				}
 				return nil
@@ -88,7 +80,7 @@ var vmEnds = scenario("vm-ends",
 		if err := h.EndMachine(ctx, m.UID); err != nil {
 			return err
 		}
-		if err := errors.Join(letGo(), w.runsAt(ctx, m, 2)); err != nil {
+		if err := errors.Join(over(), w.runsAt(ctx, m, 2)); err != nil {
 			return fmt.Errorf("after the end of the VM on %s:\n%w", h.Name(), err)
 		}
 		if err := w.holds(ctx, m, "disk", 2); err != nil {
