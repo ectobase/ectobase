@@ -37,7 +37,7 @@ func (o *VolumeAttachment) ValidateUpdate(_ context.Context, old kruntime.Object
 		errs = append(errs, field.Forbidden(spec.Child("storageProviderRef"), "is set once and never changes"))
 	}
 	errs = append(errs, validateInstanceImmutable(o.Spec.InstanceName, prev.Spec.InstanceName, o.Spec.InstanceUID, prev.Spec.InstanceUID)...)
-	errs = append(errs, validateGrantDelegationUpdate(o.Spec.Delegation, prev.Spec.Delegation, o.Spec.AssignmentRef, prev.Spec.AssignmentRef)...)
+	errs = append(errs, validateGrantDelegationUpdate(o.Spec.Delegation, prev.Spec.Delegation, o.Spec.AssignmentRef, prev.Spec.AssignmentRef, o.Spec.Mode, prev.Spec.Mode)...)
 	errs = append(errs, validateHostUIDFrozen(o.Annotations, prev.Annotations, o.Labels, prev.Labels)...)
 	return append(errs, apimachineryvalidation.ValidateImmutableField(o.Spec.VolumeRef, prev.Spec.VolumeRef, spec.Child("volumeRef"))...)
 }

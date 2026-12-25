@@ -44,6 +44,12 @@ func (p *Plugin) assignment(ctx context.Context, old, cur *runtimeapi.MachineIns
 	if now == nil || apiequality.Semantic.DeepEqual(was, now) {
 		return nil
 	}
+	if was != nil && was.Migration != nil && now.Migration == nil {
+		over, err := p.migrated(ctx, was, cur)
+		if err != nil || over {
+			return err
+		}
+	}
 	if was == nil || now.Epoch != was.Epoch {
 		if err := p.advance(ctx, was, cur); err != nil {
 			return err
@@ -55,6 +61,50 @@ func (p *Plugin) assignment(ctx context.Context, old, cur *runtimeapi.MachineIns
 		}
 	}
 	return p.subjects(ctx, was, cur)
+}
+
+// migrated judges the end of the live migration that was has. Only the source's host
+// knows where the guest is, once it may have been told to send it. So the epoch becomes
+// the target's (over) on its word that the guest left, and on record goes what it said of
+// the guest's writes, by which the target may resume it. The migration is given up on its
+// word that the guest stayed. The end of the source's epoch, or of the whole
+// assignment, ends it too: nothing goes on then from what either of them had.
+func (p *Plugin) migrated(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) (over bool, err error) {
+	now, m := cur.Status.Execution, was.Migration
+	over = now.Epoch != was.Epoch
+	if !over && (m.HandedOff == "" || now.Release != nil || now.FenceReason != "" || active(cur) != nil) {
+		return false, nil
+	}
+	name := executionName(cur, was.Epoch)
+	inst, err := read(ctx, p.o.Instance, "instance", cur.Namespace, name)
+	if err != nil {
+		return over, err
+	}
+	var said *runtimeapi.InstanceMigrationStatus
+	if p.isExecutionOf(inst, cur) {
+		said = inst.Status.Migration
+	}
+	switch {
+	case said == nil || said.AttemptID != m.AttemptID || said.TargetEndpoint != m.HandedOff:
+		return over, fmt.Errorf("the host of %s has not said what became of the live migration to epoch %d", name, was.LastEpoch)
+	case over && said.Phase != runtimeapi.InstanceMigrationSucceeded:
+		return over, fmt.Errorf("the host of %s does not say that the guest left for epoch %d (%s)", name, was.LastEpoch, said.Phase)
+	case over && durable(now) != said.DurableWrites:
+		return over, fmt.Errorf("the host of %s says durableWrites=%t of the guest that left, and the record's previous another", name, said.DurableWrites)
+	case !over && !stayed(said):
+		return over, fmt.Errorf("the host of %s does not say for good that the guest stayed (%s)", name, said.Phase)
+	}
+	return over, nil
+}
+
+// durable: e has on record that every write of the guest that came to it is at the storage.
+func durable(e *runtimeapi.InstanceExecution) bool {
+	return e.Previous != nil && e.Previous.DurableWrites
+}
+
+// stayed: the guest was not sent, and never will be (lifecycle.NeverHandedOver).
+func stayed(r *runtimeapi.InstanceMigrationStatus) bool {
+	return r.Durable && (r.Phase == runtimeapi.InstanceMigrationCancelled || r.Phase == runtimeapi.InstanceMigrationFailed && !r.TransferStarted)
 }
 
 // executionGone: the copy, and with it the record, stays while its execution
@@ -79,7 +129,7 @@ func (p *Plugin) executionGone(ctx context.Context, asg *runtimeapi.MachineInsta
 
 // isExecutionOf: inst is an execution of asg's delegation.
 func (p *Plugin) isExecutionOf(inst, asg *runtimeapi.MachineInstance) bool {
-	return inst != nil && inst.Spec.Role == runtimeapi.RoleExecution && inst.Spec.AssignmentRef != nil &&
+	return inst != nil && inst.Spec.AssignmentRef != nil &&
 		string(inst.Spec.AssignmentRef.UID) == asg.Labels[runtimeapi.LabelCentralUID]
 }
 

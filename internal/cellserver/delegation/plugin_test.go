@@ -543,10 +543,10 @@ func TestReservedExecution(t *testing.T) {
 	}{
 		"the next epoch":             {func(*world, *runtimeapi.MachineInstance) {}, ""},
 		"without any grant":          {func(w *world, _ *runtimeapi.MachineInstance) { w.volumes, w.networks = nil, nil }, ""},
-		"the current epoch":          {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(2) }, "not the one after the current"},
-		"an epoch that is over":      {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(3) }, "not the one after the current"},
-		"the epoch after the next":   {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(0) }, "not the one after the current"},
-		"before the first execution": {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = nil }, "not the one after the current"},
+		"the current epoch":          {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(2) }, "not the next one of the assignment"},
+		"an epoch that is over":      {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(3) }, "not the next one of the assignment"},
+		"the epoch after the next":   {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = at(0) }, "not the next one of the assignment"},
+		"before the first execution": {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = nil }, "not the next one of the assignment"},
 		"past the range":             {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Spec.Delegation.UpToEpoch = 6 }, "not in the range"},
 		"the current one is frozen":  {func(w *world, _ *runtimeapi.MachineInstance) { w.instances["web.e5"].Status.Execution = frozen(1) }, "is frozen"},
 		"the current one is released": {func(w *world, _ *runtimeapi.MachineInstance) {

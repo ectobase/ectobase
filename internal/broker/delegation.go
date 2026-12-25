@@ -47,9 +47,7 @@ func isAssignment(inst *runtimev1alpha1.MachineInstance) bool {
 func assignmentOf(obj client.Object) *runtimev1alpha1.AssignmentReference {
 	switch o := obj.(type) {
 	case *runtimev1alpha1.MachineInstance:
-		if o.Spec.Role == runtimev1alpha1.RoleExecution && o.Spec.AssignmentRef != nil {
-			return o.Spec.AssignmentRef
-		}
+		return o.Spec.AssignmentRef
 	case *runtimev1alpha1.NetworkAttachment:
 		if ref := o.Spec.AssignmentRef; ref != nil {
 			return &runtimev1alpha1.AssignmentReference{Name: ref.Name, UID: ref.UID}

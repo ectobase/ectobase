@@ -35,7 +35,7 @@ const managerName = "the cell controller manager"
 func cellsOwn(obj runtime.Object) bool {
 	switch o := obj.(type) {
 	case *runtimeapi.MachineInstance:
-		return o.Spec.Role == runtimeapi.RoleExecution
+		return o.Spec.AssignmentRef != nil
 	case *runtimeapi.NetworkAttachment:
 		return o.Spec.AssignmentRef != nil
 	case *runtimeapi.VolumeAttachment:
@@ -103,27 +103,35 @@ func onlyFinalizer(old, cur metav1.Object, finalizer string, want metav1.Object)
 
 // managerExecution: an execution follows its assignment in what a running
 // instance may change: whether it runs, and which disks and interfaces it
-// has. One that held a place loses its reservation. Never its binding.
+// has. One that held a place loses its reservation. A live migration's source is told
+// where to go, and its target becomes an execution. Never its binding.
 func managerExecution(old, cur *runtimeapi.MachineInstance) error {
 	want := old.DeepCopy()
 	want.Spec.Power, want.Spec.Interfaces, want.Spec.Volumes = cur.Spec.Power, cur.Spec.Interfaces, cur.Spec.Volumes
+	want.Spec.Role, want.Spec.Migration = cur.Spec.Role, cur.Spec.Migration
 	if cur.Spec.Reservation == nil {
 		want.Spec.Reservation = nil
 	}
-	if err := same(want, cur, managerName+" changes only an execution's power, interfaces and volumes, and removes its reservation"); err != nil {
+	if err := same(want, cur, managerName+" changes only an execution's power, interfaces, volumes, role and migration, and removes its reservation"); err != nil {
 		return err
 	}
-	return ownership(managerName, old, cur, fieldPaths("spec", []string{"power", "interfaces", "volumes", "reservation"}))
+	return ownership(managerName, old, cur, fieldPaths("spec", []string{"power", "interfaces", "volumes", "reservation", "role", "migration"}))
 }
 
 // managerGrant: on a grant of an execution, its hostBinding, and the end of an
-// authorization of another binding or of a host that let go; and the finalizer that says
-// whether its subject was released. want is old with what of the status may
-// change taken from cur.
+// authorization of another binding or of a host that let go; the finalizer that says
+// whether its subject was released; and the mode, once a live migration arrived. want
+// is old with what of the status may change taken from cur.
 func managerGrant(a admission.Attributes, old, cur metav1.Object, want metav1.Object) error {
 	if a.GetSubresource() != "status" {
 		if added, ok := fieldallow.OnlyFinalizer(old.GetFinalizers(), cur.GetFinalizers(), runtimeapi.FinalizerDelegation); ok && added {
 			return fmt.Errorf("a grant is created with the finalizer %s: it is never set again", runtimeapi.FinalizerDelegation)
+		}
+		if mode := promoted(old, cur); mode != nil {
+			if err := same(mode, cur.(runtime.Object), managerName+" changes nothing else of a grant with its mode"); err != nil {
+				return err
+			}
+			return ownership(managerName, old, cur, []fieldpath.Path{fieldallow.Path("spec", "mode")})
 		}
 		return onlyFinalizer(old, cur, runtimeapi.FinalizerDelegation, want)
 	}
@@ -131,6 +139,25 @@ func managerGrant(a admission.Attributes, old, cur metav1.Object, want metav1.Ob
 		return err
 	}
 	return ownership(managerName, old, cur, fieldPaths("status", []string{"hostBinding", "authorization"}))
+}
+
+// promoted is old with cur's mode, nil if that is the same.
+func promoted(old, cur metav1.Object) runtime.Object {
+	switch o := old.(type) {
+	case *runtimeapi.NetworkAttachment:
+		if n, ok := cur.(*runtimeapi.NetworkAttachment); ok && n.Spec.Mode != o.Spec.Mode {
+			o = o.DeepCopy()
+			o.Spec.Mode = n.Spec.Mode
+			return o
+		}
+	case *runtimeapi.VolumeAttachment:
+		if n, ok := cur.(*runtimeapi.VolumeAttachment); ok && n.Spec.Mode != o.Spec.Mode {
+			o = o.DeepCopy()
+			o.Spec.Mode = n.Spec.Mode
+			return o
+		}
+	}
+	return nil
 }
 
 // managerVolumeStatus is old with cur's hostBinding, and without an
@@ -170,7 +197,7 @@ func managerFence(a admission.Attributes, old, cur *runtimeapi.Fence) error {
 // managerInstance is the main resource of an instance copy: the forced
 // release for each of them, and of an execution what follows its assignment.
 func (p *Plugin) managerInstance(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
-	if old.Spec.Role == runtimeapi.RoleExecution && apiequality.Semantic.DeepEqual(old.Finalizers, cur.Finalizers) {
+	if old.Spec.AssignmentRef != nil && apiequality.Semantic.DeepEqual(old.Finalizers, cur.Finalizers) {
 		return managerExecution(old, cur)
 	}
 	var host runtimeapi.HostReference

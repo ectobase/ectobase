@@ -129,6 +129,11 @@ func (in ExecutionEnd) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ExecutionMigrationStatus) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ExecutionMigrationStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ExecutionRelease) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.ExecutionRelease"
 }

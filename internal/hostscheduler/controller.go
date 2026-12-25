@@ -426,7 +426,7 @@ func (r *Reconciler) setInterfacesReserved(ctx context.Context, inst *runtimev1a
 func (r *Reconciler) place(ctx context.Context, inst *runtimev1alpha1.MachineInstance, host string, nets map[string]*runtimev1alpha1.NetworkAttachment, held types.UID) (bool, error) {
 	// The authority is read before the instance: a copy the broker deleted
 	// before it renewed the authority reads as deleted below.
-	execution := inst.Spec.Role == runtimev1alpha1.RoleExecution
+	execution := inst.Spec.AssignmentRef != nil
 	if !execution {
 		if err := r.checkAuthority(ctx); err != nil {
 			return true, err

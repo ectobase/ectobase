@@ -22,15 +22,16 @@ import (
 // never sees the assignment and learns of no revocation: what stops a machine
 // that runs is its epoch's Fence, at the backends.
 
-// isExecution reports whether inst is one.
+// isExecution reports whether inst is one, or the target of a live migration inside
+// the cell, which becomes one.
 func isExecution(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst.Spec.Role == runtimev1alpha1.RoleExecution
+	return inst.Spec.AssignmentRef != nil
 }
 
 // holdsActive reports whether inst is its Machine's one holder on a host: an
 // Active instance or an execution, not a migration's target.
 func holdsActive(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst.Spec.Role == runtimev1alpha1.RoleActive || isExecution(inst)
+	return inst.Spec.Role == runtimev1alpha1.RoleActive || inst.Spec.Role == runtimev1alpha1.RoleExecution
 }
 
 // authorizedNow is authorizedOn for a grant copy of an execution: the

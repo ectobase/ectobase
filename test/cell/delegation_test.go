@@ -76,7 +76,7 @@ func deliverCopies(ctx context.Context, c *testenv.Cell, change ...func(*runtime
 	d.eth0 = &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: d.ns, Name: "web.e5.eth0", OwnerReferences: controllerRef(d.asg),
 		Labels: d.labels(5, runtimev1alpha1.LabelCentralUID, "c-eth0", runtimev1alpha1.LabelProvider, evpn)},
 		Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "tenant", InstanceName: "web.e5", InstanceUID: types.UID(d.central), Interface: "eth0",
-			CellRef: cellRef, Epoch: 5, Mode: runtimev1alpha1.GrantModeActive, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: evpn, UID: "plugin-uid"},
+			CellRef: cellRef, Epoch: 5, Mode: runtimev1alpha1.GrantModeActive, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: evpn, UID: "plugin-uid"}, LiveMigration: true,
 			Delegation: &runtimev1alpha1.EpochDelegation{UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs}}}
 	Expect(d.broker.Create(ctx, d.eth0)).To(Succeed())
 	return d

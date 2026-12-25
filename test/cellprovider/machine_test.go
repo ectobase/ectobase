@@ -252,14 +252,62 @@ func (m *machine) record(k int64) *runtimev1alpha1.InstanceExecution {
 func (m *machine) run(k int64) *execution {
 	GinkgoHelper()
 	writeStatus(m.s, m.s.manager, m.asg, func(a *runtimev1alpha1.MachineInstance) { a.Status.Execution = m.record(k) })
+	e := m.instance(k, func(*runtimev1alpha1.MachineInstanceSpec) {})
+	e.grants(runtimev1alpha1.GrantModeActive)
+	return e
+}
+
+// receive has m's cell begin a live migration from the current epoch to k, on h: the
+// target holds its place first, then the record names it, and then it has its grants.
+func (m *machine) receive(k int64, h *runtimev1alpha1.Host) *execution {
+	GinkgoHelper()
+	e := m.instance(k, func(s *runtimev1alpha1.MachineInstanceSpec) {
+		s.Role, s.MigrationGroup, s.Migration = runtimev1alpha1.RoleMigrationTarget, "g1", &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: "a1"}
+		s.Reservation = &runtimev1alpha1.InstanceReservation{
+			Volumes:    []runtimev1alpha1.ReservedVolume{{Name: "disk", StorageProviderRef: &runtimev1alpha1.StorageProviderReference{Name: m.b.pool, UID: poolUID}}},
+			Interfaces: []runtimev1alpha1.ReservedInterface{{Name: "eth0", PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: m.b.plugin, UID: testenv.PluginUID}}}}
+	})
+	e.put(h)
+	writeStatus(m.s, m.s.manager, m.asg, func(a *runtimev1alpha1.MachineInstance) {
+		a.Status.Execution.LastEpoch = machGen + k
+		a.Status.Execution.Migration = &runtimev1alpha1.ExecutionMigrationStatus{AttemptID: "a1", StartedAt: metav1.Now().Rfc3339Copy()}
+	})
+	e.changes(func(s *runtimev1alpha1.MachineInstanceSpec) { s.Reservation = nil })
+	e.grants(runtimev1alpha1.GrantModeMigrationTarget)
+	e.bind(h)
+	return e
+}
+
+// changes has the cell change e's instance.
+func (e *execution) changes(change func(*runtimev1alpha1.MachineInstanceSpec)) {
+	GinkgoHelper()
+	Eventually(func() error {
+		if err := e.s.admin.Get(ctx, client.ObjectKeyFromObject(e.inst), e.inst); err != nil {
+			return err
+		}
+		change(&e.inst.Spec)
+		return e.s.manager.Update(ctx, e.inst)
+	}).Should(Succeed())
+}
+
+// instance makes the execution of epoch k, as change has it.
+func (m *machine) instance(k int64, change func(*runtimev1alpha1.MachineInstanceSpec)) *execution {
+	GinkgoHelper()
 	name := fmt.Sprintf("web.e%d", machGen+k)
 	e := &execution{machine: m, k: k}
 	e.inst = &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: m.ns, Name: name, Labels: m.labels(machGen + k), OwnerReferences: ownedBy(m.asg)}, Spec: *m.asg.Spec.DeepCopy()}
 	e.inst.Spec.Epoch, e.inst.Spec.Role, e.inst.Spec.Delegation = machGen+k, runtimev1alpha1.RoleExecution, nil
 	e.inst.Spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: "web.e5", UID: types.UID(m.assignment)}
 	e.inst.Spec.Interfaces[0].AttachmentName, e.inst.Spec.Volumes[0].AttachmentName = name+".eth0", name+".disk"
+	change(&e.inst.Spec)
 	Expect(m.s.manager.Create(ctx, e.inst)).To(Succeed())
+	return e
+}
 
+// grants makes those of e, in mode.
+func (e *execution) grants(mode runtimev1alpha1.GrantMode) {
+	GinkgoHelper()
+	m, k, name := e.machine, e.k, e.inst.Name
 	ref := func(grant string) *runtimev1alpha1.GrantAssignmentReference {
 		return &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: types.UID(m.assignment), GrantUID: types.UID(grant)}
 	}
@@ -267,13 +315,14 @@ func (m *machine) run(k int64) *execution {
 		Labels:     m.labels(machGen+k, storagev1alpha1.LabelVolumeUID, m.volume, storagev1alpha1.LabelVolumePool, m.b.pool),
 		Finalizers: []string{storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerDelegation}}, Spec: *m.disk.Spec.DeepCopy()}
 	e.disk.Spec.InstanceName, e.disk.Spec.InstanceUID, e.disk.Spec.Epoch, e.disk.Spec.Delegation, e.disk.Spec.AssignmentRef = name, e.inst.UID, diskGen+k, nil, ref(m.ids.disk)
+	e.disk.Spec.Mode = mode
 	Expect(m.s.manager.Create(ctx, e.disk)).To(Succeed())
 	e.eth0 = &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: m.ns, Name: name + ".eth0", OwnerReferences: ownedBy(e.inst),
 		Labels:     m.labels(machGen+k, runtimev1alpha1.LabelProvider, m.b.plugin),
 		Finalizers: []string{runtimev1alpha1.FinalizerNetworkProvider, runtimev1alpha1.FinalizerDelegation}}, Spec: *m.eth0.Spec.DeepCopy()}
 	e.eth0.Spec.InstanceName, e.eth0.Spec.InstanceUID, e.eth0.Spec.Epoch, e.eth0.Spec.Delegation, e.eth0.Spec.AssignmentRef = name, e.inst.UID, machGen+k, nil, ref(m.nic)
+	e.eth0.Spec.Mode = mode
 	Expect(m.s.manager.Create(ctx, e.eth0)).To(Succeed())
-	return e
 }
 
 // attachment is the backend's id of the execution's grant made from base.
@@ -433,7 +482,9 @@ func (e *execution) released() {
 // scheduler labels it and puts the computelet's finalizer on it in one write.
 func (e *execution) bindVolume(h *runtimev1alpha1.Host) {
 	GinkgoHelper()
-	e.place(h)
+	if e.host == nil {
+		e.place(h)
+	}
 	Eventually(func() error {
 		if err := e.s.admin.Get(ctx, client.ObjectKeyFromObject(e.disk), e.disk); err != nil {
 			return err
@@ -463,6 +514,12 @@ func (e *execution) binding(h *runtimev1alpha1.Host) *runtimev1alpha1.HostBindin
 func (e *execution) place(h *runtimev1alpha1.Host) {
 	GinkgoHelper()
 	e.ready()
+	e.put(h)
+}
+
+// put is place, also for one that has no grants yet.
+func (e *execution) put(h *runtimev1alpha1.Host) {
+	GinkgoHelper()
 	e.host = h
 	Expect(testenv.Reserve(ctx, e.s.admin, e.inst, h.Name)).To(Succeed())
 	Expect(e.s.scheduler.Apply(ctx, runtimeac.MachineInstance(e.inst.Name, e.ns).WithUID(e.inst.UID).WithResourceVersion(e.inst.ResourceVersion).

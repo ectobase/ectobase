@@ -109,6 +109,9 @@ func NetworkAttachmentReplica(na *runtimev1alpha1.NetworkAttachment, instanceUID
 	st := runtimeac.NetworkAttachmentStatus().
 		WithPhase(na.Status.Phase).
 		WithContext(na.Status.Context...)
+	if na.Status.LiveMigration {
+		st.WithLiveMigration(true)
+	}
 	if b := na.Status.CommittedBinding; b != nil {
 		st.WithCommittedBinding(runtimeac.NetworkBinding().WithData(b.Data...).WithEpoch(b.Epoch))
 	}
@@ -142,6 +145,13 @@ func VolumeAttachmentReplica(va *runtimev1alpha1.VolumeAttachment, instanceUID t
 	st := runtimeac.VolumeAttachmentStatus().
 		WithPhase(va.Status.Phase).
 		WithContext(va.Status.Context...)
+	// A cell that moves its Machine itself goes by them.
+	if va.Status.LiveMigration {
+		st.WithLiveMigration(true)
+	}
+	if why := va.Status.LiveMigrationRefusal; why != "" {
+		st.WithLiveMigrationRefusal(why)
+	}
 	if c := readyCondition(va.Status.Conditions); c != nil {
 		st.WithConditions(c)
 	}

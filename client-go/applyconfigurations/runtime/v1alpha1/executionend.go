@@ -20,6 +20,9 @@ type ExecutionEndApplyConfiguration struct {
 	EndedAt *v1.Time `json:"endedAt,omitempty"`
 	// AdvancedAt is when the epoch after it began.
 	AdvancedAt *v1.Time `json:"advancedAt,omitempty"`
+	// DurableWrites is, after a live migration, what the source's host said of the
+	// guest's writes: every one that the guest was told is done is at the storage.
+	DurableWrites *bool `json:"durableWrites,omitempty"`
 }
 
 // ExecutionEndApplyConfiguration constructs a declarative configuration of the ExecutionEnd type for use with
@@ -49,5 +52,13 @@ func (b *ExecutionEndApplyConfiguration) WithEndedAt(value v1.Time) *ExecutionEn
 // If called multiple times, the AdvancedAt field is set to the value of the last call.
 func (b *ExecutionEndApplyConfiguration) WithAdvancedAt(value v1.Time) *ExecutionEndApplyConfiguration {
 	b.AdvancedAt = &value
+	return b
+}
+
+// WithDurableWrites sets the DurableWrites field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the DurableWrites field is set to the value of the last call.
+func (b *ExecutionEndApplyConfiguration) WithDurableWrites(value bool) *ExecutionEndApplyConfiguration {
+	b.DurableWrites = &value
 	return b
 }

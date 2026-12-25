@@ -264,7 +264,7 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 	}
 	// A target whose mode turned Active is promoted once its ACTIVE Commit
 	// conflicts (see PromoteOnConflict).
-	if !r.inCell && PromoteOnConflict(na, err) {
+	if PromoteOnConflict(na, err) {
 		err = r.promote(ctx, na, req, err, &facts)
 		if errors.Is(err, errPromoteStale) {
 			return ctrl.Result{RequeueAfter: r.resync}, nil
@@ -468,12 +468,14 @@ func (r *grantReconciler) promote(ctx context.Context, na *runtimev1alpha1.Netwo
 // the plan): no finalizer but the library's holds it (the broker's stays
 // until the pool copy is gone, which the computelet keeps until it detached
 // the interface), or a Complete Fence covers it (its backend fenced it
-// already). Meanwhile it is looked at again after the resync interval.
+// already), or it is a live migration's target in a cell: that deletes the grant of one
+// while a host still has it only if that host is lost, and a target never got the
+// interface. Meanwhile it is looked at again after the resync interval.
 func (r *grantReconciler) finish(ctx context.Context, na *runtimev1alpha1.NetworkAttachment) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(na, runtimev1alpha1.FinalizerNetworkProvider) {
 		return ctrl.Result{}, nil
 	}
-	if foreignFinalizers(na) {
+	if foreignFinalizers(na) && (!r.inCell || !neverPromoted(na)) {
 		covered, err := r.fenced(ctx, na, true)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -545,6 +547,12 @@ func (r *grantReconciler) release(ctx context.Context, na *runtimev1alpha1.Netwo
 		}
 	}
 	return ctrl.Result{}, setFinalizer(ctx, r.Client, r.reader, na, false)
+}
+
+// neverPromoted reports whether na is a live migration's target that never got its
+// interface.
+func neverPromoted(na *runtimev1alpha1.NetworkAttachment) bool {
+	return na.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget && na.Status.PromotedEpoch == 0
 }
 
 // foreignFinalizers reports whether a finalizer other than the library's

@@ -20,9 +20,11 @@ import (
 
 var instanceRoles = []Role{RoleActive, RoleMigrationTarget, RoleAssignment, RoleExecution}
 
-// delegatedRole reports whether an instance of role r belongs to a delegated
-// Machine.
-func delegatedRole(r Role) bool { return r == RoleAssignment || r == RoleExecution }
+// delegatedInstance reports whether inst belongs to a delegated Machine. Of a live
+// migration's targets only the cell's own names an assignment.
+func delegatedInstance(inst *MachineInstance) bool {
+	return inst.Spec.Role == RoleAssignment || inst.Spec.Role == RoleExecution || inst.Spec.AssignmentRef != nil
+}
 
 // forbidden collects a Forbidden error for each field that is set.
 type forbidden struct {
@@ -40,11 +42,16 @@ func (f *forbidden) when(set bool, p *field.Path) {
 // forbids. The role is explicit: no field stands in for it.
 //   - Assignment: a range, and never a host;
 //   - Execution: an assignment and a cell; it delegates nothing;
+//   - MigrationTarget with an assignment: as an Execution, which it becomes;
 //   - any other (an empty one counts as Active): none of it.
 func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 	spec, status := field.NewPath("spec"), field.NewPath("status")
 	hostLabel := field.NewPath("metadata", "labels").Key(LabelHost)
-	switch inst.Spec.Role {
+	role := inst.Spec.Role
+	if role == RoleMigrationTarget && inst.Spec.AssignmentRef != nil {
+		role = RoleExecution
+	}
+	switch role {
 	case "", RoleActive, RoleMigrationTarget:
 		f := forbidden{why: "only on role " + string(RoleAssignment)}
 		f.when(inst.Spec.Delegation != nil, spec.Child("delegation"))
@@ -60,7 +67,6 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.when(inst.Labels[LabelHost] != "", hostLabel)
 		f.when(inst.Spec.TargetHostRef != nil, spec.Child("targetHostRef"))
 		f.when(inst.Spec.Reservation != nil, spec.Child("reservation"))
-		f.why = "a delegated Machine never migrates live"
 		f.when(inst.Spec.Migration != nil, spec.Child("migration"))
 		f.when(inst.Spec.MigrationGroup != "", spec.Child("migrationGroup"))
 		f.why = "only on role " + string(RoleExecution)
@@ -78,9 +84,7 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.when(inst.Spec.Delegation != nil, spec.Child("delegation"))
 		f.when(inst.Status.Delegation != nil, status.Child("delegation"))
 		f.when(inst.Status.Execution != nil, status.Child("execution"))
-		f.why = "a delegated Machine never migrates live"
-		f.when(inst.Spec.Migration != nil, spec.Child("migration"))
-		f.when(inst.Spec.MigrationGroup != "", spec.Child("migrationGroup"))
+		f.why = "the cell's host scheduler picks the host"
 		f.when(inst.Spec.TargetHostRef != nil, spec.Child("targetHostRef"))
 		f.why = "an execution stays in its assignment's cell"
 		f.when(inst.Spec.CellSelector != nil, spec.Child("cellSelector"))
@@ -88,6 +92,9 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.when(len(inst.Spec.AvoidCells) > 0, spec.Child("avoidCells"))
 		if inst.Spec.CellRef == nil {
 			f.errs = append(f.errs, field.Required(spec.Child("cellRef"), "the assignment's cell"))
+		}
+		if inst.Spec.Role == RoleMigrationTarget && receiveAttempt(inst) == "" {
+			f.errs = append(f.errs, field.Required(spec.Child("migration", "receiveAttemptID"), "the attempt it receives"))
 		}
 		return append(f.errs, validateAssignmentRef(inst.Spec.AssignmentRef, spec.Child("assignmentRef"))...)
 	}
@@ -105,19 +112,21 @@ func validateInstanceName(inst *MachineInstance) field.ErrorList {
 
 // validateInstanceRoleUpdate: what makes an instance an assignment or an
 // execution never changes, and its delegation and its execution only move
-// forward.
+// forward. A live migration's target of the cell becomes an execution, once.
 func validateInstanceRoleUpdate(cur, old *MachineInstance) field.ErrorList {
 	spec, status := field.NewPath("spec"), field.NewPath("status")
-	if cur.Spec.Role != old.Spec.Role && (delegatedRole(cur.Spec.Role) || delegatedRole(old.Spec.Role)) {
+	reached := old.Spec.Role == RoleMigrationTarget && old.Spec.AssignmentRef != nil && old.Spec.Reservation == nil && cur.Spec.Role == RoleExecution
+	if cur.Spec.Role != old.Spec.Role && !reached && (delegatedInstance(cur) || delegatedInstance(old)) {
 		return field.ErrorList{field.Forbidden(spec.Child("role"), fmt.Sprintf("is %q for good: no instance becomes or ceases to be an assignment or an execution", old.Spec.Role))}
 	}
-	if !delegatedRole(cur.Spec.Role) {
+	if !delegatedInstance(cur) && !delegatedInstance(old) {
 		return nil
 	}
 	errs := apimachineryvalidation.ValidateImmutableField(cur.Spec.Epoch, old.Spec.Epoch, spec.Child("epoch"))
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.MachineRef, old.Spec.MachineRef, spec.Child("machineRef"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.Delegation, old.Spec.Delegation, spec.Child("delegation"))...)
 	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.AssignmentRef, old.Spec.AssignmentRef, spec.Child("assignmentRef"))...)
+	errs = append(errs, apimachineryvalidation.ValidateImmutableField(cur.Spec.MigrationGroup, old.Spec.MigrationGroup, spec.Child("migrationGroup"))...)
 	errs = append(errs, validateDelegationStatusUpdate(cur, old, status.Child("delegation"))...)
 
 	return append(errs, validateExecutionRecordUpdate(cur, old, status.Child("execution"))...)
@@ -251,12 +260,33 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 		f.when(e.Release != nil, p.Child("release"))
 		f.when(e.Previous != nil, p.Child("previous"))
 		f.when(e.Subjects != nil, p.Child("subjects"))
+		f.when(e.LastEpoch != 0, p.Child("lastEpoch"))
+		f.when(e.Migration != nil, p.Child("migration"))
 		return f.errs
+	}
+	if e.LastEpoch != 0 && (e.LastEpoch <= e.Epoch || e.LastEpoch > inst.Spec.Delegation.UpToEpoch) {
+		errs = append(errs, field.Invalid(p.Child("lastEpoch"), e.LastEpoch,
+			fmt.Sprintf("must be an epoch of the delegated range above the current one, %d to %d", e.Epoch+1, inst.Spec.Delegation.UpToEpoch)))
+	}
+	if m := e.Migration; m != nil {
+		mp := p.Child("migration")
+		if e.LastEpoch == 0 {
+			errs = append(errs, field.Required(p.Child("lastEpoch"), "the epoch the migration goes to"))
+		}
+		if m.AttemptID == "" {
+			errs = append(errs, field.Required(mp.Child("attemptID"), ""))
+		}
+		if m.StartedAt.IsZero() {
+			errs = append(errs, field.Required(mp.Child("startedAt"), ""))
+		}
+		if e.Release != nil || e.FenceReason != "" {
+			errs = append(errs, field.Forbidden(mp, "ends with the epoch (release, fenceReason)"))
+		}
 	}
 	if r := e.Release; r != nil {
 		rp := p.Child("release")
 		errs = append(errs, validateExecutionEnd(r.Reason, releaseReasons, map[string]metav1.Time{"since": r.Since}, rp)...)
-		if e.Epoch == inst.Spec.Delegation.UpToEpoch {
+		if e.Used() == inst.Spec.Delegation.UpToEpoch {
 			errs = append(errs, field.Forbidden(rp, "the last epoch of the range has no successor: only central ends it"))
 		}
 	}
@@ -271,7 +301,7 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	case e.FenceReason == "":
 	case !slices.Contains(cellFenceReasons, e.FenceReason):
 		errs = append(errs, field.NotSupported(why, e.FenceReason, cellFenceReasons))
-	case e.Epoch == inst.Spec.Delegation.UpToEpoch:
+	case e.Used() == inst.Spec.Delegation.UpToEpoch:
 		errs = append(errs, field.Forbidden(why, "the last epoch of the range has no successor: only central ends it"))
 	case e.FenceReason == FenceReasonHostLost && e.HostRef == nil:
 		errs = append(errs, field.Required(p.Child("hostRef"), "the lost host"))
@@ -284,6 +314,9 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	}
 	return errs
 }
+
+// Used is the last epoch that the cell used: the next one is above it.
+func (e *InstanceExecution) Used() int64 { return max(e.Epoch, e.LastEpoch) }
 
 // releaseReasons are those for which a cell ends an epoch by its own host.
 var releaseReasons = []ExecutionEndReason{ExecutionMigration, ExecutionTerminated, ExecutionBindingChanged}
@@ -305,8 +338,12 @@ func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, 
 // alone. On its copy
 //   - the first execution, a later one and an added subject need an Active
 //     delegation, and an assignment that is not being deleted;
-//   - the epoch rises by exactly 1, from a released or a frozen epoch, and
-//     starts as neither;
+//   - the epoch rises to the next unused one, from a released or a frozen epoch, and
+//     starts as neither; or, at the switchover of a live migration whose endpoint was
+//     handed off, to the epoch that goes to, with the same subjects;
+//   - a live migration takes the next unused epoch, which stays used. Its start and
+//     its endpoint are set once, it is never resumed once it is given up, and
+//     no subject comes, changes or goes meanwhile;
 //   - an epoch that is released or frozen stays so and gets no subject, and
 //     keeps its reason and its host. A released one may still be frozen, as its
 //     host may be lost before it let go; that write, or the order to end the
@@ -314,7 +351,7 @@ func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, 
 //     frozen one is not released.
 //
 // That nothing is left of a released epoch, that the host is the execution's own,
-// and that the Fence of a frozen one is Complete and of its record, is the cell's
+// that a migration ends as its source says, and that the Fence of a frozen one is Complete and of its record, is the cell's
 // admission's to check.
 //
 // Central's is a report of it, which may miss steps but not go back.
@@ -343,10 +380,19 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 	added, changed := subjectChanges(now.Subjects, was.Subjects)
 	epoch, why, subjects := p.Child("epoch"), p.Child("fenceReason"), p.Child("subjects")
 	if now.Epoch > was.Epoch {
-		if now.Epoch != was.Epoch+1 {
-			errs = append(errs, field.Invalid(epoch, now.Epoch, fmt.Sprintf("must be %d: a cell takes one epoch after the other", was.Epoch+1)))
+		over := was.Migration != nil && now.Epoch == was.LastEpoch
+		switch {
+		case over && was.Migration.HandedOff == "":
+			errs = append(errs, field.Forbidden(epoch, "the migration to it has not handed off its endpoint"))
+		case over && !apiequality.Semantic.DeepEqual(recorded(now.Subjects), recorded(was.Subjects.shifted(now.Epoch-was.Epoch))):
+			errs = append(errs, field.Forbidden(subjects, "are those of the epoch before, at the new one: a live migration changes none"))
+		case !over && now.Epoch != was.Used()+1:
+			errs = append(errs, field.Invalid(epoch, now.Epoch, fmt.Sprintf("must be %d: a cell takes one epoch after the other", was.Used()+1)))
 		}
-		if old.Status.Execution != nil && was.FenceReason == "" && was.Release == nil {
+		if now.LastEpoch != 0 {
+			errs = append(errs, field.Forbidden(p.Child("lastEpoch"), "a new epoch is the last one"))
+		}
+		if !over && old.Status.Execution != nil && was.FenceReason == "" && was.Release == nil {
 			errs = append(errs, field.Forbidden(epoch, fmt.Sprintf("epoch %d is neither released (release) nor frozen for its Fence (fenceReason)", was.Epoch)))
 		}
 		if inactive != "" {
@@ -364,6 +410,7 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 		errs = append(errs, field.Forbidden(p.Child("previous"), "is set with the epoch"))
 	}
 	ended := was.FenceReason != "" || was.Release != nil
+	errs = append(errs, validateExecutionMigrationUpdate(now, was, ended, inactive, p)...)
 	if was.FenceReason != "" && now.FenceReason != was.FenceReason {
 		errs = append(errs, field.Forbidden(why, "is set once, and goes only with the next epoch"))
 	}
@@ -385,6 +432,59 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 		errs = append(errs, field.Forbidden(subjects, inactive+": "+what))
 	}
 	return errs
+}
+
+// validateExecutionMigrationUpdate checks what an update of the same epoch does to
+// its live migration.
+func validateExecutionMigrationUpdate(now, was *InstanceExecution, ended bool, inactive string, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	last, mp := p.Child("lastEpoch"), p.Child("migration")
+	begins := now.Migration != nil && was.Migration == nil
+	switch {
+	case begins && now.LastEpoch != was.Used()+1:
+		errs = append(errs, field.Invalid(last, now.LastEpoch, fmt.Sprintf("must be %d: a migration takes the next unused epoch", was.Used()+1)))
+	case !begins && now.LastEpoch != was.LastEpoch:
+		errs = append(errs, field.Forbidden(last, "changes only with the next epoch or the next migration: a used epoch is never used again"))
+	}
+	if now.Migration == nil {
+		return errs
+	}
+	if !apiequality.Semantic.DeepEqual(recorded(now.Subjects), recorded(was.Subjects)) {
+		errs = append(errs, field.Forbidden(p.Child("subjects"), "stay as they are while a migration is under way"))
+	}
+	if begins {
+		switch {
+		case ended:
+			errs = append(errs, field.Forbidden(mp, "the epoch has ended"))
+		case inactive != "":
+			errs = append(errs, field.Forbidden(mp, inactive))
+		}
+		return errs
+	}
+	if !now.Migration.StartedAt.Equal(&was.Migration.StartedAt) {
+		errs = append(errs, field.Forbidden(mp.Child("startedAt"), "is set with the migration"))
+	}
+	if now.Migration.AttemptID != was.Migration.AttemptID {
+		errs = append(errs, field.Forbidden(mp.Child("attemptID"), "is set with the migration"))
+	}
+	if now.Migration.HandedOff != was.Migration.HandedOff && (was.Migration.HandedOff != "" || was.Migration.RollingBack != "") {
+		errs = append(errs, field.Forbidden(mp.Child("handedOff"), "is set once, and not once the migration is given up"))
+	}
+	if was.Migration.RollingBack != "" && now.Migration.RollingBack == "" {
+		errs = append(errs, field.Forbidden(mp.Child("rollingBack"), "a migration that is given up is not resumed"))
+	}
+	return errs
+}
+
+// shifted is s as the execution k epochs up has it.
+func (s *DelegatedSubjects) shifted(k int64) *DelegatedSubjects {
+	out := s.DeepCopy()
+	if out != nil {
+		for i := range out.Volumes {
+			out.Volumes[i].UpToEpoch += k
+		}
+	}
+	return out
 }
 
 // isCopy reports whether inst is a cell's copy of a central instance.
@@ -506,13 +606,13 @@ func validateGrantDelegation(g grantDelegation) field.ErrorList {
 		return field.ErrorList{field.Forbidden(spec.Child("assignmentRef"), "a grant is an assignment's (spec.delegation) or an execution's (spec.assignmentRef), never both")}
 	}
 	var errs field.ErrorList
-	if g.mode != GrantModeActive {
-		errs = append(errs, field.Invalid(spec.Child("mode"), g.mode, "a delegated Machine's grant is Active: it never migrates live"))
-	}
-	if g.promoted != 0 {
-		errs = append(errs, field.Forbidden(status.Child("promotedEpoch"), "a delegated Machine's grant is never promoted"))
-	}
 	if g.delegation != nil {
+		if g.mode != GrantModeActive {
+			errs = append(errs, field.Invalid(spec.Child("mode"), g.mode, "an assignment's grant is Active: its executions migrate"))
+		}
+		if g.promoted != 0 {
+			errs = append(errs, field.Forbidden(status.Child("promotedEpoch"), "an assignment's grant is never promoted"))
+		}
 		errs = append(errs, validateDelegation(g.delegation, g.epoch, g.limit)...)
 		f := forbidden{errs: errs, why: "no host holds an assignment's grant: its executions have grants of their own"}
 		f.when(g.labels[LabelHost] != "", meta.Child("labels").Key(LabelHost))
@@ -521,6 +621,9 @@ func validateGrantDelegation(g grantDelegation) field.ErrorList {
 			f.when(g.held[name], status.Child(name))
 		}
 		return f.errs
+	}
+	if modes := []GrantMode{GrantModeActive, GrantModeMigrationTarget}; !slices.Contains(modes, g.mode) {
+		errs = append(errs, field.NotSupported(spec.Child("mode"), g.mode, modes))
 	}
 	p := spec.Child("assignmentRef")
 	errs = append(errs, validateAssignmentRef(&AssignmentReference{Name: g.ref.Name, UID: g.ref.UID}, p)...)
@@ -534,10 +637,14 @@ func validateGrantDelegation(g grantDelegation) field.ErrorList {
 }
 
 // validateGrantDelegationUpdate: what makes a grant an assignment's or an
-// execution's never changes.
-func validateGrantDelegationUpdate(d, oldD *EpochDelegation, ref, oldRef *GrantAssignmentReference) field.ErrorList {
+// execution's never changes. An execution's grant that was made for a live
+// migration's target becomes Active, once.
+func validateGrantDelegationUpdate(d, oldD *EpochDelegation, ref, oldRef *GrantAssignmentReference, mode, oldMode GrantMode) field.ErrorList {
 	spec := field.NewPath("spec")
 	errs := apimachineryvalidation.ValidateImmutableField(d, oldD, spec.Child("delegation"))
+	if ref != nil && mode != oldMode && (oldMode != GrantModeMigrationTarget || mode != GrantModeActive) {
+		errs = append(errs, field.Forbidden(spec.Child("mode"), fmt.Sprintf("only %s becomes %s", GrantModeMigrationTarget, GrantModeActive)))
+	}
 	return append(errs, apimachineryvalidation.ValidateImmutableField(ref, oldRef, spec.Child("assignmentRef"))...)
 }
 

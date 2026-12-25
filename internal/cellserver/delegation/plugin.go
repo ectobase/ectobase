@@ -78,10 +78,10 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	switch cur := a.GetObject().(type) {
 	case *runtimeapi.MachineInstance:
 		old, _ := a.GetOldObject().(*runtimeapi.MachineInstance)
-		switch cur.Spec.Role {
-		case runtimeapi.RoleAssignment:
+		switch {
+		case cur.Spec.Role == runtimeapi.RoleAssignment:
 			err = p.assignment(ctx, old, cur)
-		case runtimeapi.RoleExecution:
+		case cur.Spec.AssignmentRef != nil: // the cell's own
 			if err = notCentrals(cur); err == nil && old == nil {
 				err = p.executionCreate(ctx, cur)
 			} else if err == nil {
@@ -185,45 +185,107 @@ func running(asg *runtimeapi.MachineInstance, epoch int64) error {
 	return nil
 }
 
-// movable: epoch is the one after asg's current execution, and the cell may move its
+// movable: epoch is the next one that asg's cell may use, and it may move its
 // Machine there. An execution that only holds a place (spec.reservation) is made for
-// it before the current one is over.
+// it before the current one is over. There is one move at a time.
 func movable(asg *runtimeapi.MachineInstance, epoch int64) error {
 	e := asg.Status.Execution
-	switch d := asg.Status.Delegation; {
-	case e == nil || epoch != e.Epoch+1:
-		return fmt.Errorf("epoch %d is not the one after the current execution of the assignment %s: only that one is reserved for", epoch, asg.Name)
+	switch {
+	case e == nil || epoch != e.Used()+1:
+		return fmt.Errorf("epoch %d is not the next one of the assignment %s: only that one is reserved for", epoch, asg.Name)
+	case e.Migration != nil:
+		return fmt.Errorf("the assignment %s migrates to epoch %d", asg.Name, e.LastEpoch)
 	case asg.Spec.Delegation == nil || epoch > asg.Spec.Delegation.UpToEpoch:
 		return fmt.Errorf("epoch %d is not in the range of the assignment %s", epoch, asg.Name)
-	case !asg.DeletionTimestamp.IsZero():
-		return fmt.Errorf("the assignment %s is being deleted", asg.Name)
-	case d == nil || d.Phase != runtimeapi.DelegationPhaseActive:
-		return fmt.Errorf("the delegation of the assignment %s is not Active", asg.Name)
+	}
+	if err := active(asg); err != nil {
+		return err
 	}
 	return running(asg, e.Epoch)
 }
 
+// targeted: a live migration of asg's Machine to epoch is under way, and not given up.
+func targeted(asg *runtimeapi.MachineInstance, epoch int64) error {
+	switch e := asg.Status.Execution; {
+	case e == nil || e.Migration == nil || e.LastEpoch != epoch:
+		return fmt.Errorf("no live migration of the assignment %s goes to epoch %d", asg.Name, epoch)
+	case e.Migration.RollingBack != "":
+		return fmt.Errorf("the live migration of the assignment %s to epoch %d is given up", asg.Name, epoch)
+	}
+	return active(asg)
+}
+
+func active(asg *runtimeapi.MachineInstance) error {
+	if !asg.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("the assignment %s is being deleted", asg.Name)
+	}
+	if d := asg.Status.Delegation; d == nil || d.Phase != runtimeapi.DelegationPhaseActive {
+		return fmt.Errorf("the delegation of the assignment %s is not Active", asg.Name)
+	}
+	return nil
+}
+
+// receives: the execution inst is the target of a live migration.
+func receives(inst *runtimeapi.MachineInstance) bool {
+	return inst.Spec.Role == runtimeapi.RoleMigrationTarget
+}
+
 // executionUpdate: an execution that only holds a place gets its grants, and with them
 // its host's work, once its epoch is the current one and never before: until
-// then the execution of the epoch below may write. One that is being deleted
-// never does: the scheduler takes the host's hold off it, as nothing began there.
+// then the execution of the epoch below may write. The target of a live migration gets
+// them once the record says that the Machine goes there, as nothing that it gets
+// writes; it becomes the execution when its epoch is the current one, and is told
+// of the guest's writes what the record says (migrated). The source is told to send its
+// guest only to the endpoint on record. One that is being deleted never gets work: the
+// scheduler takes the host's hold off it, as nothing began there.
 func (p *Plugin) executionUpdate(ctx context.Context, old, cur *runtimeapi.MachineInstance) error {
-	if old.Spec.Reservation == nil || cur.Spec.Reservation != nil {
+	starts := old.Spec.Reservation != nil && cur.Spec.Reservation == nil
+	arrived := receives(old) && !receives(cur)
+	to := sendsTo(cur)
+	sends := to != "" && to != sendsTo(old)
+	if !starts && !arrived && !sends {
 		return nil
 	}
-	if old.DeletionTimestamp != nil {
+	if starts && old.DeletionTimestamp != nil {
 		return errors.New("the execution is being deleted: it keeps its reservation")
 	}
 	asg, err := p.assignmentOf(ctx, cur.Namespace, *cur.Spec.AssignmentRef)
 	if err != nil {
 		return err
 	}
-	return running(asg, cur.Spec.Epoch)
+	if sends {
+		if err := running(asg, cur.Spec.Epoch); err != nil {
+			return err
+		}
+		if m := asg.Status.Execution.Migration; m == nil || m.HandedOff != to || m.AttemptID != cur.Spec.Migration.AttemptID {
+			return fmt.Errorf("the record of the assignment %s has no live migration to this endpoint: the source is told of it after that", asg.Name)
+		}
+		return nil
+	}
+	if receives(cur) {
+		return targeted(asg, cur.Spec.Epoch)
+	}
+	if err := running(asg, cur.Spec.Epoch); err != nil {
+		return err
+	}
+	if said := cur.Spec.Migration != nil && cur.Spec.Migration.DurableWrites; arrived && said != durable(asg.Status.Execution) {
+		return fmt.Errorf("the record of the assignment %s does not say durableWrites=%t of the guest that arrived", asg.Name, said)
+	}
+	return nil
+}
+
+// sendsTo is the endpoint that inst's host is asked to send the guest to.
+func sendsTo(inst *runtimeapi.MachineInstance) string {
+	if m := inst.Spec.Migration; m != nil && !m.Withdrawn {
+		return m.TargetEndpoint
+	}
+	return ""
 }
 
 // executionCreate: an execution is the current epoch of an assignment, and
 // starts from nothing: unbound (allocadmission) and without a status. One that
-// only holds a place yet is of the epoch after it (movable). It may
+// only holds a place yet is of the epoch after it (movable), and every target of a
+// live migration starts as such a one. It may
 // be made again under its name while the delegation is being revoked: it is
 // not placed then (Evidence).
 func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineInstance) error {
@@ -234,6 +296,8 @@ func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineIns
 	may := running
 	if cur.Spec.Reservation != nil {
 		may = movable
+	} else if receives(cur) {
+		return errors.New("the target of a live migration is created holding a place (reservation)")
 	}
 	if err := may(asg, cur.Spec.Epoch); err != nil {
 		return err
@@ -265,11 +329,10 @@ func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineIns
 // bound execution is then deleted, or gets nothing from its backends past the
 // Fence of its epoch.
 func (p *Plugin) Evidence(ctx context.Context, inst *runtimeapi.MachineInstance) error {
-	switch inst.Spec.Role {
-	case runtimeapi.RoleAssignment:
+	if inst.Spec.Role == runtimeapi.RoleAssignment {
 		return errors.New("an assignment is never placed on a host: its executions are")
-	case runtimeapi.RoleExecution:
-	default:
+	}
+	if inst.Spec.AssignmentRef == nil {
 		return nil
 	}
 	if !inst.DeletionTimestamp.IsZero() {
@@ -282,11 +345,11 @@ func (p *Plugin) Evidence(ctx context.Context, inst *runtimeapi.MachineInstance)
 	if inst.Spec.Reservation != nil {
 		return movable(asg, inst.Spec.Epoch)
 	}
-	if !asg.DeletionTimestamp.IsZero() {
-		return fmt.Errorf("the assignment %s is being deleted", asg.Name)
+	if receives(inst) {
+		return errors.New("the target of a live migration is placed while it only holds a place")
 	}
-	if d := asg.Status.Delegation; d == nil || d.Phase != runtimeapi.DelegationPhaseActive {
-		return fmt.Errorf("the delegation of the assignment %s is not Active", asg.Name)
+	if err := active(asg); err != nil {
+		return err
 	}
 	if err := running(asg, inst.Spec.Epoch); err != nil {
 		return err

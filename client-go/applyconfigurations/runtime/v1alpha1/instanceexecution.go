@@ -17,8 +17,9 @@ import (
 type InstanceExecutionApplyConfiguration struct {
 	// Epoch is the epoch of the current execution, in the assignment's
 	// range. It only rises, and never goes: the cell moves the Machine by
-	// raising it by 1, once the epoch before is over: released, with nothing
-	// left of it, or frozen (FenceReason) and its Fence Complete.
+	// raising it to the next unused one, once the epoch before is over: released,
+	// with nothing left of it, or frozen (FenceReason) and its Fence Complete. At
+	// the switchover of a live migration it becomes LastEpoch.
 	Epoch *int64 `json:"epoch,omitempty"`
 	// HostRef is the host the execution was last seen bound to: a report, as
 	// decisions read the execution's own spec.hostRef. The write that sets
@@ -29,7 +30,8 @@ type InstanceExecutionApplyConfiguration struct {
 	// Release, once set, ends the epoch for good: its execution and grants are
 	// deleted, its host lets go of them, and the next epoch begins once nothing
 	// is left. Nothing is made or bound for the epoch any more. Release,
-	// Previous, FenceReason and Subjects are on the cell's copy only.
+	// Previous, FenceReason, Subjects, LastEpoch and Migration are on the cell's
+	// copy only.
 	Release *ExecutionReleaseApplyConfiguration `json:"release,omitempty"`
 	// Previous is how the epoch before this one ended, unset for the first.
 	Previous *ExecutionEndApplyConfiguration `json:"previous,omitempty"`
@@ -45,6 +47,13 @@ type InstanceExecutionApplyConfiguration struct {
 	FenceReason *runtimev1alpha1.FenceReason `json:"fenceReason,omitempty"`
 	// Subjects is the record of the execution's subjects, at Epoch.
 	Subjects *DelegatedSubjectsApplyConfiguration `json:"subjects,omitempty"`
+	// LastEpoch is the last epoch that the cell used, while that is above Epoch: a
+	// live migration goes there, or did not get there. Backends may have heard of
+	// it, and refuse an epoch that was released once, so the next one is above it.
+	LastEpoch *int64 `json:"lastEpoch,omitempty"`
+	// Migration is the live migration that is under way, to LastEpoch. Until it ends
+	// nothing changes in Subjects, and it ends with the epoch.
+	Migration *ExecutionMigrationStatusApplyConfiguration `json:"migration,omitempty"`
 }
 
 // InstanceExecutionApplyConfiguration constructs a declarative configuration of the InstanceExecution type for use with
@@ -106,5 +115,21 @@ func (b *InstanceExecutionApplyConfiguration) WithFenceReason(value runtimev1alp
 // If called multiple times, the Subjects field is set to the value of the last call.
 func (b *InstanceExecutionApplyConfiguration) WithSubjects(value *DelegatedSubjectsApplyConfiguration) *InstanceExecutionApplyConfiguration {
 	b.Subjects = value
+	return b
+}
+
+// WithLastEpoch sets the LastEpoch field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the LastEpoch field is set to the value of the last call.
+func (b *InstanceExecutionApplyConfiguration) WithLastEpoch(value int64) *InstanceExecutionApplyConfiguration {
+	b.LastEpoch = &value
+	return b
+}
+
+// WithMigration sets the Migration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Migration field is set to the value of the last call.
+func (b *InstanceExecutionApplyConfiguration) WithMigration(value *ExecutionMigrationStatusApplyConfiguration) *InstanceExecutionApplyConfiguration {
+	b.Migration = value
 	return b
 }

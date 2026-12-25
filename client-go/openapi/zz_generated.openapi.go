@@ -92,6 +92,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.EpochDelegation{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref),
 		runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref),
+		runtimev1alpha1.ExecutionMigrationStatus{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_ExecutionMigrationStatus(ref),
 		runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_ExecutionRelease(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
 		runtimev1alpha1.FenceEnforcerStatus{}.OpenAPIModelName():           schema_ectobase_api_runtime_v1alpha1_FenceEnforcerStatus(ref),
@@ -3490,8 +3491,58 @@ func schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref common.ReferenceCallb
 							Ref:         ref(metav1.Time{}.OpenAPIModelName()),
 						},
 					},
+					"durableWrites": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DurableWrites is, after a live migration, what the source's host said of the guest's writes: every one that the guest was told is done is at the storage.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"reason", "endedAt", "advancedAt"},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ExecutionMigrationStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ExecutionMigrationStatus is a live migration of a delegated Machine inside its cell. The source, the execution of Epoch, runs the Machine until its host says for good that the guest left it (spec and status of its migration, as in central's); the target is the execution of LastEpoch.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"attemptID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AttemptID is the attempt that the target receives, and the source's host is asked about.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"startedAt": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+					"handedOff": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HandedOff is the endpoint of the target, once the source may have been told to go there. From then on only the source's word ends the migration.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"rollingBack": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RollingBack is why the migration is given up. If the guest left all the same, the Machine goes on at LastEpoch.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"attemptID", "startedAt"},
 			},
 		},
 		Dependencies: []string{
@@ -5293,7 +5344,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 				Properties: map[string]spec.Schema{
 					"epoch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Epoch is the epoch of the current execution, in the assignment's range. It only rises, and never goes: the cell moves the Machine by raising it by 1, once the epoch before is over: released, with nothing left of it, or frozen (FenceReason) and its Fence Complete.",
+							Description: "Epoch is the epoch of the current execution, in the assignment's range. It only rises, and never goes: the cell moves the Machine by raising it to the next unused one, once the epoch before is over: released, with nothing left of it, or frozen (FenceReason) and its Fence Complete. At the switchover of a live migration it becomes LastEpoch.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int64",
@@ -5307,7 +5358,7 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 					},
 					"release": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Release, once set, ends the epoch for good: its execution and grants are deleted, its host lets go of them, and the next epoch begins once nothing is left. Nothing is made or bound for the epoch any more. Release, Previous, FenceReason and Subjects are on the cell's copy only.",
+							Description: "Release, once set, ends the epoch for good: its execution and grants are deleted, its host lets go of them, and the next epoch begins once nothing is left. Nothing is made or bound for the epoch any more. Release, Previous, FenceReason, Subjects, LastEpoch and Migration are on the cell's copy only.",
 							Ref:         ref(runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName()),
 						},
 					},
@@ -5337,12 +5388,25 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 							Ref:         ref(runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName()),
 						},
 					},
+					"lastEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LastEpoch is the last epoch that the cell used, while that is above Epoch: a live migration goes there, or did not get there. Backends may have heard of it, and refuse an epoch that was released once, so the next one is above it.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"migration": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Migration is the live migration that is under way, to LastEpoch. Until it ends nothing changes in Subjects, and it ends with the epoch.",
+							Ref:         ref(runtimev1alpha1.ExecutionMigrationStatus{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"epoch"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName(), runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName(), runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName(), runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName(), runtimev1alpha1.ExecutionMigrationStatus{}.OpenAPIModelName(), runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName()},
 	}
 }
 

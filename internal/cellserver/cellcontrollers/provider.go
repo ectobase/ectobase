@@ -48,7 +48,7 @@ func (p *Plugin) provider(id policy.Provider, a admission.Attributes) error {
 		want := old.DeepCopy()
 		if a.GetSubresource() == "status" {
 			want.Status = *cur.Status.DeepCopy()
-			want.Status.HostBinding, want.Status.Handover = old.Status.HostBinding, old.Status.Handover
+			want.Status.HostBinding = old.Status.HostBinding
 		}
 		return providerGrant(id, a, old, cur, old.Spec.AssignmentRef, want, storagev1alpha1.FinalizerVolumeProvider, volumeAnswerFields)
 	case *runtimeapi.NetworkAttachment:
@@ -83,9 +83,8 @@ func (p *Plugin) provider(id policy.Provider, a admission.Attributes) error {
 
 // volumeAnswerFields are the status fields of a volume grant that a provider in
 // the cell writes: what the broker delivers of central's provider, but the
-// hostBinding, which is the cell controller manager's here, and the handover: an
-// execution never migrates live (api/runtime), so no source ended before it.
-var volumeAnswerFields = slices.DeleteFunc(slices.Clone(volumeStatusFields), func(f string) bool { return f == "hostBinding" || f == "handover" })
+// hostBinding, which is the cell controller manager's here.
+var volumeAnswerFields = slices.DeleteFunc(slices.Clone(volumeStatusFields), func(f string) bool { return f == "hostBinding" })
 
 var errNotServed = errors.New("a provider writes only the grants it serves")
 

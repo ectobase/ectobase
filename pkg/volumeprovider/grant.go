@@ -109,11 +109,14 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if !controllerutil.ContainsFinalizer(va, storagev1alpha1.FinalizerVolumeProvider) {
 			return ctrl.Result{}, nil
 		}
-		if foreignFinalizers(va) {
+		if foreignFinalizers(va) && (!r.inCell || !neverPromoted(va)) {
 			// Another holder (the broker, until its pool copy is gone, which
 			// the computelet keeps until its machine no longer uses the disk)
 			// still has the grant: it stays published. Dropping that
-			// finalizer enqueues the grant again.
+			// finalizer enqueues the grant again. A cell deletes the grant of a live
+			// migration's target while a host still has it only if that host is
+			// lost. A target never got the right to write, so no word of its host is
+			// needed.
 			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
 		return r.release(ctx, va)
@@ -143,11 +146,14 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if HeldGrant(va) {
 		return ctrl.Result{}, nil
 	}
-	if va.Spec.Delegation != nil {
-		return r.delegate(ctx, va)
-	}
 	facts, classErr := r.liveMigration(ctx, va, vol)
-	result, err := r.grant(ctx, va, facts)
+	var result ctrl.Result
+	var err error
+	if va.Spec.Delegation != nil {
+		result, err = r.delegate(ctx, va, facts)
+	} else {
+		result, err = r.grant(ctx, va, facts)
+	}
 	if err == nil && classErr != nil {
 		// The pass kept the liveMigration va shows: read the class again.
 		return ctrl.Result{}, classErr
@@ -234,7 +240,6 @@ func (r *grantReconciler) grant(ctx context.Context, va *runtimev1alpha1.VolumeA
 	// ACTIVE Publish conflicts (see PromoteOnConflict), and again if the pass
 	// that promoted it did not write how the source ended.
 	switch {
-	case r.inCell:
 	case PromoteOnConflict(va, err):
 		published, err = r.promote(ctx, va, pub, err, &facts)
 	case err == nil:
@@ -341,7 +346,8 @@ func (r *grantReconciler) liveMigration(ctx context.Context, va *runtimev1alpha1
 			pool = p
 		}
 	}
-	facts := grantFacts{promotedEpoch: va.Status.PromotedEpoch, handover: va.Status.Handover, authorization: keptAuthorization(va)}
+	facts := grantFacts{promotedEpoch: va.Status.PromotedEpoch, handover: va.Status.Handover, authorization: keptAuthorization(va),
+		delegated: meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionDelegated)}
 	class := &storagev1alpha1.VolumeClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: vol.Spec.VolumeClassRef.Name}, class); err != nil {
 		if !apierrors.IsNotFound(err) {
@@ -483,13 +489,10 @@ func (r *grantReconciler) release(ctx context.Context, va *runtimev1alpha1.Volum
 // awaitedByTarget reports whether a live migration's target, a later grant of
 // va's Machine and volume that is bound to a host, is still to be promoted. One
 // that failed for another reason than its source, or is being deleted, awaits
-// nothing. A cell's own grants have no such target: a delegated Machine's grant
-// is Active from its create and never promoted (validateGrantDelegation in
-// api/runtime), so it moves only offline, and there the source is gone before
-// the next grant is made.
+// nothing.
 func (r *grantReconciler) awaitedByTarget(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
 	machine := va.Labels[runtimev1alpha1.LabelMachineUID]
-	if r.inCell || machine == "" || va.Spec.Mode != runtimev1alpha1.GrantModeActive || va.Status.HostBinding == nil {
+	if machine == "" || va.Spec.Mode != runtimev1alpha1.GrantModeActive || va.Status.HostBinding == nil {
 		return false, nil
 	}
 	grants := &runtimev1alpha1.VolumeAttachmentList{}
@@ -499,7 +502,7 @@ func (r *grantReconciler) awaitedByTarget(ctx context.Context, va *runtimev1alph
 	}
 	return slices.ContainsFunc(grants.Items, func(g runtimev1alpha1.VolumeAttachment) bool {
 		ready := meta.FindStatusCondition(g.Status.Conditions, runtimev1alpha1.ConditionReady)
-		return g.Spec.Epoch > va.Spec.Epoch && g.DeletionTimestamp.IsZero() && g.Status.HostBinding != nil &&
+		return r.ours(&g) && g.Spec.Epoch > va.Spec.Epoch && g.DeletionTimestamp.IsZero() && g.Status.HostBinding != nil &&
 			g.Status.PromotedEpoch < g.Spec.Epoch && ready != nil && ready.Reason == runtimev1alpha1.ReasonMigrationTarget
 	}), nil
 }
@@ -634,6 +637,12 @@ func (r *grantReconciler) laterGrants(ctx context.Context, ended *runtimev1alpha
 		}
 	}
 	return reqs
+}
+
+// neverPromoted reports whether va is a live migration's target that holds nothing to
+// write with.
+func neverPromoted(va *runtimev1alpha1.VolumeAttachment) bool {
+	return va.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget && va.Status.PromotedEpoch == 0
 }
 
 // foreignFinalizers reports whether a finalizer other than the

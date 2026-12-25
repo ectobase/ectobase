@@ -42,8 +42,8 @@ func yes() bool { return true }
 
 // calls are the methods a cell may call, by service.
 var calls = map[string][]string{
-	volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName:   {"AssessHosts", "AuthorizeHost", "Fence", "Publish", "Unpublish"},
-	networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName: {"AssessHosts", "Commit", "Fence", "Withdraw"},
+	volumeruntimev1alpha1.VolumeRuntime_ServiceDesc.ServiceName:   {"AssessHosts", "AuthorizeHost", "Fence", "Promote", "Publish", "Unpublish"},
+	networkruntimev1alpha1.NetworkRuntime_ServiceDesc.ServiceName: {"AssessHosts", "Commit", "Fence", "Promote", "Withdraw"},
 }
 
 // each calls do for every method of both runtimes, with a request that names a
@@ -266,8 +266,8 @@ func TestHostOfACell(t *testing.T) {
 			}
 		}
 	})
-	if n != 2 {
-		t.Errorf("%d calls name a host, want 2: AuthorizeHost and Commit", n)
+	if n != 3 {
+		t.Errorf("%d calls name a host, want 3: AuthorizeHost, Promote and Commit", n)
 	}
 }
 
@@ -280,7 +280,7 @@ func TestReasonOfACellsFence(t *testing.T) {
 			return
 		}
 		n++
-		for reason, ok := range map[string]bool{"HostLost": true, "CellLost": true, "Manual": true,
+		for reason, ok := range map[string]bool{"HostLost": true, "CellLost": true, "Manual": true, cellconn.ReasonHandover: true,
 			"Migration": false, "Terminated": false, "BindingChanged": false, "": false, "hostlost": false, "HostLost-1": false} {
 			req.ProtoReflect().Set(f, protoreflect.ValueOfString(reason))
 			r := &reached{}

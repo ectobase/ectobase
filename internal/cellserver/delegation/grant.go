@@ -59,19 +59,20 @@ func (g *grant) ready() bool {
 }
 
 // recorded: the grant's subject is in the record of asg's current execution,
-// at the grant's epoch.
-func (g *grant) recorded(asg *runtimeapi.MachineInstance) error {
+// at the grant's epoch. For the target of a live migration, epoch, it is as many
+// epochs above that as the target is above the current one.
+func (g *grant) recorded(asg *runtimeapi.MachineInstance, epoch int64) error {
 	e := asg.Status.Execution
 	if g.volume != nil {
-		if v, ok := recordedVolume(e.Subjects, volumeUID(g)); !ok || v.UpToEpoch != g.epoch || v.Pool != g.providerOf {
+		if v, ok := recordedVolume(e.Subjects, volumeUID(g)); !ok || v.UpToEpoch+epoch-e.Epoch != g.epoch || v.Pool != g.providerOf {
 			return fmt.Errorf("the record of epoch %d has no volume %s of pool %s at epoch %d: a subject is recorded before its grant is created",
-				e.Epoch, volumeUID(g), g.providerOf, g.epoch)
+				epoch, volumeUID(g), g.providerOf, g.epoch)
 		}
 		return nil
 	}
-	if name := g.network.Spec.Interface; e.Epoch != g.epoch || !recordedInterface(e.Subjects, g.providerOf, name) {
+	if name := g.network.Spec.Interface; epoch != g.epoch || !recordedInterface(e.Subjects, g.providerOf, name) {
 		return fmt.Errorf("the record of epoch %d has no interface %s of plugin %s at epoch %d: a subject is recorded before its grant is created",
-			e.Epoch, name, g.providerOf, g.epoch)
+			epoch, name, g.providerOf, g.epoch)
 	}
 	return nil
 }
@@ -85,7 +86,7 @@ func (g *grant) serves(inst, asg *runtimeapi.MachineInstance) error {
 	case !g.ready():
 		return fmt.Errorf("the grant %s is not Ready", g.GetName())
 	}
-	return g.recorded(asg)
+	return g.recorded(asg, inst.Spec.Epoch)
 }
 
 // grant judges a write of a grant copy, cur over old (nil: a create), by
@@ -108,10 +109,41 @@ func (p *Plugin) grant(ctx context.Context, old, cur *grant) error {
 		return fmt.Errorf("%s stays until the provider released the grant and dropped %s: its absence says that the backend holds nothing",
 			runtimeapi.FinalizerDelegation, old.finalizer)
 	}
+	if old.mode() != cur.mode() {
+		return p.arrived(ctx, cur)
+	}
 	if !apiequality.Semantic.DeepEqual(old.hostBinding, cur.hostBinding) {
 		return p.hostBinding(ctx, old.hostBinding, cur)
 	}
 	return nil
+}
+
+func (g *grant) mode() runtimeapi.GrantMode {
+	if g.volume != nil {
+		return g.volume.Spec.Mode
+	}
+	return g.network.Spec.Mode
+}
+
+// arrived: the grant of a live migration's target becomes Active, by which its backend
+// lets that write, once the target's epoch is the current one.
+func (p *Plugin) arrived(ctx context.Context, cur *grant) error {
+	asg, err := p.assignmentOf(ctx, cur.GetNamespace(), runtimeapi.AssignmentReference{Name: cur.ref.Name, UID: cur.ref.UID})
+	if err != nil {
+		return err
+	}
+	if asg.Status.Execution == nil {
+		return fmt.Errorf("the assignment %s has no execution", asg.Name)
+	}
+	epoch := asg.Status.Execution.Epoch
+	if cur.instanceName != executionName(asg, epoch) {
+		return fmt.Errorf("the grant is of %s, and epoch %d runs", cur.instanceName, epoch)
+	}
+	return running(asg, epoch)
+}
+
+func executionName(asg *runtimeapi.MachineInstance, epoch int64) string {
+	return fmt.Sprintf("%s.e%d", asg.Spec.MachineRef.Name, epoch)
 }
 
 // centralUID: the copy of an assignment, or of its grant, names its central
@@ -133,7 +165,8 @@ func centralUID[T interface {
 // grantCreate: the grant of an execution is made from the record and from
 // the copy of the assignment's grant of the same subject. It does not need
 // an Active delegation: a grant that is missing for a recorded subject is
-// created to be released (M5 contracts, 2.5).
+// created to be released (M5 contracts, 2.5). The target of a live migration gets its
+// own, which let it do nothing before it is reached, once the record names it.
 func (p *Plugin) grantCreate(ctx context.Context, cur *grant) error {
 	asg, err := p.assignmentOf(ctx, cur.GetNamespace(), runtimeapi.AssignmentReference{Name: cur.ref.Name, UID: cur.ref.UID})
 	if err != nil {
@@ -143,13 +176,17 @@ func (p *Plugin) grantCreate(ctx context.Context, cur *grant) error {
 	if e == nil {
 		return fmt.Errorf("the assignment %s has no execution", asg.Name)
 	}
-	if err := running(asg, e.Epoch); err != nil {
+	epoch, may := e.Epoch, running
+	if e.Migration != nil && cur.instanceName == executionName(asg, e.LastEpoch) {
+		epoch, may = e.LastEpoch, targeted
+	}
+	if err := may(asg, epoch); err != nil {
 		return err
 	}
-	if err := cur.recorded(asg); err != nil {
+	if err := cur.recorded(asg, epoch); err != nil {
 		return err
 	}
-	execution := fmt.Sprintf("%s.e%d", asg.Spec.MachineRef.Name, e.Epoch)
+	execution := executionName(asg, epoch)
 	child, ok := strings.CutPrefix(cur.GetName(), execution+".")
 	if !ok || child == "" {
 		return fmt.Errorf("the grant of an execution is named %s.<child>, as its assignment's is", execution)
@@ -161,16 +198,18 @@ func (p *Plugin) grantCreate(ctx context.Context, cur *grant) error {
 	switch {
 	case err != nil:
 		return err
-	case inst == nil || inst.Spec.Role != runtimeapi.RoleExecution || inst.UID != cur.instanceUID || cur.instanceName != execution ||
+	case inst == nil || inst.Spec.AssignmentRef == nil || inst.UID != cur.instanceUID || cur.instanceName != execution ||
 		inst.Spec.AssignmentRef.UID != cur.ref.UID:
 		return fmt.Errorf("the execution %s (%s) does not exist", cur.instanceName, cur.instanceUID)
+	case receives(inst) != (cur.mode() == runtimeapi.GrantModeMigrationTarget):
+		return fmt.Errorf("the grant is of mode %s, and the execution %s of role %s", cur.mode(), cur.instanceName, inst.Spec.Role)
 	case inst.Spec.Reservation != nil:
 		return fmt.Errorf("the execution %s only holds a place yet: it gets no grant", cur.instanceName)
 	}
 	if err := ownedBy(cur, inst.Name, inst.UID); err != nil {
 		return err
 	}
-	if err := labelled(cur, asg.Spec.MachineRef, e.Epoch); err != nil {
+	if err := labelled(cur, asg.Spec.MachineRef, epoch); err != nil {
 		return err
 	}
 	for _, f := range []string{cur.finalizer, runtimeapi.FinalizerDelegation} {
@@ -191,7 +230,7 @@ func (g *grant) statusEmpty() bool {
 	return apiequality.Semantic.DeepEqual(g.network.Status, runtimeapi.NetworkAttachmentStatus{})
 }
 
-// derived: but for its instance, its epoch and its references, the grant is
+// derived: but for its instance, its epoch, its mode and its references, the grant is
 // the one central gave: the copy of the assignment's grant of the same child
 // name, which cur names by its central UID.
 func (p *Plugin) derived(ctx context.Context, asg *runtimeapi.MachineInstance, cur *grant, child string) error {
@@ -207,7 +246,7 @@ func (p *Plugin) derived(ctx context.Context, asg *runtimeapi.MachineInstance, c
 			base = volumeGrant(va)
 			want := *va.Spec.DeepCopy()
 			want.InstanceName, want.InstanceUID, want.Epoch = cur.instanceName, cur.instanceUID, cur.epoch
-			want.Delegation, want.AssignmentRef = nil, cur.ref
+			want.Delegation, want.AssignmentRef, want.Mode = nil, cur.ref, cur.mode()
 			same = apiequality.Semantic.DeepEqual(want, cur.volume.Spec) && volumeUID(cur) == volumeUID(va)
 		}
 	} else {
@@ -219,7 +258,7 @@ func (p *Plugin) derived(ctx context.Context, asg *runtimeapi.MachineInstance, c
 			base = networkGrant(na)
 			want := *na.Spec.DeepCopy()
 			want.InstanceName, want.InstanceUID, want.Epoch = cur.instanceName, cur.instanceUID, cur.epoch
-			want.Delegation, want.AssignmentRef = nil, cur.ref
+			want.Delegation, want.AssignmentRef, want.Mode = nil, cur.ref, cur.mode()
 			same = apiequality.Semantic.DeepEqual(want, cur.network.Spec)
 		}
 	}

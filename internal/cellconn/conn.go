@@ -37,11 +37,15 @@ var (
 	ErrNotACells = errors.New("no call of a cell")
 )
 
-// fenceReasons are those a Fence has in the API. A backend may keep the reason
-// with each obligation, so free text of a cell would grow its record.
+// fenceReasons are those a Fence has in the API, and ReasonHandover. A backend may keep
+// the reason with each obligation, so free text of a cell would grow its record.
 var fenceReasons = []runtimev1alpha1.FenceReason{
-	runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual,
+	runtimev1alpha1.FenceReasonHostLost, runtimev1alpha1.FenceReasonCellLost, runtimev1alpha1.FenceReasonManual, ReasonHandover,
 }
+
+// ReasonHandover is the reason of the Fence by which a VolumeProvider ends the source
+// of a live migration that has arrived. No Fence of the API has it.
+const ReasonHandover = "LiveHandover"
 
 type assignmentKey struct{}
 
@@ -55,16 +59,17 @@ func WithAssignment(ctx context.Context, uid types.UID) context.Context {
 // call made for a cell may say: the libraries' cell side holds no other
 // connection to the backend.
 //   - The call is one of those a cell makes: Publish, AuthorizeHost, Commit,
-//     Unpublish, Withdraw, Fence, AssessHosts and Identity's. Any other, a new one too, is refused: never Delegate.
+//     Promote, Unpublish, Withdraw, Fence, AssessHosts and Identity's. Any
+//     other, a new one too, is refused: never Delegate.
 //   - Every one of them that changes something carries the delegation:
 //     assignment_uid from the context (WithAssignment), cell_uid from cell,
 //     which is the process's configuration. Without either it is refused.
 //   - It ends no delegation (ends_delegation).
 //   - Every host address in it is in cell's ranges, and no host has more than
 //     providercell.MaxHostAddresses.
-//   - AuthorizeHost and Commit name the host incarnation, with its UID: the
-//     backend cannot judge a binding without it.
-//   - A Fence's reason is one the API has.
+//   - AuthorizeHost, a volume's Promote and Commit name the host incarnation,
+//     with its UID: the backend cannot judge a binding without it.
+//   - A Fence's reason is one the API has, or ReasonHandover.
 //   - The backend advertises delegation (delegates).
 //
 // A refused call does not reach the backend.
@@ -126,12 +131,16 @@ func (c *conn) asCell(ctx context.Context, method string, args any) (proto.Messa
 		to = &r.Delegation
 	case *volumeruntimev1alpha1.AuthorizeHostRequest:
 		to, addresses, r.CellUid, wrong = &r.Delegation, r.GetAddresses(), cellUID, wrongHost(r.GetHost())
+	case *volumeruntimev1alpha1.PromoteRequest:
+		to, wrong = &r.Delegation, wrongHost(r.GetHost())
 	case *volumeruntimev1alpha1.UnpublishRequest:
 		to, ends = &r.Delegation, r.GetEndsDelegation()
 	case *volumeruntimev1alpha1.FenceRequest:
 		to, ends, addresses, wrong = &r.Delegation, r.GetEndsDelegation(), r.GetHostAddresses(), wrongReason(r.GetReason())
 	case *networkruntimev1alpha1.CommitRequest:
 		to, wrong = &r.Delegation, wrongHost(r.GetHost())
+	case *networkruntimev1alpha1.PromoteRequest:
+		to = &r.Delegation
 	case *networkruntimev1alpha1.WithdrawRequest:
 		to, ends = &r.Delegation, r.GetEndsDelegation()
 	case *networkruntimev1alpha1.FenceRequest:

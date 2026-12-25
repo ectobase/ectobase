@@ -728,12 +728,13 @@ func (r *instanceReconciler) latest(ctx context.Context, inst *runtimev1alpha1.M
 }
 
 // NeedsPromote reports whether inst is a migration target whose role turned
-// Active and that its computelet has not promoted yet: it reported a migration
-// endpoint, which only a target does, and Promoted is not True. Its machine
-// and interfaces are held in MIGRATION_TARGET mode until promoted: an
-// ACTIVE re-acquire of them would conflict.
+// Active, or Execution in a cell that moves its Machine itself, and that its
+// computelet has not promoted yet: it reported a migration endpoint, which only
+// a target does, and Promoted is not True. Its machine and interfaces are held
+// in MIGRATION_TARGET mode until promoted: an ACTIVE re-acquire of them would
+// conflict.
 func NeedsPromote(inst *runtimev1alpha1.MachineInstance) bool {
-	return inst.Spec.Role == runtimev1alpha1.RoleActive && inst.Status.Migration != nil &&
+	return holdsActive(inst) && inst.Status.Migration != nil &&
 		inst.Status.Migration.Endpoint != "" && !Promoted(inst)
 }
 

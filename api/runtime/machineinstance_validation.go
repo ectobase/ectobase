@@ -45,8 +45,8 @@ func (o *MachineInstance) ValidateUpdate(_ context.Context, old kruntime.Object)
 			"is set when the target is created and never changes (it was "+strconv.Quote(was)+")"))
 	}
 	// The target's host decides by it once, as soon as the instance is Active.
-	if was, now := durableWrites(prev), durableWrites(o); now != was && prev.Spec.Role == RoleActive {
-		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "durableWrites"), now, "is set together with the role Active, and never changes after that"))
+	if was, now := durableWrites(prev), durableWrites(o); now != was && holdsActive(prev) {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "migration", "durableWrites"), now, "is set together with the role Active or Execution, and never changes after that"))
 	}
 	placedAt := field.NewPath("metadata", "annotations").Key(AnnotationPlacedAt)
 	was, had := prev.Annotations[AnnotationPlacedAt]
@@ -198,8 +198,8 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		if mig.ReceiveAttemptID != "" {
 			errs = append(errs, validateAttemptID(mig.ReceiveAttemptID, spec.Child("migration", "receiveAttemptID"))...)
 		}
-		if mig.DurableWrites && (mig.ReceiveAttemptID == "" || inst.Spec.Role != RoleActive) {
-			errs = append(errs, field.Invalid(spec.Child("migration", "durableWrites"), mig.DurableWrites, "only a live migration's target has it, once it is Active"))
+		if mig.DurableWrites && (mig.ReceiveAttemptID == "" || !holdsActive(inst)) {
+			errs = append(errs, field.Invalid(spec.Child("migration", "durableWrites"), mig.DurableWrites, "only a live migration's target has it, once it is Active or an Execution"))
 		}
 	}
 	// The migration groups are a Host label's value (the source's, copied).
@@ -268,6 +268,11 @@ func validateAttemptID(id string, p *field.Path) field.ErrorList {
 		return field.ErrorList{field.Invalid(p, id, "must be 1 to 64 letters, digits and dashes")}
 	}
 	return nil
+}
+
+// holdsActive: o is the instance that its epoch's Machine runs in, no target.
+func holdsActive(o *MachineInstance) bool {
+	return o.Spec.Role == RoleActive || o.Spec.Role == RoleExecution
 }
 
 // durableWrites is spec.migration.durableWrites of the target o.

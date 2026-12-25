@@ -42,6 +42,13 @@ func validExecution() *MachineInstance {
 	}
 }
 
+// validTarget is what an execution is while a live migration of the cell goes to it.
+func validTarget() *MachineInstance {
+	i := validExecution()
+	i.Spec.Role, i.Spec.MigrationGroup, i.Spec.Migration = RoleMigrationTarget, "g", &InstanceMigration{ReceiveAttemptID: "a1"}
+	return i
+}
+
 func validUndelegated(role Role) func() *MachineInstance {
 	return func() *MachineInstance {
 		return &MachineInstance{ObjectMeta: metav1.ObjectMeta{Name: "web.e7"},
@@ -100,7 +107,11 @@ func TestInstanceRoles(t *testing.T) {
 	}{
 		{"Active", validUndelegated(RoleActive), []mutation{delegation, assignmentRef, phase, execution, allowed(hostRef), allowed(hostLabel), allowed(migration), allowed(selector), allowed(previous), allowed(avoid)}},
 		{"no role", validUndelegated(""), []mutation{delegation, assignmentRef, phase, execution, allowed(hostRef)}},
-		{"MigrationTarget", validUndelegated(RoleMigrationTarget), []mutation{delegation, assignmentRef, phase, execution, allowed(group), allowed(targetHost)}},
+		{"MigrationTarget", validUndelegated(RoleMigrationTarget), []mutation{delegation, phase, execution, allowed(group), allowed(targetHost)}},
+		{"MigrationTarget of a cell", validTarget, []mutation{
+			delegation, phase, execution, targetHost, selector, previous, avoid, noCell, name,
+			{"without its attempt", func(i *MachineInstance) { i.Spec.Migration = nil }, "spec.migration.receiveAttemptID: Required"},
+		}},
 		{"Assignment", validAssignment, []mutation{
 			assignmentRef, hostRef, hostLabel, targetHost, migration, group, noRange, name, allowed(noCell), allowed(selector), allowed(previous), allowed(avoid),
 			rangeEnd("a range one short", 1006), rangeEnd("a range one long", 1008), rangeEnd("an empty range", 7), rangeEnd("no end", 0),
@@ -129,7 +140,7 @@ func TestInstanceRoles(t *testing.T) {
 			{"an execution's host without a UID", func(i *MachineInstance) { i.Status.Execution.HostRef.UID = "" }, "status.execution.hostRef.uid: Required"},
 		}},
 		{"Execution", validExecution, []mutation{
-			delegation, phase, execution, targetHost, migration, group, selector, previous, avoid, noCell, name,
+			delegation, phase, execution, targetHost, allowed(migration), allowed(group), selector, previous, avoid, noCell, name,
 			{"unbound", func(i *MachineInstance) { i.Spec.HostRef, i.Labels = nil, nil }, ""},
 			{"no assignment", func(i *MachineInstance) { i.Spec.AssignmentRef = nil }, "spec.assignmentRef: Required"},
 			{"an assignment without a name", func(i *MachineInstance) { i.Spec.AssignmentRef.Name = "" }, "spec.assignmentRef.name: Required"},
@@ -217,11 +228,24 @@ func TestInstanceRoleUpdate(t *testing.T) {
 		for to, cur := range kinds {
 			errs := cur().ValidateUpdate(context.Background(), old())
 			fixed := errs != nil && strings.Contains(errs.ToAggregate().Error(), "spec.role: Forbidden")
-			if want := from != to && (delegatedRole(from) || delegatedRole(to)); fixed != want {
+			delegated := func(r Role) bool { return r == RoleAssignment || r == RoleExecution }
+			if want := from != to && (delegated(from) || delegated(to)); fixed != want {
 				t.Errorf("role %s to %s: refused %v, want %v (%v)", from, to, fixed, want, errs)
 			}
 		}
 	}
+	// But for the target of a live migration inside a cell, once, and not while it
+	// only holds a place.
+	reached := validTarget()
+	reached.Spec.Role = RoleExecution
+	wantErrs(t, reached.ValidateUpdate(context.Background(), validTarget()))
+	wantErrs(t, validTarget().ValidateUpdate(context.Background(), reached), "spec.role: Forbidden")
+	held := validTarget()
+	held.Spec.Reservation = &InstanceReservation{}
+	wantErrs(t, reached.ValidateUpdate(context.Background(), held), "spec.role: Forbidden")
+	other := validTarget()
+	other.Spec.Migration.ReceiveAttemptID = "a2"
+	wantErrs(t, other.ValidateUpdate(context.Background(), validTarget()), "spec.migration.receiveAttemptID: Invalid")
 }
 
 // subjects is a record of volume v1 at v1Epoch, and of eth0.
@@ -308,6 +332,28 @@ func TestSubjectRecord(t *testing.T) {
 		{"released, never bound", validCopy, func(i *MachineInstance) {
 			i.Status.Execution.Release, i.Status.Execution.HostRef = releasedFor(ExecutionBindingChanged), nil
 		}, nil},
+		{"migrating live", validCopy, migrating("", ""), nil},
+		{"migrating live to no epoch", validCopy, func(i *MachineInstance) {
+			migrating("", "")(i)
+			i.Status.Execution.LastEpoch = 0
+		}, []string{"status.execution.lastEpoch: Required"}},
+		{"migrating live without its attempt", validCopy, func(i *MachineInstance) {
+			migrating("", "")(i)
+			i.Status.Execution.Migration = &ExecutionMigrationStatus{}
+		}, []string{"migration.attemptID: Required", "migration.startedAt: Required"}},
+		{"migrating live out of the range", validCopy, func(i *MachineInstance) { i.Status.Execution.LastEpoch = 1008 }, []string{"status.execution.lastEpoch: Invalid"}},
+		{"a last epoch below the current one", validCopy, func(i *MachineInstance) { i.Status.Execution.LastEpoch = 10 }, []string{"status.execution.lastEpoch: Invalid"}},
+		{"migrating live and released", validCopy, func(i *MachineInstance) {
+			migrating("", "")(i)
+			i.Status.Execution.Release = releasedFor(ExecutionTerminated)
+		}, []string{"status.execution.migration: Forbidden"}},
+		{"frozen, with the range's end used", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.LastEpoch, i.Status.Execution.FenceReason = 1007, FenceReasonHostLost
+		}, []string{"status.execution.fenceReason: Forbidden"}},
+		{"released, with the range's end used", validCopy, func(i *MachineInstance) {
+			i.Status.Execution.LastEpoch, i.Status.Execution.Release = 1007, releasedFor(ExecutionMigration)
+		}, []string{"status.execution.release: Forbidden"}},
+		{"the cell's live migration reported to central", validRecorded, migrating("", ""), []string{"status.execution.lastEpoch: Forbidden", "status.execution.migration: Forbidden"}},
 		{"released for a lost host", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = releasedFor(ExecutionHostLost) }, []string{"status.execution.release.reason: Unsupported"}},
 		{"released without a time", validCopy, func(i *MachineInstance) { i.Status.Execution.Release = &ExecutionRelease{Reason: ExecutionMigration} }, []string{"status.execution.release.since: Required"}},
 		{"released at the range's end", validCopy, func(i *MachineInstance) {
@@ -325,6 +371,14 @@ func TestSubjectRecord(t *testing.T) {
 			tt.do(i)
 			wantErrs(t, i.Validate(context.Background()), tt.want...)
 		})
+	}
+}
+
+// migrating has the cell migrate its Machine live to the next epoch.
+func migrating(handedOff, rollingBack string) func(*MachineInstance) {
+	return func(i *MachineInstance) {
+		i.Status.Execution.LastEpoch = i.Status.Execution.Epoch + 1
+		i.Status.Execution.Migration = &ExecutionMigrationStatus{AttemptID: "a1", StartedAt: metav1.Unix(1, 0), HandedOff: handedOff, RollingBack: rollingBack}
 	}
 }
 
@@ -373,6 +427,9 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		}
 	}
 	deleting := func(i *MachineInstance) { now := metav1.Now(); i.DeletionTimestamp = &now }
+	begun, sent, back := migrating("", ""), migrating("tcp:h2", ""), migrating("tcp:h2", "the drain ended")
+	burned := func(i *MachineInstance) { i.Status.Execution.LastEpoch = i.Status.Execution.Epoch + 1 }
+	const last, mig = "status.execution.lastEpoch", "status.execution.migration"
 
 	for _, tt := range []struct {
 		name     string
@@ -428,6 +485,37 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"a frozen epoch is not released", validCopy, frozen, both(release, frozen), []string{"status.execution.release: Forbidden"}},
 		{"the next execution after a release", validCopy, release, both(at(11), func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionTerminated) }), nil},
 		{"the next execution is released already", validCopy, release, both(at(11), release), []string{"status.execution.release: Forbidden"}},
+		{"a live migration begins", validCopy, same, begun, nil},
+		{"a live migration skips an epoch", validCopy, same, func(i *MachineInstance) { begun(i); i.Status.Execution.LastEpoch++ }, []string{last + ": Invalid"}},
+		{"a live migration begins from a released epoch", validCopy, release, begun, []string{mig + ": Forbidden", "status.execution.release: Forbidden"}},
+		{"a live migration begins while central revokes", validCopy, ending, both(ending, begun), []string{mig + ": Forbidden"}},
+		{"an epoch used without a migration", validCopy, same, burned, []string{last + ": Forbidden"}},
+		{"the endpoint is handed off", validCopy, begun, sent, nil},
+		{"another endpoint", validCopy, sent, migrating("tcp:h3", ""), []string{mig + ".handedOff: Forbidden"}},
+		{"an endpoint once it is given up", validCopy, migrating("", "why"), back, []string{mig + ".handedOff: Forbidden"}},
+		{"another start and attempt", validCopy, begun, func(i *MachineInstance) {
+			begun(i)
+			i.Status.Execution.Migration.StartedAt, i.Status.Execution.Migration.AttemptID = metav1.Unix(2, 0), "a2"
+		}, []string{mig + ".startedAt: Forbidden", mig + ".attemptID: Forbidden"}},
+		{"given up", validCopy, sent, back, nil},
+		{"resumed", validCopy, back, sent, []string{mig + ".rollingBack: Forbidden"}},
+		{"a volume added meanwhile", validCopy, sent, both(sent, cellAdded), []string{cell + ": Forbidden"}},
+		{"a volume released meanwhile", validCopy, sent, both(sent, cellReleased), []string{cell + ": Forbidden"}},
+		{"over, and its epoch stays used", validCopy, back, burned, nil},
+		{"over, and its epoch is forgotten", validCopy, back, same, []string{last + ": Forbidden"}},
+		{"the used epoch forgotten later", validCopy, burned, same, []string{last + ": Forbidden"}},
+		{"the next live migration goes above it", validCopy, burned, func(i *MachineInstance) { begun(i); i.Status.Execution.LastEpoch++ }, nil},
+		{"the next live migration uses it again", validCopy, burned, begun, []string{last + ": Invalid"}},
+		{"the switchover", validCopy, sent, at(11), nil},
+		{"the switchover of one that is given up", validCopy, back, at(11), nil},
+		{"the switchover before the endpoint was handed off", validCopy, begun, at(11), []string{"status.execution.epoch: Forbidden"}},
+		{"the switchover with other subjects", validCopy, sent, both(at(11), func(i *MachineInstance) { withVolume(i.Status.Execution.Subjects, "v2", 54) }), []string{cell + ": Forbidden"}},
+		{"the switchover while central revokes", validCopy, both(sent, ending), both(at(11), ending), []string{"status.execution.epoch: Forbidden"}},
+		{"the source's host is lost", validCopy, sent, both(burned, frozen), nil},
+		{"the source's epoch is released", validCopy, sent, both(burned, release), nil},
+		{"frozen, still migrating", validCopy, sent, both(sent, frozen), []string{mig + ": Forbidden"}},
+		{"the next execution after a used epoch", validCopy, both(burned, frozen), at(12), nil},
+		{"the next execution at a used epoch", validCopy, both(burned, frozen), at(11), []string{"status.execution.epoch: Invalid"}},
 		{"the end of the epoch before changes", validCopy, same, func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionTerminated) }, []string{"status.execution.previous: Forbidden"}},
 		{"the next execution while central revokes", validCopy, both(frozen, ending), both(at(11), ending), []string{"status.execution.epoch: Forbidden"}},
 	} {
@@ -542,8 +630,10 @@ func TestGrantDelegation(t *testing.T) {
 			o.Status.HostBinding, o.Status.Binding, o.Status.CommittedBinding, o.Status.CommittedEpoch = binding.DeepCopy(), &NetworkBinding{Epoch: 7}, &NetworkBinding{Epoch: 7}, 7
 		}), []string{"status.hostBinding: Forbidden", "status.binding: Forbidden", "status.committedBinding: Forbidden", "status.committedEpoch: Forbidden"}},
 		{"an assignment's grant as a migration target", va(baseV, func(o *VolumeAttachment) { o.Spec.Mode = GrantModeMigrationTarget }), []string{"spec.mode: Invalid"}},
-		{"an execution's grant as a migration target", na(execN, func(o *NetworkAttachment) { o.Spec.Mode = GrantModeMigrationTarget }), []string{"spec.mode: Invalid"}},
-		{"an execution's grant promoted", va(execV, func(o *VolumeAttachment) { o.Status.PromotedEpoch = 5 }), []string{"status.promotedEpoch: Forbidden"}},
+		{"an assignment's grant promoted", va(baseV, func(o *VolumeAttachment) { o.Status.PromotedEpoch = 5 }), []string{"status.promotedEpoch: Forbidden"}},
+		{"an execution's grant as a migration target", na(execN, func(o *NetworkAttachment) { o.Spec.Mode = GrantModeMigrationTarget }), nil},
+		{"an execution's grant of no mode", na(execN, func(o *NetworkAttachment) { o.Spec.Mode = "" }), []string{"spec.mode: Unsupported"}},
+		{"an execution's grant promoted", va(execV, func(o *VolumeAttachment) { o.Status.PromotedEpoch = 5 }), nil},
 		{"an execution's grant without a cell", va(execV, func(o *VolumeAttachment) { o.Spec.CellRef = nil }), []string{"spec.cellRef: Required"}},
 		{"an incomplete assignmentRef", na(func(o *NetworkAttachment) { o.Spec.AssignmentRef = &GrantAssignmentReference{} }),
 			[]string{"spec.assignmentRef.name: Required", "spec.assignmentRef.uid: Required", "spec.assignmentRef.grantUID: Required"}},

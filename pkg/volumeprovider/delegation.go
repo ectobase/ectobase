@@ -28,12 +28,12 @@ func (s endpointState) delegates() bool {
 // (Delegate), and va shows Delegated and Ready together. The same call is
 // repeated until it is answered so; after that nothing more is sent until va
 // is released, but for the same call again from a pass on a stale cache.
-func (r *grantReconciler) delegate(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (ctrl.Result, error) {
+func (r *grantReconciler) delegate(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, facts grantFacts) (ctrl.Result, error) {
 	if va.Spec.CellRef == nil {
-		return ctrl.Result{}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseConstrained, nil, pendingPlacement(), factsOf(va))
+		return ctrl.Result{}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseConstrained, nil, pendingPlacement(), facts)
 	}
 	if va.Status.Phase == runtimev1alpha1.GrantPhaseReady && meta.IsStatusConditionTrue(va.Status.Conditions, runtimev1alpha1.ConditionDelegated) {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.setFacts(ctx, va, facts)
 	}
 	// On from its create; a grant without it could go without its release.
 	if err := setFinalizer(ctx, r.Client, r.reader, va, true); err != nil {
@@ -42,7 +42,6 @@ func (r *grantReconciler) delegate(ctx context.Context, va *runtimev1alpha1.Volu
 	if err := r.callDelegate(ctx, va); err != nil {
 		return r.showRefusal(ctx, va, fmt.Errorf("delegating: %w", err))
 	}
-	facts := factsOf(va)
 	facts.delegated = cellconn.Delegated(facts.delegated, va.Generation, metav1.ConditionTrue, runtimev1alpha1.ReasonDelegated,
 		fmt.Sprintf("the backend gave cell %s the epochs up to %d", va.Spec.CellRef.Name, va.Spec.Delegation.UpToEpoch))
 	return ctrl.Result{}, r.setStatus(ctx, va, runtimev1alpha1.GrantPhaseReady, nil, delegatedReady(), facts)

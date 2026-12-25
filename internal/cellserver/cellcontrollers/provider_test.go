@@ -32,6 +32,10 @@ func TestProviderGrants(t *testing.T) {
 			ready(g)
 			g.ManagedFields = []metav1.ManagedFieldsEntry{managed("p", "status", `{"f:status":{"f:phase":{},"f:authorization":{}}}`)}
 		}), va), true},
+		{"it says how the source of a live migration ended", update(poolProvider, "status", with(va, func(g *runtimeapi.VolumeAttachment) {
+			ready(g)
+			g.Status.Handover, g.Status.PromotedEpoch = &runtimeapi.VolumeHandover{Source: runtimeapi.HandoverReleased}, 2
+		}), va), true},
 		{"it owns the hostBinding", update(poolProvider, "status", with(va, func(g *runtimeapi.VolumeAttachment) {
 			g.ManagedFields = []metav1.ManagedFieldsEntry{managed("p", "status", `{"f:status":{"f:hostBinding":{}}}`)}
 		}), va), false},

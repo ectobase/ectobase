@@ -267,7 +267,7 @@ func Capacity(hosts []HostInfo, instances []runtimev1alpha1.MachineInstance, cla
 	}
 	bound := sets.New[execution]()
 	for i := range instances {
-		if s := &instances[i].Spec; s.Role == runtimev1alpha1.RoleExecution && s.AssignmentRef != nil && s.HostRef != nil {
+		if s := &instances[i].Spec; s.AssignmentRef != nil && s.HostRef != nil {
 			bound.Insert(execution{s.AssignmentRef.UID, s.Epoch})
 		}
 	}
@@ -283,7 +283,7 @@ func Capacity(hosts []HostInfo, instances []runtimev1alpha1.MachineInstance, cla
 	allocated, queued := map[string]int64{}, map[string]int64{}
 	for i := range instances {
 		inst := &instances[i]
-		if !inst.DeletionTimestamp.IsZero() || inst.Spec.Role == runtimev1alpha1.RoleExecution {
+		if !inst.DeletionTimestamp.IsZero() || inst.Spec.AssignmentRef != nil {
 			continue
 		}
 		allocated[inst.Spec.Class.Name]++
@@ -432,7 +432,7 @@ func RejectedHint(inst *runtimev1alpha1.MachineInstance, cell string) string {
 	if rejected.Len() == 0 {
 		return ""
 	}
-	if inst.Spec.Role == runtimev1alpha1.RoleExecution {
+	if inst.Spec.AssignmentRef != nil {
 		// Its epoch is the cell's: the Machine's annotation cannot name it.
 		return fmt.Sprintf("hosts %s rejected it for want of room, and never take it at epoch %d: add capacity to cell %s",
 			strings.Join(sets.List(rejected), ", "), inst.Spec.Epoch, cell)

@@ -22,6 +22,7 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -34,9 +35,6 @@ import (
 // still, so it does not wait for longer than the deadline. That bounds the
 // downtime and nothing else: what keeps the source from writing is its release
 // or the Fence. A move without a running guest waits (release).
-
-// reasonHandover is the reason of the Fence that ends a source.
-const reasonHandover = "LiveHandover"
 
 // handovers remembers when each target was first found waiting for its source.
 // A restart forgets it, and the deadline starts again: the pause may then be
@@ -113,7 +111,7 @@ func (r *grantReconciler) handOver(ctx context.Context, va *runtimev1alpha1.Volu
 		return nil, err
 	}
 	ctrl.LoggerFrom(ctx).Info("fencing a live migration's source: it did not let go of the volume", "upToEpoch", va.Spec.Epoch-1, "reason", err.Error())
-	fence := &volumeruntimev1alpha1.FenceRequest{VolumeId: va.Labels[storagev1alpha1.LabelVolumeUID], UpToEpoch: va.Spec.Epoch - 1, Reason: reasonHandover}
+	fence := &volumeruntimev1alpha1.FenceRequest{VolumeId: va.Labels[storagev1alpha1.LabelVolumeUID], UpToEpoch: va.Spec.Epoch - 1, Reason: cellconn.ReasonHandover}
 	if _, err := eriCall(ctx, r.callTimeout, r.volumes.Fence, fence); err != nil {
 		return nil, fmt.Errorf("fencing the source: %w", err)
 	}

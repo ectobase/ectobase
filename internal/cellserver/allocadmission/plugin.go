@@ -117,9 +117,9 @@ func (p *Plugin) Validate(ctx context.Context, a admission.Attributes, _ admissi
 }
 
 // delegated: Options.Delegated, asked at the reservation and again at the
-// binding, for an assignment or an execution.
+// binding, for an assignment or an instance of the cell's own.
 func (p *Plugin) delegated(ctx context.Context, inst *runtimeapi.MachineInstance) error {
-	if inst.Spec.Role != runtimeapi.RoleAssignment && inst.Spec.Role != runtimeapi.RoleExecution {
+	if inst.Spec.Role != runtimeapi.RoleAssignment && inst.Spec.AssignmentRef == nil {
 		return nil
 	}
 	if p.o.Delegated == nil {

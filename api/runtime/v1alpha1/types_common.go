@@ -204,8 +204,9 @@ type InstanceDelegationStatus struct {
 type InstanceExecution struct {
 	// Epoch is the epoch of the current execution, in the assignment's
 	// range. It only rises, and never goes: the cell moves the Machine by
-	// raising it by 1, once the epoch before is over: released, with nothing
-	// left of it, or frozen (FenceReason) and its Fence Complete.
+	// raising it to the next unused one, once the epoch before is over: released,
+	// with nothing left of it, or frozen (FenceReason) and its Fence Complete. At
+	// the switchover of a live migration it becomes LastEpoch.
 	Epoch int64 `json:"epoch"`
 	// HostRef is the host the execution was last seen bound to: a report, as
 	// decisions read the execution's own spec.hostRef. The write that sets
@@ -217,7 +218,8 @@ type InstanceExecution struct {
 	// Release, once set, ends the epoch for good: its execution and grants are
 	// deleted, its host lets go of them, and the next epoch begins once nothing
 	// is left. Nothing is made or bound for the epoch any more. Release,
-	// Previous, FenceReason and Subjects are on the cell's copy only.
+	// Previous, FenceReason, Subjects, LastEpoch and Migration are on the cell's
+	// copy only.
 	// +optional
 	Release *ExecutionRelease `json:"release,omitempty"`
 	// Previous is how the epoch before this one ended, unset for the first.
@@ -238,6 +240,37 @@ type InstanceExecution struct {
 	// Subjects is the record of the execution's subjects, at Epoch.
 	// +optional
 	Subjects *DelegatedSubjects `json:"subjects,omitempty"`
+	// LastEpoch is the last epoch that the cell used, while that is above Epoch: a
+	// live migration goes there, or did not get there. Backends may have heard of
+	// it, and refuse an epoch that was released once, so the next one is above it.
+	// +optional
+	LastEpoch int64 `json:"lastEpoch,omitempty"`
+	// Migration is the live migration that is under way, to LastEpoch. Until it ends
+	// nothing changes in Subjects, and it ends with the epoch.
+	// +optional
+	Migration *ExecutionMigrationStatus `json:"migration,omitempty"`
+}
+
+// Used is the last epoch that the cell used: the next one is above it.
+func (e *InstanceExecution) Used() int64 { return max(e.Epoch, e.LastEpoch) }
+
+// ExecutionMigrationStatus is a live migration of a delegated Machine inside its
+// cell. The source, the execution of Epoch, runs the Machine until its host says for
+// good that the guest left it (spec and status of its migration, as in central's);
+// the target is the execution of LastEpoch.
+type ExecutionMigrationStatus struct {
+	// AttemptID is the attempt that the target receives, and the source's host is
+	// asked about.
+	AttemptID string      `json:"attemptID"`
+	StartedAt metav1.Time `json:"startedAt"`
+	// HandedOff is the endpoint of the target, once the source may have been told to
+	// go there. From then on only the source's word ends the migration.
+	// +optional
+	HandedOff string `json:"handedOff,omitempty"`
+	// RollingBack is why the migration is given up. If the guest left all the same,
+	// the Machine goes on at LastEpoch.
+	// +optional
+	RollingBack string `json:"rollingBack,omitempty"`
 }
 
 // ExecutionEndReason is why the epoch of an execution ended.
@@ -269,6 +302,10 @@ type ExecutionEnd struct {
 	EndedAt metav1.Time `json:"endedAt"`
 	// AdvancedAt is when the epoch after it began.
 	AdvancedAt metav1.Time `json:"advancedAt"`
+	// DurableWrites is, after a live migration, what the source's host said of the
+	// guest's writes: every one that the guest was told is done is at the storage.
+	// +optional
+	DurableWrites bool `json:"durableWrites,omitempty"`
 }
 
 // LocalObjectReference references an object by name in the same namespace.

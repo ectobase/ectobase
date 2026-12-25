@@ -134,7 +134,7 @@ func (r *Reconciler) deliver(ctx context.Context, req ctrl.Request) (time.Durati
 		r.Refusals.Delivered(req.NamespacedName)
 		return 0, r.pruneBaseGrants(ctx, req.NamespacedName)
 	}
-	if replica != nil && replica.Spec.Role == runtimev1alpha1.RoleExecution {
+	if replica != nil && replica.Spec.AssignmentRef != nil {
 		// The cell's own, whatever central has under its name: that one is
 		// delivered once the execution is gone.
 		if central != nil {

@@ -95,7 +95,7 @@ func notTheCells(obj runtime.Object) error {
 	own := false
 	switch o := obj.(type) {
 	case *runtimeapi.MachineInstance:
-		own = o.Spec.Role == runtimeapi.RoleExecution
+		own = o.Spec.AssignmentRef != nil
 	case *runtimeapi.NetworkAttachment:
 		own = o.Spec.AssignmentRef != nil
 	case *runtimeapi.VolumeAttachment:
