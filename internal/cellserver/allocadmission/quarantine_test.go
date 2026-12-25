@@ -349,10 +349,32 @@ func TestQuarantineReasons(t *testing.T) {
 	inconsistent := func(c *cell) { c.instances = append(c.instances, boundInstance("2", "h1", "hu1")) }
 	check(t, "MissingReservation removed while an instance lacks its entry", clearCell(foreign, inconsistent),
 		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "no entry")
-	check(t, "MissingReservation removed while one that only held a place has no entry any more", clearCell(foreign, func(c *cell) {
-		inconsistent(c)
-		c.instances[len(c.instances)-1].Spec.Reservation = &runtimeapi.InstanceReservation{}
-	}), update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "")
+	// One that only holds a place and has no entry: it needs none only if it never runs.
+	place := func(change ...func(*runtimeapi.MachineInstance)) func(*cell) {
+		return func(c *cell) {
+			inconsistent(c)
+			i := c.instances[len(c.instances)-1]
+			i.Spec.Role, i.Spec.Reservation = runtimeapi.RoleActive, &runtimeapi.InstanceReservation{}
+			for _, f := range change {
+				f(i)
+			}
+		}
+	}
+	ofTheRun := func(i *runtimeapi.MachineInstance) {
+		i.Spec.Epoch, i.Spec.MachineRef = 0, runtimeapi.MachineReference{Name: "web1", UID: "m1"}
+	}
+	aRun := func(c *cell) { c.instances[0].Spec.Role = runtimeapi.RoleExecution }
+	for name, tc := range map[string]struct {
+		c    *cell
+		want string
+	}{
+		"while one that holds a place has none":           {clearCell(foreign, place()), "no entry"},
+		"while the next execution, not run yet, has none": {clearCell(foreign, place(func(i *runtimeapi.MachineInstance) { i.Spec.Role = runtimeapi.RoleExecution })), "no entry"},
+		"after a run took the place over":                 {clearCell(foreign, aRun, place(ofTheRun)), ""},
+		"after the place was given up":                    {clearCell(foreign, place(func(i *runtimeapi.MachineInstance) { i.DeletionTimestamp = new(metav1.Now()) })), ""},
+	} {
+		check(t, "MissingReservation removed "+name, tc.c, update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), tc.want)
+	}
 	check(t, "MissingReservation removed once the host is consistent", clearCell(foreign),
 		update(scheduler, "", only(alloc, runtimeapi.QuarantineForeignMachines), alloc), "")
 

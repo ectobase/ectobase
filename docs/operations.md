@@ -349,6 +349,15 @@ No time ends a move once its VM is told to stop. One that gets stuck there keeps
 turn, and at the default of 1 no other Machine leaves a drained host of that cell
 meanwhile. The runtime ends a guest that does not react to the power button after its
 graceful timeout, so what is left are a host or a backend that does not answer.
+
+If central goes away while an offline move is `Stopping`, the VM stays off for as long
+as that lasts, although the Machine's `spec.power` says `On`. This holds for a
+Machine that central manages and for one that is delegated to its cell and moves to
+another one: the cell cannot tell this stop from the user's. There is nothing to do in
+the cell. Bring central back: the move goes on, and the VM starts at its new place, or
+at the old one if the move is given up. A move inside the cell of a delegated Machine
+does not need central.
+
 `Queued` says only how many Machines are ahead, as a tenant reads it and the others may
 be another tenant's. To find the one that holds the turn, look for a Machine of the
 cell whose `Migration` is `Stopping`. Its message names the host and what that still

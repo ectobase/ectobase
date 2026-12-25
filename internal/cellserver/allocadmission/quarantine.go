@@ -139,7 +139,13 @@ func (p *Plugin) consistent(ctx context.Context, rec *runtimeapi.HostAllocation)
 		}
 		e := entries[runtimeapi.EntryKey{InstanceUID: string(inst.UID), Epoch: inst.Spec.Epoch}]
 		if e == nil && inst.Spec.Reservation != nil {
-			continue // a run of its Machine took its room over, and it runs nothing
+			// It needs none if a run of its Machine took its room over, or if it is
+			// being deleted: it never runs then. Any other may.
+			if taken, err := p.takenOver(ctx, rec, inst); err != nil {
+				return err
+			} else if taken || inst.DeletionTimestamp != nil {
+				continue
+			}
 		}
 		if e == nil {
 			return fmt.Errorf("instance %s/%s is bound to the incarnation and has no entry", inst.Namespace, inst.Name)

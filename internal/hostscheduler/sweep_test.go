@@ -83,6 +83,15 @@ func TestClassify(t *testing.T) {
 		k := client.ObjectKeyFromObject(&inst)
 		return EntryRef{Key: k, UID: inst.UID, Epoch: inst.Spec.Epoch, Iface: iface, Instance: k.String()}
 	}
+	// place only holds a place for web, and after is web's next assignment.
+	place := func(role runtimev1alpha1.Role) func(*runtimev1alpha1.MachineInstance) {
+		return func(i *runtimev1alpha1.MachineInstance) {
+			i.Spec.Role, i.Spec.Reservation = role, &runtimev1alpha1.InstanceReservation{}
+		}
+	}
+	after := sweepInstance("web-next", func(i *runtimev1alpha1.MachineInstance) {
+		i.Spec.Role, i.Spec.MachineRef, i.Spec.Epoch, i.Spec.HostRef = runtimev1alpha1.RoleAssignment, web.Spec.MachineRef, 2, nil
+	})
 	for _, tc := range []struct {
 		name     string
 		snap     Snapshot
@@ -126,8 +135,17 @@ func TestClassify(t *testing.T) {
 				want(t, f.Unallocated, 1)
 				want(t, len(f.Implicated), 1)
 			}},
-		{"one that only held a place, whose room a run took over: consistent", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
-			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", func(i *runtimev1alpha1.MachineInstance) { i.Spec.Reservation = &runtimev1alpha1.InstanceReservation{} })},
+		{"a place without an entry, which may still run there: MissingReservation", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
+			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleActive))}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
+			func(t *testing.T, f Finding) { want(t, f.Class, ClassMissingReservation) }},
+		{"the place of the next execution without an entry: MissingReservation", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
+			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleExecution)), after}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
+			func(t *testing.T, f Finding) { want(t, f.Class, ClassMissingReservation) }},
+		{"a place that the next assignment's run took over, which has left again: consistent", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
+			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleActive)), after}, Records: []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
+			func(t *testing.T, f Finding) { want(t, f.Class, ClassConsistent) }},
+		{"a place that is given up: consistent", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()},
+			Instances: []runtimev1alpha1.MachineInstance{sweepInstance("web", place(runtimev1alpha1.RoleExecution), func(i *runtimev1alpha1.MachineInstance) { i.DeletionTimestamp = new(metav1.Now()) })},
 			Records:   []runtimev1alpha1.HostAllocation{sweepRecord()}}, true,
 			func(t *testing.T, f Finding) { want(t, f.Class, ClassConsistent) }},
 		{"no record, with bindings: MissingRecord", Snapshot{Hosts: []runtimev1alpha1.Host{sweepHost()}, Instances: []runtimev1alpha1.MachineInstance{web}}, true,

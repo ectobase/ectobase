@@ -203,8 +203,8 @@ func classifyHost(n string, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAl
 	for _, inst := range current {
 		name := client.ObjectKeyFromObject(inst)
 		e := entries[key{inst.UID, inst.Spec.Epoch}]
-		if e == nil && inst.Spec.Reservation != nil {
-			continue // a run of its Machine took its room over, and it runs nothing
+		if e == nil && roomTaken(inst, instances) {
+			continue
 		}
 		if e == nil {
 			missing = append(missing, name.String())
@@ -269,6 +269,29 @@ func classifyHost(n string, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAl
 		f.Why = "entries that differ from their instances: " + strings.Join(mismatched, "; ")
 	}
 	return f
+}
+
+// roomTaken: inst, which has no entry, needs none. Central made it to hold a place for
+// its Machine, and an assignment after it is there: the first run of that took the room
+// over (delegation.TakesOver), and may have left the host again. One that is being
+// deleted never gets its host's work either. Any other that only holds a place may still
+// run here, so its host has to have it on record.
+func roomTaken(inst *runtimev1alpha1.MachineInstance, instances map[types.UID]*runtimev1alpha1.MachineInstance) bool {
+	if inst.Spec.Reservation == nil {
+		return false
+	}
+	if !inst.DeletionTimestamp.IsZero() {
+		return true
+	}
+	if inst.Spec.Role != runtimev1alpha1.RoleActive {
+		return false
+	}
+	for _, a := range instances {
+		if a.Spec.Role == runtimev1alpha1.RoleAssignment && a.Namespace == inst.Namespace && a.Spec.MachineRef.UID == inst.Spec.MachineRef.UID && a.Spec.Epoch > inst.Spec.Epoch {
+			return true
+		}
+	}
+	return false
 }
 
 // entryDiffers says how e differs from the bound instance's demand ("" if

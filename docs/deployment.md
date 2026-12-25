@@ -433,8 +433,14 @@ another cell, by the course of any offline move: an instance there only holds th
 place first, while the VM runs on. Once it has a host, the VM stops, its cell and the
 backends let go of everything, and the Machine gets its next range in the other cell.
 The first run there takes over the room that was held. Without central no such move
-starts, and the VM runs on. The cell goes on trying itself: if it finds a place
+starts, and the VM runs on. If central goes away once the VM was told to stop, the VM
+stays off until central is back ([Operations](operations.md#a-planned-move)).
+The cell goes on trying itself: if it finds a place
 before its epoch is released, it uses that, and central gives its attempt up.
+
+The cell and central count their moves apart. Up to `--drain-concurrency` Machines
+move inside the cell, and at the same time up to `--drain-concurrency` of
+`ectobase-controller-manager` leave it for other cells.
 
 When a volume or an interface is taken from such a Machine, or the Machine
 from the cell, the broker keeps the copy of its grant until the assignment
