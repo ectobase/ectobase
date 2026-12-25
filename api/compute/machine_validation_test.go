@@ -536,6 +536,9 @@ func TestValidateMachineAnnotations(t *testing.T) {
 		{name: "recover zero", annotations: map[string]string{AnnotationRecover: "0"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
 		{name: "recover leading zero", annotations: map[string]string{AnnotationRecover: "03"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
 		{name: "recover not a number", annotations: map[string]string{AnnotationRecover: "yes"}, wantErr: "metadata.annotations[compute.ectobase.dev/recover]: Invalid value"},
+		{name: "reschedule, any text", annotations: map[string]string{AnnotationReschedule: "power cut, 2nd try"}},
+		{name: "reschedule empty", annotations: map[string]string{AnnotationReschedule: ""}, wantErr: "metadata.annotations[compute.ectobase.dev/reschedule]: Required value"},
+		{name: "reschedule too long", annotations: map[string]string{AnnotationReschedule: strings.Repeat("x", 254)}, wantErr: "metadata.annotations[compute.ectobase.dev/reschedule]: Too long"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

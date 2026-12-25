@@ -39,6 +39,9 @@ type MachineStatusApplyConfiguration struct {
 	// LastRecovery is the Machine's last recovery, by which the next one backs
 	// off. A migration is none.
 	LastRecovery *MachineRecoveryRecordApplyConfiguration `json:"lastRecovery,omitempty"`
+	// Reschedule is what the lifecycle controller recorded of the reschedule
+	// annotation; nil until the Machine first had one.
+	Reschedule *MachineRescheduleApplyConfiguration `json:"reschedule,omitempty"`
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and
@@ -123,6 +126,14 @@ func (b *MachineStatusApplyConfiguration) WithRelease(value *MachineReleaseApply
 // If called multiple times, the LastRecovery field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithLastRecovery(value *MachineRecoveryRecordApplyConfiguration) *MachineStatusApplyConfiguration {
 	b.LastRecovery = value
+	return b
+}
+
+// WithReschedule sets the Reschedule field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Reschedule field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithReschedule(value *MachineRescheduleApplyConfiguration) *MachineStatusApplyConfiguration {
+	b.Reschedule = value
 	return b
 }
 

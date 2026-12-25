@@ -139,6 +139,11 @@ func (in MachineRelease) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in MachineReschedule) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.MachineReschedule"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in MachineResponsibility) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.MachineResponsibility"
 }

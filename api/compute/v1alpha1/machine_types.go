@@ -289,6 +289,24 @@ type MachineRecoveryRecord struct {
 	AdvancedAt metav1.Time `json:"advancedAt"`
 }
 
+// MachineReschedule is the value of the reschedule annotation that central saw
+// last, and what it asks for: a new place for the Machine, instead of the one it had
+// then.
+type MachineReschedule struct {
+	// Value is the annotation's value. The same one asks for nothing again.
+	Value string `json:"value"`
+	// Epoch is the epoch that ran then, of a delegated Machine the execution's.
+	// The value is used up once another one runs, whatever moved the Machine. It
+	// is 0 if none had a place: the next place is a new one anyway.
+	Epoch int64 `json:"epoch"`
+	// WhileHeld: the Machine showed then that its host is lost and that no
+	// recovery starts (Recovery, reason HostsLost), and that has not changed since.
+	// Only then is the value the go-ahead to cut that host off, and otherwise it
+	// asks for a migration.
+	// +optional
+	WhileHeld bool `json:"whileHeld,omitempty"`
+}
+
 type MachineStatus struct {
 	// +optional
 	State MachineState `json:"state,omitempty" protobuf:"bytes,1,opt,name=state,casttype=MachineState"`
@@ -325,6 +343,10 @@ type MachineStatus struct {
 	// off. A migration is none.
 	// +optional
 	LastRecovery *MachineRecoveryRecord `json:"lastRecovery,omitempty"`
+	// Reschedule is what the lifecycle controller recorded of the reschedule
+	// annotation; nil until the Machine first had one.
+	// +optional
+	Reschedule *MachineReschedule `json:"reschedule,omitempty"`
 	// Conditions holds VolumesReady, written by the instance controller,
 	// Recovery, written by the lifecycle controller while it recovers the
 	// Machine from a lost host or cell or on the recover annotation, and

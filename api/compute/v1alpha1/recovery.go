@@ -101,4 +101,13 @@ const (
 	// the RBAC verb recover on the Machine, an operator's.
 	// It is ignored once status.epoch is past that epoch.
 	AnnotationRecover = compute.AnnotationRecover
+	// AnnotationReschedule on a Machine asks for a new place for it. Its value is
+	// any text, and each value asks once (status.reschedule); a new one asks
+	// again. From a host that works the Machine migrates, live if it can. For one
+	// whose host is lost while its cell holds every recovery back
+	// (ReasonHostsLost), it is the operator's go-ahead: the host is cut off, and
+	// every Machine on it is recovered. It never cuts off a host that works.
+	// Setting or changing it takes the RBAC verb recover, as AnnotationRecover
+	// does.
+	AnnotationReschedule = compute.AnnotationReschedule
 )

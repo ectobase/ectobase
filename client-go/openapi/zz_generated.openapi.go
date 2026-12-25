@@ -51,6 +51,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
 		v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineRecoveryRecord(ref),
 		v1alpha1.MachineRelease{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_MachineRelease(ref),
+		v1alpha1.MachineReschedule{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_MachineReschedule(ref),
 		v1alpha1.MachineResponsibility{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineResponsibility(ref),
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
 		v1alpha1.MachineStatus{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineStatus(ref),
@@ -1719,6 +1720,43 @@ func schema_ectobase_api_compute_v1alpha1_MachineRelease(ref common.ReferenceCal
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_MachineReschedule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineReschedule is the value of the reschedule annotation that central saw last, and what it asks for: a new place for the Machine, instead of the one it had then.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"value": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Value is the annotation's value. The same one asks for nothing again.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"epoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Epoch is the epoch that ran then, of a delegated Machine the execution's. The value is used up once another one runs, whatever moved the Machine. It is 0 if none had a place: the next place is a new one anyway.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"whileHeld": {
+						SchemaProps: spec.SchemaProps{
+							Description: "WhileHeld: the Machine showed then that its host is lost and that no recovery starts (Recovery, reason HostsLost), and that has not changed since. Only then is the value the go-ahead to cut that host off, and otherwise it asks for a migration.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"value", "epoch"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_MachineResponsibility(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1900,6 +1938,12 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Ref:         ref(v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName()),
 						},
 					},
+					"reschedule": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Reschedule is what the lifecycle controller recorded of the reschedule annotation; nil until the Machine first had one.",
+							Ref:         ref(v1alpha1.MachineReschedule{}.OpenAPIModelName()),
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1925,7 +1969,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), v1alpha1.MachineResponsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), v1alpha1.MachineReschedule{}.OpenAPIModelName(), v1alpha1.MachineResponsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

@@ -19,25 +19,39 @@ const (
 	AnnotationMigrateHost = "compute.ectobase.dev/migrate-host"
 	AnnotationMigrateMode = "compute.ectobase.dev/migrate-mode"
 	AnnotationRecover     = "compute.ectobase.dev/recover"
+	AnnotationReschedule  = "compute.ectobase.dev/reschedule"
 )
+
+// maxRescheduleValue is the length of a reschedule annotation's value, which the
+// Machine's status repeats.
+const maxRescheduleValue = 253
 
 // epochValue is an epoch as the migrate and recover annotations name it: a
 // positive decimal integer without a sign or leading zeros, so that one
-// epoch has exactly one spelling.
+// epoch has exactly one spelling. reschedule names none: its value is any
+// text.
 var epochValue = regexp.MustCompile(`^[1-9][0-9]*$`)
 
-// ValidateMachineAnnotations checks the annotations a Machine asks the
-// lifecycle controller with: migrate and recover name an epoch (a positive
-// integer without leading zeros), migrate-mode is Live, Offline or Auto, and
-// the migrate-host and migrate-cell hints are DNS-1123 labels, as Host and
-// ComputeCell names are. A hint becomes a MachineInstance's
-// spec.targetHostRef; one that is no name would fail every apply of the
-// target. Other annotations are not looked at.
+// ValidateMachineAnnotations checks the annotations a Machine asks the lifecycle
+// controller with: migrate and recover name an epoch (a positive integer without
+// leading zeros), migrate-mode is Live, Offline or Auto, reschedule is not empty
+// and not too long, and the migrate-host and migrate-cell hints are DNS-1123
+// labels, as Host and ComputeCell names are. A hint becomes a MachineInstance's
+// spec.targetHostRef; one that is no name would fail every apply of the target.
+// Other annotations are not looked at.
 func ValidateMachineAnnotations(annotations map[string]string, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, key := range []string{AnnotationMigrate, AnnotationRecover} {
 		if v, ok := annotations[key]; ok {
 			errs = append(errs, validateEpochValue(v, p.Key(key))...)
+		}
+	}
+	if v, ok := annotations[AnnotationReschedule]; ok {
+		switch {
+		case v == "":
+			errs = append(errs, field.Required(p.Key(AnnotationReschedule), "any text: one that was not used before asks again"))
+		case len(v) > maxRescheduleValue:
+			errs = append(errs, field.TooLong(p.Key(AnnotationReschedule), "", maxRescheduleValue))
 		}
 	}
 	if v, ok := annotations[AnnotationMigrateMode]; ok {

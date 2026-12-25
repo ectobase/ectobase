@@ -4,6 +4,8 @@
 package compute
 
 import (
+	"context"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -25,6 +27,14 @@ func (o *Machine) GetGroupResource() schema.GroupResource {
 
 func (o *Machine) GetSingularName() string { return "machine" }
 func (o *Machine) ShortNames() []string    { return []string{"ma"} }
+
+// PrepareForCreate implements apiserver-kit's PrepareForCreater. A reschedule
+// annotation that the Machine is created with is used up: its first place is a new one.
+func (o *Machine) PrepareForCreate(context.Context) {
+	if v, ok := o.Annotations[AnnotationReschedule]; ok {
+		o.Status.Reschedule = &MachineReschedule{Value: v}
+	}
+}
 
 // CopyStatusTo preserves status across spec-only updates (enables /status).
 func (o *Machine) CopyStatusTo(obj runtime.Object) {
