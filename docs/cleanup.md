@@ -186,7 +186,9 @@ exact words of each call. For cleaning up they come to this:
 7. **After a reboot, make nothing in advance.** Make a device when core asks for it.
 8. **End the block of a client that could write again only on proof,** never by time: the
    host's word that its client is gone, a check at the backend, or an operator's
-   evidence. Say in your guide which of these you support.
+   evidence. Say in your guide which of these you support. Do not count on the host's
+   word alone: core brings it on the grant. When central has recovered the Machine of a
+   lost host, the old grant is gone, and what the host says later reaches nobody.
 9. **Keep room for a Fence.** A record that is full must not stop the Fence that would cut
    somebody off. So bound what one cell can add to it.
 10. **Look for your own leftovers.** Core has no call that asks a volume or network provider
