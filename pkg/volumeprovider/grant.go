@@ -25,6 +25,7 @@ import (
 	"github.com/ectobase/ectobase/eri/eristatus"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellconn"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/pkg/computelet"
 )
 
@@ -71,8 +72,9 @@ type grantReconciler struct {
 //   - once its cell committed it to a host (status.hostBinding): AuthorizeHost
 //     for that binding, and write the answer as its authorization and
 //     Authorized condition (see authorize)
-//   - on delete, once no other finalizer holds it (see foreignFinalizers):
-//     Unpublish with the same ids and epoch, then drop the finalizer
+//   - on delete, once no other finalizer holds it (see foreignFinalizers), or
+//     its cell cut its lost host off (see lostHostCutOff): Unpublish with the
+//     same ids and epoch, then drop the finalizer
 //
 // An assignment's grant is delegated instead of published (see delegate). In
 // a cell a grant has its finalizer, its Volume and its placement from its
@@ -116,8 +118,10 @@ func (r *grantReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			// finalizer enqueues the grant again. A cell deletes the grant of a live
 			// migration's target while a host still has it only if that host is
 			// lost. A target never got the right to write, so no word of its host is
-			// needed.
-			return ctrl.Result{RequeueAfter: r.resync}, nil
+			// needed. Nor is it once the cell cut the lost host off.
+			if cut, err := r.lostHostCutOff(ctx, va); err != nil || !cut {
+				return ctrl.Result{RequeueAfter: r.resync}, err
+			}
 		}
 		return r.release(ctx, va)
 	}
@@ -540,6 +544,47 @@ func (r *grantReconciler) setStatus(ctx context.Context, va *runtimev1alpha1.Vol
 	return nil
 }
 
+// lostHostCutOff reports whether va's cell cut the host that va is bound to off as a lost
+// one: a Complete Fence covers va, and names that very host, in its generation, among the
+// lost (spec.lostHosts). Its backend let go of va with the Fence, and what it still blocks
+// is its own to end. So the Machine can go to another cell while the host stays away.
+//
+// Covering va is not enough. The Fence for the lost host of a live migration's target
+// covers the source's grant too, and the source's host is alive: it says soon how it let
+// go. Nor does a source count that was fenced at the handover's deadline, of which there
+// is no Fence object at all (see handOver).
+func (r *grantReconciler) lostHostCutOff(ctx context.Context, va *runtimev1alpha1.VolumeAttachment) (bool, error) {
+	machine, bound := va.Labels[runtimev1alpha1.LabelMachineUID], va.Status.HostBinding
+	if !r.inCell || machine == "" || bound == nil {
+		return false, nil
+	}
+	fences := &runtimev1alpha1.FenceList{}
+	if err := r.List(ctx, fences, client.InNamespace(va.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: machine}); err != nil {
+		return false, fmt.Errorf("listing the machine's fences: %w", err)
+	}
+	return slices.ContainsFunc(fences.Items, func(f runtimev1alpha1.Fence) bool {
+		return lifecycle.Complete(&f) && lifecycle.Covers(&f, va) && slices.Contains(f.Spec.LostHosts, bound.HostRef)
+	}), nil
+}
+
+// grantsOfFence are the grants of the Machine of a Fence: one that is being deleted may go
+// once the Fence is Complete, without waiting for the resync.
+func (r *grantReconciler) grantsOfFence(ctx context.Context, fence client.Object) []reconcile.Request {
+	machine := fence.GetLabels()[runtimev1alpha1.LabelMachineUID]
+	if machine == "" {
+		return nil
+	}
+	grants := &runtimev1alpha1.VolumeAttachmentList{}
+	if err := r.List(ctx, grants, client.InNamespace(fence.GetNamespace()), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: machine}); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(grants.Items))
+	for i := range grants.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&grants.Items[i])})
+	}
+	return reqs
+}
+
 // SetupWithManager registers the reconciler. A Volume maps to its grants,
 // those labelled with its UID, so they move on once it is Available. A
 // VolumeClass maps to the grants of its Volumes, so their liveMigration
@@ -558,6 +603,7 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			Named("volumeprovider-grant").
 			For(&runtimev1alpha1.VolumeAttachment{}).
 			Watches(&runtimev1alpha1.VolumeAttachment{}, endToLater).
+			Watches(&runtimev1alpha1.Fence{}, handler.EnqueueRequestsFromMapFunc(r.grantsOfFence)).
 			WithOptions(controller.Options{MaxConcurrentReconciles: grantWorkers, RateLimiter: cellconn.Backoff(r.resync)}).
 			Complete(r)
 	}

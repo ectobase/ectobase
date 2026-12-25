@@ -7,13 +7,16 @@ import (
 	"slices"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
-	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
+	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellconn"
 )
 
 // onHost is a grant of the Machine's volume on a host of cell-a, and its base grant.
@@ -67,21 +70,76 @@ func (b *betweenCells) letsGo(va *runtimev1alpha1.VolumeAttachment) bool {
 	return !slices.Contains(va.Finalizers, storagev1alpha1.FinalizerVolumeProvider)
 }
 
-// TestTheGrantOfALostHostWaitsForIt: a Complete Fence cut the host off, and its grant is
-// being deleted. The library keeps its hold on it until the host is back. The backend asks
-// for nothing: it takes central's end of the delegation.
-func TestTheGrantOfALostHostWaitsForIt(t *testing.T) {
+// TestTheGrantOfALostHostGoes: the cell cut the lost host off, and the grant is being
+// deleted. The library lets go of it while the host is away, and the delegation ends. Once
+// the host is back and lets go too, nothing of the grant is left.
+func TestTheGrantOfALostHostGoes(t *testing.T) {
 	b := newBetweenCells(t)
 	base, va := b.onHost()
-	b.complete(b.cutOff(base, va, va.Status.HostBinding.HostRef))
+	f := b.cutOff(base, va, va.Status.HostBinding.HostRef)
+	b.complete(f)
 	if b.backend.CanWrite("host-a1") {
 		t.Fatal("the lost host may write under a Complete Fence")
 	}
-	if f := (&runtimev1alpha1.Fence{}); b.Get(t.Context(), client.ObjectKey{Namespace: va.Namespace, Name: "web.e1"}, f) != nil || !lifecycle.Complete(f) || !lifecycle.Covers(f, va) {
-		t.Fatalf("no Complete Fence covers the grant: %+v", f)
+	if got := b.cells["cell-a"].grantsOfFence(t.Context(), f); !slices.Equal(got, []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(va)}}) {
+		t.Errorf("the Fence brings a pass over %v, want its Machine's grant", got)
 	}
-	if b.letsGo(va) {
-		t.Fatal("the library let go of the grant before its host did")
+	if !b.letsGo(va) {
+		t.Fatal("the library waits for the lost host")
+	}
+	if b.backend.CanWrite("host-a1") {
+		t.Error("the lost host may write after the release")
 	}
 	b.release(b.central, base)
+
+	va.Finalizers = nil
+	b.ok(b.Update(t.Context(), va))
+	if err := b.Get(t.Context(), client.ObjectKeyFromObject(va), va); !apierrors.IsNotFound(err) {
+		t.Errorf("the grant is still there after its host let go: %v, %v", va.Finalizers, err)
+	}
+}
+
+// TestTheGrantOfAHostThatIsNotLostWaitsForIt: whatever else ended the epoch, a host that
+// may still say how it let go is waited for, and the grant goes with its word.
+func TestTheGrantOfAHostThatIsNotLostWaitsForIt(t *testing.T) {
+	for name, end := range map[string]func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment){
+		// A live migration's target on a lost host: its Fence covers the source's epoch.
+		"the Fence is another host's": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
+			b.complete(b.cutOff(base, va, runtimev1alpha1.HostReference{Name: "host-a2", UID: "host-a2-uid", Generation: "x-of-host-a2"}))
+		},
+		"the Fence is of the host's former generation": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
+			former := va.Status.HostBinding.HostRef
+			former.Generation = "former"
+			b.complete(b.cutOff(base, va, former))
+		},
+		"the source was fenced at the handover's deadline": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
+			_, err := b.cells[va.Namespace].volumes.Fence(cellconn.WithAssignment(t.Context(), base.Spec.InstanceUID),
+				&volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: va.Spec.Epoch, Reason: cellconn.ReasonHandover})
+			b.ok(err)
+		},
+		"the lost host's Fence is not Complete": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
+			b.cutOff(base, va, va.Status.HostBinding.HostRef)
+		},
+		"the lost host's Fence is of an epoch before": func(b *betweenCells, base, va *runtimev1alpha1.VolumeAttachment) {
+			before := va.DeepCopy()
+			before.Spec.Epoch--
+			b.complete(b.cutOff(base, before, va.Status.HostBinding.HostRef))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBetweenCells(t)
+			base, va := b.onHost()
+			end(b, base, va)
+			if b.letsGo(va) {
+				t.Fatal("the library let go of the grant before its host did")
+			}
+			b.backend.Disconnect("host-a1")
+			va.Finalizers = []string{storagev1alpha1.FinalizerVolumeProvider}
+			b.ok(b.Update(t.Context(), va))
+			b.pass(b.cells[va.Namespace], va)
+			if err := b.Get(t.Context(), client.ObjectKeyFromObject(va), va); !apierrors.IsNotFound(err) {
+				t.Errorf("the grant stays after its host let go: %v, %v", va.Finalizers, err)
+			}
+		})
+	}
 }
