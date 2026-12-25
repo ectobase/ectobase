@@ -35,6 +35,9 @@ func TestRun(t *testing.T) {
 func TestRunWithThreeCells(t *testing.T) {
 	env := simtest.Start(t, sim.Options{Cells: 3, HostsPerCell: 1, Binary: build(t)})
 	three := named(func(needs []scenarios.Need) bool { return slices.Contains(needs, scenarios.ThreeCells) })
+	if len(three) == 0 {
+		t.Fatal("no scenario needs a third cell: this test would run all of them")
+	}
 	simtest.Run(t, env, scenarios.Options{Scenarios: three, Mandatory: three})
 }
 
