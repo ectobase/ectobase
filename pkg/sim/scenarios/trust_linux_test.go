@@ -190,8 +190,9 @@ func (w *world) addCell(ctx context.Context) (*cell, error) {
 	return c, nil
 }
 
-// goesLiveTo is moveTo, live. The move is asked for first; allowed, if any, then lets it
-// begin, and until then the VM stays where it is.
+// goesLiveTo is moveTo, live. With allowed, the move is asked for while the cell is not
+// Trusted. Central has to refuse the cell for that, and only then allowed lets the move
+// begin.
 func (w *world) goesLiveTo(ctx context.Context, m *computev1alpha1.Machine, to *cell, allowed func(context.Context) error) error {
 	if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
 		return err
@@ -214,6 +215,20 @@ func (w *world) goesLiveTo(ctx context.Context, m *computev1alpha1.Machine, to *
 				}
 				return nil
 			}); err != nil {
+				return err
+			}
+			target := copyName(m.Name, epoch+1)
+			if err := w.await(begin, "central does not place "+target+", as "+to.Name()+" is not Trusted", func() error {
+				inst := &runtimev1alpha1.MachineInstance{}
+				if err := w.central.Get(begin, w.key(target), inst); err != nil {
+					return err
+				}
+				c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionScheduled)
+				if c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "cell "+to.Name()+" is not Trusted") {
+					return errors.New(line(inst))
+				}
+				return nil
+			}, w.inCentral("get machineinstance "+target+" -o yaml")); err != nil {
 				return err
 			}
 			return allowed(begin)
