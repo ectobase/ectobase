@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/blang/semver/v4 v4.0.0
 	github.com/distribution/reference v0.6.0
-	github.com/ectobase/ectobase/eri v0.0.0-20261225125049-e06628d4c375
+	github.com/ectobase/ectobase/eri v0.0.0-20261225161053-81b898850ea8
 	github.com/go-logr/logr v1.4.4
 	github.com/google/cel-go v0.30.0
 	github.com/ironcore-dev/ironcore v0.9.0
