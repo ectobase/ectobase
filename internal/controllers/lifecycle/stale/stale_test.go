@@ -377,6 +377,35 @@ var _ = Describe("lifecycle controller under a stale cache", func() {
 		Expect(live().Status.Epoch).To(Equal(int64(2)))
 	})
 
+	It("closes the epoch of a lost host for good, and makes no Fence if the host is back before that and lets go", func() {
+		newInstance(nil)
+		na := newGrant()
+		reconcile() // closes the epoch
+		Expect(live().Status.Release).To(HaveValue(HaveField("Reason", computev1alpha1.ReleaseReasonHostLost)))
+		noFence()
+
+		By("the host coming back, with the grant still on it")
+		back := runtimeac.MachineInstance("web.e1", ns.Name).WithUID(instanceUID()).WithStatus(runtimeac.MachineInstanceStatus().WithState(runtimev1alpha1.InstanceStateRunning))
+		Expect(k8sClient.Status().Apply(ctx, back, client.FieldOwner("test-broker"), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, na)).To(Succeed())
+		for range 3 {
+			reconcile()
+		}
+		noFence()
+		Expect(live().Status.Epoch).To(Equal(int64(1)), "the host has not let go yet")
+		Expect(live().Status.Release).NotTo(BeNil())
+		Expect(recovery()).To(HaveValue(HaveField("Reason", computev1alpha1.ReasonReleasing)))
+
+		By("the host letting go")
+		release := runtimeac.NetworkAttachment(na.Name, ns.Name).WithUID(na.UID)
+		Expect(applyutil.IgnoreGone(k8sClient.Apply(ctx, release, client.FieldOwner(broker.FieldManager), client.ForceOwnership))).To(Succeed())
+		Eventually(k8sClient.Get).WithArguments(ctx, client.ObjectKeyFromObject(na), &runtimev1alpha1.NetworkAttachment{}).Should(Satisfy(apierrors.IsNotFound))
+		Expect(k8sClient.Delete(ctx, &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web.e1"}})).To(Succeed())
+		reconcile()
+		Expect(live().Status.Epoch).To(Equal(int64(2)))
+		noFence()
+	})
+
 	It("completes only the Fence it evaluated", func() {
 		newInstance(nil)
 		By("a Fence without enforcers, not Complete yet, which the cache keeps showing")

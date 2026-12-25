@@ -119,7 +119,7 @@ var _ = Describe("host fencing", func() {
 		Expect(m.Status.Host).NotTo(Equal(lostHost.name))
 		expectFenced(ns.Name, "unfenced.e1", runtimev1alpha1.FenceReasonHostLost, lostHost.storageAddresses, network.Plugin, runtimev1alpha1.VolumePoolEnforcer(storage.Pool))
 		Expect(networkEntry(Default, "unfenced.e1").Message).To(And(
-			ContainSubstring("its interfaces were not cut off from the network on the lost host"), ContainSubstring("declares neither subject-fencing nor generation-fencing")))
+			ContainSubstring("its interfaces were not cut off from the network on the lost host"), ContainSubstring("does not declare subject-fencing")))
 		Expect(storage.Backend.FencedHostAddresses(string(vol.UID))).To(Equal(lostHost.storageAddresses), "the storage is fenced as ever")
 		next := &runtimev1alpha1.NetworkAttachment{}
 		Expect(central.Get(ctx, key("unfenced.e2.eth0"), next)).To(Succeed())
