@@ -316,6 +316,31 @@ func TestTwoEnvironments(t *testing.T) {
 		}
 	})
 
+	t.Run("the cells' tokens are renewed", func(t *testing.T) {
+		for _, env := range envs {
+			central := newClient(t, env.Central().Config())
+			for _, cell := range env.Cells() {
+				principal, err := cell.Principal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if principal.BearerToken != "" && principal.BearerTokenFile == "" {
+					t.Errorf("the token of %s is not read again", cell.Name())
+				}
+				eventually(t, func() string {
+					c := &computev1alpha1.ComputeCell{}
+					if err := central.Get(t.Context(), client.ObjectKey{Name: cell.Name()}, c); err != nil {
+						return err.Error()
+					}
+					if apimeta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionCredentialRenewal) {
+						return ""
+					}
+					return fmt.Sprintf("the broker of %s reports no renewal: %+v", cell.Name(), c.Status.Conditions)
+				})
+			}
+		}
+	})
+
 	t.Run("the files are the owner's only", func(t *testing.T) {
 		for _, env := range envs {
 			err := filepath.WalkDir(env.Dir(), func(path string, d fs.DirEntry, err error) error {

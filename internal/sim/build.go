@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -16,9 +18,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -27,6 +31,7 @@ import (
 	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
+	"github.com/ectobase/ectobase/internal/credagent"
 	"github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/internal/testenv"
@@ -41,6 +46,9 @@ const (
 
 	// machinesPerHost of MachineClass fit on a host.
 	machinesPerHost = 4
+
+	// principalTokenLifetime is that of a deployment (cell.central.tokenLifetime).
+	principalTokenLifetime = 10 * time.Minute
 
 	// stepTimeout bounds each condition a step waits for.
 	stepTimeout = time.Minute
@@ -152,7 +160,8 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 
 	link := &testenv.Link{}
 	b.env.links[name] = link
-	bc := broker.Config{Cell: name, CentralConfig: testenv.ReconciledCellPrincipal(ctx, b.central, name)}
+	bc := broker.Config{Cell: name, CredentialToken: wire.PrincipalToken(b.Dir, name)}
+	bc.CentralConfig = b.keepPrincipal(ctx, name, bc.CredentialToken, link)
 	succeed(writeKubeconfig(bc.CentralConfig, name, wire.PrincipalKubeconfig(b.Dir, name)))
 	bc.CentralConfig.Wrap(link.Wrap)
 	if b.fast() {
@@ -169,6 +178,33 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	harness.DeferCleanup(testenv.StartBroker(c.env, b.scheme, bc))
 	harness.DeferCleanup(testenv.StartCellControllers(c.env, b.scheme))
 	return c
+}
+
+// keepPrincipal returns the config of cell's broker for central. Its token is in the
+// file path, and a credential agent renews it there, as in a deployment: over the
+// cell's link, and with the agent's own rights.
+func (b *builder) keepPrincipal(ctx context.Context, cell, path string, link *testenv.Link) *rest.Config {
+	cfg := testenv.ReconciledCellPrincipal(ctx, b.central, cell)
+	cfg.BearerToken, cfg.BearerTokenFile = "", path
+
+	bootstrap := rest.CopyConfig(b.config)
+	bootstrap.Impersonate.UserName = serviceaccount.MakeUsername(computev1alpha1.CellAgentNamespace, cell)
+	bootstrap.Wrap(link.Wrap)
+	agent := &credagent.Agent{
+		Bootstrap: func() (*rest.Config, error) { return bootstrap, nil },
+		Namespace: computev1alpha1.CellNamespace, ServiceAccount: cell, Lifetime: principalTokenLifetime, Path: path,
+	}
+	succeed(os.MkdirAll(filepath.Dir(path), 0o700))
+	// The agent's Role may be the last that central makes for the cell.
+	gomega.Eventually(agent.RefreshOnce).WithContext(ctx).Should(gomega.Succeed())
+	run, cancel := context.WithCancel(ctrl.LoggerInto(context.Background(), b.log.WithValues("credentialAgent", cell)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = agent.Run(run) // It ends only with run.
+	}()
+	harness.DeferCleanup(func() { cancel(); <-done })
+	return cfg
 }
 
 // serveCells has both providers serve the cells directly, as delegation needs it: a
@@ -228,7 +264,7 @@ func succeed(err error) {
 func writeKubeconfig(cfg *rest.Config, name, path string) error {
 	k := clientcmdapi.NewConfig()
 	k.Clusters[name] = &clientcmdapi.Cluster{Server: cfg.Host, CertificateAuthorityData: cfg.CAData}
-	k.AuthInfos[name] = &clientcmdapi.AuthInfo{ClientCertificateData: cfg.CertData, ClientKeyData: cfg.KeyData, Token: cfg.BearerToken}
+	k.AuthInfos[name] = &clientcmdapi.AuthInfo{ClientCertificateData: cfg.CertData, ClientKeyData: cfg.KeyData, Token: cfg.BearerToken, TokenFile: cfg.BearerTokenFile}
 	k.Contexts[name] = &clientcmdapi.Context{Cluster: name, AuthInfo: name}
 	k.CurrentContext = name
 	return clientcmd.WriteToFile(*k, path)

@@ -335,7 +335,7 @@ func (e *Env) openDir(dir string) (*os.File, error) {
 	}
 	for _, entry := range entries {
 		n := entry.Name()
-		if n == wire.LogFile || n == wire.Hosts || n == wire.Bin || n == wire.Tmp || n == wire.Control || wire.IsKubeconfig(n) {
+		if n == wire.LogFile || n == wire.Hosts || n == wire.Credentials || n == wire.Bin || n == wire.Tmp || n == wire.Control || wire.IsKubeconfig(n) {
 			if err := os.RemoveAll(filepath.Join(dir, n)); err != nil {
 				return nil, errors.Join(err, lock.Close())
 			}

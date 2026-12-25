@@ -33,6 +33,8 @@ const (
 	LogFile = "sim.log"
 	// Hosts holds a directory per host.
 	Hosts = "hosts"
+	// Credentials holds the tokens of the cells.
+	Credentials = "credentials"
 	// Bin and Tmp are the running simulator's own.
 	Bin = "bin"
 	Tmp = "tmp"
@@ -126,6 +128,10 @@ func PrincipalKubeconfig(dir, cell string) string {
 	return filepath.Join(dir, cell+"-principal"+kubeconfigSuffix)
 }
 func HostKubeconfig(dir, host string) string { return filepath.Join(dir, host+kubeconfigSuffix) }
+
+// PrincipalToken is the file in dir with the token of PrincipalKubeconfig. It is
+// replaced before the token expires.
+func PrincipalToken(dir, cell string) string { return filepath.Join(dir, Credentials, cell+".token") }
 
 // CellName is the name of the i-th cell, from 1.
 func CellName(i int) string { return "cell-" + strconv.Itoa(i) }
