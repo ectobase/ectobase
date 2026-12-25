@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
+	volumepluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
 	"github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/sim/wire"
@@ -43,9 +45,11 @@ type host struct {
 	machines *fake.MachineRuntime
 	network  *fake.NetworkPlugin
 	// more are the plugins of other networks.
-	more        []*fake.NetworkPlugin
-	volumes     *fake.VolumePlugin
-	runs        *runs
+	more    []*fake.NetworkPlugin
+	volumes *fake.VolumePlugin
+	runs    *runs
+	// late is how long the volume plugin takes to begin to let go of a volume.
+	late        atomic.Int64
 	stopServers []func()
 	run         *computeletRun
 	// link has the computelet's connections to the cell.
@@ -107,11 +111,23 @@ func (h *host) boot() {
 	h.stopServers = []func(){
 		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.UnaryInterceptor(h.runs.see)),
 		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register),
-		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register),
+		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register, grpc.UnaryInterceptor(h.letsGoLate)),
 	}
 	for i, n := range h.more {
 		h.stopServers = append(h.stopServers, serve(filepath.Join(plugins, wire.MoreNetworkSocket(i)), n.Register))
 	}
+}
+
+// letsGoLate has an Unstage wait for h.late first.
+func (h *host) letsGoLate(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+	if _, ok := req.(*volumepluginv1alpha1.UnstageRequest); ok {
+		select {
+		case <-time.After(time.Duration(h.late.Load())):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return next(ctx, req)
 }
 
 func (h *host) shutDown() {

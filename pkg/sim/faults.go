@@ -88,6 +88,13 @@ func (h *Host) IgnoreStops(ctx context.Context, ignore bool) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostIgnoreStops, Name: h.name, On: ignore})
 }
 
+// LateStatements makes the host's volume plugin wait for the time by before it lets go of a
+// volume, as one that has much to flush: so the host's statement that nothing writes there
+// any more comes that much later than all else that the host says. With 0 it no longer waits.
+func (h *Host) LateStatements(ctx context.Context, by time.Duration) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostLateStatements, Name: h.name, Delay: by})
+}
+
 // CrashAt makes the computelet crash the next time it comes to point, in
 // whatever call. Start waits for that.
 func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {

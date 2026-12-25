@@ -294,6 +294,11 @@ func (e *environment) fault(r wire.Request) (func(), error) {
 		return func() { h.machines.DropAnswers(r.Method, r.Count-h.machines.AnswersToDrop(r.Method)) }, nil
 	case wire.HostIgnoreStops:
 		return func() { h.machines.IgnoreStops(r.On) }, nil
+	case wire.HostLateStatements:
+		if r.Delay < 0 || r.Delay >= computelet.DefaultCallTimeout {
+			return nil, fmt.Errorf("a statement cannot come %s late: the computelet waits for %s", r.Delay, computelet.DefaultCallTimeout)
+		}
+		return func() { h.late.Store(int64(r.Delay)) }, nil
 	}
 
 	if !h.running() {

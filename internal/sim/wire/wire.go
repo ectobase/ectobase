@@ -221,6 +221,8 @@ type Request struct {
 	Count  int    `json:",omitempty"` // HostLoseAnswers
 	Point  string `json:",omitempty"` // HostCrashAt
 	On     bool   `json:",omitempty"` // HostIgnoreStops, ProviderHalfPromotes
+	// Delay is of HostLateStatements.
+	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
 	Machine string `json:",omitempty"` // HostEndMachine
 }
@@ -244,17 +246,19 @@ const (
 	HostLoseAnswers = "host lose-answers"
 	HostCrashAt     = "host crash-at"
 	HostIgnoreStops = "host ignore-stops"
-	HostStall       = "host stall"
-	HostRuns        = "host runs"
-	HostDevices     = "host devices"
-	HostEndMachine  = "host end-machine"
-	CellCut         = "cell cut"
-	CellJoin        = "cell join"
-	CellStall       = "cell stall"
-	CentralStop     = "central stop"
-	CentralStart    = "central start"
-	ProviderStop    = "provider stop"
-	ProviderStart   = "provider start"
+	// HostLateStatements is Host.LateStatements of pkg/sim.
+	HostLateStatements = "host late-statements"
+	HostStall          = "host stall"
+	HostRuns           = "host runs"
+	HostDevices        = "host devices"
+	HostEndMachine     = "host end-machine"
+	CellCut            = "cell cut"
+	CellJoin           = "cell join"
+	CellStall          = "cell stall"
+	CentralStop        = "central stop"
+	CentralStart       = "central start"
+	ProviderStop       = "provider stop"
+	ProviderStart      = "provider start"
 	// ProviderHalfPromotes is Provider.HalfPromotes of pkg/sim.
 	ProviderHalfPromotes = "provider half-promotes"
 )
