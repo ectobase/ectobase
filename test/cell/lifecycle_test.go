@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -480,16 +481,32 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 
 	Describe("in a cell without room", func() {
 		// gaveBack: m was given back at epoch, and is not started again when there is room.
+		// What a lost host still holds of an earlier epoch waits for that host.
 		gaveBack := func(ctx context.Context, l *lab, m *labMachine, epoch int64) {
 			GinkgoHelper()
-			l.until(ctx, "the cell gives the Machine back", func() bool { return m.assignment(ctx).Status.Execution.GivenBack() })
+			l.until(ctx, "the cell gives the Machine back", func() bool {
+				e := m.assignment(ctx).Status.Execution
+				return e != nil && e.GivenBack()
+			})
 			l.settle(ctx)
 			l.noRoom = false
 			l.settle(ctx)
 			Expect(m.assignment(ctx).Status.Execution.Epoch).To(Equal(epoch))
-			Expect(m.executions(ctx)).To(BeEmpty())
-			Expect(m.volumeGrants(ctx)).To(BeEmpty())
-			Expect(m.networkGrants(ctx)).To(BeEmpty())
+			for _, x := range m.executions(ctx) {
+				Expect(x.Spec.Epoch).To(BeNumerically("<", epoch))
+				Expect(x.DeletionTimestamp.IsZero()).To(BeFalse())
+			}
+			var grants []client.Object
+			for _, g := range m.volumeGrants(ctx) {
+				grants = append(grants, g)
+			}
+			for _, g := range m.networkGrants(ctx) {
+				grants = append(grants, g)
+			}
+			for _, g := range grants {
+				Expect(g.GetLabels()).NotTo(HaveKeyWithValue(runtimev1alpha1.LabelEpoch, strconv.FormatInt(epoch, 10)))
+				Expect(g.GetDeletionTimestamp().IsZero()).To(BeFalse())
+			}
 			Expect(m.why(ctx)).To(Equal(runtimev1alpha1.ReasonReleasing))
 		}
 		// ends has central end the range, without a Fence.
@@ -505,6 +522,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			l.noRoom = true
 			m := l.deliver(ctx)
 			gaveBack(ctx, l, m, 6)
+			Expect(m.executions(ctx)).To(BeEmpty())
 			ends(ctx, l, m)
 			Expect(m.fences(ctx)).To(BeEmpty())
 		})
@@ -523,6 +541,14 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			gaveBack(ctx, l, m, 7)
 			Expect(m.fences(ctx)).To(HaveLen(1), "its lost host's")
 			Expect(lifecycle.Complete(m.fences(ctx)[0])).To(BeTrue())
+
+			By("the lost host coming back: it lets go of its run, and nothing is left in the cell")
+			Expect(m.executions(ctx)).To(HaveLen(1))
+			Expect(m.executions(ctx)[0].Spec.Epoch).To(Equal(int64(6)))
+			old.away = false
+			l.setLost(ctx, old, metav1.ConditionFalse)
+			l.settle(ctx)
+			Expect(m.executions(ctx)).To(BeEmpty())
 			ends(ctx, l, m)
 		})
 	})
