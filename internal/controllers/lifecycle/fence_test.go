@@ -10,9 +10,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -421,44 +426,131 @@ func TestOwnAddresses(t *testing.T) {
 	}
 }
 
-// TestCellCutNamesEveryAddress: the Fence of a Lost cell names all the addresses that the
-// cell states of its hosts, or there is none: at one that is left out, a host could write.
-func TestCellCutNamesEveryAddress(t *testing.T) {
-	const perHost = runtimev1alpha1.MaxHostAddresses
-	ref := &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}
-	// state has the ComputeCell state all but the last of n addresses, 16 a host, and an
-	// instance the last.
-	state := func(n int) *Reconciler {
-		cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{HostRanges: []string{"2001:db8:1111:2222::/64"}}}
-		all := make([]string, n)
-		for i := range all {
-			all[i] = fmt.Sprintf("2001:db8:1111:2222:3333:4444:5555:%x", 0x1000+i)
-		}
-		for i, addresses := range slices.Collect(slices.Chunk(all[:n-1], perHost)) {
-			cc.Status.Hosts = append(cc.Status.Hosts, computev1alpha1.CellHost{Name: fmt.Sprintf("h%d", i), UID: types.UID(fmt.Sprint(i)), Addresses: addresses})
-		}
-		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1"},
-			Spec: runtimev1alpha1.MachineInstanceSpec{CellRef: ref}, Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: append(all[n-1:], "10.0.0.1")}}
-		return &Reconciler{APIReader: fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cc, inst).Build()}
+// lostCell is a Lost cell whose exclusion is confirmed, and an assignment there whose
+// delegation is ended for that. The cell states n addresses of its hosts, 16 a host, the
+// last of them only in the assignment.
+func lostCell(n int) (*computev1alpha1.ComputeCell, *runtimev1alpha1.MachineInstance) {
+	cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1", Annotations: map[string]string{computev1alpha1.AnnotationExclusionConfirmed: "loss-1"}},
+		Spec: computev1alpha1.ComputeCellSpec{HostRanges: []string{"2001:db8:1111:2222::/64"}},
+		Status: computev1alpha1.ComputeCellStatus{Conditions: []metav1.Condition{
+			{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue, Reason: computev1alpha1.ReasonHeartbeatLost, Message: computev1alpha1.LostMessage("loss-1", "expired")}}}}
+	all := make([]string, n)
+	for i := range all {
+		all[i] = fmt.Sprintf("2001:db8:1111:2222:3333:4444:5555:%x", 0x1000+i)
 	}
+	for i, addresses := range slices.Collect(slices.Chunk(all[:n-1], runtimev1alpha1.MaxHostAddresses)) {
+		cc.Status.Hosts = append(cc.Status.Hosts, computev1alpha1.CellHost{Name: fmt.Sprintf("h%d", i), UID: types.UID(fmt.Sprint(i)), Addresses: addresses})
+	}
+	a := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1", UID: "a1", Labels: map[string]string{runtimev1alpha1.LabelMachineUID: "m-uid", runtimev1alpha1.LabelMachine: "web", runtimev1alpha1.LabelEpoch: "1"}},
+		Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "web", UID: "m-uid"}, Epoch: 1, Role: runtimev1alpha1.RoleAssignment,
+			CellRef: &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}, Delegation: &runtimev1alpha1.EpochDelegation{UpToEpoch: 1000}},
+		Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: append(all[n-1:], "10.0.0.1"),
+			Delegation: &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhaseRevoking, RevokeReason: runtimev1alpha1.FenceReasonCellLost}}}
+	return cc, a
+}
 
-	cut, err := state(MaxFenceAddresses).cellCut(t.Context(), ref)
+// lostCellReconciler reads and writes objs.
+func lostCellReconciler(objs ...client.Object) *Reconciler {
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(objs...).WithStatusSubresource(&computev1alpha1.Machine{}).Build()
+	return &Reconciler{Client: c, APIReader: c}
+}
+
+// TestCellFenceNamesEveryAddress: the Fence of a Lost cell names all the addresses that the
+// cell states of its hosts, or there is none: at one that is left out, a host could write.
+func TestCellFenceNamesEveryAddress(t *testing.T) {
+	cc, a := lostCell(MaxFenceAddresses)
+	r := lostCellReconciler(cc, a)
+	cut, err := r.cellCut(t.Context(), a.Spec.CellRef)
 	if err != nil || len(cut.Addresses) != MaxFenceAddresses || !slices.Equal(cut.Foreign, []string{"10.0.0.1"}) {
 		t.Fatalf("with as many as a Fence can name: %d addresses, foreign %v, %v", len(cut.Addresses), cut.Foreign, err)
 	}
-	raw, err := json.Marshal(FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonCellLost, cut, nil, nil))
+	f, err := r.createDelegationFence(t.Context(), testMachine(), a)
+	if err != nil || len(f.Spec.HostAddresses) != MaxFenceAddresses {
+		t.Fatalf("no Fence with them: %v", err)
+	}
+	raw, err := json.Marshal(f)
 	if err != nil || len(raw) > 3<<18 {
 		t.Errorf("that Fence has %d bytes (%v), more than half of what etcd takes", len(raw), err)
 	}
 
-	cut, err = state(MaxFenceAddresses+1).cellCut(t.Context(), ref)
-	end, held := awaitsEnd(err)
-	if !held || end.many == nil || len(cut.Addresses) > 0 {
-		t.Fatalf("with one more: %d addresses, %v; want none, and the Fence held back", len(cut.Addresses), err)
+	cc, a = lostCell(MaxFenceAddresses + 1)
+	r = lostCellReconciler(cc, a)
+	end, err := r.endByFence(t.Context(), testMachine(), a)
+	if err != nil || end.many == nil {
+		t.Fatalf("with one more: %+v, %v; want the Fence held back", end, err)
 	}
-	c := TooManyAddresses(1, end.many)
-	if c.Reason != computev1alpha1.ReasonAwaitingOperator || !strings.Contains(c.Message, "cell cell-a states 16385 addresses") || !strings.Contains(c.Message, "status.hosts of the ComputeCell") {
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(a), &runtimev1alpha1.Fence{}); !apierrors.IsNotFound(err) {
+		t.Errorf("a Fence that leaves an address out: %v", err)
+	}
+	c := TooManyAddresses(end.many)
+	if c.Reason != computev1alpha1.ReasonAwaitingOperator || !strings.Contains(c.Message, "epoch 1 is not fenced: cell cell-a states 16385 addresses") || !strings.Contains(c.Message, "status.hosts of the ComputeCell") {
 		t.Errorf("an operator sees %s: %s", c.Reason, c.Message)
+	}
+}
+
+// TestOpenFenceIsToldOfTheLostCell: a Fence that is made takes no further address, so the
+// number of those that the cell states does not keep it from saying that the cell is lost.
+func TestOpenFenceIsToldOfTheLostCell(t *testing.T) {
+	cc, a := lostCell(MaxFenceAddresses + 1)
+	open := DelegationFenceFor(testMachine(), a, HostCut{Addresses: []string{"2001:db8:1111:2222::1"}})
+	open.Spec.Reason, open.Spec.Enforcers = runtimev1alpha1.FenceReasonManual, []string{"evpn"}
+	r := lostCellReconciler(cc, a, open)
+	end, err := r.endByFence(t.Context(), testMachine(), a)
+	if err != nil || end.fence == nil || end.many != nil {
+		t.Fatalf("%+v, %v; want the open Fence", end, err)
+	}
+	f := &runtimev1alpha1.Fence{}
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(open), f); err != nil || !f.Spec.CellLost || len(f.Spec.HostAddresses) != 1 {
+		t.Errorf("the Fence says cellLost %t with %d addresses (%v), want it told of the loss, and nothing else", f.Spec.CellLost, len(f.Spec.HostAddresses), err)
+	}
+}
+
+// TestAnEarlierEpochWaitsForTheOperator: the Machine is at its new epoch, as after a live
+// move, and that of the cell it left has too many addresses. Its Recovery is of the new
+// one, so an event says it, and central looks again although nothing of the Machine changes.
+func TestAnEarlierEpochWaitsForTheOperator(t *testing.T) {
+	cc, a := lostCell(MaxFenceAddresses + 1)
+	a.DeletionTimestamp, a.Finalizers = &metav1.Time{Time: time.Unix(1, 0)}, []string{runtimev1alpha1.FinalizerDelegation}
+	m := testMachine()
+	m.Status.Epoch = 1001
+	r := lostCellReconciler(cc, a, m)
+	recorder := events.NewFakeRecorder(5)
+	r.Recorder = recorder
+	res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+	if err != nil || res.RequeueAfter != exclusionRetry {
+		t.Errorf("Reconcile = %+v, %v; want another look after %s", res, err, exclusionRetry)
+	}
+	select {
+	case e := <-recorder.Events:
+		if !strings.Contains(e, "AwaitingOperator epoch 1 is not fenced: cell cell-a states 16385 addresses") {
+			t.Errorf("event %q", e)
+		}
+	default:
+		t.Error("nobody is told")
+	}
+}
+
+// TestADelegationShowsWhatTheEarlierOneWaitsFor: no backend delegates the Machine's range
+// before the one of the cell that it left is over, so that is why it does not run.
+func TestADelegationShowsWhatTheEarlierOneWaitsFor(t *testing.T) {
+	m := testMachine()
+	m.Status.Epoch, m.Status.DelegatedUpToEpoch = 1001, 2000
+	_, a := lostCell(1)
+	a.Name, a.UID, a.Spec.Epoch, a.Spec.CellRef = "web.e1001", "a2", 1001, &runtimev1alpha1.CellObjectReference{Name: "cell-b", UID: "c2"}
+	a.Spec.Delegation.UpToEpoch = 2000
+	a.Status = runtimev1alpha1.MachineInstanceStatus{Delegation: &runtimev1alpha1.InstanceDelegationStatus{Phase: runtimev1alpha1.DelegationPhasePreparing}}
+	r := lostCellReconciler(a, m, &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-b", UID: "c2"}})
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(m), m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcileDelegated(t.Context(), m, endState{many: &tooManyAddresses{epoch: 1, cell: "cell-a", n: 16385}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(m), m); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery); c == nil || !strings.HasPrefix(c.Message, "epoch 1 is not fenced") {
+		t.Errorf("Recovery %+v, want what the earlier epoch waits for", c)
 	}
 }
 

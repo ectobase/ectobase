@@ -78,7 +78,8 @@ type Reconciler struct {
 	// SetupWithManager defaults it to the manager's.
 	APIReader client.Reader
 	// Recorder records an event on a Machine whose lost host's Fence leaves
-	// out addresses another host shares (ReasonSharedHostAddresses).
+	// out addresses another host shares (ReasonSharedHostAddresses), or cannot
+	// be made for an earlier epoch (releaseEnded).
 	// SetupWithManager defaults it to the manager's; nil records none.
 	Recorder events.EventRecorder
 	// AdvanceBackoff is the shortest time between two automatic advances of
@@ -182,12 +183,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	awaits, err := r.releaseEnded(ctx, m)
+	earlier, err := r.releaseEnded(ctx, m)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	res, err := r.reconcileEpoch(ctx, m, earlier)
+	if err == nil && earlier.awaitsOperator() && (res.RequeueAfter == 0 || res.RequeueAfter > exclusionRetry) {
+		res.RequeueAfter = exclusionRetry // what an operator changes may be no event of m's
+	}
+	return res, err
+}
+
+// reconcileEpoch is Reconcile for m's current epoch, once what is left of others was seen
+// to. earlier is what one of them waits for (releaseEnded).
+func (r *Reconciler) reconcileEpoch(ctx context.Context, m *computev1alpha1.Machine, earlier endState) (ctrl.Result, error) {
 	if instance.Delegated(m) {
-		return r.reconcileDelegated(ctx, m, awaits)
+		return r.reconcileDelegated(ctx, m, earlier)
 	}
 	if err := r.showExecution(ctx, m, nil, nil); stale(err) {
 		return ctrl.Result{RequeueAfter: staleRetry}, nil

@@ -287,12 +287,13 @@ func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 // MaxHostAddresses each, in less than half of what etcd takes in one write.
 const MaxFenceAddresses = 1 << 14
 
-// tooManyAddresses is cellCut's refusal of a Lost cell that states more addresses than a
-// Fence can name. Which of them to leave out is not central's to say: a host at one that
-// is not named could still write.
+// tooManyAddresses is why there is no Fence for the assignment of epoch on a Lost cell that
+// states more addresses than a Fence can name. Which of them to leave out is not central's
+// to say: a host at one that is not named could still write.
 type tooManyAddresses struct {
-	cell string
-	n    int
+	epoch int64
+	cell  string
+	n     int
 }
 
 func (e *tooManyAddresses) Error() string {

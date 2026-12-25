@@ -167,8 +167,10 @@ copy could otherwise run again beside its recovery.
 
    One Fence names at most 16384 addresses, enough for 1000 hosts with 16 each. If the
    cell states more, there is no Fence, and the `Recovery` condition of its delegated
-   Machines is `AwaitingOperator` and says how many there are. Only a cell with more than
-   1000 hosts of 16 addresses each does so honestly. Otherwise
+   Machines is `AwaitingOperator` and says how many there are. If only an earlier epoch
+   of a Machine is still there, as after a live move, an event on the Machine says so.
+   Only a cell with more than 1000 hosts of 16 addresses each states so many honestly.
+   Otherwise
    [shut the cell out](#shutting-out-a-cell-that-somebody-has-taken-over) if you have not,
    so that it cannot write them again. Then remove from central the addresses that no host
    of the cell has. If you do not know which these are, remove all of them: central then

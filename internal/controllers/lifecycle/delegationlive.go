@@ -522,6 +522,9 @@ func yielded(f *runtimev1alpha1.Fence) bool {
 // says of the lost hosts what a Fence of a's range would.
 func (r *Reconciler) createDecision(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, recovery Ending) (*runtimev1alpha1.Fence, error) {
 	cut, err := r.delegationCut(ctx, m, a)
+	if err == nil {
+		err = nameable(a, cut)
+	}
 	if err != nil {
 		return nil, err
 	}

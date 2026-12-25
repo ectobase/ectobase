@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -60,9 +61,9 @@ func (r *Reconciler) assignmentOf(ctx context.Context, m *computev1alpha1.Machin
 	return a, nil
 }
 
-// reconcileDelegated drives the delegated Machine m at its epoch. earlier is the Lost cell
-// whose exclusion a range beside or below m's waits for, nil for none.
-func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.Machine, earlier *awaitingExclusion) (ctrl.Result, error) {
+// reconcileDelegated drives the delegated Machine m at its epoch. earlier is what a range
+// beside or below m's waits for (releaseEnded).
+func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.Machine, earlier endState) (ctrl.Result, error) {
 	a, err := r.assignmentOf(ctx, m, m.Status.Epoch)
 	if err != nil || a == nil {
 		// The instance controller creates it, which enqueues m.
@@ -82,9 +83,9 @@ func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.
 	}
 	if !instance.DelegationEnding(a) {
 		if res, ending, err := r.decideEnd(ctx, m, a); err != nil || !ending {
-			if err == nil && earlier != nil && instance.DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhasePreparing {
+			if err == nil && earlier.awaitsOperator() && instance.DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhasePreparing {
 				// No backend delegates m's range before that one is over.
-				return r.showEnding(ctx, m, endState{awaits: earlier})
+				return r.showEnding(ctx, m, earlier)
 			}
 			return res, err
 		}
@@ -228,6 +229,9 @@ type endState struct {
 	// again is when to look again without an event.
 	again ctrl.Result
 }
+
+// awaitsOperator: only an operator's word lets the delegation end.
+func (e endState) awaitsOperator() bool { return e.awaits != nil || e.many != nil }
 
 // endDelegation goes on with the end of a's delegation, whose phase is
 // Revoking, as far as it can. m is a's Machine; of one that is gone only its
@@ -387,6 +391,9 @@ func (r *Reconciler) fencePastCache(ctx context.Context, m *computev1alpha1.Mach
 // the one created meanwhile.
 func (r *Reconciler) createDelegationFence(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (*runtimev1alpha1.Fence, error) {
 	cut, err := r.delegationCut(ctx, m, a)
+	if err == nil {
+		err = nameable(a, cut)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +449,7 @@ func (r *Reconciler) delegationCut(ctx context.Context, m *computev1alpha1.Machi
 // cell reported last. They are of the cell's own list and of what its instances
 // reflect. None is left out as shared: every host of the cell is lost, and what
 // other cells state plays no part. Nor is a further exclusion required: the
-// operator confirmed the cell's. More than a Fence can name are a *tooManyAddresses.
+// operator confirmed the cell's.
 func (r *Reconciler) cellCut(ctx context.Context, ref *runtimev1alpha1.CellObjectReference) (HostCut, error) {
 	cells := &computev1alpha1.ComputeCellList{}
 	if err := r.APIReader.List(ctx, cells); err != nil {
@@ -467,10 +474,17 @@ func (r *Reconciler) cellCut(ctx context.Context, ref *runtimev1alpha1.CellObjec
 	}
 	cut := HostCut{CellLost: true}
 	cut.Addresses, cut.Foreign = OwnAddresses(sets.List(stated), ref.UID, cells.Items)
-	if n := len(cut.Addresses); n > MaxFenceAddresses {
-		return HostCut{}, &tooManyAddresses{cell: ref.Name, n: n}
-	}
 	return cut, nil
+}
+
+// nameable refuses to make a Fence for a that would have to name more addresses than it
+// can (*tooManyAddresses). One that exists takes no further address (grow), so it is still
+// told what else was lost.
+func nameable(a *runtimev1alpha1.MachineInstance, cut HostCut) error {
+	if n := len(cut.Addresses); n > MaxFenceAddresses {
+		return &tooManyAddresses{epoch: a.Spec.Epoch, cell: cellName(a), n: n}
+	}
+	return nil
 }
 
 // preparedFor are the ranges that a live migration prepared to take over from a's, and that
@@ -656,7 +670,7 @@ func (r *Reconciler) showEnding(ctx context.Context, m *computev1alpha1.Machine,
 		c = AwaitingExclusion(epoch, end.awaits.cell, end.awaits.loss)
 		again = ctrl.Result{RequeueAfter: exclusionRetry}
 	case end.many != nil:
-		c = TooManyAddresses(epoch, end.many)
+		c = TooManyAddresses(end.many)
 		again = ctrl.Result{RequeueAfter: exclusionRetry}
 	case end.uncovered != "":
 		c = metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFenceFailed,
@@ -824,12 +838,13 @@ func (r *Reconciler) letAssignmentGo(ctx context.Context, a *runtimev1alpha1.Mac
 // releaseEnded lets the assignments go that are not of m's epoch, which the instance
 // controller deleted: one below it once the epoch after it was applied, and one that was
 // prepared for a live migration which came to nothing. The delegation of the source of a
-// live migration, or of one that was only prepared, is ended here. awaits is the Lost
-// cell whose exclusion one of them waits for, nil for none.
-func (r *Reconciler) releaseEnded(ctx context.Context, m *computev1alpha1.Machine) (awaits *awaitingExclusion, err error) {
+// live migration, or of one that was only prepared, is ended here. held is the end of one
+// that waits for an operator's word, if any does. That of a cell with too many addresses is
+// an event as well: the Machine may run at its new epoch, and its Recovery is of that one.
+func (r *Reconciler) releaseEnded(ctx context.Context, m *computev1alpha1.Machine) (held endState, err error) {
 	insts := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, insts, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
-		return nil, fmt.Errorf("listing the assignments of %s: %w", m.Name, err)
+		return held, fmt.Errorf("listing the assignments of %s: %w", m.Name, err)
 	}
 	for i := range insts.Items {
 		a := &insts.Items[i]
@@ -838,20 +853,23 @@ func (r *Reconciler) releaseEnded(ctx context.Context, m *computev1alpha1.Machin
 		}
 		live, err := r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
 		if err != nil {
-			return nil, err
+			return held, err
 		}
 		if live == nil {
 			continue
 		}
 		_, end, err := r.endAssignment(ctx, m, live)
 		if err != nil {
-			return nil, err
+			return held, err
 		}
-		if end.awaits != nil {
-			awaits = end.awaits
+		if end.awaitsOperator() {
+			held = end
+		}
+		if end.many != nil && r.Recorder != nil {
+			r.Recorder.Eventf(m, live, corev1.EventTypeWarning, computev1alpha1.ReasonAwaitingOperator, "Fence", "%s", TooManyAddresses(end.many).Message)
 		}
 	}
-	return awaits, nil
+	return held, nil
 }
 
 // releaseStrays ends, under the Machine name, what no Machine of that name
