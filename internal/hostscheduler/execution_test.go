@@ -309,3 +309,59 @@ func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
 		})
 	}
 }
+
+// TestUnserved: what an execution says while no provider serves a grant of it in its
+// cell, and that it stops saying so. No other instance says anything new.
+func TestUnserved(t *testing.T) {
+	mark := func(conditions *[]metav1.Condition, message string) {
+		*conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionProviderAvailable, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonNoProvider, Message: message}}
+	}
+	said := func(reason string) func(*placeable) {
+		return func(p *placeable) {
+			p.x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionHostScheduled, Status: metav1.ConditionFalse, Reason: reason, Message: "x"}}
+		}
+	}
+	network := func(p *placeable) {
+		p.eth0.Status.Phase = ""
+		mark(&p.eth0.Status.Conditions, `nobody serves plugin "evpn"`)
+	}
+	volume := func(p *placeable) {
+		p.disk.Status.Phase = ""
+		mark(&p.disk.Status.Conditions, `nobody serves pool "ssd"`)
+	}
+	pending := func(p *placeable) { p.eth0.Status.Phase = "" }
+	for name, tc := range map[string]struct {
+		change []func(*placeable)
+		reason string
+		says   []string
+	}{
+		"a network":              {[]func(*placeable){network}, runtimev1alpha1.ReasonNoProvider, []string{"in cell cell-a", `interface eth0: nobody serves plugin "evpn"`, "add the cell"}},
+		"a volume":               {[]func(*placeable){volume}, runtimev1alpha1.ReasonNoProvider, []string{"in cell cell-a", `volume disk: nobody serves pool "ssd"`, "add the cell"}},
+		"both":                   {[]func(*placeable){network, volume}, runtimev1alpha1.ReasonNoProvider, []string{"interface eth0", "volume disk"}},
+		"only a grant to answer": {change: []func(*placeable){pending}},
+		"served again":           {[]func(*placeable){pending, said(runtimev1alpha1.ReasonNoProvider)}, runtimev1alpha1.ReasonWaitingForGrants, nil},
+		"served again, a pass later": {[]func(*placeable){pending, said(runtimev1alpha1.ReasonWaitingForGrants)},
+			runtimev1alpha1.ReasonWaitingForGrants, nil},
+		"another word stays":     {change: []func(*placeable){pending, said(runtimev1alpha1.ReasonNoFit)}},
+		"a bound execution":      {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "h1"} }}},
+		"an undelegated Machine": {change: []func(*placeable){network, func(p *placeable) { p.x.Spec.AssignmentRef, p.x.Spec.Role = nil, runtimev1alpha1.RoleActive }}},
+		"another's grant":        {change: []func(*placeable){network, func(p *placeable) { p.eth0.OwnerReferences = nil }}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPlaceable()
+			p.x.Spec.CellRef = &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "cell-uid"}
+			for _, change := range tc.change {
+				change(p)
+			}
+			reason, message := unserved(p.x, map[string]*runtimev1alpha1.NetworkAttachment{p.eth0.Name: p.eth0}, map[string]*runtimev1alpha1.VolumeAttachment{p.disk.Name: p.disk})
+			if reason != tc.reason {
+				t.Fatalf("says %s, %q; want %q", reason, message, tc.reason)
+			}
+			for _, part := range tc.says {
+				if !strings.Contains(message, part) {
+					t.Errorf("says %q, without %q", message, part)
+				}
+			}
+		})
+	}
+}

@@ -352,7 +352,7 @@ mounted at `/etc/ectobase/cell`:
 |---|---|---|---|---|
 | broker | `<release>-broker` | `ectobase:cell-broker` | registration, heartbeat, delivery, reflection, capacity, health | `ectobase-broker.ectobase.dev` |
 | cell scheduler | `<release>-cell-scheduler` | `ectobase:cell-scheduler` | the host scheduler and the binding controller | `ectobase-cell-scheduler.ectobase.dev` |
-| cell controller manager | `<release>-cell-controller-manager` | `ectobase:cell-controller-manager` | the hostwatch (host loss, recovery requests, the release of a deleted Host's copies, the drain) and the lifecycle of delegated Machines (below) | `ectobase-cell-controller-manager.ectobase.dev` |
+| cell controller manager | `<release>-cell-controller-manager` | `ectobase:cell-controller-manager` | the hostwatch (host loss, recovery requests, the release of a deleted Host's copies, the drain), the lifecycle of delegated Machines, and the mark on their grants that no provider serves (below) | `ectobase-cell-controller-manager.ectobase.dev` |
 
 The cell's permission matrix and field ownership (spec §5.3, §5.4) give
 each identity only its own writes: the broker delivers copies unbound and
@@ -1288,7 +1288,10 @@ equal the controller manager's flag of that name. The provider needs `get`,
 admission policy `ectobase-provider-leases` lets nobody else create it. A
 Pending grant whose provider has no live Lease shows
 `ProviderAvailable=False/NoProvider`, and its Machine
-`VolumesReady=False/NoProvider` or `NetworkReady=False/NoProvider`.
+`VolumesReady=False/NoProvider` or `NetworkReady=False/NoProvider`. The same
+holds in a cell for the grants of its delegated Machines, by the Lease that the
+provider renews there ([A provider that serves cells directly](#a-provider-that-serves-cells-directly)):
+the Machine shows `HostScheduled=False/NoProvider`.
 
 ### Provider readiness and placement
 
@@ -1315,6 +1318,7 @@ serves no new grant.
 |---|---|
 | `VolumesReady=False` or `NetworkReady=False`, `NoProvider` | no provider process serves the pool or the plugin; the message names it and the volume or interface |
 | the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
+| `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider serves central but not this cell; the message names the cell, the volume or interface and the pool or plugin. Add the cell to the provider's `cells`, or start the provider |
 | `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why |
 | `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers |
 | `InstanceReady=False` | the machine is placed and has not reached what it should do; the reason is the instance's (`WaitingForGrants`, or one of a refused call, below), and the message begins with the epoch it is of |

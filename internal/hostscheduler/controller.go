@@ -146,7 +146,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if !Bindable(inst, nets, vols) {
 		// Grant copy changes re-enqueue the instance.
-		return ctrl.Result{}, nil
+		reason, message := unserved(inst, nets, vols)
+		if reason == "" {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, message)
 	}
 	if m := inst.Labels[runtimev1alpha1.LabelMachineUID]; m == "" || m != string(inst.Spec.MachineRef.UID) {
 		// A reservation keys sibling exclusion on it (design §4.1): the

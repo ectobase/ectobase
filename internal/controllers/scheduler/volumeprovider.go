@@ -45,7 +45,7 @@ func (r *VolumeProviderReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	have := meta.FindStatusCondition(va.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)
-	if !va.DeletionTimestamp.IsZero() || (va.Status.Phase != "" && have == nil) {
+	if !va.DeletionTimestamp.IsZero() || r.Executions && va.Spec.AssignmentRef == nil || (va.Status.Phase != "" && have == nil) {
 		return ctrl.Result{}, nil
 	}
 	now := r.now()

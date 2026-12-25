@@ -118,10 +118,10 @@ func managerExecution(old, cur *runtimeapi.MachineInstance) error {
 	return ownership(managerName, old, cur, fieldPaths("spec", []string{"power", "interfaces", "volumes", "reservation", "role", "migration"}))
 }
 
-// managerGrant: on a grant of an execution, its hostBinding, and the end of an
-// authorization of another binding or of a host that let go; the finalizer that says
-// whether its subject was released; and the mode, once a live migration arrived. want
-// is old with what of the status may change taken from cur.
+// managerGrant: on a grant of an execution, its hostBinding, its condition
+// ProviderAvailable, and the end of an authorization of another binding or of a host that
+// let go; the finalizer that says whether its subject was released; and the mode, once a
+// live migration arrived. want is old with what of the status may change taken from cur.
 func managerGrant(a admission.Attributes, old, cur metav1.Object, want metav1.Object) error {
 	if a.GetSubresource() != "status" {
 		if added, ok := fieldallow.OnlyFinalizer(old.GetFinalizers(), cur.GetFinalizers(), runtimeapi.FinalizerDelegation); ok && added {
@@ -135,10 +135,10 @@ func managerGrant(a admission.Attributes, old, cur metav1.Object, want metav1.Ob
 		}
 		return onlyFinalizer(old, cur, runtimeapi.FinalizerDelegation, want)
 	}
-	if err := same(want.(runtime.Object), cur.(runtime.Object), managerName+" writes only a grant's status.hostBinding, and removes an authorization of another binding, or of a host that let go"); err != nil {
+	if err := same(want.(runtime.Object), cur.(runtime.Object), managerName+" writes only a grant's status.hostBinding and its condition "+runtimev1alpha1.ConditionProviderAvailable+", and removes an authorization of another binding, or of a host that let go"); err != nil {
 		return err
 	}
-	return ownership(managerName, old, cur, fieldPaths("status", []string{"hostBinding", "authorization"}))
+	return ownership(managerName, old, cur, append(fieldPaths("status", []string{"hostBinding", "authorization"}), fieldallow.ConditionPaths(runtimev1alpha1.ConditionProviderAvailable)...))
 }
 
 // promoted is old with cur's mode, nil if that is the same.

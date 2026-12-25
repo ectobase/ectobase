@@ -323,6 +323,18 @@ func TestManagerDelegation(t *testing.T) {
 		{"its own authorization", update(m, "status", authorized(), with(authorized(), func(g *runtimeapi.VolumeAttachment) { g.Status.Authorization = nil })), false},
 		{"a grant's phase", update(m, "status", with(volExecution(), func(g *runtimeapi.VolumeAttachment) { g.Status.Phase = "Pending" }), volExecution()), false},
 		{"an interface's binding", update(m, "status", with(netExecution(), func(g *runtimeapi.NetworkAttachment) { g.Status.Binding = &runtimeapi.NetworkBinding{Epoch: 2} }), netExecution()), false},
+		{"that no provider serves a volume", update(m, "status", with(volExecution(), func(g *runtimeapi.VolumeAttachment) {
+			g.Status.Conditions = append(g.Status.Conditions, cond(runtimev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse, runtimev1alpha1.ReasonNoProvider))
+		}), volExecution()), true},
+		{"that a provider serves an interface again", update(m, "status", netExecution(), with(netExecution(), func(g *runtimeapi.NetworkAttachment) {
+			g.Status.Conditions = append(g.Status.Conditions, cond(runtimev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse, runtimev1alpha1.ReasonNoProvider))
+		})), true},
+		{"that no provider serves an assignment's grant", update(m, "status", with(netBase(), func(g *runtimeapi.NetworkAttachment) {
+			g.Status.Conditions = append(g.Status.Conditions, cond(runtimev1alpha1.ConditionProviderAvailable, metav1.ConditionFalse, runtimev1alpha1.ReasonNoProvider))
+		}), netBase()), false},
+		{"a grant's Ready", update(m, "status", with(netExecution(), func(g *runtimeapi.NetworkAttachment) {
+			g.Status.Conditions = append(g.Status.Conditions, cond(runtimev1alpha1.ConditionReady, metav1.ConditionTrue, "Ready"))
+		}), netExecution()), false},
 		{"the hostBinding of an assignment's grant", update(m, "status", with(volBase(), func(g *runtimeapi.VolumeAttachment) { g.Status.HostBinding = hostBinding(1, "a") }), volBase()), false},
 		{"the hostBinding of an undelegated grant", update(m, "status", with(netGrant("a"), func(g *runtimeapi.NetworkAttachment) { g.Status.HostBinding = hostBinding(1, "a") }), netGrant("a")), false},
 

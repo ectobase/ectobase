@@ -55,7 +55,8 @@ const (
 	// cell takes the Machine's current epoch; it is absent otherwise. Its
 	// reason and message are those of the epoch's instance
 	// (HostScheduled=False), unchanged: ProviderIneligible names the
-	// provider whose readiness blocks it.
+	// provider whose readiness blocks it, and NoProvider, of a delegated
+	// Machine, the one that does not serve its cell.
 	ConditionHostScheduled = "HostScheduled"
 	// ConditionInstanceReady reports, while it is not True, why the machine of
 	// the Machine's current epoch has not reached what it should do; it is

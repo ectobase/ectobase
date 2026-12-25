@@ -15,6 +15,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/celllifecycle"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/controllers/scheduler"
 	"github.com/ectobase/ectobase/internal/progress"
 )
 
@@ -41,7 +42,8 @@ type Options struct {
 // Assemble adds to mgr, the cell controller manager's manager on the cell
 // (cmd/ectobase-cell-controller-manager, and the suites that run it), the
 // hostwatch (with the drain) and the lifecycle of delegated Machines
-// (package celllifecycle), each wrapped by a progress Tracker,
+// (package celllifecycle), each wrapped by a progress Tracker, central's
+// marks on the grants that no provider serves, for those of the cell's executions,
 // the renewer of the progress Lease policy.LeaseControllerManagerProgress in
 // runtimev1alpha1.DefaultElectionNamespace, and the readiness checks
 // "cell-configuration" and "progress" (cell-controllers spec §4, §5.1).
@@ -73,6 +75,14 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	if err := (&celllifecycle.Reconciler{Client: mgr.GetClient(), APIReader: o.APIReader, Tracker: renewer.Tracker,
 		DrainConcurrency: o.DrainConcurrency}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the lifecycle of delegated Machines: %w", err)
+	}
+	if err := (&scheduler.ProviderReconciler{
+		Client: mgr.GetClient(), LeaseNamespace: runtimev1alpha1.DefaultElectionNamespace, Executions: true}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the watch of the network providers: %w", err)
+	}
+	if err := (&scheduler.VolumeProviderReconciler{ProviderReconciler: scheduler.ProviderReconciler{
+		Client: mgr.GetClient(), LeaseNamespace: runtimev1alpha1.DefaultElectionNamespace, Executions: true}}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the watch of the volume providers: %w", err)
 	}
 	return nil
 }

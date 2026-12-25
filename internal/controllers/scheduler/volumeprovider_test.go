@@ -80,6 +80,12 @@ func TestPoolWithoutLiveLease(t *testing.T) {
 		t.Fatalf("a grant its provider moved on: wrote %v", wrote)
 	}
 
+	r.Executions = true
+	if _, wrote := pass("pending"); wrote != nil {
+		t.Fatalf("in a cell, a grant that is served over central: wrote %v", wrote)
+	}
+	r.Executions = false
+
 	woken := map[string]bool{}
 	for _, req := range r.grantsOfLease(t.Context(), lease) {
 		woken[req.Name] = true

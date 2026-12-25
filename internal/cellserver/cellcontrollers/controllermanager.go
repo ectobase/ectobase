@@ -90,6 +90,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 			if a.GetSubresource() == "status" {
 				want = old.DeepCopy()
 				want.Status.HostBinding = cur.Status.HostBinding
+				want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)
 			}
 			return managerGrant(a, old, cur, want)
 		}
@@ -109,6 +110,7 @@ func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) 
 		if cellsOwn(old) && !releases(old, cur) {
 			if a.GetSubresource() == "status" {
 				want = managerVolumeStatus(old, cur)
+				want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, runtimev1alpha1.ConditionProviderAvailable)
 			}
 			return managerGrant(a, old, cur, want)
 		}

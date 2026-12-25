@@ -7,13 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,6 +47,8 @@ type CellDelegates struct {
 	mu   sync.Mutex
 	host string
 	hold func(client.Object) bool
+	away map[string]bool // see Away
+	seen map[string]bool // the enforcers that the cell's executions need
 }
 
 // StartCellDelegates runs a CellDelegates on cell until the suite, or the
@@ -95,6 +100,48 @@ func (d *CellDelegates) RunOn(ctx context.Context, name, address string, resourc
 	d.host = name
 }
 
+// Away sets whether the provider that enforces as enforcer is away from the cell: it
+// renews no Lease there and answers no new grant, as one that does not run, or was not
+// told to serve the cell.
+func (d *CellDelegates) Away(enforcer string, away bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.away == nil {
+		d.away = map[string]bool{}
+	}
+	d.away[enforcer] = away
+}
+
+func (d *CellDelegates) isAway(enforcer string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.away[enforcer]
+}
+
+// lead renews the Lease in the cell of the provider that enforces as enforcer.
+func (d *CellDelegates) lead(ctx context.Context, enforcer string) error {
+	provider, err := d.provider(enforcer)
+	if err != nil {
+		return err
+	}
+	name := runtimev1alpha1.ProviderLeaseName(enforcer)
+	if pool, ok := strings.CutPrefix(enforcer, runtimev1alpha1.VolumePoolEnforcerPrefix); ok {
+		name = runtimev1alpha1.VolumeProviderLeaseName(pool)
+	}
+	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: runtimev1alpha1.DefaultElectionNamespace, Name: name}}
+	err = d.c.Get(ctx, client.ObjectKeyFromObject(lease), lease)
+	if err == nil && lease.Spec.RenewTime != nil && time.Since(lease.Spec.RenewTime.Time) < delegateLease/4 {
+		return nil
+	}
+	lease.Spec = coordinationv1.LeaseSpec{HolderIdentity: ptr.To("delegates"), LeaseDurationSeconds: ptr.To(int32(delegateLease / time.Second)), RenewTime: ptr.To(metav1.NowMicro())}
+	if apierrors.IsNotFound(err) {
+		return provider.Create(ctx, lease)
+	} else if err != nil {
+		return err
+	}
+	return ignoreRace(provider.Update(ctx, lease))
+}
+
 // Hold makes the providers keep what hold names: a grant that is being
 // deleted, or a Fence they have not enforced. nil holds nothing.
 func (d *CellDelegates) Hold(hold func(client.Object) bool) {
@@ -112,6 +159,17 @@ func (d *CellDelegates) holds(obj client.Object) bool {
 func (d *CellDelegates) pass(ctx context.Context) error {
 	if err := d.renew(ctx); err != nil {
 		return err
+	}
+	d.mu.Lock()
+	enforcers := slices.Collect(maps.Keys(d.seen))
+	d.mu.Unlock()
+	for _, e := range enforcers {
+		if d.isAway(e) {
+			continue
+		}
+		if err := d.lead(ctx, e); err != nil {
+			return fmt.Errorf("renewing the Lease of %s: %w", e, err)
+		}
 	}
 	vols, nets := &runtimev1alpha1.VolumeAttachmentList{}, &runtimev1alpha1.NetworkAttachmentList{}
 	fences, instances := &runtimev1alpha1.FenceList{}, &runtimev1alpha1.MachineInstanceList{}
@@ -192,7 +250,13 @@ func (d *CellDelegates) grant(ctx context.Context, g client.Object, phase *runti
 		}
 		return d.c.Update(ctx, g)
 	}
-	if *phase == runtimev1alpha1.GrantPhaseReady {
+	d.mu.Lock()
+	if d.seen == nil {
+		d.seen = map[string]bool{}
+	}
+	d.seen[enforcer] = true
+	d.mu.Unlock()
+	if *phase == runtimev1alpha1.GrantPhaseReady || d.isAway(enforcer) {
 		return nil
 	}
 	provider, err := d.provider(enforcer)

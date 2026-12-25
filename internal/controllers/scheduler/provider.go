@@ -51,6 +51,9 @@ type ProviderReconciler struct {
 	// LeaseNamespace holds the provider Leases. Default
 	// runtimev1alpha1.DefaultProviderLeaseNamespace.
 	LeaseNamespace string
+	// Executions, in a cell, is for the grants of its executions alone, which a provider
+	// serves there. Every other copy is served over central, and marked there.
+	Executions bool
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
 
@@ -62,7 +65,7 @@ func (r *ProviderReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.Get(ctx, req.NamespacedName, na); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !na.DeletionTimestamp.IsZero() {
+	if !na.DeletionTimestamp.IsZero() || r.Executions && na.Spec.AssignmentRef == nil {
 		return ctrl.Result{}, nil
 	}
 	now := r.now()

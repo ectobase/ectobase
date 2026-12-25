@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -43,15 +44,16 @@ const (
 // scheduler and its controller manager, and one host at address with room for
 // two Machines of delegatedClass, until the spec ends or stop is called, which
 // stops those three alone: what runs in the cell runs on.
-func delegatedCell(ctx context.Context, group, name, address string) (cc *computev1alpha1.ComputeCell, stop func()) {
+func delegatedCell(ctx context.Context, group, name, address string) (cc *computev1alpha1.ComputeCell, runs *testenv.CellDelegates, stop func()) {
 	cc = testenv.CreateCell(ctx, central, name, map[string]string{"golden": group}, address+"/32")
 	cell := testenv.StartCell()
 	stop = sync.OnceFunc(startCell(cell, name))
 	DeferCleanup(stop)
-	testenv.StartCellDelegates(ctx, cell).RunOn(ctx, name+"-host", address,
+	runs = testenv.StartCellDelegates(ctx, cell)
+	runs.RunOn(ctx, name+"-host", address,
 		corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")}, delegatedPlugin)
 	expectPlaceable(name)
-	return cc, stop
+	return cc, runs, stop
 }
 
 var _ = Describe("a delegated Machine, on central", Ordered, func() {
@@ -121,12 +123,12 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 
 	It("is recovered on another cell once the exclusion of its lost cell is confirmed, or moved to it when asked, and deleted", func() {
 		firstName, secondName := "dcell-a-"+ns.Name, "dcell-b-"+ns.Name
-		_, stopFirst := delegatedCell(ctx, ns.Name, firstName, "10.77.0.1")
+		_, _, stopFirst := delegatedCell(ctx, ns.Name, firstName, "10.77.0.1")
 		m, vol := newMachine()
 		a := placed(1)
 		Expect(a.Spec.CellRef.Name).To(Equal(firstName))
 		reported(a, runtimev1alpha1.InstanceStateRunning)
-		second, _ := delegatedCell(ctx, ns.Name, secondName, "10.77.0.2")
+		second, _, _ := delegatedCell(ctx, ns.Name, secondName, "10.77.0.2")
 
 		By("losing the first cell")
 		stopFirst()
@@ -156,7 +158,7 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		Eventually(central.Get).WithArguments(ctx, key("far.e1.data"), &runtimev1alpha1.VolumeAttachment{}).Should(Satisfy(apierrors.IsNotFound))
 
 		By("moving it to a third cell")
-		third, _ := delegatedCell(ctx, ns.Name, "dcell-c-"+ns.Name, "10.77.0.3")
+		third, _, _ := delegatedCell(ctx, ns.Name, "dcell-c-"+ns.Name, "10.77.0.3")
 		reported(a, runtimev1alpha1.InstanceStateRunning)
 		Eventually(func(g Gomega) {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
@@ -194,6 +196,50 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		}).Should(Succeed())
 		Expect(central.Get(ctx, key(a.Name), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound))
 	})
+
+	DescribeTable("says which provider does not serve its cell, until one does", func(address, enforcer, what, provider string) {
+		name := "dcell-n-" + ns.Name
+		_, runs, _ := delegatedCell(ctx, ns.Name, name, address)
+		runs.Away(enforcer, true)
+		m, _ := newMachine()
+		a := placed(1)
+
+		scheduled := func(g Gomega) *metav1.Condition {
+			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			return meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionHostScheduled)
+		}
+		Eventually(func(g Gomega) {
+			c := scheduled(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonNoProvider))
+			g.Expect(c.Message).To(And(ContainSubstring("cell "+name), ContainSubstring(what), ContainSubstring(provider), ContainSubstring("add the cell")))
+		}).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(scheduled(g).Reason).To(Equal(computev1alpha1.ReasonNoProvider))
+			g.Expect(m.Status.Epoch).To(Equal(int64(1)))
+			g.Expect(computev1alpha1.MigrationActive(m.Status.Migration)).To(BeFalse())
+		}).WithTimeout(5*time.Second).Should(Succeed(), "nothing else comes of it")
+
+		By("the provider serving the cell")
+		runs.Away(enforcer, false)
+		reported(a, runtimev1alpha1.InstanceStateRunning)
+		runsOn := func(g Gomega) {
+			g.Expect(scheduled(g)).To(BeNil())
+			g.Expect(m.Status.State).To(Equal(computev1alpha1.MachineStateRunning))
+		}
+		Eventually(runsOn).Should(Succeed())
+
+		By("the provider being away again: what is Ready stays as it is")
+		runs.Away(enforcer, true)
+		Consistently(runsOn).WithTimeout(6 * time.Second).Should(Succeed())
+		runs.Away(enforcer, false)
+		Expect(central.Delete(ctx, m)).To(Succeed())
+		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
+	},
+		Entry("a network", "10.77.2.1", delegatedPlugin, "interface eth0", `plugin "`+delegatedPlugin+`"`),
+		Entry("a volume", "10.77.2.2", runtimev1alpha1.VolumePoolEnforcer(delegatedPool), "volume data", `pool "`+delegatedPool+`"`),
+	)
 
 	It("is recovered by the operator beside an undelegated Machine, whose host loss is still central's", func() {
 		delegatedCell(ctx, ns.Name, "dcell-r-"+ns.Name, "10.77.1.1")

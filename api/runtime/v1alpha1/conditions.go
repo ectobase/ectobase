@@ -213,7 +213,8 @@ const (
 	ConditionProviderAvailable = "ProviderAvailable"
 	// ReasonNoProvider: no live provider Lease names the grant's plugin or
 	// pool (ProviderAvailable), or the plugin is not the registration a
-	// NetworkAttachment pins in spec.pluginRef.uid (Ready).
+	// NetworkAttachment pins in spec.pluginRef.uid (Ready). On HostScheduled: an
+	// execution waits for such a grant in its cell (ProviderAvailable).
 	ReasonNoProvider = "NoProvider"
 
 	// ConditionVolumePluginsReady reports, on a Host, whether every volume
