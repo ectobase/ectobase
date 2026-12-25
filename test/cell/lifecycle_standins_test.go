@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"google.golang.org/grpc"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -28,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -37,26 +40,27 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/applyutil"
-	"github.com/ectobase/ectobase/internal/binding"
+	"github.com/ectobase/ectobase/internal/cellconn"
 	"github.com/ectobase/ectobase/internal/celllifecycle"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/internal/fakes"
 	"github.com/ectobase/ectobase/internal/hostwatch"
 	"github.com/ectobase/ectobase/internal/testenv"
+	"github.com/ectobase/ectobase/pkg/providercell"
 	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
-// The parts of a cell around the cell lifecycle controller, played for its
-// specs: the provider libraries on the fake backends, the host scheduler and
-// the computelets, each with its own identity on the real cell-apiserver. They
-// do no more than the controller depends on, one pass after the other and never
-// by time, so that every spec runs the same way each time. The real ones take
-// their place in the tests of the whole cell; all of it is in this file.
+// The parts of a cell around the cell lifecycle controller, for its specs, each with
+// its own identity on the real cell-apiserver. The volume library is the real one, on a
+// fake backend. The network library, the host scheduler and the computelets are played:
+// they do no more than the others depend on. All of them do one pass after the other
+// and never act by time, so that every spec runs the same way each time. The real ones
+// take their place in the tests of the whole cell; all of it is in this file.
 
 // lab is a cell with hosts and delegated Machines, and the controller that
 // leads now.
@@ -80,6 +84,10 @@ type lab struct {
 	// answers the orders, and looks at the host watched, if set.
 	watch   *hostwatch.Reconciler
 	watched string
+	// cas sign what the hosts' plugins say (word). wordless: the volume backends of the
+	// Machines delivered from now on end a holder without its host's word.
+	cas      *fake.CellCAs
+	wordless bool
 }
 
 // labHost is a host. One that is away does nothing, and its VMs run on.
@@ -91,6 +99,7 @@ type labHost struct {
 	// stubborn: a guest on it does not stop when it is told to.
 	stubborn bool
 	c        client.Client
+	signer   *statement.Signer
 	vms      map[types.UID]*labVM // by the UID of their execution
 	// sends is what becomes of a guest that it is told to send (lab.send).
 	sends sending
@@ -113,21 +122,22 @@ type labMachine struct {
 	*delegated
 	volumes  *fake.VolumeRuntime
 	networks *fake.NetworkRuntime
+	// grants and cutsOff are the volume library's reconcilers of the grants and the Fences.
+	grants, cutsOff reconcile.Reconciler
 	// away are the enforcers (ssd, evpn) that do nothing.
 	away map[string]bool
-	// forgetful: the pool reports a Fence Enforced that its backend never got,
-	// and releases nothing.
+	// forgetful: the volume backend answers a Fence, and does not do it.
 	forgetful bool
-	// fencedUpTo is the highest epoch the volume backend was told to fence.
-	fencedUpTo int64
+	// fencedUpTo is, by volume, the highest epoch that its backend was told to fence.
+	fencedUpTo map[string]int64
 	// answers are the refusals of the backends, by reason, but for epochs that
 	// have a Fence.
 	answers map[string]int
 	// standing are the network's Fences that were enforced and not let go.
 	standing map[types.UID]*runtimev1alpha1.Fence
 	lifted   []string
-	// arrives are the target attachments that the volume backend holds: they write
-	// nothing until they are promoted.
+	// arrives are the attachments that the volume backend holds: true for a target, which
+	// writes nothing until it is promoted.
 	arrives map[string]bool
 }
 
@@ -138,7 +148,7 @@ const labContext = "what central's provider prepared for eth0"
 
 func newLab(ctx context.Context, c *testenv.Cell, hosts int) *lab {
 	GinkgoHelper()
-	l := &lab{c: c, admin: cellAdmin(c)}
+	l := &lab{c: c, admin: cellAdmin(c), cas: fake.NewCellCAs()}
 	for range hosts {
 		l.addHost(ctx)
 	}
@@ -168,6 +178,7 @@ func (l *lab) addHost(ctx context.Context) *labHost {
 	GinkgoHelper()
 	h := &labHost{name: "h-" + uuidShort(), ip: fmt.Sprintf("10.9.0.%d", len(l.hosts)+1), vms: map[types.UID]*labVM{}}
 	h.c = fast(l.c.HostConfig(h.name, net.ParseIP(h.ip), net.ParseIP(labVIP), net.ParseIP(labBridge)))
+	h.signer = l.cas.Signer(cellUID, h.name)
 	l.hosts = append(l.hosts, h)
 	l.register(ctx, h)
 	return h
@@ -276,10 +287,14 @@ func (l *lab) waitsForTheHost(ctx context.Context, m *labMachine, old *labHost) 
 func (l *lab) deliver(ctx context.Context, change ...func(*runtimev1alpha1.MachineInstance)) *labMachine {
 	GinkgoHelper()
 	m := &labMachine{delegated: deliverCopies(ctx, l.c, change...), volumes: fake.NewVolumeRuntime(), networks: fake.NewNetworkRuntime(),
-		away: map[string]bool{}, answers: map[string]int{}, arrives: map[string]bool{}, standing: map[types.UID]*runtimev1alpha1.Fence{}}
+		away: map[string]bool{}, answers: map[string]int{}, arrives: map[string]bool{}, fencedUpTo: map[string]int64{}, standing: map[types.UID]*runtimev1alpha1.Fence{}}
 	m.broker, m.pool, m.evpn = fast(l.c.BrokerConfig()), fast(l.c.ProviderConfig(ssd)), fast(l.c.ProviderConfig(evpn))
 	m.volumes.SetCapability("eri.ectobase.dev/delegation", "true")
 	m.networks.SetCapability("eri.ectobase.dev/delegation", "true")
+	if !l.wordless {
+		m.volumes.NeedStatements(l.cas.Roots)
+	}
+	l.runLibrary(ctx, m)
 	m.addVolume(ctx, "v1", "c-disk", 7)
 	_, err := m.networks.Delegate(ctx, &networkruntimev1alpha1.DelegateRequest{Subject: m.nic("eth0"), Delegation: &corev1alpha1.Delegation{
 		AssignmentUid: m.central, CellUid: "cell-uid", BaseEpoch: 5, UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs, BaseAttachmentId: "c-eth0", Context: []byte(labContext)}})
@@ -288,6 +303,28 @@ func (l *lab) deliver(ctx context.Context, change ...func(*runtimev1alpha1.Machi
 	m.accepted(ctx)
 	l.machines = append(l.machines, m)
 	return m
+}
+
+// runLibrary makes the volume library of m's pool, as the provider of the cell runs it.
+// It is not to act by time, so a source has an hour to let go of its volume.
+func (l *lab) runLibrary(ctx context.Context, m *labMachine) {
+	GinkgoHelper()
+	cfg := rest.CopyConfig(l.c.ProviderConfig(ssd))
+	cfg.QPS = -1
+	base, err := client.NewWithWatch(cfg, client.Options{Scheme: testenv.CellScheme()})
+	Expect(err).NotTo(HaveOccurred())
+	// As in the library's cache: the pool's grants, the one list that the cell allows.
+	pool := interceptor.NewClient(base, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, o ...client.ListOption) error {
+		if _, grants := list.(*runtimev1alpha1.VolumeAttachmentList); grants {
+			o = append(o, client.MatchingLabels{storagev1alpha1.LabelVolumePool: "ssd"})
+		}
+		return c.List(ctx, list, o...)
+	}})
+	m.grants, m.cutsOff, err = volumeprovider.CellReconcilers(ctx, volumeprovider.Options{Pool: "ssd", Provisioner: "fake", Capacity: resource.MustParse("1Ti"),
+		Config: cfg, VolumeRuntime: &overheard{ClientConnInterface: fake.Serve(GinkgoT(), m.volumes.Register), m: m}, HandoverDeadline: time.Hour},
+		cellconn.ByHand{Client: pool, Cell: providercell.Cell{Name: "cell-a", UID: cellUID, Config: cfg,
+			HostRanges: []netip.Prefix{netip.MustParsePrefix("10.9.0.0/16"), netip.MustParsePrefix("10.252.0.0/16")}}})
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // addVolume is central's: a volume, delegated after base with the grant uid.
@@ -308,11 +345,11 @@ func (m *labMachine) recover(ctx context.Context) {
 		_, err := m.volumes.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: volume, UpToEpoch: m.volumes.Delegation(volume).UpToEpoch,
 			Reason: string(runtimev1alpha1.FenceReasonManual)})
 		Expect(err).NotTo(HaveOccurred())
+		m.fencedUpTo[volume] = m.volumes.Delegation(volume).UpToEpoch
 	}
 	_, err := m.networks.Fence(ctx, &networkruntimev1alpha1.FenceRequest{Subject: m.nic("eth0"), UpToEpoch: 5 + runtimev1alpha1.DelegatedEpochs,
 		Reason: string(runtimev1alpha1.FenceReasonManual)})
 	Expect(err).NotTo(HaveOccurred())
-	m.fencedUpTo = m.volumes.Delegation("v1").UpToEpoch
 	m.revoke(ctx)
 	Expect(writeStatus(ctx, m.delegated, m.broker, m.assignment(ctx), func(i *runtimev1alpha1.MachineInstance) {
 		i.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoked
@@ -506,7 +543,7 @@ func (l *lab) check(_ context.Context, m *labMachine) {
 	GinkgoHelper()
 	var holders []string
 	for _, id := range m.volumes.AttachmentIDs() {
-		if e := m.volumeEpoch(id); e > m.fencedUpTo && strings.HasPrefix(id, "c-disk") && !m.arrives[id] {
+		if e := m.volumeEpoch(id); e > m.fencedUpTo["v1"] && strings.HasPrefix(id, "c-disk") && !m.arrives[id] {
 			holders = append(holders, id)
 		}
 	}
@@ -587,7 +624,7 @@ func (m *labMachine) assignment(ctx context.Context) *runtimev1alpha1.MachineIns
 	return asg
 }
 
-// answer gives the condition that the backend's refusal err of g makes, and
+// answer gives the condition that the network backend's refusal err of g makes, and
 // counts it. That a Fence's epoch is refused is as it should be: the libraries
 // ask again for a grant as long as it is there.
 func (m *labMachine) answer(ctx context.Context, g client.Object, typ string, err error) metav1.Condition {
@@ -601,19 +638,14 @@ func (m *labMachine) answer(ctx context.Context, g client.Object, typ string, er
 	as, known := map[string]string{
 		eristatus.ReasonInUse: runtimev1alpha1.ReasonInUse, eristatus.ReasonConflict: runtimev1alpha1.ReasonConflict,
 		eristatus.ReasonFenced: runtimev1alpha1.ReasonSuperseded, eristatus.ReasonStaleEpoch: runtimev1alpha1.ReasonSuperseded,
-		eristatus.ReasonBindingRevisionConflict: runtimev1alpha1.ReasonBindingRevisionConflict,
-		eristatus.ReasonStaleBindingRevision:    runtimev1alpha1.ReasonStaleBindingRevision,
-		eristatus.ReasonDelegationEnded:         "DelegationEnded",
-		eristatus.ReasonReleaseRequired:         runtimev1alpha1.ReasonReleaseRequired,
+		eristatus.ReasonDelegationEnded: runtimev1alpha1.ReasonDelegationEnded,
 	}[reason]
 	Expect(known).To(BeTrue(), "%s: %v", reason, err)
 	return metav1.Condition{Type: typ, Status: metav1.ConditionFalse, Reason: as, Message: err.Error()}
 }
 
 // over: the cell has nothing left at the backend to release (contracts, 2.5).
-func over(err error) bool {
-	return err == nil || eristatus.Reason(err) == eristatus.ReasonDelegationEnded || eristatus.Reason(err) == eristatus.ReasonDelegatedToAnother
-}
+func over(err error) bool { return err == nil || cellconn.Over(err) }
 
 func delegationRef(uid types.UID) *corev1alpha1.DelegationRef {
 	return &corev1alpha1.DelegationRef{AssignmentUid: string(uid), CellUid: "cell-uid"}
@@ -628,85 +660,110 @@ func (m *labMachine) held(ctx context.Context, g client.Object) bool {
 		})
 }
 
-// volumePass is the volume library's: it publishes, authorizes, releases and
-// fences.
+// volumePass has the volume library look at every grant and every Fence of m once, as
+// their events and its resync have it do.
 func (m *labMachine) volumePass(ctx context.Context) {
 	GinkgoHelper()
 	if m.away[ssd] {
 		return
 	}
 	for _, g := range m.volumeGrants(ctx) {
-		id, volume, ref := g.BackendAttachmentID(), g.Labels[storagev1alpha1.LabelVolumeUID], delegationRef(g.Spec.AssignmentRef.UID)
-		if !g.DeletionTimestamp.IsZero() {
-			target := g.Spec.Mode == runtimev1alpha1.GrantModeMigrationTarget && g.Status.PromotedEpoch == 0 // it cannot write
-			if !controllerutil.ContainsFinalizer(g, storagev1alpha1.FinalizerVolumeProvider) || m.held(ctx, g) && !target || m.forgetful {
-				continue
-			}
-			_, err := m.volumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Delegation: ref, Statements: volumeprovider.Statements(g)})
-			if eristatus.Reason(err) == eristatus.ReasonReleaseRequired {
-				was := g.DeepCopy()
-				meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err))
-				m.say(ctx, m.pool, was, g)
-				continue
-			}
-			Expect(over(err)).To(BeTrue(), "%v", err)
-			delete(m.arrives, id)
-			Expect(applyutil.DropFinalizer(ctx, m.pool, m.admin, g, storagev1alpha1.FinalizerVolumeProvider)).To(Succeed())
-			continue
+		if b := g.Status.HostBinding; b != nil {
+			m.reported(ctx, b.HostRef)
 		}
-		was := g.DeepCopy()
-		mode, as := modeOf(g.Spec.Mode)
-		err := m.promoteVolume(ctx, g)
-		if err == nil {
-			_, err = m.volumes.Publish(ctx, &volumeruntimev1alpha1.PublishRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch, Mode: mode, Delegation: ref})
-		}
-		if err != nil {
-			meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionReady, err))
-			g.Status.Phase = runtimev1alpha1.GrantPhasePending
-		} else {
-			if mode == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
-				m.arrives[id] = true
-			}
-			meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: as})
-			g.Status.Phase, g.Status.Context = runtimev1alpha1.GrantPhaseReady, fakes.VolumeContext(volume)
-			if b := g.Status.HostBinding; b != nil && m.held(ctx, g) && binding.HeldFor(g, b.HostRef) {
-				answer, err := m.volumes.AuthorizeHost(ctx, &volumeruntimev1alpha1.AuthorizeHostRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch,
-					Mode: mode, Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, Addresses: m.addressOf(ctx, b.HostRef),
-					CellUid: "cell-uid", InstanceUid: string(b.InstanceUID), MachineEpoch: b.MachineEpoch, BindingRevision: b.Revision, Delegation: ref, Statements: volumeprovider.Statements(g)})
-				if err != nil {
-					g.Status.Authorization = nil
-					meta.SetStatusCondition(&g.Status.Conditions, m.answer(ctx, g, runtimev1alpha1.ConditionAuthorized, err))
-				} else {
-					g.Status.Authorization = &runtimev1alpha1.VolumeAuthorization{BindingRevision: b.Revision, HostRef: b.HostRef, Credential: answer.GetCredential()}
-					meta.SetStatusCondition(&g.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionAuthorized, Status: metav1.ConditionTrue, Reason: runtimev1alpha1.ReasonAuthorized})
-				}
-			}
-		}
-		m.say(ctx, m.pool, was, g)
+		m.serves(ctx, m.grants, g)
 	}
 	for _, f := range m.fences(ctx) {
-		if e := runtimev1alpha1.EnforcerStatus(f, ssd); !slices.Contains(f.Spec.Enforcers, ssd) || e != nil && e.Phase == runtimev1alpha1.FenceEnforcerEnforced {
-			continue
-		}
-		required := f.Spec.HostExclusionRequired && f.Annotations[runtimev1alpha1.AnnotationHostExclusionConfirmed] == ""
-		for _, v := range f.Spec.Volumes {
-			if m.forgetful {
-				continue
-			}
-			_, err := m.volumes.Fence(ctx, &volumeruntimev1alpha1.FenceRequest{VolumeId: string(v.VolumeUID), UpToEpoch: v.UpToEpoch,
-				Reason: string(f.Spec.Reason), HostAddresses: f.Spec.HostAddresses, HostExclusionRequired: required, Delegation: delegationRef(f.Spec.AssignmentRef.UID)})
-			Expect(over(err) || required && eristatus.Reason(err) == eristatus.ReasonHostAddressesRequired).To(BeTrue(), "%v", err)
-			if v.VolumeUID == "v1" {
-				m.fencedUpTo = max(m.fencedUpTo, v.UpToEpoch)
-			}
-		}
-		// The pool cuts a lost host off by address, and knows no other way.
-		if required && len(f.Spec.HostAddresses) == 0 {
-			m.waitsForExclusion(ctx, m.pool, f, ssd)
-			continue
-		}
-		m.enforced(ctx, m.pool, f, ssd)
+		m.serves(ctx, m.cutsOff, f)
 	}
+}
+
+func (*labMachine) serves(ctx context.Context, r reconcile.Reconciler, obj client.Object) {
+	GinkgoHelper()
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+	Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err) // the next pass does it
+}
+
+// overheard is the backend of m's volumes as the library calls it. It keeps count of
+// what the backend was told and answered.
+type overheard struct {
+	grpc.ClientConnInterface
+	m *labMachine
+}
+
+func (o *overheard) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	GinkgoHelper()
+	m := o.m
+	if _, fence := args.(*volumeruntimev1alpha1.FenceRequest); fence && m.forgetful {
+		return nil
+	}
+	err := o.ClientConnInterface.Invoke(ctx, method, args, reply, opts...)
+	reason := eristatus.Reason(err)
+	Expect(err == nil || reason != "").To(BeTrue(), "%s: %v", method, err)
+	switch r := args.(type) {
+	case *volumeruntimev1alpha1.FenceRequest:
+		Expect(over(err) || r.GetHostExclusionRequired() && reason == eristatus.ReasonHostAddressesRequired).To(BeTrue(), "%v", err)
+		m.fencedUpTo[r.GetVolumeId()] = max(m.fencedUpTo[r.GetVolumeId()], r.GetUpToEpoch())
+	case *volumeruntimev1alpha1.PublishRequest:
+		id, target := r.GetAttachmentId(), r.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET
+		arrives, held := m.arrives[id]
+		switch {
+		case err == nil && !held:
+			m.arrives[id] = target
+		case reason == eristatus.ReasonConflict && held && target != arrives:
+			// The library asks so whether the attachment is to be promoted, or was.
+		default:
+			m.refused(r.GetVolumeId(), r.GetEpoch(), reason)
+		}
+	case *volumeruntimev1alpha1.PromoteRequest:
+		if err == nil {
+			m.arrives[r.GetAttachmentId()] = false
+		} else if reason != eristatus.ReasonReleaseRequired { // by that it knows that it is to end the source
+			m.refused(r.GetVolumeId(), r.GetEpoch(), reason)
+		}
+	case *volumeruntimev1alpha1.AuthorizeHostRequest:
+		m.refused(r.GetVolumeId(), r.GetEpoch(), reason)
+	case *volumeruntimev1alpha1.UnpublishRequest:
+		if over(err) {
+			delete(m.arrives, r.GetAttachmentId())
+		} else {
+			Expect(reason).To(Equal(eristatus.ReasonReleaseRequired), "%v", err)
+			m.answers[reason]++
+		}
+	}
+	return err
+}
+
+// refused counts the refusal of a call at epoch of volume. That a fenced epoch is refused
+// is as it should be: the library asks again for a grant as long as it is there.
+func (m *labMachine) refused(volume string, epoch int64, reason string) {
+	if reason != "" && (reason != eristatus.ReasonFenced || epoch > m.fencedUpTo[volume]) {
+		m.answers[reason]++
+	}
+}
+
+// reported gives host its report for the pool, which the broker makes and the pool's
+// library assesses, with the address that the host has now.
+func (m *labMachine) reported(ctx context.Context, host runtimev1alpha1.HostReference) {
+	GinkgoHelper()
+	addresses := m.addressOf(ctx, host)
+	if addresses == nil {
+		return // the host is gone, and its report stays as it was
+	}
+	pool := runtimev1alpha1.ProviderReference{Kind: runtimev1alpha1.ProviderVolumePool, Name: "ssd", UID: "pool-uid"}
+	r, key := &runtimev1alpha1.HostProviderStatus{}, client.ObjectKey{Name: runtimev1alpha1.HostProviderStatusName(cellUID, host.UID, pool.Kind, pool.UID)}
+	err := m.admin.Get(ctx, key, r)
+	if apierrors.IsNotFound(err) {
+		Expect(testenv.SetReport(ctx, m.admin, host.Name, pool, nil)).To(Succeed())
+		err = m.admin.Get(ctx, key, r)
+	}
+	Expect(err).NotTo(HaveOccurred())
+	if slices.Equal(r.Spec.Addresses, addresses) {
+		return
+	}
+	r.Spec.Addresses = addresses
+	Expect(m.admin.Update(ctx, r)).To(Succeed())
+	Expect(testenv.SetReport(ctx, m.admin, host.Name, pool, &metav1.Condition{Status: metav1.ConditionTrue, Reason: "Ready"})).To(Succeed())
 }
 
 // addressOf is the address the clients of host connect from, the first it
@@ -812,20 +869,6 @@ func (m *labMachine) say(ctx context.Context, c client.Client, was, g client.Obj
 		err := c.Status().Update(ctx, g)
 		Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err) // the next pass says it again
 	}
-}
-
-// waitsForExclusion reports, as a library does, that the lost host of f may
-// still write until an administrator says otherwise.
-func (m *labMachine) waitsForExclusion(ctx context.Context, c client.Client, f *runtimev1alpha1.Fence, enforcer string) {
-	GinkgoHelper()
-	if runtimev1alpha1.EnforcerStatus(f, enforcer) != nil {
-		return
-	}
-	err := writeStatus(ctx, m.delegated, c, f, func(f *runtimev1alpha1.Fence) {
-		testenv.SetEnforcement(f, enforcer, runtimev1alpha1.FenceEnforcerFailed,
-			"the lost host may still write: annotate this Fence "+runtimev1alpha1.AnnotationHostExclusionConfirmed+"=<your evidence>")
-	})
-	Expect(err == nil || apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
 }
 
 // enforced reports enforcer's part of f. After a conflict the next pass does.
@@ -1092,10 +1135,41 @@ func namedBy(x *runtimev1alpha1.MachineInstance, name string) bool {
 	return slices.Contains(attachmentsOf(x), name)
 }
 
-// letGo has h's computelet drop its finalizer from obj.
+// letGo has h's computelet drop its finalizer from obj, with its word if that is a
+// volume's. While it keeps a disk it lets go of nothing.
 func (l *lab) letGo(ctx context.Context, h *labHost, obj client.Object) {
 	GinkgoHelper()
-	Expect(applyutil.DropFinalizer(ctx, h.c, l.admin, obj, runtimev1alpha1.FinalizerComputelet)).To(Succeed())
+	if h.sends == keepsDisk {
+		return
+	}
+	Expect(applyutil.DropFinalizer(ctx, h.c, l.admin, obj, runtimev1alpha1.FinalizerComputelet, l.word(h, obj)...)).To(Succeed())
+}
+
+// word is what h's volume plugin says of obj, a volume's grant bound to h, once it let go
+// of the volume: that every write is in it, or that it cannot tell, if the backend cut it
+// off meanwhile. It is said once.
+func (l *lab) word(h *labHost, obj client.Object) []applyutil.DropOption {
+	GinkgoHelper()
+	g, volume := obj.(*runtimev1alpha1.VolumeAttachment)
+	if !volume || g.Status.HostBinding == nil || g.Status.HostBinding.HostRef.UID != h.uid {
+		return nil
+	}
+	b, id := g.Status.HostBinding, g.Labels[storagev1alpha1.LabelVolumeUID]
+	key := runtimev1alpha1.ReleaseStatementKey(b.Revision)
+	if g.Annotations[key] != "" {
+		return nil
+	}
+	outcome := corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
+	m := l.machines[slices.IndexFunc(l.machines, func(m *labMachine) bool { return m.ns == g.Namespace })]
+	if m.volumes.FencedUpTo(id) >= g.Spec.Epoch {
+		outcome = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE
+	}
+	signed, err := h.signer.Sign(&corev1alpha1.ReleaseStatement{VolumeId: id, AttachmentId: g.BackendAttachmentID(), Epoch: g.Spec.Epoch,
+		BindingRevision: b.Revision, Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID), Generation: b.HostRef.Generation}, Outcome: outcome, Settled: true})
+	Expect(err).NotTo(HaveOccurred())
+	text, err := statement.Encode(signed)
+	Expect(err).NotTo(HaveOccurred())
+	return []applyutil.DropOption{applyutil.WithAnnotation(key, text)}
 }
 
 // asks has the computelet of x's host ask for its recovery, for reason: its VM

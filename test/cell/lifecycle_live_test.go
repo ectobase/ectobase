@@ -15,13 +15,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
-	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkruntime/v1alpha1"
-	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/applyutil"
 	"github.com/ectobase/ectobase/internal/testenv"
-	"github.com/ectobase/ectobase/pkg/volumeprovider"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -37,6 +35,7 @@ const (
 	transferFails         // before anything of it went
 	neverEnds             // until the host is told not to send it any more
 	leavesUnsaid          // and the host does not say so yet
+	keepsDisk             // and the host says so, but not yet that it let go of the disk
 )
 
 // goes: the guest runs here.
@@ -48,40 +47,6 @@ func modeOf(mode runtimev1alpha1.GrantMode) (corev1alpha1.GrantMode, string) {
 		return corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, runtimev1alpha1.ReasonMigrationTarget
 	}
 	return corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, runtimev1alpha1.ReasonReady
-}
-
-// promoteVolume is the volume library's end of a live migration: a target whose grant
-// became Active is promoted, once the backend let the source go.
-func (m *labMachine) promoteVolume(ctx context.Context, g *runtimev1alpha1.VolumeAttachment) error {
-	GinkgoHelper()
-	id, volume, ref := g.BackendAttachmentID(), g.Labels[storagev1alpha1.LabelVolumeUID], delegationRef(g.Spec.AssignmentRef.UID)
-	if g.Spec.Mode != runtimev1alpha1.GrantModeActive || !m.arrives[id] {
-		return nil
-	}
-	b := g.Status.HostBinding
-	Expect(b).NotTo(BeNil())
-	promote := func() error {
-		_, err := m.volumes.Promote(ctx, &volumeruntimev1alpha1.PromoteRequest{AttachmentId: id, VolumeId: volume, Epoch: g.Spec.Epoch,
-			Host: &corev1alpha1.HostIncarnation{Name: b.HostRef.Name, Uid: string(b.HostRef.UID)}, BindingRevision: b.Revision, Delegation: ref})
-		return err
-	}
-	err := promote()
-	if eristatus.Reason(err) == eristatus.ReasonReleaseRequired {
-		for _, o := range m.volumeGrants(ctx) {
-			if o.Labels[storagev1alpha1.LabelVolumeUID] != volume || o.Spec.Epoch >= g.Spec.Epoch {
-				continue
-			}
-			_, err := m.volumes.Unpublish(ctx, &volumeruntimev1alpha1.UnpublishRequest{AttachmentId: o.BackendAttachmentID(), VolumeId: volume, Epoch: o.Spec.Epoch,
-				Delegation: ref, Statements: volumeprovider.Statements(o)})
-			Expect(err).NotTo(HaveOccurred())
-		}
-		err = promote()
-	}
-	if err == nil {
-		delete(m.arrives, id)
-		g.Status.PromotedEpoch, g.Status.Handover = g.Spec.Epoch, &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}
-	}
-	return err
 }
 
 // promoteNetwork is the network library's: the traffic goes to the target from then on.
@@ -148,6 +113,15 @@ func (l *lab) migrates(ctx context.Context, h *labHost, m *labMachine, x *runtim
 		}
 		said.Phase, said.TransferStarted, said.DurableWrites = runtimev1alpha1.InstanceMigrationSucceeded, true, true
 		l.saysOfMigration(ctx, h, m, x, said)
+		if h.sends == keepsDisk {
+			return true
+		}
+		// It says so of the volumes at once, and holds the copies until x goes.
+		for _, g := range grants {
+			if word := l.word(h, g.Object); word != nil {
+				Expect(applyutil.AnnotateHeld(ctx, h.c, l.admin, g.Object, runtimev1alpha1.FinalizerComputelet, word...)).To(Succeed())
+			}
+		}
 		return true
 	}
 	was := x.Status.Migration
@@ -237,13 +211,13 @@ var _ = Describe("the live migration of delegated Machines off a drained host", 
 		l.settle(ctx)
 		Expect(l.runs(m, epoch)).NotTo(BeNil(), "%s", l.dump(ctx))
 		Expect(m.fences(ctx)).To(BeEmpty())
-		Expect(m.fencedUpTo).To(BeZero())
+		Expect(m.fencedUpTo).To(BeEmpty())
 		Expect(m.executions(ctx)).To(HaveLen(1))
 		Expect(m.current(ctx).Spec.Role).To(Equal(runtimev1alpha1.RoleExecution))
 		Expect(m.volumes.AttachmentIDs()).To(ConsistOf(fmt.Sprintf("c-disk.%d", epoch+2)))
 		Expect(m.networks.Held().Attachments).To(ConsistOf(fmt.Sprintf("c-eth0.%d", epoch)))
 		Expect(m.assignment(ctx).Status.Execution.Migration).To(BeNil())
-		Expect(m.arrives).To(BeEmpty())
+		Expect(m.arrives).NotTo(ContainElement(true))
 		// The source's grant may be asked for once more before it goes.
 		delete(m.answers, eristatus.ReasonStaleEpoch)
 		Expect(m.answers).To(BeEmpty())
@@ -283,6 +257,30 @@ var _ = Describe("the live migration of delegated Machines off a drained host", 
 		l.drains(ctx, now, true)
 		Expect(l.starts(ctx, m, 8)).To(Equal(old))
 		rests(ctx, l, m, 8)
+	})
+
+	It("waits with the guest for the source host's word on the disk, and cuts nobody off", func(ctx SpecContext) {
+		l, m, old := running(ctx, 2)
+		neverOff(l)
+		old.sends = keepsDisk
+		l.drains(ctx, old, true)
+		l.settle(ctx)
+		Expect(m.assignment(ctx).Status.Execution.Epoch).To(BeEquivalentTo(7), "the guest has left")
+		Expect(l.vm(m, 7)).NotTo(BeNil())
+		Expect(l.runs(m, 6)).To(BeNil())
+		Expect(l.runs(m, 7)).To(BeNil(), "it stands still")
+		Expect(m.answers).To(HaveKey(eristatus.ReasonReleaseRequired), "the target asked for the disk")
+		Expect(m.arrives).To(HaveKeyWithValue("c-disk.9", true), "and writes nothing yet")
+		Expect(m.volumes.Usable("c-disk.8")).To(BeTrue(), "the source's host may have a write on its way")
+		Expect(m.fencedUpTo).To(BeEmpty())
+
+		By("the word")
+		old.sends = guestLeaves
+		Expect(l.starts(ctx, m, 7)).NotTo(Equal(old))
+		delete(m.answers, eristatus.ReasonReleaseRequired) // it asked until the word was there
+		rests(ctx, l, m, 7)
+		Expect(m.volumeGrants(ctx)[0].Status.Handover).To(HaveValue(Equal(runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true})),
+			"by this the guest keeps its memory")
 	})
 
 	It("keeps the guest where it is when the drain is taken back, and never uses the epoch again", func(ctx SpecContext) {

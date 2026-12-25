@@ -36,7 +36,7 @@ var _ = Describe("the drain of a host with delegated Machines", Ordered, Continu
 		Expect(l.starts(ctx, m, epoch)).NotTo(Equal(old))
 		l.settle(ctx)
 		Expect(m.fences(ctx)).To(BeEmpty())
-		Expect(m.fencedUpTo).To(BeZero(), "no backend was told to cut anything off")
+		Expect(m.fencedUpTo).To(BeEmpty(), "no backend was told to cut anything off")
 		Expect(m.assignment(ctx).Status.Execution.Previous.Reason).To(Equal(runtimev1alpha1.ExecutionMigration))
 		Expect(l.vm(m, epoch-1)).To(BeNil())
 		Expect(m.executions(ctx)).To(HaveLen(1))

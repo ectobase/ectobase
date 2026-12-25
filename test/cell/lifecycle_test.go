@@ -21,7 +21,6 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/eri/eristatus"
-	"github.com/ectobase/ectobase/eri/fake"
 	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	volumeruntimev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/volumeruntime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/binding"
@@ -176,7 +175,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			Expect(m.assignment(ctx).Status.Execution.Previous.Reason).To(Equal(reason))
 			l.settle(ctx)
 			Expect(m.fences(ctx)).To(BeEmpty())
-			Expect(m.fencedUpTo).To(BeZero(), "no backend was told to cut anything off")
+			Expect(m.fencedUpTo).To(BeEmpty(), "no backend was told to cut anything off")
 			Expect(m.executions(ctx)).To(HaveLen(1))
 			Expect(m.volumes.AttachmentIDs()).To(ConsistOf("c-disk.9"))
 		},
@@ -670,7 +669,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	)
 
 	// The same with the controller manager as it runs, and the real scheduler
-	// and computelets. Only the provider libraries are still played.
+	// and computelets. The network library is still played.
 	It("runs in the cell controller manager, in a cell whose authority has run out", func(ctx SpecContext) {
 		l, m, hosts, comesTo := realCell(ctx, nil)
 		runsAt := func(epoch int64) (at, other *executionHost) {
@@ -739,13 +738,10 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 
 	// The one way to a second binding of an execution: its host has no room for it.
 	It("binds an execution anew once its host let go, and shows the next host nothing of the first one's", func(ctx SpecContext) {
-		cas := fake.NewCellCAs()
 		var mu sync.Mutex
 		var full string // the host that refused the machine
 		l, m, hosts, comesTo := realCell(ctx, func(m *labMachine, hosts []*executionHost) {
-			m.volumes.NeedStatements(cas.Roots)
 			for _, h := range hosts {
-				h.volumes.Signer = cas.Signer("cell-uid", h.name)
 				h.rt.SetCreateHook(func(ref *machinev1alpha1.MachineRef) error {
 					mu.Lock()
 					defer mu.Unlock()
@@ -868,6 +864,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	// knows the first one's binding.
 	It("leaves an epoch that a cell restored from a backup runs a second time", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 2)
+		l.wordless = true // the first host is forgotten, and nobody asks it
 		m := l.deliver(ctx)
 		snapshot := cc.SnapshotEtcd(ctx)
 		l.starts(ctx, m, 6)
@@ -920,6 +917,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 
 	It("releases the epochs that a cell restored from a backup forgot, and takes the next one", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 3)
+		l.wordless = true // the hosts of the epochs before are forgotten, and nobody asks them
 		m := l.deliver(ctx)
 		l.full = true
 		l.until(ctx, "the first execution, which waits for a host", func() bool { return len(m.volumeGrants(ctx)) == 1 })
@@ -952,7 +950,6 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	It("waits for the host that a cell restored from a backup forgot, and ends once the operator recovers the Machine", func(ctx SpecContext) {
 		l := newLab(ctx, cc, 2)
 		m := l.deliver(ctx)
-		m.volumes.NeedStatements(fake.NewCellCAs().Roots)
 		l.full = true
 		l.until(ctx, "the first execution, which waits for a host", func() bool { return len(m.volumeGrants(ctx)) == 1 })
 		snapshot := cc.SnapshotEtcd(ctx)
@@ -1065,7 +1062,7 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 				Expect(m.fences(ctx)).To(BeEmpty())
 				return m.assignment(ctx) == nil
 			})
-			Expect(m.fencedUpTo).To(BeZero())
+			Expect(m.fencedUpTo).To(BeEmpty())
 			Expect(m.lifted).To(BeEmpty())
 			for _, h := range l.hosts {
 				Expect(l.ended(ctx, h)).To(BeFalse())
@@ -1260,8 +1257,8 @@ func everyWrite(run func(dies func(write int) bool) int) {
 
 // realCell is a cell, its authority run out, with its real scheduler and
 // controller manager, a delegated Machine, and two hosts whose real computelets run
-// on fake providers. comesTo plays the provider libraries until done. change, if
-// not nil, is called before the computelets start.
+// on fake providers. comesTo has the volume library do its passes, and plays the
+// network's, until done. change, if not nil, is called before the computelets start.
 func realCell(ctx context.Context, change func(*labMachine, []*executionHost)) (l *lab, m *labMachine, hosts []*executionHost, comesTo func(what string, done func() bool)) {
 	GinkgoHelper()
 	own := testenv.StartCell()
@@ -1282,6 +1279,7 @@ func realCell(ctx context.Context, change func(*labMachine, []*executionHost)) (
 	}
 	for _, h := range hosts {
 		h.volumes.Authority, h.volumes.CheckCredential = m.volumes.Hosts, m.volumes.CheckCredential
+		h.volumes.Signer = l.cas.Signer(cellUID, h.name)
 		h.start(ctx, l.admin)
 		DeferCleanup(func() { h.Stop() })
 	}

@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
@@ -48,12 +49,11 @@ func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *end
 	if err != nil {
 		return nil, fmt.Errorf("creating the manager: %w", err)
 	}
-	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(
-		cellconn.Conn(cell, opts.VolumeRuntime, func() bool { return eps.load().delegates() }))
-	if err := opts.grantReconciler(mgr, true, eps, backend).SetupWithManager(mgr); err != nil {
+	backend, grants, fences := opts.cellReconcilers(mgr, cell, eps)
+	if err := grants.SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the grant reconciler: %w", err)
 	}
-	if err := opts.fenceReconciler(mgr, true, eps, backend).SetupWithManager(mgr); err != nil {
+	if err := fences.SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("setting up the fence reconciler: %w", err)
 	}
 	lease := &providerreport.Lease{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),
@@ -74,6 +74,30 @@ func newCell(ctx context.Context, opts Options, cell providercell.Cell, eps *end
 		return nil, fmt.Errorf("setting up the host reports: %w", err)
 	}
 	return mgr, nil
+}
+
+// cellReconcilers makes the reconcilers of cell's grants and Fences, and the backend as
+// they reach it.
+func (o *Options) cellReconcilers(mgr apis, cell providercell.Cell, eps *endpoints) (volumeruntimev1alpha1.VolumeRuntimeClient, *grantReconciler, *fenceReconciler) {
+	backend := volumeruntimev1alpha1.NewVolumeRuntimeClient(
+		cellconn.Conn(cell, o.VolumeRuntime, func() bool { return eps.load().delegates() }))
+	return backend, o.grantReconciler(mgr, true, eps, backend), o.fenceReconciler(mgr, true, eps, backend)
+}
+
+// CellReconcilers returns the reconcilers that newCell runs for a cell, with opts, for a
+// test of the cell that drives them by hand. The endpoint is checked once, here.
+func CellReconcilers(ctx context.Context, opts Options, by cellconn.ByHand) (grants, fences reconcile.Reconciler, err error) {
+	if err := opts.complete(); err != nil {
+		return nil, nil, err
+	}
+	info, err := CheckEndpoint(ctx, opts.VolumeRuntime)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the VolumeRuntime endpoint: %w", err)
+	}
+	eps := &endpoints{}
+	eps.record(true, info.Capabilities())
+	_, grants, fences = opts.cellReconcilers(by, by.Cell, eps)
+	return grants, fences, nil
 }
 
 // cellEndpoint checks the backend's endpoint for the cells' side, which
