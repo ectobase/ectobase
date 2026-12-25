@@ -72,27 +72,41 @@ var twoNetworks = scenario("two-networks",
 			}
 		}
 
-		grants, insts := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.MachineInstanceList{}
-		if err := w.central.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
+		still := func() error {
+			grants, insts := &runtimev1alpha1.NetworkAttachmentList{}, &runtimev1alpha1.MachineInstanceList{}
+			if err := w.central.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
+				return err
+			}
+			if err := w.central.List(ctx, insts, client.InNamespace(w.ns)); err != nil {
+				return err
+			}
+			for _, g := range grants.Items {
+				if g.Spec.ClassName == class.Name {
+					return w.unexpected("the Machine "+refused.Name+" has no grant", errors.New(line(&g)), 0, w.inCentral("get networkattachments -o yaml"))
+				}
+			}
+			for _, i := range insts.Items {
+				if i.Spec.MachineRef.Name == refused.Name && (i.Spec.CellRef != nil || i.Status.Host != "") {
+					return w.unexpected("the Machine "+refused.Name+" has no place", errors.New(line(&i)), 0, w.inCentral("get machineinstances -o yaml"))
+				}
+			}
+			if err := says(); err != nil {
+				return w.unexpected(expected, err, 0, look)
+			}
+			return nil
+		}
+		if err := still(); err != nil {
 			return err
 		}
-		if err := w.central.List(ctx, insts, client.InNamespace(w.ns)); err != nil {
+		// Once more when the others are gone. Nothing else has central look at a refused
+		// Machine again for a minute, so a change of it does.
+		if err := w.annotate(ctx, w.central, refused, "sim.ectobase.dev/look", "again"); err != nil {
 			return err
 		}
-		for _, g := range grants.Items {
-			if g.Spec.ClassName == class.Name {
-				return w.unexpected("the Machine "+refused.Name+" has no grant", errors.New(line(&g)), 0, w.inCentral("get networkattachments -o yaml"))
-			}
+		if err := w.remove(ctx, second, both); err != nil {
+			return err
 		}
-		for _, i := range insts.Items {
-			if i.Spec.MachineRef.Name == refused.Name && (i.Spec.CellRef != nil || i.Status.Host != "") {
-				return w.unexpected("the Machine "+refused.Name+" has no place", errors.New(line(&i)), 0, w.inCentral("get machineinstances -o yaml"))
-			}
-		}
-		if err := says(); err != nil {
-			return w.unexpected(expected, err, 0, look)
-		}
-		return nil
+		return still()
 	})
 
 // eachHasItsOwn checks that every interface of m is plugged into its VM, and that no part of
