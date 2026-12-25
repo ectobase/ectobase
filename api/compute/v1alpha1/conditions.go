@@ -134,6 +134,9 @@ const (
 	// fields (cell allocation and fencing design §4.16, N5).
 	ConditionDeliveryHealthy = "DeliveryHealthy"
 	ConditionRetired         = "Retired"
+	// ConditionTrusted: the cell's CA is with every other connected cell, and
+	// it has theirs. Central's.
+	ConditionTrusted = "Trusted"
 
 	ReasonRegistered        = "Registered"
 	ReasonNotRegistered     = "NotRegistered"
@@ -157,6 +160,12 @@ const (
 	// Lease stayed expired for the cell grace (plan A interim,
 	// replaced by execution authority).
 	ReasonHeartbeatLost = "HeartbeatLost"
+	// Reasons of Trusted: ReasonTrusted (True); ReasonNoEndpoint (False), the cell
+	// published no address and CA; ReasonTrustPending (False), other cells do not
+	// have its CA yet, or it does not have theirs.
+	ReasonTrusted      = "Trusted"
+	ReasonNoEndpoint   = "NoEndpoint"
+	ReasonTrustPending = "TrustPending"
 
 	// Reasons of the broker-owned conditions (plan A D-A15, plan B D-B7).
 	// ReasonReady (SchedulingReady, RecoveryControllerReady True): the

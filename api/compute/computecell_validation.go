@@ -4,22 +4,30 @@
 package compute
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/netip"
+	"net/url"
 	"slices"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
+	"github.com/ectobase/ectobase/internal/cabundle"
 	"github.com/ectobase/ectobase/internal/hostrange"
 )
 
 // MaxCellNameLength keeps the cell's heartbeat Lease name, "cell-<name>",
 // within a DNS-1123 label.
 const MaxCellNameLength = validation.DNS1123LabelMaxLength - len("cell-")
+
+// MaxCellCABundle is how many bytes a cell's CA bundle has at most: two or three
+// CAs. Every cell and every provider keeps those of all cells.
+const MaxCellCABundle = 4096
 
 // CellProviderKinds are the kinds of a cell's providers (the central
 // provider kinds of a HostProviderStatus).
@@ -88,6 +96,11 @@ func (o *ComputeCell) ValidateUpdate(_ context.Context, old runtime.Object) fiel
 	if !slices.Equal(o.Spec.HostRanges, prev.Spec.HostRanges) {
 		errs = append(errs, field.Forbidden(spec.Child("hostRanges"), "is immutable: other ranges need a new cell"))
 	}
+	// An empty report is no reason to forget the CA of a cell that runs Machines:
+	// its providers and the other cells would refuse it.
+	if prev.Status.Endpoint != nil && o.Status.Endpoint == nil {
+		errs = append(errs, field.Forbidden(field.NewPath("status", "endpoint"), "is replaced, never taken away"))
+	}
 	from, to := prev.Spec.Lifecycle, o.Spec.Lifecycle
 	if from != to {
 		allowed := false
@@ -121,6 +134,50 @@ func validateHostRanges(ranges []string, p *field.Path) field.ErrorList {
 	}
 	if err := hostrange.CheckAll(parsed); err != nil {
 		errs = append(errs, field.Invalid(p, len(ranges), err.Error()))
+	}
+	return errs
+}
+
+// validateCellEndpoint checks a cell's address and CAs. Both are in their one
+// normal form, so that equal ones are equal texts.
+func validateCellEndpoint(e *CellEndpoint, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	u, err := url.Parse(e.Server)
+	switch {
+	case err != nil:
+		errs = append(errs, field.Invalid(p.Child("server"), e.Server, "is no URL"))
+	case u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || e.Server != "https://"+strings.ToLower(u.Host):
+		errs = append(errs, field.Invalid(p.Child("server"), e.Server, "must be https://<host> or https://<host>:<port> in lower case, with nothing after it"))
+	}
+	bundle := p.Child("caBundle")
+	if len(e.CABundle) > MaxCellCABundle {
+		return append(errs, field.TooLong(bundle, "", MaxCellCABundle))
+	}
+	cas, err := cabundle.Parse(e.CABundle)
+	switch {
+	case err != nil:
+		errs = append(errs, field.Invalid(bundle, "", err.Error()))
+	case !bytes.Equal(cabundle.Encode(cas), e.CABundle):
+		errs = append(errs, field.Invalid(bundle, "", "must hold nothing but the certificates"))
+	}
+	return errs
+}
+
+// validateServingProviders checks the providers that serve a cell.
+func validateServingProviders(serving []CellServingProvider, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	seen := map[CellServingProvider]bool{}
+	for i, s := range serving {
+		if !slices.Contains(CellProviderKinds, s.Kind) {
+			errs = append(errs, field.NotSupported(p.Index(i).Child("kind"), s.Kind, CellProviderKinds))
+		}
+		if s.Name == "" {
+			errs = append(errs, field.Required(p.Index(i).Child("name"), ""))
+		}
+		if seen[s] {
+			errs = append(errs, field.Duplicate(p.Index(i), s.Name))
+		}
+		seen[s] = true
 	}
 	return errs
 }
@@ -162,6 +219,13 @@ func validateComputeCell(c *ComputeCell) field.ErrorList {
 	}
 	errs = append(errs, validateCellClasses(c.Status.Classes, status.Child("classes"))...)
 	errs = append(errs, validateNetworkProfiles(c.Status.NetworkProfiles, status.Child("networkProfiles"))...)
+	if e := c.Status.Endpoint; e != nil {
+		errs = append(errs, validateCellEndpoint(e, status.Child("endpoint"))...)
+	}
+	errs = append(errs, validateServingProviders(c.Status.ServingProviders, status.Child("servingProviders"))...)
+	if n := c.Status.TrustConfirmed; n < 0 {
+		errs = append(errs, field.Invalid(status.Child("trustConfirmed"), n, "must not be negative"))
+	}
 	hostNames := map[string]bool{}
 	for i, h := range c.Status.Hosts {
 		path := status.Child("hosts").Index(i)

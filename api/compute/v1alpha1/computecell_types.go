@@ -98,6 +98,39 @@ type ComputeCellStatus struct {
 	// +optional
 	// +listType=atomic
 	Hosts []CellHost `json:"hosts,omitempty"`
+	// Endpoint is where the cell's API is and which CAs its certificates are of,
+	// written by its broker. The providers connect to it, and every other cell
+	// gets the CAs. A cell without one takes no work (Trusted). It is replaced,
+	// never taken away.
+	// +optional
+	Endpoint *CellEndpoint `json:"endpoint,omitempty"`
+	// ServingProviders are the providers whose Lease in the cell is live, by its
+	// broker's observation: a delegated Machine is placed only where every
+	// provider of its volumes and interfaces is one of them.
+	// +optional
+	// +listType=atomic
+	ServingProviders []CellServingProvider `json:"servingProviders,omitempty"`
+	// TrustConfirmed is the number of the newest bundle of CAs (central's
+	// ConfigMap ectobase-trust) that the cell has, every host of it that needs it
+	// included, written by its broker. 0: none yet.
+	// +optional
+	TrustConfirmed int64 `json:"trustConfirmed,omitempty"`
+}
+
+// CellEndpoint is where a cell's API is.
+type CellEndpoint struct {
+	// Server is its URL: https, a host and maybe a port, nothing else.
+	Server string `json:"server"`
+	// CABundle are the CAs (PEM, certificates only) that its certificates are
+	// of: one, or two while the cell changes its CA's key.
+	CABundle []byte `json:"caBundle"`
+}
+
+// CellServingProvider is a provider that serves a cell.
+type CellServingProvider struct {
+	// Kind is VolumePool or NetworkPlugin.
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 
 // CellHost is one current Host incarnation of a cell.

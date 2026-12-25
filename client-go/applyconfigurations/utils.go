@@ -27,6 +27,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 	// Group=compute.ectobase.dev, Version=v1alpha1
 	case v1alpha1.SchemeGroupVersion.WithKind("CellClassStatus"):
 		return &computev1alpha1.CellClassStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("CellEndpoint"):
+		return &computev1alpha1.CellEndpointApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellFailureDomain"):
 		return &computev1alpha1.CellFailureDomainApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellHealth"):
@@ -43,6 +45,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.CellProviderApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("CellRegistration"):
 		return &computev1alpha1.CellRegistrationApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("CellServingProvider"):
+		return &computev1alpha1.CellServingProviderApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ComputeCell"):
 		return &computev1alpha1.ComputeCellApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ComputeCellSpec"):

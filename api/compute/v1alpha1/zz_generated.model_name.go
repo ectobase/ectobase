@@ -14,6 +14,11 @@ func (in CellClassStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellEndpoint) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellEndpoint"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CellFailureDomain) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.CellFailureDomain"
 }
@@ -51,6 +56,11 @@ func (in CellProvider) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in CellRegistration) OpenAPIModelName() string {
 	return "dev.ectobase.compute.v1alpha1.CellRegistration"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CellServingProvider) OpenAPIModelName() string {
+	return "dev.ectobase.compute.v1alpha1.CellServingProvider"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

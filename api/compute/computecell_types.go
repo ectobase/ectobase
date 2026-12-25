@@ -75,6 +75,35 @@ type ComputeCellStatus struct {
 	// storage-network addresses, written by its broker: central makes one
 	// HostProviderStatus per host and provider from them (design §4.26).
 	Hosts []CellHost
+	// Endpoint is where the cell's API is and which CAs its certificates are of,
+	// written by its broker. The providers connect to it, and every other cell
+	// gets the CAs. A cell without one takes no work (Trusted). It is replaced,
+	// never taken away.
+	Endpoint *CellEndpoint
+	// ServingProviders are the providers whose Lease in the cell is live, by its
+	// broker's observation: a delegated Machine is placed only where every
+	// provider of its volumes and interfaces is one of them.
+	ServingProviders []CellServingProvider
+	// TrustConfirmed is the number of the newest bundle of CAs (central's
+	// ConfigMap ectobase-trust) that the cell has, every host of it that needs it
+	// included, written by its broker. 0: none yet.
+	TrustConfirmed int64
+}
+
+// CellEndpoint is where a cell's API is.
+type CellEndpoint struct {
+	// Server is its URL: https, a host and maybe a port, nothing else.
+	Server string
+	// CABundle are the CAs (PEM, certificates only) that its certificates are
+	// of: one, or two while the cell changes its CA's key.
+	CABundle []byte
+}
+
+// CellServingProvider is a provider that serves a cell.
+type CellServingProvider struct {
+	// Kind is VolumePool or NetworkPlugin.
+	Kind string
+	Name string
 }
 
 // CellHost is one current Host incarnation of a cell.

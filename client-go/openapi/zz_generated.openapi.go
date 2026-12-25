@@ -26,6 +26,7 @@ import (
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
 		v1alpha1.CellClassStatus{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_CellClassStatus(ref),
+		v1alpha1.CellEndpoint{}.OpenAPIModelName():                         schema_ectobase_api_compute_v1alpha1_CellEndpoint(ref),
 		v1alpha1.CellFailureDomain{}.OpenAPIModelName():                    schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref),
 		v1alpha1.CellHealth{}.OpenAPIModelName():                           schema_ectobase_api_compute_v1alpha1_CellHealth(ref),
 		v1alpha1.CellHost{}.OpenAPIModelName():                             schema_ectobase_api_compute_v1alpha1_CellHost(ref),
@@ -34,6 +35,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.CellNetworkProfile{}.OpenAPIModelName():                   schema_ectobase_api_compute_v1alpha1_CellNetworkProfile(ref),
 		v1alpha1.CellProvider{}.OpenAPIModelName():                         schema_ectobase_api_compute_v1alpha1_CellProvider(ref),
 		v1alpha1.CellRegistration{}.OpenAPIModelName():                     schema_ectobase_api_compute_v1alpha1_CellRegistration(ref),
+		v1alpha1.CellServingProvider{}.OpenAPIModelName():                  schema_ectobase_api_compute_v1alpha1_CellServingProvider(ref),
 		v1alpha1.ComputeCell{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_ComputeCell(ref),
 		v1alpha1.ComputeCellList{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_ComputeCellList(ref),
 		v1alpha1.ComputeCellSpec{}.OpenAPIModelName():                      schema_ectobase_api_compute_v1alpha1_ComputeCellSpec(ref),
@@ -532,6 +534,35 @@ func schema_ectobase_api_compute_v1alpha1_CellClassStatus(ref common.ReferenceCa
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_CellEndpoint(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellEndpoint is where a cell's API is.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"server": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Server is its URL: https, a host and maybe a port, nothing else.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"caBundle": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CABundle are the CAs (PEM, certificates only) that its certificates are of: one, or two while the cell changes its CA's key.",
+							Type:        []string{"string"},
+							Format:      "byte",
+						},
+					},
+				},
+				Required: []string{"server", "caBundle"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_CellFailureDomain(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -874,6 +905,35 @@ func schema_ectobase_api_compute_v1alpha1_CellRegistration(ref common.ReferenceC
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_CellServingProvider(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CellServingProvider is a provider that serves a cell.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is VolumePool or NetworkPlugin.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"kind", "name"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_ComputeCell(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1139,11 +1199,42 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 							},
 						},
 					},
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is where the cell's API is and which CAs its certificates are of, written by its broker. The providers connect to it, and every other cell gets the CAs. A cell without one takes no work (Trusted). It is replaced, never taken away.",
+							Ref:         ref(v1alpha1.CellEndpoint{}.OpenAPIModelName()),
+						},
+					},
+					"servingProviders": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "ServingProviders are the providers whose Lease in the cell is live, by its broker's observation: a delegated Machine is placed only where every provider of its volumes and interfaces is one of them.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.CellServingProvider{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"trustConfirmed": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TrustConfirmed is the number of the newest bundle of CAs (central's ConfigMap ectobase-trust) that the cell has, every host of it that needs it included, written by its broker. 0: none yet.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.CellClassStatus{}.OpenAPIModelName(), v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellHost{}.OpenAPIModelName(), v1alpha1.CellNetworkProfile{}.OpenAPIModelName(), v1alpha1.CellProvider{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.CellClassStatus{}.OpenAPIModelName(), v1alpha1.CellEndpoint{}.OpenAPIModelName(), v1alpha1.CellHealth{}.OpenAPIModelName(), v1alpha1.CellHost{}.OpenAPIModelName(), v1alpha1.CellNetworkProfile{}.OpenAPIModelName(), v1alpha1.CellProvider{}.OpenAPIModelName(), v1alpha1.CellRegistration{}.OpenAPIModelName(), v1alpha1.CellServingProvider{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

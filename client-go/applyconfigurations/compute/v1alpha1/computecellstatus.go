@@ -43,6 +43,19 @@ type ComputeCellStatusApplyConfiguration struct {
 	// storage-network addresses, written by its broker: central makes one
 	// HostProviderStatus per host and provider from them (design §4.26).
 	Hosts []CellHostApplyConfiguration `json:"hosts,omitempty"`
+	// Endpoint is where the cell's API is and which CAs its certificates are of,
+	// written by its broker. The providers connect to it, and every other cell
+	// gets the CAs. A cell without one takes no work (Trusted). It is replaced,
+	// never taken away.
+	Endpoint *CellEndpointApplyConfiguration `json:"endpoint,omitempty"`
+	// ServingProviders are the providers whose Lease in the cell is live, by its
+	// broker's observation: a delegated Machine is placed only where every
+	// provider of its volumes and interfaces is one of them.
+	ServingProviders []CellServingProviderApplyConfiguration `json:"servingProviders,omitempty"`
+	// TrustConfirmed is the number of the newest bundle of CAs (central's
+	// ConfigMap ectobase-trust) that the cell has, every host of it that needs it
+	// included, written by its broker. 0: none yet.
+	TrustConfirmed *int64 `json:"trustConfirmed,omitempty"`
 }
 
 // ComputeCellStatusApplyConfiguration constructs a declarative configuration of the ComputeCellStatus type for use with
@@ -129,5 +142,34 @@ func (b *ComputeCellStatusApplyConfiguration) WithHosts(values ...*CellHostApply
 		}
 		b.Hosts = append(b.Hosts, *values[i])
 	}
+	return b
+}
+
+// WithEndpoint sets the Endpoint field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Endpoint field is set to the value of the last call.
+func (b *ComputeCellStatusApplyConfiguration) WithEndpoint(value *CellEndpointApplyConfiguration) *ComputeCellStatusApplyConfiguration {
+	b.Endpoint = value
+	return b
+}
+
+// WithServingProviders adds the given value to the ServingProviders field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the ServingProviders field.
+func (b *ComputeCellStatusApplyConfiguration) WithServingProviders(values ...*CellServingProviderApplyConfiguration) *ComputeCellStatusApplyConfiguration {
+	for i := range values {
+		if values[i] == nil {
+			panic("nil value passed to WithServingProviders")
+		}
+		b.ServingProviders = append(b.ServingProviders, *values[i])
+	}
+	return b
+}
+
+// WithTrustConfirmed sets the TrustConfirmed field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TrustConfirmed field is set to the value of the last call.
+func (b *ComputeCellStatusApplyConfiguration) WithTrustConfirmed(value int64) *ComputeCellStatusApplyConfiguration {
+	b.TrustConfirmed = &value
 	return b
 }
