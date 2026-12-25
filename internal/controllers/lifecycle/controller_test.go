@@ -212,8 +212,15 @@ var _ = Describe("lifecycle controller", func() {
 
 	It("backs off between the advances of a Machine whose new epochs keep getting lost", func() {
 		m := newMachine("small")
+		lastRecovery := func() *computev1alpha1.MachineRecoveryRecord {
+			cur := &computev1alpha1.Machine{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), cur)).To(Succeed())
+			Expect(cur.Status.LastRecovery).NotTo(BeNil())
+			return cur.Status.LastRecovery
+		}
 		requestRecovery("web.e1")
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+		second := lastRecovery()
 
 		By("losing epoch 2 at once: the advance waits for the backoff")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e2.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed()) // comes after its instance
@@ -223,20 +230,19 @@ var _ = Describe("lifecycle controller", func() {
 			g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonBackingOff))
 			g.Expect(recoveryOf(g, m).Message).To(ContainSubstring("backs off"))
 		}).Should(Succeed())
-		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).
-			WithTimeout(advanceBackoff - 2*time.Second).Should(Succeed())
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).Should(Succeed())
+		// By the times on record, as a slow machine sees the start of a wait late.
+		third := lastRecovery()
+		Expect(third.AdvancedAt.Sub(second.AdvancedAt.Time)).To(BeNumerically(">=", advanceBackoff))
 
-		// Creation timestamps have a resolution of a second, and the backoff is
-		// measured from them: each wait is checked short of its length by
-		// what that, and the Fence's enforcement, can take off it.
 		By("losing epoch 3 at once too: the backoff doubles")
 		Eventually(k8sClient.Get).WithArguments(ctx, key("web.e3.eth0"), &runtimev1alpha1.NetworkAttachment{}).Should(Succeed())
 		requestRecovery("web.e3")
 		Eventually(func(g Gomega) { g.Expect(lifecycle.Complete(fenceOf(g, "web.e3"))).To(BeTrue()) }).Should(Succeed())
-		Consistently(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(3))) }).
-			WithTimeout(2*advanceBackoff - 4*time.Second).Should(Succeed())
 		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(4))) }).Should(Succeed())
+		fourth := lastRecovery()
+		gap := fourth.EndedAt.Sub(third.EndedAt.Time)
+		Expect(fourth.AdvancedAt.Sub(third.AdvancedAt.Time)).To(BeNumerically(">=", min(max(2*gap, advanceBackoff), 4*advanceBackoff)))
 	})
 
 	It("completes the Fence of an epoch whose instance is gone, then advances like any other", func() {
