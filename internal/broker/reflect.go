@@ -9,7 +9,6 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/sets"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -21,10 +20,23 @@ import (
 // admission lets a cell principal write).
 var reflectedConditions = runtimev1alpha1.BrokerReflectedConditions
 
-// withdrawnConditions are reflected conditions that go from central once
-// the copy, known, no longer has them: a drain that ends stops asking for a
-// migration. Every other condition keeps central's last reflection.
-var withdrawnConditions = sets.New(runtimev1alpha1.ConditionMigrationRequested)
+// withdrawn reports whether c, which central shows and copied no longer has, goes from
+// central too, as the cell took it back: a drain that ends stops asking for a migration,
+// and a lost host that returns takes with it what the hostwatch said of the recovery
+// (HostLost, HostsLost). An unbound copy says nothing of a host: it was made anew. Every
+// other condition keeps central's last reflection.
+func withdrawn(c *metav1.Condition, copied *runtimev1alpha1.MachineInstance) bool {
+	if c == nil {
+		return false
+	}
+	switch c.Type {
+	case runtimev1alpha1.ConditionMigrationRequested:
+		return true
+	case runtimev1alpha1.ConditionRecoveryRequested:
+		return copied.Spec.HostRef != nil && (c.Reason == runtimev1alpha1.ReasonHostLost || c.Reason == runtimev1alpha1.ReasonHostsLost)
+	}
+	return false
+}
 
 // HostFacts are what central learns of the host an instance's copy is bound
 // to (migration spec §6): its capabilities, its migration group, whether it
@@ -74,7 +86,8 @@ func CentralStatus(central, copied *runtimev1alpha1.MachineInstance, now metav1.
 // only while it is current for the copy (its observedGeneration is the copy's
 // generation), and it then carries central's generation. A stale condition
 // keeps central's last reflection, observedGeneration and all, so a spec
-// change central just made is never reported as observed.
+// change central just made is never reported as observed. So does one that the
+// copy does not have, unless the cell took it back (withdrawn).
 //
 // The broker owns these fields, so a condition the apply leaves out is
 // removed from central. The apply is therefore guarded by central's
@@ -99,7 +112,7 @@ func CentralStatusWith(central, copied *runtimev1alpha1.MachineInstance, facts *
 				reflected := *pc
 				reflected.ObservedGeneration = central.Generation
 				c = &reflected
-			case pc == nil && withdrawnConditions.Has(t):
+			case pc == nil && withdrawn(c, copied):
 				c = nil
 			}
 		}

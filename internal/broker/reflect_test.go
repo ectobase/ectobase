@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -333,6 +334,38 @@ func TestCentralStatusWithdrawsAMigrationRequestTheCopyNoLongerHas(t *testing.T)
 	}
 	if got.Status.HostAddresses != nil {
 		t.Error("empty host addresses are left out, which removes them")
+	}
+}
+
+// A lost host returned, and its cell took back what it had said of the recovery: a request,
+// or that it holds one back. Central is not to wait for that host, or take it for lost, any
+// longer. But it keeps what it knows while nobody took it back.
+func TestCentralStatusWithdrawsWhatWasSaidOfALostHost(t *testing.T) {
+	bound, anew := poolCopy(7), poolCopy(7)
+	bound.Spec.HostRef = &runtimev1alpha1.HostReference{Name: "host-1", UID: "h1", Generation: "x"}
+	for _, tt := range []struct {
+		name   string
+		status metav1.ConditionStatus
+		reason string
+		copied *runtimev1alpha1.MachineInstance
+		kept   bool
+	}{
+		{"a request", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, bound, false},
+		{"the brake's word", metav1.ConditionFalse, runtimev1alpha1.ReasonHostsLost, bound, false},
+		{"a copy made anew, on no host yet", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, anew, true},
+		{"a copy that is not known", metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, nil, true},
+		{"the computelet's request, which nobody takes back", metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, bound, true},
+	} {
+		central := centralInstance(3, cond(runtimev1alpha1.ConditionRecoveryRequested, tt.status, tt.reason, 3, earlier))
+		got := CentralStatusWith(central, tt.copied, nil, later)
+		if got == nil {
+			t.Fatalf("%s: CentralStatusWith = nil", tt.name)
+		}
+		if kept := slices.ContainsFunc(got.Status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool {
+			return *c.Type == runtimev1alpha1.ConditionRecoveryRequested && *c.Reason == tt.reason
+		}); kept != tt.kept {
+			t.Errorf("%s: central keeps RecoveryRequested: %t, want %t", tt.name, kept, tt.kept)
+		}
 	}
 }
 
