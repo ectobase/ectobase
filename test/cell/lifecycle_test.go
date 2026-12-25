@@ -770,19 +770,19 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 	})
 
 	// The one way to a second binding of an execution: its host has no room for it.
-	It("binds an execution anew once its host let go, and shows the next host nothing of the first one's", func(ctx SpecContext) {
+	DescribeTable("binds an execution anew once its host let go, and shows the next host nothing of the first one's", func(ctx SpecContext, hook func(*labMachine, *executionHost, func() error)) {
 		var mu sync.Mutex
 		var full string // the host that refused the machine
 		l, m, hosts, comesTo := realCell(ctx, func(m *labMachine, hosts []*executionHost) {
 			for _, h := range hosts {
-				h.rt.SetCreateHook(func(ref *machinev1alpha1.MachineRef) error {
+				hook(m, h, func() error {
 					mu.Lock()
 					defer mu.Unlock()
 					if full == "" {
 						full = h.name
 					}
 					if full == h.name {
-						return eristatus.InsufficientCapacity("no room for %s", ref.GetId())
+						return eristatus.InsufficientCapacity("no room on %s", h.name)
 					}
 					return nil
 				})
@@ -891,7 +891,19 @@ var _ = Describe("the cell lifecycle controller (M5 contracts, sections 2 to 6)"
 			"label=B held=B bound=B authorized=",
 			"label=B held=B bound=B authorized=B",
 		}))
-	})
+	},
+		Entry("its runtime refuses the machine", func(_ *labMachine, h *executionHost, refuse func() error) {
+			h.rt.SetCreateHook(func(*machinev1alpha1.MachineRef) error { return refuse() })
+		}),
+		Entry("its volume plugin refuses the disk", func(m *labMachine, h *executionHost, refuse func() error) {
+			h.volumes.CheckCredential = func(id string, credential []byte) error {
+				if err := m.volumes.CheckCredential(id, credential); err != nil {
+					return err
+				}
+				return refuse()
+			}
+		}),
+	)
 
 	// The execution is created again at an epoch that ran, and the backend
 	// knows the first one's binding.
@@ -1308,7 +1320,10 @@ func realCell(ctx context.Context, change func(*labMachine, []*executionHost)) (
 		change(m, hosts)
 	}
 	for _, h := range hosts {
-		h.volumes.Authority, h.volumes.CheckCredential = m.volumes.Hosts, m.volumes.CheckCredential
+		h.volumes.Authority = m.volumes.Hosts
+		if h.volumes.CheckCredential == nil {
+			h.volumes.CheckCredential = m.volumes.CheckCredential
+		}
 		h.volumes.Signer = l.cas.Signer(cellUID, h.name)
 		h.start(ctx, l.admin)
 		DeferCleanup(func() { h.Stop() })

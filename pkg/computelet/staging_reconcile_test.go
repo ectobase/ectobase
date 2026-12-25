@@ -111,6 +111,58 @@ func TestStageErrorsMapLikeOtherNodeCalls(t *testing.T) {
 	}
 }
 
+// noRoomFor makes the volume plugin refuse the disk of attachment id for want of room.
+func (h *harness) noRoomFor(id string) {
+	h.volumePlugin.CheckCredential = func(attachment string, _ []byte) error {
+		if attachment == id {
+			return eristatus.InsufficientCapacity("no room for the disk of %s", id)
+		}
+		return nil
+	}
+}
+
+// TestAHostWithoutRoomForADiskGivesTheMachineBack: a Stage refused for want of room
+// rejects a machine the host does not have, as a refused CreateMachine does, and
+// everything acquired for it is released: the interface, the disk that did fit, and
+// the one that did not, which the host never stages again.
+func TestAHostWithoutRoomForADiskGivesTheMachineBack(t *testing.T) {
+	h := newHarness(t, boundInstance(anExecution, withVolumes("root", "data")), boundGrant(withFinalizer, ofExecution),
+		volumeGrant("root", itsVolume), volumeGrant("data", itsVolume))
+	h.setAuthority(nil)
+	h.signs()
+	h.noRoomFor("g-data.8")
+
+	h.reconcileOK(t)
+	if reason := h.readyReason(); reason != runtimev1alpha1.ReasonNoFit {
+		t.Fatalf("Ready reason %s (%s), want NoFit", reason, h.readyMessage())
+	}
+	h.expectCalls(t, map[string]int{attachMethod: 1, stageMethod: 2, createMachine: 0, unstageMethod: 2})
+	h.expectEmpty(t)
+	for volume, want := range map[string]corev1alpha1.ReleaseOutcome{
+		"root": corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, "data": corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED,
+	} {
+		if st, dropped := h.said(t, "web."+volume, 2); st.GetOutcome() != want || !dropped {
+			t.Errorf("web.%s: said %v, finalizer dropped %v; want %s, true", volume, st, dropped, want)
+		}
+	}
+	if applied, set := h.finalizerApplied("web.eth0"); !applied || set {
+		t.Error("web.eth0 is still held")
+	}
+}
+
+// TestAMachineTheHostHasStaysThoughADiskHasNoRoom: its disk is reported, and retried.
+func TestAMachineTheHostHasStaysThoughADiskHasNoRoom(t *testing.T) {
+	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
+	h.running(t, "root")
+	h.noRoomFor("cv-web-root")
+
+	h.reconcileOK(t)
+	if reason := h.readyReason(); reason != runtimev1alpha1.ReasonInsufficientCapacity {
+		t.Fatalf("Ready reason %s (%s), want InsufficientCapacity", reason, h.readyMessage())
+	}
+	h.expectCalls(t, map[string]int{stageMethod: 1, unstageMethod: 0})
+}
+
 func TestAFailingStageKeepsEverythingHeld(t *testing.T) {
 	h := newHarness(t, boundInstance(withVolumes("root")), boundGrant(withFinalizer), volumeGrant("root", connected))
 	h.calls.failWith(stageMethod, status.Error(codes.Unavailable, "injected"))

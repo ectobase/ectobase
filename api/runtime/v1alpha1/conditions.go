@@ -66,7 +66,7 @@ const (
 	ReasonBindingConflict = "BindingConflict"
 	// ReasonInsufficientCapacity: the host cannot fit a device of the
 	// instance's machine now; retried after the resync interval. A machine
-	// the host cannot create is rejected instead (NoFit).
+	// the host cannot create, or stage a disk for, is rejected instead (NoFit).
 	ReasonInsufficientCapacity = "InsufficientCapacity"
 	// ReasonInvalid: the host rejected a request as invalid or unsupported, or
 	// the computelet could not build one (e.g. a volume context that does not decode).

@@ -988,7 +988,7 @@ func (r *instanceReconciler) stage(ctx context.Context, inst *runtimev1alpha1.Ma
 			// The cache, which secrets reads, may not show this credential yet.
 			var echoed redact.Secrets
 			ConnectionSecrets(&echoed, s.req.GetConnection())
-			return nil, fmt.Errorf("staging volume %s: %w", s.name, echoed.Error(err))
+			return nil, fmt.Errorf("%w %s: %w", errStage, s.name, echoed.Error(err))
 		}
 		if resp.GetDevice().GetKind() == nil {
 			return nil, fmt.Errorf("%w: staging volume %s returned no device", ErrInvalid, s.name)
@@ -1039,12 +1039,16 @@ func (r *instanceReconciler) waitForGrants(ctx context.Context, inst *runtimev1a
 	})
 }
 
-// errCreateMachine marks an error of CreateMachine, which realize returns
-// wrapped: a host that cannot fit a new machine rejects it (see fail).
-var errCreateMachine = errors.New("creating machine")
+// errCreateMachine and errStage mark an error of CreateMachine and of Stage, which
+// realize returns wrapped: a host that cannot fit a new machine, or a disk it makes
+// locally for one, rejects it (see fail).
+var (
+	errCreateMachine = errors.New("creating machine")
+	errStage         = errors.New("staging volume")
+)
 
 // fail reacts to an error of realize as its Outcome says (spec §7). A
-// CreateMachine answered INSUFFICIENT_CAPACITY (NoFit) for a machine the
+// CreateMachine or a Stage answered INSUFFICIENT_CAPACITY (NoFit) for a machine the
 // host does not have rejects inst (see reject); any other NoFit is reported
 // in place and retried after the resync interval, like a Conflict: a machine
 // the host has is never released for want of room.
@@ -1078,7 +1082,7 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 	if outcome == Transient {
 		return ctrl.Result{}, r.sayTransient(ctx, inst, err) // backoff
 	}
-	if outcome == NoFit && errors.Is(err, errCreateMachine) {
+	if outcome == NoFit && (errors.Is(err, errCreateMachine) || errors.Is(err, errStage)) {
 		absent, gerr := r.machineAbsent(ctx, inst)
 		if gerr != nil {
 			return ctrl.Result{}, gerr
@@ -1097,7 +1101,7 @@ func (r *instanceReconciler) fail(ctx context.Context, inst *runtimev1alpha1.Mac
 }
 
 // reject gives inst back to its host scheduler, as its host cannot fit its
-// machine (terminated-recovery spec §3; err is CreateMachine's answer):
+// machine (terminated-recovery spec §3; err is CreateMachine's or Stage's answer):
 // Ready=False/NoFit first, so that no later pass acquires anything for it
 // again (see Rejected), then the release of everything acquired for it on
 // this host (see release), its own finalizer last. The host scheduler binds

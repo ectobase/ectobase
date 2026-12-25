@@ -30,8 +30,8 @@ const (
 	// not retried until the instance's generation changes.
 	Invalid
 	// NoFit (INSUFFICIENT_CAPACITY): the host cannot fit the machine, or a
-	// device, now. A CreateMachine of a machine the host does not have
-	// rejects the copy (Ready=False/NoFit): the computelet releases what it
+	// device, now. A CreateMachine, or a Stage, for a machine the host does not
+	// have rejects the copy (Ready=False/NoFit): the computelet releases what it
 	// acquired, and the host scheduler binds the copy to another host. Any
 	// other is Ready=False/InsufficientCapacity, retried after the resync
 	// interval.
