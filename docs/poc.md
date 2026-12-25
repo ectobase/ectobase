@@ -132,8 +132,7 @@ down for 4.1 s.
   ([Provider readiness and placement](deployment.md#provider-readiness-and-placement)),
   a volume provider must implement `AuthorizeHost` and return no
   credential from `Publish`, and a network provider must declare
-  `eri.ectobase.dev/subject-fencing` or
-  `eri.ectobase.dev/generation-fencing`, or its class must say
+  `eri.ectobase.dev/subject-fencing`, or its class must say
   `hostFencing: NotRequired`. Each provider's repository says which core
   it needs.
 - **A volume can stay in use after its Machine was deleted during a live move

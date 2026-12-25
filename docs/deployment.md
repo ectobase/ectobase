@@ -269,10 +269,7 @@ declared Lost.
 
 A host that comes back is put back in service by itself. Its computelet
 finds its renewal refused and repeats the marker on its Host
-(`status.returnedFrom`). If the generation that it worked under has ended
-meanwhile (`status.endedHostGeneration`), it first ends its machines and
-lets go of its volumes and interfaces, and then takes another generation; a
-host that restarted takes another one at once. The hostwatch then sets
+(`status.returnedFrom`). The hostwatch then sets
 Lost=False/`HostReturned`, takes the marker off the Lease and withdraws the
 recovery requests it made for that loss. Do not remove the marker or clear
 Lost by hand: the hostwatch clears Lost only while the marker is there, so
@@ -280,10 +277,12 @@ without it Lost stays until you clear that too. A drain and
 a Lost with another reason than `LeaseExpired` stay until whoever set them
 takes them back.
 
-A returned host whose Lost stays still has something of the ended
-generation. Its `Ready=False/GenerationEnded` names what. A machine or an
-attachment that no instance explains is one that you have to end yourself
-([what to do](operations.md#a-host-whose-generation-has-ended)).
+A returned host keeps its VMs, but for those that were recovered elsewhere
+meanwhile: these it ends, one by one, and lets go of their volumes and
+interfaces. Until it has, it takes no new instance, and a VM that it kept gets no
+further interface. The message of the waiting instance names what the host still
+lets go of. If a host stays Lost with `Ready=False/GenerationEnded`, see [what to
+do](operations.md#a-host-whose-generation-has-ended).
 
 A host takes new instances, and counts as capacity and as `schedulable`,
 only while its Lease is live (as the reader observes it), it is not Lost,
@@ -1397,13 +1396,13 @@ At the storage that always holds. At the network it depends on the
 provider, and `NetworkAttachmentClass.spec.hostFencing` says whether the
 class needs it:
 
-| `hostFencing` | The provider declares `eri.ectobase.dev/subject-fencing` or `eri.ectobase.dev/generation-fencing` | It declares neither |
+| `hostFencing` | The provider declares `eri.ectobase.dev/subject-fencing` | It does not declare it |
 |---|---|---|
 | `Required` (also when empty) | the Machine's interfaces are cut off on the lost host, then it recovers | the Machine waits for its host: `Recovery=False/HostFencingUnavailable` |
 | `NotRequired` | the same | the Machine recovers without: the Fence says that its interfaces were not cut off there |
 
 What a provider declares is on its NetworkPlugin (`status.capabilities`). The
-bridge provider declares neither: it is a simple network without a controller
+bridge provider does not declare it: it is a simple network without a controller
 that could cut a host off. So its Machines are less resilient to a lost host
 than those of evpn, for example, and they do not migrate live either. You have
 the choice:
@@ -1421,19 +1420,10 @@ A change of the class affects new grants only: an interface keeps the
 policy it was created with, also across a recovery. The last word of the
 provider counts, also while it does not run.
 
-How far the cut goes is the provider's to say:
-
-- With `subject-fencing` the interface loses its way into the network on every
-  host that had it. The provider needs to know nothing of the lost host. The
-  guest may still reach others on its own host. The lost host's other Machines
-  keep their network until they recover too.
-- With `generation-fencing` the provider ends the lost host's
-  [generation](operations.md#a-recovery-that-waits-for-the-network), the name
-  that the host got at its last start. If the provider knows the host under
-  another one, it cuts off nothing and says so. The recovery then waits with
-  `Required` until an operator [confirms that the host is
-  off](operations.md#confirming-that-a-lost-host-is-off), and goes on with
-  `NotRequired`.
+The cut is about the one interface: it loses its way into the network on every
+host that had it. The provider needs to know nothing of the lost host. The
+guest may still reach others on its own host. The lost host's other Machines
+keep their network until they recover too.
 
 evpn withdraws the routes, but does not stop a host from sending ([The cell
 PoC](poc.md#known-limitations)).
@@ -1444,8 +1434,7 @@ stands for it, and the Fence says so. The `Manual` Fence of
 `compute.ectobase.dev/recover` waits like any other for a lost host. If central
 knows of no loss, it still waits on a network without `subject-fencing`, with
 `Required`: the order says nothing of the host, where the VM may still run.
-With `generation-fencing` that ends by itself once the loss is known and the
-host's generation is over. Else it takes the operator's
+It takes the operator's
 [confirmation](operations.md#confirming-that-a-lost-host-is-off).
 
 A provider may refuse a host that it cut off as a whole: such a host is not Ready

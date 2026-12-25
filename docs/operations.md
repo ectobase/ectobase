@@ -334,26 +334,19 @@ the cell; the next inventory no longer lists it.
 ### A host whose generation has ended
 
 A host works under a name, its generation (`status.hostGeneration`), and takes
-another one whenever it restarts. When that name has ended
-(`status.endedHostGeneration`), nothing new starts on the host until it has
+another one whenever it restarts. Only the host itself says that this name has ended
+(`status.endedHostGeneration`), and it does so after a restore of the cell's etcd: the
+Host then shows an older name than the host works under. A host that was lost keeps its
+name. While the name has ended, nothing new starts on the host until it has
 let go of everything and taken a new one, which it does by itself. Meanwhile
 it reports `Ready=False/GenerationEnded`, and the message names the machines,
 the attachments and the calls of unknown outcome that it still has.
 
-It stays so if one of them is in no instance of the cell. That happens after a
-restore of the cell's etcd: the Host then shows an older name than the host
-works under, the host itself marks that name as ended, and what it runs may be
+It stays so if one of them is in no instance of the cell: what the host runs may be
 a newer execution than the restored cell knows. Nothing ends it by itself. Shut
 down the machines that the message names, through the runtime, and restart the
 host: it takes a new name at once, and releases the attachments that its journal
 still has from before. If you cannot restart it, resolve the entries as above.
-
-If the host died after the backup was made, under a name that the restored cell
-does not have, a recovery of its Machines cannot end that name. The Fence then
-waits for your confirmation (`HOST_ADDRESSES_REQUIRED` for volumes,
-[below](#a-recovery-that-waits-for-the-network) for networks); its message
-names the host and the generation. [Confirm it](#confirming-that-a-lost-host-is-off)
-only once the host is powered off.
 
 ## A volume that is not authorized
 
@@ -724,9 +717,9 @@ If the hosts do not come back, choose one:
     compute.ectobase.dev/reschedule="$(date +%s)" --overwrite
   ```
 
-  This cuts the hosts of these Machines off. **Every Machine on such a host goes with
-  it, also those without the annotation**, and is recovered. The other lost hosts are
-  not touched.
+  This cuts off and recovers these Machines alone. The others wait on, also those on the
+  same hosts: if a host comes back, it ends only the VMs that were recovered, and keeps
+  the rest.
 
   Any value will do, but only a new one counts, set after the Machine showed
   `HostsLost`. An older one was the order for a planned move, and never cuts a host off.
@@ -735,7 +728,7 @@ If the hosts do not come back, choose one:
 
   A Machine that was leaving its host already, and shows `Releasing`, takes no
   `reschedule`. If its host does not let go, annotate
-  `compute.ectobase.dev/recover=<epoch>`: that cuts the host off too.
+  `compute.ectobase.dev/recover=<epoch>`: that cuts off this Machine too.
 
 A host counts from the end of its Lease on, not only once it is Lost. So hosts that
 vanish within one `hostGracePeriod` of each other are counted together. If they vanish
@@ -753,8 +746,7 @@ it is cut off, its volumes neither.
 It goes on by itself once the host is back:
 
 - If the host was only away, the VM never stopped, and stays.
-- If the host rebooted, or had to end its VMs because another Machine was
-  recovered from it, the Machine starts again, there or on another host.
+- If the host rebooted, the Machine starts again, there or on another host.
 
 `compute.ectobase.dev/reschedule` does not end the wait, as it says nothing of the
 host. If the host never comes back:
@@ -796,23 +788,16 @@ after the network provider cut its interfaces off from the network there.
 Otherwise the Machine shows `Recovery=False/FenceFailed` with `its interfaces
 were not cut off from the network on the lost host`, and the cause:
 
-- **`declares neither subject-fencing nor generation-fencing`**: you ordered the
+- **`does not declare subject-fencing`**: you ordered the
   recovery although the [network cannot cut off the
   host](#a-network-that-cannot-cut-off-a-lost-host), or the provider stopped declaring
   it after the Fence was made. Only [your
   confirmation](#confirming-that-a-lost-host-is-off) helps, unless it declares it again.
-- **`names no host whose generation is over`**: the provider cuts the
-  interfaces off by the host's generation, the name that a host takes at each
-  start, and the Fence names no host with one. Only [your
-  confirmation](#confirming-that-a-lost-host-is-off) helps.
-- **`missed it`**: the provider's record has the host under another generation;
-  the message lists what the Fence names and gives the provider's reason. The
-  same confirmation helps.
 
 A change of the class does not help: the interface keeps the policy it was
 created with.
 
-A Fence is about one Machine. With `subject-fencing` the host's other Machines
+A Fence is about one Machine. The host's other Machines
 keep the network until they are fenced themselves, so a host that is lost but
 still runs may go on serving them.
 
