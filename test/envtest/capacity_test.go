@@ -11,7 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -28,8 +27,9 @@ import (
 )
 
 // A host that cannot fit a machine answers CreateMachine INSUFFICIENT_CAPACITY
-// (terminated-recovery spec §3): its computelet gives the copy back, and the
-// host scheduler binds it to another host of the cell, at the same epoch.
+// (terminated-recovery spec §3): its computelet gives the execution back, and the
+// host scheduler binds it to another host of the cell, at the same epoch. Once no host
+// is left, the cell gives the Machine back to central.
 var _ = Describe("a host without room", func() {
 	ctx := context.Background()
 	var ns *corev1.Namespace
@@ -74,29 +74,29 @@ var _ = Describe("a host without room", func() {
 		rejecting, n := refused, refusals
 		mu.Unlock()
 		Expect(rejecting).NotTo(BeEmpty(), "a host refused the first create")
-		Expect(m.Status.Host).NotTo(Equal(rejecting), "the copy runs on another host")
+		Expect(m.Status.Host).NotTo(Equal(rejecting), "it runs on another host")
 		Expect(n).To(Equal(1))
 		Eventually(func(g Gomega) { g.Expect(machineOn(g, hostNamed(hosts, rejecting), m)).To(BeFalse()) }).Should(Succeed())
-		copied := &runtimev1alpha1.MachineInstance{}
-		Expect(golden.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "full.e1"}, copied)).To(Succeed())
-		Expect(copied.Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, rejecting))
+		Expect(runOf(Default, m, 1).Annotations).To(HaveKeyWithValue(runtimev1alpha1.AnnotationRejectedHosts, rejecting))
 
 		releaseMachine(m, hosts)
 		deleteVolume(vol)
 	})
 
-	It("tells the operator once every host rejected a machine, and runs it at the epoch the recover annotation moves it to", func() {
+	It("goes back to central once every host rejected its machine, and runs under a new assignment, with ids that the hosts take", func() {
 		var (
-			mu  sync.Mutex
-			uid string
+			mu       sync.Mutex
+			uid      string
+			rejected = map[string]int{}
 		)
 		for _, h := range hosts {
 			h.rt.SetCreateHook(func(ref *machinev1alpha1.MachineRef) error {
 				mu.Lock()
 				defer mu.Unlock()
-				if ref.GetMachineId() != uid || ref.GetEpoch() != 1 {
+				if ref.GetMachineId() != uid || ref.GetEpoch() > recoveredEpoch {
 					return nil
 				}
+				rejected[h.name]++
 				return eristatus.InsufficientCapacity("no room on %s", h.name)
 			})
 			DeferCleanup(h.rt.SetCreateHook, nilCreateHook)
@@ -110,24 +110,15 @@ var _ = Describe("a host without room", func() {
 			uid = string(m.UID)
 		}()
 
-		Eventually(func(g Gomega) {
-			got := &computev1alpha1.Machine{}
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			c := meta.FindStatusCondition(got.Status.Conditions, computev1alpha1.ConditionRecovery)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonAwaitingOperator))
-			g.Expect(c.Message).To(ContainSubstring("host-1, host-2 rejected it"))
-			g.Expect(c.Message).To(ContainSubstring(computev1alpha1.AnnotationRecover + "=1"))
-		}).WithTimeout(recoveryTimeout).Should(Succeed())
-
-		By("the operator moving it to a new epoch, whose new ids every host takes")
-		Eventually(func(g Gomega) {
-			got := &computev1alpha1.Machine{}
-			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), got)).To(Succeed())
-			got.Annotations = map[string]string{computev1alpha1.AnnotationRecover: "1"}
-			g.Expect(central.Update(ctx, got)).To(Succeed())
-		}).Should(Succeed())
-		m = waitRunning(m, 2)
+		m = waitRecovered(m)
+		mu.Lock()
+		Expect(rejected).To(Equal(map[string]int{hosts[0].name: 1, hosts[1].name: 1}), "each host was asked once under the first assignment")
+		mu.Unlock()
+		for name, c := range map[string]client.Client{"central": central, goldenName: golden} {
+			fences := &runtimev1alpha1.FenceList{}
+			Expect(c.List(ctx, fences, client.InNamespace(ns.Name))).To(Succeed())
+			Expect(fences.Items).To(BeEmpty(), "%s cuts nobody off", name)
+		}
 
 		releaseMachine(m, hosts)
 		deleteVolume(vol)
@@ -193,13 +184,11 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		DeferCleanup(func() { releaseMachine(m, hosts) })
 		Eventually(l1.Exited()).WithTimeout(recoveryTimeout).Should(BeClosed())
 		Expect(l1.Killed()).To(BeTrue(), "L1 crashed after its bind")
-		key := client.ObjectKey{Namespace: ns.Name, Name: "crash.e1"}
-		inst := &runtimev1alpha1.MachineInstance{}
-		Expect(admin.Get(ctx, key, inst)).To(Succeed())
+		inst := runOf(Default, m, 1)
 		Expect(inst.Spec.HostRef).NotTo(BeNil(), "L1's bind committed")
 		host := inst.Spec.HostRef.Name
 
-		By("L2 confirms the entry, and the computelet activates the copy")
+		By("L2 confirms the entry, and the computelet activates the execution")
 		entriesOf := func(g Gomega) []runtimev1alpha1.AllocationEntry {
 			list := &runtimev1alpha1.HostAllocationList{}
 			g.Expect(admin.List(ctx, list)).To(Succeed())
@@ -232,12 +221,7 @@ var _ = Describe("contended capacity in the golden cell", func() {
 	It("says on the Machine that no cell has room for it, and what its hosts are up to", func() {
 		expectPlaceable()
 		noMachines()
-		class := &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "whole-host"},
-			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
-				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
-			}},
-		}
+		class := machineClass("whole-host", "2", "2Gi")
 		Expect(central.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 		first := createMachine(ns.Name, "first", class.Name, goldenOnly)
@@ -275,18 +259,13 @@ var _ = Describe("contended capacity in the golden cell", func() {
 	// §7 #9: the fake runtime checks no capacity (like Cloud Hypervisor,
 	// §5): three Machines of a class that fills a host, on two hosts. Two
 	// are created, one per host; the third is placed nowhere (NoFit in the
-	// cell, or not handed to it); no fake runtime ever runs two of them.
+	// cell, not handed to it, or given back); no fake runtime ever runs two of them.
 	// An admin's bind without a reservation is refused (B-bind).
 	It("never lets the runtime run two whole-host Machines on one host, and refuses an admin's bind without a reservation (§7 #9)", func() {
 		expectPlaceable()
 		noMachines()
 		mon := monitorAllocations(admin)
-		class := &computev1alpha1.MachineClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "whole"},
-			Spec: computev1alpha1.MachineClassSpec{Resources: corev1.ResourceList{
-				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi"),
-			}},
-		}
+		class := machineClass("whole", "2", "2Gi")
 		Expect(central.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func() error { return client.IgnoreNotFound(central.Delete(ctx, class)) })
 
@@ -335,20 +314,18 @@ var _ = Describe("contended capacity in the golden cell", func() {
 		}
 		Eventually(running).WithTimeout(recoveryTimeout).Should(ConsistOf(hosts[0].name, hosts[1].name), "two run, one per host")
 		Consistently(running).WithTimeout(5*time.Second).Should(HaveLen(2), "the third runs nowhere")
-		for _, m := range ms {
-			inst := &runtimev1alpha1.MachineInstance{}
-			err := admin.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: m.Name + ".e1"}, inst)
-			if apierrors.IsNotFound(err) || inst.Spec.HostRef != nil {
-				continue // not handed to the cell, or one of the two
-			}
-			Expect(err).NotTo(HaveOccurred())
-			Eventually(func(g Gomega) {
-				g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
-				c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
+		Eventually(func(g Gomega) {
+			executions := &runtimev1alpha1.MachineInstanceList{}
+			g.Expect(admin.List(ctx, executions, client.InNamespace(ns.Name))).To(Succeed())
+			for _, x := range executions.Items {
+				if x.Spec.Role != runtimev1alpha1.RoleExecution || x.Spec.HostRef != nil || !x.DeletionTimestamp.IsZero() {
+					continue
+				}
+				c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 				g.Expect(c).NotTo(BeNil())
 				g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
-			}).Should(Succeed(), "the third copy, in the cell, fits no host")
-		}
+			}
+		}).Should(Succeed(), "an execution of the third, if the cell has one, fits no host")
 		mu.Lock()
 		for _, h := range hosts {
 			Expect(most[h.name]).To(BeNumerically("<=", 1), "%s never ran two machines", h.name)
