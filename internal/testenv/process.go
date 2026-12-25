@@ -23,6 +23,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellprocess"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/hostwatch"
@@ -247,6 +248,11 @@ func runCellProcess(scheme *runtime.Scheme, o CellProcessOptions, electionID str
 	// Every client of the process, its election lock's included, goes
 	// through p: Kill and Pause act on all of them.
 	o.Config = rest.CopyConfig(o.Config)
+	limit := clientrate.Controllers
+	if electionID == policy.LeaseScheduler {
+		limit = clientrate.Scheduler
+	}
+	clientrate.Default(o.Config, limit)
 	o.Config.Wrap(p.wrap)
 	f := &cellprocess.Flags{
 		LeaseNamespace:          o.LeaseNamespace,

@@ -1801,6 +1801,11 @@ no two cells' overlap. Choose them so that the cell can grow. A ComputeCell
 without any is allowed, but no provider serves it directly, and no address of its hosts
 is ever used, so a lost host of it is not cut off by address.
 
+**The rate.** `--cell-api-qps` and `--cell-api-burst` (`50` and `100`) limit the
+provider's requests to a cell's API. Each cell has a budget of its own, so a slow
+cell takes nothing of another's. As in the other processes the limit counts for each
+kind of object, not for the process as a whole.
+
 **The network.** The provider connects to each cell's API, and nothing of the
 cell connects to the provider. On the cell's side `cell.networkPolicy` limits
 who reaches the cell-apiserver: `providers` and `nodes` are lists of CIDRs, and

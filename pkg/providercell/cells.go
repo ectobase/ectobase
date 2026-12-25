@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/hostrange"
 )
 
@@ -57,6 +58,9 @@ type Config struct {
 	// Kubernetes. It has to exist. RBAC: get and update, by its name. Empty: they
 	// are kept in memory only.
 	ConfigMap types.NamespacedName
+	// API limits the requests to each cell. Every connection has a budget of its
+	// own, so a slow cell takes none of another's. Zero: clientrate.Controllers.
+	API clientrate.Limit
 	// Wrap is for tests: it may change the configuration of each new connection
 	// to the cell of this name.
 	Wrap func(cell string, cfg *rest.Config)
@@ -127,6 +131,11 @@ func (c *Cells) Roots(uid types.UID) (*x509.CertPool, error) {
 func (c *Cells) RESTConfig(cell Cell) *rest.Config {
 	cfg := &rest.Config{Host: cell.Server, TLSClientConfig: rest.TLSClientConfig{CAData: cell.CABundle,
 		CertFile: filepath.Join(c.cfg.CertificateDir, "tls.crt"), KeyFile: filepath.Join(c.cfg.CertificateDir, "tls.key")}}
+	limit := c.cfg.API
+	if limit == (clientrate.Limit{}) {
+		limit = clientrate.Controllers
+	}
+	limit.Apply(cfg)
 	if c.cfg.Wrap != nil {
 		c.cfg.Wrap(cell.Name, cfg)
 	}
@@ -320,10 +329,15 @@ func (c *Config) BindFlags(fs *flag.FlagSet) {
 		c.ConfigMap = types.NamespacedName{Namespace: namespace, Name: name}
 		return nil
 	})
+	c.API.Register(fs, "cell-api", "each cell", clientrate.Controllers)
 }
 
-// Check refuses a provider that would serve cells and forget them.
+// Check refuses a rate that would not limit as written, and a provider that would
+// serve cells and forget them.
 func (c *Config) Check() error {
+	if err := c.API.Check("cell-api"); err != nil {
+		return err
+	}
 	if kept := c.KnownCells != "" && c.ConfigMap.Name != ""; !kept && (c.CertificateDir != "" || c.KnownCells != "" || c.ConfigMap.Name != "") {
 		return errors.New("--known-cells and --known-cells-configmap are required together, and with --cell-certificate-dir: without them a provider that starts while central is away serves no cell")
 	}

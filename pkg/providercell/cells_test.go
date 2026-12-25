@@ -4,6 +4,7 @@
 package providercell
 
 import (
+	"context"
 	"flag"
 	"io"
 	"net/http"
@@ -16,13 +17,16 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	"github.com/ectobase/ectobase/eri/statement"
 	"github.com/ectobase/ectobase/internal/cellpki"
+	"github.com/ectobase/ectobase/internal/clientrate"
 )
 
 func newCA(t *testing.T) *cellpki.CA {
@@ -247,6 +251,9 @@ func TestFlags(t *testing.T) {
 		"kept, but not read": {[]string{"--cell-certificate-dir=/c", "--known-cells-configmap=ns/name"}, false},
 		"read, but not kept": {[]string{"--cell-certificate-dir=/c", "--known-cells=/k"}, false},
 		"no namespace":       {[]string{"--known-cells=/k", "--known-cells-configmap=name"}, false},
+		"a rate":             {[]string{"--cell-api-qps=7.5", "--cell-api-burst=9"}, true},
+		"no limit":           {[]string{"--cell-api-qps=-1"}, false},
+		"a rate in the way":  {[]string{"--cell-api-burst=5"}, false},
 	} {
 		var c Config
 		fs := flag.NewFlagSet("provider", flag.ContinueOnError)
@@ -259,6 +266,52 @@ func TestFlags(t *testing.T) {
 		if (err == nil) != tt.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestCellAPIRate: a connection has the rate of the flags, else the default, and each
+// cell a budget of its own: one that is used up leaves another's as it is.
+func TestCellAPIRate(t *testing.T) {
+	if cfg := New(Config{}).RESTConfig(Cell{Name: "a"}); cfg.QPS != 50 || cfg.Burst != 100 {
+		t.Errorf("without flags: %v a second, burst %d", cfg.QPS, cfg.Burst)
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer api.Close()
+	var c Config
+	fs := flag.NewFlagSet("provider", flag.ContinueOnError)
+	c.BindFlags(fs)
+	if c.API != clientrate.Controllers {
+		t.Errorf("the flags' default is %+v", c.API)
+	}
+	if err := fs.Parse([]string{"--cell-api-qps=0.001", "--cell-api-burst=2"}); err != nil {
+		t.Fatal(err)
+	}
+	cells := New(c)
+	get := func(cell string) func() error {
+		cfg := cells.RESTConfig(Cell{Name: cell, Server: api.URL})
+		cfg.CertFile, cfg.KeyFile = "", ""
+		cfg.GroupVersion, cfg.NegotiatedSerializer = &schema.GroupVersion{Version: "v1"}, scheme.Codecs.WithoutConversion()
+		rc, err := rest.RESTClientFor(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			return rc.Get().AbsPath("/x").Do(ctx).Error()
+		}
+	}
+	a, b := get("a"), get("b")
+	for range 2 {
+		if err := a(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a(); err == nil {
+		t.Error("a third request to cell a, of a burst of 2")
+	}
+	if err := b(); err != nil {
+		t.Errorf("cell b, with a's budget used up: %v", err)
 	}
 }
 

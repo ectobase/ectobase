@@ -28,6 +28,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
 	"github.com/ectobase/ectobase/internal/celljoin"
+	"github.com/ectobase/ectobase/internal/clientrate"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
 )
@@ -113,9 +114,14 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	if c.AttachInterval == 0 {
 		c.AttachInterval = 200 * time.Millisecond
 	}
+	// Both of its clients have the binary's rate, unless c.CentralConfig has its own.
+	cellConfig := cellEnv.BrokerConfig()
+	clientrate.Default(cellConfig, clientrate.Controllers)
+	c.CentralConfig = rest.CopyConfig(c.CentralConfig)
+	clientrate.Default(c.CentralConfig, clientrate.Controllers)
 	// Its readiness checks answer on a port of its own (Broker.Ready).
 	probes := ProbeAddress()
-	mgr, err := ctrl.NewManager(cellEnv.BrokerConfig(), ctrl.Options{
+	mgr, err := ctrl.NewManager(cellConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: probes,
