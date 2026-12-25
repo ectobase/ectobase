@@ -113,11 +113,11 @@ type SubjectState struct {
 	ReleasedIDs []string `json:"releasedIDs,omitempty"`
 	// ReleasedTargets are the tombstoned target epochs, sorted.
 	ReleasedTargets []int64 `json:"releasedTargets,omitempty"`
-	// Delegation is the subject's last delegation, active or ended. A subject
-	// with one is never collected.
+	// Delegation is the subject's last delegation, active or ended. Its
+	// record goes only as the contract says (Delegation in core.proto).
 	Delegation *DelegationState `json:"delegation,omitempty"`
 	// Prepared is the last delegation that was given beside an active one and did not
-	// become active itself: prepared, or ended. A subject with one is never collected.
+	// become active itself: prepared, or ended. The same holds for its record.
 	Prepared *DelegationState `json:"prepared,omitempty"`
 	// Writers are the last two that were allowed to write, by epoch, released
 	// and fenced ones too (LoadWriterRecord). Nobody gets write access below the

@@ -269,9 +269,12 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 // audit line. The backend keeps the subject's last delegation in the
 // subject's durable record, with whether it is active or ended. An ended one
 // is never active again. The record of a subject with a delegation, active or
-// ended, is never dropped or collected: a call that arrives late must meet
-// it. (A volume's goes with the volume: an unknown volume_id is refused, and
-// neither Delegate nor a cell's call creates one.)
+// ended, is dropped only once the backend refuses the subject for good: a call
+// that arrives late must meet the one or the other. (A volume's goes with the
+// volume: an unknown volume_id is refused, and neither Delegate nor a cell's
+// call creates one. A network's may go once its Machine is gone and every
+// delegation on it ended, if a Delegate and a cell's call for that Machine are
+// DELEGATION_ENDED from then on.)
 //
 // Whose call it is. A request that carries a DelegationRef is a cell's; one
 // without is central's. Whoever connects to the backend for a cell sets it
@@ -373,7 +376,9 @@ func (UnsureReason) EnumDescriptor() ([]byte, []int) {
 //     cuts off a target whose Promote began too, though its epoch lies above.
 //
 // While such a target is neither released nor cut off, nobody else gets write
-// access. Once it is cut off, its cell's Unpublish needs no statement.
+// access. That ends with the delegation: nothing on record names the target from
+// then on, so the call that ends it cuts the target off before it stores the end.
+// Once it is cut off, its cell's Unpublish needs no statement.
 //
 // An ended one stays on record. A call under it is DELEGATION_ENDED, also of an
 // epoch above the watermark, and so is a Delegate of a range that does not start
