@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -749,4 +750,54 @@ func TestReleaseNeverFences(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestHandoverOfATargetThatIsRefused: Promote is Unavailable, as from a backend at which a
+// Fence of the target began and did not finish. The library asks again, says
+// nothing new of the grant, and ends neither the target nor the source for it, however long
+// that takes. The deadline is for a source that does not let go. What ends the wait is the backend, or
+// that Fence, once whoever began it repeated it.
+func TestHandoverOfATargetThatIsRefused(t *testing.T) {
+	refused := func(t *testing.T) *handover {
+		t.Helper()
+		h := newHandover(t)
+		h.say(t, flushed)
+		h.backend.FailCall("Promote", "v-uid", status.Error(codes.Unavailable, "a Fence of this attachment began and did not finish"))
+		before := h.lastGrantStatus()
+		for range 5 {
+			if _, err := h.grants.Reconcile(t.Context(), h.key); status.Code(err) != codes.Unavailable {
+				t.Fatalf("Reconcile: %v, want the refusal, so that it is asked again soon", err)
+			}
+			h.clock = h.clock.Add(DefaultHandoverDeadline)
+		}
+		if n := h.fences(); n != 0 {
+			t.Fatalf("%d fences for a target that is refused", n)
+		}
+		if now := h.lastGrantStatus(); !apiequality.Semantic.DeepEqual(now, before) {
+			t.Fatalf("the target's status went from %+v to %+v", before.Status, now.Status)
+		}
+		return h
+	}
+	t.Run("for a while", func(t *testing.T) {
+		h := refused(t)
+		h.backend.FailCall("Promote", "v-uid", nil)
+		h.pass(t)
+		h.wantPromoted(t, runtimev1alpha1.HandoverReleased, true)
+	})
+	t.Run("until the Fence is repeated", func(t *testing.T) {
+		h := refused(t)
+		h.backend.FailCall("Promote", "v-uid", nil)
+		if _, err := h.backend.Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: "v-uid", UpToEpoch: 2, Reason: string(runtimev1alpha1.FenceReasonHostLost)}); err != nil {
+			t.Fatal(err)
+		}
+		h.pass(t)
+		if _, promoted := h.ended(); promoted {
+			t.Fatal("a target that was cut off is promoted")
+		}
+		if !slices.ContainsFunc(h.lastGrantStatus().Status.Conditions, func(c metav1ac.ConditionApplyConfiguration) bool {
+			return *c.Type == runtimev1alpha1.ConditionReady && *c.Status == metav1.ConditionFalse && *c.Reason == runtimev1alpha1.ReasonSuperseded
+		}) {
+			t.Fatalf("the status is %+v, want Ready=False/Superseded", h.lastGrantStatus().Status)
+		}
+	})
 }

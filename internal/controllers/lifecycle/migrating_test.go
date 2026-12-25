@@ -466,6 +466,35 @@ var _ = Describe("lifecycle controller: live migration", func() {
 		}).Should(Succeed())
 	})
 
+	It("waits for a target that a backend does not promote, neither goes back nor to a third host, and ends that when the operator asks", func() {
+		m := newMachine("small")
+		source("web.e1")
+		annotateMigrate(m, "1", nil)
+		targetOf(m, 2)
+		prepared("web.e2", "fake://web.e2", runtimev1alpha1.InstanceStatePending)
+		expectMigration(m, computev1alpha1.ReasonMigrating, "")
+		source("web.e1", migrating("fake://web.e2", runtimev1alpha1.InstanceMigrationSucceeded))
+		Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(int64(2))) }).Should(Succeed())
+
+		By("not reporting the target running: its Promote is refused")
+		Consistently(func(g Gomega) {
+			_, st := migrationOf(g, m)
+			g.Expect(st.Phase).To(Equal(computev1alpha1.MigrationPhaseSwitchingOver))
+			g.Expect(epochOf(g, m)).To(Equal(int64(2)))
+			noFence(g, "web.e1")
+			noFence(g, "web.e2")
+			g.Expect(k8sClient.Get(ctx, key("web.e3"), &runtimev1alpha1.MachineInstance{})).To(Satisfy(apierrors.IsNotFound))
+		}).WithTimeout(2 * time.Second).Should(Succeed())
+
+		By("asking for the recovery of the epoch that the Machine has now")
+		annotate(m, "2")
+		Eventually(func(g Gomega) {
+			g.Expect(fenceOf(g, "web.e2").Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(epochOf(g, m)).To(Equal(int64(3)))
+			_, st := migrationOf(g, m)
+			g.Expect(computev1alpha1.MigrationActive(st)).To(BeFalse())
+		}).Should(Succeed())
+	})
 	It("starts nothing by itself for a guest that a failed migration left standing still, and moves it offline if the operator asks", func() {
 		m := newMachineNamed("still", "small")
 		source("still.e1", func(r *reflection) { r.state = runtimev1alpha1.InstanceStatePaused })
