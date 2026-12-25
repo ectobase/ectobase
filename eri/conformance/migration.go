@@ -273,7 +273,7 @@ func (s *machineSuite) waitAttempt(t *testing.T, m *machineMigration, attempt st
 }
 
 // noTransfer checks that m's source runs, and runs no migration of
-// attempt: a cancelled attempt never transferred it.
+// attempt, and that its target did not receive it: a cancelled attempt never transferred it.
 func (s *machineSuite) noTransfer(t *testing.T, m *machineMigration, attempt string) {
 	t.Helper()
 	s.eventuallyMachine(t, m.source, m.src, "the source of a cancelled attempt", func(got *machinev1alpha1.Machine) error {
@@ -285,6 +285,7 @@ func (s *machineSuite) noTransfer(t *testing.T, m *machineMigration, attempt str
 		}
 		return nil
 	})
+	s.notReceived(t, m, attempt)
 }
 
 // expectPhase fails the test unless st has phase want.

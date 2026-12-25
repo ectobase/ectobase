@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ectobase/ectobase/eri/capability"
 	"github.com/ectobase/ectobase/eri/eristatus"
@@ -211,6 +212,29 @@ func (s *machineSuite) pausedReceiveRows(t *testing.T) {
 			expectReason(t, err, eristatus.ReasonExecutionStateLost, "Promote of a lost received target")
 		}
 	})
+}
+
+// notReceived checks that m's target has no guest of attempt to go on with, as the source
+// says that it never handed the machine over (MIGRATION_PHASE_FAILED without
+// transfer_started, or MIGRATION_PHASE_CANCELLED) and may go on itself. A runtime without
+// paused receive does not say what it received.
+func (s *machineSuite) notReceived(t *testing.T, m *machineMigration, attempt string) {
+	t.Helper()
+	if !s.pausedReceive {
+		return
+	}
+	got, err := m.target.GetMachine(t.Context(), &machinev1alpha1.GetMachineRequest{Id: m.dst.GetRef().GetId()})
+	expectOK(t, err, "GetMachine of the target")
+	switch r := got.GetMachine().GetReceive(); r.GetState() {
+	case receivedPaused, promoting, promotedState:
+		if r.GetAttemptId() == attempt {
+			t.Fatalf("the target is %v of attempt %s, whose source says that it never handed the machine over", r.GetState(), attempt)
+		}
+	}
+	if _, err := m.target.Promote(t.Context(), &machinev1alpha1.PromoteRequest{Ref: proto.CloneOf(m.dst.GetRef()), AttemptId: attempt}); err == nil {
+		t.Fatalf("Promote of attempt %s succeeded, whose source says that it never handed the machine over", attempt)
+	}
+	s.notExecuting(t, m, "the target of attempt "+attempt)
 }
 
 // received prepares a migration, runs its attempt to SUCCEEDED, and

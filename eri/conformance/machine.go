@@ -444,7 +444,10 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 		}
 	})
 
-	t.Run("a migration with a request that is not answered fails, and the machine stays the source's", func(t *testing.T) {
+	// This is the one late failure that a fixture can cause: all but the last state may have
+	// reached the target. A connection that breaks, or an acknowledgement that is lost, is for
+	// the provider's own tests.
+	t.Run("a migration with a request that is not answered fails, the machine stays the source's, and the target has no guest", func(t *testing.T) {
 		if s.f.HoldRequest == nil {
 			t.Skip("the fixture has no HoldRequest")
 		}
@@ -463,6 +466,7 @@ func MachineRuntime(t *testing.T, f MachineFixture) {
 			t.Fatalf("with a request outstanding the migration ended %v (%s), transfer started %v; want FAILED before the transfer started",
 				st.GetPhase(), st.GetMessage(), st.GetTransferStarted())
 		}
+		s.notReceived(t, m, attempt)
 		if s.sourceAfterFailure(t, m).GetState() == machinev1alpha1.MachineState_MACHINE_STATE_PAUSED {
 			_, err := m.source.Migrate(t.Context(), attemptReq(m, unique("attempt")))
 			expectCode(t, err, codes.FailedPrecondition, "Migrate of a PAUSED source")
