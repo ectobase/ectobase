@@ -385,19 +385,43 @@ func TestExclusionConfirmation(t *testing.T) {
 	})
 }
 
-// TestRecoveryOrder: only an operator orders the recovery of a Machine. Whoever
-// may edit one keeps the order through other edits, and may take it back.
+// TestRecoveryOrder: only an operator orders the recovery of a Machine, or a new place
+// for it. Whoever may edit one keeps the order through other edits, and may take it back.
 func TestRecoveryOrder(t *testing.T) {
+	for _, order := range []string{compute.AnnotationRecover, compute.AnnotationReschedule} {
+		t.Run(order, func(t *testing.T) { testRecoveryOrder(t, order) })
+	}
+	t.Run("one beside the other", func(t *testing.T) {
+		m := func(annotations map[string]string) *compute.Machine {
+			return &compute.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web", Annotations: annotations}}
+		}
+		recovers := map[string]string{compute.AnnotationRecover: "3"}
+		both := map[string]string{compute.AnnotationRecover: "3", compute.AnnotationReschedule: "a"}
+		check(t, plugin(newLookup()), []row{
+			{"another adds reschedule to an order that is there", manager, admission.Update, "", m(both), m(recovers), false},
+			{"another leaves both", manager, admission.Update, "", m(both), m(both), true},
+		})
+	})
+}
+
+func testRecoveryOrder(t *testing.T, order string) {
+	// The host of lost is lost, and its recovery held back: the order takes the same right.
 	bare := &compute.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "t", Name: "web"}}
-	asks := func(epoch string) *compute.Machine {
+	lost := bare.DeepCopy()
+	lost.Status.Conditions = []metav1.Condition{{Type: "Recovery", Status: metav1.ConditionFalse, Reason: "HostsLost"}}
+	asks := func(value string) *compute.Machine {
 		m := bare.DeepCopy()
-		m.Annotations = map[string]string{compute.AnnotationRecover: epoch}
+		m.Annotations = map[string]string{order: value}
 		return m
 	}
+	asksLost := lost.DeepCopy()
+	asksLost.Annotations = map[string]string{order: "3"}
 	edited := asks("3")
 	edited.Labels = map[string]string{"x": "y"}
 	check(t, plugin(newLookup()), []row{
 		{"an operator orders it", admin, admission.Update, "", asks("3"), bare, true},
+		{"an operator orders it on a lost host", admin, admission.Update, "", asksLost, lost, true},
+		{"another orders it on a lost host", manager, admission.Update, "", asksLost, lost, false},
 		{"an operator changes it", admin, admission.Update, "", asks("4"), asks("3"), true},
 		{"an operator creates a Machine with it", admin, admission.Create, "", asks("1"), nil, true},
 		{"another orders it", manager, admission.Update, "", asks("3"), bare, false},

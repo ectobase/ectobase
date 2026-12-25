@@ -63,10 +63,10 @@
 // the Fence, and neither a provider nor a cell. No role of the chart has the
 // verb, central's controllers' included.
 //
-// The order to recover a Machine (compute.AnnotationRecover) is an
-// operator's too, as it passes whatever holds a recovery back: setting or
-// changing it takes VerbRecover on the Machine. Whoever may edit the Machine
-// may leave it as it is, or remove it.
+// The order to recover a Machine (compute.AnnotationRecover) or to give it a new
+// place (compute.AnnotationReschedule) is an operator's too, as it passes whatever
+// holds a recovery back: setting or changing it takes VerbRecover on the Machine.
+// Whoever may edit the Machine may leave it as it is, or remove it.
 package providerprincipal
 
 import (
@@ -110,7 +110,7 @@ const principalPrefix = "system:serviceaccount:" + runtimev1alpha1.ProviderNames
 const VerbConfirmExclusion = "confirm-exclusion"
 
 // VerbRecover is the RBAC verb on machines (compute.ectobase.dev) that lets an
-// operator order the recovery of a Machine. A cluster admin has it.
+// operator order the recovery of a Machine, or a new place for it. A cluster admin has it.
 const VerbRecover = "recover"
 
 // PrincipalGroup is the group of the providers' ServiceAccounts.
@@ -302,23 +302,29 @@ func (w write) confirmation(a admission.Attributes) error {
 	return w.operator(a, VerbConfirmExclusion, annotation)
 }
 
-// recovery admits a new or changed order to recover a Machine only from an
-// operator. One that stays or goes is no order.
+// recovery admits a new or changed order to recover or reschedule a Machine only from
+// an operator. One that stays or goes is no order.
 func (w write) recovery(a admission.Attributes) error {
 	cur, ok := a.GetObject().(*compute.Machine)
 	if !ok {
 		return nil
 	}
-	asks, has := cur.Annotations[compute.AnnotationRecover]
-	if !has {
-		return nil
-	}
-	if old, ok := a.GetOldObject().(*compute.Machine); ok {
-		if asked, had := old.Annotations[compute.AnnotationRecover]; had && asked == asks {
-			return nil
+	old, _ := a.GetOldObject().(*compute.Machine)
+	for _, order := range []string{compute.AnnotationRecover, compute.AnnotationReschedule} {
+		asks, has := cur.Annotations[order]
+		if !has {
+			continue
+		}
+		if old != nil {
+			if asked, had := old.Annotations[order]; had && asked == asks {
+				continue
+			}
+		}
+		if err := w.operator(a, VerbRecover, order); err != nil {
+			return err
 		}
 	}
-	return w.operator(a, VerbRecover, compute.AnnotationRecover)
+	return nil
 }
 
 // operator admits a write of annotation, an operator's word, from a caller
