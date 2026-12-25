@@ -23,6 +23,8 @@ type stops struct {
 	mu   sync.Mutex
 	runs map[string]bool
 	off  map[string]string
+	// told are those that were running when they were told to power off.
+	told map[string]string
 	// next are the hosts that the Machine's other instances had when it was stopped.
 	next map[string][]string
 	on   map[string]runtimev1alpha1.MachineInstance
@@ -30,7 +32,7 @@ type stops struct {
 
 // watchStops watches the instances of apis, central's or that of cells.
 func (w *world) watchStops(ctx context.Context, apis ...client.WithWatch) (*stops, error) {
-	s := &stops{runs: map[string]bool{}, off: map[string]string{}, next: map[string][]string{}, on: map[string]runtimev1alpha1.MachineInstance{}}
+	s := &stops{runs: map[string]bool{}, off: map[string]string{}, told: map[string]string{}, next: map[string][]string{}, on: map[string]runtimev1alpha1.MachineInstance{}}
 	ctx, cancel := context.WithCancel(ctx)
 	w.atTheEnd(func(context.Context) error { cancel(); return nil })
 	for _, api := range apis {
@@ -60,6 +62,9 @@ func (s *stops) see(event watch.EventType, i *runtimev1alpha1.MachineInstance) {
 		s.on[i.Name] = *i
 	}
 	on := i.Status.State == runtimev1alpha1.InstanceStateRunning && i.Spec.Power != runtimev1alpha1.PowerOff && i.DeletionTimestamp.IsZero() && event != watch.Deleted
+	if s.runs[i.Name] && s.told[i.Name] == "" && i.Spec.Power == runtimev1alpha1.PowerOff {
+		s.told[i.Name] = line(i)
+	}
 	switch {
 	case on:
 		s.runs[i.Name] = true
@@ -79,6 +84,16 @@ func (s *stops) of(name string) error {
 	defer s.mu.Unlock()
 	if at := s.off[name]; at != "" {
 		return fmt.Errorf("its VM was stopped, although nothing was there to take it: %s", at)
+	}
+	return nil
+}
+
+// power is an error if the instance name ran and was told to stop, and not if it left.
+func (s *stops) power(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at := s.told[name]; at != "" {
+		return fmt.Errorf("it was told to stop: %s", at)
 	}
 	return nil
 }

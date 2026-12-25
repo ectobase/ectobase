@@ -40,7 +40,7 @@ spec:
 
 A persistent Volume uses the VolumeClass `standard`.
 
-A Machine without an `emptyDisk` can migrate live. A MachineClass with `spec.recovery.delegated: true` lets the cell recover its Machines without central; such a Machine needs a persistent Volume and never migrates live. Deployments have delegation switched off, the simulator does not.
+A Machine without an `emptyDisk` can migrate live. A MachineClass with `spec.recovery.delegated: true` lets the cell recover its Machines without central; such a Machine needs a persistent Volume, and moves live inside its cell and offline between cells. Deployments have delegation switched off, the simulator does not.
 
 ## In a Go test
 

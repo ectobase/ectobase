@@ -22,8 +22,11 @@ import (
 )
 
 var cellDrain = scenario("cell-drain",
-	"A host is drained with VMs that their cell may move by itself. One of them fits on no other host: it runs on untouched, and the cell says why. The other one moves inside the cell, and is stopped only once its new place is held. Once there is room, the first one follows.",
+	"A host is drained with VMs that their cell may move by itself, but not live. One of them fits on no other host: it runs on untouched, and the cell says why. The other one moves inside the cell, and is stopped only once its new place is held. Once there is room, the first one follows.",
 	func(ctx context.Context, w *world) error {
+		if err := w.offlineOnly(ctx); err != nil {
+			return err
+		}
 		c := w.cells[0]
 		half, err := w.more(ctx, c, false)
 		if err != nil {

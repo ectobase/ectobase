@@ -415,10 +415,24 @@ Machine: a move by central gives it a new range.
 
 A drain of a host (`spec.drain`) moves its delegated Machines inside the
 cell, whatever their recovery policy says. The next execution is made first and
-only holds a place on another host. Once it has one, the VM is powered off, its
-epoch is released when the host reports that the guest has stopped, and the VM
-starts at the place that was held for it. A guest may take as long as it needs, and
-nothing is cut off. A Machine that finds no place runs on where it is and says
+only holds a place on another host. Once it has one, the VM goes there.
+
+It goes live if its class, its volumes, its networks and its host allow that, by the
+same rules as for a migration that central runs, and while it is running. The next
+execution is then a `MigrationTarget`, on a host of the same migration group, and the
+copy says in `status.execution.migration` how far the move is. The word of the old
+host decides: once it reports that the guest has left, the epoch of the target is the
+current one, and only then its grants become Active. If the move is given up, its
+epoch stays used (`status.execution.lastEpoch`). If the old host is lost before it
+said anything, its epoch is cut off like any other, and the VM starts anew. After two
+transfers that failed, or if no host can receive the guest, the VM moves offline if
+its class allows that.
+
+Offline, the VM is powered off, its epoch is released when the host reports that the
+guest has stopped, and the VM starts at the place that was held for it. A guest may
+take as long as it needs, and nothing is cut off.
+
+A Machine that finds no place runs on where it is and says
 `NoPlaceInCell`. After 30 s the cell tries again. If the host of the place is lost,
 the place is given up at once, however long that host stays away: it has nothing of
 the VM yet.
