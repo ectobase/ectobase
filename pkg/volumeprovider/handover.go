@@ -111,24 +111,28 @@ func releaseUnsure(err error) bool {
 // missing at the deadline. A holder without a grant ends only by the Fence.
 func (r *grantReconciler) handOver(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, promote func() (*volumeruntimev1alpha1.PromoteResponse, error)) (*volumeruntimev1alpha1.PromoteResponse, error) {
 	resp, err := promote()
-	if !releaseMissing(err) {
-		return resp, err
-	}
-	if otherCell(va) != "" {
-		return nil, &waitingForRelease{cause: err, left: otherCellRetry}
-	}
-	left := r.handovers.left(va.UID, r.handoverDeadline)
-	if err = r.endEarlier(ctx, va); err == nil {
-		resp, err = promote()
-	}
 	switch {
-	case err == nil:
-		return resp, nil
-	case releaseUnsure(err) || releaseMissing(err) && left <= 0:
+	case releaseMissing(err) && otherCell(va) != "":
+		return nil, &waitingForRelease{cause: err, left: otherCellRetry}
 	case releaseMissing(err):
-		return nil, &waitingForRelease{cause: err, left: left}
+		left := r.handovers.left(va.UID, r.handoverDeadline)
+		if err = r.endEarlier(ctx, va); err == nil {
+			resp, err = promote()
+		}
+		switch {
+		case err == nil:
+			return resp, nil
+		case releaseUnsure(err) || releaseMissing(err) && left <= 0:
+		case releaseMissing(err):
+			return nil, &waitingForRelease{cause: err, left: left}
+		default:
+			return nil, err
+		}
+	case releaseUnsure(err) && otherCell(va) == "":
+		// The backend has the source's UNSURE on record, from before this pass. The Fence
+		// for it failed, or was never asked for, and nothing else ends that.
 	default:
-		return nil, err
+		return resp, err
 	}
 	ctrl.LoggerFrom(ctx).Info("fencing a live migration's source: it did not let go of the volume", "upToEpoch", va.Spec.Epoch-1, "reason", err.Error())
 	fence := &volumeruntimev1alpha1.FenceRequest{VolumeId: va.Labels[storagev1alpha1.LabelVolumeUID], UpToEpoch: va.Spec.Epoch - 1, Reason: cellconn.ReasonHandover}

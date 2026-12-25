@@ -134,6 +134,20 @@ func (h *handover) sayWhy(t *testing.T, outcome corev1alpha1.ReleaseOutcome, why
 	}
 }
 
+// doubted has the backend note that the source's host does not know whether every write
+// arrived, before anybody asks for the target.
+func (h *handover) doubted(t *testing.T) {
+	t.Helper()
+	h.say(t, unsure)
+	req, err := UnpublishRequest(h.source(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.backend.Unpublish(t.Context(), req); !releaseUnsure(err) {
+		t.Fatalf("Unpublish: %v, want RELEASE_UNSURE", err)
+	}
+}
+
 // ended is how the target's grant says that the source ended, and
 // whether every write is in the volume.
 func (h *handover) ended() (runtimev1alpha1.HandoverEnd, bool) {
@@ -444,6 +458,8 @@ func TestHandoverSurvivesACrashAnywhere(t *testing.T) {
 			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}},
 		"unsure": {func(h *handover, t *testing.T) { h.say(t, unsure) },
 			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverFenced}},
+		"unsure before": {func(h *handover, t *testing.T) { h.doubted(t) },
+			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverFenced}},
 		"released before": {func(h *handover, t *testing.T) { h.released(t) },
 			runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased, Complete: true}},
 		"fenced before": {func(h *handover, t *testing.T) {
@@ -626,6 +642,25 @@ func TestHandoverRepeatsAFence(t *testing.T) {
 
 	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName, nil)
 	h.grants.handovers = handovers{now: h.grants.handovers.now} // a new process
+	h.pass(t)
+	h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
+}
+
+// TestHandoverFenceFailsFirst: the same process asks for the Fence again, until it is OK.
+// The target is not promoted before.
+func TestHandoverFenceFailsFirst(t *testing.T) {
+	h := newHandover(t)
+	h.say(t, unsure)
+	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName, status.Error(codes.Unavailable, "down"))
+	for n := range 3 {
+		if _, err := h.grants.Reconcile(t.Context(), h.key); status.Code(err) != codes.Unavailable {
+			t.Fatalf("Reconcile: %v, want the Fence's error", err)
+		}
+		if got := h.lastGrantStatus(); got.Status.PromotedEpoch != nil || !h.backend.CanWrite(sourceClient) || h.fences() != n+1 {
+			t.Fatalf("after %d fences that failed: %+v, want nothing decided", h.fences(), got.Status)
+		}
+	}
+	h.calls.failWith(volumeruntimev1alpha1.VolumeRuntime_Fence_FullMethodName, nil)
 	h.pass(t)
 	h.wantPromoted(t, runtimev1alpha1.HandoverFenced, false)
 }
