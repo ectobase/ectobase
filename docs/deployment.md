@@ -200,12 +200,18 @@ controller group together with `ectobase:hypervisors` or
 `ectobase:cell-admins`, a CN that is not its group, and the retired group
 `ectobase:cell-controllers`.
 
-The serving certificate is read at start: rotating it means replacing its
-Secret and restarting the cell-apiserver. The cell CA bundle
-(`--client-ca-file`) is reloaded without a restart, and so are the
-client certificates of the broker, the cell scheduler and the cell
-controller manager: the cell kubeconfig names them as files of the
-mounted Secret, which client-go reads anew when they change.
+Nothing restarts for a new certificate: replace the Secret. The
+cell-apiserver takes up its serving certificate and the cell CA bundle
+(`--client-ca-file`) as soon as the kubelet has updated the mounted files.
+Open connections go on; every request on them is verified against the
+present bundle. The broker, the cell scheduler and the cell controller
+manager name their certificates and the CA as files in the cell kubeconfig.
+client-go uses a new certificate for the next connection and closes the open
+ones within five minutes; it reads the CA file every five minutes.
+
+A CA that is renewed with its old key can replace the old one at once: what
+either of the two issued verifies against both. A CA with a new key has to be
+in the bundle beside the old one, on both sides, before it issues anything.
 
 **The computelets.** One Deployment per `cell.hosts` entry,
 `<release>-computelet-<host>`: one replica, `strategy: Recreate`, pinned to

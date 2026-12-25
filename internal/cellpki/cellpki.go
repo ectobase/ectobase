@@ -41,6 +41,16 @@ func NewCA(name string, lifetime time.Duration) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newCA(name, key, lifetime)
+}
+
+// Renewed returns ca with a new certificate for the key it has, which lives for
+// lifetime: what either of the two issued verifies against both.
+func (ca *CA) Renewed(lifetime time.Duration) (*CA, error) {
+	return newCA(ca.cert.Subject.CommonName, ca.key, lifetime)
+}
+
+func newCA(name string, key *ecdsa.PrivateKey, lifetime time.Duration) (*CA, error) {
 	sn, err := serial()
 	if err != nil {
 		return nil, err

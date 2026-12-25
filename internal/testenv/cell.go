@@ -50,6 +50,7 @@ type Cell struct {
 	EtcdURL string
 
 	dir     string
+	tlsDir  string   // the mounted Secret with the certificates, which replicas share
 	base    []string // the flags every replica of the cell shares
 	args    []string // without --secure-port
 	port    int
@@ -135,17 +136,16 @@ func StartCell(opts ...CellOption) *Cell {
 
 	ca := NewCA("cell-ca")
 	crt, key := ca.ServingCert()
-	for name, data := range map[string][]byte{"serving.crt": crt, "serving.key": key, "client-ca.crt": ca.PEM} {
-		gomega.Expect(os.WriteFile(filepath.Join(dir, name), data, 0o600)).To(gomega.Succeed())
-	}
+	tlsDir := filepath.Join(dir, "tls")
+	WriteSecret(tlsDir, map[string][]byte{"tls.crt": crt, "tls.key": key, "ca.crt": ca.PEM})
 
-	c := &Cell{CA: ca, dir: dir, EtcdURL: etcd.URL.String(), base: []string{
+	c := &Cell{CA: ca, dir: dir, tlsDir: tlsDir, EtcdURL: etcd.URL.String(), base: []string{
 		"--mode=cell",
 		"--etcd-servers=" + etcd.URL.String(),
 		"--bind-address=127.0.0.1",
-		"--tls-cert-file=" + filepath.Join(dir, "serving.crt"),
-		"--tls-private-key-file=" + filepath.Join(dir, "serving.key"),
-		"--client-ca-file=" + filepath.Join(dir, "client-ca.crt"),
+		"--tls-cert-file=" + filepath.Join(tlsDir, "tls.crt"),
+		"--tls-private-key-file=" + filepath.Join(tlsDir, "tls.key"),
+		"--client-ca-file=" + filepath.Join(tlsDir, "ca.crt"),
 		// The cell suites' computelets renew 4–8 s Leases and set zone.
 		"--host-label-keys=zone",
 		"--host-lease-duration-min=1s",
@@ -180,7 +180,7 @@ func (c *Cell) StartReplica(opts ...CellOption) *Cell {
 	}
 	dir, err := os.MkdirTemp(c.dir, "replica-")
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	r := &Cell{CA: c.CA, dir: dir, EtcdURL: c.EtcdURL, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
+	r := &Cell{CA: c.CA, dir: dir, tlsDir: c.tlsDir, EtcdURL: c.EtcdURL, base: c.base, args: append(slices.Clone(c.base), cfg.args...), cfg: cfg}
 	r.launch()
 	register(r)
 	return r
@@ -283,7 +283,43 @@ func (c *Cell) startAgain() {
 // WriteClientCA replaces the cell-apiserver's --client-ca-file with bundle;
 // the server picks it up without a restart.
 func (c *Cell) WriteClientCA(bundle []byte) {
-	gomega.Expect(os.WriteFile(filepath.Join(c.dir, "client-ca.crt"), bundle, 0o600)).To(gomega.Succeed())
+	WriteSecret(c.tlsDir, map[string][]byte{"ca.crt": bundle})
+}
+
+// WriteServingCert replaces the cell-apiserver's serving certificate and its
+// key; the server picks them up without a restart.
+func (c *Cell) WriteServingCert(crt, key []byte) {
+	WriteSecret(c.tlsDir, map[string][]byte{"tls.crt": crt, "tls.key": key})
+}
+
+// WriteSecret sets files in dir, and keeps the others, as the kubelet updates a
+// mounted Secret: each file is a link into the directory that the link ..data
+// names, so all change at once when that link does, and no file is ever written
+// again. What watches a file sees it go.
+func WriteSecret(dir string, files map[string][]byte) {
+	data := filepath.Join(dir, "..data")
+	gomega.Expect(os.MkdirAll(dir, 0o700)).To(gomega.Succeed())
+	next, err := os.MkdirTemp(dir, "..version-")
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	last, err := os.Readlink(data)
+	if err == nil {
+		gomega.Expect(os.CopyFS(next, os.DirFS(data))).To(gomega.Succeed())
+	} else {
+		gomega.Expect(err).To(gomega.MatchError(os.ErrNotExist))
+	}
+	for name, content := range files {
+		gomega.Expect(os.WriteFile(filepath.Join(next, name), content, 0o600)).To(gomega.Succeed())
+	}
+	gomega.Expect(os.Symlink(filepath.Base(next), data+"_tmp")).To(gomega.Succeed())
+	gomega.Expect(os.Rename(data+"_tmp", data)).To(gomega.Succeed())
+	for name := range files {
+		if err := os.Symlink(filepath.Join("..data", name), filepath.Join(dir, name)); err != nil {
+			gomega.Expect(err).To(gomega.MatchError(os.ErrExist))
+		}
+	}
+	if last != "" {
+		gomega.Expect(os.RemoveAll(filepath.Join(dir, last))).To(gomega.Succeed())
+	}
 }
 
 // Config is a client config with a certificate for user cn in groups,

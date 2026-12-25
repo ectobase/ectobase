@@ -16,6 +16,9 @@ type CA struct{ *cellpki.CA }
 // NewCA returns a new CA named name; it panics on a crypto failure.
 func NewCA(name string) *CA { return &CA{must(cellpki.NewCA(name, fake.CertificateLifetime))} }
 
+// Renewed is ca with a new certificate for the same key.
+func (ca *CA) Renewed() *CA { return &CA{must(ca.CA.Renewed(2 * fake.CertificateLifetime))} }
+
 // ClientCert issues a client certificate for user cn in groups orgs. It
 // issues malformed identities too (tests need them): it never validates.
 func (ca *CA) ClientCert(cn string, orgs ...string) (certPEM, keyPEM []byte) {
