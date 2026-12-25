@@ -1420,8 +1420,8 @@ directly (`--cells-config` of `ectobase-volumeprovider` and
 chart). It then serves the grants and Fences of the Machines that central
 delegated to a cell, over the cell's own API, also while central is away. Its
 backend has to advertise delegation for that, which the charts switch on with
-`enableDelegation` (false by default; leave it so until the provider's
-documentation says that it is supported).
+`enableDelegation` (false by default).
+[Turning on delegation](#turning-on-delegation) has every step, in order.
 
 Each cell is one entry:
 
@@ -1579,6 +1579,166 @@ start on an empty state while central still has one.
 
 To remove a cell, retire and delete its ComputeCell first ([Cells](#cells)),
 then take it out of the providers' values.
+
+### Turning on delegation
+
+**Delegation is off by default, and the security review that is to come before it
+is turned on has not been done yet.** Until then use it in tests only. This section
+lists all it takes; the details are behind the links.
+
+With delegation a cell recovers and drains its Machines by itself, also while
+central is away. Central gives the cell a range of epochs for each such Machine
+([what the cell does with it](#the-cells-processes)). There is no switch in central
+and none in the cell:
+
+- **The provider offers it**, with `--enable-delegation`. That counts for its whole
+  pool or plugin and says nothing about cells.
+- **The MachineClass asks for it**, with `spec.recovery.delegated`.
+- **The provider's `cells`** say which cells it serves directly. Central does not
+  know this list. If a cell is missing in it, central still places a delegated
+  Machine there, and the Machine waits.
+
+So each provider that a delegated Machine uses has to list every cell the Machine
+can be placed in. Until all are listed, keep the Machine out of the others with its
+`spec.cellSelector`.
+
+**In this order:**
+
+1. **Check the providers.** Every interface and every persistent volume of the
+   Machine needs a provider that supports delegation. Ceph and evpn do, the bridge
+   provider does not. With evpn, decide first where the controller keeps its state:
+   by default a cell recovers nothing while central's kube-apiserver is away, and
+   the state cannot be moved later
+   ([One process or several](#a-provider-that-serves-cells-directly)).
+
+2. **Check the cell.** Its ComputeCell needs `hostRanges`, which cannot be added
+   later. Its cell controller manager has to run, as it does the recovery:
+   `RecoveryControllerReady=True` on the ComputeCell. For Ceph, the hosts' volume
+   plugins need their certificates and the provider the cell's CA (`cellCAs` in the
+   chart), or a drained host never gets rid of a volume
+   ([Release statements](#release-statements)).
+
+3. **Issue a client certificate for each provider in each cell.** Whoever holds the
+   cell's CA does this, as the chart issues none: `system:provider:volumepool/<pool>`
+   for each pool and `system:provider:evpn.ectobase.dev` for evpn, both in the group
+   `ectobase:cell-providers`. `hack/cellpki` is for tests: it makes a new CA at every
+   run and does not keep its key, so it cannot add a certificate to a cell that
+   exists. Put each certificate into a Secret in central, as in step 5 of
+   [Adding a cell](#adding-a-cell-that-providers-serve-directly).
+
+4. **Let the provider reach the cell's API**, if `cell.networkPolicy` or the
+   provider's `egressPolicy` is set
+   ([The network](#a-provider-that-serves-cells-directly)).
+
+5. **Set the providers' values** and upgrade their releases:
+
+   ```yaml
+   # the Ceph chart
+   volumeprovider:
+     enableDelegation: true      # for all pools of the release
+   volumePools:
+     - name: ceph-a
+       # ... as before
+       cells:
+         - name: cell-a
+           uid: <the ComputeCell's metadata.uid>
+           hostRanges: [10.1.0.0/24]        # as in the ComputeCell
+           kubeconfigSecret: ceph-a-cell-a
+   ---
+   # the evpn chart
+   controller:
+     enableDelegation: true
+     cells:
+       - name: cell-a
+         uid: <the ComputeCell's metadata.uid>
+         hostRanges: [10.1.0.0/24]
+         kubeconfigSecret: evpn-cell-a
+   ```
+
+6. **Check both sides before you go on.** In central, each provider says what it
+   supports. The list has to contain `delegation`:
+
+   ```sh
+   kubectl get volumepool ceph-a -o jsonpath='{.status.capabilities}'
+   kubectl get networkplugin evpn.ectobase.dev -o jsonpath='{.status.capabilities}'
+   ```
+
+   In each cell, every provider renews a Lease:
+
+   ```sh
+   kubectl --kubeconfig <cell admin> -n ectobase-election get lease \
+     volume-pool.ceph-a network-plugin.evpn.ectobase.dev
+   ```
+
+7. **Make a MachineClass that asks for it.** `spec.migration.modes` must not contain
+   `Live`, since a delegated Machine never migrates live. With the recovery policy
+   `Wait` or `Manual` the cell does not recover the Machine but waits for an operator.
+
+   ```yaml
+   apiVersion: compute.ectobase.dev/v1alpha1
+   kind: MachineClass
+   metadata: {name: small-delegated}
+   spec:
+     resources: {cpu: "1", memory: 1Gi}
+     recovery: {delegated: true}
+   ```
+
+8. **Create a Machine of this class** with at least one persistent volume
+   (`volumeRef`). Without one, nothing would keep two runs of it apart.
+
+**Machines that exist already stay as they are.** The class is asked once, when a
+Machine gets its first epoch. After that neither a change of the class nor a
+recovery changes who recovers the Machine. To change it, delete the Machine and
+create it again with the same Volume, which outlives it. It is a new Machine then
+and may get another MAC and IP address.
+
+**How you see that it works.** A healthy delegated Machine shows:
+
+| Where | What |
+|---|---|
+| Machine | `DelegationReady=True/Delegated`; the message has the range of epochs |
+| Machine | `LocalEpochsAvailable=True` |
+| Machine | `status.executionEpoch`, the epoch that its cell runs, is above `status.epoch` |
+| its MachineInstance in central, `<machine>.e<epoch>` | the role `Assignment`, `status.delegation.phase: Active`, and no `LocalRecovery` |
+
+To see it at work, drain the Machine's host
+(`spec.drain` of the Host, in [the cell](#the-cells-processes)). `status.executionEpoch` goes up by one and `status.epoch` stays.
+
+**What a forgotten step looks like:**
+
+| Forgotten | What you see |
+|---|---|
+| `recovery.delegated` in the class | no `DelegationReady` on the Machine. It runs, and central recovers it |
+| `enableDelegation` of a provider, or a provider that cannot do it | `DelegationReady=False/ProviderDoesNotSupportDelegation`; the message names the pool or plugin. The Machine does not start, and central does not take it over. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
+| a persistent volume | `DelegationReady=False/NoPersistentVolume` |
+| the cell in the provider's `cells`, the Secret, a valid certificate, or the way to the cell's API | `DelegationReady=True`, but the Machine does not start: `HostScheduled=False/NoProvider` ([Provider readiness and placement](#provider-readiness-and-placement)). The provider's Lease in the cell is missing or old, and the provider's log names the cell and the cause |
+| a host's address in the provider's `hostRanges` | the provider refuses the host: `HostScheduled=False/ProviderIneligible` if no other host takes the Machine; the message names the provider and why |
+| the volume plugin's certificate or the cell's CA at the Ceph provider | the Machine runs. A drain gets stuck: `LocalRecovery=False/Releasing` on the MachineInstance |
+| the cell controller manager | `RecoveryControllerReady=False` on the ComputeCell. New delegated Machines do not start there, and none is recovered |
+
+`DelegationReady=False/DelegationPreparing` is normal for a moment. If it stays, the
+message names the grant that its provider has not accepted, and why.
+
+**Turning it off again.** The order matters. A provider whose switch is off refuses
+every call of a cell, and also the end of a delegation. Delegated Machines then run
+on, but nobody recovers them and none can be deleted. They still show
+`DelegationReady=True`. If that has happened, turn the switch on again.
+
+1. Take `recovery.delegated` out of the classes. New Machines are then central's.
+2. Delete the delegated Machines, and create them again if you still need them. There
+   is no other way back: every further epoch of a delegated Machine is delegated too.
+3. Wait until this lists nothing:
+
+   ```sh
+   kubectl get machineinstances -A -o json |
+     jq -r '.items[] | select(.spec.role == "Assignment") | "\(.metadata.namespace)/\(.metadata.name)"'
+   ```
+
+4. Set `enableDelegation: false`, and take the cells out of `cells`.
+
+Do not go back to a provider release that does not know delegation. The Ceph
+provider's guide says what happens to volumes that were ever delegated (*Cells and
+delegation* in its `docs/operations.md`).
 
 ## RBAC
 
