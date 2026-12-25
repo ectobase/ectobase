@@ -29,6 +29,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
 	"github.com/ectobase/ectobase/internal/hostlease"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -69,9 +70,10 @@ type HealthReport struct {
 	// central makes the cell's provider reports (design §4.26).
 	Incarnations []computev1alpha1.CellHost
 	// Serving are the providers whose Lease in the cell is live, by a renewal
-	// that the broker saw. Unobserved are those with a holder whose Lease it has
+	// that the broker saw, and that are well on a host that takes placements
+	// (notWell). Unobserved are those with a holder whose Lease it has
 	// not watched for a whole duration yet: one that central has as serving stays
-	// so until then, or every restart of the broker would hold up placement.
+	// so until then, and so does one that no host seen yet is well with, or every restart of the broker would hold up placement.
 	Serving, Unobserved []computev1alpha1.CellServingProvider
 }
 
@@ -498,6 +500,15 @@ func (r *HealthReporter) observe(ctx context.Context, configured bool) (HealthRe
 	}
 	rep := Report(hosts.Items, byName, records, live, now, configured, observed, ctl)
 	rep.Serving, rep.Unobserved = ServingProviders(controllerLeases.Items, &r.controllers, now, r.started)
+	reports := &runtimev1alpha1.HostProviderStatusList{}
+	if err := r.Cell.List(ctx, reports); err != nil {
+		return HealthReport{}, fmt.Errorf("listing the provider reports: %w", err)
+	}
+	healthy, err := hostscheduler.Offering(ctx, r.Cell, hosts.Items, leases.Items, records, live)
+	if err != nil {
+		return HealthReport{}, err
+	}
+	rep.notWell(healthy, reports.Items, observed)
 	if r.Credential != nil {
 		st := r.Credential()
 		rep.Credential = CredentialCondition(st, now)

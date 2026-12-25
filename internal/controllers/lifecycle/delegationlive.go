@@ -72,7 +72,8 @@ func LeftItsCell(a *runtimev1alpha1.MachineInstance) bool {
 // GaveBack reports whether a's cell gave the Machine back, as it has no room for it: it
 // does not start it any more, and nothing of it runs there.
 func GaveBack(a *runtimev1alpha1.MachineInstance) bool {
-	return a != nil && a.Status.Execution != nil && a.Status.Execution.GivenBack()
+	given, _ := instance.GaveBack(a)
+	return given
 }
 
 // delegatedLiveRefusal is why the delegated Machine m, whose assignment is a, does not

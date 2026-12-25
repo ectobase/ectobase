@@ -39,14 +39,14 @@ func TestWhenACellGivesAMachineBack(t *testing.T) {
 		change func(*runtimev1alpha1.MachineInstance)
 		want   bool
 	}{
-		"no host has room":              {x: unplaced(runtimev1alpha1.ReasonNoFit), want: true},
-		"those that had it rejected it": {x: unplaced(runtimev1alpha1.ReasonRejected), want: true},
+		"no host has room":                       {x: unplaced(runtimev1alpha1.ReasonNoFit), want: true},
+		"those that had it rejected it":          {x: unplaced(runtimev1alpha1.ReasonRejected), want: true},
+		"a provider fails on a host that has it": {x: unplaced(runtimev1alpha1.ReasonProviderIneligible), want: true},
 		"in the last epoch of the range": {x: unplaced(runtimev1alpha1.ReasonNoFit), want: true,
 			change: func(a *runtimev1alpha1.MachineInstance) { a.Spec.Delegation.UpToEpoch = 6 }},
-		"a plugin or a provider fails its check": {x: unplaced(runtimev1alpha1.ReasonProviderIneligible)},
-		"it waits for its grants":                {x: unplaced(runtimev1alpha1.ReasonWaitingForGrants)},
-		"it was said of an earlier generation":   {x: unplaced(runtimev1alpha1.ReasonNoFit, func(x *runtimev1alpha1.MachineInstance) { x.Generation = 2 })},
-		"it has a host by now":                   {x: unplaced(runtimev1alpha1.ReasonNoFit, bound)},
+		"it waits for its grants":              {x: unplaced(runtimev1alpha1.ReasonWaitingForGrants)},
+		"it was said of an earlier generation": {x: unplaced(runtimev1alpha1.ReasonNoFit, func(x *runtimev1alpha1.MachineInstance) { x.Generation = 2 })},
+		"it has a host by now":                 {x: unplaced(runtimev1alpha1.ReasonNoFit, bound)},
 		"the delegation is not Active": {x: unplaced(runtimev1alpha1.ReasonNoFit),
 			change: func(a *runtimev1alpha1.MachineInstance) {
 				a.Status.Delegation.Phase = runtimev1alpha1.DelegationPhasePreparing

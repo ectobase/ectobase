@@ -22,17 +22,16 @@ const (
 	ConditionHostScheduled = "HostScheduled"
 	// ReasonHostScheduled: the instance is bound to a host.
 	ReasonHostScheduled = "HostScheduled"
-	// ReasonNoFit: no host of the instance's cell takes it, and none would once all that
-	// fails at the moment is well (ReasonProviderIneligible). Its cell gives a delegated
-	// Machine back to central then, and for ReasonRejected.
+	// ReasonNoFit: no live host of the instance's cell has room for its class.
+	// For this, ReasonRejected and ReasonProviderIneligible its cell gives a delegated
+	// Machine back to central, which places it anew.
 	// On Ready, the computelet's: its host cannot fit the machine, and it released
 	// everything it acquired for it; the host scheduler binds it elsewhere.
 	ReasonNoFit = "NoFit"
 	// ReasonRejected (HostScheduled False): no live host of the cell takes
 	// the instance, and hosts of it rejected it for want of room
 	// (runtime.ectobase.dev/rejected-hosts), which never take it at this
-	// epoch: its Machine waits for capacity or the operator's recover. An execution
-	// says ReasonProviderIneligible first.
+	// epoch: its Machine waits for capacity or the operator's recover.
 	ReasonRejected = "Rejected"
 
 	// ConditionReady reports, on an instance, whether its machine has reached
@@ -242,10 +241,9 @@ const (
 	ReasonAmbiguousDriver = "AmbiguousDriver"
 
 	// ReasonProviderIneligible (HostScheduled False): no host takes the
-	// instance, but one would once what fails on it at the moment is well: a
-	// provider or plugin the instance needs, its Lease, or its record. The cell has
-	// room, so the instance waits. The message names each such host and what fails.
-	// ReasonRejected goes before it, but not of an execution.
+	// instance, and a host that otherwise fits it is refused for a provider
+	// the instance needs, by the provider's readiness report. The message
+	// names the provider. ReasonRejected goes before it.
 	ReasonProviderIneligible = "ProviderIneligible"
 
 	// ReasonWaitingForAuthorization (Ready False, on an instance): its

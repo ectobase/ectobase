@@ -39,6 +39,7 @@ import (
 	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/cellconfig"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/hostlease"
 	"github.com/ectobase/ectobase/internal/liveness"
 	"github.com/ectobase/ectobase/internal/progress"
 )
@@ -100,6 +101,10 @@ type Reconciler struct {
 // placeAttempts bounds the hosts one reconcile tries in turn: a host whose
 // record refused the reservation is left out for the pass.
 const placeAttempts = 8
+
+// settleWait is how soon an execution is looked at again that found no place while a
+// record is about to change (see unsettled).
+const settleWait = time.Second
 
 // classifyWait is how soon an instance is looked at again while the
 // allocation sweep has not classified the cell yet.
@@ -196,7 +201,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		ready, _ := ProviderFit(inst.Spec.CellRef.UID, fit, nets, vols, reports)
+		ready, providerMisfits := ProviderFit(inst.Spec.CellRef.UID, fit, nets, vols, reports)
 		name, ok := Place(ready, inst, siblings)
 		// The place that a move holds for it comes before any other. A
 		// reservation of an earlier pass is bound against, not
@@ -207,26 +212,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		if !ok {
+			if wait, err := r.unsettled(ctx, inst, hosts, records, excluded.Len() > 0); err != nil || wait > 0 {
+				return ctrl.Result{RequeueAfter: wait}, err
+			}
 			// Host and record changes, a Lease going live, instance
 			// deletions in the cell and configuration changes re-enqueue its
 			// bindable unbound instances.
 			reason := runtimev1alpha1.ReasonNoFit
 			unfit = append(unfit, misfits...)
-			waits, err := r.impeded(ctx, inst, demand{nets: nets, vols: vols, reports: reports, own: []types.UID{inst.UID, held}})
-			if err != nil {
-				return ctrl.Result{}, err
+			if _, fits := Place(fit, inst, siblings); fits {
+				// A host takes it but for the readiness of a provider: only
+				// those hosts' reasons are told, and each names its provider.
+				reason, unfit = runtimev1alpha1.ReasonProviderIneligible, providerMisfits
 			}
-			rejected := RejectedHosts(inst).Len() > 0
-			if len(waits) > 0 {
-				// The cell has room, but not at the moment: only those hosts'
-				// reasons are told.
-				reason, unfit = runtimev1alpha1.ReasonProviderIneligible, waits
-			}
-			if rejected && (len(waits) == 0 || inst.Spec.AssignmentRef == nil) {
+			if RejectedHosts(inst).Len() > 0 {
 				// Hosts that rejected it never take it at this epoch: the
 				// operator is told (see UnplacedMessage), and central shows it.
-				// Of an execution NoFit and Rejected say that its cell has no
-				// room, and it gives the Machine back.
 				reason = runtimev1alpha1.ReasonRejected
 			}
 			msg := UnplacedMessage(inst, cell, unfit)
@@ -238,11 +239,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					msg += "; " + hint
 				}
 			}
-			res := ctrl.Result{}
-			if slices.ContainsFunc(waits, func(m HostMisfit) bool { return m.Reason == changed }) {
-				res.RequeueAfter = time.Second
-			}
-			return res, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
+			return ctrl.Result{}, r.setHostScheduled(ctx, inst, metav1.ConditionFalse, reason, msg)
 		}
 		placed, err := r.place(ctx, inst, name, nets, held)
 		if refused, ok := errors.AsType[*placementRefusal](err); ok {
@@ -728,12 +725,9 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 	return nets, vols, nil
 }
 
-// candidates returns the cell's hosts in service (inServiceHosts: a Lease seen
-// renewed; one that is not Ready is marked, for ProviderFit to refuse) that have
-// nothing to let go of first (lettingGo) and that their allocation records, as the cache shows them, give room
-// (FromRecords), with each record's capacity and usage; the records by host
-// name; and why the others were left out. The cache only proposes: each
-// placement reads its host's record and Host again (place).
+// candidates returns what Offering does, with the hosts that are not Ready, so marked, for
+// ProviderFit to refuse; the records by host name; and why the others were left out. The
+// cache only proposes: each placement reads its host's record and Host again (place).
 func (r *Reconciler) candidates(ctx context.Context, own ...types.UID) ([]HostInfo, map[string]*runtimev1alpha1.HostAllocation, []HostMisfit, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.List(ctx, hosts); err != nil {
@@ -756,12 +750,85 @@ func (r *Reconciler) candidates(ctx context.Context, own ...types.UID) ([]HostIn
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	live := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-	inService, busy, err := withoutLettingGo(ctx, r.Client, inServiceHosts(hosts.Items, leases.Items, nil, live), hosts.Items)
+	infos, misfits, err := offering(ctx, r.Client, hosts.Items, leases.Items, records, live, own...)
+	return infos, records, misfits, err
+}
+
+// Offering are the cell's healthy hosts, which alone take a placement: in service and Ready
+// (LiveHosts), with nothing to let go of first (lettingGo), and with an allocation record
+// that takes one (FromRecords), whose capacity and usage each has. The host scheduler
+// places on them, and the broker reports their room to central. What only some placements
+// need, a plugin or a provider, is not looked at here.
+func Offering(ctx context.Context, c client.Reader, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation, renewed func(*coordinationv1.Lease) bool) ([]HostInfo, error) {
+	infos, _, err := offering(ctx, c, hosts, leases, records, renewed)
+	return slices.DeleteFunc(infos, func(h HostInfo) bool { return h.NotReady }), err
+}
+
+func offering(ctx context.Context, c client.Reader, hosts []runtimev1alpha1.Host, leases []coordinationv1.Lease, records map[string]*runtimev1alpha1.HostAllocation, renewed func(*coordinationv1.Lease) bool, own ...types.UID) ([]HostInfo, []HostMisfit, error) {
+	inService, busy, err := withoutLettingGo(ctx, c, inServiceHosts(hosts, leases, nil, renewed), hosts)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	roomy, misfits := FromRecords(inService, records, own...)
-	return roomy, records, append(misfits, busy...), nil
+	return roomy, append(misfits, busy...), nil
+}
+
+// unsettled is how long to wait before saying that no host takes the execution inst, 0 for
+// not at all. Its cell gives the Machine back to central on that word, so it is not said
+// while what the scheduler knows is not settled:
+//   - a host's record or Host refused the place although the cache showed room (refused);
+//   - one of hosts still has the room of an earlier run of the Machine that is gone;
+//   - a host's Lease was found, but not seen renewed yet, as after a start: whether that
+//     host is alive shows within the Lease's duration.
+//
+// Any other instance waits in its cell whatever is said.
+func (r *Reconciler) unsettled(ctx context.Context, inst *runtimev1alpha1.MachineInstance, hosts []HostInfo, records map[string]*runtimev1alpha1.HostAllocation, refused bool) (time.Duration, error) {
+	if inst.Spec.AssignmentRef == nil {
+		return 0, nil
+	}
+	if refused {
+		return settleWait, nil
+	}
+	for _, h := range hosts {
+		for _, e := range records[h.Name].Spec.Entries {
+			if e.MachineUID != inst.Spec.MachineRef.UID || e.InstanceUID == inst.UID {
+				continue
+			}
+			of := &runtimev1alpha1.MachineInstance{}
+			err := r.reader().Get(ctx, client.ObjectKey{Namespace: e.Instance.Namespace, Name: e.Instance.Name}, of)
+			if client.IgnoreNotFound(err) != nil {
+				return 0, fmt.Errorf("reading an earlier run of the machine: %w", err)
+			}
+			if err != nil || of.UID != e.InstanceUID {
+				return settleWait, nil
+			}
+		}
+	}
+	all, leases := &runtimev1alpha1.HostList{}, &coordinationv1.LeaseList{}
+	if err := r.List(ctx, all); err != nil {
+		return 0, fmt.Errorf("listing hosts: %w", err)
+	}
+	if err := r.List(ctx, leases, client.InNamespace(r.LeaseNamespace)); err != nil {
+		return 0, fmt.Errorf("listing host leases: %w", err)
+	}
+	var wait time.Duration
+	now := r.now()
+	for i := range all.Items {
+		h := &all.Items[i]
+		at := slices.IndexFunc(leases.Items, func(l coordinationv1.Lease) bool { return l.Name == h.Name })
+		if at < 0 || hosteligibility.Lost(h) || h.Spec.Drain {
+			continue
+		}
+		lease := hostlease.Of(h.UID, &leases.Items[at])
+		if lease == nil || r.leases.Renewed(lease, now) {
+			continue
+		}
+		// A renewal brings the instance back at once; that there is none makes no event.
+		if expiry, ok := r.leases.Expiry(lease, now); ok && expiry.After(now) {
+			wait = max(wait, expiry.Sub(now))
+		}
+	}
+	return wait, nil
 }
 
 // PluginUsageOf is, per host, the NIC slots its record holds per plugin:

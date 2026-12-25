@@ -192,7 +192,7 @@ func told(x *runtimev1alpha1.MachineInstance, attempt string) bool {
 func (r *Reconciler) gone(ctx context.Context, s *state) (outcome, error) {
 	if s.gaveBack() {
 		return r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing,
-			"no host of the cell has room for the Machine: the cell gave it back with epoch %d, and central looks for a place", s.record().Epoch))
+			"no healthy host of the cell has room for the Machine: the cell gave it back with epoch %d, and central looks for a place", s.record().Epoch))
 	}
 	return r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing, "the Machine left the cell with epoch %d (%s)", s.record().Epoch, s.record().Handover.Message))
 }

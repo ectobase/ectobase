@@ -300,7 +300,8 @@ type MachineStatus struct {
 	// Fence.
 	Release *MachineRelease
 	// LastRecovery is the Machine's last recovery, by which the next one backs
-	// off. A migration is none.
+	// off. A migration is none. That every cell gave a delegated Machine back, as no host
+	// takes it, counts as one.
 	LastRecovery *MachineRecoveryRecord
 	// Reschedule is what the lifecycle controller recorded of the reschedule
 	// annotation; nil until the Machine first had one.

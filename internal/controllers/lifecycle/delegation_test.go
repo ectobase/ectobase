@@ -854,7 +854,7 @@ var _ = Describe("a delegated Machine", func() {
 			for _, round := range []struct {
 				cell  *computev1alpha1.ComputeCell
 				avoid []string
-			}{{a, []string{a.Name}}, {b, []string{a.Name, b.Name}}, {a, []string{b.Name, a.Name}}} {
+			}{{a, []string{a.Name}}, {b, []string{a.Name, b.Name}}, {a, []string{a.Name}}} { // the third time, a new round begins
 				placeAt(epoch, round.cell)
 				gaveBack(fmt.Sprintf("web.e%d", epoch), epoch+1)
 				next := active(epoch + w + 1)
@@ -863,6 +863,34 @@ var _ = Describe("a delegated Machine", func() {
 				epoch += w + 1
 			}
 			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(Equal(epoch)) }).Should(Succeed())
+
+			By("no cell taking it for the second time: central backs off before the next round, and only there")
+			back := func(cc *computev1alpha1.ComputeCell) {
+				GinkgoHelper()
+				placeAt(epoch, cc)
+				gaveBack(fmt.Sprintf("web.e%d", epoch), epoch+1)
+			}
+			last := func() *computev1alpha1.MachineRecoveryRecord {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+				Expect(m.Status.LastRecovery).NotTo(BeNil())
+				return m.Status.LastRecovery.DeepCopy()
+			}
+			round := last()
+			back(b)
+			epoch += w + 1
+			Expect(active(epoch).Spec.AvoidCells).To(Equal([]string{a.Name, b.Name}))
+			Expect(last()).To(Equal(round), "a cell that was not asked since is asked at once")
+			back(a)
+			Eventually(func(g Gomega) {
+				c := recoveryOf(g, m)
+				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonBackingOff))
+				g.Expect(c.Message).To(ContainSubstring(string(runtimev1alpha1.ExecutionNoRoom)))
+				g.Expect(epochOf(g, m)).To(Equal(epoch))
+			}).Should(Succeed())
+			epoch += w + 1
+			Expect(active(epoch).Spec.AvoidCells).To(Equal([]string{a.Name}))
+			Expect(last().AdvancedAt.Sub(round.AdvancedAt.Time)).To(BeNumerically(">=", advanceBackoff))
 		})
 
 		It("goes to the place that a planned move holds for it, and nothing is stopped before", func() {

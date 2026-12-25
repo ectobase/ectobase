@@ -539,15 +539,17 @@ central (`compute.ectobase.dev/recover=<epoch>`).
 
 ### A delegated Machine that has no place
 
-A delegated Machine that does not run, in a cell without room, does not wait there: the
-cell gives it back at once, and central places it in another one
+A delegated Machine that does not run, in a cell where no healthy host has room, does not
+wait there: the cell gives it back at once, and central places it in another one
 ([deployment.md](deployment.md)). If it stays `Pending`, no cell has room.
 `HostScheduled=False/Unschedulable` says what ruled each cell out. Make room in any of
 them, or let the Machine's selector allow more cells. It then starts by itself.
 
-If its epoch rises again and again while it is `Pending`, central counts room in cells
-that cannot take it, for example because no host there has a plugin for its volume. The
-`HostScheduled` of its execution in such a cell says what is missing.
+If it says `Recovery=False/BackingOff` with `NoRoom` while it is `Pending`, central counts
+room in cells that do not take it, for example because the plugin of its volume fails or
+is missing on the hosts there. Look at `VolumePluginsReady` of the cells' `Host`s. Once
+that is well, the VM starts when the wait ends, at most 5 minutes later. To have it at
+once, order the recovery of its epoch (`compute.ectobase.dev/recover=<epoch>`).
 
 ### A delegated Machine that waits in its cell
 

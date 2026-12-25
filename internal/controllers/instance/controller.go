@@ -396,6 +396,15 @@ func (r *Reconciler) expand(ctx context.Context, m *computev1alpha1.Machine, epo
 	return volumes, nil, nil
 }
 
+// GaveBack reports whether a's cell gave the Machine back, as no host there takes it: the
+// cell does not start it any more, and nothing of it runs there. again: every cell in which
+// central sees room has done so since the last time that this was so, a's for the second
+// time, as central found no other for it. A new round of all of them begins then.
+func GaveBack(a *runtimev1alpha1.MachineInstance) (given, again bool) {
+	given = a != nil && a.Spec.CellRef != nil && a.Status.Execution != nil && a.Status.Execution.GivenBack()
+	return given, given && slices.Contains(a.Spec.AvoidCells, a.Spec.CellRef.Name)
+}
+
 // activeOptions are the options of m's Active instance at epoch: what its
 // first expansion decided (the cell to prefer, the hint host, a former live
 // target's migration group) is kept; at its first expansion the cell is the
@@ -429,9 +438,12 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 		return opts, err
 	}
 	opts.PreviousCell = prev.Spec.CellRef
-	if e := prev.Status.Execution; e != nil && e.GivenBack() && prev.Spec.CellRef != nil {
+	if given, again := GaveBack(prev); given {
 		// It had no room: it comes last, after those that had none before it.
-		opts.AvoidCells = append(slices.DeleteFunc(slices.Clone(prev.Spec.AvoidCells), func(c string) bool { return c == prev.Spec.CellRef.Name }), prev.Spec.CellRef.Name)
+		if !again {
+			opts.AvoidCells = slices.Clone(prev.Spec.AvoidCells)
+		}
+		opts.AvoidCells = append(opts.AvoidCells, prev.Spec.CellRef.Name)
 	}
 	if c := meta.FindStatusCondition(prev.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested); c != nil &&
 		c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonMemoryDropped {

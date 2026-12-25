@@ -357,7 +357,7 @@ var cellFullCentralAway = withLoss("cell-full-central-away",
 	}, TwoCells, TwoHosts, Delegation)
 
 var noCellHasRoom = withLoss("no-cell-has-room",
-	"A host is lost, and neither its cell nor any other one has room for its VM. The cell gives the VM back, and it waits in central, which says why and hands it to nobody. Then another cell has room, and it starts there.",
+	"A host is lost, and neither its cell nor any other one has room for its VM. The cell gives the VM back, and it waits in central, which says why and hands it to nobody. Once another cell has room, it starts there at once: central's back-off is only for room that no host confirms.",
 	func(ctx context.Context, w *world) error {
 		l, err := w.lostInFullCell(ctx, true)
 		if err != nil {
@@ -367,16 +367,7 @@ var noCellHasRoom = withLoss("no-cell-has-room",
 			return err
 		}
 		next := copyName(l.m.Name, l.was.DelegatedUpToEpoch+1)
-		waits := func() error {
-			i := &runtimev1alpha1.MachineInstance{}
-			if err := w.central.Get(ctx, w.key(next), i); err != nil {
-				return err
-			}
-			if i.Spec.CellRef != nil || !meta.IsStatusConditionFalse(i.Status.Conditions, runtimev1alpha1.ConditionScheduled) {
-				return errors.New(line(i))
-			}
-			return nil
-		}
+		waits := func() error { return w.waitsForACell(ctx, next) }
 		look := w.inCentral("get machineinstances -o yaml")
 		if err := w.await(ctx, "no cell has room for "+next+", and it says so", waits, look); err != nil {
 			return err
@@ -466,12 +457,12 @@ var manyInFullCell = withLoss("cell-full-many-lost",
 	}, TwoCells, TwoHosts, Delegation)
 
 var cellFullPluginsOut = scenario("cell-full-plugins-out",
-	"The only host with room in a cell cannot take a new VM at the moment: its volume plugin fails its check, then its network plugin, then the network's provider does not answer. That is no lack of room. The cell keeps each VM, although another cell has room, and starts it once all is well.",
+	"A cell's only host with room is not healthy for a new VM, as the volume plugin fails its check there, then the network plugin, then the volume plugin of every host. Such a host does not count: the cell gives each VM back at once, and it starts in another cell. Then the network plugin fails on every host of all cells: the VM waits in central, goes to no cell, and starts as soon as one host is well.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
 		}
-		here := w.cells[0]
+		here, there := w.cells[0], w.cells[1]
 		half, err := w.more(ctx, here, false)
 		if err != nil {
 			return err
@@ -483,73 +474,251 @@ var cellFullPluginsOut = scenario("cell-full-plugins-out",
 		if err != nil {
 			return err
 		}
-		network := &networkingv1alpha1.NetworkAttachmentClass{}
-		if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, network); err != nil {
+		free, err := w.freeHost(ctx, here)
+		if err != nil {
 			return err
 		}
-		provider := w.env.Provider(network.Spec.Plugin)
+		vm := func(name string, cells ...*cell) (*computev1alpha1.Machine, error) {
+			if err := w.volume(ctx, name); err != nil {
+				return nil, err
+			}
+			m := w.machine(name, cells, withVolume(name), ofClass(class))
+			return m, w.central.Create(ctx, m)
+		}
 		for _, fault := range []struct {
-			name, says string
-			begin, end func(*sim.Host) error
+			vm     string
+			plugin sim.Plugin
+			hosts  []*sim.Host
 		}{
-			{"volume", "fails its check", func(h *sim.Host) error { return h.FailsCheck(ctx, sim.VolumePlugin, true) }, func(h *sim.Host) error { return h.FailsCheck(ctx, sim.VolumePlugin, false) }},
-			{"network", "fails its check", func(h *sim.Host) error { return h.FailsCheck(ctx, sim.NetworkPlugin, true) }, func(h *sim.Host) error { return h.FailsCheck(ctx, sim.NetworkPlugin, false) }},
+			{"no-volume-plugin", sim.VolumePlugin, []*sim.Host{free}},
+			{"no-network-plugin", sim.NetworkPlugin, []*sim.Host{free}},
+			{"no-plugin-everywhere", sim.VolumePlugin, here.Hosts()},
 		} {
-			free, err := w.freeHost(ctx, here)
+			if err := w.failsCheck(ctx, here, fault.plugin, true, fault.hosts...); err != nil {
+				return err
+			}
+			m, err := vm(fault.vm, here)
 			if err != nil {
 				return err
 			}
-			name := "no-" + fault.name + "-plugin"
-			if err := w.volume(ctx, name); err != nil {
-				return err
-			}
-			w.atTheEnd(func(context.Context) error { return fault.end(free) })
-			if err := fault.begin(free); err != nil {
-				return err
-			}
-			if err := w.pluginReady(ctx, here, free, fault.name, false); err != nil {
-				return err
-			}
-			m := w.machine(name, []*cell{here}, withVolume(name), ofClass(class))
-			if err := w.central.Create(ctx, m); err != nil {
-				return err
-			}
-			if err := w.waitsInItsCell(ctx, here, m, fault.says); err != nil {
-				return err
-			}
-			if fault.name == "network" {
-				// Now the plugin is well, but nobody answers for the network.
-				w.atTheEnd(provider.Start)
-				if err := provider.Stop(ctx); err != nil {
+			if err := w.await(ctx, here.Name()+" gives the Machine "+m.Name+" back", func() error {
+				if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
 					return err
 				}
-				if err := w.missing(ctx, network.Spec.Plugin); err != nil {
-					return err
+				if m.Status.Epoch <= 1 {
+					return errors.New(machineLine(m))
 				}
-				if err := fault.end(free); err != nil {
-					return err
-				}
-				if err := w.pluginReady(ctx, here, free, fault.name, true); err != nil {
-					return err
-				}
-				if err := w.waitsInItsCell(ctx, here, m, "provider"); err != nil {
-					return err
-				}
-				if err := provider.Start(ctx); err != nil {
-					return err
-				}
-			} else if err := fault.end(free); err != nil {
+				return nil
+			}, w.in(here, "get machineinstances -o yaml")); err != nil {
 				return err
 			}
-			if err := w.startsIn(ctx, m, here, 1); err != nil {
-				return fmt.Errorf("the host %s can take %s again:\n%w", free.Name(), m.Name, err)
+			if err := w.allow(ctx, m, w.cells...); err != nil {
+				return err
+			}
+			if err := w.runsIn(ctx, m, there); err != nil {
+				return fmt.Errorf("no healthy host of %s has room for %s:\n%w", here.Name(), m.Name, err)
+			}
+			if err := w.neverRanIn(ctx, m, here); err != nil {
+				return err
+			}
+			if err := w.failsCheck(ctx, here, fault.plugin, false, fault.hosts...); err != nil {
+				return err
 			}
 			if err := w.remove(ctx, m); err != nil {
 				return err
 			}
 		}
+
+		network := &networkingv1alpha1.NetworkAttachmentClass{}
+		if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, network); err != nil {
+			return err
+		}
+		for _, c := range w.cells {
+			if err := w.failsCheck(ctx, c, sim.NetworkPlugin, true, c.Hosts()...); err != nil {
+				return err
+			}
+			if err := w.await(ctx, c.Name()+" does not report the network plugin to central", func() error {
+				cc := &computev1alpha1.ComputeCell{}
+				if err := w.central.Get(ctx, client.ObjectKey{Name: c.Name()}, cc); err != nil {
+					return err
+				}
+				for _, p := range cc.Status.NetworkProfiles {
+					if slices.ContainsFunc(p.Plugins, func(p computev1alpha1.CellNetworkPlugin) bool { return p.Name == network.Spec.Plugin }) {
+						return fmt.Errorf("it reports %s", network.Spec.Plugin)
+					}
+				}
+				return nil
+			}, w.inCentral("get computecell "+c.Name()+" -o yaml")); err != nil {
+				return err
+			}
+		}
+		m, err := vm("nowhere", w.cells...)
+		if err != nil {
+			return err
+		}
+		waits := func() error { return w.waitsForACell(ctx, copyName(m.Name, 1)) }
+		look := w.inCentral("get machineinstances -o yaml")
+		if err := w.await(ctx, m.Name+" waits in central, as no host of any cell is well", waits, look); err != nil {
+			return err
+		}
+		if err := w.stays(ctx, 20*time.Second, m.Name+" goes to no cell", waits, look); err != nil {
+			return err
+		}
+		if err := w.failsCheck(ctx, here, sim.NetworkPlugin, false, free); err != nil {
+			return err
+		}
+		if err := w.startsIn(ctx, m, here, 1); err != nil {
+			return fmt.Errorf("the host %s is well again:\n%w", free.Name(), err)
+		}
 		return w.fencedNothing(ctx)
 	}, TwoCells, TwoHosts, Delegation)
+
+// providerOutBriefly counts what a short outage costs: a VM that is about to start may go to
+// another cell for it, and nothing that runs is touched.
+var providerOutBriefly = scenario("provider-out-briefly",
+	"The network's provider stops while new VMs are about to start, more of them are created while it is away, and then it is back. The VMs that ran go on as if nothing had happened, and the new ones start, some of them after a change of their cell.",
+	func(ctx context.Context, w *world) error {
+		if err := w.offlineOnly(ctx); err != nil {
+			return err
+		}
+		class, err := w.delegated(ctx, "vm", corev1.ResourceList{corev1.ResourceCPU: *quantity(1), corev1.ResourceMemory: *quantity(512 << 20)})
+		if err != nil {
+			return err
+		}
+		network := &networkingv1alpha1.NetworkAttachmentClass{}
+		if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, network); err != nil {
+			return err
+		}
+		vm := func(name string, cells ...*cell) (*computev1alpha1.Machine, error) {
+			return w.machine(name, cells, withVolume(name), ofClass(class)), w.volume(ctx, name)
+		}
+		var ran []*computev1alpha1.Machine
+		for i, c := range w.cells {
+			m, err := vm(fmt.Sprintf("runs-%d", i), c)
+			if err != nil {
+				return err
+			}
+			if err := w.create(ctx, m); err != nil {
+				return err
+			}
+			ran = append(ran, m)
+		}
+
+		provider := w.env.Provider(network.Spec.Plugin)
+		w.atTheEnd(provider.Start)
+		var started []*computev1alpha1.Machine
+		start := func(what string, n int) error {
+			for i := range n {
+				m, err := vm(fmt.Sprintf("%s-%d", what, i), w.cells...)
+				if err != nil {
+					return err
+				}
+				if err := w.central.Create(ctx, m); err != nil {
+					return err
+				}
+				started = append(started, m)
+			}
+			return nil
+		}
+		if err := start("before", 3); err != nil {
+			return err
+		}
+		if err := provider.Stop(ctx); err != nil {
+			return err
+		}
+		if err := w.missing(ctx, network.Spec.Plugin); err != nil {
+			return err
+		}
+		if err := start("during", 2); err != nil {
+			return err
+		}
+		if err := w.stays(ctx, 10*time.Second, "what ran runs on", func() error {
+			for _, m := range ran {
+				c, h, err := w.cellOf(ctx, m)
+				if err != nil {
+					return err
+				}
+				if err := w.untouched(ctx, c, h, m); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := provider.Start(ctx); err != nil {
+			return err
+		}
+		back := 0
+		for _, m := range started {
+			if err := w.runsIn(ctx, m, w.cells...); err != nil {
+				return err
+			}
+			back += int((m.Status.Epoch - 1) / (runtimev1alpha1.DelegatedEpochs + 1))
+		}
+		note(ctx, "the cells gave %d of %d new VMs back", back, len(started))
+		for _, m := range ran {
+			c, h, err := w.cellOf(ctx, m)
+			if err != nil {
+				return err
+			}
+			if err := w.untouched(ctx, c, h, m); err != nil {
+				return err
+			}
+		}
+		return w.fencedNothing(ctx)
+	}, TwoCells, TwoHosts, Delegation)
+
+// runsIn waits until m runs in one of cells, at whatever epoch.
+func (w *world) runsIn(ctx context.Context, m *computev1alpha1.Machine, cells ...*cell) error {
+	return w.await(ctx, fmt.Sprintf("the Machine %s runs in one of %d cells", m.Name, len(cells)), func() error {
+		if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
+			return err
+		}
+		if m.Status.State != computev1alpha1.MachineStateRunning || m.Status.Host == "" {
+			return errors.New(machineLine(m))
+		}
+		in, _, err := w.cellOf(ctx, m)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(cells, func(c *cell) bool { return c.Name() == in.Name() }) {
+			return errors.New(machineLine(m))
+		}
+		return nil
+	}, w.inCentral("get machine "+m.Name+" -o yaml"), w.inCentral("get machineinstances -o yaml"))
+}
+
+// waitsForACell checks that the instance name waits in central for a cell.
+func (w *world) waitsForACell(ctx context.Context, name string) error {
+	i := &runtimev1alpha1.MachineInstance{}
+	if err := w.central.Get(ctx, w.key(name), i); err != nil {
+		return err
+	}
+	if i.Spec.CellRef != nil || !meta.IsStatusConditionFalse(i.Status.Conditions, runtimev1alpha1.ConditionScheduled) {
+		return errors.New(line(i))
+	}
+	return nil
+}
+
+// failsCheck has plugin fail its check on hosts of c, or pass it again, and waits until they
+// say so.
+func (w *world) failsCheck(ctx context.Context, c *cell, plugin sim.Plugin, fails bool, hosts ...*sim.Host) error {
+	for _, h := range hosts {
+		if fails {
+			w.atTheEnd(func(ctx context.Context) error { return h.FailsCheck(ctx, plugin, false) })
+		}
+		if err := h.FailsCheck(ctx, plugin, fails); err != nil {
+			return err
+		}
+	}
+	for _, h := range hosts {
+		if err := w.pluginReady(ctx, c, h, plugin, !fails); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // freeHost is the host of c that has nothing.
 func (w *world) freeHost(ctx context.Context, c *cell) (free *sim.Host, err error) {
@@ -568,16 +737,15 @@ func (w *world) freeHost(ctx context.Context, c *cell) (free *sim.Host, err erro
 	return free, err
 }
 
-// pluginReady waits until h says of its plugin, "volume" or "network", whether that passes
-// its check.
-func (w *world) pluginReady(ctx context.Context, c *cell, h *sim.Host, plugin string, ready bool) error {
+// pluginReady waits until h says of its plugin whether that passes its check.
+func (w *world) pluginReady(ctx context.Context, c *cell, h *sim.Host, plugin sim.Plugin, ready bool) error {
 	return w.await(ctx, fmt.Sprintf("the host %s says of its %s plugins that they are ready: %t", h.Name(), plugin, ready), func() error {
 		host := &runtimev1alpha1.Host{}
 		if err := c.api.Get(ctx, client.ObjectKey{Name: h.Name()}, host); err != nil {
 			return err
 		}
 		t := runtimev1alpha1.ConditionNetworkPluginsReady
-		if plugin == "volume" {
+		if plugin == sim.VolumePlugin {
 			t = runtimev1alpha1.ConditionVolumePluginsReady
 		}
 		if meta.IsStatusConditionTrue(host.Status.Conditions, t) != ready {
@@ -585,34 +753,6 @@ func (w *world) pluginReady(ctx context.Context, c *cell, h *sim.Host, plugin st
 		}
 		return nil
 	}, w.in(c, "get host "+h.Name()+" -o yaml"))
-}
-
-// waitsInItsCell waits until the first execution of m has no host in c for what is out at
-// the moment, lets m go to every cell, and checks that c does not give it back.
-func (w *world) waitsInItsCell(ctx context.Context, c *cell, m *computev1alpha1.Machine, says string) error {
-	look := w.in(c, "get machineinstances -o yaml")
-	waits := func() error {
-		m.Status.Epoch = 1
-		x, err := w.execution(ctx, c, m)
-		if err != nil {
-			return err
-		}
-		k := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-		if k == nil || k.Reason != runtimev1alpha1.ReasonProviderIneligible || !strings.Contains(k.Message, says) {
-			return errors.New(line(x))
-		}
-		return nil
-	}
-	if err := w.await(ctx, "the execution of "+m.Name+" waits in "+c.Name()+", as something there "+says, waits, look); err != nil {
-		return err
-	}
-	if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
-		return err
-	}
-	if err := w.allow(ctx, m, w.cells...); err != nil {
-		return err
-	}
-	return w.stays(ctx, 20*time.Second, c.Name()+" keeps the Machine "+m.Name, waits, look)
 }
 
 // stays checks for the time d that a condition which holds goes on to hold.
@@ -630,11 +770,12 @@ func (w *world) stays(ctx context.Context, d time.Duration, expected string, che
 	return nil
 }
 
-// mostHandovers is how often within the two minutes of no-cell-fits the VM may change hands.
-const mostHandovers = 6
+// mostHandovers is how often the VM of no-cell-fits may change hands in its second minute.
+// The first two rounds of all cells go at once, and then central backs off between them.
+const mostHandovers = 4
 
 var noCellFits = scenario("no-cell-fits",
-	"Every cell has room for a VM, but no host has the volume plugin that its disk needs, which central does not know. Each cell gives the VM back. It changes hands only a few times a minute, and starts once a host has the plugin.",
+	"Every cell has room for a VM, but no host has the volume plugin that its disk needs, which central does not know. Each cell gives the VM back. Once every cell has done so, central waits before it asks them again, longer each time. The VM starts once a host has the plugin.",
 	func(ctx context.Context, w *world) error {
 		if err := w.offlineOnly(ctx); err != nil {
 			return err
@@ -672,16 +813,20 @@ var noCellFits = scenario("no-cell-fits",
 		if err := w.central.Create(ctx, m); err != nil {
 			return err
 		}
-		had := map[int64]string{} // the cell of each assignment
+		type handover struct {
+			to string
+			at time.Duration
+		}
+		had := map[int64]handover{} // by the epoch of the assignment
 		const long = 2 * time.Minute
-		for end := time.Now().Add(long); time.Now().Before(end); {
+		for begin := time.Now(); time.Since(begin) < long; {
 			all := &runtimev1alpha1.MachineInstanceList{}
 			if err := w.central.List(ctx, all, client.InNamespace(w.ns)); err != nil {
 				return err
 			}
 			for _, a := range all.Items {
-				if a.Spec.CellRef != nil {
-					had[a.Spec.Epoch] = a.Spec.CellRef.Name
+				if _, ok := had[a.Spec.Epoch]; !ok && a.Spec.CellRef != nil {
+					had[a.Spec.Epoch] = handover{a.Spec.CellRef.Name, time.Since(begin).Round(time.Second)}
 				}
 			}
 			select {
@@ -691,15 +836,20 @@ var noCellFits = scenario("no-cell-fits",
 			}
 		}
 		var order []string
+		tried, late := map[string]bool{}, 0
 		for _, epoch := range slices.Sorted(maps.Keys(had)) {
-			order = append(order, had[epoch])
+			h := had[epoch]
+			order, tried[h.to] = append(order, fmt.Sprintf("%s after %s", h.to, h.at)), true
+			if h.at >= long/2 {
+				late++
+			}
 		}
-		note(ctx, "within %s the VM changed hands %d times: %v", long, len(had), order)
-		if len(had) < len(w.cells) {
+		note(ctx, "within %s the VM changed hands %d times, %d of them in the second half: %s", long, len(had), late, strings.Join(order, ", "))
+		if len(tried) < len(w.cells) {
 			return w.unexpected("central tries every cell", fmt.Errorf("it tried %v", order), 0, w.inCentral("get machineinstances -o yaml"))
 		}
-		if len(had) > mostHandovers {
-			return w.unexpected(fmt.Sprintf("the VM changes hands at most %d times in %s", mostHandovers, long), fmt.Errorf("it did %d times: %v", len(had), order), 0, w.inCentral("get machineinstances -o yaml"))
+		if late > mostHandovers {
+			return w.unexpected(fmt.Sprintf("the VM changes hands at most %d times in the second minute", mostHandovers), fmt.Errorf("it did %d times: %v", late, order), 0, w.inCentral("get machineinstances -o yaml"))
 		}
 		if err := w.cells[0].Hosts()[0].LacksDriver(ctx, false); err != nil {
 			return err

@@ -758,6 +758,12 @@ func (r *Reconciler) nextDelegation(ctx context.Context, m *computev1alpha1.Mach
 		}
 		return r.advanceTo(ctx, m, next)
 	}
+	if _, again := instance.GaveBack(a); again && reason == "" {
+		// Central sees room where no host takes m. The next round of the cells waits, as
+		// the next epoch does of a Machine that keeps getting lost.
+		rel := a.Status.Execution.Release
+		return r.recoverPast(ctx, m, Ended{Epoch: m.Status.Epoch, How: fmt.Sprintf("released (%s)", rel.Reason), At: rel.Since}, next, RecoveryAsked(m))
+	}
 	if reason == "" {
 		return r.advanceTo(ctx, m, next)
 	}

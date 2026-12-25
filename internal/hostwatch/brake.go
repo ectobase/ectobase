@@ -13,6 +13,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/hostlease"
 )
 
 // BrakePoll is when somebody whom the brake holds asks again: a host that renews its
@@ -43,6 +44,24 @@ func (r *Reconciler) Brake(ctx context.Context) (string, error) {
 	if err := r.reader().List(ctx, leases, client.InNamespace(r.LeaseNamespace)); err != nil {
 		return "", fmt.Errorf("listing the hosts' Leases: %w", err)
 	}
-	now := r.now()
-	return hosteligibility.MassLoss(hosts.Items, leases.Items, func(l *coordinationv1.Lease) bool { return r.leases.Renewed(l, now) }), nil
+	of := make(map[string]*coordinationv1.Lease, len(leases.Items))
+	for i := range leases.Items {
+		of[leases.Items[i].Name] = &leases.Items[i]
+	}
+	now, lost := r.now(), 0
+	for i := range hosts.Items {
+		h := &hosts.Items[i]
+		// A host that never renewed a Lease never ran anything.
+		lease := hostlease.Of(h.UID, of[h.Name])
+		if hosteligibility.Lost(h) || lease != nil && !r.leases.Renewed(lease, now) {
+			lost++
+		}
+	}
+	if !massLoss(lost, len(hosts.Items)) {
+		return "", nil
+	}
+	return fmt.Sprintf("%d of the cell's %d hosts are lost or do not renew their Leases", lost, len(hosts.Items)), nil
 }
+
+// massLoss: more than one host is lost, and more than half of all.
+func massLoss(lost, hosts int) bool { return lost > 1 && 2*lost > hosts }

@@ -15,7 +15,7 @@ import (
 )
 
 // NetworkProfiles are a pool's network profiles (network-plugins spec
-// §3.5): one per distinct set of network plugins among its live hosts,
+// §3.5): one per distinct set of network plugins among its healthy hosts,
 // each plugin without its capacity (a pool-level count would be a hint
 // only), plugins sorted by name, profiles by their JSON form. A plugin
 // that fails its check is left out: central places nothing new on it. A

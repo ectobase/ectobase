@@ -32,22 +32,19 @@ func FromRecords(hosts []HostInfo, records map[string]*runtimev1alpha1.HostAlloc
 			misfits = append(misfits, HostMisfit{Host: h.Name, Reason: why})
 			continue
 		}
-		out = append(out, withRecord(h, records[h.Name], own...))
+		rec := records[h.Name]
+		allocated := rec.Spec.Entries
+		h.Capacity = corev1.ResourceList{corev1.ResourceCPU: rec.Spec.Capacity.CPU, corev1.ResourceMemory: rec.Spec.Capacity.Memory}
+		h.Used = corev1.ResourceList{}
+		for i := range allocated {
+			if slices.Contains(own, allocated[i].InstanceUID) {
+				continue // room it holds itself, or that is held for it
+			}
+			AddUsage(map[string]corev1.ResourceList{h.Name: h.Used}, h.Name, allocated[i].Resources)
+		}
+		out = append(out, h)
 	}
 	return out, misfits
-}
-
-// withRecord is h with the capacity and the usage of its record rec, own's room aside:
-// what it holds itself, or what is held for it.
-func withRecord(h HostInfo, rec *runtimev1alpha1.HostAllocation, own ...types.UID) HostInfo {
-	h.Capacity = corev1.ResourceList{corev1.ResourceCPU: rec.Spec.Capacity.CPU, corev1.ResourceMemory: rec.Spec.Capacity.Memory}
-	h.Used = corev1.ResourceList{}
-	for _, e := range rec.Spec.Entries {
-		if !slices.Contains(own, e.InstanceUID) {
-			AddUsage(map[string]corev1.ResourceList{h.Name: h.Used}, h.Name, e.Resources)
-		}
-	}
-	return h
 }
 
 // unplaceable says why rec, host incarnation uid's record, admits no

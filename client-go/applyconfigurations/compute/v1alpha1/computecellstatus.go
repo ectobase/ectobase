@@ -49,8 +49,9 @@ type ComputeCellStatusApplyConfiguration struct {
 	// never taken away.
 	Endpoint *CellEndpointApplyConfiguration `json:"endpoint,omitempty"`
 	// ServingProviders are the providers whose Lease in the cell is live, by its
-	// broker's observation: a delegated Machine is placed only where every
-	// provider of its volumes and interfaces is one of them.
+	// broker's observation, and that are well on at least one of its healthy hosts: a
+	// delegated Machine is placed only where every provider of its volumes and
+	// interfaces is one of them.
 	ServingProviders []CellServingProviderApplyConfiguration `json:"servingProviders,omitempty"`
 	// TrustConfirmed is the number of the newest bundle of CAs (central's
 	// ConfigMap ectobase-trust) that the cell has, every host of it that needs it

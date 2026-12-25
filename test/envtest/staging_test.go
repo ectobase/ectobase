@@ -156,7 +156,7 @@ var _ = Describe("a host with a VolumePlugin", func() {
 			g.Expect(inst.Spec.HostRef).To(BeNil())
 			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonProviderIneligible))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonNoFit))
 			g.Expect(c.Message).To(ContainSubstring("volume plugin fake.ectobase.dev, which serves driver fake, fails its check"))
 		}
 		Eventually(refused).Should(Succeed())

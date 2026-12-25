@@ -677,19 +677,33 @@ What to do about `Stopping`, `Releasing`, `InUse` and `DelegationEnded` is in
 
 **A cell without room gives the Machine back.** That is for a Machine that does not run:
 at its first start, or once its lost host is cut off. The cell looks at all its hosts
-once. If none takes the execution, the cell deletes that, says so in
+once. If no healthy one takes the execution, the cell deletes that, says so in
 `status.execution.release` (reason `NoRoom`), and never starts the Machine by itself
 again, whatever becomes free. Only central looks for a place from then on: it ends the
 range, without a Fence, and places the Machine like a new one. A cell that gave it back
 is chosen again only if no other one fits, and among those the first to have done so. If
-no cell has room, the Machine waits in central. While central is away, it waits for
-central.
-
-Only a real lack of room counts. If a host would take the Machine once its plugin, a
-provider or its Lease is well again, the execution waits in the cell
-(`HostScheduled=False/ProviderIneligible`). So it does while most of the cell's hosts are
-lost. A drained host, and one without a plugin for the volume's driver, count as no room.
+no cell has room, the Machine waits in central, and starts as soon as one reports some.
 A VM that runs is never given back: see the drain below.
+
+A host that is not healthy does not count, whatever fails there and on however many
+hosts. That is one that does not renew its Lease, is `Lost`, drained, not `Ready` or
+quarantined, has no usable allocation record, or still lets go of something after a loss.
+For a Machine that needs them, it is also one on which a volume plugin, a network plugin
+or a provider fails. So a short outage of one of these can move a VM that is about to
+start to another cell. It touches none that runs. After a start of the cell's scheduler,
+the word waits until each host had the time of one Lease to renew it.
+
+While central is away, a Machine that was given back waits for central. That is the case
+if a host is lost, and the healthy ones that are left are full, or a provider or plugin
+is out at that moment.
+
+Central goes by the same hosts: what a cell reports as its room, its network plugins and
+its providers (`status.servingProviders`) is that of healthy ones. It cannot see all of
+it, for example not that a volume plugin fails. If every cell in which it sees room gave
+the Machine back, it asks them all once more, and then backs off before each further
+round, by the `--advance-backoff` and `--max-advance-backoff` of a Machine that keeps
+getting lost (10 seconds, doubled up to 5 minutes). The Machine says so in
+`Recovery=False/BackingOff`. Room that appears meanwhile is used when that wait ends.
 
 An assignment has 1000 epochs. From 900 on it
 says `LocalEpochsLow`, and at the last one the cell no longer moves the
@@ -1003,8 +1017,8 @@ one, and it has theirs: [below](#trusted)) and `Retired`. The broker writes
 `SchedulingReady`, `ExecutionHealthy`, `RecoveryControllerReady` and
 `CredentialRenewal`, and the cell's capacity report: `status.classes`
 (allocatable and allocated per machine class), `status.networkProfiles`
-(the plugin sets of its live hosts) and `status.servingProviders`, the providers
-whose Lease in the cell it saw renewed. Central places on a cell only if it is
+(the plugin sets of its healthy hosts) and `status.servingProviders`, the providers
+whose Lease in the cell it saw renewed and that are well on a healthy host. Central places on a cell only if it is
 `Active`, not revoked, not `Lost`, and `Registered`, `Connected`,
 `HealthReported`, `SchedulingReady` and `Trusted` are True; among those, by the
 Machine's `cellSelector`, its grants' allowed topology, the network
@@ -1683,8 +1697,8 @@ serves no new grant.
 | the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
 | `HostScheduled=False`, `Unschedulable` | no cell takes the Machine; the message says how many cells central looked at, what ruled them out, and of those without room, how many hosts are schedulable, in quarantine or draining. For a delegated Machine it names a provider that does not serve the cell |
 | `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider does not serve its cell any more; the message names the cell, the volume or interface and the pool or plugin. Start the provider, or see in its log why it does not reach the cell |
-| `HostScheduled=False`, `ProviderIneligible` | a host of the cell would take the Machine, but something there fails at the moment; the message names the host and what it is: a provider, a plugin that fails its check, a Lease that is not renewed, or a record that is not ready |
-| `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers, also once all that fails at the moment is well. A delegated Machine is then given back to central |
+| `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why. A delegated Machine is then given back to central |
+| `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers. A delegated Machine is then given back to central |
 | `InstanceReady=False` | the machine is placed and has not reached what it should do; the reason is the instance's (`WaitingForGrants`, or one of a refused call, below), and the message begins with the epoch it is of |
 
 `ProviderUnavailable` shows only on a grant that is not Ready yet. The grants
@@ -1896,7 +1910,8 @@ start on an empty state while central still has one.
    ```
 
    If one is missing, look at the provider's log: it names the cell and what
-   is wrong. Central places a delegated Machine only in a cell that lists every
+   is wrong. Or it is well on none of the cell's hosts, which its
+   `HostProviderStatus` objects in the cell say. Central places a delegated Machine only in a cell that lists every
    provider of its volumes and interfaces. Then set the ComputeCell's `lifecycle`
    to `Active`.
 

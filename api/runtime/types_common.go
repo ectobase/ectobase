@@ -335,7 +335,7 @@ const (
 	// ExecutionBindingChanged: one of its grants never becomes usable for it:
 	// its backend has another binding or a later epoch on record.
 	ExecutionBindingChanged ExecutionEndReason = "BindingChanged"
-	// ExecutionNoRoom: it never had a host, as none of the cell's had room. The cell
+	// ExecutionNoRoom: it never had a host, as no healthy one had room. The cell
 	// gives the Machine back: no epoch of its range comes after this one, and central
 	// places the Machine as a new one.
 	ExecutionNoRoom ExecutionEndReason = "NoRoom"

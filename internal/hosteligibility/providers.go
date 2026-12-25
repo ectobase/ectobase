@@ -5,10 +5,12 @@ package hosteligibility
 
 import (
 	"fmt"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
@@ -115,6 +117,16 @@ func reportEligible(host *runtimev1alpha1.Host, n ProviderNeed, r *runtimev1alph
 		return misfit(ReasonUndeclared, "the provider declares no exclusion guarantee, nor that it gives none")
 	}
 	return nil
+}
+
+// Serves reports whether reports find the provider named name of kind eligible, as
+// ProvidersEligible does, on one of hosts, by their UIDs.
+func Serves(kind runtimev1alpha1.ProviderKind, name string, hosts sets.Set[types.UID], reports []runtimev1alpha1.HostProviderStatus) bool {
+	return slices.ContainsFunc(reports, func(r runtimev1alpha1.HostProviderStatus) bool {
+		p, on := r.Spec.ProviderRef, r.Spec.HostRef.UID
+		return p.Kind == kind && p.Name == name && hosts.Has(on) &&
+			reportEligible(&runtimev1alpha1.Host{ObjectMeta: metav1.ObjectMeta{UID: on}}, ProviderNeed{Kind: kind, Name: name, UID: p.UID}, &r) == nil
+	})
 }
 
 // Declares reports whether reports say that the provider named name of kind, registered

@@ -424,7 +424,7 @@ var _ = Describe("a delegated Machine in a cell without execution authority", Or
 		unstages := func() int { return strings.Count(strings.Join(h2.Calls(), "\n")+"\n", "Unstage c-disk.9\n") }
 		tried := unstages()
 		Eventually(unstages).WithTimeout(time.Minute).Should(BeNumerically(">", tried+1))
-		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonProviderIneligible)
+		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit)
 		Expect(x.Spec.HostRef).To(BeNil())
 		// What keeps the successor off is the old execution's entry in the host's record.
 		rec, host := &runtimev1alpha1.HostAllocation{}, &runtimev1alpha1.Host{}
@@ -586,7 +586,7 @@ var _ = Describe("a host in a cell that was restored", func() {
 		Expect(d.manager.Create(ctx, n)).To(Succeed())
 		Expect(writeStatus(ctx, d, d.pool, v, ready[*runtimev1alpha1.VolumeAttachment])).To(Succeed())
 		Expect(writeStatus(ctx, d, d.evpn, n, ready[*runtimev1alpha1.NetworkAttachment])).To(Succeed())
-		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonProviderIneligible)
+		d.condition(ctx, x, runtimev1alpha1.ConditionHostScheduled, runtimev1alpha1.ReasonNoFit)
 		Consistently(func(g Gomega) {
 			g.Expect(adm.Get(ctx, client.ObjectKeyFromObject(x), x)).To(Succeed())
 			g.Expect(x.Spec.HostRef).To(BeNil())

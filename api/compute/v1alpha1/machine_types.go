@@ -343,7 +343,8 @@ type MachineStatus struct {
 	// +optional
 	Release *MachineRelease `json:"release,omitempty"`
 	// LastRecovery is the Machine's last recovery, by which the next one backs
-	// off. A migration is none.
+	// off. A migration is none. That every cell gave a delegated Machine back, as no host
+	// takes it, counts as one.
 	// +optional
 	LastRecovery *MachineRecoveryRecord `json:"lastRecovery,omitempty"`
 	// Reschedule is what the lifecycle controller recorded of the reschedule

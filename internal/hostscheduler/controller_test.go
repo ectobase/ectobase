@@ -410,7 +410,7 @@ var _ = Describe("host scheduler", func() {
 		renewIn(runtimev1alpha1.DefaultHostLeaseNamespace, h, time.Now(), 1)
 		time.Sleep(1500 * time.Millisecond)
 		newGrant(newInstance("web", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
-		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonProviderIneligible))
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Consistently(hostOf).WithArguments("web").WithTimeout(2 * time.Second).Should(BeEmpty())
 
 		By("renewing the Lease")
@@ -434,7 +434,7 @@ var _ = Describe("host scheduler", func() {
 
 		reconcile()
 		Expect(hostOf("web")).To(BeEmpty(), "a Lease found at the start is no renewal seen")
-		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonProviderIneligible))
+		Expect(hostScheduledReason("web")).To(Equal(runtimev1alpha1.ReasonNoFit))
 		reconcile()
 		Expect(hostOf("web")).To(BeEmpty(), "looking again at the same renewTime sees no renewal")
 
@@ -622,7 +622,7 @@ var _ = Describe("host scheduler", func() {
 		}
 		web := newInstance("web", "1", "1Gi")
 		newGrant(web, 1, runtimev1alpha1.GrantPhaseReady)
-		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonProviderIneligible))
+		Eventually(hostScheduledReason).WithArguments("web").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		reconcile(web) // finds the Leases
 		for _, h := range []string{a, b} {
 			renewIn(hiddenLeases, h, time.Now(), 40)
@@ -960,7 +960,7 @@ var _ = Describe("host scheduler", func() {
 
 		newGrant(newInstance("new", "1", "1Gi"), 1, runtimev1alpha1.GrantPhaseReady)
 		appendNIC("kept", "eth1")
-		Eventually(hostScheduledReason).WithArguments("new").Should(Equal(runtimev1alpha1.ReasonProviderIneligible))
+		Eventually(hostScheduledReason).WithArguments("new").Should(Equal(runtimev1alpha1.ReasonNoFit))
 		Eventually(func(g Gomega) {
 			c := interfacesReserved(g, "kept")
 			g.Expect(c).NotTo(BeNil())

@@ -32,8 +32,8 @@ import (
 )
 
 // CapacityReporter writes, for the cell the broker serves, what the cell's
-// live hosts offer per machine class to its ComputeCell's status.classes,
-// and the deduplicated network profiles of its live hosts
+// healthy hosts (hostscheduler.Offering) offer per machine class to its ComputeCell's
+// status.classes, and the deduplicated network profiles of those hosts
 // (status.networkProfiles). It runs in the cell's manager, like the broker.
 type CapacityReporter struct {
 	// Central reads the ComputeCell and MachineClasses from central's cache
@@ -112,23 +112,24 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// A host counts once a renewal of its Lease was seen: a renewTime only
 	// found (at a start) may have been written by a computelet long gone.
 	// Without a configuration the cell binds nothing, so no host counts.
-	var live, roomy []hostscheduler.HostInfo
-	var records map[string]*runtimev1alpha1.HostAllocation
+	var healthy []hostscheduler.HostInfo
 	if configured {
 		// The room is the records' (cell allocation and fencing design
 		// §4.13): a host offers its record's capacity less what it holds, and
 		// nothing without a cleared record of its incarnation, quarantined,
 		// behind the restore barrier, Overcommitted or full.
-		records, err = r.records(ctx)
+		records, err := r.records(ctx)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		isLive := func(lease *coordinationv1.Lease) bool { return r.leases.Renewed(lease, now) }
-		live = hostscheduler.LiveHosts(hosts.Items, leases.Items, nil, isLive)
-		roomy, _ = hostscheduler.FromRecords(live, records, "")
+		healthy, err = hostscheduler.Offering(ctx, r.Pool, hosts.Items, leases.Items, records, isLive)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 	}
-	report := hostscheduler.Capacity(roomy, onCell, classes)
-	profiles := NetworkProfiles(live)
+	report := hostscheduler.Capacity(healthy, onCell, classes)
+	profiles := NetworkProfiles(healthy)
 
 	// A host going stale makes no event; look again when the next live Lease
 	// expires. Without a configuration, look for one again every cellconfig.Retry.

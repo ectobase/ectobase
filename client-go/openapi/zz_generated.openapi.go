@@ -1211,7 +1211,7 @@ func schema_ectobase_api_compute_v1alpha1_ComputeCellStatus(ref common.Reference
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "ServingProviders are the providers whose Lease in the cell is live, by its broker's observation: a delegated Machine is placed only where every provider of its volumes and interfaces is one of them.",
+							Description: "ServingProviders are the providers whose Lease in the cell is live, by its broker's observation, and that are well on at least one of its healthy hosts: a delegated Machine is placed only where every provider of its volumes and interfaces is one of them.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -2016,7 +2016,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 					},
 					"lastRecovery": {
 						SchemaProps: spec.SchemaProps{
-							Description: "LastRecovery is the Machine's last recovery, by which the next one backs off. A migration is none.",
+							Description: "LastRecovery is the Machine's last recovery, by which the next one backs off. A migration is none. That every cell gave a delegated Machine back, as no host takes it, counts as one.",
 							Ref:         ref(v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName()),
 						},
 					},

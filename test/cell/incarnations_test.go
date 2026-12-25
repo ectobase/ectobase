@@ -522,7 +522,7 @@ var _ = Describe("host incarnations", Ordered, func() {
 			c := get(ctx, g, "d12")
 			g.Expect(c.Spec.HostRef).To(BeNil())
 			g.Expect(c.Status.Conditions).To(ContainElement(And(HaveField("Type", runtimev1alpha1.ConditionHostScheduled),
-				HaveField("Status", metav1.ConditionFalse), HaveField("Reason", runtimev1alpha1.ReasonProviderIneligible))))
+				HaveField("Status", metav1.ConditionFalse), HaveField("Reason", runtimev1alpha1.ReasonNoFit))))
 		}).WithTimeout(time.Minute).Should(Succeed())
 		By("e's release went on; the new incarnation's hypervisor cannot hold e again (F-add)")
 		Eventually(held).WithArguments("e12").WithTimeout(time.Minute).Should(BeFalse())

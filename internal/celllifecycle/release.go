@@ -106,15 +106,16 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 	return r.write(ctx, s, e, waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s)", e.Epoch, reason))
 }
 
-// noRoom: x has no host, and the scheduler looked at all of the cell's: none has room for
-// it, also once what fails at the moment works again (see the host scheduler's impeded).
+// noRoom: x has no host, and the scheduler looked at all of the cell's: no healthy one has
+// room for it. A host that is not healthy does not count, whatever fails there: the plugin
+// or provider that x needs, its Lease, or its record.
 func noRoom(x *runtimev1alpha1.MachineInstance) bool {
 	if x == nil || x.Spec.HostRef != nil || x.Spec.Reservation != nil {
 		return false
 	}
 	c := meta.FindStatusCondition(x.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
 	return c != nil && c.Status == metav1.ConditionFalse && c.ObservedGeneration == x.Generation &&
-		(c.Reason == runtimev1alpha1.ReasonNoFit || c.Reason == runtimev1alpha1.ReasonRejected)
+		slices.Contains([]string{runtimev1alpha1.ReasonNoFit, runtimev1alpha1.ReasonProviderIneligible, runtimev1alpha1.ReasonRejected}, c.Reason)
 }
 
 // giveBack gives the Machine back to central, as the cell has no room for x, its current

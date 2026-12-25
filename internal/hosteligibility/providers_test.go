@@ -8,6 +8,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hosteligibility"
@@ -102,6 +103,30 @@ func TestProvidersEligible(t *testing.T) {
 			t.Errorf("%s: ineligible: %v", tc.name, got)
 		case tc.want != "" && (got == nil || got.Reason != tc.want):
 			t.Errorf("%s: %v, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestServes: a provider serves a cell if it is eligible on one of the hosts that count.
+func TestServes(t *testing.T) {
+	const pool = runtimev1alpha1.ProviderVolumePool
+	ready, healthy := cond(runtimev1alpha1.ConditionProviderReady, metav1.ConditionTrue, "Ready"), cond(runtimev1alpha1.ConditionFenceIntegrityHealthy, metav1.ConditionTrue, "NoOpenIncident")
+	well := func(host types.UID, name string) runtimev1alpha1.HostProviderStatus {
+		return *providerReport(host, pool, name, types.UID(name+"-uid"), runtimev1alpha1.ExclusionProvided, ready, healthy)
+	}
+	out := *providerReport("hu1", pool, "ceph", "ceph-uid", runtimev1alpha1.ExclusionProvided, cond(runtimev1alpha1.ConditionProviderReady, metav1.ConditionUnknown, "Down"), healthy)
+	for name, tc := range map[string]struct {
+		hosts   []types.UID
+		reports []runtimev1alpha1.HostProviderStatus
+		want    bool
+	}{
+		"well on one of two":           {[]types.UID{"hu1", "hu2"}, []runtimev1alpha1.HostProviderStatus{out, well("hu2", "ceph")}, true},
+		"well only on one that is out": {[]types.UID{"hu1"}, []runtimev1alpha1.HostProviderStatus{out, well("hu2", "ceph")}, false},
+		"another one is well":          {[]types.UID{"hu1"}, []runtimev1alpha1.HostProviderStatus{out, well("hu1", "other")}, false},
+		"it reported nothing yet":      {[]types.UID{"hu1"}, nil, false},
+	} {
+		if got := hosteligibility.Serves(pool, "ceph", sets.New(tc.hosts...), tc.reports); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
 }

@@ -12,10 +12,14 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/hosteligibility"
+	"github.com/ectobase/ectobase/internal/hostscheduler"
 	"github.com/ectobase/ectobase/internal/liveness"
 )
 
@@ -43,6 +47,30 @@ func ServingProviders(leases []coordinationv1.Lease, obs *liveness.Observer, now
 		slices.SortFunc(s, compareServing)
 	}
 	return serving, unobserved
+}
+
+// notWell takes the providers out of rep.Serving that reports find well on none of healthy,
+// the hosts that take a placement: central would place a Machine that needs one here, and
+// get it back. While the hosts are not observed yet, they stay as central has them. Without
+// any such host nothing is placed here, and it is not for the providers to say why.
+func (rep *HealthReport) notWell(healthy []hostscheduler.HostInfo, reports []runtimev1alpha1.HostProviderStatus, observed bool) {
+	if len(healthy) == 0 {
+		return
+	}
+	on := sets.New[types.UID]()
+	for _, h := range healthy {
+		on.Insert(h.UID)
+	}
+	rep.Serving = slices.DeleteFunc(rep.Serving, func(p computev1alpha1.CellServingProvider) bool {
+		if hosteligibility.Serves(runtimev1alpha1.ProviderKind(p.Kind), p.Name, on, reports) {
+			return false
+		}
+		if !observed {
+			rep.Unobserved = append(rep.Unobserved, p)
+		}
+		return true
+	})
+	slices.SortFunc(rep.Unobserved, compareServing)
 }
 
 func compareServing(a, b computev1alpha1.CellServingProvider) int {
