@@ -227,6 +227,7 @@ func expectRequired(t *testing.T, err error, what string) {
 func releaseRows(t *testing.T, s releaseSuite) {
 	t.Run("release", func(t *testing.T) {
 		handoverRows(t, s)
+		besideALostTargetRows(t, s)
 		if s.f.Release == nil {
 			t.Run("Unpublish needs no statement", func(t *testing.T) {
 				h := s.hold(t, s.newVolume(t), 1, active)
@@ -241,6 +242,60 @@ func releaseRows(t *testing.T, s releaseSuite) {
 			clientRows(t, s)
 		}
 	})
+}
+
+// besideALostTargetRows check the source of a live migration whose target's host is
+// lost. The Fence covers the source too, whose host is alive, and names only the
+// address of the lost one.
+func besideALostTargetRows(t *testing.T, s releaseSuite) {
+	const row = "while the Fence for its lost target is unfinished, a source"
+	// lost is a source, and the Fence for its target's host.
+	lost := func(t *testing.T) (source held, fence func() error) {
+		t.Helper()
+		if s.f.Release == nil {
+			t.Skip("VolumeRuntimeFixture.Release is not set: the backend needs no statement")
+		}
+		vol, h := s.newVolume(t), testHost()
+		source = s.hold(t, vol, 1, active)
+		s.hold(t, vol, 2, target)
+		return source, func() error {
+			_, err := s.client(t).Fence(t.Context(), &volumeruntimev1alpha1.FenceRequest{VolumeId: vol, UpToEpoch: 2, Reason: "conformance",
+				HostAddresses: h.GetAddresses(), HostExclusionRequired: true})
+			return err
+		}
+	}
+	for _, word := range []corev1alpha1.ReleaseOutcome{flushed, neverStaged} {
+		t.Run(row+" ends by its host's "+word.String(), func(t *testing.T) {
+			source, fence := lost(t)
+			if err := fence(); err != nil { // a backend that cuts off each attachment by itself is done
+				expectReason(t, err, eristatus.ReasonHostAddressesRequired, "Fence with the address of the target's host only")
+			}
+			s.restart(t)
+			for range 2 {
+				s.ends(t, source, s.hosts.says(t, source.binding, word), true, word, "of the source with its host's word")
+			}
+			expectOK(t, fence(), "the Fence, repeated once the source is released")
+		})
+	}
+	for what, says := range map[string]func(t *testing.T, source held) []*corev1alpha1.SignedStatement{
+		"no statement": func(*testing.T, held) []*corev1alpha1.SignedStatement { return nil },
+		"UNSURE": func(t *testing.T, source held) []*corev1alpha1.SignedStatement {
+			return s.hosts.says(t, source.binding, unsure)
+		},
+	} {
+		t.Run(row+" does not end by "+what, func(t *testing.T) {
+			source, fence := lost(t)
+			err := fence()
+			if err == nil {
+				t.Skip("the backend cut the source off without the address of its host")
+			}
+			expectReason(t, err, eristatus.ReasonHostAddressesRequired, "Fence with the address of the target's host only")
+			if err := s.unpublishWith(t, source, says(t, source)); err == nil {
+				t.Fatalf("Unpublish of the source with %s: OK, and it may still write", what)
+			}
+			expectReason(t, fence(), eristatus.ReasonHostAddressesRequired, "the Fence, repeated")
+		})
+	}
 }
 
 func handoverRows(t *testing.T, s releaseSuite) {

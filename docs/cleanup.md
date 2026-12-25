@@ -173,7 +173,8 @@ exact words of each call. For cleaning up they come to this:
    OK. Core repeats the call.
 2. **A release can be repeated,** and it succeeds for something you never had. Only a
    volume whose host has to confirm its writes is refused until it does
-   (`RELEASE_REQUIRED`, `RELEASE_UNSURE`).
+   (`RELEASE_REQUIRED`, `RELEASE_UNSURE`). Once the host does, that ends the attachment,
+   also while a Fence that covers it still waits for the address of a host.
 3. **Remember what was released, and up to which epoch a volume or interface is fenced,**
    so that a late call brings nothing back. A backend keeps that as long as the volume or
    the Machine exists. The record of an interface that was ever delegated to a cell stays

@@ -253,7 +253,13 @@ type VolumeRuntimeClient interface {
 	// attachment of the cell is neither released nor fenced.
 	//
 	// A holder is fenced only once its exclusion is in effect (Fence). One whose
-	// Fence is not finished: the backend finishes it, or answers Unavailable.
+	// Fence is not finished: the backend finishes it, or answers Unavailable. But a
+	// valid statement of the holder's host with FLUSHED or NEVER_STAGED ends the
+	// attachment also then: OK, for good, without waiting for the address of that host,
+	// as no client is left there. So the source of a migration ends whose target's host
+	// is lost: that Fence covers both, and nobody names the address of the source's
+	// host, which is alive. For UNSURE, for no statement, and for the lost host itself
+	// it changes nothing.
 	Unpublish(ctx context.Context, in *UnpublishRequest, opts ...grpc.CallOption) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
 	// off: while an attachment at a lower epoch is neither released nor fenced
@@ -632,7 +638,13 @@ type VolumeRuntimeServer interface {
 	// attachment of the cell is neither released nor fenced.
 	//
 	// A holder is fenced only once its exclusion is in effect (Fence). One whose
-	// Fence is not finished: the backend finishes it, or answers Unavailable.
+	// Fence is not finished: the backend finishes it, or answers Unavailable. But a
+	// valid statement of the holder's host with FLUSHED or NEVER_STAGED ends the
+	// attachment also then: OK, for good, without waiting for the address of that host,
+	// as no client is left there. So the source of a migration ends whose target's host
+	// is lost: that Fence covers both, and nobody names the address of the source's
+	// host, which is alive. For UNSURE, for no statement, and for the lost host itself
+	// it changes nothing.
 	Unpublish(context.Context, *UnpublishRequest) (*UnpublishResponse, error)
 	// Promote switches a MIGRATION_TARGET attachment to active. It cuts nobody
 	// off: while an attachment at a lower epoch is neither released nor fenced
