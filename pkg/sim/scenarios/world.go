@@ -368,7 +368,7 @@ func (w *world) whole(ctx context.Context) error {
 				return err
 			}
 			for _, t := range []string{computev1alpha1.ConditionRegistered, computev1alpha1.ConditionConnected,
-				computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady} {
+				computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady, computev1alpha1.ConditionTrusted} {
 				if !meta.IsStatusConditionTrue(got.Status.Conditions, t) {
 					return fmt.Errorf("the ComputeCell is not %s: %s", t, conditions(got.Status.Conditions))
 				}

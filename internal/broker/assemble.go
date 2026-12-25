@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
-	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -63,7 +62,7 @@ type Config struct {
 	// ConfigMaps are those of the broker's namespace, in the Kubernetes it runs
 	// in: it copies central's trust bundle there, and tells central of the
 	// cell's CAs (TrustCopy). Nil: neither, and the cell is never Trusted.
-	ConfigMaps corev1client.ConfigMapInterface
+	ConfigMaps ConfigMaps
 	// TrustInterval paces the copy; zero means DefaultTrustInterval.
 	TrustInterval time.Duration
 	// SyncCheckInterval paces the central synchronization check that

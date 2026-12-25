@@ -61,6 +61,9 @@ type Cell struct {
 	// replicas are the other cell-apiservers StartCell started
 	// (WithAPIServerReplicas).
 	replicas []*Cell
+	// trust is the broker's copy of central's trust bundle; it stays when a
+	// broker is started again.
+	trust cellTrust
 	// pauses numbers the admission pauses armed on this replica (ArmPause).
 	pauses atomic.Int64
 }

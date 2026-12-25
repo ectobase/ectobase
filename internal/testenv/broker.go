@@ -64,7 +64,7 @@ func ReconciledCellUser(ctx context.Context, c client.Client, cellName string) s
 // returned func is called; the broker stopping by itself (a registration
 // conflict) fails the spec. Every call builds a new manager, so a spec can
 // stop a cell's broker and start it again. Unset timings are short:
-// registration every 500ms, attachment every 200ms.
+// registration and the exchange of CAs every 500ms, attachment every 200ms.
 func StartBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) (stop func()) {
 	b := RunBroker(cellEnv, scheme, c)
 	go func() {
@@ -103,6 +103,12 @@ func RunBroker(cellEnv *Cell, scheme *runtime.Scheme, c broker.Config) *Broker {
 	}
 	if c.RegistrationInterval == 0 {
 		c.RegistrationInterval = 500 * time.Millisecond
+	}
+	if c.ConfigMaps == nil {
+		c.ConfigMaps = &cellEnv.trust
+	}
+	if c.TrustInterval == 0 {
+		c.TrustInterval = 500 * time.Millisecond
 	}
 	if c.AttachInterval == 0 {
 		c.AttachInterval = 200 * time.Millisecond
@@ -171,6 +177,28 @@ func (c *CellSecrets) Update(_ context.Context, s *corev1.Secret, _ metav1.Updat
 		c.Updated(s.DeepCopy())
 	}
 	return s, nil
+}
+
+// cellTrust is the ConfigMap of a cell with its copy of central's trust bundle, empty
+// at first as the chart makes it, in memory as CellSecrets is.
+type cellTrust struct {
+	mu   sync.Mutex
+	data map[string]string
+}
+
+// Get returns the ConfigMap, whatever it is called.
+func (c *cellTrust) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.ConfigMap, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: maps.Clone(c.data)}, nil
+}
+
+// Update replaces what is in it.
+func (c *cellTrust) Update(_ context.Context, cm *corev1.ConfigMap, _ metav1.UpdateOptions) (*corev1.ConfigMap, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data = maps.Clone(cm.Data)
+	return cm, nil
 }
 
 // JoinSecret makes a join token for cell in central, and is the Secret with which the

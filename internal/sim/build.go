@@ -258,7 +258,6 @@ func (b *builder) startCell(ctx context.Context, name string, index int) *simula
 	}
 	harness.DeferCleanup(testenv.StartBroker(c.env, b.scheme, bc))
 	harness.DeferCleanup(testenv.StartCellControllers(c.env, b.scheme))
-	testenv.PublishEndpoint(ctx, b.central, name, c.env.Host, c.env.CA.PEM)
 	return c
 }
 

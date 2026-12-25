@@ -402,6 +402,7 @@ central, `A` one of the Kubernetes the cell runs in.
 
    ```sh
    kubectl --context C wait computecell/cell-a --for=condition=SchedulingReady --timeout=10m
+   kubectl --context C wait computecell/cell-a --for=condition=Trusted --timeout=10m
    ```
 
    If it does not, its conditions say what is missing.
@@ -435,11 +436,11 @@ The broker tells central of both CAs, and the cell stays `Trusted` through all s
 render fails for step 2 before the ConfigMap has both CAs, and until every connected
 cell has b: then `everywhere` in the ConfigMap `ectobase-central-trust` has reached the
 number that b has in its `cas.json`, mostly within a minute. It fails for step 3 while a
-Secret of the chart still has a certificate of a. The chart cannot see all: the [volume
-providers](#release-statements) and the Secrets of the providers that serve the cell
-need both CAs before step 2, and certificates that you requested yourself need
-`ectobase-cell-ca-b` as their issuer before step 3. The chart reads the cluster for all this, so these upgrades need `helm
-upgrade`; the output of `helm template` never has the ConfigMap.
+Secret of the chart still has a certificate of a. The providers take both CAs from the
+ComputeCell. The chart cannot see certificates that you requested yourself: they need
+`ectobase-cell-ca-b` as their issuer before step 3. The chart reads the cluster for all
+this, so these upgrades need `helm upgrade`; the output of `helm template` never has the
+ConfigMap.
 
 If a CA's key was stolen, go to `names: [b]`, `signer: b` at once. The cell's
 processes do not reach the cell-apiserver until all have restarted with a certificate
@@ -505,6 +506,25 @@ is in `cas.json` of `ectobase-trust`.
 
 If a's key was stolen, go to `names: [b]`, `signer: b` in two upgrades: first both
 names with signer a, then only b. A cell that is cut off admits a until it is back.
+
+### Trusted
+
+A cell takes no new Machine before its ComputeCell is `Trusted`. The broker publishes the
+address and the CAs from the kubeconfig that it uses itself (`status.endpoint`; the
+address is `cell.server`), and central adds the CAs to the bundle. Once every connected
+cell has confirmed that bundle (`status.trustConfirmed`), the cell is `Trusted`, mostly
+within a minute after it has joined. The message says what it waits for:
+
+| Message | What to do |
+|---|---|
+| `cell-b has published no CA` | the broker's log says why: `cell.server` is not `https://<host>:<port>`, or the cell's CAs cannot be read |
+| `waiting for cell-b to confirm trust bundle N` in cell-b itself | the broker's log: it cannot read central's ConfigMap `ectobase-trust`, or the cell's `ectobase-central-trust` is missing |
+| `waiting for cell-c to confirm trust bundle N` | the same in cell-c. A cell that central takes for disconnected is not waited for, nor one that is revoked, or Retired and empty |
+
+A new cell makes no other cell wait, nor does one that changes its CA by the
+[steps above](#a-new-key-for-the-cells-ca). A cell that comes back after it was cut off
+is `Trusted` again when it has the CAs that came meanwhile. VMs that run are not
+touched by any of this.
 
 ### Release statements
 
@@ -927,13 +947,14 @@ not revoked), `Connected` (the
 heartbeat Lease is renewed by the registered `CellIdentity`; a cell's
 Lease duration counts as at most `--cell-lease-duration-max`, 2m),
 `HealthReported` (the broker's report advanced within
-`--cell-health-deadline`, 100s) and `Retired`. The broker writes
+`--cell-health-deadline`, 100s), `Trusted` (every connected cell has the CA of this
+one, and it has theirs: [below](#trusted)) and `Retired`. The broker writes
 `SchedulingReady`, `ExecutionHealthy`, `RecoveryControllerReady` and
 `CredentialRenewal`, and the cell's capacity report: `status.classes`
 (allocatable and allocated per machine class) and `status.networkProfiles`
 (the plugin sets of its live hosts). Central places on a cell only if it is
 `Active`, not revoked, not `Lost`, and `Registered`, `Connected`,
-`HealthReported` and `SchedulingReady` are True; among those, by the
+`HealthReported`, `SchedulingReady` and `Trusted` are True; among those, by the
 Machine's `cellSelector`, its grants' allowed topology, the network
 profiles and the class's capacity. A heartbeat expired for `--cell-grace`
 (5m) makes central declare the cell lost: a loss marker on the heartbeat

@@ -20,6 +20,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/broker"
+	"github.com/ectobase/ectobase/internal/testenv"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -42,8 +43,7 @@ func expectPlaceable(cell ...string) {
 	Eventually(func(g Gomega) {
 		cc := &computev1alpha1.ComputeCell{}
 		g.Expect(central.Get(context.Background(), client.ObjectKey{Name: name}, cc)).To(Succeed())
-		for _, t := range []string{computev1alpha1.ConditionRegistered, computev1alpha1.ConditionConnected,
-			computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady} {
+		for _, t := range testenv.PlaceableConditions {
 			g.Expect(meta.IsStatusConditionTrue(cc.Status.Conditions, t)).To(BeTrue(), "%s: %v", t, meta.FindStatusCondition(cc.Status.Conditions, t))
 		}
 	}).WithTimeout(recoveryTimeout).Should(Succeed())

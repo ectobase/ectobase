@@ -15,6 +15,7 @@ import (
 var PlaceableConditions = []string{
 	computev1alpha1.ConditionRegistered, computev1alpha1.ConditionConnected,
 	computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady,
+	computev1alpha1.ConditionTrusted,
 }
 
 // Placeable reports whether central's scheduler may place new instances on

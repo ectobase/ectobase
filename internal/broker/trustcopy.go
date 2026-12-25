@@ -19,7 +19,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +30,12 @@ import (
 
 // DefaultTrustInterval is how often central's trust bundle is read.
 const DefaultTrustInterval = 10 * time.Second
+
+// ConfigMaps are what TrustCopy needs of the ConfigMaps of a namespace.
+type ConfigMaps interface {
+	Get(ctx context.Context, name string, o metav1.GetOptions) (*corev1.ConfigMap, error)
+	Update(ctx context.Context, cm *corev1.ConfigMap, o metav1.UpdateOptions) (*corev1.ConfigMap, error)
+}
 
 // TrustCopy copies central's trust bundle, the providers' CA and the CAs of all
 // cells (package trust), into the Kubernetes of the cell, where the processes of
@@ -49,7 +54,7 @@ type TrustCopy struct {
 	Cell *rest.Config
 	// Local are the ConfigMaps of the broker's namespace. The chart makes
 	// trust.CellConfigMap there; the broker only fills it.
-	Local corev1client.ConfigMapInterface
+	Local ConfigMaps
 	// Confirmed says that central is the one the cell is registered with.
 	Confirmed func() bool
 	// Confirm is called with the number of the bundle that the cell has, while

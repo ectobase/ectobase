@@ -18,7 +18,7 @@ import (
 func TestPlaceable(t *testing.T) {
 	good := func() *computev1alpha1.ComputeCell {
 		cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{Lifecycle: computev1alpha1.CellActive}}
-		for _, t := range []string{computev1alpha1.ConditionRegistered, computev1alpha1.ConditionConnected, computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady} {
+		for _, t := range []string{computev1alpha1.ConditionRegistered, computev1alpha1.ConditionConnected, computev1alpha1.ConditionHealthReported, computev1alpha1.ConditionSchedulingReady, computev1alpha1.ConditionTrusted} {
 			meta.SetStatusCondition(&cc.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: "x"})
 		}
 		return cc
@@ -48,6 +48,9 @@ func TestPlaceable(t *testing.T) {
 		},
 		"not connected": func(cc *computev1alpha1.ComputeCell) {
 			meta.RemoveStatusCondition(&cc.Status.Conditions, computev1alpha1.ConditionConnected)
+		},
+		"without a CA": func(cc *computev1alpha1.ComputeCell) {
+			meta.SetStatusCondition(&cc.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionTrusted, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonNoEndpoint})
 		},
 		"scheduler down": func(cc *computev1alpha1.ComputeCell) {
 			meta.SetStatusCondition(&cc.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionSchedulingReady, Status: metav1.ConditionUnknown, Reason: "x"})

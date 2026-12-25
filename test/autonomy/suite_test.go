@@ -153,7 +153,6 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	watch.watch(cell, volumes, network)
 	volumeConn, networkConn := fake.Serve(GinkgoT(), volumes.Register), fake.Serve(GinkgoT(), network.Register)
 	rawVolumes, rawNetwork = volumeruntimev1alpha1.NewVolumeRuntimeClient(volumeConn), networkruntimev1alpha1.NewNetworkRuntimeClient(networkConn)
-	testenv.PublishEndpoint(ctx, central, cellName, cell.Host, cell.CA.PEM)
 	storageCells := testenv.NewProviderCells(ctx, central, pool, runtimev1alpha1.VolumePoolEnforcer(pool))
 	networkCells := testenv.NewProviderCells(ctx, central, plugin, plugin)
 	storageProvider = &provider{make: func() (func(context.Context) error, error) {

@@ -252,6 +252,11 @@ working
 fetch ectobase-cell-scheduler "$tmp/of-a"
 say "every process has both CAs"
 refused 'still has a certificate of CA "a"' b '["b"]'
+refused 'not every cell and provider has CA "b" yet' b '["a","b"]'
+# The broker of this cell never joins central, so its copy of the bundle is made here.
+b_sum=$(k get secret ectobase-cell-ca-b -o go-template='{{index .data "tls.crt" | base64decode}}' | openssl x509 -outform DER | sha256sum | cut -d' ' -f1)
+k patch configmap ectobase-central-trust --type merge \
+  -p "{\"data\":{\"number\":\"2\",\"everywhere\":\"2\",\"cas.json\":\"[{\\\"owner\\\":\\\"cell/cell-a/uid\\\",\\\"number\\\":2,\\\"sha256\\\":\\\"$b_sum\\\"}]\"}}" >/dev/null
 helm_cell upgrade b '["a","b"]' >/dev/null
 from_b() { [ "$(issuer_of "$1")" = ectobase-cell-ca-b ]; }
 for s in "${leaves[@]}"; do until_ok 60 "$s does not come from b" from_b "$s"; done

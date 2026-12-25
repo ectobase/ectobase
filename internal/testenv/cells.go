@@ -19,13 +19,15 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/cellpki"
 	"github.com/ectobase/ectobase/internal/controllers/cell"
 	ginkgo "github.com/ectobase/ectobase/internal/harness"
+	"github.com/ectobase/ectobase/internal/trust"
 )
 
 // CreatePlaceableCell creates the ComputeCell name with labels, and its
 // conditions written as a central admin (Registered, Connected,
-// HealthReported, SchedulingReady True): a cell central's scheduler places
+// HealthReported, SchedulingReady, Trusted True): a cell central's scheduler places
 // on once it reports capacity, for suites that run no CellReconciler and
 // no broker. It returns the cell.
 func CreatePlaceableCell(ctx context.Context, c client.Client, name string, labels map[string]string, ranges ...string) *computev1alpha1.ComputeCell {
@@ -47,11 +49,18 @@ func CreatePlaceableCell(ctx context.Context, c client.Client, name string, labe
 // (cell.PlaceableConditions).
 var PlaceableConditions = cell.PlaceableConditions
 
-// CreateCellNamespaces creates the cells' namespace and their shared
-// ClusterRole (empty: the rules are central's, plan A D-A3).
+// CreateCellNamespaces creates the cells' namespace, their shared
+// ClusterRole (empty: the rules are central's, plan A D-A3), and their right to
+// read central's trust bundle, as the chart does.
 func CreateCellNamespaces(ctx context.Context, c client.Client, clusterRole string) {
 	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: computev1alpha1.CellNamespace}}))).To(gomega.Succeed())
 	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: clusterRole}}))).To(gomega.Succeed())
+	meta := metav1.ObjectMeta{Namespace: computev1alpha1.CellNamespace, Name: trust.CentralConfigMap}
+	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &rbacv1.Role{ObjectMeta: meta, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""},
+		Resources: []string{"configmaps"}, ResourceNames: []string{trust.CentralConfigMap}, Verbs: []string{"get"}}}}))).To(gomega.Succeed())
+	gomega.Expect(client.IgnoreAlreadyExists(c.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: meta,
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: meta.Name},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: computev1alpha1.CellsGroup}}}))).To(gomega.Succeed())
 }
 
 // CreateCell creates the ComputeCell name with labels, as an operator
@@ -93,7 +102,8 @@ func renewCellLease(ctx context.Context, c client.Client, cell, holder string, s
 }
 
 // StartCellHeartbeat renews cell's heartbeat Lease as holder, for seconds,
-// every quarter of that, until stop is called (or the spec ends).
+// every quarter of that, until stop is called (or the spec ends). The cell that
+// it plays has a CA too, and takes those of the others: it becomes Trusted.
 func StartCellHeartbeat(ctx context.Context, c client.Client, cell, holder string, seconds int32) (stop func()) {
 	hctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -104,9 +114,13 @@ func StartCellHeartbeat(ctx context.Context, c client.Client, cell, holder strin
 			if err := renewCellLease(hctx, c, cell, holder, seconds, time.Now()); err != nil && hctx.Err() == nil {
 				ginkgo.Fail("renewing the heartbeat Lease: " + err.Error())
 			}
+			wait := time.Duration(seconds) * time.Second / 4
+			if !exchangeCAs(hctx, c, cell) {
+				wait = min(wait, 200*time.Millisecond)
+			}
 			select {
 			case <-hctx.Done():
-			case <-time.After(time.Duration(seconds) * time.Second / 4):
+			case <-time.After(wait):
 			}
 		}
 	}()
@@ -120,6 +134,36 @@ func StartCellHeartbeat(ctx context.Context, c client.Client, cell, holder strin
 	}
 	ginkgo.DeferCleanup(stop)
 	return stop
+}
+
+// exchangeCAs does once what the broker's TrustCopy does, and reports whether the
+// cell has nothing left to say. What fails is tried again at the next beat.
+func exchangeCAs(ctx context.Context, c client.Client, name string) (done bool) {
+	cc, bundle := &computev1alpha1.ComputeCell{}, &corev1.ConfigMap{}
+	if c.Get(ctx, client.ObjectKey{Name: name}, cc) != nil {
+		return false
+	}
+	if cc.Status.Endpoint == nil {
+		ca, err := cellpki.NewCA(name, time.Hour)
+		if err != nil {
+			return false
+		}
+		cc.Status.Endpoint = &computev1alpha1.CellEndpoint{Server: "https://" + name + ".test:6443", CABundle: ca.PEM}
+		_ = c.Status().Update(ctx, cc)
+		return false // it is not in the bundle yet
+	}
+	if c.Get(ctx, client.ObjectKey{Namespace: computev1alpha1.CellNamespace, Name: trust.CentralConfigMap}, bundle) != nil {
+		return false
+	}
+	b, err := trust.Parse(bundle.Data)
+	if err != nil || b.Since(trust.CellOwner(name, string(cc.UID))) == 0 {
+		return false
+	}
+	if b.Number <= cc.Status.TrustConfirmed {
+		return true
+	}
+	cc.Status.TrustConfirmed = b.Number
+	return c.Status().Update(ctx, cc) == nil
 }
 
 // DeleteCell retires the ComputeCell name as an operator does (Active →
