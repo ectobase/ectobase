@@ -867,10 +867,19 @@ func (r *Reconciler) complete(ctx context.Context, f *runtimev1alpha1.Fence) err
 }
 
 // settle reports Recovered once the Machine's current epoch runs as its
-// power asks, if a recovery was reported before and is not Recovered yet.
+// power asks, if a recovery was reported before and is not Recovered yet. While the cell of
+// a delegated one says that the backends have not cut its lost host off, what it says of
+// the VM is old, and the Machine shows the cell's word instead.
 func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
 	c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionRecovery)
-	if c == nil || c.Status == metav1.ConditionTrue || !Reached(inst) {
+	if c == nil || c.Status == metav1.ConditionTrue {
+		return ctrl.Result{}, nil
+	}
+	if fencing := localRecovery(inst, runtimev1alpha1.ReasonWaitingForFence); fencing != nil {
+		return r.setRecovery(ctx, m, m.Status.Epoch, metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFencing,
+			Message: fmt.Sprintf("in cell %s: %s", cellName(inst), fencing.Message)})
+	}
+	if !Reached(inst) {
 		return ctrl.Result{}, nil
 	}
 	return r.setRecovery(ctx, m, m.Status.Epoch, Recovered(m.Status.Epoch))
@@ -882,7 +891,7 @@ func (r *Reconciler) settle(ctx context.Context, m *computev1alpha1.Machine, ins
 // for its return instead, and says so (see hostfencing.go). Once it is not so any more,
 // and the machine runs, the word goes.
 func (r *Reconciler) showHeld(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (bool, ctrl.Result, error) {
-	if back := awaitsReturn(inst); back != nil {
+	if back := localRecovery(inst, runtimev1alpha1.ReasonHostFencingUnavailable); back != nil {
 		res, err := r.setRecovery(ctx, m, m.Status.Epoch, metav1.Condition{Status: metav1.ConditionFalse,
 			Reason: computev1alpha1.ReasonHostFencingUnavailable, Message: back.Message})
 		return true, res, err

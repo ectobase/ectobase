@@ -107,14 +107,14 @@ func (r *Reconciler) without(ctx context.Context, nets []runtimev1alpha1.Network
 	return why, nil
 }
 
-// awaitsReturn is the word of the cell that recovers the Machine of inst itself, an
-// assignment, that it waits for the lost host to come back; nil if it says none.
-func awaitsReturn(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
+// localRecovery is the word of the cell that recovers the Machine of inst itself, an
+// assignment, that it waits for reason; nil if it does not say so.
+func localRecovery(inst *runtimev1alpha1.MachineInstance, reason string) *metav1.Condition {
 	if inst == nil || inst.Spec.Role != runtimev1alpha1.RoleAssignment {
 		return nil
 	}
 	if c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); c != nil &&
-		c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonHostFencingUnavailable {
+		c.Status == metav1.ConditionFalse && c.Reason == reason {
 		return c
 	}
 	return nil
@@ -122,7 +122,7 @@ func awaitsReturn(inst *runtimev1alpha1.MachineInstance) *metav1.Condition {
 
 // cutsOff is an *awaitingReturn if a network of m's epoch, whose instance is inst, cannot
 // cut off the lost host, for an epoch that is not to be fenced yet. A cell that recovers
-// the Machine itself has decided that already (awaitsReturn).
+// the Machine itself has decided that already (localRecovery).
 func (r *Reconciler) cutsOff(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) error {
 	if inst.Spec.Role == runtimev1alpha1.RoleAssignment {
 		return nil

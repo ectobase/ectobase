@@ -508,6 +508,28 @@ var _ = Describe("a delegated Machine", func() {
 			movedOn(m, vol, 1)
 		})
 
+		It("does not show the Machine recovered while its cell waits for the lost host to be cut off, but what for", func() {
+			m, _, cc := start()
+			says := func(reason, message string) *metav1ac.ConditionApplyConfiguration {
+				return metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
+					WithReason(reason).WithMessage(message).WithLastTransitionTime(metav1.Now())
+			}
+			onHost(cc, 2, 1, true, says(runtimev1alpha1.ReasonHostsLost, "3 of the cell's 4 hosts are lost"))
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonHostsLost)) }).Should(Succeed())
+
+			onHost(cc, 2, 1, true, says(runtimev1alpha1.ReasonWaitingForFence, "annotate that Fence"))
+			waits := func(g Gomega) {
+				g.Expect(recoveryOf(g, m)).To(HaveValue(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", computev1alpha1.ReasonFencing),
+					HaveField("Message", "in cell "+cc.Name+": annotate that Fence"))))
+				noFence(g, "web.e1")
+			}
+			Eventually(waits).Should(Succeed())
+			Consistently(waits).WithTimeout(time.Second).Should(Succeed())
+
+			onHost(cc, 3, 2, false)
+			Eventually(func(g Gomega) { g.Expect(recoveryOf(g, m).Reason).To(Equal(computev1alpha1.ReasonRecovered)) }).Should(Succeed())
+		})
+
 		It("is no word that a host is off which the network cannot cut off: the Machine shows that its cell waits, until the operator recovers it", func() {
 			m, _, cc := start()
 			back := metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
