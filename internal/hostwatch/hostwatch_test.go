@@ -206,11 +206,18 @@ var _ = Describe("hostwatch", func() {
 	It("declares a host Lost once its Lease stayed expired beyond the grace period, and asks to recover what is bound to it", func() {
 		h, other := newHost("b"), newHost("c")
 		renew(other, 0, 40)
+		beats := time.NewTicker(500 * time.Millisecond)
+		DeferCleanup(beats.Stop)
 		newCopy("web.e1", h)
 		newCopy("db.e1", other)
 		renew(h, 10*time.Second, 5)
 
 		Eventually(func(g Gomega) {
+			select {
+			case <-beats.C:
+				renew(other, 0, 40)
+			default:
+			}
 			c := lostOf(g, h)
 			g.Expect(c).NotTo(BeNil())
 			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
@@ -302,6 +309,158 @@ var _ = Describe("hostwatch", func() {
 			g.Expect(isLost(g, h)).To(BeFalse())
 			g.Expect(markerOf(g, runtimev1alpha1.DefaultHostLeaseNamespace, h)).To(BeEmpty())
 		}).Should(Succeed())
+	})
+
+	Describe("the brake on the loss of many hosts", func() {
+		var now time.Time
+		var r *hostwatch.Reconciler
+		look := func(h string) ctrl.Result {
+			GinkgoHelper()
+			res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: h}})
+			Expect(err).NotTo(HaveOccurred())
+			return res
+		}
+		// beat: h renews its Lease, and the hostwatch sees it.
+		beats := 0
+		beat := func(h string) {
+			GinkgoHelper()
+			beats++
+			renewIn(frozenLeases, h, time.Duration(beats)*time.Millisecond, 5)
+			look(h)
+		}
+		four := func() (hosts []string) {
+			GinkgoHelper()
+			for _, name := range []string{"many-a", "many-b", "many-c", "many-d"} {
+				h := newHost(name)
+				says(h, "x", "")
+				beat(h)
+				newCopy("vm-"+name, h, hostOf(Default, h).UID)
+				hosts = append(hosts, h)
+			}
+			return hosts
+		}
+		asked := func(name string) *metav1.Condition {
+			GinkgoHelper()
+			c, _ := recoveryOf(Default, "vm-"+name)
+			return c
+		}
+		held := HaveValue(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", runtimev1alpha1.ReasonHostsLost)))
+		goes := HaveValue(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", runtimev1alpha1.ReasonHostLost)))
+		BeforeEach(func() {
+			suiteBrake.held.Store(true)
+			DeferCleanup(suiteBrake.held.Store, false)
+			now, beats = time.Now(), 0
+			r = &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
+		})
+
+		// The hosts vanish at once, and their Leases run out some seconds apart.
+		It("holds from the first host on that is declared Lost, and lets go once half of the hosts work", func() {
+			hosts := four()
+			for _, h := range hosts {
+				beat(h)
+				now = now.Add(time.Second)
+			}
+			a, b, c, d := hosts[0], hosts[1], hosts[2], hosts[3]
+			now = now.Add(61 * time.Second) // 65 s since a's last renewal, 64 s since b's
+			beat(d)
+			Expect(look(a).RequeueAfter).To(Equal(hostwatch.BrakePoll))
+			Expect(isLost(Default, a)).To(BeTrue())
+			Expect(isLost(Default, b)).To(BeFalse())
+			Expect(asked("many-a")).To(held)
+			Expect(asked("many-a").Message).To(And(ContainSubstring("host "+a+" is lost"), ContainSubstring("3 of the cell's 4 hosts"),
+				ContainSubstring("delete their Host objects")))
+
+			By("another host is declared Lost, and one renews before that")
+			now = now.Add(time.Second)
+			look(b)
+			Expect(isLost(Default, b)).To(BeTrue())
+			Expect(asked("many-b")).To(held)
+			beat(c)
+			Expect(isLost(Default, c)).To(BeFalse())
+			look(a)
+			Expect(asked("many-a")).To(goes)
+
+			By("more hosts vanish: what was asked for is not taken back")
+			now = now.Add(6 * time.Second)
+			look(a)
+			Expect(asked("many-a")).To(goes)
+			look(b)
+			Expect(asked("many-b")).To(held)
+		})
+
+		It("holds nothing of a host whose generation is over, or whose Host was deleted", func() {
+			hosts := four()
+			for _, h := range hosts {
+				beat(h)
+			}
+			now = now.Add(65 * time.Second)
+			beat(hosts[3])
+			for i, name := range []string{"many-a", "many-b", "many-c"} {
+				look(hosts[i])
+				Expect(asked(name)).To(held)
+			}
+			ended := hostOf(Default, hosts[0])
+			ended.Status.EndedHostGeneration = "x"
+			Expect(pool.Status().Update(ctx, ended)).To(Succeed())
+			look(hosts[0])
+			Expect(asked("many-a")).To(goes)
+			look(hosts[1])
+			Expect(asked("many-b")).To(held)
+
+			Expect(pool.Delete(ctx, hostOf(Default, hosts[2]))).To(Succeed())
+			look(hosts[2])
+			Expect(asked("many-c")).To(goes)
+			look(hosts[1])
+			Expect(asked("many-b")).To(held, "two of three")
+		})
+
+		It("holds after a change of leaders until the hosts were seen to renew, and is over when its host returns", func() {
+			hosts := four()
+			for _, h := range hosts {
+				beat(h)
+			}
+			now = now.Add(65 * time.Second)
+			for _, h := range hosts[1:] {
+				beat(h)
+			}
+			r = &hostwatch.Reconciler{Client: pool, LeaseNamespace: frozenLeases, Config: graceOf(time.Minute), Now: func() time.Time { return now }}
+			a := hosts[0]
+			look(a)
+			now = now.Add(65 * time.Second)
+			for _, h := range hosts[1:3] {
+				look(h)
+			}
+			look(a)
+			Expect(isLost(Default, a)).To(BeTrue())
+			Expect(asked("many-a")).To(held)
+
+			says(a, "x", markerOf(Default, frozenLeases, a))
+			look(a)
+			look(a)
+			Expect(isLost(Default, a)).To(BeFalse())
+			Expect(asked("many-a")).To(BeNil())
+		})
+
+		// Central would wait for the host to let go, and not know that it is lost. When
+		// the host is back, the computelet asks again (computelet.RecoveryRequest).
+		It("says so over a request of the computelet, and leaves room for it when the host returns", func() {
+			hosts := four()
+			a, inst := hosts[0], &runtimev1alpha1.MachineInstance{}
+			Expect(pool.Get(ctx, key("vm-many-a"), inst)).To(Succeed())
+			Expect(pool.Status().Apply(ctx, runtimeac.MachineInstance(inst.Name, inst.Namespace).WithUID(inst.UID).
+				WithStatus(runtimeac.MachineInstanceStatus().WithConditions(metav1ac.Condition().WithType(runtimev1alpha1.ConditionRecoveryRequested).
+					WithStatus(metav1.ConditionTrue).WithReason(runtimev1alpha1.ReasonTerminated).WithMessage("the computelet's").
+					WithObservedGeneration(inst.Generation).WithLastTransitionTime(metav1.Now()))),
+				client.FieldOwner(computelet.FieldManager), client.ForceOwnership)).To(Succeed())
+			now = now.Add(65 * time.Second)
+			look(a)
+			Expect(asked("many-a")).To(held)
+
+			says(a, "x", markerOf(Default, frozenLeases, a))
+			look(a)
+			look(a)
+			Expect(asked("many-a")).To(BeNil())
+		})
 	})
 
 	// The Lease shows the renewal from before the loss still. The model has no time

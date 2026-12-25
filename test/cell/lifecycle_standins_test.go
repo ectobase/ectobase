@@ -361,7 +361,7 @@ func (l *lab) elect(ctx context.Context) {
 		Config: func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error) {
 			return testenv.DefaultCellConfiguration(), nil
 		}}
-	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
+	l.leader = &celllifecycle.Reconciler{Client: c, APIReader: base, Brake: l.watch.Brake, AdvanceBackoff: time.Millisecond, MaxAdvanceBackoff: time.Millisecond}
 }
 
 // round has everyone do one pass, and checks after each that no volume has two

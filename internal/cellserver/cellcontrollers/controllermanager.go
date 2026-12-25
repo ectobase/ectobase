@@ -199,7 +199,8 @@ func (p *Plugin) endAnswer(ctx context.Context, old, cur *runtimeapi.MachineInst
 
 // instanceRequests: RecoveryRequested=True/HostLost and MigrationRequested
 // with reason Drain. A RecoveryRequested write is a monotonic upgrade to
-// True/HostLost: it may replace a request of any other reason or status
+// True/HostLost, or on the way there, while the brake on mass loss holds, to
+// False/HostsLost: it may replace a request of any other reason or status
 // (the computelet's Terminated or BindingChanged, after which central waits
 // for the host to let go, or a False the hypervisor wrote to hold recovery
 // back) or re-stamp HostLost at a new generation,
@@ -247,16 +248,17 @@ func (p *Plugin) instanceRequests(ctx context.Context, old, cur *runtimeapi.Mach
 	}
 	works := h != nil && h.UID == ref.UID && !meta.IsStatusConditionTrue(h.Status.Conditions, runtimev1alpha1.ConditionLost)
 	if withdrawn && !works {
-		return fmt.Errorf("the cell controller manager takes back a recovery request (HostLost) only of a copy whose Host incarnation is there and not Lost: host %s is Lost or not %s any more", ref.Name, ref.UID)
+		return fmt.Errorf("the cell controller manager takes back a recovery request (HostLost, HostsLost) only of a copy whose Host incarnation is there and not Lost: host %s is Lost or not %s any more", ref.Name, ref.UID)
 	}
 	if upgraded && works {
-		return fmt.Errorf("the cell controller manager requests recovery (HostLost) only of a copy whose Host incarnation is gone or Lost: host %s is still %s and not Lost", ref.Name, ref.UID)
+		return fmt.Errorf("the cell controller manager says that the host is lost (HostLost, HostsLost) only of a copy whose Host incarnation is gone or Lost: host %s is still %s and not Lost", ref.Name, ref.UID)
 	}
 	return nil
 }
 
-// hostLostRequest: RecoveryRequested is unchanged (false), or set to
-// True/HostLost (true) over whatever was there, or its own request is taken
+// hostLostRequest: RecoveryRequested is unchanged (false), or set to True/HostLost
+// (upgraded) over whatever was there, or to False/HostsLost, while the brake holds the
+// recovery back, over anything but a request for a lost host, or its own word is taken
 // back whole (withdrawn); anything else is refused.
 func hostLostRequest(old, cur *runtimeapi.MachineInstance) (upgraded, withdrawn bool, err error) {
 	o := meta.FindStatusCondition(old.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
@@ -264,13 +266,16 @@ func hostLostRequest(old, cur *runtimeapi.MachineInstance) (upgraded, withdrawn 
 	switch {
 	case apiequality.Semantic.DeepEqual(o, c):
 		return false, false, nil
-	case c == nil && o.Status == metav1.ConditionTrue && o.Reason == runtimev1alpha1.ReasonHostLost:
+	case c == nil && (o.Reason == runtimev1alpha1.ReasonHostLost || o.Reason == runtimev1alpha1.ReasonHostsLost):
 		return false, true, nil
-	case c == nil || c.Status != metav1.ConditionTrue || c.Reason != runtimev1alpha1.ReasonHostLost:
-		return false, false, fmt.Errorf("the cell controller manager sets %s only to True with reason %s, and takes back only that",
-			runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost)
+	case c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonHostLost:
+		return true, false, nil
+	case c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonHostsLost &&
+		(o == nil || o.Reason != runtimev1alpha1.ReasonHostLost):
+		return true, false, nil
 	}
-	return true, false, nil
+	return false, false, fmt.Errorf("the cell controller manager sets %s only to True with reason %s, or before that to False with reason %s, and takes back only these",
+		runtimev1alpha1.ConditionRecoveryRequested, runtimev1alpha1.ReasonHostLost, runtimev1alpha1.ReasonHostsLost)
 }
 
 // ownReason: condition typ changes only with reason, and a condition of

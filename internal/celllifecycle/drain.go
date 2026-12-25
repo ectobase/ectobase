@@ -20,7 +20,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/instance"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
-	"github.com/ectobase/ectobase/internal/hosteligibility"
 )
 
 // A drain of a host moves its Machines inside the cell. The execution of the next
@@ -28,8 +27,10 @@ import (
 // Machine goes there live (see live.go); or the VM stops, its epoch is released, and
 // the target runs the next one. Without a place the VM is not touched.
 
-// drainPoll is when a drain is looked at again that waits for other Machines to move.
-const drainPoll = 5 * time.Second
+// drainPoll is when a drain is looked at again that waits for other Machines to move,
+// and brakePoll a recovery that the brake on mass loss holds: hosts that renew their
+// Leases before they were declared Lost change no Host.
+const drainPoll, brakePoll = 5 * time.Second, 5 * time.Second
 
 // move is where the drain of an execution's host stands.
 type move struct {
@@ -229,8 +230,12 @@ func (r *Reconciler) retryDelay() time.Duration {
 // Machine that found no place lets the others try first. This only sets the pace:
 // one too many, as after a change of leaders, does no harm.
 func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
-	// The cache is asked first, without the lock, as many may wait for long.
-	wait, err := r.turn(ctx, r.Client, s)
+	// The brake on mass loss holds a planned move too: it takes room in the cell.
+	wait, err := r.Brake(ctx)
+	if err == nil && wait == "" {
+		// The cache is asked first, without the lock, as many may wait for long.
+		wait, err = r.turn(ctx, r.Client, s)
+	}
 	if err != nil || wait != "" {
 		ctrl.LoggerFrom(ctx).V(1).Info("a drain waits", "for", wait)
 		return move{why: s.noPlace(), after: drainPoll}, err
@@ -258,22 +263,9 @@ func (r *Reconciler) reserve(ctx context.Context, s *state, x *runtimev1alpha1.M
 	return move{next: next, why: s.noPlace()}, err
 }
 
-// turn says what the move of s's Machine waits for, "" if nothing: too many hosts are
-// Lost, or enough other Machines are on their way.
+// turn says what the move of s's Machine waits for, "" if nothing: enough other
+// Machines are on their way.
 func (r *Reconciler) turn(ctx context.Context, c client.Reader, s *state) (string, error) {
-	hosts := &runtimev1alpha1.HostList{}
-	if err := c.List(ctx, hosts); err != nil {
-		return "", fmt.Errorf("listing the hosts: %w", err)
-	}
-	lost := 0
-	for i := range hosts.Items {
-		if hosteligibility.Lost(&hosts.Items[i]) {
-			lost++
-		}
-	}
-	if massLoss(lost, len(hosts.Items)) {
-		return "the hosts that are lost", nil
-	}
 	all := &runtimev1alpha1.MachineInstanceList{}
 	if err := c.List(ctx, all); err != nil {
 		return "", fmt.Errorf("listing the instances: %w", err)

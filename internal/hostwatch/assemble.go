@@ -63,17 +63,18 @@ func Assemble(mgr ctrl.Manager, o Options) error {
 	if err := progress.Add(mgr, renewer); err != nil {
 		return fmt.Errorf("adding the progress Lease: %w", err)
 	}
-	if err := (&Reconciler{
+	watch := &Reconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      o.APIReader,
 		LeaseNamespace: o.LeaseNamespace,
 		Config:         cellConfig.Get,
 		Tracker:        renewer.Tracker,
-	}).SetupWithManager(mgr); err != nil {
+	}
+	if err := watch.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the hostwatch: %w", err)
 	}
 	if err := (&celllifecycle.Reconciler{Client: mgr.GetClient(), APIReader: o.APIReader, Tracker: renewer.Tracker,
-		DrainConcurrency: o.DrainConcurrency}).SetupWithManager(mgr); err != nil {
+		Brake: watch.Brake, DrainConcurrency: o.DrainConcurrency}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("setting up the lifecycle of delegated Machines: %w", err)
 	}
 	if err := (&scheduler.ProviderReconciler{

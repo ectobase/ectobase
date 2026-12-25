@@ -134,7 +134,11 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		if err != nil || wait == nil {
 			return next, err
 		}
-		return r.write(ctx, s, s.kept(), wait)
+		after := next.after
+		if next, err = r.write(ctx, s, s.kept(), wait); next == waits {
+			next.after = after
+		}
+		return next, err
 	}
 	if x != nil && x.DeletionTimestamp.IsZero() {
 		return done(r.delete(ctx, x), "deleting the execution "+x.Name)

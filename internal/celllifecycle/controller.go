@@ -60,6 +60,9 @@ type Reconciler struct {
 	client.Client
 	// APIReader reads past the cache. Every decision is taken on it.
 	APIReader client.Reader
+	// Brake says why no recovery from a lost host starts in the cell now, "" if nothing
+	// holds it back (hostwatch.Reconciler.Brake).
+	Brake func(context.Context) (string, error)
 	// Tracker, if set, records every pass for the progress Lease.
 	Tracker *progress.Tracker
 	// AdvanceBackoff and MaxAdvanceBackoff bound the time between two moves
@@ -87,6 +90,9 @@ type Reconciler struct {
 // an assignment is looked at as the assignment's; a host that is lost or
 // comes and goes, as every assignment's.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Brake == nil {
+		return errors.New("no brake on mass loss (Brake)")
+	}
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()
 	}

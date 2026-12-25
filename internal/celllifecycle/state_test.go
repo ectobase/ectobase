@@ -97,7 +97,7 @@ func reconciler(objs ...client.Object) *Reconciler {
 			obj.SetCreationTimestamp(metav1.Now()) // as an API server does
 			return c.Create(ctx, obj, o...)
 		}}).Build()
-	return &Reconciler{Client: c, APIReader: c}
+	return &Reconciler{Client: c, APIReader: c, Brake: func(context.Context) (string, error) { return "", nil }}
 }
 
 func pass(t *testing.T, r *Reconciler) (*runtimev1alpha1.MachineInstance, ctrl.Result) {
@@ -169,17 +169,6 @@ func TestLocalEpochsAvailable(t *testing.T) {
 	} {
 		if c := epochsAvailable(5, 5+tc.k); c.Status != tc.status || c.Reason != tc.reason {
 			t.Errorf("%d used: %s/%s, want %s/%s", tc.k, c.Status, c.Reason, tc.status, tc.reason)
-		}
-	}
-}
-
-func TestMassLoss(t *testing.T) {
-	for _, tc := range []struct {
-		lost, hosts int
-		want        bool
-	}{{1, 1, false}, {1, 2, false}, {2, 2, true}, {2, 3, true}, {2, 4, false}, {3, 5, true}, {3, 6, false}} {
-		if got := massLoss(tc.lost, tc.hosts); got != tc.want {
-			t.Errorf("%d of %d hosts Lost: %v", tc.lost, tc.hosts, got)
 		}
 	}
 }

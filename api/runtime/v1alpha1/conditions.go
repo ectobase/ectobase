@@ -99,7 +99,9 @@ const (
 	// ConditionRecoveryRequested reports, on an instance, that its cell asks
 	// central to recover it away from its epoch. The hostwatch sets it on a
 	// cell copy whose host is lost, its computelet on one whose machine
-	// terminated; the broker reflects it to central.
+	// terminated; the broker reflects it to central. While too many hosts of the
+	// cell are lost, the hostwatch asks for nothing, and says so: False with
+	// ReasonHostsLost.
 	ConditionRecoveryRequested = "RecoveryRequested"
 	// ReasonHostLost: the host the instance is bound to is lost.
 	ReasonHostLost = "HostLost"
@@ -369,9 +371,10 @@ const (
 // central's assignment. It is for people: nothing decides by it.
 const (
 	ConditionLocalRecovery = "LocalRecovery"
-	// ReasonHostsLost (False): more than half of the cell's hosts are Lost, so
-	// the cell starts no new recovery: that looks more like a fault of the
-	// cell's network than like the loss of so many hosts.
+	// ReasonHostsLost (False): the Machine's host is lost, and with it more than
+	// half of the cell's hosts, so the cell starts no new recovery: that looks more
+	// like a fault of the cell's network than like the loss of so many hosts. Also a
+	// reason of RecoveryRequested=False.
 	ReasonHostsLost = "HostsLost"
 	// ReasonAwaitingOperator (False): the class's recovery policy (Wait,
 	// Manual) leaves the next step to an operator.

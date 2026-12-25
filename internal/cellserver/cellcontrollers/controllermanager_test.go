@@ -112,6 +112,7 @@ func TestControllerManager(t *testing.T) {
 	hostLost := func(generation int64) func(*runtimeapi.MachineInstance) {
 		return recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, generation)
 	}
+	hostsLost := recovery(metav1.ConditionFalse, runtimev1alpha1.ReasonHostsLost, 1)
 	at := func(i *runtimeapi.MachineInstance, generation int64) *runtimeapi.MachineInstance {
 		return with(i, func(i *runtimeapi.MachineInstance) { i.Generation = generation })
 	}
@@ -185,6 +186,15 @@ func TestControllerManager(t *testing.T) {
 			with(bl, hostLost(1))), false},
 		{"turn HostLost False", update(controllerManager, "status", with(bl, recovery(metav1.ConditionFalse, runtimev1alpha1.ReasonHostLost, 1)),
 			with(bl, hostLost(1))), false},
+		{"HostsLost, while the brake holds", update(controllerManager, "status", with(bl, hostsLost), bl), true},
+		{"HostsLost over the computelet's Terminated", update(controllerManager, "status", with(bl, hostsLost),
+			with(bl, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated, 1))), true},
+		{"HostsLost on a live Host", update(controllerManager, "status", with(b, hostsLost), b), false},
+		{"HostsLost True", update(controllerManager, "status", with(bl, recovery(metav1.ConditionTrue, runtimev1alpha1.ReasonHostsLost, 1)), bl), false},
+		{"HostsLost upgraded to HostLost", update(controllerManager, "status", with(bl, hostLost(1)), with(bl, hostsLost)), true},
+		{"HostLost turned into HostsLost", update(controllerManager, "status", with(bl, hostsLost), with(bl, hostLost(1))), false},
+		{"take back HostsLost on a Lost Host", update(controllerManager, "status", bl, with(bl, hostsLost)), false},
+		{"take back HostsLost on a Host no longer Lost", update(controllerManager, "status", bound("recovered"), with(bound("recovered"), hostsLost)), true},
 		{"take back RecoveryRequested/HostLost on a Lost Host", update(controllerManager, "status", bl, with(bl, hostLost(1))), false},
 		{"take back RecoveryRequested/HostLost on a gone Host", update(controllerManager, "status", bg, with(bg, hostLost(1))), false},
 		{"take back RecoveryRequested/HostLost on a Host no longer Lost", update(controllerManager, "status", bound("recovered"), with(bound("recovered"), hostLost(1))), true},

@@ -5,6 +5,8 @@ package hostwatch_test
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +40,24 @@ var cellEnv *testenv.Cell
 // suiteCache reads what the suite's hostwatch reads: its manager's cache.
 var suiteCache client.Reader
 
+// suiteBrake is what the suite's hostwatch reads past its cache with, the brake (Brake)
+// too. While it is held, the brake answers nothing, and that hostwatch writes no
+// recovery request for a spec whose own hostwatch does: a cell has one, and the two see
+// other Leases.
+var suiteBrake = &heldReader{}
+
+type heldReader struct {
+	client.Reader
+	held atomic.Bool
+}
+
+func (r *heldReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, hosts := list.(*runtimev1alpha1.HostList); hosts && r.held.Load() {
+		return errors.New("held by a spec with a hostwatch of its own")
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
 // probes is the address of the suite hostwatch's health probes.
 var probes string
 
@@ -66,7 +86,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	Expect(err).NotTo(HaveOccurred())
 	suiteCache = mgr.GetClient()
 	testenv.SetCellConfiguration(ctx, pool, cellConfiguration(grace))
-	Expect(hostwatch.Assemble(mgr, hostwatch.Options{LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace})).To(Succeed())
+	suiteBrake.Reader = mgr.GetAPIReader()
+	Expect(hostwatch.Assemble(mgr, hostwatch.Options{LeaseNamespace: runtimev1alpha1.DefaultHostLeaseNamespace, APIReader: suiteBrake})).To(Succeed())
 	testenv.RunManager(mgr)
 })
 

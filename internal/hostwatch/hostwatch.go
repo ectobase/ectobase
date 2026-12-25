@@ -105,7 +105,8 @@ type Reconciler struct {
 // safe: recovery fences first. Otherwise a Host not Lost yet is checked
 // against its Lease and the grace period, and requeued for the moment it
 // would be Lost; a Lost Host asks for the recovery of the instance copies
-// bound to it, until it has returned (clearLost).
+// bound to it, until it has returned (clearLost), or says why the brake holds
+// that back (Brake).
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	if r.Config == nil {
 		return ctrl.Result{}, errors.New("the hostwatch has no configuration reader")
@@ -213,6 +214,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
+	// Once its generation is over, nothing runs there that the brake could protect.
+	if hosteligibility.Reference(host) != nil {
+		held, err := r.Brake(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if held != "" {
+			heldMsg := func(*runtimev1alpha1.MachineInstance) string {
+				return fmt.Sprintf("host %s is lost, and %s", host.Name, held)
+			}
+			return ctrl.Result{RequeueAfter: BrakePoll}, r.report(ctx, r.Client, host.Name, metav1.ConditionFalse, runtimev1alpha1.ReasonHostsLost, heldMsg, nil)
+		}
+	}
 	lostMsg := func(*runtimev1alpha1.MachineInstance) string { return fmt.Sprintf("host %s is lost", host.Name) }
 	return ctrl.Result{}, r.requestRecovery(ctx, r.Client, host.Name, lostMsg, nil)
 }
@@ -299,8 +313,8 @@ func (r *Reconciler) unmark(ctx context.Context, lease *coordinationv1.Lease) er
 	return nil
 }
 
-// withdrawRecovery takes back the recovery that was asked for as host was lost, for
-// each copy bound to this incarnation: host is not Lost any more. So whoever waits for
+// withdrawRecovery takes back what was said of the recovery as host was lost, for each
+// copy bound to this incarnation: host is not Lost any more. So whoever waits for
 // the end of its generation on that request learns that the order is void. A copy
 // whose generation is over is asked for by the computelet, with its own reason.
 func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1.Host) error {
@@ -311,7 +325,7 @@ func (r *Reconciler) withdrawRecovery(ctx context.Context, host *runtimev1alpha1
 	for i := range instances.Items {
 		inst := &instances.Items[i]
 		c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
-		if c == nil || c.Status != metav1.ConditionTrue || c.Reason != runtimev1alpha1.ReasonHostLost || inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != host.UID {
+		if c == nil || c.Reason != runtimev1alpha1.ReasonHostLost && c.Reason != runtimev1alpha1.ReasonHostsLost || inst.Spec.HostRef == nil || inst.Spec.HostRef.UID != host.UID {
 			continue
 		}
 		// The whole condition goes, also what the computelet still owns of a request
@@ -418,6 +432,20 @@ func (r *Reconciler) onHost(host *runtimev1alpha1.Host) *runtimeac.HostApplyConf
 // The cell admits the upgrade only for a Host that is gone or Lost
 // (cell-controllers spec §5.4).
 func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, host string, msg func(*runtimev1alpha1.MachineInstance) string, only func(*runtimev1alpha1.MachineInstance) bool) error {
+	return r.report(ctx, reader, host, metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost, msg, only)
+}
+
+// report is requestRecovery (True/HostLost), or says that host is lost while the brake
+// holds the recovery back (False/HostsLost). That never replaces a request for a lost
+// host: central may have ordered the end of the host's generation.
+//
+// Like the request, it does replace one of the computelet (Terminated, BindingChanged,
+// MemoryDropped). If central began on that, it goes on: it recorded the epoch's end on
+// the Machine (status.release). It waits for the host to let go, though, which a lost one
+// does not, and only this word tells central that. Then an operator's order names the
+// host in its Fence. If the host returns, the computelet asks again.
+func (r *Reconciler) report(ctx context.Context, reader client.Reader, host string, status metav1.ConditionStatus, reason string,
+	msg func(*runtimev1alpha1.MachineInstance) string, only func(*runtimev1alpha1.MachineInstance) bool) error {
 	instances := &runtimev1alpha1.MachineInstanceList{}
 	if err := reader.List(ctx, instances, client.MatchingLabels{runtimev1alpha1.LabelHost: host}); err != nil {
 		return fmt.Errorf("listing the instances bound to host %s: %w", host, err)
@@ -427,19 +455,22 @@ func (r *Reconciler) requestRecovery(ctx context.Context, reader client.Reader, 
 		if only != nil && !only(inst) {
 			continue
 		}
-		transition := metav1.Now()
+		transition, message := metav1.Now(), msg(inst)
 		prev := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
-		if prev != nil && prev.Status == metav1.ConditionTrue {
-			if prev.Reason == runtimev1alpha1.ReasonHostLost && prev.ObservedGeneration == inst.Generation {
+		if prev != nil && prev.Reason == runtimev1alpha1.ReasonHostLost && status != metav1.ConditionTrue {
+			continue
+		}
+		if prev != nil && prev.Status == status {
+			if prev.Reason == reason && prev.ObservedGeneration == inst.Generation && (status == metav1.ConditionTrue || prev.Message == message) {
 				continue
 			}
 			transition = prev.LastTransitionTime
 		}
 		requested := metav1ac.Condition().
 			WithType(runtimev1alpha1.ConditionRecoveryRequested).
-			WithStatus(metav1.ConditionTrue).
-			WithReason(runtimev1alpha1.ReasonHostLost).
-			WithMessage(msg(inst)).
+			WithStatus(status).
+			WithReason(reason).
+			WithMessage(message).
 			WithObservedGeneration(inst.Generation).
 			WithLastTransitionTime(transition)
 		obj := runtimeac.MachineInstance(inst.Name, inst.Namespace).

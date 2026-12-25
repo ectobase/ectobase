@@ -75,6 +75,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		return next, err
 	}
 	var why *metav1.Condition
+	var after time.Duration
 	// The last epoch of the range has none after it: only central can move
 	// the Machine then (LocalEpochsAvailable says so).
 	if l.reason != "" && !s.lastEpoch() {
@@ -82,7 +83,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		if err != nil || wait == nil {
 			return next, err
 		}
-		why = wait
+		why, after = wait, next.after
 		if s.record().Migration != nil && x != nil {
 			m, err := r.live(ctx, s, x, lifecycle.Ending(l.reason))
 			if err != nil || m.next != waits {
@@ -100,7 +101,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	if x.Spec.Reservation != nil && x.DeletionTimestamp.IsZero() {
 		return r.project(ctx, s, x, s.asg.Spec.Power) // its epoch is reached
 	}
-	power, after := s.asg.Spec.Power, time.Duration(0)
+	power := s.asg.Spec.Power
 	if l.reason == "" {
 		m, err := r.drain(ctx, s, x)
 		switch {
@@ -198,7 +199,9 @@ func (r *Reconciler) host(ctx context.Context, ref *runtimev1alpha1.HostReferenc
 }
 
 // lose takes the epoch of the lost host to its freeze. First the brake: the class
-// leaves it to an operator, or too many hosts are Lost. Then the cell orders the end
+// leaves it to an operator, or too many hosts are lost (Brake). That one protects what
+// still runs on this host: nothing any more once its generation is over, by the order
+// of another Machine or of central. Then the cell orders the end
 // of the host's generation, which ends every Machine on it, and waits for the
 // hostwatch's answer: a Fence names a host as lost only once its generation is over
 // (M5 contracts, 13.17.12). wait says why the brake holds: the caller goes on
@@ -208,8 +211,18 @@ func (r *Reconciler) lose(ctx context.Context, s *state, host *runtimev1alpha1.H
 		return waits, waiting(runtimev1alpha1.ReasonAwaitingOperator, "epoch %d waits for its lost host %s to come back, as the class's recovery policy is Manual%s, and with it every other Machine on that host%s",
 			s.record().Epoch, host.Name, s.wayOut(), lifecycle.WasOff(s.current())), nil
 	}
-	if wait, err = r.massLost(ctx, s); wait != nil || err != nil {
-		return waits, wait, err
+	h, err := r.host(ctx, host)
+	if err != nil {
+		return waits, nil, err
+	}
+	if !hosteligibility.Over(h, *host) {
+		held, err := r.Brake(ctx)
+		if err != nil {
+			return waits, nil, err
+		}
+		if held != "" {
+			return outcome{after: brakePoll}, waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost with its host %s, and %s%s", s.record().Epoch, host.Name, held, s.wayOut()), nil
+		}
 	}
 	if hosteligibility.Ended(s.asg, *host) {
 		next, err = r.freeze(ctx, s, host)
@@ -231,31 +244,6 @@ func (s *state) kept() *runtimev1alpha1.InstanceExecution {
 	e.EndHostGeneration = false
 	return e
 }
-
-// massLost says that too many hosts are Lost for the cell to cut one off, nil if
-// not. A cell in which most hosts vanish at once has more likely lost its own
-// network, and what still runs there would be cut off for nothing. It lets go by
-// itself when hosts come back, or when an operator deletes those that do not.
-func (r *Reconciler) massLost(ctx context.Context, s *state) (*metav1.Condition, error) {
-	hosts := &runtimev1alpha1.HostList{}
-	if err := r.APIReader.List(ctx, hosts); err != nil {
-		return nil, fmt.Errorf("listing the hosts: %w", err)
-	}
-	lost := 0
-	for i := range hosts.Items {
-		if hosteligibility.Lost(&hosts.Items[i]) {
-			lost++
-		}
-	}
-	if massLoss(lost, len(hosts.Items)) {
-		return waiting(runtimev1alpha1.ReasonHostsLost, "epoch %d is lost (%s), and so are %d of the cell's %d hosts: no recovery starts until at least half of the hosts are back%s",
-			s.record().Epoch, runtimev1alpha1.ExecutionHostLost, lost, len(hosts.Items), s.wayOut()), nil
-	}
-	return nil, nil
-}
-
-// massLoss: more than one host is Lost, and more than half of all.
-func massLoss(lost, hosts int) bool { return lost > 1 && 2*lost > hosts }
 
 func waiting(reason, format string, args ...any) *metav1.Condition {
 	return &metav1.Condition{Type: runtimev1alpha1.ConditionLocalRecovery, Status: metav1.ConditionFalse, Reason: reason, Message: fmt.Sprintf(format, args...)}
@@ -576,15 +564,16 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 	if err != nil {
 		return waits, err
 	}
-	lost := gone && !s.lastEpoch()
+	lost, after := gone && !s.lastEpoch(), time.Duration(0)
 	if lost {
 		// With a brake the host may still come back and let go. The assignment says
 		// what it waits for, and the operator can have it cut off in central.
 		next, wait, err := r.lose(ctx, s, host)
-		if err != nil || next != waits {
+		if err != nil || wait == nil && next != waits {
 			return next, err
 		}
 		if wait != nil {
+			after = next.after
 			if next, err := r.writeWhy(ctx, s, s.kept(), wait); err != nil || next != waits {
 				return next, err
 			}
@@ -594,7 +583,7 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 		return r.write(ctx, s, s.kept(), nil)
 	}
 	if s.record().Release != nil || !slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil }) {
-		return waits, nil
+		return outcome{after: after}, nil
 	}
 	if x == nil {
 		// Only to own the grant. No host takes it: its assignment ends.
