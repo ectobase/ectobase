@@ -28,6 +28,9 @@ var betweenCells = scenario("between-cells",
 		if err := w.create(ctx, m); err != nil {
 			return err
 		}
+		if err := w.liveNetwork(ctx); err != nil {
+			return err
+		}
 		for _, to := range []struct {
 			cell *cell
 			mode computev1alpha1.MigrationMode
@@ -45,4 +48,4 @@ var betweenCells = scenario("between-cells",
 			}
 		}
 		return nil
-	}, TwoCells)
+	}, TwoCells, LiveNetwork)

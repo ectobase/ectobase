@@ -29,6 +29,7 @@ var deletion = scenario("deletion",
 		for _, c := range w.cells {
 			hosts += len(c.Hosts())
 		}
+		live := strings.ToLower(string(computev1alpha1.MigrationModeLive))
 		migrates := func(mode computev1alpha1.MigrationMode) phase {
 			return phase{name: strings.ToLower(string(mode)),
 				begins: func(ctx context.Context, m *computev1alpha1.Machine) error { return w.migrate(ctx, m, mode) },
@@ -47,6 +48,18 @@ var deletion = scenario("deletion",
 			migrates(computev1alpha1.MigrationModeOffline),
 			migrates(computev1alpha1.MigrationModeLive),
 		} {
+			// The Machines before it have shown what the network can.
+			if k.name == live {
+				err := w.liveNetwork(ctx)
+				var u *unmet
+				if errors.As(err, &u) {
+					leaveOut(ctx, "Machines that are deleted while they move live: %s", u)
+					continue
+				}
+				if err != nil {
+					return err
+				}
+			}
 			// One Machine goes through all of it, and shows how long that takes here and
 			// now. The others are deleted at moments all over that time, and a little later.
 			since := time.Now()

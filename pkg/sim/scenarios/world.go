@@ -210,6 +210,52 @@ func (w *world) delegation(ctx context.Context) error {
 	return &unmet{Delegation, Unsupported, fmt.Sprintf("the NetworkPlugin %s does not declare %s", plugin.Name, networkingv1alpha1.NetworkPluginCapabilityDelegation)}
 }
 
+// liveNetwork checks the need LiveNetwork by what the provider says of a grant of the
+// network, so a Machine that uses it has to run. Of the simulated provider it does not ask:
+// that one can, and a scenario in which it says that it cannot has to fail.
+func (w *world) liveNetwork(ctx context.Context) error {
+	if w.fixture.Network == nil {
+		return nil
+	}
+	var says *runtimev1alpha1.NetworkAttachment
+	if err := w.await(ctx, "a grant of the NetworkAttachmentClass "+w.network.ClassName+" is ready", func() error {
+		grants := &runtimev1alpha1.NetworkAttachmentList{}
+		if err := w.central.List(ctx, grants, client.InNamespace(w.ns)); err != nil {
+			return err
+		}
+		for i := range grants.Items {
+			if na := &grants.Items[i]; na.Spec.ClassName == w.network.ClassName && na.Status.Phase == runtimev1alpha1.GrantPhaseReady {
+				says = na
+				return nil
+			}
+		}
+		return fmt.Errorf("none of %d is", len(grants.Items))
+	}, w.inCentral("get networkattachments -o yaml")); err != nil {
+		return err
+	}
+	switch {
+	case !says.Spec.LiveMigration:
+		return &unmet{LiveNetwork, Unsupported, fmt.Sprintf("the NetworkAttachmentClass %s does not allow it (spec.liveMigration)", w.network.ClassName)}
+	case !says.Status.LiveMigration:
+		return &unmet{LiveNetwork, Unsupported, fmt.Sprintf("the provider of the NetworkAttachmentClass %s does not say of its grants that two hosts can hold one (status.liveMigration)", w.network.ClassName)}
+	}
+	return nil
+}
+
+// refusedLive is how central says why a Machine does not move live whose volumes forbid it:
+// it names the volume, but the network first if that cannot move live either.
+func (w *world) refusedLive(ctx context.Context) (string, error) {
+	err := w.liveNetwork(ctx)
+	var u *unmet
+	switch {
+	case err == nil:
+		return "live refused: volume", nil
+	case errors.As(err, &u):
+		return "live refused: network attachment", nil
+	}
+	return "", err
+}
+
 // atTheEnd has f run at the end of the scenario, before the namespace goes.
 func (w *world) atTheEnd(f func(context.Context) error) { w.undo = append(w.undo, f) }
 

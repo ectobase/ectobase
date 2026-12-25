@@ -157,7 +157,7 @@ A `Fixture` makes the network and the volume class that the Machines of a scenar
 | SKIPPED | The environment is too small, a part that has to fail is not simulated, or the fixture returned `scenarios.ErrUnavailable`. |
 | INCONCLUSIVE | The machine was too slow. What the scenario saw does not count. |
 
-UNSUPPORTED and SKIPPED are no failures by themselves. `Mandatory`, or `--mandatory`, takes names of scenarios and needs, and makes it one if any of them did not run. Use it in CI: a run in which nothing ran is green otherwise. A scenario that did without one of its steps, for example because the machine runtime is not simulated, says so as "left out".
+UNSUPPORTED and SKIPPED are no failures by themselves. `Mandatory`, or `--mandatory`, takes names of scenarios and needs, and makes it one if any of them did not run. Use it in CI: a run in which nothing ran is green otherwise. `between-cells` moves a Machine live, so it needs `live-network`: your provider says of a grant that two hosts can hold it. Without that, `deletion` leaves out its live moves, and `drain` and `no-room` expect that central names the network as the reason to move offline. A scenario that did without one of its steps, for example because the machine runtime is not simulated, says so as "left out".
 
 ### When the machine is too slow
 

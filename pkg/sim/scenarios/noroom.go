@@ -76,7 +76,11 @@ var noRoom = scenario("no-room",
 		if err := w.staysPut(ctx, stuck, 0, stops); err != nil {
 			return fmt.Errorf("the host %s is drained, and no other has room for %s:\n%w", from.Name(), stuck.Name, err)
 		}
-		if err := w.moved(ctx, small, 2, computev1alpha1.MigrationModeOffline, "live refused: volume"); err != nil {
+		refused, err := w.refusedLive(ctx)
+		if err != nil {
+			return err
+		}
+		if err := w.moved(ctx, small, 2, computev1alpha1.MigrationModeOffline, refused); err != nil {
 			return fmt.Errorf("the drain of %s goes on with the next Machine:\n%w", from.Name(), err)
 		}
 

@@ -71,6 +71,9 @@ const (
 	// Delegation: the provider of the network can delegate to a cell, and serves the
 	// cells of the environment, which one that the caller runs does not.
 	Delegation Need = "delegation"
+	// LiveNetwork: the provider of the network says of its grants that two hosts can
+	// hold one at once (status.liveMigration), as a live migration needs.
+	LiveNetwork Need = "live-network"
 	// DefaultTimings: the environment has the timings of the deployed binaries.
 	DefaultTimings Need = "default-timings"
 )
