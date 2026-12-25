@@ -954,12 +954,14 @@ Lease duration counts as at most `--cell-lease-duration-max`, 2m),
 one, and it has theirs: [below](#trusted)) and `Retired`. The broker writes
 `SchedulingReady`, `ExecutionHealthy`, `RecoveryControllerReady` and
 `CredentialRenewal`, and the cell's capacity report: `status.classes`
-(allocatable and allocated per machine class) and `status.networkProfiles`
-(the plugin sets of its live hosts). Central places on a cell only if it is
+(allocatable and allocated per machine class), `status.networkProfiles`
+(the plugin sets of its live hosts) and `status.servingProviders`, the providers
+whose Lease in the cell it saw renewed. Central places on a cell only if it is
 `Active`, not revoked, not `Lost`, and `Registered`, `Connected`,
 `HealthReported`, `SchedulingReady` and `Trusted` are True; among those, by the
 Machine's `cellSelector`, its grants' allowed topology, the network
-profiles and the class's capacity. A heartbeat expired for `--cell-grace`
+profiles and the class's capacity, and for a delegated Machine by
+`status.servingProviders`. A heartbeat expired for `--cell-grace`
 (5m) makes central declare the cell lost: a loss marker on the heartbeat
 Lease, which `Lost=True/HeartbeatLost` projects, naming the loss ID. The Lease
 of a registered cell that shows no renewal by it, because another holder or none
@@ -1624,8 +1626,8 @@ serves no new grant.
 |---|---|
 | `VolumesReady=False` or `NetworkReady=False`, `NoProvider` | no provider process serves the pool or the plugin; the message names it and the volume or interface |
 | the same, `ProviderUnavailable` | the provider runs, but its backend is not ready (Ceph is out, for example); the message names the VolumePool or NetworkPlugin and the volume or interface |
-| `HostScheduled=False`, `Unschedulable` | no cell takes the Machine; the message says how many cells central looked at, what ruled them out, and of those without room, how many hosts are schedulable, in quarantine or draining |
-| `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider serves central but not this cell; the message names the cell, the volume or interface and the pool or plugin. Start the provider, or see in its log why it does not reach the cell |
+| `HostScheduled=False`, `Unschedulable` | no cell takes the Machine; the message says how many cells central looked at, what ruled them out, and of those without room, how many hosts are schedulable, in quarantine or draining. For a delegated Machine it names a provider that does not serve the cell |
+| `HostScheduled=False`, `NoProvider` | the Machine is delegated, and a provider does not serve its cell any more; the message names the cell, the volume or interface and the pool or plugin. Start the provider, or see in its log why it does not reach the cell |
 | `HostScheduled=False`, `ProviderIneligible` | a host of the cell has room, but a provider is not ready for it; the message names the provider and why |
 | `HostScheduled=False`, `NoFit` | no host of the cell has the capacity, the plugins or the volume drivers |
 | `InstanceReady=False` | the machine is placed and has not reached what it should do; the reason is the instance's (`WaitingForGrants`, or one of a refused call, below), and the message begins with the epoch it is of |
@@ -1827,14 +1829,17 @@ start on an empty state while central still has one.
    `cell.networkPolicy`, list where the providers connect from.
 
 4. **Wait for the providers.** The cell's broker publishes the address and the CA, and
-   each provider then connects by itself and renews its Lease in the cell:
+   each provider then connects by itself and renews its Lease in the cell. The
+   broker lists those that do on the ComputeCell:
 
    ```
-   kubectl --kubeconfig <cell admin> -n ectobase-election get lease volume-pool.ceph-a
+   kubectl get computecell cell-a -o jsonpath='{.status.servingProviders}'
    ```
 
-   Without that Lease, look at the provider's log: it names the cell and what
-   is wrong. Then set the ComputeCell's `lifecycle` to `Active`.
+   If one is missing, look at the provider's log: it names the cell and what
+   is wrong. Central places a delegated Machine only in a cell that lists every
+   provider of its volumes and interfaces. Then set the ComputeCell's `lifecycle`
+   to `Active`.
 
 To remove a cell, retire and delete its ComputeCell ([Cells](#cells)). The providers
 need no change.
@@ -1853,9 +1858,9 @@ and none in the cell:
 - **The provider offers it**, with `--enable-delegation`. That counts for its whole
   pool or plugin and says nothing about cells.
 - **The MachineClass asks for it**, with `spec.recovery.delegated`.
-- **The provider's certificate** for the cells lets it connect to them. Central does not
-  know yet to which it does. If it cannot reach a cell, central still places a
-  delegated Machine there, and the Machine waits.
+- **The provider's certificate** for the cells lets it connect to them. Each cell reports
+  which providers serve it (`status.servingProviders`), and central places a delegated
+  Machine only where all of its own do.
 
 **What does not stop a cell any more.** For its delegated Machines a cell needs no
 [execution authority](#execution-authority-and-a-cells-loss). The loss of the
@@ -1968,7 +1973,7 @@ goes up and `status.epoch` stays.
 | `recovery.delegated` in the class | no `DelegationReady` on the Machine. It runs, and central recovers it |
 | `enableDelegation` of a provider, or a provider that cannot do it | `DelegationReady=False/ProviderDoesNotSupportDelegation`; the message names the pool or plugin. The Machine does not start, and central does not take it over. For a volume or interface that is added later, `VolumesReady` or `NetworkReady` has this reason |
 | a persistent volume | `DelegationReady=False/NoPersistentVolume` |
-| the provider's certificate for the cells, a valid one, or the way to the cell's API | `DelegationReady=True`, but the Machine does not start: `HostScheduled=False/NoProvider` ([Provider readiness and placement](#provider-readiness-and-placement)). The provider's Lease in the cell is missing or old, and the provider's log names the cell and the cause |
+| the provider's certificate for the cells, a valid one, or the way to the cell's API | `DelegationReady=True`, but the Machine does not start: `HostScheduled=False/Unschedulable`, and the message names the provider that does not serve the cell ([Provider readiness and placement](#provider-readiness-and-placement)). It is missing in the ComputeCell's `status.servingProviders`, and the provider's log names the cell and the cause |
 | a host's address in the provider's `hostRanges` | the provider refuses the host: `HostScheduled=False/ProviderIneligible` if no other host takes the Machine; the message names the provider and why |
 | the volume plugin's certificate or the cell's CA at the Ceph provider | the Machine runs. A drain gets stuck: `LocalRecovery=False/Releasing` on the MachineInstance |
 | the cell controller manager | `RecoveryControllerReady=False` on the ComputeCell. New delegated Machines do not start there, and none is recovered |

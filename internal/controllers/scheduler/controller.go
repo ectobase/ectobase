@@ -6,6 +6,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +86,23 @@ type grant struct {
 	cellRef  *runtimev1alpha1.CellObjectReference
 	topology []metav1.LabelSelector
 	reserved bool // no object yet: the instance only holds a place
+	// provider serves the grant; none (a grant of no pool or plugin) is zero.
+	provider computev1alpha1.CellServingProvider
+}
+
+// plugin and pool are the providers of a network grant and of a volume grant.
+func plugin(ref *runtimev1alpha1.NetworkPluginReference) (p computev1alpha1.CellServingProvider) {
+	if ref != nil {
+		p.Kind, p.Name = string(runtimev1alpha1.ProviderNetworkPlugin), ref.Name
+	}
+	return p
+}
+
+func pool(ref *runtimev1alpha1.StorageProviderReference) (p computev1alpha1.CellServingProvider) {
+	if ref != nil {
+		p.Kind, p.Name = string(runtimev1alpha1.ProviderVolumePool), ref.Name
+	}
+	return p
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -153,6 +171,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	for _, g := range grants {
 		if g.network {
 			request.NICs = append(request.NICs, g.nic)
+		}
+		if inst.Spec.Role == runtimev1alpha1.RoleAssignment && g.provider.Name != "" {
+			request.Providers = append(request.Providers, g.provider)
 		}
 	}
 
@@ -277,10 +298,10 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		for _, f := range r.Interfaces {
 			nic := netclass.FromGrant(&runtimev1alpha1.NetworkAttachment{Spec: runtimev1alpha1.NetworkAttachmentSpec{
 				Interface: f.Name, PluginRef: f.PluginRef, Selectors: f.Selectors, DeviceKinds: f.DeviceKinds}})
-			grants = append(grants, grant{reserved: true, network: true, nic: nic, topology: f.AllowedTopology})
+			grants = append(grants, grant{reserved: true, network: true, nic: nic, topology: f.AllowedTopology, provider: plugin(f.PluginRef)})
 		}
 		for _, v := range r.Volumes {
-			grants = append(grants, grant{reserved: true, topology: v.AllowedTopology})
+			grants = append(grants, grant{reserved: true, topology: v.AllowedTopology, provider: pool(v.StorageProviderRef)})
 		}
 		return grants, true, nil
 	}
@@ -297,7 +318,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if na.Spec.InstanceUID != inst.UID || !constrained(na.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), cellRef: na.Spec.CellRef, topology: na.Status.AllowedTopology})
+		grants = append(grants, grant{name: na.Name, uid: na.UID, rv: na.ResourceVersion, network: true, nic: netclass.FromGrant(na), cellRef: na.Spec.CellRef, topology: na.Status.AllowedTopology, provider: plugin(na.Spec.PluginRef)})
 	}
 	for _, vol := range inst.Spec.Volumes {
 		if vol.AttachmentName == "" {
@@ -313,7 +334,7 @@ func (r *Reconciler) grants(ctx context.Context, inst *runtimev1alpha1.MachineIn
 		if va.Spec.InstanceUID != inst.UID || !constrained(va.Status.Phase) {
 			return nil, false, nil
 		}
-		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, cellRef: va.Spec.CellRef, topology: va.Status.AllowedTopology})
+		grants = append(grants, grant{name: va.Name, uid: va.UID, rv: va.ResourceVersion, cellRef: va.Spec.CellRef, topology: va.Status.AllowedTopology, provider: pool(va.Spec.StorageProviderRef)})
 	}
 	return grants, true, nil
 }
@@ -553,14 +574,15 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // PlacementChanged reports whether a cell's update may change where
 // instances are placed: its spec, labels, deletion, capacity report
-// (classes, network profiles), or the status of Lost or one of the
-// placeable conditions. A health report alone (every 30 s per cell) does
-// not wake the scheduler.
+// (classes, network profiles), the providers that serve it, or the status of
+// Lost or one of the placeable conditions. A health report alone (every 30 s
+// per cell) does not wake the scheduler.
 func PlacementChanged(old, cur *computev1alpha1.ComputeCell) bool {
 	if !apiequality.Semantic.DeepEqual(old.Spec, cur.Spec) || old.DeletionTimestamp.IsZero() != cur.DeletionTimestamp.IsZero() ||
 		!apiequality.Semantic.DeepEqual(old.Labels, cur.Labels) ||
 		!apiequality.Semantic.DeepEqual(old.Status.Classes, cur.Status.Classes) ||
-		!apiequality.Semantic.DeepEqual(old.Status.NetworkProfiles, cur.Status.NetworkProfiles) {
+		!apiequality.Semantic.DeepEqual(old.Status.NetworkProfiles, cur.Status.NetworkProfiles) ||
+		!slices.Equal(old.Status.ServingProviders, cur.Status.ServingProviders) {
 		return true
 	}
 	for _, t := range append([]string{computev1alpha1.ConditionLost}, cell.PlaceableConditions...) {

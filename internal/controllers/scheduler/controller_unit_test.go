@@ -105,6 +105,7 @@ func feasibleCell() []client.Object {
 			Classes: []computev1alpha1.CellClassStatus{{Name: "small", Allocatable: 10}},
 			NetworkProfiles: []computev1alpha1.CellNetworkProfile{{Plugins: []computev1alpha1.CellNetworkPlugin{
 				{Name: "evpn", DeviceKinds: []computev1alpha1.DeviceKind{"TAP"}}}}},
+			ServingProviders: []computev1alpha1.CellServingProvider{{Kind: "NetworkPlugin", Name: "evpn"}},
 		}}
 	for _, t := range cell.PlaceableConditions {
 		meta.SetStatusCondition(&cc.Status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: "Test"})
@@ -202,6 +203,9 @@ func TestPlacementChanged(t *testing.T) {
 		}, true},
 		{"the network profiles", func(c *computev1alpha1.ComputeCell) {
 			c.Status.NetworkProfiles = []computev1alpha1.CellNetworkProfile{{Plugins: []computev1alpha1.CellNetworkPlugin{{Name: "evpn"}}}}
+		}, true},
+		{"the providers that serve it", func(c *computev1alpha1.ComputeCell) {
+			c.Status.ServingProviders = []computev1alpha1.CellServingProvider{{Kind: "VolumePool", Name: "ssd"}}
 		}, true},
 		{"Lost", func(c *computev1alpha1.ComputeCell) {
 			c.Status.Conditions = append(c.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionLost, Status: metav1.ConditionTrue})
@@ -355,6 +359,59 @@ func TestTheCellThatAskedIsNotAsked(t *testing.T) {
 			}
 			if (held.Spec.CellRef != nil) != tc.placed {
 				t.Errorf("placed on %+v, want placed %v: %+v", held.Spec.CellRef, tc.placed, held.Status.Conditions)
+			}
+		})
+	}
+}
+
+// Only an assignment waits for the providers of its grants to serve the cell, one
+// that holds a place too.
+func TestAnAssignmentNeedsItsProvidersInTheCell(t *testing.T) {
+	ctx := context.Background()
+	evpn := computev1alpha1.CellServingProvider{Kind: "NetworkPlugin", Name: "evpn"}
+	ssd := computev1alpha1.CellServingProvider{Kind: "VolumePool", Name: "ssd"}
+	for name, tc := range map[string]struct {
+		role     runtimev1alpha1.Role
+		reserved bool
+		serving  []computev1alpha1.CellServingProvider
+		placed   bool
+	}{
+		"not delegated":                    {runtimev1alpha1.RoleActive, false, nil, true},
+		"delegated, nobody serves":         {runtimev1alpha1.RoleAssignment, false, nil, false},
+		"delegated, only the plugin":       {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn}, false},
+		"delegated, both":                  {runtimev1alpha1.RoleAssignment, false, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
+		"holds a place, only the pool":     {runtimev1alpha1.RoleAssignment, true, []computev1alpha1.CellServingProvider{ssd}, false},
+		"holds a place, both":              {runtimev1alpha1.RoleAssignment, true, []computev1alpha1.CellServingProvider{evpn, ssd}, true},
+		"holds a place, but not delegated": {runtimev1alpha1.RoleActive, true, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inst, na := freshInstance()
+			na.Spec.CellRef = nil
+			pool := &runtimev1alpha1.StorageProviderReference{Name: "ssd", UID: "pool-uid"}
+			va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.root", UID: "g2"},
+				Spec:   runtimev1alpha1.VolumeAttachmentSpec{InstanceName: "web", InstanceUID: "i1", StorageProviderRef: pool},
+				Status: runtimev1alpha1.VolumeAttachmentStatus{Phase: runtimev1alpha1.GrantPhaseConstrained}}
+			inst.Spec.Role = tc.role
+			inst.Spec.Volumes = []runtimev1alpha1.InstanceVolume{{Name: "root", AttachmentName: "web.root"}}
+			objs := append(feasibleCell(), inst)
+			objs[0].(*computev1alpha1.ComputeCell).Status.ServingProviders = tc.serving
+			if tc.reserved {
+				inst.Spec.Reservation = &runtimev1alpha1.InstanceReservation{
+					Interfaces: []runtimev1alpha1.ReservedInterface{{Name: "eth0", PluginRef: na.Spec.PluginRef}},
+					Volumes:    []runtimev1alpha1.ReservedVolume{{Name: "root", StorageProviderRef: pool}}}
+			} else {
+				objs = append(objs, na, va)
+			}
+			c := fake.NewClientBuilder().WithScheme(testenv.Scheme()).WithTypeConverters(managedfields.NewDeducedTypeConverter()).
+				WithObjects(objs...).WithStatusSubresource(inst, na, va).Build()
+			if _, err := (&scheduler.Reconciler{Client: c}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inst)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+				t.Fatal(err)
+			}
+			if placed := inst.Spec.CellRef != nil; placed != tc.placed {
+				t.Errorf("placed: %v, want %v: %+v", placed, tc.placed, inst.Status.Conditions)
 			}
 		})
 	}

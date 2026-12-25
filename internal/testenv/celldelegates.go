@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -41,22 +40,25 @@ import (
 // binds them too, and an instance that only holds a place. No backend is
 // behind it and no VM runs: a state it reports is made up.
 type CellDelegates struct {
-	c    client.Client
-	cell *Cell
+	c         client.Client
+	cell      *Cell
+	enforcers []string // the providers
 
-	mu   sync.Mutex
-	host string
-	hold func(client.Object) bool
-	away map[string]bool // see Away
-	seen map[string]bool // the enforcers that the cell's executions need
+	mu     sync.Mutex
+	host   string
+	hold   func(client.Object) bool
+	away   map[string]bool // see Away
+	silent map[string]bool // see Silent
 }
 
 // StartCellDelegates runs a CellDelegates on cell until the suite, or the
-// spec that started it, ends. The executions stay unbound until RunOn.
-func StartCellDelegates(ctx context.Context, cell *Cell) *CellDelegates {
+// spec that started it, ends. The providers that enforce as enforcers serve the
+// cell from now on: central places nothing there that needs another one. The
+// executions stay unbound until RunOn.
+func StartCellDelegates(ctx context.Context, cell *Cell, enforcers ...string) *CellDelegates {
 	c, err := client.New(cell.AdminConfig(), client.Options{Scheme: CellScheme()})
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
-	d := &CellDelegates{c: c, cell: cell}
+	d := &CellDelegates{c: c, cell: cell, enforcers: enforcers, away: map[string]bool{}, silent: map[string]bool{}}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
@@ -106,10 +108,15 @@ func (d *CellDelegates) RunOn(ctx context.Context, name, address string, resourc
 func (d *CellDelegates) Away(enforcer string, away bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.away == nil {
-		d.away = map[string]bool{}
-	}
 	d.away[enforcer] = away
+}
+
+// Silent sets whether the provider that enforces as enforcer answers no new grant,
+// while it renews its Lease.
+func (d *CellDelegates) Silent(enforcer string, silent bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.silent[enforcer] = silent
 }
 
 func (d *CellDelegates) isAway(enforcer string) bool {
@@ -160,10 +167,7 @@ func (d *CellDelegates) pass(ctx context.Context) error {
 	if err := d.renew(ctx); err != nil {
 		return err
 	}
-	d.mu.Lock()
-	enforcers := slices.Collect(maps.Keys(d.seen))
-	d.mu.Unlock()
-	for _, e := range enforcers {
+	for _, e := range d.enforcers {
 		if d.isAway(e) {
 			continue
 		}
@@ -251,12 +255,9 @@ func (d *CellDelegates) grant(ctx context.Context, g client.Object, phase *runti
 		return d.c.Update(ctx, g)
 	}
 	d.mu.Lock()
-	if d.seen == nil {
-		d.seen = map[string]bool{}
-	}
-	d.seen[enforcer] = true
+	answers := !d.away[enforcer] && !d.silent[enforcer]
 	d.mu.Unlock()
-	if *phase == runtimev1alpha1.GrantPhaseReady || d.isAway(enforcer) {
+	if *phase == runtimev1alpha1.GrantPhaseReady || !answers {
 		return nil
 	}
 	provider, err := d.provider(enforcer)

@@ -78,7 +78,7 @@ var _ = Describe("a delegated Machine between central and its cell", Ordered, Co
 		}
 		s.cfg = testenv.CellPrincipal(ctx, s.name)
 		s.local = clientFor(s.cell.AdminConfig())
-		s.runs = testenv.StartCellDelegates(ctx, s.cell)
+		s.runs = testenv.StartCellDelegates(ctx, s.cell, plugin, runtimev1alpha1.VolumePoolEnforcer(pool))
 		DeferCleanup(testenv.StartCellControllers(s.cell, testenv.CellScheme()))
 		start(s)
 		return s

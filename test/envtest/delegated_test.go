@@ -49,7 +49,7 @@ func delegatedCell(ctx context.Context, group, name, address string) (cc *comput
 	cell := testenv.StartCell()
 	stop = sync.OnceFunc(startCell(cell, name))
 	DeferCleanup(stop)
-	runs = testenv.StartCellDelegates(ctx, cell)
+	runs = testenv.StartCellDelegates(ctx, cell, delegatedPlugin, runtimev1alpha1.VolumePoolEnforcer(delegatedPool))
 	runs.RunOn(ctx, name+"-host", address,
 		corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("2Gi")}, delegatedPlugin)
 	expectPlaceable(name)
@@ -197,17 +197,37 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		Expect(central.Get(ctx, key(a.Name), &runtimev1alpha1.Fence{})).To(Satisfy(apierrors.IsNotFound))
 	})
 
-	DescribeTable("says which provider does not serve its cell, until one does", func(address, enforcer, what, provider string) {
+	DescribeTable("goes to a cell once all its providers serve it, and says which one stopped before it ran", func(address, enforcer, what, provider, missing string) {
 		name := "dcell-n-" + ns.Name
-		_, runs, _ := delegatedCell(ctx, ns.Name, name, address)
+		cc, runs, _ := delegatedCell(ctx, ns.Name, name, address)
+		serve := func(n int) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				g.Expect(central.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+				g.Expect(cc.Status.ServingProviders).To(HaveLen(n))
+			}).Should(Succeed())
+		}
+		serve(2)
 		runs.Away(enforcer, true)
+		serve(1)
 		m, _ := newMachine()
-		a := placed(1)
 
 		scheduled := func(g Gomega) *metav1.Condition {
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 			return meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionHostScheduled)
 		}
+		Eventually(func(g Gomega) {
+			c := scheduled(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonUnschedulable))
+			g.Expect(c.Message).To(ContainSubstring("cell " + name + ": " + missing + " does not serve it"))
+		}).Should(Succeed())
+
+		By("the provider serving the cell, and stopping before it answers")
+		runs.Silent(enforcer, true)
+		runs.Away(enforcer, false)
+		a := placed(1)
+		runs.Away(enforcer, true)
 		Eventually(func(g Gomega) {
 			c := scheduled(g)
 			g.Expect(c).NotTo(BeNil())
@@ -221,7 +241,8 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 			g.Expect(computev1alpha1.MigrationActive(m.Status.Migration)).To(BeFalse())
 		}).WithTimeout(5*time.Second).Should(Succeed(), "nothing else comes of it")
 
-		By("the provider serving the cell")
+		By("the provider serving the cell again")
+		runs.Silent(enforcer, false)
 		runs.Away(enforcer, false)
 		reported(a, runtimev1alpha1.InstanceStateRunning)
 		runsOn := func(g Gomega) {
@@ -237,8 +258,8 @@ var _ = Describe("a delegated Machine, on central", Ordered, func() {
 		Expect(central.Delete(ctx, m)).To(Succeed())
 		Eventually(central.Get).WithArguments(ctx, client.ObjectKeyFromObject(m), &computev1alpha1.Machine{}).Should(Satisfy(apierrors.IsNotFound))
 	},
-		Entry("a network", "10.77.2.1", delegatedPlugin, "interface eth0", `plugin "`+delegatedPlugin+`"`),
-		Entry("a volume", "10.77.2.2", runtimev1alpha1.VolumePoolEnforcer(delegatedPool), "volume data", `pool "`+delegatedPool+`"`),
+		Entry("a network", "10.77.2.1", delegatedPlugin, "interface eth0", `plugin "`+delegatedPlugin+`"`, "NetworkPlugin "+delegatedPlugin),
+		Entry("a volume", "10.77.2.2", runtimev1alpha1.VolumePoolEnforcer(delegatedPool), "volume data", `pool "`+delegatedPool+`"`, "VolumePool "+delegatedPool),
 	)
 
 	It("is recovered by the operator beside an undelegated Machine, whose host loss is still central's", func() {

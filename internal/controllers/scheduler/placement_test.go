@@ -437,3 +437,28 @@ func TestAvoid(t *testing.T) {
 		}
 	}
 }
+
+// A delegated Machine needs its providers in the cell itself; any other Machine
+// is served through central.
+func TestFeasibleNeedsTheProvidersInTheCell(t *testing.T) {
+	ssd := computev1alpha1.CellServingProvider{Kind: "VolumePool", Name: "ssd"}
+	evpn := computev1alpha1.CellServingProvider{Kind: "NetworkPlugin", Name: "evpn"}
+	with := func(name string, serving ...computev1alpha1.CellServingProvider) computev1alpha1.ComputeCell {
+		c := computeCell(name, nil, small(10, 0))
+		c.Status.ServingProviders = serving
+		return c
+	}
+	cells := []computev1alpha1.ComputeCell{with("c", evpn), with("b", ssd), with("a", evpn, ssd), with("d")}
+	req := Request{Class: "small", CellSelector: labels.Everything()}
+	if all, _ := Feasible(req, cells, nil, everyCell); len(all) != len(cells) {
+		t.Fatalf("a Machine that is not delegated fits %+v", all)
+	}
+	req.Providers = []computev1alpha1.CellServingProvider{ssd, evpn}
+	candidates, rejections := Feasible(req, cells, nil, everyCell)
+	if len(candidates) != 1 || candidates[0].Cell != ref("a") {
+		t.Fatalf("a delegated Machine fits %+v, want only cell a", candidates)
+	}
+	if msg := rejections.String(); rejections.Provided != 3 || !strings.HasSuffix(msg, "3 not served by every provider that a delegated Machine needs; cell b: NetworkPlugin evpn does not serve it") {
+		t.Errorf("rejections %+v: %s", rejections, msg)
+	}
+}

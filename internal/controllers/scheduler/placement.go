@@ -34,6 +34,10 @@ type Request struct {
 	// NICs are what the instance's network grants ask of a host's plugins:
 	// some profile of the cell must realize every one.
 	NICs []netclass.NIC
+	// Providers are those that have to serve the cell itself, as an assignment
+	// is recovered and moved there without central: every one of its grants. Nil
+	// for any other instance.
+	Providers []computev1alpha1.CellServingProvider
 	// PreviousCell is the cell the previous epoch's instance ran on; among
 	// the cells that fit, it is preferred (by name and UID: a cell
 	// recreated under the name is another cell).
@@ -97,13 +101,17 @@ type Candidate struct {
 
 // Rejections counts why cells were not feasible.
 type Rejections struct {
-	Lost, Cell, NoPlace, Selector, Topology, Network, Class, Full int
+	Lost, Cell, NoPlace, Selector, Topology, Network, Provided, Class, Full int
 	// CellName is the first cell by name that takes no placement, and
 	// CellReason why (see cell.Placeable).
 	CellName, CellReason string
 	// NetworkCell is the first cell by name that no network profile fits,
 	// and NetworkReason why (see ProfileMisfit).
 	NetworkCell, NetworkReason string
+	// ProviderCell is the first cell by name that a provider does not serve, and
+	// Provider the first of the instance's that does not.
+	ProviderCell string
+	Provider     computev1alpha1.CellServingProvider
 	// Hosts are the hosts of the cells without capacity and of those without a host
 	// that takes anything, as the cells last reported them.
 	Hosts computev1alpha1.CellHostCounts
@@ -124,6 +132,7 @@ func (r Rejections) String() string {
 		{r.Selector, "excluded by cell selector"},
 		{r.Topology, "outside grant topology"},
 		{r.Network, "without a network profile that realizes every interface"},
+		{r.Provided, "not served by every provider that a delegated Machine needs"},
 		{r.Class, "do not offer class"},
 		{r.Full, "without capacity"},
 	} {
@@ -152,6 +161,9 @@ func (r Rejections) String() string {
 	}
 	if r.NetworkCell != "" {
 		msg += fmt.Sprintf("; cell %s: %s", r.NetworkCell, r.NetworkReason)
+	}
+	if r.ProviderCell != "" {
+		msg += fmt.Sprintf("; cell %s: %s %s does not serve it", r.ProviderCell, r.Provider.Kind, r.Provider.Name)
 	}
 	return msg
 }
@@ -214,6 +226,15 @@ func Feasible(req Request, cells []computev1alpha1.ComputeCell, placed map[types
 			rejections.Network++
 			if rejections.NetworkCell == "" || c.Name < rejections.NetworkCell {
 				rejections.NetworkCell, rejections.NetworkReason = c.Name, err.Error()
+			}
+			continue
+		}
+		if i := slices.IndexFunc(req.Providers, func(p computev1alpha1.CellServingProvider) bool {
+			return !slices.Contains(c.Status.ServingProviders, p)
+		}); i >= 0 {
+			rejections.Provided++
+			if rejections.ProviderCell == "" || c.Name < rejections.ProviderCell {
+				rejections.ProviderCell, rejections.Provider = c.Name, req.Providers[i]
 			}
 			continue
 		}
