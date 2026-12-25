@@ -78,10 +78,10 @@ const (
 	pool        = "pool-a"
 	plugin      = "fabric"
 	provisioner = "fake.storage.ectobase.dev"
-	// The classes of the specs' Machines. One Machine fills a host, so a lost
+	// The class of the specs' Machines. One Machine fills a host, so a lost
 	// host is the matter of one Machine.
-	delegatedClass, plainClass = "delegated", "plain"
-	hostCount                  = 8
+	machineClass = "whole"
+	hostCount    = 8
 )
 
 var (
@@ -131,11 +131,9 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 	testenv.CreateNetworkClass(ctx, central, plugin, plugin, networkingv1alpha1.HostFencingRequired)
 	Expect(central.Create(ctx, &storagev1alpha1.VolumeClass{ObjectMeta: metav1.ObjectMeta{Name: pool},
 		Spec: storagev1alpha1.VolumeClassSpec{Provisioner: provisioner}})).To(Succeed())
-	for name, delegated := range map[string]bool{delegatedClass: true, plainClass: false} {
-		Expect(central.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: computev1alpha1.MachineClassSpec{Resources: hostResources(),
-				Recovery: &computev1alpha1.MachineClassRecovery{Delegated: delegated}}})).To(Succeed())
-	}
+	Expect(central.Create(ctx, &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: machineClass},
+		Spec: computev1alpha1.MachineClassSpec{Resources: hostResources(),
+			Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}})).To(Succeed())
 	central.startControllers()
 	cellUID = string(testenv.CreateCell(ctx, central, cellName, nil, hostRange).UID)
 

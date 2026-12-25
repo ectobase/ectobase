@@ -17,7 +17,7 @@ import (
 // ECTOBASE_TIMELINE names.
 var _ = Describe("a delegated Machine whose host is lost while central is stopped", func() {
 	It("gets its disk and its address on another host from the cell alone, and central only takes over the report", func(ctx SpecContext) {
-		m := newMachine(ctx, "main", delegatedClass)
+		m := newMachine(ctx, "main")
 		first := m.starts(ctx)
 		var before = central.assignments(ctx, Default, m)
 		Expect(before).To(HaveLen(1))

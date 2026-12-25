@@ -179,12 +179,12 @@ func newVolume(ctx context.Context, name string) *storagev1alpha1.Volume {
 	return vol
 }
 
-// newMachine creates a Machine of class and its Volume in central.
-func newMachine(ctx context.Context, name, class string) *machine {
+// newMachine creates a Machine and its Volume in central.
+func newMachine(ctx context.Context, name string) *machine {
 	GinkgoHelper()
 	vol := newVolume(ctx, name)
 	m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: computev1alpha1.MachineSpec{
-		MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
+		MachineClassRef: computev1alpha1.LocalObjectReference{Name: machineClass},
 		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: plugin}}},
 		Volumes:         []computev1alpha1.MachineVolume{{Name: "disk", VolumeRef: &computev1alpha1.LocalObjectReference{Name: name}}},
 	}}

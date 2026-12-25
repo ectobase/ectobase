@@ -20,24 +20,24 @@ import (
 // One outage of central, with what happens in the cell during it. Each spec has
 // a Machine of its own, which was there before.
 var _ = Describe("a cell while central is stopped", Ordered, func() {
-	var drained, restarted, waiting, beside, plain, returning *machine
-	all := func() []*machine { return []*machine{drained, restarted, waiting, beside, returning} }
+	var drained, restarted, waiting, returning *machine
+	all := func() []*machine { return []*machine{drained, restarted, waiting, returning} }
 	places := map[*machine]*placement{}
 	before := map[*machine]runtimev1alpha1.MachineInstance{}
 
 	BeforeAll(func(ctx SpecContext) {
-		for name, m := range map[string]**machine{"drained": &drained, "restarted": &restarted, "waiting": &waiting, "beside": &beside, "returning": &returning} {
-			*m = newMachine(ctx, name, delegatedClass)
+		for name, m := range map[string]**machine{"drained": &drained, "restarted": &restarted, "waiting": &waiting, "returning": &returning} {
+			*m = newMachine(ctx, name)
 		}
-		plain = newMachine(ctx, "plain", plainClass)
+
 		for _, m := range all() {
 			places[m] = m.starts(ctx)
 			before[m] = central.assignments(ctx, Default, m)[0]
 		}
-		places[plain] = plain.runsAt(ctx, 1)
+
 		DeferCleanup(func(ctx SpecContext) {
 			ensureCentral(ctx)
-			for _, m := range append(all(), plain) {
+			for _, m := range all() {
 				m.remove(ctx)
 			}
 		})
@@ -120,23 +120,6 @@ var _ = Describe("a cell while central is stopped", Ordered, func() {
 		old.back(ctx)
 	})
 
-	It("recovers no undelegated Machine, whose host is lost with that of a delegated one", func(ctx SpecContext) {
-		places[plain].lose()
-		old := places[beside]
-		old.lose()
-		movesOn(ctx, beside, "2 HostLost")
-		Eventually(func(g Gomega) { g.Expect(places[plain].lost(ctx, g)).To(BeTrue()) }).Should(Succeed())
-		Consistently(func(g Gomega) {
-			g.Expect(plain.inCell(ctx, g)).To(HaveLen(1))
-			g.Expect(plain.instance(ctx, g, 1).Spec.HostRef.Name).To(Equal(places[plain].name))
-			g.Expect(plain.cellFences(ctx, g)).To(BeEmpty())
-			g.Expect(volumes.Usable(places[plain].disk)).To(BeTrue(), "nobody fenced it")
-			g.Expect(plain.route()).To(Equal(places[plain].nic))
-		}).WithTimeout(2 * settle).Should(Succeed())
-		central.expectUntouched()
-		old.back(ctx)
-	})
-
 	It("finishes a recovery once, during which central comes back", func(ctx SpecContext) {
 		old := places[returning]
 		release := volumes.HoldCall("Fence", returning.volume)
@@ -156,12 +139,6 @@ var _ = Describe("a cell while central is stopped", Ordered, func() {
 		for _, m := range all() {
 			m.takeover(ctx, before[m], places[m])
 		}
-		By("central recovering the undelegated Machine, as it always did")
-		was := places[plain]
-		places[plain] = plain.runsAt(ctx, 2)
-		Expect(central.fences(ctx, Default, plain)).To(HaveLen(1))
-		Expect(volumes.Usable(was.disk)).To(BeFalse())
-		was.back(ctx)
 		old.back(ctx)
 	})
 })

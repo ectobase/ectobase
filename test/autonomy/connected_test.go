@@ -61,7 +61,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 	}
 
 	It("is recovered from a lost host by its cell, and central decides nothing", func(ctx SpecContext) {
-		m := newMachine(ctx, "connected", delegatedClass)
+		m := newMachine(ctx, "connected")
 		first := m.starts(ctx)
 		before := central.assignments(ctx, Default, m)[0]
 		first.lose()
@@ -75,7 +75,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 	})
 
 	It("gets a volume back that was taken from it, and keeps it when its cell recovers it", func(ctx SpecContext) {
-		m := newMachine(ctx, "returned", delegatedClass)
+		m := newMachine(ctx, "returned")
 		first := m.starts(ctx)
 		data := newVolume(ctx, "returned-data")
 		id, boot := string(data.UID), m.Spec.Volumes[0]
@@ -149,7 +149,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 	// and an epoch later the cell would meet the same holder.
 	uncut := func(ctx context.Context, name string) (*machine, *placement) {
 		GinkgoHelper()
-		m := newMachine(ctx, name, delegatedClass)
+		m := newMachine(ctx, name)
 		old := m.starts(ctx)
 		DeferCleanup(calls.lose(func(req proto.Message) bool {
 			f, ok := req.(*volumeruntimev1alpha1.FenceRequest)
@@ -209,7 +209,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 	})
 
 	It("stays where it is while more than half of the hosts are lost, and is cut off and runs elsewhere once the operator orders it", func(ctx SpecContext) {
-		m := newMachine(ctx, "ordered", delegatedClass)
+		m := newMachine(ctx, "ordered")
 		old := m.starts(ctx)
 		// Its own host last, so that its cell never sees that one lost alone.
 		away := slices.DeleteFunc(slices.Clone(hosts), func(h *host) bool { return h == old.host })[:hostCount/2]
@@ -254,7 +254,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 	})
 
 	It("goes by central's decision when that revokes the delegation in the middle of a recovery", func(ctx SpecContext) {
-		m := newMachine(ctx, "revoked", delegatedClass)
+		m := newMachine(ctx, "revoked")
 		first := m.starts(ctx)
 
 		By("a recovery whose new epoch is about to reach the storage backend")
@@ -291,7 +291,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 	})
 
 	It("stays revoked where one backend has confirmed it, across a restart of central's controllers", func(ctx SpecContext) {
-		m := newMachine(ctx, "partial", delegatedClass)
+		m := newMachine(ctx, "partial")
 		first := m.starts(ctx)
 
 		By("a revocation that the network backend does not take")
@@ -328,7 +328,7 @@ var _ = Describe("a delegated Machine while central is connected", func() {
 	})
 
 	It("is not moved by its cell past the last epoch of the range, and central shows it", func(ctx SpecContext) {
-		m := newMachine(ctx, "used-up", delegatedClass)
+		m := newMachine(ctx, "used-up")
 		first := m.starts(ctx)
 
 		// Nobody waits for 1000 recoveries: the record in the cell's etcd is set

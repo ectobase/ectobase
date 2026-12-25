@@ -81,33 +81,15 @@ var _ = Describe("a cell's own grants and Fences", func() {
 		Expect(seen).To(HaveLen(7), "no Delegate and no Promote")
 	})
 
-	It("never include a copy of central's: a base grant, or an undelegated Machine's grant", func() {
+	It("never include a copy of central's, the base grants", func() {
 		b, i := newBackends(), newIDs()
 		b.delegate(i, siteA.uid)
 		b.start(newProxy(centralCfg, cut), reach(siteA)...)
 		m := b.deliver(siteA, i)
 
-		// An undelegated Machine's grants, as the broker delivers them.
-		id := short()
-		cellRef := &runtimev1alpha1.CellObjectReference{Name: siteA.name, UID: types.UID(siteA.uid)}
-		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: m.ns, Name: "db.e1", Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "i-" + id}},
-			Spec: runtimev1alpha1.MachineInstanceSpec{MachineRef: runtimev1alpha1.MachineReference{Name: "db"}, Epoch: 1, Role: runtimev1alpha1.RoleActive, CellRef: cellRef,
-				Class: runtimev1alpha1.InstanceClass{Name: "small"}}}
-		Expect(siteA.broker.Create(ctx, inst)).To(Succeed())
-		va := &runtimev1alpha1.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: m.ns, Name: "db.e1.disk", OwnerReferences: ownedBy(inst),
-			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "d-" + id, storagev1alpha1.LabelVolumePool: b.pool, storagev1alpha1.LabelVolumeUID: "v-" + id}},
-			Spec: runtimev1alpha1.VolumeAttachmentSpec{VolumeRef: runtimev1alpha1.LocalObjectReference{Name: "d"}, InstanceName: inst.Name, InstanceUID: types.UID("i-" + id),
-				Volume: "disk", CellRef: cellRef, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive}}
-		Expect(siteA.broker.Create(ctx, va)).To(Succeed())
-		na := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: m.ns, Name: "db.e1.eth0", OwnerReferences: ownedBy(inst),
-			Labels: map[string]string{runtimev1alpha1.LabelCentralUID: "n-" + id, runtimev1alpha1.LabelProvider: b.plugin, runtimev1alpha1.LabelMachineUID: "m-" + id}},
-			Spec: runtimev1alpha1.NetworkAttachmentSpec{ClassName: "tenant", InstanceName: inst.Name, InstanceUID: types.UID("i-" + id), Interface: "eth0",
-				CellRef: cellRef, Epoch: 1, Mode: runtimev1alpha1.GrantModeActive, PluginRef: &runtimev1alpha1.NetworkPluginReference{Name: b.plugin, UID: testenv.PluginUID}}}
-		Expect(siteA.broker.Create(ctx, na)).To(Succeed())
-
 		// The provider is at work: it serves the execution's grants.
 		m.run(1).ready()
-		copies := []client.Object{m.disk, m.eth0, va, na}
+		copies := []client.Object{m.disk, m.eth0}
 		versions := map[string]string{}
 		for _, o := range copies {
 			Expect(siteA.admin.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())

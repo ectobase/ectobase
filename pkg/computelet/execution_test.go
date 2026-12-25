@@ -293,6 +293,26 @@ func TestARunningExecutionIsLeftAlone(t *testing.T) {
 	}
 }
 
+// TestAnExecutionIsPoweredOffWithoutItsAuthorization: only a start needs evidence. A
+// machine that is to be off is powered off whatever its grant carries by then.
+func TestAnExecutionIsPoweredOffWithoutItsAuthorization(t *testing.T) {
+	for name, mutate := range notItsAuthorization {
+		t.Run(name, func(t *testing.T) {
+			h := newExecution(t)
+			h.reconcileOK(t)
+			h.expectReady(t)
+			off := newHarness(t, boundInstance(anExecution, withVolumes("root"), func(i *runtimev1alpha1.MachineInstance) { i.Spec.Power = runtimev1alpha1.PowerOff }),
+				boundGrant(withFinalizer, ofExecution), volumeGrant("root", itsVolume, mutate))
+			h.r.Client, h.r.reader = off.r.Client, off.r.reader
+			h.reconcileOK(t)
+			h.expectCalls(t, map[string]int{updatePower: 1, createMachine: 1, deleteMethod: 0})
+			if r := h.calls.lastRequest(updatePower).(*machinev1alpha1.UpdatePowerRequest); r.GetPower() != machinev1alpha1.Power_POWER_OFF {
+				t.Errorf("UpdatePower %v", r)
+			}
+		})
+	}
+}
+
 // TestAnExecutionAttachesOnlyByItsLiveGrant: the network grant is read past
 // the cache right before the Attach.
 func TestAnExecutionAttachesOnlyByItsLiveGrant(t *testing.T) {
