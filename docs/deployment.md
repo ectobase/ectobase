@@ -1724,9 +1724,10 @@ at the providers, or when they are deleted.
 
 7. **Make a MachineClass that asks for it.** `spec.migration` can stay unset: that
    allows `Live` and `Offline`. When a host is drained, its Machine then moves live
-   inside the cell if the volumes, the networks and both hosts allow that, and
-   offline otherwise. With `Live` alone it never moves offline. Between cells a
-   delegated Machine only moves offline.
+   if the volumes, the networks and both hosts allow that, and offline otherwise.
+   With `Live` alone it never moves offline. That holds inside the cell and, if the
+   cell has no other place for it, for a move to another cell, which needs central
+   to start.
 
    ```yaml
    apiVersion: compute.ectobase.dev/v1alpha1
