@@ -65,19 +65,8 @@ func (r *Reconciler) migrate(ctx context.Context, m *computev1alpha1.Machine, in
 		return ctrl.Result{}, true, err
 	}
 	req := Requested(m, inst)
-	if req == nil {
-		return ctrl.Result{}, false, r.clearWaiting(ctx, m)
-	}
-	if trigger != "" || fence != nil || recovering(m) {
-		// A migration never starts while the epoch is being recovered; the
-		// recovery goes on in this pass. An attempt from this epoch that
-		// rolled back keeps its RolledBack, which names the recovery:
-		// Blocked would replace it, and the advance would then clear Blocked,
-		// leaving no word of the attempt.
-		if rolledBackAt(m, st) {
-			return ctrl.Result{}, false, nil
-		}
-		res, err := r.setMigration(ctx, m, st, ptr.To(MigrationBlocked(fmt.Sprintf("epoch %d is being recovered", m.Status.Epoch))))
+	if req == nil || trigger != "" || fence != nil || recovering(m) {
+		res, err := r.blockWhileRecovering(ctx, m, inst)
 		return res, !res.IsZero(), err
 	}
 	if wait := r.retryAt(st, m.Status.Epoch).Sub(r.now()); wait > 0 {
@@ -746,6 +735,21 @@ func (r *Reconciler) setMigration(ctx context.Context, m *computev1alpha1.Machin
 		meta.RemoveStatusCondition(&m.Status.Conditions, computev1alpha1.ConditionMigration)
 	}
 	return ctrl.Result{}, nil
+}
+
+// blockWhileRecovering says that no migration starts while m's epoch is being
+// recovered, if one is asked for, and takes that back if none is any more. The
+// recovery goes on in the same pass. An attempt from this epoch that rolled back
+// keeps its RolledBack, which names the recovery: Blocked would replace it, and the
+// advance would then clear Blocked, leaving no word of the attempt.
+func (r *Reconciler) blockWhileRecovering(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance) (ctrl.Result, error) {
+	if Requested(m, inst) == nil {
+		return ctrl.Result{}, r.clearWaiting(ctx, m)
+	}
+	if rolledBackAt(m, m.Status.Migration) {
+		return ctrl.Result{}, nil
+	}
+	return r.setMigration(ctx, m, m.Status.Migration, ptr.To(MigrationBlocked(fmt.Sprintf("epoch %d is being recovered", m.Status.Epoch))))
 }
 
 // block reports m Blocked for why.

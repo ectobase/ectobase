@@ -262,7 +262,8 @@ func (r *Reconciler) showEnd(ctx context.Context, m *computev1alpha1.Machine, c 
 // write that takes the epoch removes the release. A target that lost its place
 // meanwhile, or never had one (see driveOffline), is given up for a new epoch,
 // which is placed as any other: the source is gone, so there is no way back.
-func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Machine, fence *runtimev1alpha1.Fence) (ctrl.Result, error) {
+// inst is the epoch's instance, nil if it is gone.
+func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Machine, inst *runtimev1alpha1.MachineInstance, fence *runtimev1alpha1.Fence) (ctrl.Result, error) {
 	st := m.Status.Migration
 	if computev1alpha1.MigrationActive(st) && m.Status.Release.Reason != computev1alpha1.ReleaseReasonMigration {
 		// The recovery of a source that had not answered: its attempt ends here
@@ -271,6 +272,12 @@ func (r *Reconciler) advanceReleased(ctx context.Context, m *computev1alpha1.Mac
 			return res, err
 		}
 		st = m.Status.Migration
+	}
+	if m.Status.Release.Reason == computev1alpha1.ReleaseReasonHostLost {
+		// A move that is asked for now is answered like one before the closing.
+		if res, err := r.blockWhileRecovering(ctx, m, inst); err != nil || !res.IsZero() {
+			return res, err
+		}
 	}
 	ended, over, res, err := r.released(ctx, m, fence)
 	if err != nil || !over {

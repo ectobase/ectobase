@@ -212,7 +212,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if instance.EpochReleased(m) {
-		return r.advanceReleased(ctx, m, fence)
+		return r.advanceReleased(ctx, m, inst, fence)
 	}
 	cellLost, late, err := r.cellLost(ctx, inst)
 	if err != nil {

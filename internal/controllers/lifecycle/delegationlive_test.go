@@ -813,7 +813,9 @@ var _ = Describe("the live migration of a delegated Machine to another cell", fu
 			anew := recovered()
 			waits(anew)
 			annotate(m, fmt.Sprint(anew))
-			Eventually(func(g Gomega) { g.Expect(epochOf(g, m)).To(BeNumerically(">", anew), above(m, fmt.Sprintf("web.e%d", anew))) }).Should(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(epochOf(g, m)).To(BeNumerically(">", anew), above(m, fmt.Sprintf("web.e%d", anew)))
+			}).Should(Succeed())
 			again := epochOf(Default, m)
 			active(again)
 			onRecord(again, true)(Default)
