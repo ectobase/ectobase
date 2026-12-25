@@ -218,7 +218,5 @@ What a provider keeps, and who removes it, is in its own guide:
   blocks on Ceph's blocklist, the records of a volume, cephx users, the plugin's state;
 - [evpn](https://github.com/ectobase/ectobase-provider-evpn/blob/main/docs/operations.md#what-stays-and-who-removes-it):
   addresses, routes, the records of interfaces, devices on a host;
-- [bridge](https://github.com/ectobase/ectobase-provider-bridge/blob/main/docs/operations.md#what-stays-and-who-removes-it):
-  taps and the agent's record;
 - [Cloud Hypervisor](https://github.com/ectobase/ectobase-provider-cloud-hypervisor/blob/main/docs/operations.md#what-stays-and-who-removes-it):
   VM directories, scratch disks, the runtime's records.

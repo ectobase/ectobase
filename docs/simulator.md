@@ -76,17 +76,17 @@ Without Go, on x86_64 Linux, use core's Nix package `ectobase-sim`. It brings th
 
 ```go
 env := simtest.Start(t, sim.Options{Networks: []sim.Network{
-	{Plugin: "bridge.ectobase.dev", ServiceAccount: "bridge-controller", SimulatedHostPlugin: true,
-		Capabilities: map[string]string{"bridge.ectobase.dev/bridges": "br0"}},
+	{Plugin: "net.example.com", ServiceAccount: "net-controller", SimulatedHostPlugin: true,
+		Capabilities: map[string]string{"net.example.com/uplink": "eth1"}},
 }})
-cfg, err := env.Provider("bridge.ectobase.dev").Config()
+cfg, err := env.Provider("net.example.com").Config()
 ```
 
 The simulator registers the NetworkPlugin with that ServiceAccount, and `cfg` reaches central as it. The ServiceAccount has no rights until you give it those of your chart. Core's ClusterRole for network providers and its rule for provider Leases are there already. Apply your CRDs, your networks and a NetworkAttachmentClass too, with `env.Central().Config()`. Prepare the cells as your provider's operator would: if it chooses cells by a label, set that label on the ComputeCells, or your Machines find no cell.
 
 With `SimulatedHostPlugin`, each host has a plugin for it that makes no device, so your controller can be tested without root. `Capabilities` are what your own plugin would say of its host, if your controller chooses hosts by it. Otherwise serve your own plugin on a socket in each `Host.PluginDir()`.
 
-On the command line this is `up --external network/bridge.ectobase.dev,service-account=bridge-controller,simulated-host-plugin,capability=bridge.ectobase.dev/bridges=br0`, and the kubeconfig is `provider-bridge.ectobase.dev.kubeconfig` in the environment's directory. A storage provider cannot be replaced yet.
+On the command line this is `up --external network/net.example.com,service-account=net-controller,simulated-host-plugin,capability=net.example.com/uplink=eth1`, and the kubeconfig is `provider-net.example.com.kubeconfig` in the environment's directory. A storage provider cannot be replaced yet.
 
 Your provider reaches central, and no cell: the simulator gives it neither a kubeconfig nor a certificate for one. So a delegated Machine (a MachineClass with `spec.recovery.delegated: true`) does not start with an interface of your network. What it says depends on your backend:
 

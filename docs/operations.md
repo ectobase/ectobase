@@ -815,10 +815,9 @@ the rest is held.
 ## A network that cannot cut off a lost host
 
 If the class of an interface requires host fencing and its provider cannot do
-that, as the bridge provider, a Machine does not leave a lost host by itself.
-Its VM may still run there, and a second one would have the same MAC and IP
-address. The Machine shows `Recovery=False/HostFencingUnavailable`, and nothing of
-it is cut off, its volumes neither.
+that, a Machine does not leave a lost host by itself. Its VM may still run
+there, and a second one would have the same MAC and IP address. The Machine
+shows `Recovery=False/HostFencingUnavailable`, and nothing of it is cut off, its volumes neither.
 
 It goes on by itself once the host is back:
 

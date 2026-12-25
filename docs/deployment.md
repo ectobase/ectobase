@@ -1699,11 +1699,9 @@ class needs it:
 | `Required` (also when empty) | the Machine's interfaces are cut off on the lost host, then it recovers | the Machine waits for its host: `Recovery=False/HostFencingUnavailable` |
 | `NotRequired` | the same | the Machine recovers without: the Fence says that its interfaces were not cut off there |
 
-What a provider declares is on its NetworkPlugin (`status.capabilities`). The
-bridge provider does not declare it: it is a simple network without a controller
-that could cut a host off. So its Machines are less resilient to a lost host
-than those of evpn, for example, and they do not migrate live either. You have
-the choice:
+What a provider declares is on its NetworkPlugin (`status.capabilities`). evpn
+declares it. A simple network without a controller that could cut a host off
+cannot, so its Machines are less resilient to a lost host. You have the choice:
 
 - With `Required` nothing is ever started twice. The Machine waits for its host
   and starts again by itself when the host is back, or simply runs on if the
@@ -1900,10 +1898,10 @@ the providers, or when it is deleted.
 **In this order:**
 
 1. **Check the providers.** Every interface and every persistent volume of the
-   Machine needs a provider that supports delegation. Ceph and evpn do, the bridge
-   provider does not. With evpn, decide first where the controller keeps its state:
-   by default a cell recovers nothing while central's kube-apiserver is away, and
-   the state cannot be moved later
+   Machine needs a provider that supports delegation. Ceph and evpn do. With
+   evpn, decide first where the controller keeps its state: by default a cell
+   recovers nothing while central's kube-apiserver is away, and the state
+   cannot be moved later
    ([One process for all cells](#a-provider-that-serves-cells-directly)).
 
 2. **Check the cell.** Its ComputeCell needs `hostRanges`, which cannot be added

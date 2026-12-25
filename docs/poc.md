@@ -3,9 +3,9 @@
 Ectobase is a proof of concept. Milestone M1, the cell PoC, runs the
 [cell architecture](architecture.md) end to end: one central control
 plane and two compute cells, with the real charts and providers (Ceph
-for volumes, evpn and a plain Linux bridge for networks, Cloud
-Hypervisor for VMs). This page says what works, how to run it, and what
-does not work yet. The [roadmap](roadmap.md) says what comes next.
+for volumes, evpn for networks, Cloud Hypervisor for VMs). This page says
+what works, how to run it, and what does not work yet. The
+[roadmap](roadmap.md) says what comes next.
 
 ## What works
 
@@ -20,7 +20,7 @@ is the PoC's acceptance test (milestones M1 to M4). Its scenarios run in order o
 | DrainOffline | A Machine moves offline to another host, and a host drain moves a Machine offline. |
 | OfflineMigration | A data volume added to a running VM is staged (not hot-plugged), is present after a power cycle or an offline move, and is then hot-unplugged. |
 | SameHostRecovery | The VMM of a Machine is killed, and the only host that fits is the one it ran on: its epoch is fenced and it recovers there with its data, never with two writers on the volume. |
-| BridgeNetwork | A second network provider beside evpn: a Machine on its host's bridge gets a DHCP address there, and one with an evpn and a bridge interface uses both. The bridge provider cannot cut off a lost host: a Machine whose class requires that waits for its host (`HostFencingUnavailable`). |
+| TwoNetworks | A Machine with an interface on each of two evpn Networks gets the address of each and reaches a peer over each. |
 | ProviderIndependence | An outage of the Ceph or the evpn provider blocks exactly the new Machines that need it, and each says what it waits for. Running VMs notice nothing, and every blocked Machine starts once the provider is back, without an operator. |
 | CentralLoss | Central as a whole is down for five minutes (its endpoint, apiserver and controller manager). The VMs keep running, a cell's broker and a computelet restart meanwhile, every cell's execution authority runs out and comes back on its own afterwards, reconciliation resumes, nothing moves, and a power cycle completes. |
 | HostLoss | A host loses its cell-apiserver (a partition): it is fenced, its Machine recovers elsewhere, and the VM left on it is cut off. |
@@ -78,7 +78,7 @@ namespace:
   (`ectobase-cell-b`, one host): each has its own cell-apiserver
   and etcd, broker, cell scheduler and cell controller manager on the
   infra node, and a computelet, the Cloud Hypervisor runtime, the krbd
-  volume plugin, the evpn agent and the bridge agent on each of its hosts.
+  volume plugin and the evpn agent on each of its hosts.
 
 A cell reaches central only through central's external endpoint, and a
 NetworkPolicy keeps it away from the hosting Kubernetes: a cell needs
@@ -93,8 +93,8 @@ registered for it ([Provider
 identities](deployment.md#provider-identities)): a ServiceAccount in
 `ectobase-providers`, by name and UID, named in the `spec.identityRef`
 of the provider's VolumePool (Ceph) or NetworkPlugin
-(`evpn.ectobase.dev`, `bridge.ectobase.dev`). Core's chart brings the
-namespace and the providers' rights. Each provider's chart brings its
+(`evpn.ectobase.dev`). Core's chart brings the namespace and the
+providers' rights. Each provider's chart brings its
 ServiceAccount and registers it with a post-install hook Job, which
 makes the VolumePool or NetworkPlugin; core's central chart is installed
 first. The computelets find the hosts' plugins by their sockets in
@@ -144,9 +144,9 @@ down for 4.1 s.
 - **A refusal does not always name the provider.** When a provider answers
   but is ready for no host of a cell, central refuses the cell without
   saying which one it is.
-- **Some uncertain operations need an operator.** The evpn and the bridge
-  plugin declare `eri.ectobase.dev/safe-retry` for `Attach`, so the
-  computelet repeats an attach whose answer was lost, and the answer
+- **Some uncertain operations need an operator.** The evpn plugin
+  declares `eri.ectobase.dev/safe-retry` for `Attach`, so the computelet
+  repeats an attach whose answer was lost, and the answer
   settles it. The Cloud Hypervisor runtime and the Ceph volume plugin
   declare it for nothing: such a call to them (for example a
   `CreateMachine`) keeps the host quarantined until it resolves on its own

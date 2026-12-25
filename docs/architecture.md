@@ -835,7 +835,6 @@ Keep the Machine interface small. `attachment.className` selects the implementat
 | [EVPN today](https://github.com/ectobase/ectobase-provider-evpn#readme) | `evpn.ectobase.dev/v1alpha1 Network` with IPv4 CIDR and optional MTU | Provider NetworkLease holds IP and MAC per Machine interface and Network. VNI and address claims stay private | Same reachable fabric, guarded TAP and valid route originator |
 | Routed IPv6 example | Class with provider parameters requesting a delegated prefix | Provider retains prefix allocation and moves the next hop | Destination can advertise that prefix and suppress the old path |
 | VPC example | Typed reference to a provider-owned port | Provider retains port ID, addresses and policy | Destination can enforce the same policy and transfer ownership |
-| [Bridge](https://github.com/ectobase/ectobase-provider-bridge#readme) | `bridge.ectobase.dev/v1alpha1 BridgeNetwork` naming a Linux bridge that exists on the host | The MAC, derived from the Machine and its interface. Addresses are the outside network's business | A host whose agent serves the bridge. No host fencing and no live migration |
 | Direct VF example | Reference to a provider allocation | Only properties the provider explicitly guarantees | Reserve a compatible VF once through the cell allocator. Default to offline moves unless device state and isolation can transfer |
 
 ### Classes, plugins and bindings
@@ -1447,7 +1446,7 @@ Start with a connected, single-cell deployment. Preserve the existing Machine AP
 | 4. Local lifecycle | Reuse `internal/controllers/lifecycle` transition logic with a cell-owned record. Introduce delegated ERI and independent provider authorities per Sections 7.3–7.4. Keep unsupported classes central | Partition during local move, race central reassignment, replay old promotion and restore stale state. Verify one owner, one writer and rejection of stale traffic. Pass the disconnected test in Section 7.8 |
 | 5. Multiple cells | Add the central transfer decision and two cell operations. Qualify offline first, then gated live transfer per provider combination. Load-test summaries, protected reserves and reconnects | Lose the commit response and restart both cells. Preserve Machine UID and provider identities. Demonstrate destination cannot execute early or source resume late |
 
-**Stage 1 as built (M4).** The class registry, dispatch per plugin and class-aware placement are in core, with a bridge provider instead of a routed one as the second network. The control plane's [test](../test/envtest/plugins_test.go) uses two fake plugins: only a host with both accepts the two-interface Machine, a failed second Attach is retried with the same IDs, and a changed class affects new grants only.
+**Stage 1 as built (M4).** The class registry, dispatch per plugin and class-aware placement are in core. The control plane's [test](../test/envtest/plugins_test.go) uses two fake plugins: only a host with both accepts the two-interface Machine, a failed second Attach is retried with the same IDs, and a changed class affects new grants only.
 
 ## Required failure-injection tests
 

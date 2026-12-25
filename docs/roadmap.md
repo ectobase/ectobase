@@ -63,11 +63,12 @@ it. A volume credential is issued for one committed host, after the
 binding (`AuthorizeHost`). A network binding is opaque to core. Whether
 an interface needs a lost host cut off is the class's policy
 (`hostFencing`), and whether a provider can do it is its declared
-capability. The bridge provider, the second network provider, shows that
-the contract does not depend on evpn. The end-to-end suite demonstrates it
-(BridgeNetwork, ProviderIndependence, SameHostRecovery).
+capability. The control plane's tests use two network plugins at once, so the
+contract does not depend on evpn. The next network provider is planned on
+OVN. The end-to-end suite demonstrates the rest (ProviderIndependence,
+SameHostRecovery).
 
-Safe retry is declared for `Attach` by the two network plugins only; the
+Safe retry is declared for `Attach` by the evpn plugin only; the
 Cloud Hypervisor runtime and the Ceph volume plugin do not declare it yet
 ([Known limitations](poc.md#known-limitations)).
 
