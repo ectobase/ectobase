@@ -365,15 +365,22 @@ func (c *Cell) AnonymousConfig() *rest.Config {
 }
 
 // transports are HTTPStatus's transports, one per TLS identity.
-var transports sync.Map // string(CAData + CertData) -> *http.Transport
+var transports sync.Map // string(CA + CertData) -> *http.Transport
 
 func transportFor(cfg *rest.Config) (*http.Transport, error) {
-	k := string(cfg.CAData) + "\x00" + string(cfg.CertData)
+	ca := cfg.CAData
+	if cfg.CAFile != "" {
+		var err error
+		if ca, err = os.ReadFile(cfg.CAFile); err != nil {
+			return nil, err
+		}
+	}
+	k := string(ca) + "\x00" + string(cfg.CertData)
 	if t, ok := transports.Load(k); ok {
 		return t.(*http.Transport), nil
 	}
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(cfg.CAData)
+	pool.AppendCertsFromPEM(ca)
 	tc := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	if cfg.CertData != nil {
 		pair, err := tls.X509KeyPair(cfg.CertData, cfg.KeyData)
