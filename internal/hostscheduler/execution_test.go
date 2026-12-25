@@ -256,9 +256,10 @@ func TestARunTakesThePlaceThatIsHeld(t *testing.T) {
 		change func(held, run *runtimev1alpha1.MachineInstance)
 		taken  bool
 	}{
-		"held for it":          {func(_, _ *runtimev1alpha1.MachineInstance) {}, true},
-		"an instance that ran": {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Reservation = nil }, false},
-		"held for a later one": {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Epoch = 9 }, false},
+		"held for it":                      {func(_, _ *runtimev1alpha1.MachineInstance) {}, true},
+		"held for a guest of another cell": {func(_, run *runtimev1alpha1.MachineInstance) { run.Spec.Role = runtimev1alpha1.RoleMigrationTarget }, true},
+		"an instance that ran":             {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Reservation = nil }, false},
+		"held for a later one":             {func(held, _ *runtimev1alpha1.MachineInstance) { held.Spec.Epoch = 9 }, false},
 		"another Machine": {func(_, run *runtimev1alpha1.MachineInstance) {
 			run.Spec.MachineRef.UID, run.Labels[runtimev1alpha1.LabelMachineUID] = "m-other", "m-other"
 		}, false},

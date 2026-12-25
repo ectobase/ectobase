@@ -147,6 +147,7 @@ func DelegateRequest(va *runtimev1alpha1.VolumeAttachment) (*volumeruntimev1alph
 	return &volumeruntimev1alpha1.DelegateRequest{VolumeId: volume, Delegation: &corev1alpha1.Delegation{
 		AssignmentUid: string(va.Spec.InstanceUID), CellUid: string(va.Spec.CellRef.UID),
 		BaseEpoch: epoch, UpToEpoch: va.Spec.Delegation.UpToEpoch, BaseAttachmentId: attachment,
+		HandoverFromAssignmentUid: cellconn.TakesOverFrom(va.Spec.Delegation),
 	}}, nil
 }
 

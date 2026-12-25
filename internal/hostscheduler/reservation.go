@@ -21,7 +21,7 @@ import (
 // heldFor is the instance that holds a place for run (delegation.TakesOver), and the
 // host it is bound to; empty if there is none.
 func (r *Reconciler) heldFor(ctx context.Context, run *runtimev1alpha1.MachineInstance) (types.UID, string, error) {
-	if run.Spec.Role != runtimev1alpha1.RoleExecution {
+	if run.Spec.AssignmentRef == nil {
 		return "", "", nil
 	}
 	all := &runtimev1alpha1.MachineInstanceList{}

@@ -161,6 +161,7 @@ func TestBrokerDelegation(t *testing.T) {
 			i.Status.Delegation.Subjects = &runtimeapi.DelegatedSubjects{}
 		}), asg), false},
 		{"remove the cell's record", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil }), asg), false},
+		{"say who has the Machine", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Responsible = &runtimeapi.Responsibility{Name: "b"} }), asg), false},
 		{"raise the cell's epoch with the phase", update(broker, "status", with(asg, func(i *runtimeapi.MachineInstance) {
 			phase(i)
 			i.Status.Execution.Epoch = 3
@@ -266,6 +267,7 @@ func TestManagerDelegation(t *testing.T) {
 			i.Spec.HostRef = &runtimeapi.HostReference{Name: "a", UID: "h-a", Generation: "x"}
 		}), asg), false},
 		{"its record", update(m, "status", asg, with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil })), true},
+		{"who has the Machine", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) { i.Status.Responsible = &runtimeapi.Responsibility{Name: "a"} }), asg), true},
 		{"the end of its range", update(m, "status", with(asg, func(i *runtimeapi.MachineInstance) {
 			i.Status.Conditions = append(i.Status.Conditions, cond(runtimev1alpha1.ConditionLocalEpochsAvailable, metav1.ConditionFalse, "Exhausted"))
 		}), asg), true},

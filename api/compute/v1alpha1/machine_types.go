@@ -307,6 +307,10 @@ type MachineStatus struct {
 	// last reported to run it. It is an observation.
 	// +optional
 	ExecutionEpoch int64 `json:"executionEpoch,omitempty"`
+	// Responsible is who has the Machine: central, or the cell it is delegated to. It
+	// is an observation, and shows what the cells reported last.
+	// +optional
+	Responsible *MachineResponsibility `json:"responsible,omitempty"`
 	// Migration is the lifecycle controller's account of the Machine's
 	// migration; nil until the Machine was first asked to migrate.
 	// +optional
@@ -331,6 +335,22 @@ type MachineStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// MachineResponsibility says who has a Machine: who may start it, and recovers it.
+type MachineResponsibility struct {
+	// Name is the cell, or "central"; empty while the Machine changes hands.
+	// +optional
+	Name string `json:"name,omitempty"`
+	// MovingTo is the cell the Machine goes to, until that has it or it stays.
+	// +optional
+	MovingTo string `json:"movingTo,omitempty"`
+	// SinceEpoch is the first epoch that the one responsible may run, and Since when
+	// that began.
+	// +optional
+	SinceEpoch int64 `json:"sinceEpoch,omitempty"`
+	// +optional
+	Since *metav1.Time `json:"since,omitempty"`
 }
 
 // +genclient

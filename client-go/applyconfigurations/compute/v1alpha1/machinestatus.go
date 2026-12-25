@@ -25,6 +25,9 @@ type MachineStatusApplyConfiguration struct {
 	// ExecutionEpoch is the epoch at which the cell of a delegated Machine
 	// last reported to run it. It is an observation.
 	ExecutionEpoch *int64 `json:"executionEpoch,omitempty"`
+	// Responsible is who has the Machine: central, or the cell it is delegated to. It
+	// is an observation, and shows what the cells reported last.
+	Responsible *MachineResponsibilityApplyConfiguration `json:"responsible,omitempty"`
 	// Migration is the lifecycle controller's account of the Machine's
 	// migration; nil until the Machine was first asked to migrate.
 	Migration *MachineMigrationStatusApplyConfiguration `json:"migration,omitempty"`
@@ -88,6 +91,14 @@ func (b *MachineStatusApplyConfiguration) WithDelegatedUpToEpoch(value int64) *M
 // If called multiple times, the ExecutionEpoch field is set to the value of the last call.
 func (b *MachineStatusApplyConfiguration) WithExecutionEpoch(value int64) *MachineStatusApplyConfiguration {
 	b.ExecutionEpoch = &value
+	return b
+}
+
+// WithResponsible sets the Responsible field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Responsible field is set to the value of the last call.
+func (b *MachineStatusApplyConfiguration) WithResponsible(value *MachineResponsibilityApplyConfiguration) *MachineStatusApplyConfiguration {
+	b.Responsible = value
 	return b
 }
 

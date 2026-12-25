@@ -44,6 +44,9 @@ func (p *Plugin) assignment(ctx context.Context, old, cur *runtimeapi.MachineIns
 	if now == nil || apiequality.Semantic.DeepEqual(was, now) {
 		return nil
 	}
+	if err := p.handedOver(ctx, was, cur); err != nil {
+		return err
+	}
 	if was != nil && was.Migration != nil && now.Migration == nil {
 		over, err := p.migrated(ctx, was, cur)
 		if err != nil || over {
@@ -100,6 +103,68 @@ func (p *Plugin) migrated(ctx context.Context, was *runtimeapi.InstanceExecution
 // durable: e has on record that every write of the guest that came to it is at the storage.
 func durable(e *runtimeapi.InstanceExecution) bool {
 	return e.Previous != nil && e.Previous.DurableWrites
+}
+
+// handedOver judges a step of a live migration between cells. The cell has the Machine
+// back on the word of the source's host that the guest stayed, and gives it away for good
+// on its word that the guest left. The guest is Lost only without a word to wait for: the
+// epoch is cut off, the execution is gone or the assignment ends. The other cell has the
+// Machine once its backend promoted the grant that decides.
+func (p *Plugin) handedOver(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
+	now := cur.Status.Execution
+	if was == nil || was.Handover == nil || now.Handover == nil || was.Handover.State == now.Handover.State {
+		return nil
+	}
+	name := executionName(cur, was.Epoch)
+	if now.Handover.State == runtimeapi.HandoverTookOver {
+		promoted, err := p.promoted(ctx, cur, decisive(cur))
+		if err == nil && !promoted {
+			err = fmt.Errorf("the grant %s is not promoted: the Machine is the other cell's", decisive(cur))
+		}
+		return err
+	}
+	lost := now.Handover.State == runtimeapi.HandoverLost
+	if was.Handover.State != runtimeapi.HandoverSending || lost && (active(cur) != nil || now.FenceReason != "") {
+		return nil
+	}
+	inst, err := read(ctx, p.o.Instance, "instance", cur.Namespace, name)
+	if err != nil {
+		return err
+	}
+	if !p.isExecutionOf(inst, cur) {
+		if lost {
+			return nil
+		}
+		return fmt.Errorf("the execution %s is gone: nobody can say what became of the guest", name)
+	}
+	said, h := inst.Status.Migration, was.Handover
+	switch {
+	case lost:
+		return fmt.Errorf("the host of %s is there to say what became of the guest", name)
+	case said == nil || said.AttemptID != h.AttemptID || said.TargetEndpoint != h.Endpoint:
+		return fmt.Errorf("the host of %s has not said what became of the live migration to %s", name, h.Endpoint)
+	case now.Handover.State == runtimeapi.HandoverLeft && said.Phase != runtimeapi.InstanceMigrationSucceeded:
+		return fmt.Errorf("the host of %s does not say that the guest left (%s)", name, said.Phase)
+	case now.Handover.State == runtimeapi.HandoverStayed && !stayed(said):
+		return fmt.Errorf("the host of %s does not say for good that the guest stayed (%s)", name, said.Phase)
+	}
+	return nil
+}
+
+// promoted: the backend promoted the grant called name, of asg's current execution.
+func (p *Plugin) promoted(ctx context.Context, asg *runtimeapi.MachineInstance, name string) (bool, error) {
+	mine := func(ref *runtimeapi.GrantAssignmentReference) bool {
+		return ref != nil && string(ref.UID) == asg.Labels[runtimeapi.LabelCentralUID]
+	}
+	va, err := read(ctx, p.o.VolumeAttachment, "volume attachment", asg.Namespace, name)
+	if err != nil {
+		return false, err
+	}
+	if va != nil {
+		return mine(va.Spec.AssignmentRef) && va.Status.PromotedEpoch >= va.Spec.Epoch, nil
+	}
+	na, err := read(ctx, p.o.NetworkAttachment, "network attachment", asg.Namespace, name)
+	return na != nil && mine(na.Spec.AssignmentRef) && na.Status.PromotedEpoch >= na.Spec.Epoch, err
 }
 
 // stayed: the guest was not sent, and never will be (lifecycle.NeverHandedOver).

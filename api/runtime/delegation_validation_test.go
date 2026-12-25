@@ -34,6 +34,12 @@ func validAssignment() *MachineInstance {
 	}
 }
 
+// prepared makes i, an assignment, the one that a live migration goes to.
+func prepared(i *MachineInstance) {
+	i.Spec.Delegation.From, i.Spec.MigrationGroup = &DelegationSource{AssignmentUID: "a0"}, "g"
+	i.Spec.Migration = &InstanceMigration{ReceiveAttemptID: "a1"}
+}
+
 func validExecution() *MachineInstance {
 	return &MachineInstance{
 		ObjectMeta: metav1.ObjectMeta{Name: "web.e10", Labels: map[string]string{LabelHost: "host-1"}},
@@ -113,7 +119,7 @@ func TestInstanceRoles(t *testing.T) {
 			{"without its attempt", func(i *MachineInstance) { i.Spec.Migration = nil }, "spec.migration.receiveAttemptID: Required"},
 		}},
 		{"Assignment", validAssignment, []mutation{
-			assignmentRef, hostRef, hostLabel, targetHost, migration, group, noRange, name, allowed(noCell), allowed(selector), allowed(previous), allowed(avoid),
+			assignmentRef, hostRef, hostLabel, targetHost, allowed(migration), group, noRange, name, allowed(noCell), allowed(selector), allowed(previous), allowed(avoid),
 			rangeEnd("a range one short", 1006), rangeEnd("a range one long", 1008), rangeEnd("an empty range", 7), rangeEnd("no end", 0),
 			{"an epoch without room", func(i *MachineInstance) {
 				i.Name, i.Spec.Epoch, i.Spec.Delegation.UpToEpoch = "web.e4294966296", math.MaxUint32-999, math.MaxUint32+1
@@ -123,6 +129,11 @@ func TestInstanceRoles(t *testing.T) {
 				i.Name, i.Spec.Epoch, i.Spec.Delegation.UpToEpoch = "web.e4294966295", math.MaxUint32-1000, math.MaxUint32
 				i.Status.Execution = nil
 			}, ""},
+			{"an attempt to receive", func(i *MachineInstance) { i.Spec.Migration = &InstanceMigration{ReceiveAttemptID: "a1"} }, "spec.migration.receiveAttemptID: Forbidden"},
+			{"a prepared range", prepared, ""},
+			{"a prepared range of nobody", func(i *MachineInstance) { prepared(i); i.Spec.Delegation.From.AssignmentUID = "" }, "spec.delegation.from.assignmentUID: Required"},
+			{"a prepared range with a grant's source", func(i *MachineInstance) { prepared(i); i.Spec.Delegation.From.GrantUID = "g" }, "spec.delegation.from.grantUID: Forbidden"},
+			{"a prepared range without its attempt", func(i *MachineInstance) { prepared(i); i.Spec.Migration = nil }, "spec.migration.receiveAttemptID: Required"},
 			{"no phase yet", func(i *MachineInstance) { i.Status.Delegation = nil }, ""},
 			{"an unknown phase", func(i *MachineInstance) { i.Status.Delegation.Phase = "Maybe" }, "status.delegation.phase: Unsupported"},
 			{"an empty phase", func(i *MachineInstance) { i.Status.Delegation.Phase = "" }, "status.delegation.phase: Unsupported"},

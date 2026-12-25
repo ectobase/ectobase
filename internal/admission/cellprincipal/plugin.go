@@ -288,8 +288,9 @@ var assignmentConditions = []string{runtimev1alpha1.ConditionDelivered, runtimev
 	runtimev1alpha1.ConditionLocalEpochsAvailable, runtimev1alpha1.ConditionLocalRecovery, runtimev1alpha1.ConditionMigrationRequested}
 
 // instanceStatus admits the reflected fields of an instance's status; of an
-// assignment also which execution the cell runs (its epoch and its host, never
-// the rest of the cell's record), and the cell's conditions of it.
+// assignment also which execution the cell runs (its epoch and its host), the cell's
+// part in a live migration between cells, never the rest of the cell's record, and the
+// cell's conditions of it.
 func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -311,8 +312,11 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 			if want.Status.Execution == nil {
 				want.Status.Execution = &runtimeapi.InstanceExecution{}
 			}
-			want.Status.Execution.Epoch, want.Status.Execution.HostRef = e.Epoch, e.HostRef
-			paths = append(paths, fieldallow.Path("status", "execution", "epoch"), fieldallow.Path("status", "execution", "hostRef"))
+			want.Status.Execution.Epoch, want.Status.Execution.HostRef, want.Status.Execution.Handover = e.Epoch, e.HostRef, e.Handover
+			paths = append(paths, fieldallow.Path("status", "execution", "epoch"), fieldallow.Path("status", "execution", "hostRef"),
+				fieldallow.Path("status", "execution", "handover"))
+			want.Status.Responsible = s.Responsible
+			paths = append(paths, fieldallow.Path("status", "responsible"))
 		}
 	}
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, s.Conditions, conditions...)

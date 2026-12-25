@@ -198,7 +198,7 @@ func validateMachineInstance(inst *MachineInstance) field.ErrorList {
 		if mig.ReceiveAttemptID != "" {
 			errs = append(errs, validateAttemptID(mig.ReceiveAttemptID, spec.Child("migration", "receiveAttemptID"))...)
 		}
-		if mig.DurableWrites && (mig.ReceiveAttemptID == "" || !holdsActive(inst)) {
+		if mig.DurableWrites && (inst.Spec.Role == RoleAssignment || mig.ReceiveAttemptID == "" || !holdsActive(inst)) {
 			errs = append(errs, field.Invalid(spec.Child("migration", "durableWrites"), mig.DurableWrites, "only a live migration's target has it, once it is Active or an Execution"))
 		}
 	}

@@ -114,6 +114,11 @@ func (in DelegatedSubjects) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in DelegationSource) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.DelegationSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in EmptyDiskSource) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.EmptyDiskSource"
 }
@@ -126,6 +131,11 @@ func (in EpochDelegation) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ExecutionEnd) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.ExecutionEnd"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ExecutionHandover) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.ExecutionHandover"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -431,6 +441,11 @@ func (in ReservedInterface) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in ReservedVolume) OpenAPIModelName() string {
 	return "dev.ectobase.runtime.v1alpha1.ReservedVolume"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in Responsibility) OpenAPIModelName() string {
+	return "dev.ectobase.runtime.v1alpha1.Responsibility"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

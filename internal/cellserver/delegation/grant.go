@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -139,7 +140,41 @@ func (p *Plugin) arrived(ctx context.Context, cur *grant) error {
 	if cur.instanceName != executionName(asg, epoch) {
 		return fmt.Errorf("the grant is of %s, and epoch %d runs", cur.instanceName, epoch)
 	}
+	if owns(asg) != nil {
+		// The first disk decides whose the Machine is, once the whole guest is here.
+		if first := decisive(asg); cur.GetName() != first {
+			return fmt.Errorf("the grant %s decides whose the Machine is: no other one is promoted before it", first)
+		}
+		inst, err := read(ctx, p.o.Instance, "instance", cur.GetNamespace(), cur.instanceName)
+		if err != nil {
+			return err
+		}
+		if inst == nil || inst.UID != cur.instanceUID || !received(inst) {
+			return fmt.Errorf("the host of %s does not have the guest yet", cur.instanceName)
+		}
+	}
 	return running(asg, epoch)
+}
+
+// received: inst's host has the whole guest that inst was made to receive.
+func received(inst *runtimeapi.MachineInstance) bool {
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationTargetReady)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonGuestReceived
+}
+
+// decisive is the name of the current execution's grant by which a Machine changes hands
+// between cells: of its first disk, or of its first interface if it has none.
+func decisive(asg *runtimeapi.MachineInstance) string {
+	name := ""
+	for _, v := range asg.Spec.Volumes {
+		if name = v.AttachmentName; name != "" {
+			break
+		}
+	}
+	if name == "" && len(asg.Spec.Interfaces) > 0 {
+		name = asg.Spec.Interfaces[0].AttachmentName
+	}
+	return executionName(asg, asg.Status.Execution.Epoch) + strings.TrimPrefix(name, asg.Name)
 }
 
 func executionName(asg *runtimeapi.MachineInstance, epoch int64) string {
@@ -265,10 +300,21 @@ func (p *Plugin) derived(ctx context.Context, asg *runtimeapi.MachineInstance, c
 	switch {
 	case base == nil || !base.of(asg) || base.GetLabels()[runtimeapi.LabelCentralUID] != string(cur.ref.GrantUID):
 		return fmt.Errorf("the cell has no copy %s of the assignment's grant %s", name, cur.ref.GrantUID)
+	case cur.ref.FromGrantUID != from(asg, base):
+		return fmt.Errorf("spec.assignmentRef.fromGrantUID must be %q: the grant in the cell that has the Machine", from(asg, base))
 	case !same || cur.GetLabels()[cur.providerLabel] != cur.providerOf:
 		return fmt.Errorf("the grant differs from the assignment's, %s, in more than its instance and its epoch", name)
 	}
 	return nil
+}
+
+// from is the grant in another cell that base takes over from, "" once the Machine is
+// asg's cell's.
+func from(asg *runtimeapi.MachineInstance, base *grant) types.UID {
+	if owns(asg) == nil || base.delegation.From == nil {
+		return ""
+	}
+	return base.delegation.From.GrantUID
 }
 
 // of: the grant is the copy of one of asg's.

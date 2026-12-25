@@ -21,6 +21,9 @@ type GrantAssignmentReferenceApplyConfiguration struct {
 	// GrantUID is the UID of the assignment's central grant of the same
 	// volume or interface.
 	GrantUID *types.UID `json:"grantUID,omitempty"`
+	// FromGrantUID is, on a grant that receives a live migration from another cell,
+	// the grant there that it takes over from (DelegationSource).
+	FromGrantUID *types.UID `json:"fromGrantUID,omitempty"`
 }
 
 // GrantAssignmentReferenceApplyConfiguration constructs a declarative configuration of the GrantAssignmentReference type for use with
@@ -50,5 +53,13 @@ func (b *GrantAssignmentReferenceApplyConfiguration) WithUID(value types.UID) *G
 // If called multiple times, the GrantUID field is set to the value of the last call.
 func (b *GrantAssignmentReferenceApplyConfiguration) WithGrantUID(value types.UID) *GrantAssignmentReferenceApplyConfiguration {
 	b.GrantUID = &value
+	return b
+}
+
+// WithFromGrantUID sets the FromGrantUID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the FromGrantUID field is set to the value of the last call.
+func (b *GrantAssignmentReferenceApplyConfiguration) WithFromGrantUID(value types.UID) *GrantAssignmentReferenceApplyConfiguration {
+	b.FromGrantUID = &value
 	return b
 }

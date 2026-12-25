@@ -59,7 +59,7 @@ func TestAReceivedTargetExecutesOnlyAfterItsPromote(t *testing.T) {
 // whose host reports its received execution state lost reports
 // MigrationTargetReady=False/ExecutionStateLost, is never promoted, and asks
 // for no recovery: the source's outcome decides (design §4.22.2). Prepared,
-// and not lost, it reports MigrationTargetReady=True.
+// and not lost, it reports MigrationTargetReady=True, and whether it has the guest.
 func TestMigrationTargetReadyBeforeTheCommit(t *testing.T) {
 	target := func(i *runtimev1alpha1.MachineInstance) {
 		i.Spec.Epoch, i.Spec.Role = 2, runtimev1alpha1.RoleMigrationTarget
@@ -75,8 +75,16 @@ func TestMigrationTargetReadyBeforeTheCommit(t *testing.T) {
 	if req := h.calls.lastRequest(prepareMethod).(*machinev1alpha1.PrepareMigrationRequest); req.GetAttemptId() != receivedAttempt {
 		t.Fatalf("PrepareMigration names attempt %q, want %q", req.GetAttemptId(), receivedAttempt)
 	}
-	if !h.machines.Receive("ci-web", receivedAttempt) || !h.machines.SetTerminated("ci-web", true) {
+	if !h.machines.Receive("ci-web", receivedAttempt) {
 		t.Fatal("the target did not receive")
+	}
+	h.reconcileOK(t)
+	c = h.conditionApplied(runtimev1alpha1.ConditionMigrationTargetReady)
+	if c == nil || *c.Status != metav1.ConditionTrue || *c.Reason != runtimev1alpha1.ReasonGuestReceived {
+		t.Fatalf("MigrationTargetReady %+v, want True/%s", c, runtimev1alpha1.ReasonGuestReceived)
+	}
+	if !h.machines.SetTerminated("ci-web", true) {
+		t.Fatal("the target's machine did not end")
 	}
 	h.reconcileOK(t)
 	c = h.conditionApplied(runtimev1alpha1.ConditionMigrationTargetReady)

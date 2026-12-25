@@ -71,6 +71,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &computev1alpha1.MachineRecoveryRecordApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineRelease"):
 		return &computev1alpha1.MachineReleaseApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("MachineResponsibility"):
+		return &computev1alpha1.MachineResponsibilityApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineSpec"):
 		return &computev1alpha1.MachineSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("MachineStatus"):
@@ -143,12 +145,16 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.CentralEndpointApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("DelegatedSubjects"):
 		return &applyconfigurationsruntimev1alpha1.DelegatedSubjectsApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("DelegationSource"):
+		return &applyconfigurationsruntimev1alpha1.DelegationSourceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EmptyDiskSource"):
 		return &applyconfigurationsruntimev1alpha1.EmptyDiskSourceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("EpochDelegation"):
 		return &applyconfigurationsruntimev1alpha1.EpochDelegationApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ExecutionEnd"):
 		return &applyconfigurationsruntimev1alpha1.ExecutionEndApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("ExecutionHandover"):
+		return &applyconfigurationsruntimev1alpha1.ExecutionHandoverApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ExecutionMigrationStatus"):
 		return &applyconfigurationsruntimev1alpha1.ExecutionMigrationStatusApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ExecutionRelease"):
@@ -259,6 +265,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &applyconfigurationsruntimev1alpha1.ReservedInterfaceApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("ReservedVolume"):
 		return &applyconfigurationsruntimev1alpha1.ReservedVolumeApplyConfiguration{}
+	case runtimev1alpha1.SchemeGroupVersion.WithKind("Responsibility"):
+		return &applyconfigurationsruntimev1alpha1.ResponsibilityApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredential"):
 		return &applyconfigurationsruntimev1alpha1.RevokedHostCredentialApplyConfiguration{}
 	case runtimev1alpha1.SchemeGroupVersion.WithKind("RevokedHostCredentialSpec"):

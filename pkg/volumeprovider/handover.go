@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +40,9 @@ import (
 // handovers remembers when each target was first found waiting for its source.
 // A restart forgets it, and the deadline starts again: the pause may then be
 // longer than the deadline.
+//
+// A source in another cell is not this library's to end: it may still go on there.
+// The target asks again until that cell let go, or until central decides.
 type handovers struct {
 	mu    sync.Mutex
 	since map[types.UID]time.Time
@@ -81,6 +85,19 @@ func (w *waitingForRelease) Error() string {
 	return "waiting for the source to let go: " + w.cause.Error()
 }
 
+// otherCellRetry is how soon a target asks again whose source is in another cell. No
+// event tells it that the source let go, and its guest stands still.
+const otherCellRetry = time.Second
+
+// otherCell is the grant in another cell that va takes over from, "" if its source is in
+// va's own.
+func otherCell(va *runtimev1alpha1.VolumeAttachment) types.UID {
+	if ref := va.Spec.AssignmentRef; ref != nil {
+		return ref.FromGrantUID
+	}
+	return ""
+}
+
 func releaseMissing(err error) bool {
 	return eristatus.Reason(err) == eristatus.ReasonReleaseRequired
 }
@@ -96,6 +113,9 @@ func (r *grantReconciler) handOver(ctx context.Context, va *runtimev1alpha1.Volu
 	resp, err := promote()
 	if !releaseMissing(err) {
 		return resp, err
+	}
+	if otherCell(va) != "" {
+		return nil, &waitingForRelease{cause: err, left: otherCellRetry}
 	}
 	left := r.handovers.left(va.UID, r.handoverDeadline)
 	if err = r.endEarlier(ctx, va); err == nil {
@@ -172,6 +192,14 @@ func (r *grantReconciler) promotedUnsaid(ctx context.Context, va *runtimev1alpha
 // every write.
 func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.VolumeAttachment, prev *volumeruntimev1alpha1.PreviousWriter) (*runtimev1alpha1.VolumeHandover, error) {
 	unknown := &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverUnknown}
+	if from := otherCell(va); from != "" {
+		// The source's grant is in the other cell. Its id begins with the UID of the
+		// base grant that it was made of.
+		if prev == nil || !strings.HasPrefix(prev.GetAttachmentId(), string(from)+".") {
+			return unknown, nil
+		}
+		return endedBy(prev), nil
+	}
 	earlier, err := r.earlierGrants(ctx, va)
 	if err != nil {
 		return nil, err
@@ -190,6 +218,11 @@ func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.Volum
 	if id, _, epoch, err := grantIDs(source); prev == nil || err != nil || id != prev.GetAttachmentId() || epoch != prev.GetEpoch() {
 		return unknown, nil //nolint:nilerr // a grant without its ids is no publication that the backend could name
 	}
+	return endedBy(prev), nil
+}
+
+// endedBy is how prev, a live migration's source, ended.
+func endedBy(prev *volumeruntimev1alpha1.PreviousWriter) *runtimev1alpha1.VolumeHandover {
 	ended := &runtimev1alpha1.VolumeHandover{Source: runtimev1alpha1.HandoverReleased}
 	if prev.GetFenced() {
 		ended.Source = runtimev1alpha1.HandoverFenced
@@ -198,7 +231,7 @@ func (r *grantReconciler) endedAs(ctx context.Context, va *runtimev1alpha1.Volum
 	case corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED, corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_NEVER_STAGED:
 		ended.Complete = true
 	}
-	return ended, nil
+	return ended
 }
 
 // earlierGrants are the grants of va's volume from before va, as the cache shows
@@ -225,6 +258,6 @@ func waits(ctx context.Context, err error) (ctrl.Result, bool) {
 	if !errors.As(err, &w) {
 		return ctrl.Result{}, false
 	}
-	ctrl.LoggerFrom(ctx).Info("the target waits for its source to let go of the volume", "fencingIn", w.left, "reason", w.cause.Error())
+	ctrl.LoggerFrom(ctx).Info("the target waits for its source to let go of the volume", "againIn", w.left, "reason", w.cause.Error())
 	return ctrl.Result{RequeueAfter: w.left}, true
 }

@@ -363,7 +363,9 @@ func TestQuarantineReasons(t *testing.T) {
 	ofTheRun := func(i *runtimeapi.MachineInstance) {
 		i.Spec.Epoch, i.Spec.MachineRef = 0, runtimeapi.MachineReference{Name: "web1", UID: "m1"}
 	}
-	aRun := func(c *cell) { c.instances[0].Spec.Role = runtimeapi.RoleExecution }
+	aRun := func(c *cell) {
+		c.instances[0].Spec.Role, c.instances[0].Spec.AssignmentRef = runtimeapi.RoleExecution, &runtimeapi.AssignmentReference{Name: "web1.e1", UID: "a1"}
+	}
 	for name, tc := range map[string]struct {
 		c    *cell
 		want string

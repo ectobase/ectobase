@@ -136,6 +136,10 @@ type MachineInstanceStatus struct {
 	// controller manager alone; on the central assignment it is the broker's
 	// report of its epoch and host, from which nothing is decided.
 	Execution *InstanceExecution
+	// Responsible is, on an assignment, who has its Machine, as its cell knows it:
+	// unset in the cell that a live migration goes to, until that has the Machine. It
+	// repeats what the record says, and nothing is decided by it.
+	Responsible *Responsibility
 	// EndedHostGeneration is the answer to LabelEndHostGeneration: this
 	// generation of the instance's host is over. Nothing starts under it any
 	// more, so a Fence may name the host as lost. The hostwatch writes it.
@@ -164,6 +168,8 @@ type InstanceMigration struct {
 	// with it. It names the attempt in every Migrate and CancelMigration, and
 	// is set once per targetEndpoint.
 	AttemptID string
+	// TargetCell is, on an assignment, the cell of targetEndpoint, for people to see.
+	TargetCell string
 	// Withdrawn takes targetEndpoint back (a rollback): the source must not
 	// start a migration to it, and answers for its attempt in
 	// status.migration with what CancelMigration of the attempt returns: a

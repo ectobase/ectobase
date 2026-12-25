@@ -171,8 +171,13 @@ func (r *instanceReconciler) reconcileTarget(ctx context.Context, inst *runtimev
 	if err := r.setTargetReady(ctx, inst, TargetReadyFor(inst, machine)); err != nil {
 		return ctrl.Result{}, err
 	}
-	// The ERI has no watch: observe the machine again after the resync interval.
-	return ctrl.Result{RequeueAfter: r.resync}, r.setStatus(ctx, inst, State(machine.GetState()), metav1.Condition{
+	// The ERI has no watch: observe the machine again after the resync interval, or
+	// sooner until it has its guest, which stands still from then until its cell knows.
+	again := r.resync
+	if machine.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_AWAITING_MIGRATION {
+		again = min(again, r.migrationPoll)
+	}
+	return ctrl.Result{RequeueAfter: again}, r.setStatus(ctx, inst, State(machine.GetState()), metav1.Condition{
 		Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonAwaitingMigration,
 		Message: "the machine waits to receive its live migration",
 	})

@@ -118,6 +118,20 @@ type VolumeAuthorization struct {
 type EpochDelegation struct {
 	// UpToEpoch is the last epoch of the range: spec.epoch+DelegatedEpochs.
 	UpToEpoch int64
+	// From names the assignment in another cell that has the Machine, and that a live
+	// migration to this one comes from. The range is only prepared then: it gives no
+	// right to write until this cell promotes the guest that arrived, which ends the
+	// other one at the backend.
+	From *DelegationSource
+}
+
+// DelegationSource is what a prepared range takes over from.
+type DelegationSource struct {
+	// AssignmentUID is the UID of the other assignment.
+	AssignmentUID types.UID
+	// GrantUID is, on a grant, the UID of the other assignment's grant of the same
+	// volume or interface.
+	GrantUID types.UID
 }
 
 // AssignmentReference names the assignment a cell's own object belongs to:
@@ -138,6 +152,9 @@ type GrantAssignmentReference struct {
 	// GrantUID is the UID of the assignment's central grant of the same
 	// volume or interface.
 	GrantUID types.UID
+	// FromGrantUID is, on a grant that receives a live migration from another cell,
+	// the grant there that it takes over from (DelegationSource).
+	FromGrantUID types.UID
 }
 
 // DelegationPhase is how far a delegation got. It only moves forward.
@@ -234,6 +251,59 @@ type InstanceExecution struct {
 	// Migration is the live migration that is under way, to LastEpoch. Until it ends
 	// nothing changes in Subjects, and it ends with the epoch.
 	Migration *ExecutionMigrationStatus
+	// Handover is the cell's part in a live migration from or to another cell. The
+	// broker reports it to central.
+	Handover *ExecutionHandover
+}
+
+// Responsibility says who has a Machine: who may start it, and recovers it.
+type Responsibility struct {
+	// Name is the cell, or "central"; empty while the Machine changes hands.
+	Name string
+	// MovingTo is the cell the Machine goes to, until that has it or it stays.
+	MovingTo string
+	// SinceEpoch is the first epoch that the one responsible may run, and Since when
+	// that began.
+	SinceEpoch int64
+	Since      *metav1.Time
+}
+
+// HandoverState is how far a cell is with its part of a live migration between cells.
+type HandoverState string
+
+// The source's cell gives the Machine up before it sends the guest: from Sending on it
+// starts no other run of it, until the source's host says for good that the guest
+// stayed. The target's cell has the Machine once the backend of its first disk (its
+// first interface, if it has none) promoted it there.
+const (
+	// HandoverSending: the source's host may have been told to send the guest.
+	HandoverSending HandoverState = "Sending"
+	// HandoverStayed: the guest was not sent, and never will be. The cell goes on.
+	HandoverStayed HandoverState = "Stayed"
+	// HandoverLeft: the guest left, as the source's host says. The cell never runs the
+	// Machine again.
+	HandoverLeft HandoverState = "Left"
+	// HandoverLost: the epoch ended without that word, say as the source's host was
+	// lost. Nobody in the cell knows where the guest is, and the cell never runs the
+	// Machine again.
+	HandoverLost HandoverState = "Lost"
+	// HandoverReceiving: the target is there for the guest, or will be.
+	HandoverReceiving HandoverState = "Receiving"
+	// HandoverNoGuest: the cell has no guest to go on with. It still takes over if a
+	// promotion that was sent before arrives.
+	HandoverNoGuest HandoverState = "NoGuest"
+	// HandoverTookOver: the Machine is this cell's.
+	HandoverTookOver HandoverState = "TookOver"
+)
+
+// ExecutionHandover is a cell's part in a live migration between cells.
+type ExecutionHandover struct {
+	AttemptID string
+	State     HandoverState
+	// Endpoint is where the target waits for the guest.
+	Endpoint string
+	// Message says why the state is Stayed, Lost or NoGuest.
+	Message string
 }
 
 // ExecutionMigrationStatus is a live migration of a delegated Machine inside its

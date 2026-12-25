@@ -100,12 +100,16 @@ const TargetFieldManager = "ectobase-computelet-target"
 // TargetReadyFor is the MigrationTargetReady condition of the target inst,
 // prepared, whose machine is m: False/ExecutionStateLost when its host
 // reports the received execution state lost (before central's commit; the
-// source's outcome then decides, [af] §4.22.2), True/TargetPrepared
-// otherwise.
+// source's outcome then decides, [af] §4.22.2), True/GuestReceived once its host
+// has the whole guest of the attempt, and True/TargetPrepared before.
 func TargetReadyFor(inst *runtimev1alpha1.MachineInstance, m *machinev1alpha1.Machine) metav1.Condition {
 	if ExecutionLost(m) {
 		return metav1.Condition{Type: runtimev1alpha1.ConditionMigrationTargetReady, Status: metav1.ConditionFalse,
 			Reason: runtimev1alpha1.ReasonExecutionStateLost, Message: fmt.Sprintf("the host reports the received execution state of attempt %s lost: the target is never promoted", ReceiveAttempt(inst))}
+	}
+	if attempt := ReceivedAttempt(m); attempt != "" && attempt == ReceiveAttempt(inst) {
+		return metav1.Condition{Type: runtimev1alpha1.ConditionMigrationTargetReady, Status: metav1.ConditionTrue,
+			Reason: runtimev1alpha1.ReasonGuestReceived, Message: fmt.Sprintf("received the guest of attempt %s", attempt)}
 	}
 	return metav1.Condition{Type: runtimev1alpha1.ConditionMigrationTargetReady, Status: metav1.ConditionTrue,
 		Reason: runtimev1alpha1.ReasonTargetPrepared, Message: fmt.Sprintf("prepared to receive attempt %s", ReceiveAttempt(inst))}

@@ -269,6 +269,12 @@ func (r *grantReconciler) commit(ctx context.Context, na *runtimev1alpha1.Networ
 		if errors.Is(err, errPromoteStale) {
 			return ctrl.Result{RequeueAfter: r.resync}, nil
 		}
+		if ref := na.Spec.AssignmentRef; ref != nil && ref.FromGrantUID != "" && eristatus.Reason(err) == eristatus.ReasonReleaseRequired {
+			// The Machine comes live from another cell, which did not let go yet. No
+			// event says when it does, and the guest stands still.
+			ctrl.LoggerFrom(ctx).Info("the target waits for its source in another cell", "reason", err.Error())
+			return ctrl.Result{RequeueAfter: otherCellRetry}, nil
+		}
 	}
 	if err != nil {
 		return r.fail(ctx, na, err, facts)
@@ -401,6 +407,9 @@ func (r *grantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return b.Complete(r)
 }
+
+// otherCellRetry is how soon a target asks again whose source is in another cell.
+const otherCellRetry = time.Second
 
 // errPromoteStale ends a pass whose Promote answered STALE_EPOCH: the grant
 // was superseded. It is logged, and nothing is written (spec §4).

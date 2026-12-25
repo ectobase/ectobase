@@ -67,10 +67,23 @@ func validateInstanceRole(inst *MachineInstance) field.ErrorList {
 		f.when(inst.Labels[LabelHost] != "", hostLabel)
 		f.when(inst.Spec.TargetHostRef != nil, spec.Child("targetHostRef"))
 		f.when(inst.Spec.Reservation != nil, spec.Child("reservation"))
-		f.when(inst.Spec.Migration != nil, spec.Child("migration"))
-		f.when(inst.Spec.MigrationGroup != "", spec.Child("migrationGroup"))
 		f.why = "only on role " + string(RoleExecution)
 		f.when(inst.Spec.AssignmentRef != nil, spec.Child("assignmentRef"))
+		if inst.Spec.Delegation == nil || inst.Spec.Delegation.From == nil {
+			f.why = "only on an assignment that a live migration goes to (spec.delegation.from)"
+			f.when(receiveAttempt(inst) != "", spec.Child("migration", "receiveAttemptID"))
+			f.when(inst.Spec.MigrationGroup != "", spec.Child("migrationGroup"))
+		} else {
+			from := spec.Child("delegation", "from")
+			if inst.Spec.Delegation.From.AssignmentUID == "" {
+				f.errs = append(f.errs, field.Required(from.Child("assignmentUID"), ""))
+			}
+			if receiveAttempt(inst) == "" {
+				f.errs = append(f.errs, field.Required(spec.Child("migration", "receiveAttemptID"), "the attempt it receives"))
+			}
+			f.why = "only on a grant"
+			f.when(inst.Spec.Delegation.From.GrantUID != "", from.Child("grantUID"))
+		}
 		if inst.Spec.Delegation == nil {
 			f.errs = append(f.errs, field.Required(spec.Child("delegation"), "an assignment gives its cell a range of epochs"))
 			return f.errs
@@ -253,6 +266,7 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 	if e.HostRef != nil {
 		errs = append(errs, validateHostRef(*e.HostRef, p.Child("hostRef"))...)
 	}
+	errs = append(errs, validateHandover(inst, p.Child("handover"))...)
 	if !isCopy(inst) {
 		f := forbidden{errs: errs, why: "only on the cell's copy: central has the epoch and the host as a report"}
 		f.when(e.FenceReason != "", p.Child("fenceReason"))
@@ -318,6 +332,111 @@ func validateExecutionRecord(inst *MachineInstance, p *field.Path) field.ErrorLi
 // Used is the last epoch that the cell used: the next one is above it.
 func (e *InstanceExecution) Used() int64 { return max(e.Epoch, e.LastEpoch) }
 
+// handoverStates are those of the cell that a live migration leaves (false), and of the
+// one that it goes to (true).
+var handoverStates = map[HandoverState]bool{HandoverSending: false, HandoverStayed: false, HandoverLeft: false, HandoverLost: false,
+	HandoverReceiving: true, HandoverNoGuest: true, HandoverTookOver: true}
+
+// validateHandover checks a cell's part in a live migration between cells. While it is
+// not settled whose the Machine is, the epoch neither ends nor migrates inside the cell.
+func validateHandover(inst *MachineInstance, p *field.Path) field.ErrorList {
+	e := inst.Status.Execution
+	h := e.Handover
+	if h == nil {
+		return nil
+	}
+	receives, known := handoverStates[h.State]
+	if !known {
+		return field.ErrorList{field.NotSupported(p.Child("state"), h.State, slices.Sorted(maps.Keys(handoverStates)))}
+	}
+	errs := validateAttemptID(h.AttemptID, p.Child("attemptID"))
+	if receives && inst.Spec.Delegation.From == nil {
+		errs = append(errs, field.Forbidden(p.Child("state"), "only an assignment with spec.delegation.from receives a Machine from another cell"))
+	}
+	switch h.State {
+	case HandoverSending, HandoverReceiving, HandoverNoGuest:
+		if e.Release != nil || e.FenceReason != "" {
+			errs = append(errs, field.Forbidden(p.Child("state"), fmt.Sprintf("is %s: the epoch does not end meanwhile (release, fenceReason)", h.State)))
+		}
+		if e.Migration != nil {
+			errs = append(errs, field.Forbidden(p.Child("state"), fmt.Sprintf("is %s: there is no migration inside the cell meanwhile", h.State)))
+		}
+	}
+	if h.State == HandoverSending && h.Endpoint == "" {
+		errs = append(errs, field.Required(p.Child("endpoint"), "where the source sends the guest"))
+	}
+	return errs
+}
+
+// validateHandoverUpdate: a cell gives the Machine up only once per attempt, on the
+// order of central that its copy has, and what is settled stays. The epoch rises only in
+// the cell that has the Machine, and what it knows of the last migration goes along.
+// That the source's host and the backend said what the new state says is the cell's
+// admission's to check.
+func validateHandoverUpdate(cur *MachineInstance, now, was *InstanceExecution, first bool, inactive string, p *field.Path) field.ErrorList {
+	h, prev := now.Handover, was.Handover
+	if first {
+		switch from := cur.Spec.Delegation.From != nil; {
+		case from && (h == nil || h.State != HandoverReceiving || h.AttemptID != receiveAttempt(cur)):
+			return field.ErrorList{field.Invalid(p, h, "the first execution of a prepared range receives the guest of the assignment's attempt")}
+		case !from && h != nil:
+			return field.ErrorList{field.Forbidden(p, "is set once a live migration begins")}
+		}
+		return nil
+	}
+	gone := func(s HandoverState) bool { return s == HandoverLeft || s == HandoverLost }
+	open := prev != nil && slices.Contains([]HandoverState{HandoverSending, HandoverLeft, HandoverLost, HandoverReceiving, HandoverNoGuest}, prev.State)
+	if now.Epoch > was.Epoch {
+		switch {
+		case open:
+			return field.ErrorList{field.Forbidden(p, fmt.Sprintf("is %s: no epoch follows, as the Machine is not this cell's", prev.State))}
+		case !apiequality.Semantic.DeepEqual(h, prev):
+			return field.ErrorList{field.Forbidden(p, "goes along with the epoch as it is")}
+		}
+		return nil
+	}
+	if prev != nil && open && !gone(prev.State) && !apiequality.Semantic.DeepEqual(recorded(now.Subjects), recorded(was.Subjects)) &&
+		(prev.State != HandoverNoGuest || inactive == "") {
+		return field.ErrorList{field.Forbidden(p, fmt.Sprintf("is %s: no subject comes or goes meanwhile", prev.State))}
+	}
+	if apiequality.Semantic.DeepEqual(h, prev) {
+		return nil
+	}
+	if h == nil {
+		return field.ErrorList{field.Forbidden(p, "is never removed")}
+	}
+	if !open {
+		m := cur.Spec.Migration
+		switch {
+		case h.State != HandoverSending && h.State != HandoverStayed:
+			return field.ErrorList{field.Forbidden(p.Child("state"), fmt.Sprintf("does not begin with %s", h.State))}
+		case prev != nil && prev.AttemptID == h.AttemptID:
+			return field.ErrorList{field.Forbidden(p.Child("attemptID"), "of an attempt that is settled: nothing changes any more")}
+		case m == nil || m.AttemptID != h.AttemptID || m.TargetEndpoint != h.Endpoint:
+			return field.ErrorList{field.Invalid(p, h.AttemptID, "must be the attempt and the endpoint that central ordered (spec.migration)")}
+		case h.State == HandoverSending && (m.Withdrawn || inactive != "" || now.Release != nil || now.FenceReason != ""):
+			return field.ErrorList{field.Forbidden(p.Child("state"), "the cell gives the Machine up only for an order that stands, and while the epoch and the delegation go on")}
+		}
+		return nil
+	}
+	next := map[HandoverState][]HandoverState{
+		HandoverSending:   {HandoverStayed, HandoverLeft, HandoverLost},
+		HandoverReceiving: {HandoverReceiving, HandoverNoGuest, HandoverTookOver},
+		HandoverNoGuest:   {HandoverNoGuest, HandoverTookOver},
+	}[prev.State]
+	switch {
+	case !slices.Contains(next, h.State):
+		return field.ErrorList{field.Forbidden(p.Child("state"), fmt.Sprintf("is %s and does not become %s", prev.State, h.State))}
+	case h.AttemptID != prev.AttemptID:
+		return field.ErrorList{field.Forbidden(p.Child("attemptID"), "is set with the attempt")}
+	case prev.Endpoint != "" && h.Endpoint != prev.Endpoint:
+		return field.ErrorList{field.Forbidden(p.Child("endpoint"), "is set once")}
+	case gone(h.State) && now.Release == nil && now.FenceReason == "" && inactive == "":
+		return field.ErrorList{field.Required(p.Child("state"), "a cell that the Machine left ends its epoch in the same write (release, fenceReason)")}
+	}
+	return nil
+}
+
 // releaseReasons are those for which a cell ends an epoch by its own host.
 var releaseReasons = []ExecutionEndReason{ExecutionMigration, ExecutionTerminated, ExecutionBindingChanged}
 
@@ -344,6 +463,8 @@ func validateExecutionEnd(why ExecutionEndReason, allowed []ExecutionEndReason, 
 //   - a live migration takes the next unused epoch, which stays used. Its start and
 //     its endpoint are set once, it is never resumed once it is given up, and
 //     no subject comes, changes or goes meanwhile;
+//   - a live migration to another cell leaves the epoch as it is until it is settled
+//     (validateHandoverUpdate);
 //   - an epoch that is released or frozen stays so and gets no subject, and
 //     keeps its reason and its host. A released one may still be frozen, as its
 //     host may be lost before it let go; that write, or the order to end the
@@ -376,7 +497,7 @@ func validateExecutionRecordUpdate(cur, old *MachineInstance, p *field.Path) fie
 	case d == nil || d.Phase != DelegationPhaseActive:
 		inactive = "the delegation is not Active"
 	}
-	var errs field.ErrorList
+	errs := validateHandoverUpdate(cur, now, was, old.Status.Execution == nil, inactive, p.Child("handover"))
 	added, changed := subjectChanges(now.Subjects, was.Subjects)
 	epoch, why, subjects := p.Child("epoch"), p.Child("fenceReason"), p.Child("subjects")
 	if now.Epoch > was.Epoch {
@@ -612,6 +733,14 @@ func validateGrantDelegation(g grantDelegation) field.ErrorList {
 		}
 		if g.promoted != 0 {
 			errs = append(errs, field.Forbidden(status.Child("promotedEpoch"), "an assignment's grant is never promoted"))
+		}
+		if from := g.delegation.From; from != nil {
+			if from.AssignmentUID == "" {
+				errs = append(errs, field.Required(spec.Child("delegation", "from", "assignmentUID"), ""))
+			}
+			if from.GrantUID == "" {
+				errs = append(errs, field.Required(spec.Child("delegation", "from", "grantUID"), "the grant there that it takes over from"))
+			}
 		}
 		errs = append(errs, validateDelegation(g.delegation, g.epoch, g.limit)...)
 		f := forbidden{errs: errs, why: "no host holds an assignment's grant: its executions have grants of their own"}

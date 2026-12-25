@@ -14,6 +14,11 @@ package v1alpha1
 type EpochDelegationApplyConfiguration struct {
 	// UpToEpoch is the last epoch of the range: spec.epoch+DelegatedEpochs.
 	UpToEpoch *int64 `json:"upToEpoch,omitempty"`
+	// From names the assignment in another cell that has the Machine, and that a live
+	// migration to this one comes from. The range is only prepared then: it gives no
+	// right to write until this cell promotes the guest that arrived, which ends the
+	// other one at the backend.
+	From *DelegationSourceApplyConfiguration `json:"from,omitempty"`
 }
 
 // EpochDelegationApplyConfiguration constructs a declarative configuration of the EpochDelegation type for use with
@@ -27,5 +32,13 @@ func EpochDelegation() *EpochDelegationApplyConfiguration {
 // If called multiple times, the UpToEpoch field is set to the value of the last call.
 func (b *EpochDelegationApplyConfiguration) WithUpToEpoch(value int64) *EpochDelegationApplyConfiguration {
 	b.UpToEpoch = &value
+	return b
+}
+
+// WithFrom sets the From field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the From field is set to the value of the last call.
+func (b *EpochDelegationApplyConfiguration) WithFrom(value *DelegationSourceApplyConfiguration) *EpochDelegationApplyConfiguration {
+	b.From = value
 	return b
 }

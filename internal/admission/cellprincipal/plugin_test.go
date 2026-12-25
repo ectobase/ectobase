@@ -316,6 +316,17 @@ func TestAssignment(t *testing.T) {
 		{"the next", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Epoch = 8 }, true},
 		{"why the cell froze it", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.FenceReason = runtimeapi.FenceReasonHostLost }, false},
 		{"the cell's record", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Subjects = &runtimeapi.DelegatedSubjects{} }, false},
+		{"its part in a live migration between cells", running, func(i *runtimeapi.MachineInstance) {
+			i.Status.Execution.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a", State: runtimeapi.HandoverReceiving, Endpoint: "tcp://h:1"}
+		}, true},
+		{"the end of that", func() *runtimeapi.MachineInstance {
+			i := running()
+			i.Status.Execution.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a", State: runtimeapi.HandoverReceiving}
+			return i
+		}, func(i *runtimeapi.MachineInstance) { i.Status.Execution.Handover = nil }, true},
+		{"who has the Machine", running, func(i *runtimeapi.MachineInstance) {
+			i.Status.Responsible = &runtimeapi.Responsibility{Name: "a", SinceEpoch: 6}
+		}, true},
 		{"no execution any more", running, func(i *runtimeapi.MachineInstance) { i.Status.Execution = nil }, false},
 		{"LocalEpochsAvailable", assignment, cond(runtimev1alpha1.ConditionLocalEpochsAvailable), true},
 		{"LocalRecovery", assignment, cond(runtimev1alpha1.ConditionLocalRecovery), true},

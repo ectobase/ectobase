@@ -54,6 +54,9 @@ type InstanceExecutionApplyConfiguration struct {
 	// Migration is the live migration that is under way, to LastEpoch. Until it ends
 	// nothing changes in Subjects, and it ends with the epoch.
 	Migration *ExecutionMigrationStatusApplyConfiguration `json:"migration,omitempty"`
+	// Handover is the cell's part in a live migration from or to another cell. The
+	// broker reports it to central.
+	Handover *ExecutionHandoverApplyConfiguration `json:"handover,omitempty"`
 }
 
 // InstanceExecutionApplyConfiguration constructs a declarative configuration of the InstanceExecution type for use with
@@ -131,5 +134,13 @@ func (b *InstanceExecutionApplyConfiguration) WithLastEpoch(value int64) *Instan
 // If called multiple times, the Migration field is set to the value of the last call.
 func (b *InstanceExecutionApplyConfiguration) WithMigration(value *ExecutionMigrationStatusApplyConfiguration) *InstanceExecutionApplyConfiguration {
 	b.Migration = value
+	return b
+}
+
+// WithHandover sets the Handover field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Handover field is set to the value of the last call.
+func (b *InstanceExecutionApplyConfiguration) WithHandover(value *ExecutionHandoverApplyConfiguration) *InstanceExecutionApplyConfiguration {
+	b.Handover = value
 	return b
 }

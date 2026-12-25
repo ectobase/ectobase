@@ -51,6 +51,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.MachineMigrationStatus{}.OpenAPIModelName():               schema_ectobase_api_compute_v1alpha1_MachineMigrationStatus(ref),
 		v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineRecoveryRecord(ref),
 		v1alpha1.MachineRelease{}.OpenAPIModelName():                       schema_ectobase_api_compute_v1alpha1_MachineRelease(ref),
+		v1alpha1.MachineResponsibility{}.OpenAPIModelName():                schema_ectobase_api_compute_v1alpha1_MachineResponsibility(ref),
 		v1alpha1.MachineSpec{}.OpenAPIModelName():                          schema_ectobase_api_compute_v1alpha1_MachineSpec(ref),
 		v1alpha1.MachineStatus{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineStatus(ref),
 		v1alpha1.MachineVolume{}.OpenAPIModelName():                        schema_ectobase_api_compute_v1alpha1_MachineVolume(ref),
@@ -89,9 +90,11 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.CellRestore{}.OpenAPIModelName():                   schema_ectobase_api_runtime_v1alpha1_CellRestore(ref),
 		runtimev1alpha1.CentralEndpoint{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_CentralEndpoint(ref),
 		runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_DelegatedSubjects(ref),
+		runtimev1alpha1.DelegationSource{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_DelegationSource(ref),
 		runtimev1alpha1.EmptyDiskSource{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref),
 		runtimev1alpha1.EpochDelegation{}.OpenAPIModelName():               schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref),
 		runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName():                  schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref),
+		runtimev1alpha1.ExecutionHandover{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ExecutionHandover(ref),
 		runtimev1alpha1.ExecutionMigrationStatus{}.OpenAPIModelName():      schema_ectobase_api_runtime_v1alpha1_ExecutionMigrationStatus(ref),
 		runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName():              schema_ectobase_api_runtime_v1alpha1_ExecutionRelease(ref),
 		runtimev1alpha1.Fence{}.OpenAPIModelName():                         schema_ectobase_api_runtime_v1alpha1_Fence(ref),
@@ -153,6 +156,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtimev1alpha1.ProviderReference{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ProviderReference(ref),
 		runtimev1alpha1.ReservedInterface{}.OpenAPIModelName():             schema_ectobase_api_runtime_v1alpha1_ReservedInterface(ref),
 		runtimev1alpha1.ReservedVolume{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_ReservedVolume(ref),
+		runtimev1alpha1.Responsibility{}.OpenAPIModelName():                schema_ectobase_api_runtime_v1alpha1_Responsibility(ref),
 		runtimev1alpha1.RevokedHostCredential{}.OpenAPIModelName():         schema_ectobase_api_runtime_v1alpha1_RevokedHostCredential(ref),
 		runtimev1alpha1.RevokedHostCredentialList{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialList(ref),
 		runtimev1alpha1.RevokedHostCredentialSpec{}.OpenAPIModelName():     schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref),
@@ -1715,6 +1719,47 @@ func schema_ectobase_api_compute_v1alpha1_MachineRelease(ref common.ReferenceCal
 	}
 }
 
+func schema_ectobase_api_compute_v1alpha1_MachineResponsibility(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "MachineResponsibility says who has a Machine: who may start it, and recovers it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the cell, or \"central\"; empty while the Machine changes hands.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"movingTo": {
+						SchemaProps: spec.SchemaProps{
+							Description: "MovingTo is the cell the Machine goes to, until that has it or it stays.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"sinceEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SinceEpoch is the first epoch that the one responsible may run, and Since when that began.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"since": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_api_compute_v1alpha1_MachineSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1831,6 +1876,12 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 							Format:      "int64",
 						},
 					},
+					"responsible": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Responsible is who has the Machine: central, or the cell it is delegated to. It is an observation, and shows what the cells reported last.",
+							Ref:         ref(v1alpha1.MachineResponsibility{}.OpenAPIModelName()),
+						},
+					},
 					"migration": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Migration is the lifecycle controller's account of the Machine's migration; nil until the Machine was first asked to migrate.",
@@ -1874,7 +1925,7 @@ func schema_ectobase_api_compute_v1alpha1_MachineStatus(ref common.ReferenceCall
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			v1alpha1.MachineMigrationStatus{}.OpenAPIModelName(), v1alpha1.MachineRecoveryRecord{}.OpenAPIModelName(), v1alpha1.MachineRelease{}.OpenAPIModelName(), v1alpha1.MachineResponsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -3423,6 +3474,35 @@ func schema_ectobase_api_runtime_v1alpha1_DelegatedSubjects(ref common.Reference
 	}
 }
 
+func schema_ectobase_api_runtime_v1alpha1_DelegationSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DelegationSource is what a prepared range takes over from.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"assignmentUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AssignmentUID is the UID of the other assignment.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"grantUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "GrantUID is, on a grant, the UID of the other assignment's grant of the same volume or interface.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"assignmentUID"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_api_runtime_v1alpha1_EmptyDiskSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3458,10 +3538,18 @@ func schema_ectobase_api_runtime_v1alpha1_EpochDelegation(ref common.ReferenceCa
 							Format:      "int64",
 						},
 					},
+					"from": {
+						SchemaProps: spec.SchemaProps{
+							Description: "From names the assignment in another cell that has the Machine, and that a live migration to this one comes from. The range is only prepared then: it gives no right to write until this cell promotes the guest that arrived, which ends the other one at the backend.",
+							Ref:         ref(runtimev1alpha1.DelegationSource{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"upToEpoch"},
 			},
 		},
+		Dependencies: []string{
+			runtimev1alpha1.DelegationSource{}.OpenAPIModelName()},
 	}
 }
 
@@ -3504,6 +3592,48 @@ func schema_ectobase_api_runtime_v1alpha1_ExecutionEnd(ref common.ReferenceCallb
 		},
 		Dependencies: []string{
 			metav1.Time{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_ExecutionHandover(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ExecutionHandover is a cell's part in a live migration between cells.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"attemptID": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"state": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is where the target waits for the guest.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Message says why the state is Stayed, Lost or NoGuest.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"attemptID", "state"},
+			},
+		},
 	}
 }
 
@@ -4222,6 +4352,13 @@ func schema_ectobase_api_runtime_v1alpha1_GrantAssignmentReference(ref common.Re
 						SchemaProps: spec.SchemaProps{
 							Description: "GrantUID is the UID of the assignment's central grant of the same volume or interface.",
 							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"fromGrantUID": {
+						SchemaProps: spec.SchemaProps{
+							Description: "FromGrantUID is, on a grant that receives a live migration from another cell, the grant there that it takes over from (DelegationSource).",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -5401,12 +5538,18 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceExecution(ref common.Reference
 							Ref:         ref(runtimev1alpha1.ExecutionMigrationStatus{}.OpenAPIModelName()),
 						},
 					},
+					"handover": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Handover is the cell's part in a live migration from or to another cell. The broker reports it to central.",
+							Ref:         ref(runtimev1alpha1.ExecutionHandover{}.OpenAPIModelName()),
+						},
+					},
 				},
 				Required: []string{"epoch"},
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName(), runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName(), runtimev1alpha1.ExecutionMigrationStatus{}.OpenAPIModelName(), runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName()},
+			runtimev1alpha1.DelegatedSubjects{}.OpenAPIModelName(), runtimev1alpha1.ExecutionEnd{}.OpenAPIModelName(), runtimev1alpha1.ExecutionHandover{}.OpenAPIModelName(), runtimev1alpha1.ExecutionMigrationStatus{}.OpenAPIModelName(), runtimev1alpha1.ExecutionRelease{}.OpenAPIModelName(), runtimev1alpha1.HostReference{}.OpenAPIModelName()},
 	}
 }
 
@@ -5462,6 +5605,13 @@ func schema_ectobase_api_runtime_v1alpha1_InstanceMigration(ref common.Reference
 					"attemptID": {
 						SchemaProps: spec.SchemaProps{
 							Description: "AttemptID is the attempt the source migrates as (the Machine's status.migration.attemptID), handed with targetEndpoint and required with it. It names the attempt in every Migrate and CancelMigration, and is set once per targetEndpoint.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"targetCell": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetCell is, on an assignment, the cell of targetEndpoint, for people to see.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -6137,6 +6287,12 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 							Ref:         ref(runtimev1alpha1.InstanceExecution{}.OpenAPIModelName()),
 						},
 					},
+					"responsible": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Responsible is, on an assignment, who has its Machine, as its cell knows it: unset in the cell that a live migration goes to, until that has the Machine. It repeats what the record says, and nothing is decided by it.",
+							Ref:         ref(runtimev1alpha1.Responsibility{}.OpenAPIModelName()),
+						},
+					},
 					"endedHostGeneration": {
 						SchemaProps: spec.SchemaProps{
 							Description: "EndedHostGeneration is the answer to LabelEndHostGeneration: this generation of the instance's host is over. Nothing starts under it any more, so a Fence may name the host as lost. The hostwatch writes it.",
@@ -6168,7 +6324,7 @@ func schema_ectobase_api_runtime_v1alpha1_MachineInstanceStatus(ref common.Refer
 			},
 		},
 		Dependencies: []string{
-			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceExecution{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+			runtimev1alpha1.HostReference{}.OpenAPIModelName(), runtimev1alpha1.InstanceDelegationStatus{}.OpenAPIModelName(), runtimev1alpha1.InstanceExecution{}.OpenAPIModelName(), runtimev1alpha1.InstanceMigrationStatus{}.OpenAPIModelName(), runtimev1alpha1.Responsibility{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -6940,6 +7096,47 @@ func schema_ectobase_api_runtime_v1alpha1_ReservedVolume(ref common.ReferenceCal
 		},
 		Dependencies: []string{
 			runtimev1alpha1.StorageProviderReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_api_runtime_v1alpha1_Responsibility(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Responsibility says who has a Machine: who may start it, and recovers it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is the cell, or \"central\"; empty while the Machine changes hands.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"movingTo": {
+						SchemaProps: spec.SchemaProps{
+							Description: "MovingTo is the cell the Machine goes to, until that has it or it stays.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"sinceEpoch": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SinceEpoch is the first epoch that the one responsible may run, and Since when that began.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"since": {
+						SchemaProps: spec.SchemaProps{
+							Ref: ref(metav1.Time{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Time{}.OpenAPIModelName()},
 	}
 }
 

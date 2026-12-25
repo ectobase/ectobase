@@ -129,8 +129,8 @@ var (
 // section 7). copied is its copy, nil while it is not known: central's last
 // report is then kept. runs is the copy's current execution, nil if there is
 // none, and facts are of the host that is bound to:
-//   - status.execution is the epoch and the host the cell recorded, never the
-//     rest of its record. A cell that came back with an older record has an
+//   - status.execution is the epoch, the host and the part in a live migration between
+//     cells that the cell recorded, never the rest of its record. A cell that came back with an older record has an
 //     epoch central saw it pass: central keeps the later one;
 //   - host, state, HostScheduled and Ready are the execution's. Those of an
 //     earlier epoch are not kept for the next. The addresses of the last host
@@ -154,7 +154,7 @@ func AssignmentStatus(central, copied, runs *runtimev1alpha1.MachineInstance, fa
 	if recorded != nil {
 		same = execution != nil && execution.Epoch == recorded.Epoch
 		if execution == nil || execution.Epoch <= recorded.Epoch {
-			execution = &runtimev1alpha1.InstanceExecution{Epoch: recorded.Epoch, HostRef: recorded.HostRef}
+			execution = &runtimev1alpha1.InstanceExecution{Epoch: recorded.Epoch, HostRef: recorded.HostRef, Handover: recorded.Handover}
 		}
 	}
 	host, state = "", ""
@@ -226,7 +226,7 @@ func deliveredCondition(central *runtimev1alpha1.MachineInstance, now metav1.Tim
 // statusApply is the apply of all the status the broker owns on central, nil
 // if central shows exactly that. facts nil keeps what central shows of the
 // host; execution is only an assignment's. Of copied (nil: unknown) it takes the
-// answer about a host's generation, and nothing else.
+// answer about a host's generation, and who an assignment's cell says has the Machine.
 func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, state runtimev1alpha1.InstanceState, migration *runtimev1alpha1.InstanceMigrationStatus,
 	facts *HostFacts, execution *runtimev1alpha1.InstanceExecution, conditions []metav1.Condition) *runtimeac.MachineInstanceApplyConfiguration {
 	if facts == nil {
@@ -240,7 +240,11 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 	if copied != nil && copied.Status.EndedHostGeneration != "" {
 		ended = copied.Status.EndedHostGeneration
 	}
-	if ended == central.Status.EndedHostGeneration && host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
+	responsible := central.Status.Responsible
+	if copied != nil && central.Spec.Role == runtimev1alpha1.RoleAssignment {
+		responsible = copied.Status.Responsible
+	}
+	if ended == central.Status.EndedHostGeneration && apiequality.Semantic.DeepEqual(responsible, central.Status.Responsible) && host == central.Status.Host && state == central.Status.State && shows(central.Status.Conditions, conditions) &&
 		len(conditions) == reflectedCount(central.Status.Conditions) &&
 		apiequality.Semantic.DeepEqual(migration, central.Status.Migration) &&
 		slices.Equal(facts.Capabilities, central.Status.HostCapabilities) &&
@@ -286,6 +290,10 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 		if execution.HostRef != nil {
 			report.WithHostRef(hostRef(*execution.HostRef))
 		}
+		if h := execution.Handover; h != nil {
+			report.WithHandover(runtimeac.ExecutionHandover().WithAttemptID(h.AttemptID).WithState(h.State).
+				WithEndpoint(h.Endpoint).WithMessage(h.Message))
+		}
 		status.WithExecution(report)
 	}
 	// An empty fact is left out, which removes it: the broker owns them.
@@ -300,6 +308,13 @@ func statusApply(central, copied *runtimev1alpha1.MachineInstance, host string, 
 	}
 	if ended != "" {
 		status.WithEndedHostGeneration(ended)
+	}
+	if r := responsible; r != nil {
+		says := runtimeac.Responsibility().WithName(r.Name).WithMovingTo(r.MovingTo).WithSinceEpoch(r.SinceEpoch)
+		if r.Since != nil {
+			says.WithSince(*r.Since)
+		}
+		status.WithResponsible(says)
 	}
 	if facts.Ref != nil {
 		status.WithHostRef(hostRef(*facts.Ref))

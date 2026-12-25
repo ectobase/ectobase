@@ -61,8 +61,8 @@ var _ admission.ValidationInterface = &Plugin{}
 // held to hold a place for the Machine beside its last assignment, and run is of the
 // one after it. held runs nothing and never will.
 func TakesOver(run, held *runtimeapi.MachineInstance) bool {
-	return run.Spec.Role == runtimeapi.RoleExecution && run.Spec.Reservation == nil &&
-		held.Spec.Role == runtimeapi.RoleActive && held.Spec.Reservation != nil &&
+	return run.Spec.AssignmentRef != nil && run.Spec.Reservation == nil &&
+		held.Spec.AssignmentRef == nil && held.Spec.Role != runtimeapi.RoleAssignment && held.Spec.Reservation != nil &&
 		run.Namespace == held.Namespace && run.Spec.MachineRef.UID != "" && run.Spec.MachineRef.UID == held.Spec.MachineRef.UID && held.Spec.Epoch < run.Spec.Epoch
 }
 
@@ -195,6 +195,8 @@ func movable(asg *runtimeapi.MachineInstance, epoch int64) error {
 		return fmt.Errorf("epoch %d is not the next one of the assignment %s: only that one is reserved for", epoch, asg.Name)
 	case e.Migration != nil:
 		return fmt.Errorf("the assignment %s migrates to epoch %d", asg.Name, e.LastEpoch)
+	case hands(asg) == runtimeapi.HandoverSending || owns(asg) != nil:
+		return fmt.Errorf("the assignment %s migrates between cells (%s)", asg.Name, hands(asg))
 	case asg.Spec.Delegation == nil || epoch > asg.Spec.Delegation.UpToEpoch:
 		return fmt.Errorf("epoch %d is not in the range of the assignment %s", epoch, asg.Name)
 	}
@@ -221,6 +223,24 @@ func active(asg *runtimeapi.MachineInstance) error {
 	}
 	if d := asg.Status.Delegation; d == nil || d.Phase != runtimeapi.DelegationPhaseActive {
 		return fmt.Errorf("the delegation of the assignment %s is not Active", asg.Name)
+	}
+	return nil
+}
+
+// hands is the state of asg's last live migration from or to another cell, "" if there
+// was none.
+func hands(asg *runtimeapi.MachineInstance) runtimeapi.HandoverState {
+	if e := asg.Status.Execution; e != nil && e.Handover != nil {
+		return e.Handover.State
+	}
+	return ""
+}
+
+// owns: asg's Machine is its cell's, whether it is being sent away or not. A Machine that
+// comes from another cell is not before the backend said so.
+func owns(asg *runtimeapi.MachineInstance) error {
+	if h := hands(asg); h == runtimeapi.HandoverReceiving || h == runtimeapi.HandoverNoGuest {
+		return fmt.Errorf("the Machine of the assignment %s is another cell's until its first disk is promoted here (%s)", asg.Name, h)
 	}
 	return nil
 }
@@ -257,13 +277,18 @@ func (p *Plugin) executionUpdate(ctx context.Context, old, cur *runtimeapi.Machi
 		if err := running(asg, cur.Spec.Epoch); err != nil {
 			return err
 		}
-		if m := asg.Status.Execution.Migration; m == nil || m.HandedOff != to || m.AttemptID != cur.Spec.Migration.AttemptID {
+		e, attempt := asg.Status.Execution, cur.Spec.Migration.AttemptID
+		inside := e.Migration != nil && e.Migration.HandedOff == to && e.Migration.AttemptID == attempt
+		if !inside && (hands(asg) != runtimeapi.HandoverSending || e.Handover.Endpoint != to || e.Handover.AttemptID != attempt) {
 			return fmt.Errorf("the record of the assignment %s has no live migration to this endpoint: the source is told of it after that", asg.Name)
 		}
 		return nil
 	}
 	if receives(cur) {
 		return targeted(asg, cur.Spec.Epoch)
+	}
+	if err := owns(asg); err != nil {
+		return err
 	}
 	if err := running(asg, cur.Spec.Epoch); err != nil {
 		return err
@@ -296,8 +321,13 @@ func (p *Plugin) executionCreate(ctx context.Context, cur *runtimeapi.MachineIns
 	may := running
 	if cur.Spec.Reservation != nil {
 		may = movable
-	} else if receives(cur) {
-		return errors.New("the target of a live migration is created holding a place (reservation)")
+	} else if from := owns(asg) != nil; receives(cur) != from {
+		if from {
+			return errors.New("the execution of a Machine that another cell has is the target of its live migration")
+		}
+		return errors.New("the target of a live migration inside the cell is created holding a place (reservation)")
+	} else if from && (cur.Spec.Migration.ReceiveAttemptID != asg.Status.Execution.Handover.AttemptID || cur.Spec.MigrationGroup != asg.Spec.MigrationGroup) {
+		return errors.New("the target receives the attempt of its assignment, in the migration group that it names")
 	}
 	if err := may(asg, cur.Spec.Epoch); err != nil {
 		return err
@@ -345,8 +375,8 @@ func (p *Plugin) Evidence(ctx context.Context, inst *runtimeapi.MachineInstance)
 	if inst.Spec.Reservation != nil {
 		return movable(asg, inst.Spec.Epoch)
 	}
-	if receives(inst) {
-		return errors.New("the target of a live migration is placed while it only holds a place")
+	if receives(inst) && owns(asg) == nil {
+		return errors.New("the target of a live migration inside the cell is placed while it only holds a place")
 	}
 	if err := active(asg); err != nil {
 		return err

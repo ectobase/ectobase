@@ -25,6 +25,8 @@ type InstanceMigrationApplyConfiguration struct {
 	// with it. It names the attempt in every Migrate and CancelMigration, and
 	// is set once per targetEndpoint.
 	AttemptID *string `json:"attemptID,omitempty"`
+	// TargetCell is, on an assignment, the cell of targetEndpoint, for people to see.
+	TargetCell *string `json:"targetCell,omitempty"`
 	// Withdrawn takes targetEndpoint back (a rollback): the source must not
 	// start a migration to it, and answers for its attempt in
 	// status.migration with what CancelMigration of the attempt returns: a
@@ -66,6 +68,14 @@ func (b *InstanceMigrationApplyConfiguration) WithTargetEndpoint(value string) *
 // If called multiple times, the AttemptID field is set to the value of the last call.
 func (b *InstanceMigrationApplyConfiguration) WithAttemptID(value string) *InstanceMigrationApplyConfiguration {
 	b.AttemptID = &value
+	return b
+}
+
+// WithTargetCell sets the TargetCell field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the TargetCell field is set to the value of the last call.
+func (b *InstanceMigrationApplyConfiguration) WithTargetCell(value string) *InstanceMigrationApplyConfiguration {
+	b.TargetCell = &value
 	return b
 }
 

@@ -155,6 +155,10 @@ const (
 	// ReasonTargetPrepared (True): the target is prepared to receive its
 	// attempt.
 	ReasonTargetPrepared = "TargetPrepared"
+	// ReasonGuestReceived (True): the target's host has the whole guest of its
+	// attempt, which stands still until it is promoted. Between two cells that move a
+	// delegated Machine it is what lets the target's cell ask for the Machine.
+	ReasonGuestReceived = "GuestReceived"
 	// ReasonExecutionStateLost (False): the target's host reports the received
 	// execution state lost (its VMM ended): it is never promoted.
 	ReasonExecutionStateLost = "ExecutionStateLost"
@@ -391,6 +395,9 @@ const (
 	// ReasonInUse (above, False): a backend has another holder of a volume or an
 	// interface at an earlier epoch. The message names it, and the operator's way
 	// out.
+	// ReasonDelegationEnded (above, False): a backend has ended what it gave the
+	// cell for the Machine, and central did not. An operator has the Machine start
+	// anew, with a new range.
 )
 
 // ConditionIdentityConflict reports, on a CellIdentity, that the broker

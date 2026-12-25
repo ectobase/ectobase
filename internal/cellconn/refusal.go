@@ -96,6 +96,15 @@ func DelegateRefusal(err error) (Refusal, bool) {
 	return Refusal{}, false
 }
 
+// TakesOverFrom is the assignment that the backend prepares the range d beside, "" if d
+// is valid at once.
+func TakesOverFrom(d *runtimev1alpha1.EpochDelegation) string {
+	if d.From == nil {
+		return ""
+	}
+	return string(d.From.AssignmentUID)
+}
+
 // Delegated is a base grant's Delegated condition with status, reason and
 // message, at generation. prev is the one it has, or nil.
 func Delegated(prev *metav1.Condition, generation int64, status metav1.ConditionStatus, reason, message string) *metav1.Condition {

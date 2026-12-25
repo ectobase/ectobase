@@ -93,7 +93,7 @@ func DelegateRequest(na *runtimev1alpha1.NetworkAttachment) (*networkruntimev1al
 	return &networkruntimev1alpha1.DelegateRequest{Subject: subject, Delegation: &corev1alpha1.Delegation{
 		AssignmentUid: string(na.Spec.InstanceUID), CellUid: string(na.Spec.CellRef.UID),
 		BaseEpoch: na.Spec.Epoch, UpToEpoch: na.Spec.Delegation.UpToEpoch, BaseAttachmentId: na.BackendAttachmentID(),
-		Context: bytes.Clone(na.Status.Context),
+		Context: bytes.Clone(na.Status.Context), HandoverFromAssignmentUid: cellconn.TakesOverFrom(na.Spec.Delegation),
 	}}, nil
 }
 

@@ -268,6 +268,9 @@ type MachineStatus struct {
 	// ExecutionEpoch is the epoch at which the cell of a delegated Machine
 	// last reported to run it. It is an observation.
 	ExecutionEpoch int64
+	// Responsible is who has the Machine: central, or the cell it is delegated to. It
+	// is an observation, and shows what the cells reported last.
+	Responsible *MachineResponsibility
 	// Migration is the lifecycle controller's account of the Machine's
 	// migration; nil until the Machine was first asked to migrate.
 	Migration *MachineMigrationStatus
@@ -286,6 +289,18 @@ type MachineStatus struct {
 	// DelegationReady and LocalEpochsAvailable are written by the instance
 	// controller for a Machine whose class asks for local recovery.
 	Conditions []metav1.Condition
+}
+
+// MachineResponsibility says who has a Machine: who may start it, and recovers it.
+type MachineResponsibility struct {
+	// Name is the cell, or "central"; empty while the Machine changes hands.
+	Name string
+	// MovingTo is the cell the Machine goes to, until that has it or it stays.
+	MovingTo string
+	// SinceEpoch is the first epoch that the one responsible may run, and Since when
+	// that began.
+	SinceEpoch int64
+	Since      *metav1.Time
 }
 
 // +genclient

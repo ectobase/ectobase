@@ -54,6 +54,10 @@ type MachineInstanceStatusApplyConfiguration struct {
 	// controller manager alone; on the central assignment it is the broker's
 	// report of its epoch and host, from which nothing is decided.
 	Execution *InstanceExecutionApplyConfiguration `json:"execution,omitempty"`
+	// Responsible is, on an assignment, who has its Machine, as its cell knows it:
+	// unset in the cell that a live migration goes to, until that has the Machine. It
+	// repeats what the record says, and nothing is decided by it.
+	Responsible *ResponsibilityApplyConfiguration `json:"responsible,omitempty"`
 	// EndedHostGeneration is the answer to LabelEndHostGeneration: this
 	// generation of the instance's host is over. Nothing starts under it any
 	// more, so a Fence may name the host as lost. The hostwatch writes it.
@@ -148,6 +152,14 @@ func (b *MachineInstanceStatusApplyConfiguration) WithDelegation(value *Instance
 // If called multiple times, the Execution field is set to the value of the last call.
 func (b *MachineInstanceStatusApplyConfiguration) WithExecution(value *InstanceExecutionApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
 	b.Execution = value
+	return b
+}
+
+// WithResponsible sets the Responsible field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Responsible field is set to the value of the last call.
+func (b *MachineInstanceStatusApplyConfiguration) WithResponsible(value *ResponsibilityApplyConfiguration) *MachineInstanceStatusApplyConfiguration {
+	b.Responsible = value
 	return b
 }
 

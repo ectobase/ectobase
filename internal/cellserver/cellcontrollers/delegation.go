@@ -60,9 +60,9 @@ func (p *Plugin) managerAssignment(ctx context.Context, a admission.Attributes, 
 			return err
 		}
 		want := old.DeepCopy()
-		want.Status.Execution, want.Status.EndedHostGeneration = cur.Status.Execution, cur.Status.EndedHostGeneration
+		want.Status.Execution, want.Status.Responsible, want.Status.EndedHostGeneration = cur.Status.Execution, cur.Status.Responsible, cur.Status.EndedHostGeneration
 		want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, assignmentConditions...)
-		if err := same(want, cur, managerName+" writes only status.execution, status.endedHostGeneration and the conditions "+
+		if err := same(want, cur, managerName+" writes only status.execution, status.responsible, status.endedHostGeneration and the conditions "+
 			strings.Join(assignmentConditions, ", ")+" of an assignment"); err != nil {
 			return err
 		}
@@ -74,7 +74,7 @@ func (p *Plugin) managerAssignment(ctx context.Context, a admission.Attributes, 
 			return err
 		}
 		return ownership(managerName, old, cur,
-			append(fieldallow.ConditionPaths(assignmentConditions...), fieldallow.Path("status", "execution"), endedPath))
+			append(fieldallow.ConditionPaths(assignmentConditions...), fieldallow.Path("status", "execution"), fieldallow.Path("status", "responsible"), endedPath))
 	}
 	return onlyFinalizer(old, cur, runtimeapi.FinalizerDelegation, withFinalizers(old.DeepCopy(), cur))
 }
