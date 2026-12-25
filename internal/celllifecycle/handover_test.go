@@ -266,22 +266,26 @@ func TestWhoHasTheMachine(t *testing.T) {
 	}
 }
 
-// Central decided, or withdrew what it prepared, while the guest stood still here: it was
-// never this cell's, so it goes without being told to stop, which it could not do.
-func TestAGuestThatWasNotTakenOverJustGoes(t *testing.T) {
-	a := expecting()
-	now := metav1.Now()
-	a.DeletionTimestamp = &now
-	x := withGuest()
-	r := reconciler(a, x, base(), executionGrant(6, "base"), host(false))
-	for range 4 {
-		pass(t, r)
-	}
-	got := &runtimev1alpha1.MachineInstance{}
-	if err := r.Get(context.Background(), client.ObjectKeyFromObject(x), got); err != nil {
-		t.Fatal(err)
-	}
-	if got.DeletionTimestamp.IsZero() || got.Spec.Power == runtimev1alpha1.PowerOff {
-		t.Fatalf("deleted at %v, power %q: want it to go at once", got.DeletionTimestamp, got.Spec.Power)
+// The assignment ends while the guest stands still here: central decided, or withdrew what it
+// prepared, or the Machine is deleted just as the cell took it over. The guest goes without
+// being told to stop, which it could not do.
+func TestAGuestThatStandsStillJustGoes(t *testing.T) {
+	for _, state := range []runtimev1alpha1.HandoverState{runtimev1alpha1.HandoverReceiving, runtimev1alpha1.HandoverTookOver} {
+		a := expecting()
+		a.Status.Execution.Handover.State = state
+		now := metav1.Now()
+		a.DeletionTimestamp = &now
+		x := withGuest()
+		r := reconciler(a, x, base(), executionGrant(6, "base"), host(false))
+		for range 4 {
+			pass(t, r)
+		}
+		got := &runtimev1alpha1.MachineInstance{}
+		if err := r.Get(context.Background(), client.ObjectKeyFromObject(x), got); err != nil {
+			t.Fatal(err)
+		}
+		if got.DeletionTimestamp.IsZero() || got.Spec.Power == runtimev1alpha1.PowerOff {
+			t.Errorf("%s: deleted at %v, power %q: want it to go at once", state, got.DeletionTimestamp, got.Spec.Power)
+		}
 	}
 }

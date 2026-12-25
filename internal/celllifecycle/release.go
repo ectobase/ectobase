@@ -274,10 +274,10 @@ func (r *Reconciler) tooSoon(s *state, ended time.Time) time.Duration {
 // volumes outlive the Machine, so the guest gets to write what it holds in
 // memory. It reports whether that is still to be waited for: no time ends the
 // wait, but the loss of the host does, and the end of the revocation, which
-// central's Fence of the whole range brings. A guest of another cell that was not taken
-// over is not this cell's to stop: it stands still, and just goes.
+// central's Fence of the whole range brings. The guest of a live migration that does not go on
+// here yet cannot be told to stop, whosever it is by now: it stands still, and just goes.
 func (r *Reconciler) stop(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (stopping bool, next outcome, err error) {
-	if x == nil || s.expects() || s.frozen() || s.phase() == runtimev1alpha1.DelegationPhaseRevoked || !instance.GuestStops(x) {
+	if x == nil || receives(x) || s.frozen() || s.phase() == runtimev1alpha1.DelegationPhaseRevoked || !instance.GuestStops(x) {
 		return false, waits, nil
 	}
 	switch gone, err := r.hostLost(ctx, x.Spec.HostRef); {
