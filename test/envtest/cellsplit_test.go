@@ -31,6 +31,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
+	machinev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/machine/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellauthority"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/election"
@@ -621,8 +622,8 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		Expect(central.Create(ctx, ns)).To(Succeed())
 	})
 
-	// guestRunsOn holds that m runs on as it did: Running at epoch 1, its
-	// machine on the host it was placed on.
+	// guestRunsOn holds that m runs on as it did: in its first run, its machine
+	// on the host it was placed on.
 	guestRunsOn := func(m *computev1alpha1.Machine) {
 		got := waitRunning(m, 1)
 		h := hostNamed(hosts, got.Status.Host)
@@ -631,8 +632,9 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 			cur := &computev1alpha1.Machine{}
 			g.Expect(central.Get(ctx, client.ObjectKeyFromObject(m), cur)).To(Succeed())
 			g.Expect(cur.Status.Epoch).To(Equal(int64(1)))
+			g.Expect(cur.Status.ExecutionEpoch).To(Equal(runEpoch(1)))
 			g.Expect(cur.Status.Host).To(Equal(got.Status.Host))
-			g.Expect(machineOn(g, h, m)).To(BeTrue(), "the guest runs on its host")
+			g.Expect(machineAt(g, h, m, 1).GetState()).To(Equal(machinev1alpha1.MachineState_MACHINE_STATE_RUNNING), "the guest runs on its host")
 		}).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 	}
 	unschedulable := func(name string) {
@@ -650,7 +652,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 	// election Lease is handed back at once (or expires within its 15 s),
 	// the broker looks every second and reports within its health interval.
 	const stopWithin = 15*time.Second + healthInterval + 10*time.Second
-	goldenSel := &metav1.LabelSelector{MatchLabels: map[string]string{"golden": goldenName}}
+
 	// processesReported waits for a health report written after it was
 	// called that shows both cell processes operational. A report found at
 	// once may be the last one of a broker an earlier spec restarted: the
@@ -673,7 +675,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 
 	It("turns SchedulingReady False while the cell scheduler is down, and guests run on (§8)", func() {
 		expectPlaceable()
-		m := createMachine(ns.Name, "steady", "small", goldenSel)
+		m := createMachine(ns.Name, "steady", "small", goldenOnly)
 		DeferCleanup(func() { releaseMachine(m, hosts) })
 		waitRunning(m, 1)
 
@@ -696,7 +698,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		guestRunsOn(m)
 
 		By("a new Machine: the cell takes no placement")
-		late := createMachine(ns.Name, "late", "small", goldenSel)
+		late := createMachine(ns.Name, "late", "small", goldenOnly)
 		DeferCleanup(func() { releaseMachine(late, hosts) })
 		unschedulable("late")
 
@@ -710,7 +712,7 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 
 	It("turns RecoveryControllerReady False while the cell controller manager is down, and guests run on (§8)", func() {
 		expectPlaceable()
-		m := createMachine(ns.Name, "watched", "small", goldenSel)
+		m := createMachine(ns.Name, "watched", "small", goldenOnly)
 		DeferCleanup(func() { releaseMachine(m, hosts) })
 		waitRunning(m, 1)
 
@@ -743,29 +745,12 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 		guestRunsOn(m)
 	})
 
-	It("keeps a drained host free and its migration request while central is down (§8)", func() {
+	// The cell needs nobody for it: central is down, and what it last granted the cell has
+	// run out as well.
+	It("empties a drained host and keeps it free while central is down (§8)", func() {
 		expectPlaceable()
-		m := createMachine(ns.Name, "drained", "small", goldenSel)
-		running := waitRunning(m, 1)
-		drained := hostNamed(hosts, running.Status.Host)
-		Expect(drained).NotTo(BeNil())
-		copyKey := client.ObjectKey{Namespace: ns.Name, Name: "drained.e1"}
-		setDrain := func(on bool) {
-			Eventually(func(g Gomega) {
-				h := &runtimev1alpha1.Host{}
-				g.Expect(golden.Get(ctx, client.ObjectKey{Name: drained.name}, h)).To(Succeed())
-				h.Spec.Drain = on
-				g.Expect(golden.Update(ctx, h)).To(Succeed())
-			}).Should(Succeed())
-		}
-		migrationRequested := func(g Gomega, c client.Client) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(c.Get(ctx, copyKey, inst)).To(Succeed())
-			cond := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionMigrationRequested)
-			g.Expect(cond).NotTo(BeNil())
-			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-			g.Expect(cond.Reason).To(Equal(runtimev1alpha1.ReasonDrain))
-		}
+		m := createMachine(ns.Name, "drained", "small", goldenOnly)
+		drained := hostNamed(hosts, waitRunning(m, 1).Status.Host)
 
 		By("taking central's ectobase API down")
 		restore := breakAPIServices(ctx, runtimev1alpha1.SchemeGroupVersion.Group, computev1alpha1.SchemeGroupVersion.Group)
@@ -781,51 +766,36 @@ var _ = Describe("the golden cell's processes", Ordered, func() {
 			return central.Get(ctx, client.ObjectKey{Name: goldenName}, &computev1alpha1.ComputeCell{})
 		}).Should(Satisfy(apierrors.IsServiceUnavailable))
 
-		By("a cell admin drains " + drained.name + ": the cell controller manager asks to migrate its instance, and the request stays")
-		setDrain(true)
-		DeferCleanup(func() { setDrain(false) })
-		Eventually(func(g Gomega) { migrationRequested(g, golden) }).Should(Succeed())
-		Consistently(func(g Gomega) { migrationRequested(g, golden) }).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
-
-		By("an instance copy waiting in the cell is bound nowhere: without central synchronization the cell's execution authority ran out (M2)")
-		// The broker renews the authority until its last synchronization is too
-		// old, and what it granted last runs on: only then is the copy created.
+		By("the authority that central granted the cell running out (M2)")
+		// The broker renews it until its last synchronization is too old, and what
+		// it granted last runs on.
 		gate := cellauthority.Gate{Reader: golden, MaxClockSkew: cellConfiguration().MaxClockSkew.Duration}
 		Eventually(func(g Gomega) {
 			why, err := gate.Check(ctx)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(why).NotTo(BeEmpty(), "the cell still holds execution authority")
 		}).WithTimeout(6 * cellLease).Should(Succeed())
-		id := &runtimev1alpha1.CellIdentity{}
-		Expect(golden.Get(ctx, client.ObjectKey{Name: runtimev1alpha1.CellIdentityName}, id)).To(Succeed())
-		fresh := failoverInstance(ns.Name, "fresh.e1", goldenName)
-		fresh.Spec.CellRef.UID = id.Spec.ComputeCellRef.UID
-		Expect(golden.Create(ctx, fresh)).To(Succeed())
-		Eventually(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(golden.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
-			c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionHostScheduled)
-			g.Expect(c).NotTo(BeNil())
-			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonAuthorityUnavailable))
-		}).Should(Succeed())
-		Consistently(func(g Gomega) {
-			inst := &runtimev1alpha1.MachineInstance{}
-			g.Expect(golden.Get(ctx, client.ObjectKeyFromObject(fresh), inst)).To(Succeed())
-			g.Expect(inst.Spec.HostRef).To(BeNil())
-		}).WithTimeout(5 * time.Second).WithPolling(200 * time.Millisecond).Should(Succeed())
-		Expect(golden.Delete(ctx, fresh)).To(Succeed())
-		Eventually(golden.Get).WithArguments(ctx, client.ObjectKeyFromObject(fresh), &runtimev1alpha1.MachineInstance{}).
-			Should(Satisfy(apierrors.IsNotFound))
 
-		By("central comes back: the migration request is reflected, and the guest leaves the drained host")
+		By("a cell admin drains " + drained.name + ": the cell moves the guest to its other host")
+		setDrain(drained, true)
+		DeferCleanup(func() { undrain(drained) })
+		Eventually(func(g Gomega) {
+			x := &runtimev1alpha1.MachineInstance{}
+			g.Expect(golden.Get(ctx, runKey(m, 2), x)).To(Succeed())
+			g.Expect(x.Status.State).To(Equal(runtimev1alpha1.InstanceStateRunning))
+			g.Expect(x.Status.Host).To(Equal(otherHost(drained).name))
+		}).WithTimeout(recoveryTimeout).Should(Succeed())
+		empty := func(g Gomega) { g.Expect(machineOn(g, drained, m)).To(BeFalse(), drained.name) }
+		Eventually(empty).Should(Succeed())
+		Consistently(empty).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+
+		By("central comes back and shows where the guest runs")
 		restore()
 		restored = true
 		stopGoldenBroker()
 		startGoldenBroker()
 		expectPlaceable()
-		Eventually(func(g Gomega) { migrationRequested(g, central) }).Should(Succeed())
-		moved := waitRunning(m, 2)
-		Expect(moved.Status.Host).NotTo(Equal(drained.name))
+		Expect(waitRunning(m, 2).Status.Host).To(Equal(otherHost(drained).name))
 		releaseMachine(m, hosts)
 	})
 })
