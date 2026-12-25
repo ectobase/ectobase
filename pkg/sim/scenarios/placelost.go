@@ -51,7 +51,7 @@ var placeLost = withLoss("place-lost",
 			return fmt.Errorf("the host is lost after the old one was told to let go of the VMs:\n%w", err)
 		}
 		return nil
-	}, TwoHosts)
+	}, TwoHosts, Delegation)
 
 // placeLost drains a host with a Machine of each class, on which stuck keeps the VMs from
 // being step, and loses the host that is to take them.

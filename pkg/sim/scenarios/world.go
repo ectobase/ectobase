@@ -193,6 +193,23 @@ func (w *world) fencing(ctx context.Context) error {
 		class.Name, plugin.Name, networkingv1alpha1.NetworkPluginCapabilitySubjectFencing, networkingv1alpha1.NetworkPluginCapabilityGenerationFencing)}
 }
 
+// delegation checks the need Delegation: without it a delegated Machine that uses the
+// network does not start.
+func (w *world) delegation(ctx context.Context) error {
+	class := &networkingv1alpha1.NetworkAttachmentClass{}
+	if err := w.central.Get(ctx, client.ObjectKey{Name: w.network.ClassName}, class); err != nil {
+		return fmt.Errorf("the network's class: %w", err)
+	}
+	plugin := &networkingv1alpha1.NetworkPlugin{}
+	if err := w.central.Get(ctx, client.ObjectKey{Name: class.Spec.Plugin}, plugin); err != nil {
+		return fmt.Errorf("the plugin of the NetworkAttachmentClass %s: %w", class.Name, err)
+	}
+	if slices.Contains(plugin.Status.Capabilities, networkingv1alpha1.NetworkPluginCapabilityDelegation) {
+		return nil
+	}
+	return &unmet{Delegation, Unsupported, fmt.Sprintf("the NetworkPlugin %s does not declare %s", plugin.Name, networkingv1alpha1.NetworkPluginCapabilityDelegation)}
+}
+
 // atTheEnd has f run at the end of the scenario, before the namespace goes.
 func (w *world) atTheEnd(f func(context.Context) error) { w.undo = append(w.undo, f) }
 

@@ -91,7 +91,7 @@ On the command line this is `up --external network/bridge.ectobase.dev,service-a
 Your provider reaches central, and no cell: the simulator gives it neither a kubeconfig nor a certificate for one. So a delegated Machine (a MachineClass with `spec.recovery.delegated: true`) does not start with an interface of your network. What it says depends on your backend:
 
 - Without the capability `eri.ectobase.dev/delegation`, the Machine shows `DelegationReady=False` with the reason `ProviderDoesNotSupportDelegation`, and names the interface and the plugin.
-- With it, central delegates the Machine, and the grant in the cell waits for a provider that never comes. The Machine stays `Pending` with `DelegationReady=True`, and nothing says why. Leave the capability out here.
+- With it, central delegates the Machine, and the grant in the cell waits for a provider that never comes. The Machine stays `Pending` with `HostScheduled=False/NoProvider`, and the message names the interface and the cell. Leave the capability out here.
 
 `ectobase-sim run` has no such flag, because the scenarios must know how a Machine uses your network. Run them from Go, with `simtest.Run` and a `scenarios.Fixture`: its `Network` makes your network in the scenario's namespace and returns the attachment of an interface. In a program, use `scenarios.Run`.
 

@@ -129,7 +129,7 @@ var cellFull = scenario("cell-full",
 			return fmt.Errorf("a Machine made room in %s:\n%w", there.Name(), err)
 		}
 		return nil
-	}, TwoCells, TwoHosts)
+	}, TwoCells, TwoHosts, Delegation)
 
 // wentThere checks that m runs in c on the host that was held for it, and that its old VM
 // was stopped only once that was.

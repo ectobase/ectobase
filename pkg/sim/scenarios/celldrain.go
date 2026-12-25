@@ -118,10 +118,13 @@ var cellDrain = scenario("cell-drain",
 			return fmt.Errorf("another host has room for %s now:\n%w", stuck.Name, err)
 		}
 		return w.leftEmpty(ctx, c, from)
-	}, TwoHosts)
+	}, TwoHosts, Delegation)
 
 // delegated makes a MachineClass whose Machines their cell recovers and moves by itself.
 func (w *world) delegated(ctx context.Context, name string, resources corev1.ResourceList) (string, error) {
+	if err := w.delegation(ctx); err != nil {
+		return "", err
+	}
 	c := &computev1alpha1.MachineClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-" + name},
 		Spec: computev1alpha1.MachineClassSpec{Resources: resources,
 			Recovery: &computev1alpha1.MachineClassRecovery{Delegated: true}}}

@@ -213,7 +213,7 @@ var cellLive = withLoss("cell-live",
 			return err
 		}
 		return w.nothingOf(ctx, now.Name, c)
-	}, TwoHosts)
+	}, TwoHosts, Delegation)
 
 // wentLive waits until the cell c moved the delegated Machine m live away from the host
 // from. It returns the name of what ran there, which was never told to stop.
