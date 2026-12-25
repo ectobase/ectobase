@@ -26,7 +26,7 @@ scheduler places nothing in a tenure until its first sweep has completed.
 | `MissingRecord` | no record, and instances are bound to the incarnation | the scheduler creates the record quarantined `MissingRecord` |
 | `MissingReservation` | an instance is bound to the incarnation without an entry | the sweep quarantines the record |
 | `EntryMismatch` | an entry's resources, Machine or a labelled interface's plugin differs from its bound instance's | the sweep quarantines the record |
-| Retired | the record is of an earlier incarnation | the scheduler releases its entries and deletes it once its lost-host quarantine has passed |
+| Retired | the record is of an earlier incarnation | the scheduler releases its entries and deletes it once none is left |
 
 An instance bound to an earlier incarnation of the name is a lost
 incarnation, not an inconsistency: the host watch asks for its recovery.
@@ -88,21 +88,6 @@ inconsistency went away without a repair (for example, the unexplained
 instance was deleted), under the same checks. It never adopts, and it
 never clears the quarantine of a `restorePending` record (see
 [Restoring a cell's etcd](#restoring-a-cells-etcd)).
-
-## Releasing a lost-host quarantine
-
-A record whose Host was deleted or recreated keeps
-`spec.lostQuarantineUntil`, and the name takes no new work until it has
-passed. After you have verified that the previous incarnation's external
-effects (storage access, network identity) are fenced, you may lower it,
-with the reason on the record:
-
-```sh
-kubectl annotate hostallocation H runtime.ectobase.dev/quarantine-release-reason="<why>"
-kubectl patch hostallocation H --type=merge -p '{"spec":{"lostQuarantineUntil":null}}'
-```
-
-Only a cell admin may lower it, and the write must carry the annotation.
 
 ## A Lost cell: confirming exclusion and readmitting
 

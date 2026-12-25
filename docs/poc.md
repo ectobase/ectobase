@@ -179,10 +179,6 @@ down for 4.1 s.
 - **Core does not check a network binding against its host.** It passes the
   binding and the committed host to the network provider, and checking one
   against the other is the provider's part.
-- **Lost-host readmission is manual.** A lost host's record stays
-  quarantined until `spec.lostQuarantineUntil` passes or a cell admin
-  lowers it after checking that the old incarnation is fenced
-  ([Releasing a lost-host quarantine](operations.md#releasing-a-lost-host-quarantine)).
 - **Cell capacity is aggregated.** A cell reports its capacity per class
   and the network profiles of its hosts as wholes: they do not prove that
   one host satisfies every capability an instance asks for at once. Such

@@ -237,26 +237,18 @@ apiVersion: runtime.ectobase.dev/v1alpha1
 kind: CellConfiguration
 metadata: {name: local}
 spec:
-  lostHostQuarantine: 3h   # > maxClockSkew; no storage fence depends on it (fences hold until released on evidence)
   hostGracePeriod: 2m      # > maxClockSkew; a host's Lease stays expired this long before it is Lost
   maxClockSkew: 2s         # > 0 and at most 1m
   activationMargin: 10s    # >= 0
 ```
 
-A host that was declared Lost takes no new instance for `lostHostQuarantine`,
-also once it is back and Ready. No storage or network depends on this time: a
-backend that cut a host's run off keeps it cut off until there is evidence, and a
-host that returns works under a new generation, which nothing blocks. So the time
-may be short, as long as it exceeds `maxClockSkew`. Where a VM can run on few
-hosts only, a long one leaves it without a place although its host is back.
+A host that was declared Lost takes no new instance while it is Lost, and takes them
+again as soon as it has returned. No waiting time is needed: a backend that cut a
+host's run off keeps it cut off until there is evidence, and a host that returns
+works under a new generation, which nothing blocks.
 
-A host that has returned is healthy in every condition while its quarantine
-goes on. `kubectl get hosts` shows the end of it as `QUARANTINE UNTIL`, the
-time that was stamped when the host was last lost. A time that has passed
-stays there.
-
-The host scheduler and the capacity report apply a change at once: they
-watch the configuration, so every instance waiting for a host is looked
+The host scheduler and the capacity report watch the configuration: once it is
+created, every instance waiting for a host is looked
 at again and the capacity is reported anew. The hostwatch reads the grace
 period at its next look at each host; for a host whose Lease already
 expired that is when it would have been Lost under the grace period it
@@ -284,7 +276,7 @@ host that restarted takes another one at once. The hostwatch then sets
 Lost=False/`HostReturned`, takes the marker off the Lease and withdraws the
 recovery requests it made for that loss. Do not remove the marker or clear
 Lost by hand: the hostwatch clears Lost only while the marker is there, so
-without it Lost stays until you clear that too. A drain, a quarantine and
+without it Lost stays until you clear that too. A drain and
 a Lost with another reason than `LeaseExpired` stay until whoever set them
 takes them back.
 
@@ -293,15 +285,9 @@ generation. Its `Ready=False/GenerationEnded` names what. A machine or an
 attachment that no instance explains is one that you have to end yourself
 ([what to do](operations.md#a-host-whose-generation-has-ended)).
 
-A host declared Lost has the end of its quarantine stamped
-(`status.quarantineUntil`, lostAt plus the quarantine then in force); it
-stays in quarantine until the later of that and lostAt plus the quarantine
-now in force, so shortening the quarantine never shortens the protection
-of a host already in it, while lengthening it extends that protection.
-
 A host takes new instances, and counts as capacity and as `schedulable`,
 only while its Lease is live (as the reader observes it), it is not Lost,
-not in its quarantine, not draining, and `Ready=True`: a stale `Ready`
+not draining, and `Ready=True`: a stale `Ready`
 never makes up for an expired Lease. A Lease counts as live only once the
 reader saw it renewed: after a broker start, a host counts again at its
 computelet's next renewal (a quarter of the Lease duration), never by a
@@ -564,9 +550,8 @@ reconciliation.
 **The two readiness conditions.** The broker writes, into its
 `ComputeCell`'s status, `SchedulingReady` (True: the cell scheduler's
 election and progress Leases are fresh and at least one host is
-schedulable: Ready, its Lease live, not Lost, draining or quarantined, and
-its allocation record not quarantined (by its journal or inventory, say)
-nor in a lost-host quarantine; else `SchedulerUnavailable`, `SchedulerStalled`,
+schedulable: Ready, its Lease live, not Lost or draining, and
+its allocation record not quarantined (by its journal or inventory, say); else `SchedulerUnavailable`, `SchedulerStalled`,
 `CellConfigurationMissing` or `NoEligibleHosts`) and
 `RecoveryControllerReady` (True: the cell controller manager's are fresh;
 else `ControllerManagerUnavailable` or `ControllerManagerStalled`). Fresh
@@ -798,10 +783,9 @@ The broker's flags (`broker.flags`; the chart sets the first three):
 | `--cell-api-qps`, `--cell-api-burst`, `--central-api-qps`, `--central-api-burst` | `50`, `100`, `50`, `100` | the client-side rate limits of the broker's clients of its cell and of central |
 
 `--pool`, `--pools`, `--pool-lease-duration`, `--pool-lease-namespace`,
-`--central-credential-status`, `--host-grace` and `--lost-host-quarantine`
-were removed and are refused by name (the last two are the cell's
-`CellConfiguration`; the chart also refuses `broker.flags.host-grace` and
-`broker.flags.lost-host-quarantine`). The
+`--central-credential-status` and `--host-grace` were removed and are refused
+by name (the last one is in the cell's `CellConfiguration`; the chart also
+refuses `broker.flags.host-grace`). The
 broker reads the credential agent's status file beside the central
 kubeconfig's `tokenFile` (`<tokenFile>.status.json`).
 
