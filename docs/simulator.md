@@ -181,7 +181,7 @@ After each scenario everything it made is deleted, and it fails if anything is l
 
 A scenario that loses no host and no cell also fails if there was a Fence or a block, even for a moment. After the others, the blocks that a provider still keeps are listed as "still blocked". That is no failure: nothing in core ends such a block today.
 
-What a provider keeps shows in no API. The simulated ones answer `sim.Env.Holdings`. If yours takes the place of one, answer the same for it in `Fixture.Holdings`; without that, the result says "not checked".
+What a provider keeps shows in no API. The simulated ones answer `sim.Env.Holdings`. If yours takes the place of one, answer the same for it in `Fixture.Holdings`, for the backend and for your plugin on each host; the name of a plugin's part contains "plugin of ". Without that, the result says for each half that it was not checked. A simulated plugin on the hosts still answers for its half.
 
 `hosts-lost` and `hosts-lost-order` need four hosts in a cell, and are SKIPPED with fewer: `ectobase-sim run --cells 1 --hosts 4 hosts-lost hosts-lost-order`.
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -22,6 +23,7 @@ import (
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/sim/wire"
 	"github.com/ectobase/ectobase/pkg/sim"
 )
 
@@ -208,24 +210,48 @@ func (w *world) watchRunning(ctx context.Context, c *cell, name string) (runsOn 
 	}, nil
 }
 
-// attachment is the name that the grant of m's epoch for a volume or an interface has at
-// its provider, once the grant is ready.
-func (w *world) attachment(ctx context.Context, m *computev1alpha1.Machine, name string) (string, error) {
+// attachment is a grant's at its provider.
+type attachment struct {
+	// id is the name it has there.
+	id string
+	// provider is the VolumePool or the NetworkPlugin.
+	provider string
+}
+
+func volumeAttached(va *runtimev1alpha1.VolumeAttachment) attachment {
+	a := attachment{id: va.BackendAttachmentID()}
+	if ref := va.Spec.StorageProviderRef; ref != nil {
+		a.provider = ref.Name
+	}
+	return a
+}
+
+func networkAttached(na *runtimev1alpha1.NetworkAttachment) attachment {
+	a := attachment{id: na.BackendAttachmentID()}
+	if ref := na.Spec.PluginRef; ref != nil {
+		a.provider = ref.Name
+	}
+	return a
+}
+
+// attachment is that of the grant of m's epoch for a volume or an interface, once the
+// grant is ready.
+func (w *world) attachment(ctx context.Context, m *computev1alpha1.Machine, name string) (attachment, error) {
 	key := w.key(copyName(m.Name, m.Status.Epoch) + "." + name)
 	va, na := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
 	if err := w.central.Get(ctx, key, va); err == nil {
 		if va.Status.Phase != runtimev1alpha1.GrantPhaseReady {
-			return "", errors.New(line(va))
+			return attachment{}, errors.New(line(va))
 		}
-		return va.BackendAttachmentID(), nil
+		return volumeAttached(va), nil
 	}
 	if err := w.central.Get(ctx, key, na); err != nil {
-		return "", err
+		return attachment{}, err
 	}
 	if na.Status.Phase != runtimev1alpha1.GrantPhaseReady {
-		return "", errors.New(line(na))
+		return attachment{}, errors.New(line(na))
 	}
-	return na.BackendAttachmentID(), nil
+	return networkAttached(na), nil
 }
 
 // devices waits until the VM of m on h has the volumes and interfaces plugged, and until the
@@ -237,20 +263,21 @@ func (w *world) devices(ctx context.Context, m *computev1alpha1.Machine, h *sim.
 			return err
 		}
 		for _, name := range slices.Concat(plugged, unplugged) {
-			id, err := w.attachment(ctx, m, name)
+			a, err := w.attachment(ctx, m, name)
 			if err != nil {
 				return err
 			}
-			if want := slices.Contains(plugged, name); slices.Contains(have, id) != want {
+			if want := slices.Contains(plugged, name); slices.Contains(have, a.id) != want {
 				return fmt.Errorf("the VM has %s: %t", name, !want)
 			}
-			at, err := w.whereIs(ctx, h, id)
+			at, err := w.whereIs(ctx, h, a)
 			if err != nil {
 				return err
 			}
-			if at.known && (!at.backend || !at.host) {
-				return fmt.Errorf("%s is at its backend: %t, and on the host: %t", name, at.backend, at.host)
+			if err := at.missing(); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
 			}
+			at.leaveOut(ctx, a)
 		}
 		return nil
 	}, w.inCentral("get machineinstances,volumeattachments,networkattachments -o yaml"))
@@ -259,14 +286,57 @@ func (w *world) devices(ctx context.Context, m *computev1alpha1.Machine, h *sim.
 // place is who has an attachment.
 type place struct {
 	backend, host, vm bool
-	// known: its provider says so.
-	known bool
+	// answers says who can be asked at all. Of the others it is not known.
+	answers halves
+}
+
+// halves are the two of a provider: its backend, and its plugin on a host.
+type halves struct{ backend, host bool }
+
+// missing is an error if a half that answers does not have the attachment.
+func (p place) missing() error {
+	if p.answers.backend && !p.backend || p.answers.host && !p.host {
+		return fmt.Errorf("its backend has it: %s; the plugin of the host has it: %s", known(p.answers.backend, p.backend), known(p.answers.host, p.host))
+	}
+	return nil
+}
+
+func known(answers, has bool) string {
+	if !answers {
+		return "nobody says"
+	}
+	return strconv.FormatBool(has)
+}
+
+// outOfOrder: a half that answers let go of the attachment before one that comes first.
+func (p place) outOfOrder() bool {
+	return p.answers.backend && !p.backend && (p.host || p.vm) || p.answers.host && !p.host && p.vm
+}
+
+// leaveOut names each half that nobody answers for.
+func (p place) leaveOut(ctx context.Context, a attachment) {
+	for half, answers := range map[string]bool{"the backend": p.answers.backend, "the plugin on the host": p.answers.host} {
+		if !answers {
+			leaveOut(ctx, "not checked: when %s of %s has an attachment, as it does not say so (Fixture.Holdings)", half, a.provider)
+		}
+	}
+}
+
+// whoAnswers says which halves of provider can be asked for an attachment on h. Those of
+// the simulated ones always can, so what they do not have is missing.
+func (w *world) whoAnswers(all []sim.Holdings, h *sim.Host, provider string) halves {
+	if slices.Contains([]string{wire.NetworkPlugin, wire.FlatNetworkPlugin, wire.VolumePool}, provider) || w.fixture.Holdings != nil {
+		return halves{backend: true, host: true}
+	}
+	// A caller's provider can have a simulated plugin on the hosts.
+	part := "the plugin of " + provider + " on " + h.Name()
+	return halves{host: slices.ContainsFunc(all, func(h sim.Holdings) bool { return h.Part == part })}
 }
 
 // whereIs asks from the backend to the VM. An attachment goes the other way: whoever has it
 // no more when asked first, had it no more when those behind were asked.
-func (w *world) whereIs(ctx context.Context, h *sim.Host, id string) (place, error) {
-	parts, err := w.holders(ctx, []string{id})
+func (w *world) whereIs(ctx context.Context, h *sim.Host, a attachment) (place, error) {
+	all, err := w.holdings(ctx)
 	if err != nil {
 		return place{}, err
 	}
@@ -274,30 +344,16 @@ func (w *world) whereIs(ctx context.Context, h *sim.Host, id string) (place, err
 	if err != nil {
 		return place{}, err
 	}
-	p := place{vm: slices.Contains(have, id), known: len(parts[id]) > 0}
-	for _, part := range parts[id] {
-		if strings.Contains(part, "plugin of ") {
-			p.host = true
-		} else {
-			p.backend = true
-		}
-	}
-	return p, nil
+	backends, plugins := holders(all, a.id)
+	return place{vm: slices.Contains(have, a.id), backend: len(backends) > 0, host: len(plugins) > 0, answers: w.whoAnswers(all, h, a.provider)}, nil
 }
 
 // givesBack takes a volume or an interface from m, whose VM runs on h, and checks the order
 // in which it goes. unplugged: it is taken from the running VM as well, before anything else.
 func (w *world) givesBack(ctx context.Context, m *computev1alpha1.Machine, h *sim.Host, name string, unplugged bool, grant client.Object, change func(*computev1alpha1.MachineSpec)) error {
-	id, err := w.attachment(ctx, m, name)
+	a, err := w.attachment(ctx, m, name)
 	if err != nil {
 		return err
-	}
-	before, err := w.whereIs(ctx, h, id)
-	if err != nil {
-		return err
-	}
-	if !before.known {
-		leaveOut(ctx, "not checked: when %s leaves its provider, as that does not say so", name)
 	}
 	if err := w.edit(ctx, m, change); err != nil {
 		return err
@@ -306,13 +362,14 @@ func (w *world) givesBack(ctx context.Context, m *computev1alpha1.Machine, h *si
 	var early error
 	err = w.await(ctx, "the grant "+key.Name+" is gone", func() error {
 		granted := isGone(ctx, w.central, key, grant)
-		now, err := w.whereIs(ctx, h, id)
+		now, err := w.whereIs(ctx, h, a)
 		if err != nil {
 			return err
 		}
 		now.vm = now.vm && unplugged
-		if granted == nil && (now.backend || now.host || now.vm) || before.known && (!now.backend && (now.host || now.vm) || !now.host && now.vm) {
-			early = fmt.Errorf("the grant is there: %t; the backend has it: %t; the host has it: %t; the VM has it: %t", granted != nil, now.backend, now.host, now.vm)
+		if granted == nil && (now.backend || now.host || now.vm) || now.outOfOrder() {
+			early = fmt.Errorf("the grant is there: %t; the backend has it: %s; the host has it: %s; the VM has it: %t", granted != nil,
+				known(now.answers.backend, now.backend), known(now.answers.host, now.host), now.vm)
 			return nil
 		}
 		return granted

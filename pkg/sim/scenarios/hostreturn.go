@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,11 +70,11 @@ var hostReturn = withLoss("host-return",
 		}
 
 		// Now for longer. The VM and the computelet run on, but no request leaves the host.
-		old, err := w.grantIDs(ctx, m)
+		old, err := w.attachments(ctx, m)
 		if err != nil {
 			return err
 		}
-		before, err := w.holders(ctx, old)
+		before, err := w.holdings(ctx)
 		if err != nil {
 			return err
 		}
@@ -158,8 +159,8 @@ var hostReturn = withLoss("host-return",
 		return w.holds(ctx, m, "vm", 4)
 	}, TwoHosts)
 
-// grantIDs are the names that the grants of m's epoch have at their providers.
-func (w *world) grantIDs(ctx context.Context, m *computev1alpha1.Machine) ([]string, error) {
+// attachments are those of m's epoch.
+func (w *world) attachments(ctx context.Context, m *computev1alpha1.Machine) ([]attachment, error) {
 	name := copyName(m.Name, m.Status.Epoch)
 	va, na := &runtimev1alpha1.VolumeAttachment{}, &runtimev1alpha1.NetworkAttachment{}
 	if err := w.central.Get(ctx, w.key(name+"."+volumeName), va); err != nil {
@@ -168,52 +169,60 @@ func (w *world) grantIDs(ctx context.Context, m *computev1alpha1.Machine) ([]str
 	if err := w.central.Get(ctx, w.key(name+"."+interfaceName), na); err != nil {
 		return nil, err
 	}
-	return []string{va.BackendAttachmentID(), na.BackendAttachmentID()}, nil
+	return []attachment{volumeAttached(va), networkAttached(na)}, nil
 }
 
-// holders are the parts of the providers that hold each of ids, a backend or a plugin.
-func (w *world) holders(ctx context.Context, ids []string) (map[string][]string, error) {
-	all, err := w.holdings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	parts := map[string][]string{}
-	for _, id := range ids {
-		for _, h := range all {
-			if slices.Contains(h.Attachments, id) {
-				parts[id] = append(parts[id], h.Part)
-			}
+// holders are the parts of the providers that hold id: the backends and the plugins on hosts.
+func holders(all []sim.Holdings, id string) (backends, plugins []string) {
+	for _, h := range all {
+		switch {
+		case !slices.Contains(h.Attachments, id):
+		case strings.Contains(h.Part, "plugin of "):
+			plugins = append(plugins, h.Part)
+		default:
+			backends = append(backends, h.Part)
 		}
 	}
-	return parts, nil
+	return backends, plugins
 }
 
 // onlyTheHost waits until only the lost host, which still runs the VM of the epoch that
-// was cut off, has the grants old, which before held as well: the backends hold those of
-// m's epoch instead.
-func (w *world) onlyTheHost(ctx context.Context, m *computev1alpha1.Machine, lost *sim.Host, old []string, before map[string][]string) error {
-	current, err := w.grantIDs(ctx, m)
+// was cut off, has the attachments old, which before held as well: the backends hold those
+// of m's epoch instead.
+func (w *world) onlyTheHost(ctx context.Context, m *computev1alpha1.Machine, lost *sim.Host, old []attachment, before []sim.Holdings) error {
+	current, err := w.attachments(ctx, m)
 	if err != nil {
 		return err
 	}
-	for i, id := range old {
-		if len(before[id]) == 0 {
-			leaveOut(ctx, "not checked: who holds the attachment %s of the lost host, as its provider does not say so", id)
-			continue
-		}
-		if err := w.await(ctx, fmt.Sprintf("while the lost host %s still runs the old VM, only that host has its attachment %s, and the backend has the new one %s", lost.Name(), id, current[i]), func() error {
-			now, err := w.holders(ctx, []string{id, current[i]})
+	for i, a := range old {
+		answers := w.whoAnswers(before, lost, a.provider)
+		if err := w.await(ctx, fmt.Sprintf("while the lost host %s still runs the old VM, only that host has its attachment %s, and the backend has the new one %s", lost.Name(), a.id, current[i].id), func() error {
+			now, err := w.holdings(ctx)
 			if err != nil {
 				return err
 			}
-			// Its backend and the plugin of its host before, only the latter now.
-			if len(before[id]) != 2 || len(now[id]) != 1 || !slices.Contains(before[id], now[id][0]) || len(now[current[i]]) != 2 {
-				return fmt.Errorf("the old one was with %q and is with %q, and the new one is with %q", before[id], now[id], now[current[i]])
-			}
-			return nil
+			return handedOver(answers, before, now, a.id, current[i].id)
 		}); err != nil {
 			return err
 		}
+		place{answers: answers}.leaveOut(ctx, a)
 	}
 	return nil
+}
+
+// handedOver is an error unless the backend that held old before holds next instead now,
+// and the plugin that held old still does, beside the one of another host that holds next.
+// Only the halves that answer are judged.
+func handedOver(answers halves, before, now []sim.Holdings, old, next string) error {
+	backend0, plugin0 := holders(before, old)
+	backend1, plugin1 := holders(now, old)
+	backend2, plugin2 := holders(now, next)
+	var wrong []error
+	if answers.backend && (len(backend0) != 1 || len(backend1) != 0 || !slices.Equal(backend2, backend0)) {
+		wrong = append(wrong, fmt.Errorf("at the backend, the old one was with %q and is with %q, and the new one is with %q", backend0, backend1, backend2))
+	}
+	if answers.host && (len(plugin0) != 1 || !slices.Equal(plugin1, plugin0) || len(plugin2) != 1 || plugin2[0] == plugin0[0]) {
+		wrong = append(wrong, fmt.Errorf("on the hosts, the old one was with %q and is with %q, and the new one is with %q", plugin0, plugin1, plugin2))
+	}
+	return errors.Join(wrong...)
 }

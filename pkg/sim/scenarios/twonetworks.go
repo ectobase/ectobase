@@ -49,23 +49,26 @@ func (w *world) eachHasItsOwn(ctx context.Context, m *computev1alpha1.Machine) e
 	}
 	holds := map[string]string{}
 	for _, i := range m.Spec.Interfaces {
-		id, err := w.attachment(ctx, m, i.Name)
+		a, err := w.attachment(ctx, m, i.Name)
 		if err != nil {
 			return err
 		}
 		if have, err := h.Devices(ctx); err != nil {
 			return err
-		} else if !slices.Contains(have, id) {
-			return w.unexpected(fmt.Sprintf("the VM of %s on %s has the interface %s (%s)", m.Name, h.Name(), i.Name, id), fmt.Errorf("it has %v", have), 0)
+		} else if !slices.Contains(have, a.id) {
+			return w.unexpected(fmt.Sprintf("the VM of %s on %s has the interface %s (%s)", m.Name, h.Name(), i.Name, a.id), fmt.Errorf("it has %v", have), 0)
 		}
-		parts, err := w.holders(ctx, []string{id})
+		all, err := w.holdings(ctx)
 		if err != nil {
 			return err
 		}
-		if len(parts[id]) == 0 {
-			leaveOut(ctx, "not checked: who holds %s of %s, as its provider does not say so", i.Name, m.Name)
+		backends, plugins := holders(all, a.id)
+		at := place{backend: len(backends) > 0, host: len(plugins) > 0, answers: w.whoAnswers(all, h, a.provider)}
+		if err := at.missing(); err != nil {
+			return w.unexpected(fmt.Sprintf("the provider of the interface %s of %s has it", i.Name, m.Name), err, 0)
 		}
-		for _, part := range parts[id] {
+		at.leaveOut(ctx, a)
+		for _, part := range append(backends, plugins...) {
 			if other := holds[part]; other != "" {
 				return w.unexpected(fmt.Sprintf("the interfaces %s and %s of %s are of two providers", other, i.Name, m.Name), errors.New(part+" holds both"), 0)
 			}

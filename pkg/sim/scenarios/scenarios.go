@@ -90,7 +90,9 @@ type Fixture struct {
 	// Holdings says what the providers under test keep because of Machines, as
 	// sim.Env.Holdings does of the simulated ones. The check after each scenario
 	// asks for it. Without it, what they keep is not checked, and the results of a
-	// Fixture with a Network or a Volume say so.
+	// Fixture with a Network or a Volume say so. With it, a scenario demands from both
+	// halves what they have to hold, from the backend and from the plugin on the host:
+	// a Part is the latter's if its name contains "plugin of ".
 	Holdings func(ctx context.Context, env *sim.Env) ([]sim.Holdings, error)
 }
 
@@ -373,11 +375,14 @@ type leftOut struct {
 
 type leftOutKey struct{}
 
+// leaveOut notes a step that the scenario does without, once.
 func leaveOut(ctx context.Context, format string, args ...any) {
 	if out, ok := ctx.Value(leftOutKey{}).(*leftOut); ok {
 		out.mu.Lock()
 		defer out.mu.Unlock()
-		out.steps = append(out.steps, fmt.Sprintf(format, args...))
+		if step := fmt.Sprintf(format, args...); !slices.Contains(out.steps, step) {
+			out.steps = append(out.steps, step)
+		}
 	}
 }
 
