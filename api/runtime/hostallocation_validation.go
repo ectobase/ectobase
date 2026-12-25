@@ -32,10 +32,9 @@ func (o *HostAllocation) Validate(_ context.Context) field.ErrorList {
 	return validateHostAllocation(o)
 }
 
-// ValidateUpdate implements apiserver-kit's ValidateUpdater: the create
-// rules, and what may change of the stored record. Who may make a change
-// (an admin's lowering of restorePending) is the
-// cell's allocadmission's.
+// ValidateUpdate implements apiserver-kit's ValidateUpdater: the create rules, and
+// what may change of the stored record. Who may make a change (an admin's lowering
+// of restorePending) is the cell's allocadmission's.
 func (o *HostAllocation) ValidateUpdate(_ context.Context, old kruntime.Object) field.ErrorList {
 	errs := validateHostAllocation(o)
 	prev, ok := old.(*HostAllocation)

@@ -23,12 +23,11 @@ import (
 	"github.com/ectobase/ectobase/internal/cellserver/refusal"
 )
 
-// recordCreate: the Create row of design §4.5. A record is created for the
-// current incarnation of its Host, with the Host's capacity and its
-// inventory's foreign usage, always quarantined (InventoryPending, or
-// MissingRecord while instances are bound to the incarnation), behind the
-// restore barrier while the cell restores, and with no entries but an
-// admin's adopted ones.
+// recordCreate: the Create row of design §4.5. A record is created for the current
+// incarnation of its Host, with the Host's capacity and its inventory's foreign
+// usage, always quarantined (InventoryPending, or MissingRecord while instances are
+// bound to the incarnation), behind the restore barrier while the cell restores,
+// and with no entries but an admin's adopted ones.
 func (p *Plugin) recordCreate(ctx context.Context, a admission.Attributes, rec *runtimeapi.HostAllocation) error {
 	h, err := p.host(ctx, rec.Name)
 	if err != nil {
@@ -114,9 +113,9 @@ func (p *Plugin) recordUpdate(ctx context.Context, a admission.Attributes, old, 
 	return p.entries(ctx, a, old, cur)
 }
 
-// recordDelete: the Delete row. An empty record of a retired incarnation
-// (its Host gone, or recreated) is deleted by the scheduler; a cell admin may also delete an empty
-// record of the current one, whose replacement is created quarantined.
+// recordDelete: the Delete row. An empty record of a retired incarnation (its Host
+// gone, or recreated) is deleted by the scheduler; a cell admin may also delete an
+// empty record of the current one, whose replacement is created quarantined.
 func (p *Plugin) recordDelete(ctx context.Context, a admission.Attributes, old *runtimeapi.HostAllocation) error {
 	if n := len(old.Spec.Entries); n > 0 {
 		return fmt.Errorf("a record is deleted only once it has no entries: it has %d", n)

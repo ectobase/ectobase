@@ -147,11 +147,10 @@ func advertise(ctx context.Context, c client.Client, host string, plugins []stri
 	})
 }
 
-// EnsureRecord returns h's record, creating it as the scheduler would if
-// there is none: h's capacity and foreign usage, quarantined
-// InventoryPending (MissingRecord while instances are bound to h's
-// incarnation) under a fresh nonce, behind the restore barrier during a
-// restore.
+// EnsureRecord returns h's record, creating it as the scheduler would if there is
+// none: h's capacity and foreign usage, quarantined InventoryPending (MissingRecord
+// while instances are bound to h's incarnation) under a fresh nonce, behind the
+// restore barrier during a restore.
 func EnsureRecord(ctx context.Context, c client.Client, h *runtimev1alpha1.Host) (*runtimev1alpha1.HostAllocation, error) {
 	rec := &runtimev1alpha1.HostAllocation{}
 	err := c.Get(ctx, client.ObjectKey{Name: h.Name}, rec)
@@ -706,10 +705,10 @@ func Release(ctx context.Context, c client.Client, inst *runtimev1alpha1.Machine
 	})
 }
 
-// RetireRecord does, as a cell admin through c, what the scheduler's
-// retire does for a suite that runs no scheduler (design §4.14): host's
-// record, of an incarnation the Host no longer has, loses its entries (the
-// cell admits each removal only once its copy is released) and is deleted. A record of the current
+// RetireRecord does, as a cell admin through c, what the scheduler's retire does
+// for a suite that runs no scheduler (design §4.14): host's record, of an
+// incarnation the Host no longer has, loses its entries (the cell admits each
+// removal only once its copy is released) and is deleted. A record of the current
 // incarnation is an error.
 func RetireRecord(ctx context.Context, c client.Client, host string) error {
 	return retry(ctx, func(ctx context.Context) error {

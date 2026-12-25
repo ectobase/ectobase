@@ -131,8 +131,7 @@ func (r *CapacityReporter) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	profiles := NetworkProfiles(live)
 
 	// A host going stale makes no event; look again when the next live Lease
-	// expires. Without
-	// a configuration, look for one again every cellconfig.Retry.
+	// expires. Without a configuration, look for one again every cellconfig.Retry.
 	result := ctrl.Result{RequeueAfter: r.nextExpiry(hosts.Items, leases.Items, now)}
 	if !configured {
 		result.RequeueAfter = cellconfig.Retry

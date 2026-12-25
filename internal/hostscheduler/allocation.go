@@ -48,9 +48,9 @@ import (
 //     never waits on a capacity write of its own), never on a
 //     restorePending record, whose quarantine only the admin's restore
 //     clear ends;
-//   - for a retired record (its Host gone, or recreated) it voids the
-//     Reserved entries, removes the Bound ones once their copies are
-//     released, and deletes the record once it is empty; the next reconcile creates the replacement.
+//   - for a retired record (its Host gone, or recreated) it voids the Reserved
+//     entries, removes the Bound ones once their copies are released, and deletes
+//     the record once it is empty; the next reconcile creates the replacement.
 //
 // Every read it decides on is uncached, every write carries the fencing
 // token of the client it is given, and admission (allocadmission) checks
@@ -136,8 +136,9 @@ func (r *AllocationReconciler) create(ctx context.Context, h *runtimev1alpha1.Ho
 	return nil
 }
 
-// keep writes h's capacity, its foreign usage, and the clear of an inventory quarantine the evidence allows, into rec
-// in one update conditional on rec's revision.
+// keep writes h's capacity, its foreign usage, and the clear of an inventory
+// quarantine the evidence allows, into rec in one update conditional on rec's
+// revision.
 func (r *AllocationReconciler) keep(ctx context.Context, h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation) (ctrl.Result, error) {
 	want := rec.DeepCopy()
 	want.Spec.Capacity = capacityOf(h)
@@ -374,9 +375,9 @@ var reasonOrder = []runtimev1alpha1.QuarantineReason{runtimev1alpha1.QuarantineF
 	runtimev1alpha1.QuarantineUnresolvedOperations, runtimev1alpha1.QuarantineMissingRecord, runtimev1alpha1.QuarantineMissingReservation,
 	runtimev1alpha1.QuarantineEntryMismatch}
 
-// retire releases a retired record (design §4.14): it voids each Reserved
-// entry, removes each Bound entry whose copy is gone or released, and
-// deletes the record once it is empty. recreated says the name has a Host of another incarnation now,
+// retire releases a retired record (design §4.14): it voids each Reserved entry,
+// removes each Bound entry whose copy is gone or released, and deletes the record
+// once it is empty. recreated says the name has a Host of another incarnation now,
 // whose record the next reconcile creates.
 func (r *AllocationReconciler) retire(ctx context.Context, rec *runtimev1alpha1.HostAllocation, recreated bool) (ctrl.Result, error) {
 	want := rec.DeepCopy()
@@ -548,10 +549,9 @@ func (r *AllocationReconciler) now() time.Time {
 	return time.Now()
 }
 
-// SetupWithManager registers the reconciler with a single worker, on the
-// records, the Hosts, the instances bound
-// to a host (their release lets a retired record go) and the hosts'
-// Leases (the session an inventory must be of).
+// SetupWithManager registers the reconciler with a single worker, on the records,
+// the Hosts, the instances bound to a host (their release lets a retired record go)
+// and the hosts' Leases (the session an inventory must be of).
 func (r *AllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Config == nil {
 		return errors.New("no configuration reader (Config)")

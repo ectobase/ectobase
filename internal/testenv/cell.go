@@ -448,9 +448,8 @@ func (c *Cell) Metrics() string {
 	return string(b)
 }
 
-// DefaultCellConfiguration is the configuration StartCell creates: a 2m
-// host grace period, 2s clock skew and a 10s
-// activation margin (cell-controllers spec §5.5).
+// DefaultCellConfiguration is the configuration StartCell creates: a 2m host grace
+// period, 2s clock skew and a 10s activation margin (cell-controllers spec §5.5).
 func DefaultCellConfiguration() runtimev1alpha1.CellConfigurationSpec {
 	return runtimev1alpha1.CellConfigurationSpec{
 		HostGracePeriod:  metav1.Duration{Duration: 2 * time.Minute},

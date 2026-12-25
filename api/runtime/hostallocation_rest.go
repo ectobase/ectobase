@@ -32,9 +32,8 @@ func (o *HostAllocation) PrepareForCreate(_ context.Context) {
 	o.Status = o.Spec.derive(nil)
 }
 
-// PrepareForUpdate derives the status anew (apiserver-kit's
-// PrepareForUpdater), keeping a condition's transition time while its
-// status holds.
+// PrepareForUpdate derives the status anew (apiserver-kit's PrepareForUpdater),
+// keeping a condition's transition time while its status holds.
 func (o *HostAllocation) PrepareForUpdate(_ context.Context, old kruntime.Object) {
 	var conditions []metav1.Condition
 	if prev, ok := old.(*HostAllocation); ok {

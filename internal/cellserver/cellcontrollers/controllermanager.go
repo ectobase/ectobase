@@ -32,15 +32,13 @@ import (
 // owns.
 var hostLossConditions = []string{runtimev1alpha1.ConditionLost, runtimev1alpha1.ConditionDrained}
 
-// controllerManager admits the cell controller manager's writes (spec
-// §5.4, plan B D-B3): a Host's Lost and Drained conditions, and the end of its generation (hostLoss); an
-// instance copy's
-// RecoveryRequested=True/HostLost, an upgrade over any other request for a
-// copy whose Host is gone or Lost, and MigrationRequested with reason Drain
-// (instanceRequests);
-// the forced release (release); its own Leases; and of a delegated Machine
-// the cell's record, the executions, their grants and the Fences
-// (delegation.go). It creates and deletes nothing else.
+// controllerManager admits the cell controller manager's writes (spec §5.4, plan B
+// D-B3): a Host's Lost and Drained conditions, and the end of its generation
+// (hostLoss); an instance copy's RecoveryRequested=True/HostLost, an upgrade over
+// any other request for a copy whose Host is gone or Lost, and MigrationRequested
+// with reason Drain (instanceRequests); the forced release (release); its own
+// Leases; and of a delegated Machine the cell's record, the executions, their
+// grants and the Fences (delegation.go). It creates and deletes nothing else.
 func (p *Plugin) controllerManager(ctx context.Context, a admission.Attributes) error {
 	if a.GetOperation() == admission.Delete {
 		if a.GetSubresource() == "" && cellsOwn(a.GetOldObject()) {
@@ -199,8 +197,6 @@ func (p *Plugin) endAnswer(ctx context.Context, old, cur *runtimeapi.MachineInst
 	return nil
 }
 
-// earlier reports whether cur moves a stamped time back: cleared, or before
-// old.
 // instanceRequests: RecoveryRequested=True/HostLost and MigrationRequested
 // with reason Drain. A RecoveryRequested write is a monotonic upgrade to
 // True/HostLost: it may replace a request of any other reason or status

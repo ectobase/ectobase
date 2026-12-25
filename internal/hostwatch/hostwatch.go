@@ -77,12 +77,11 @@ type Reconciler struct {
 	// LeaseNamespace holds the hosts' Leases.
 	LeaseNamespace string
 	// Config reads the cell's configuration (cellconfig.Reader.Get), whose
-	// hostGracePeriod is the host grace period; it is read anew before every
-	// loss decision, and only there. While the cell has none
-	// (cellconfig.ErrMissing) no host is declared Lost: the Host is looked
-	// at again every cellconfig.Retry. Everything else (a deleted Host's
-	// recovery and release, a Lost Host's recovery requests, the drain)
-	// needs no configuration and goes on.
+	// hostGracePeriod is the host grace period; it is read anew before every loss
+	// decision, and only there. While the cell has none (cellconfig.ErrMissing) no
+	// host is declared Lost: the Host is looked at again every cellconfig.Retry.
+	// Everything else (a deleted Host's recovery and release, a Lost Host's
+	// recovery requests, the drain) needs no configuration and goes on.
 	Config func(context.Context) (runtimev1alpha1.CellConfigurationSpec, error)
 	// Tracker, when set, records every Reconcile in flight, by the local
 	// wall clock, for the process's progress Lease (progress.Renewer).
@@ -246,13 +245,12 @@ func (r *Reconciler) markLost(ctx context.Context, lease *coordinationv1.Lease) 
 
 // clearLost takes Lost off host, which has returned from the loss that its Lease,
 // read past the cache, is marked with, and which has another generation if the lost
-// one has ended (M5 contracts, 13.17.11; models/tla, HostLost, DecideClear). It lands
-// only on the version of host that was read: if its generation ends at the same
-// moment, one of the two writes wins, and the other is decided anew. A Lost that
-// somebody else set stays. The marker goes off the
-// Lease only after that (unmark): the other way round, the next loss would find
-// neither. cleared: nothing else is to be done now, as the Host's change brings the
-// next look.
+// one has ended (M5 contracts, 13.17.11; models/tla, HostLost, DecideClear). It
+// lands only on the version of host that was read: if its generation ends at the
+// same moment, one of the two writes wins, and the other is decided anew. A Lost
+// that somebody else set stays. The marker goes off the Lease only after that
+// (unmark): the other way round, the next loss would find neither. cleared: nothing
+// else is to be done now, as the Host's change brings the next look.
 func (r *Reconciler) clearLost(ctx context.Context, host *runtimev1alpha1.Host, key types.NamespacedName) (cleared bool, err error) {
 	c := meta.FindStatusCondition(host.Status.Conditions, runtimev1alpha1.ConditionLost)
 	g := host.Status.HostGeneration
@@ -375,10 +373,10 @@ func (r *Reconciler) hostGone(ctx context.Context, name string) (bool, error) {
 
 // setLost applies the Host's Lost condition at the version of the Host it was
 // decided on (onHost). A write refused for that is decided again: the change of the
-// Host enqueues it. A Host gone meanwhile is done: its deletion is
-// reconciled on its own. It publishes the decision markLost recorded on
-// lease: the cell admits it only while the Lease carries the marker for
-// the Host's incarnation (cell allocation and fencing design §4.21, §4.28).
+// Host enqueues it. A Host gone meanwhile is done: its deletion is reconciled on
+// its own. It publishes the decision markLost recorded on lease: the cell admits it
+// only while the Lease carries the marker for the Host's incarnation (cell
+// allocation and fencing design §4.21, §4.28).
 func (r *Reconciler) setLost(ctx context.Context, host *runtimev1alpha1.Host, lease *coordinationv1.Lease, now time.Time, cfg runtimev1alpha1.CellConfigurationSpec) (landed bool, err error) {
 	expiry, _ := r.leases.Expiry(lease, now)
 	grace := cfg.HostGracePeriod.Duration

@@ -188,21 +188,18 @@ func recoveryControllerReady(ctl Controllers) metav1.Condition {
 	return cond
 }
 
-// Report computes the health of a cell's hosts (plan A D-A15): hosts are
-// the cell's Hosts, leases their Leases by host name, live
-// whether a Lease was seen renewed by the local clock
-// (liveness.Observer.Renewed), configured whether the cell has a
-// configuration, and observed is false while the broker has not watched
-// its hosts' Leases for long enough to tell (ExecutionHealthy Unknown). The
-// counts overlap; schedulable counts the hosts hosteligibility.Eligible
-// admits, the one predicate the host scheduler and the capacity reporter
-// use too, with the host's allocation record (records, by host name).
-// A record of the incarnation that is quarantined (its journal or
-// inventory: unresolved operations, a missing journal, foreign machines)
-// counts its host quarantined and
-// unschedulable: the capacity report already leaves such a host out, and
-// central sees the journal's effect here, never the journal.
-// Without a configuration nothing is schedulable: SchedulingReady is
+// Report computes the health of a cell's hosts (plan A D-A15): hosts are the cell's
+// Hosts, leases their Leases by host name, live whether a Lease was seen renewed by
+// the local clock (liveness.Observer.Renewed), configured whether the cell has a
+// configuration, and observed is false while the broker has not watched its hosts'
+// Leases for long enough to tell (ExecutionHealthy Unknown). The counts overlap;
+// schedulable counts the hosts hosteligibility.Eligible admits, the one predicate
+// the host scheduler and the capacity reporter use too, with the host's allocation
+// record (records, by host name). A record of the incarnation that is quarantined
+// (its journal or inventory: unresolved operations, a missing journal, foreign
+// machines) counts its host quarantined and unschedulable: the capacity report
+// already leaves such a host out, and central sees the journal's effect here, never
+// the journal. Without a configuration nothing is schedulable: SchedulingReady is
 // False and ExecutionHealthy Unknown, both CellConfigurationMissing.
 // SchedulingReady also needs the cell scheduler operational, and
 // RecoveryControllerReady is the cell controller manager's (ctl).
@@ -453,8 +450,8 @@ func (r *HealthReporter) logConfigError(ctx context.Context, err error) {
 	}
 }
 
-// observe computes the report from the cell's cache; configured says
-// whether the cell has a configuration.
+// observe computes the report from the cell's cache; configured says whether the
+// cell has a configuration.
 func (r *HealthReporter) observe(ctx context.Context, configured bool) (HealthReport, error) {
 	hosts := &runtimev1alpha1.HostList{}
 	if err := r.Cell.List(ctx, hosts); err != nil {
@@ -598,9 +595,8 @@ func (r *HealthReporter) now() time.Time {
 	return time.Now()
 }
 
-// RecordQuarantined reports whether h's allocation record rec (nil: none)
-// keeps h quarantined: a record of h's incarnation with a quarantine
-// (spec.quarantine).
+// RecordQuarantined reports whether h's allocation record rec (nil: none) keeps h
+// quarantined: a record of h's incarnation with a quarantine (spec.quarantine).
 func RecordQuarantined(h *runtimev1alpha1.Host, rec *runtimev1alpha1.HostAllocation) bool {
 	return rec != nil && rec.Spec.HostUID == h.UID && rec.Spec.Quarantine != nil
 }
