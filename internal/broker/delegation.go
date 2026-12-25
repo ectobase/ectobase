@@ -336,9 +336,11 @@ func (r *Reconciler) deliverLastBinding(ctx context.Context, copied *runtimev1al
 //     being deleted already cannot be recorded either.
 //  2. The record has no entry of it. An entry goes only once the provider
 //     released the execution's grant, or a Complete Fence names it.
-//  3. No grant of an execution names it. One whose create was admitted before
-//     its entry went may still land after this read; it has no entry, and the
-//     cell deletes it without its base grant (contract 2.5, rule 9).
+//  3. No grant of an execution names it, but one that its provider released: the
+//     backend holds nothing of that any more, and takes nothing for it again. What is
+//     left of it may be the hold of a lost host, which stays until that is back. A grant
+//     whose create was admitted before its entry went may still land after this read; it
+//     has no entry, and the cell deletes it without its base grant (contract 2.5, rule 9).
 func (r *Reconciler) cellLetGo(ctx context.Context, copied client.Object) (bool, error) {
 	asg := &runtimev1alpha1.MachineInstance{}
 	name, uid := grantInstance(copied)
@@ -367,7 +369,7 @@ func (r *Reconciler) cellLetGo(ctx context.Context, copied client.Object) (bool,
 			return false, fmt.Errorf("listing the cell's network grants: %w", err)
 		}
 		return !slices.ContainsFunc(list.Items, func(g runtimev1alpha1.NetworkAttachment) bool {
-			return g.Spec.AssignmentRef != nil && g.Spec.AssignmentRef.GrantUID == grantUID
+			return g.Spec.AssignmentRef != nil && g.Spec.AssignmentRef.GrantUID == grantUID && !releasedBy(&g, runtimev1alpha1.FinalizerNetworkProvider)
 		}), nil
 	default:
 		list := &runtimev1alpha1.VolumeAttachmentList{}
@@ -375,9 +377,15 @@ func (r *Reconciler) cellLetGo(ctx context.Context, copied client.Object) (bool,
 			return false, fmt.Errorf("listing the cell's volume grants: %w", err)
 		}
 		return !slices.ContainsFunc(list.Items, func(g runtimev1alpha1.VolumeAttachment) bool {
-			return g.Spec.AssignmentRef != nil && g.Spec.AssignmentRef.GrantUID == grantUID
+			return g.Spec.AssignmentRef != nil && g.Spec.AssignmentRef.GrantUID == grantUID && !releasedBy(&g, storagev1alpha1.FinalizerVolumeProvider)
 		}), nil
 	}
+}
+
+// releasedBy: the provider whose finalizer that is let go of grant at its backend. It
+// never sets it a second time.
+func releasedBy(grant client.Object, finalizer string) bool {
+	return !grant.GetDeletionTimestamp().IsZero() && !slices.Contains(grant.GetFinalizers(), finalizer)
 }
 
 // grantInstance is the instance grant is of, by its UID in central.

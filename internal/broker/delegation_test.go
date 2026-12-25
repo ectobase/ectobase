@@ -104,6 +104,12 @@ func TestCellLetGo(t *testing.T) {
 		return &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e8.eth0"},
 			Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e8", AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "c-asg", GrantUID: types.UID(grantUID)}}}
 	}
+	// ending is a grant of a lost host's that is being deleted, with what else holds it.
+	ending := func(g client.Object, more ...string) client.Object {
+		g.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+		g.SetFinalizers(append(more, runtimev1alpha1.FinalizerComputelet))
+		return g
+	}
 	for _, tt := range []struct {
 		name string
 		asg  *runtimev1alpha1.MachineInstance // nil: gone
@@ -115,6 +121,11 @@ func TestCellLetGo(t *testing.T) {
 		{"out of the spec, still recorded", assignmentCopy(noSpec), nil, false},
 		{"out of both", assignmentCopy(both(noSpec, noRecord)), nil, true},
 		{"out of both, held by an execution's grants", assignmentCopy(both(noSpec, noRecord)), []client.Object{diskOf("c-disk"), eth0Of("c-eth0")}, false},
+		{"record empty, grants not released yet", assignmentCopy(both(deleting, noRecord)), []client.Object{
+			ending(diskOf("c-disk"), storagev1alpha1.FinalizerVolumeProvider), ending(eth0Of("c-eth0"), runtimev1alpha1.FinalizerNetworkProvider)}, false},
+		{"record empty, grants released, and a lost host holds them", assignmentCopy(both(deleting, noRecord)), []client.Object{
+			ending(diskOf("c-disk")), ending(eth0Of("c-eth0"))}, true},
+		{"still recorded, grants released", assignmentCopy(deleting), []client.Object{ending(diskOf("c-disk")), ending(eth0Of("c-eth0"))}, false},
 		{"out of both, grants of the bases that followed", assignmentCopy(both(noSpec, noRecord)), []client.Object{diskOf("c-disk-2"), eth0Of("c-eth0-2")}, true},
 		{"out of the spec, entries of other subjects", assignmentCopy(both(noSpec, func(a *runtimev1alpha1.MachineInstance) {
 			a.Status.Execution.Subjects.Volumes[0].UpToEpoch = 2000 + delegatedK // the same volume, at a later range
@@ -609,5 +620,56 @@ func TestAnOrderReachesACopyBeingDeleted(t *testing.T) {
 	}
 	if got := order(); got != "" {
 		t.Errorf("the copy still has the order %q that central took back", got)
+	}
+}
+
+// TestALostHostHoldsNoBaseGrant: the assignment ends, and a lost host cannot take its
+// finalizer off the execution's grant. Central gets its base grant back as soon as the
+// provider released that one, and with it whoever has the Machine next; not before.
+func TestALostHostHoldsNoBaseGrant(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name       string
+		deleting   bool
+		finalizers []string
+		want       bool
+	}{
+		{"released by its provider", true, []string{runtimev1alpha1.FinalizerComputelet}, true},
+		{"not released yet", true, []string{runtimev1alpha1.FinalizerComputelet, runtimev1alpha1.FinalizerNetworkProvider}, false},
+		{"not being deleted, before its provider ever saw it", false, []string{runtimev1alpha1.FinalizerComputelet}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := &metav1.Time{Time: time.Now()}
+			original, copied := baseEth0(), baseEth0()
+			original.UID, original.DeletionTimestamp, original.Finalizers = "c-eth0", now, []string{runtimev1alpha1.FinalizerBroker}
+			original.Labels = map[string]string{runtimev1alpha1.LabelCell: "cell-a"}
+			asg := assignmentCopy(func(a *runtimev1alpha1.MachineInstance) {
+				a.DeletionTimestamp, a.Finalizers, a.Status.Execution.Subjects = now, []string{runtimev1alpha1.FinalizerDelegation}, nil
+			})
+			held := &runtimev1alpha1.NetworkAttachment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web.e8.eth0", Finalizers: tt.finalizers},
+				Spec: runtimev1alpha1.NetworkAttachmentSpec{InstanceName: "web.e8", Interface: "eth0", Epoch: 8,
+					AssignmentRef: &runtimev1alpha1.GrantAssignmentReference{Name: "web.e5", UID: "c-asg", GrantUID: "c-eth0"}}}
+			if tt.deleting {
+				held.DeletionTimestamp = now
+			}
+			central, cell := fakeCell(original), fakeCell(copied, asg, held)
+			r := &broker.Reconciler{Central: central, CentralReader: central, Pool: cell, PoolReader: cell, CellName: "cell-a"}
+			for range 3 { // the copy goes first, then central's hold on the original
+				if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "web.e5"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for what, err := range map[string]error{
+				"the copy of the base grant": cell.Get(ctx, client.ObjectKeyFromObject(copied), copied),
+				"central's base grant":       central.Get(ctx, client.ObjectKeyFromObject(original), original),
+			} {
+				if gone := apierrors.IsNotFound(err); gone != tt.want {
+					t.Errorf("%s is gone: %v (%v), want %v", what, gone, err, tt.want)
+				}
+			}
+			if err := cell.Get(ctx, client.ObjectKeyFromObject(held), held); err != nil {
+				t.Errorf("the lost host's hold on the execution's grant: %v", err)
+			}
+		})
 	}
 }
