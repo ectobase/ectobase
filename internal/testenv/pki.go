@@ -5,8 +5,8 @@ package testenv
 
 import (
 	"net"
-	"time"
 
+	"github.com/ectobase/ectobase/eri/fake"
 	"github.com/ectobase/ectobase/internal/cellpki"
 )
 
@@ -14,7 +14,7 @@ import (
 type CA struct{ *cellpki.CA }
 
 // NewCA returns a new CA named name; it panics on a crypto failure.
-func NewCA(name string) *CA { return &CA{must(cellpki.NewCA(name, 24*time.Hour))} }
+func NewCA(name string) *CA { return &CA{must(cellpki.NewCA(name, fake.CertificateLifetime))} }
 
 // ClientCert issues a client certificate for user cn in groups orgs. It
 // issues malformed identities too (tests need them): it never validates.

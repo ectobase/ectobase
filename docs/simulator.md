@@ -4,7 +4,7 @@ Status: experimental. The command and the Go packages may change with any versio
 
 `ectobase-sim` runs an Ectobase environment on one machine, as an ordinary user, without KVM or a Kubernetes cluster. Central, the cells, the brokers and the computelets are the real ones. The machine runtimes, networks and storage behind them are [fakes](../eri/fake), so no Machine really boots.
 
-It is not a deployment: every environment is new, and nothing in it lasts longer than its process.
+It is not a deployment: every environment is new, and nothing in it lasts longer than its process. An environment runs for up to a week: the certificates of its Kubernetes API servers end then.
 
 ## On the command line
 

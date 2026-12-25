@@ -17,6 +17,11 @@ import (
 	"github.com/ectobase/ectobase/eri/statement"
 )
 
+// CertificateLifetime is that of the certificates that tests and the simulator make.
+// Nothing renews them. They are thrown away with the environment they are for and guard
+// nothing, so they only have to last longer than anybody keeps one.
+const CertificateLifetime = 365 * 24 * time.Hour
+
 // CellCAs are the CAs of cells by cell UID, each made on first use: what
 // signs and verifies release statements in a test.
 type CellCAs struct {
@@ -69,7 +74,7 @@ func newKey() *ecdsa.PrivateKey { return must(ecdsa.GenerateKey(elliptic.P256(),
 
 func certificate(subject pkix.Name) *x509.Certificate {
 	return &x509.Certificate{SerialNumber: must(rand.Int(rand.Reader, big.NewInt(1<<62))), Subject: subject,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), BasicConstraintsValid: true}
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(CertificateLifetime), BasicConstraintsValid: true}
 }
 
 func sign(tmpl, parent *x509.Certificate, key, parentKey *ecdsa.PrivateKey) *x509.Certificate {
