@@ -83,6 +83,8 @@ func TestHandover(t *testing.T) {
 		{"the word of another attempt", all(ordered, is(HandoverSending)), is(HandoverStayed, as("a2")), "handover.attemptID: Forbidden"},
 		{"nothing is known any more", all(ordered, is(HandoverSending)), func(i *MachineInstance) { i.Status.Execution.Handover = nil }, "handover: Forbidden"},
 		{"no going back on it", all(ordered, is(HandoverLeft), released), all(is(HandoverStayed)), "handover.state: Forbidden"},
+		{"it left, and is lost after all", all(ordered, is(HandoverLeft), released), all(is(HandoverLost), released), "handover.state: Forbidden"},
+		{"it was lost, and left after all", all(ordered, is(HandoverLost), released), all(is(HandoverLeft), released), "handover.state: Forbidden"},
 		{"the subjects go once it left", all(ordered, is(HandoverLeft), released), empty, ""},
 		{"no epoch after it", all(ordered, is(HandoverLeft), released), next, "handover: Forbidden"},
 		{"no epoch after it was lost", all(ordered, is(HandoverLost), frozen), next, "handover: Forbidden"},

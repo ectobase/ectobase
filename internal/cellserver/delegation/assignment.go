@@ -110,8 +110,9 @@ func durable(e *runtimeapi.InstanceExecution) bool {
 // handedOver judges a step of a live migration between cells. The cell has the Machine
 // back on the word of the source's host that the guest stayed, and gives it away for good
 // on its word that the guest left. The guest is Lost only without a word to wait for: the
-// epoch is cut off, the execution is gone or the assignment ends. The other cell has the
-// Machine once its backend promoted the grant that decides.
+// epoch is cut off, the execution is gone or the assignment ends, or the source's host asks
+// for the recovery as the machine ended there, and has said nothing of the guest. The other
+// cell has the Machine once its backend promoted the grant that decides.
 func (p *Plugin) handedOver(ctx context.Context, was *runtimeapi.InstanceExecution, cur *runtimeapi.MachineInstance) error {
 	now := cur.Status.Execution
 	if was == nil || was.Handover == nil || now.Handover == nil || was.Handover.State == now.Handover.State {
@@ -140,10 +141,13 @@ func (p *Plugin) handedOver(ctx context.Context, was *runtimeapi.InstanceExecuti
 		return fmt.Errorf("the execution %s is gone: nobody can say what became of the guest", name)
 	}
 	said, h := inst.Status.Migration, was.Handover
+	silent := said == nil || said.AttemptID != h.AttemptID || said.TargetEndpoint != h.Endpoint
 	switch {
+	case lost && terminated(inst) && (silent || said.Phase != runtimeapi.InstanceMigrationSucceeded && !stayed(said)):
+		return nil
 	case lost:
 		return fmt.Errorf("the host of %s is there to say what became of the guest", name)
-	case said == nil || said.AttemptID != h.AttemptID || said.TargetEndpoint != h.Endpoint:
+	case silent:
 		return fmt.Errorf("the host of %s has not said what became of the live migration to %s", name, h.Endpoint)
 	case now.Handover.State == runtimeapi.HandoverLeft && said.Phase != runtimeapi.InstanceMigrationSucceeded:
 		return fmt.Errorf("the host of %s does not say that the guest left (%s)", name, said.Phase)
@@ -167,6 +171,12 @@ func (p *Plugin) promoted(ctx context.Context, asg *runtimeapi.MachineInstance, 
 	}
 	na, err := read(ctx, p.o.NetworkAttachment, "network attachment", asg.Namespace, name)
 	return na != nil && mine(na.Spec.AssignmentRef) && na.Status.PromotedEpoch >= na.Spec.Epoch, err
+}
+
+// terminated: inst's host asks for its recovery, as its machine ended.
+func terminated(inst *runtimeapi.MachineInstance) bool {
+	c := meta.FindStatusCondition(inst.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == runtimev1alpha1.ReasonTerminated
 }
 
 // stayed: the guest was not sent, and never will be (lifecycle.NeverHandedOver).

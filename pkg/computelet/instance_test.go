@@ -1796,7 +1796,7 @@ var _ = Describe("instance reconciler", func() {
 
 	// The terminated-recovery spec §1: a machine whose VM died is reported to
 	// central once it stayed TERMINATED longer than the grace period, while
-	// it should run and no migration is in progress on it.
+	// it should run and is not known to have migrated away.
 	const terminatedGrace = 3 * time.Second
 	withGrace := func(o *computelet.Options) { o.TerminatedGrace = terminatedGrace }
 	recoveryRequested := func(g Gomega) *metav1.Condition {
@@ -1869,12 +1869,25 @@ var _ = Describe("instance reconciler", func() {
 		Consistently(notRequested).WithTimeout(2 * terminatedGrace).Should(Succeed())
 	})
 
-	It("does not report a source whose migration is in progress", func() {
+	// A live migration that nobody can speak for has failed: the Machine starts anew once
+	// its backends took the source's epoch back. No answer would ever end the wait.
+	It("asks for the recovery of a source that ended while its guest was sent, and says that nobody knows where that is", func() {
 		h := runningWithGrace(hooked(fake.MigrationNeverFinishes))
 		setTargetEndpoint("web", "fake://target")
 		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationRunning)
+		terminatedAt := time.Now()
 		Expect(h.machines.SetTerminated("ci-web", true)).To(BeTrue())
-		Consistently(notRequested).WithTimeout(2 * terminatedGrace).Should(Succeed())
+		if wait := time.Until(terminatedAt.Add(terminatedGrace / 2)); wait > 0 {
+			Consistently(notRequested).WithTimeout(wait).Should(Succeed(), "an answer may still come")
+		}
+		Eventually(func(g Gomega) {
+			c := recoveryRequested(g)
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(c.Reason).To(Equal(runtimev1alpha1.ReasonTerminated))
+			g.Expect(c.Message).To(ContainSubstring("nobody can say whether its guest left"))
+		}).WithTimeout(2 * terminatedGrace).Should(Succeed())
+		expectMigration("web", "fake://target", runtimev1alpha1.InstanceMigrationRunning)
 	})
 
 	It("does not report a source that migrated away", func() {

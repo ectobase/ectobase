@@ -283,6 +283,10 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 		return res, nil
 	}
 	if migrateErr != nil && report == nil {
+		// Its recovery does not wait for the answer, if the machine has ended.
+		if _, err := r.watchTerminated(ctx, inst, machine, ""); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, migrateErr // backoff
 	}
 	if migrateErr != nil {
@@ -346,19 +350,21 @@ func (r *instanceReconciler) reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 // watchTerminated asks central to recover inst once its machine has stayed
-// Terminated (see Terminated) for longer than the grace period, as the
+// Terminated (see Terminated, and Unanswered) for longer than the grace period, as the
 // local clock times it (terminated-recovery spec §1), and returns when to
 // observe the machine again: when the grace period ends, if sooner than the
 // resync interval. There is no grace for a machine whose generation is over, as
 // nothing brings it back; over then says why (see over). A machine that leaves the
-// state before starts anew. The request is applied under RecoveryFieldManager (see
+// state before starts anew. A migration that is still open may be answered within the grace
+// period. An answer that comes later finds the epoch released, and changes nothing. The
+// request is applied under RecoveryFieldManager (see
 // RecoveryRequest).
 func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, over string) (time.Duration, error) {
 	now := time.Now()
 	if r.now != nil {
 		now = r.now()
 	}
-	since := r.terminated.observe(inst.UID, Terminated(inst, machine), now)
+	since := r.terminated.observe(inst.UID, ended(inst, machine), now)
 	if since.IsZero() {
 		return r.resync, nil
 	}
@@ -374,8 +380,12 @@ func (r *instanceReconciler) watchTerminated(ctx context.Context, inst *runtimev
 	if obj == nil {
 		return r.resync, nil
 	}
+	c := &obj.Status.Conditions[0]
 	if over != "" {
-		obj.Status.Conditions[0].WithMessage(over)
+		c.WithMessage(over)
+	}
+	if Unanswered(inst, machine) {
+		c.WithMessage(*c.Message + unansweredMessage)
 	}
 	if err := r.Status().Apply(ctx, obj, client.FieldOwner(RecoveryFieldManager), client.ForceOwnership); err != nil {
 		return 0, ignoreGone(fmt.Errorf("asking for the recovery of a terminated machine: %w", err))

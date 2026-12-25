@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -263,20 +265,21 @@ func (r *instanceReconciler) over(ctx context.Context, inst *runtimev1alpha1.Mac
 // says: its machine, then its volumes and interfaces, each at its plugin. The copies
 // stay held until inst is released, as ever. It reports the instance TERMINATED, or
 // STOPPED if it is to be off, and asks for its recovery. How a migration of the
-// machine ended is read and reported first, as it goes with the machine.
+// machine ended is read and reported first, as it goes with the machine. If nobody can say
+// that any more, the recovery is asked for all the same (see Unanswered).
 //
 // Every step is repeated with every pass, which changes nothing once it was done.
 func (r *instanceReconciler) reconcileOver(ctx context.Context, inst *runtimev1alpha1.MachineInstance, over string) (ctrl.Result, error) {
 	if err := r.setFinalizer(ctx, inst, true); err != nil {
 		return ctrl.Result{}, ignoreErrGone(err)
 	}
-	machine, err := r.overMachine(ctx, inst)
+	machine, was, err := r.overMachine(ctx, inst)
 	if err != nil {
 		return r.fail(ctx, inst, err)
 	}
 	target := inst.Spec.Role == runtimev1alpha1.RoleMigrationTarget
 	if !target && !NeedsPromote(inst) && !Held(inst) {
-		if err := r.endMigration(ctx, inst, machine, over); err != nil {
+		if err := r.endMigration(ctx, inst, machine, was, over); err != nil {
 			if res, ok := lagging(err, r.resync); ok {
 				return res, nil
 			}
@@ -358,19 +361,30 @@ func (r *instanceReconciler) letGoOver(ctx context.Context, inst *runtimev1alpha
 
 // endMigration reports how the live migration of inst's machine, whose generation
 // is over, as over says, ended. One that still runs is cancelled first, and one that
-// was not begun is refused.
-func (r *instanceReconciler) endMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, over string) error {
+// was not begun is refused. There is no answer to wait for, and none is reported, if the
+// runtime does not know the machine any more, or if the migration still does not end
+// although was, the state that it has the machine in, says that this has ended.
+func (r *instanceReconciler) endMigration(ctx context.Context, inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine, was machinev1alpha1.MachineState, over string) error {
 	if mig := machine.GetMigration(); running(mig) {
 		st, err := r.cancelMigration(ctx, machine.GetRef(), mig.GetAttemptId(), mig.GetTargetEndpoint())
+		if status.Code(err) == codes.NotFound {
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("cancelling the migration of a machine whose generation is over: %w", err)
 		}
-		if running(st) {
+		machine.Migration = st
+		switch {
+		case running(st) && (was == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED || was == machinev1alpha1.MachineState_MACHINE_STATE_STOPPED):
+			return nil
+		case running(st):
 			return fmt.Errorf("attempt %s to %s still stops (%s)", mig.GetAttemptId(), mig.GetTargetEndpoint(), st.GetPhase())
 		}
-		machine.Migration = st
 	}
 	report, err := r.migrateSource(ctx, inst, machine, over)
+	if report == nil && status.Code(err) == codes.NotFound {
+		return nil
+	}
 	if err != nil && report == nil {
 		return err
 	}
@@ -378,16 +392,17 @@ func (r *instanceReconciler) endMigration(ctx context.Context, inst *runtimev1al
 }
 
 // overMachine is the machine of inst, whose generation is over: the one the host
-// still has, or none. One that is to run is TERMINATED, as nothing starts it again.
-func (r *instanceReconciler) overMachine(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (*machinev1alpha1.Machine, error) {
+// still has, in the state was, or none. One that is to run is TERMINATED, as nothing
+// starts it again.
+func (r *instanceReconciler) overMachine(ctx context.Context, inst *runtimev1alpha1.MachineInstance) (machine *machinev1alpha1.Machine, was machinev1alpha1.MachineState, err error) {
 	ref, err := MachineRef(inst)
 	if err != nil {
-		return nil, err
+		return nil, was, err
 	}
-	machine, err := r.existingMachine(ctx, ref)
-	if err != nil {
-		return nil, err
+	if machine, err = r.existingMachine(ctx, ref); err != nil {
+		return nil, was, err
 	}
+	was = machine.GetState()
 	if !ownMachine(machine, ref) {
 		machine = &machinev1alpha1.Machine{Ref: ref, Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE,
 			State: machinev1alpha1.MachineState_MACHINE_STATE_STOPPED, Power: machinev1alpha1.Power_POWER_OFF}
@@ -395,5 +410,5 @@ func (r *instanceReconciler) overMachine(ctx context.Context, inst *runtimev1alp
 	if inst.Spec.Power != runtimev1alpha1.PowerOff {
 		machine.State = machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED
 	}
-	return machine, nil
+	return machine, was, nil
 }

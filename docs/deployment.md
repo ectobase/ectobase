@@ -691,7 +691,13 @@ copy says in `status.execution.migration` how far the move is. The word of the o
 host decides: once it reports that the guest has left, the epoch of the target is the
 current one, and only then its grants become Active. If the move is given up, its
 epoch stays used (`status.execution.lastEpoch`). If the old host is lost before it
-said anything, its epoch is cut off like any other, and the VM starts anew. After two
+said anything, its epoch is cut off like any other, and the VM starts anew. It does so
+too if the VM ended on the old host, say as that was restarted, and the host cannot say
+whether the guest had left: the host asks for the recovery (`RecoveryRequested=True`,
+reason `Terminated`; the message says it) and lets go of the epoch. What it says later
+changes nothing, and the target is never promoted. In a move to another cell, central
+then asks the backend of the first disk, which gives the Machine either to the other cell
+or to nobody, and in that case the VM starts anew. After two
 transfers that failed, or if no host can receive the guest, the VM moves offline if
 its class allows that.
 

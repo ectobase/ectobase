@@ -146,6 +146,55 @@ func TestLiveGrants(t *testing.T) {
 	net.Spec.Mode = runtimeapi.GrantModeActive
 	expect(t, "an interface Active", judge(during(arrived), targetNetwork(), net), "")
 	expect(t, "Active once the epoch is frozen", judge(during(func(w *world) { w.instances["web.e5"].Status.Execution = frozen(2) }), targetVolume(), active), "is frozen")
+	given := func(w *world) { w.instances["web.e5"].Status.Execution = released(1) }
+	expect(t, "Active once the source's epoch is released", judge(during(given), targetVolume(), active), "epoch 6 runs")
+	anew := func(w *world) { w.instances["web.e5"].Status.Execution = at(3) }
+	expect(t, "Active once the Machine runs anew", judge(during(anew), targetVolume(), active), "epoch 8 runs")
+}
+
+// TestTheGuestIsLost: a cell gives up a guest on its way to another cell only without a word
+// of its host to wait for. A host that asks for the recovery as the machine ended, and says
+// nothing of the guest, has none to give.
+func TestTheGuestIsLost(t *testing.T) {
+	record := func(state runtimeapi.HandoverState) *runtimeapi.MachineInstance {
+		e := at(1)
+		if state != runtimeapi.HandoverSending {
+			e = released(1)
+		}
+		e.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a1", State: state, Endpoint: "tcp:b"}
+		return assignment(e)
+	}
+	says := func(phase runtimeapi.InstanceMigrationPhase, durable, began bool) func(*runtimeapi.MachineInstance) {
+		return func(x *runtimeapi.MachineInstance) {
+			x.Status.Migration = &runtimeapi.InstanceMigrationStatus{TargetEndpoint: "tcp:b", AttemptID: "a1", Phase: phase, Durable: durable, TransferStarted: began}
+		}
+	}
+	asks := func(status metav1.ConditionStatus, reason string) func(*runtimeapi.MachineInstance) {
+		return func(x *runtimeapi.MachineInstance) {
+			x.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionRecoveryRequested, Status: status, Reason: reason}}
+		}
+	}
+	ended := asks(metav1.ConditionTrue, runtimev1alpha1.ReasonTerminated)
+	const refused = "is there to say what became of the guest"
+	for name, tt := range map[string]struct {
+		host    []func(*runtimeapi.MachineInstance)
+		refusal string
+	}{
+		"it runs":                            {[]func(*runtimeapi.MachineInstance){says(runtimeapi.InstanceMigrationRunning, false, false)}, refused},
+		"it ended, and nothing is said":      {[]func(*runtimeapi.MachineInstance){ended}, ""},
+		"it ended on its way":                {[]func(*runtimeapi.MachineInstance){ended, says(runtimeapi.InstanceMigrationRunning, false, false)}, ""},
+		"it ended after the transfer failed": {[]func(*runtimeapi.MachineInstance){ended, says(runtimeapi.InstanceMigrationFailed, true, true)}, ""},
+		"it ended, and had left":             {[]func(*runtimeapi.MachineInstance){ended, says(runtimeapi.InstanceMigrationSucceeded, true, true)}, refused},
+		"it ended, and never left":           {[]func(*runtimeapi.MachineInstance){ended, says(runtimeapi.InstanceMigrationCancelled, true, false)}, refused},
+		"its host was lost and is back":      {[]func(*runtimeapi.MachineInstance){asks(metav1.ConditionTrue, runtimev1alpha1.ReasonHostLost)}, refused},
+		"the request is over":                {[]func(*runtimeapi.MachineInstance){asks(metav1.ConditionFalse, runtimev1alpha1.ReasonTerminated)}, refused},
+	} {
+		w := runningWorld(at(1))
+		for _, say := range tt.host {
+			say(w.instances["web.e6"])
+		}
+		expect(t, name, judge(w, record(runtimeapi.HandoverSending), record(runtimeapi.HandoverLost)), tt.refusal)
+	}
 }
 
 // TestLiveEnd: only the word of the source's host ends a migration whose endpoint may

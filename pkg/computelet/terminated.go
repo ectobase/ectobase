@@ -30,16 +30,31 @@ const RecoveryFieldManager = "ectobase-computelet-recovery"
 // that died while it should run, so that the pool asks central to recover
 // it (terminated-recovery spec §1): the machine is TERMINATED, while inst is
 // Active or an execution, powered on and not awaiting its promotion; the
-// machine is held ACTIVE at inst's epoch; and no migration is in progress on
-// it: inst has no target endpoint, handed or withdrawn, and no migration
-// holds the machine (MigrationHolds), as one always holds a source that
-// migrated away.
+// machine is held ACTIVE at inst's epoch; and its guest did not leave in a live
+// migration, nor may it have (MigrationHolds).
 func Terminated(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
+	return ended(inst, machine) && !MigrationHolds(inst, machine)
+}
+
+// Unanswered reports whether machine terminated as in Terminated, but its host cannot
+// say, or not yet, whether the guest had left in the live migration that inst was in. If
+// it stays so, nobody ever will, and the live migration has failed. Whether the Machine
+// starts anew then is not for this host to say (see its RecoveryRequested).
+func Unanswered(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
+	return ended(inst, machine) && MigrationHolds(inst, machine)
+}
+
+// ended is Terminated or Unanswered. A machine that is known to have migrated away is
+// neither: its guest is on the target.
+func ended(inst *runtimev1alpha1.MachineInstance, machine *machinev1alpha1.Machine) bool {
 	return machine.GetState() == machinev1alpha1.MachineState_MACHINE_STATE_TERMINATED &&
 		holdsActive(inst) && inst.Spec.Power != runtimev1alpha1.PowerOff && !NeedsPromote(inst) &&
 		machine.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_ACTIVE && machine.GetRef().GetEpoch() == inst.Spec.Epoch &&
-		TargetEndpoint(inst) == "" && !MigrationHolds(inst, machine)
+		!MigratedAway(inst, machine)
 }
+
+// unansweredMessage is what a recovery request says of a source that is Unanswered.
+const unansweredMessage = "; nobody can say whether its guest left in the live migration that was under way"
 
 // terminations times, by the local clock, since when each instance's
 // machine has been seen Terminated. Its zero value is ready to use.

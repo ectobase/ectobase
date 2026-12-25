@@ -525,6 +525,7 @@ func TestSubjectRecordUpdate(t *testing.T) {
 		{"frozen, still migrating", validCopy, sent, both(sent, frozen), []string{mig + ": Forbidden"}},
 		{"the next execution after a used epoch", validCopy, both(burned, frozen), at(12), nil},
 		{"the next execution at a used epoch", validCopy, both(burned, frozen), at(11), []string{"status.execution.epoch: Invalid"}},
+		{"the switchover after the source's epoch was released", validCopy, both(burned, release), at(11), []string{"status.execution.epoch: Invalid"}},
 		{"the end of the epoch before changes", validCopy, same, func(i *MachineInstance) { i.Status.Execution.Previous = endedFor(ExecutionTerminated) }, []string{"status.execution.previous: Forbidden"}},
 		{"the next execution while central revokes", validCopy, both(frozen, ending), both(at(11), ending), []string{"status.execution.epoch: Forbidden"}},
 	} {

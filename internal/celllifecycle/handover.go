@@ -133,8 +133,10 @@ func (r *Reconciler) ordered(ctx context.Context, s *state, x *runtimev1alpha1.M
 // send has the source's host send the guest, and goes by its word: the guest left, and
 // the epoch is released for good; or it stayed, and the cell goes on. Nothing is decided
 // without a word, but if the host is lost: its generation ends as in any recovery, so
-// the guest is not there any more, and the epoch is cut off. l is why the epoch has to
-// be left.
+// the guest is not there any more, and the epoch is cut off. Or if the host asks for the
+// recovery as the machine ended, and says nothing of the guest: nobody will, and the epoch
+// is released. The Machine is no longer this cell's in both cases, and central decides. l
+// is why the epoch has to be left.
 func (r *Reconciler) send(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance, l leaves) (outcome, error) {
 	h := s.record().Handover
 	switch lifecycle.HandOffOutcome(h.Endpoint, h.AttemptID, x) {
@@ -154,7 +156,7 @@ func (r *Reconciler) send(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		}
 		return next, err
 	}
-	if x == nil {
+	if x == nil || terminated(x) {
 		// Whoever took it away, its host ends the machine, and nobody can say any more
 		// where the guest is.
 		return r.release(ctx, s, runtimev1alpha1.ExecutionTerminated, s.record().HostRef)

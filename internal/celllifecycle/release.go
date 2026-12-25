@@ -69,6 +69,11 @@ func (r *Reconciler) why(ctx context.Context, s *state, x *runtimev1alpha1.Machi
 	return leaves{}, nil
 }
 
+// terminated: x's host asks for its recovery, as its machine ended.
+func terminated(x *runtimev1alpha1.MachineInstance) bool {
+	return meta.IsStatusConditionTrue(x.Status.Conditions, runtimev1alpha1.ConditionRecoveryRequested) && lifecycle.RequestedReason(x) == lifecycle.EndingTerminated
+}
+
 // startsAnew: x was powered off and its machine terminated, and it is to be on:
 // that machine never starts again, so the next epoch's does. The stop was asked
 // for, and is no failure to look at (see instance.StartsAnew). One that is off

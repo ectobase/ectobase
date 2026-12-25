@@ -453,6 +453,36 @@ var _ = Describe("the live migration of delegated Machines off a drained host", 
 		Entry("after the guest left, and nobody heard of it", leavesUnsaid),
 	)
 
+	DescribeTable("starts the VM anew if the source ends meanwhile, and its host cannot say where the guest is",
+		func(ctx SpecContext, sends sending) {
+			l, m, old := running(ctx, 3)
+			old.sends = sends
+			l.drains(ctx, old, true)
+			l.settle(ctx)
+			Expect(m.assignment(ctx).Status.Execution.Migration.HandedOff).NotTo(BeEmpty())
+			Expect(l.vm(m, 7) != nil).To(Equal(sends == leavesUnsaid))
+			l.asks(ctx, m, runtimev1alpha1.ReasonTerminated)
+			reached := false
+			l.late = func(_ string, obj client.Object) {
+				if a, ok := obj.(*runtimev1alpha1.MachineInstance); ok && a.Name == m.asg.Name && a.Status.Execution != nil {
+					reached = reached || a.Status.Execution.Epoch == 7
+				}
+			}
+			Expect(l.starts(ctx, m, 8)).NotTo(Equal(old), "that one is drained")
+			l.settle(ctx)
+			Expect(reached).To(BeFalse(), "the target never becomes the Machine")
+			Expect(l.vm(m, 7)).To(BeNil(), "the guest that had come is not taken for the Machine")
+			Expect(m.assignment(ctx).Status.Execution.Previous.Reason).To(Equal(runtimev1alpha1.ExecutionTerminated))
+			Expect(m.fences(ctx)).To(BeEmpty(), "the source's host is there, and let go of everything")
+			Expect(old.vms).To(BeEmpty())
+			Expect(m.volumes.Usable("c-disk.8")).To(BeFalse())
+			Expect(m.volumes.Usable("c-disk.9")).To(BeFalse())
+			Expect(m.volumes.Usable("c-disk.10")).To(BeTrue())
+		},
+		Entry("while the guest is sent", neverEnds),
+		Entry("after the guest left, and nobody heard of it", leavesUnsaid),
+	)
+
 	DescribeTable("cuts the target off if its host is lost after the guest left, and starts the VM anew",
 		func(ctx SpecContext, givenUp bool) {
 			l, m, old := running(ctx, 3)
