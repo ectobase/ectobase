@@ -63,7 +63,9 @@ type FenceSpec struct {
 	// nobody vouched for its exclusion (HostLost, and Manual for a lost host),
 	// whether or not an address of it is known. An enforcer that cannot tell
 	// that the host is cut off then does not report Enforced, until an operator
-	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed).
+	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed). A Manual
+	// one also requires it of a host that is not known to be lost, if an interface requires
+	// host fencing and its network does not cut off the interface itself.
 	// +optional
 	HostExclusionRequired bool
 	// LostHosts are hosts that the fenced epochs ran on and that are lost as a

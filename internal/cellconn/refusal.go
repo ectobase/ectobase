@@ -149,7 +149,7 @@ func LostHosts(f *runtimev1alpha1.Fence) []*corev1alpha1.HostIncarnation {
 }
 
 // ConfirmExclusion is the way out for the operator while ExclusionOpen.
-const ConfirmExclusion = "Make sure that the host is off, was rebooted or is disconnected, then annotate this Fence " +
+const ConfirmExclusion = "The VM may still run there. Make sure that the host is off, was rebooted or is disconnected, then annotate this Fence " +
 	runtimev1alpha1.AnnotationHostExclusionConfirmed + "=<your evidence>"
 
 // OursToFence reports whether f is for the side of a library that serves a

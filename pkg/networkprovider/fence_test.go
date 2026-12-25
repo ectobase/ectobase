@@ -282,7 +282,7 @@ var _ = Describe("fences", func() {
 			ContainSubstring("the operator's confirmation of the host's exclusion stands for it")))
 	})
 
-	It("waits for the cut of a Manual Fence too, if its host is lost and an interface requires host fencing", func() {
+	It("waits for the cut of a Manual Fence too if it requires that, also while it names no lost host", func() {
 		b := newBackend()
 		b.network.FenceByGeneration(fake.NewGenerations())
 		ns := newNamespace()
@@ -291,7 +291,7 @@ var _ = Describe("fences", func() {
 		grant(b, ns, 3, "eth1", runtimev1alpha1.HostFencingNotRequired)
 		f := fenceOf(ns, 3, runtimev1alpha1.FenceReasonManual, nil, b.plugin)
 		f.Spec.HostExclusionRequired = true
-		failed(create(f), b.plugin, "its interfaces were not cut off from the network on the lost host", "names no host whose generation is over", "interface(s) eth0 require")
+		failed(create(f), b.plugin, "its interfaces were not cut off from the network on the host", "names no host whose generation is over", "interface(s) eth0 require", "The VM may still run there")
 		stillFenced(b)
 	})
 

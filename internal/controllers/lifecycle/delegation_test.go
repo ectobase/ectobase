@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	networkingv1alpha1 "github.com/ectobase/ectobase/api/networking/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	runtimeac "github.com/ectobase/ectobase/client-go/applyconfigurations/runtime/v1alpha1"
@@ -46,13 +47,16 @@ var _ = Describe("a delegated Machine", func() {
 
 	// machineOf creates Machine web, of class, with volume root and interface
 	// eth0; machine, of class delegated.
-	machineOf := func(class string) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
+	machineOf := func(class string, change ...func(*computev1alpha1.Machine)) (*computev1alpha1.Machine, *storagev1alpha1.Volume) {
 		vol := newVolume("web-root")
 		m := &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "web"}, Spec: computev1alpha1.MachineSpec{
 			MachineClassRef: computev1alpha1.LocalObjectReference{Name: class},
 			Volumes:         []computev1alpha1.MachineVolume{{Name: "root", VolumeRef: &computev1alpha1.LocalObjectReference{Name: "web-root"}}},
 			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: computev1alpha1.NetworkAttachmentSource{ClassName: "dnet"}}},
 		}}
+		for _, c := range change {
+			c(m)
+		}
 		Expect(k8sClient.Create(ctx, m)).To(Succeed())
 		return m, vol
 	}
@@ -561,6 +565,39 @@ var _ = Describe("a delegated Machine", func() {
 			}).Should(Succeed())
 		})
 	})
+
+	DescribeTable("has an operator's order wait for the word that its host is off, as the network cannot cut it off and central knows of no loss", func(says ...*metav1ac.ConditionApplyConfiguration) {
+		// dnet has no way to cut off a host.
+		fenced := "fenced-" + ns.Name
+		testenv.CreateNetworkClass(ctx, k8sClient, fenced, "dnet", networkingv1alpha1.HostFencingRequired)
+		m, _ := machineOf("delegated", func(m *computev1alpha1.Machine) { m.Spec.Interfaces[0].Attachment.ClassName = fenced })
+		active(1)
+		hold(testenv.StepFence("dnet")) // it would enforce any Fence
+		cc, _ := connectedCell("hosts-"+ns.Name, hostRange())
+		place(cc)
+		ref := runtimev1alpha1.HostReference{Name: host(1), UID: "uid-1", Generation: "x"}
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cc), cc)).To(Succeed())
+			cc.Status.Hosts = []computev1alpha1.CellHost{{Name: ref.Name, UID: ref.UID, Generation: ref.Generation}}
+			g.Expect(k8sClient.Status().Update(ctx, cc)).To(Succeed())
+		}).Should(Succeed())
+		asBroker("web.e1", runtimeac.MachineInstanceStatus().WithHost(ref.Name).WithState(runtimev1alpha1.InstanceStateRunning).WithConditions(says...).
+			WithExecution(runtimeac.InstanceExecution().WithEpoch(2).WithHostRef(runtimeac.HostReference().WithName(ref.Name).WithUID(ref.UID).WithGeneration(ref.Generation))))
+		annotate(m, "1")
+		waits := func(g Gomega) {
+			f := fenceOf(g, "web.e1")
+			g.Expect(f.Spec.Reason).To(Equal(runtimev1alpha1.FenceReasonManual))
+			g.Expect(f.Spec.HostExclusionRequired).To(BeTrue())
+			g.Expect(lifecycle.Fencing(f, host(1)).Message).To(Equal(recoveryOf(g, m).Message))
+			g.Expect(epochOf(g, m)).To(Equal(int64(1)))
+			g.Expect(assignment(g, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseRevoking))
+		}
+		Eventually(waits).Should(Succeed())
+		Consistently(waits).WithTimeout(2 * time.Second).Should(Succeed())
+	},
+		Entry("nobody does yet"),
+		Entry("its cell does, and its list of hosts is older", metav1ac.Condition().WithType(runtimev1alpha1.ConditionLocalRecovery).WithStatus(metav1.ConditionFalse).
+			WithReason(runtimev1alpha1.ReasonHostFencingUnavailable).WithMessage("epoch 1 waits for its lost host to come back").WithLastTransitionTime(metav1.Now())))
 
 	Describe("a planned move", func() {
 		// Beside the assignment an instance above its range holds the next place, and

@@ -219,6 +219,8 @@ type endState struct {
 	// not one that ends the delegation.
 	fence     *runtimev1alpha1.Fence
 	uncovered string
+	// on is the last host that the cell reported the Machine on, "" for none.
+	on string
 	// waits names what the cell still has to let go of.
 	waits string
 	// again is when to look again without an event.
@@ -326,12 +328,16 @@ func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine,
 	case f == nil:
 		return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, nil
 	}
-	if why := Uncovered(f, a); why != "" {
-		return endState{fence: f, uncovered: why}, nil
+	open := endState{fence: f}
+	if e := a.Status.Execution; e != nil && e.HostRef != nil {
+		open.on = e.HostRef.Name
+	}
+	if open.uncovered = Uncovered(f, a); open.uncovered != "" {
+		return open, nil
 	}
 	if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
 		if few, err := r.saysTooLittle(ctx, m, f); err != nil || !few {
-			return endState{fence: f}, err
+			return open, err
 		}
 		cut, err := r.delegationCut(ctx, m, a)
 		if end, ok := awaitsEnd(err); ok {
@@ -340,7 +346,7 @@ func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine,
 		if err == nil {
 			_, err = r.grow(ctx, f, cut)
 		}
-		return endState{fence: f}, err
+		return open, err
 	}
 	if !Complete(f) {
 		return endState{again: ctrl.Result{RequeueAfter: staleRetry}}, r.complete(ctx, f)
@@ -411,7 +417,17 @@ func (r *Reconciler) delegationCut(ctx context.Context, m *computev1alpha1.Machi
 	if err != nil {
 		return HostCut{}, err
 	}
-	cut, _, err := r.hostCut(ctx, m, a.Spec.Epoch, a.Status.Delegation.RevokeReason, excluded, instances)
+	grants, err := r.records().BaseGrants(ctx, a)
+	if err != nil {
+		return HostCut{}, err
+	}
+	var nets []runtimev1alpha1.NetworkAttachment
+	for _, g := range grants {
+		if na, ok := g.(*runtimev1alpha1.NetworkAttachment); ok {
+			nets = append(nets, *na)
+		}
+	}
+	cut, _, err := r.hostCut(ctx, m, a.Spec.Epoch, a.Status.Delegation.RevokeReason, excluded, nets, instances)
 	return cut, err
 }
 
@@ -574,7 +590,7 @@ func (r *Reconciler) showEnding(ctx context.Context, m *computev1alpha1.Machine,
 		c = metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFenceFailed,
 			Message: fmt.Sprintf("Fence %s does not end the delegation of epoch %d: %s", end.fence.Name, epoch, end.uncovered)}
 	case end.fence != nil:
-		c = Fencing(end.fence)
+		c = Fencing(end.fence, end.on)
 	case end.waits != "":
 		c = metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonReleasing,
 			Message: fmt.Sprintf("the delegation of epoch %d has ended; %s", epoch, end.waits)}

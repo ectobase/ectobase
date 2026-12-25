@@ -700,6 +700,16 @@ host. If the host never comes back:
 3. [Confirm on the Fence](#confirming-that-a-lost-host-is-off) that the host is off.
    The Machine starts on another host then.
 
+Such an order waits for your confirmation whatever central knows of the host, so
+also right after a power failure that nobody noticed yet. It asks for it even if
+the Machine never got as far as a host: central cannot rule that out.
+
+**Do not order `recover` for a VM whose host works.** It cuts off the disk, but
+nobody ends the VM on the host, and the recovery waits. Use
+`compute.ectobase.dev/reschedule`: the host then ends the VM itself, and nothing
+has to be confirmed. If the order is given already, drain the host, and
+reboot it once its other Machines have left. Then confirm.
+
 This takes the verbs `recover` on the Machine and `confirm-exclusion` on the Fence, also for a
 Machine that its cell recovers by itself. If its whole cell is lost, the
 [confirmation for the cell](deployment.md#execution-authority-and-a-cells-loss)
@@ -788,7 +798,9 @@ the hosts' `--storage-address` as well.
 ## Confirming that a lost host is off
 
 A Fence with `spec.hostExclusionRequired` waits until each provider that
-needs it has excluded the lost host. If one cannot, it waits for your word:
+needs it has excluded the host. If one cannot, it waits for your word. The
+Machine's `Recovery` names the host on which the VM may still run, as far as
+central knows it, and what is cut off already.
 
 1. Make sure that the host is off, was rebooted since, or is disconnected
    from the storage and the network. Nothing checks this. If a machine still
@@ -805,7 +817,9 @@ needs it has excluded the lost host. If one cannot, it waits for your word:
 The providers then enforce the Fence, and the Machine recovers. What they cut
 off already stays cut off. A cell's own Fence has the same annotation, in the
 cell. Asking for the recovery with `compute.ectobase.dev/recover` does not
-replace it: the `Manual` Fence of a lost host waits too.
+replace it: the `Manual` Fence of a lost host waits too, and on [a network that
+cannot cut off a lost host](#a-network-that-cannot-cut-off-a-lost-host) that of any
+other host as well.
 
 ## A network provider that was registered again
 

@@ -1431,8 +1431,13 @@ PoC](poc.md#known-limitations)).
 
 The loss of a whole cell (`CellLost`) waits for no cut: the operator's
 [confirmation of its exclusion](#execution-authority-and-a-cells-loss)
-stands for it, and the Fence says so. Nor does the `Manual` Fence of a host
-that is not known to be lost. For a lost host it waits as any other.
+stands for it, and the Fence says so. The `Manual` Fence of
+`compute.ectobase.dev/recover` waits like any other for a lost host. If central
+knows of no loss, it still waits on a network without `subject-fencing`, with
+`Required`: the order says nothing of the host, where the VM may still run.
+With `generation-fencing` that ends by itself once the loss is known and the
+host's generation is over. Else it takes the operator's
+[confirmation](operations.md#confirming-that-a-lost-host-is-off).
 
 A provider may refuse a host that it cut off as a whole: such a host is not Ready
 for that provider and takes no new Machine that needs it. When that ends is the

@@ -4095,7 +4095,7 @@ func schema_ectobase_api_runtime_v1alpha1_FenceSpec(ref common.ReferenceCallback
 					},
 					"hostExclusionRequired": {
 						SchemaProps: spec.SchemaProps{
-							Description: "HostExclusionRequired is set when the host the epoch ran on is lost and nobody vouched for its exclusion (HostLost, and Manual for a lost host), whether or not an address of it is known. An enforcer that cannot tell that the host is cut off then does not report Enforced, until an operator confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed) or, with CellLost, did so for the cell. It is also set, and never taken back, once the host is lost after the Fence was made.",
+							Description: "HostExclusionRequired is set when the host the epoch ran on is lost and nobody vouched for its exclusion (HostLost, and Manual for a lost host), whether or not an address of it is known. An enforcer that cannot tell that the host is cut off then does not report Enforced, until an operator confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed) or, with CellLost, did so for the cell. It is also set, and never taken back, once the host is lost after the Fence was made, and for Manual whatever is known of the host if an interface requires host fencing and its network does not cut off the interface itself: only the operator can tell then that the VM ended there.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

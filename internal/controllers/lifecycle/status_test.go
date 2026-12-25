@@ -50,7 +50,7 @@ func TestRecoveryStatus(t *testing.T) {
 	if got := RecoveryStatus(shown, 2, AdvancingTo(fenced1, 2), now); got != nil {
 		t.Fatalf("an unchanged status was written again: %+v", got)
 	}
-	got = RecoveryStatus(shown, 2, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonManual}}), now)
+	got = RecoveryStatus(shown, 2, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 2, Reason: runtimev1alpha1.FenceReasonManual}}, ""), now)
 	if got == nil || !got.Status.Conditions[0].LastTransitionTime.Equal(&earlier) {
 		t.Fatalf("got %+v, want the transition time kept while the status stays False", got)
 	}
@@ -69,7 +69,7 @@ func TestRecoveryStatusStampsTheGeneration(t *testing.T) {
 	m := testMachine()
 	m.Generation = 5
 	m.Status.Epoch = 1
-	got := RecoveryStatus(m, 1, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost}}), now)
+	got := RecoveryStatus(m, 1, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost}}, ""), now)
 	if got == nil || *got.Status.Conditions[0].ObservedGeneration != 5 {
 		t.Fatalf("got %+v, want the condition stamped with the Machine's generation 5", got)
 	}
@@ -79,7 +79,7 @@ func TestRecoveryStatusStampsTheGeneration(t *testing.T) {
 		Type: computev1alpha1.ConditionRecovery, Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFencing,
 		Message: *got.Status.Conditions[0].Message, ObservedGeneration: 4, LastTransitionTime: now,
 	}}
-	if got := RecoveryStatus(shown, 1, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost}}), now); got == nil {
+	if got := RecoveryStatus(shown, 1, Fencing(&runtimev1alpha1.Fence{Spec: runtimev1alpha1.FenceSpec{Epoch: 1, Reason: runtimev1alpha1.FenceReasonHostLost}}, ""), now); got == nil {
 		t.Fatal("a condition stamped with an older generation was left as it is")
 	}
 }
@@ -92,12 +92,12 @@ func TestFencingNamesWhatItWaitsFor(t *testing.T) {
 			{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerFailed, Message: "backend down", ObservedGeneration: 1},
 		}},
 	}
-	c := Fencing(f)
+	c := Fencing(f, "host-1")
 	if c.Reason != computev1alpha1.ReasonFenceFailed || !strings.Contains(c.Message, "volumepool/a: backend down") || !strings.Contains(c.Message, "waiting for: evpn") {
 		t.Fatalf("condition = %+v, want FenceFailed naming the failure and the missing enforcer", c)
 	}
 	f.Status.Enforcers = nil
-	if c := Fencing(f); c.Reason != computev1alpha1.ReasonFencing || !strings.Contains(c.Message, "waiting for: evpn, volumepool/a") {
+	if c := Fencing(f, "host-1"); c.Reason != computev1alpha1.ReasonFencing || !strings.Contains(c.Message, "waiting for: evpn, volumepool/a") {
 		t.Fatalf("condition = %+v, want Fencing waiting for both", c)
 	}
 	if c := AwaitingOperator(3, EndingHostLost); c.Reason != computev1alpha1.ReasonAwaitingOperator ||
@@ -130,6 +130,18 @@ func TestFencingNamesTheMissingExclusion(t *testing.T) {
 	}{
 		{"no address", nil, []string{"Fence tenant-a/web.e3 ", "names no address of that host", how}},
 		{"not enough of them", func(f *runtimev1alpha1.Fence) { f.Spec.HostAddresses = []string{"10.0.0.1"} }, []string{"names only its addresses 10.0.0.1:", how}},
+		{"an operator's order, no loss known", func(f *runtimev1alpha1.Fence) {
+			f.Spec.Reason, f.Spec.Enforcers = runtimev1alpha1.FenceReasonManual, []string{"bridge", "volumepool/a"}
+			f.Status.Enforcers[0].Name = "bridge"
+			f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: 1})
+		}, []string{"Fence tenant-a/web.e3 names no lost host", "the VM may still run on host host-1", "Cut off already: volumepool/a.", "power that host off or reboot it",
+			how, computev1alpha1.AnnotationReschedule}},
+		{"an operator's order for a lost host", func(f *runtimev1alpha1.Fence) {
+			f.Spec.Reason, f.Spec.LostHosts = runtimev1alpha1.FenceReasonManual, []runtimev1alpha1.HostReference{{Name: "host-1", Generation: "x"}}
+			f.Spec.Enforcers = []string{"bridge", "volumepool/a"}
+			f.Status.Enforcers[0].Name = "bridge"
+			f.Status.Enforcers = append(f.Status.Enforcers, runtimev1alpha1.FenceEnforcerStatus{Name: "volumepool/a", Phase: runtimev1alpha1.FenceEnforcerEnforced, ObservedGeneration: 1})
+		}, []string{"the lost host, where the VM may still run", "host host-1 under generation x is over", how, "Cut off already: volumepool/a."}},
 		{"confirmed", func(f *runtimev1alpha1.Fence) {
 			f.Annotations = map[string]string{runtimev1alpha1.AnnotationHostExclusionConfirmed: "off"}
 		}, nil},
@@ -138,8 +150,8 @@ func TestFencingNamesTheMissingExclusion(t *testing.T) {
 		{"no answer yet", func(f *runtimev1alpha1.Fence) { f.Status.Enforcers = nil }, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			msg := Fencing(fence(tt.change)).Message
-			if tt.want == nil && strings.Contains(msg, "waits for the exclusion") {
+			msg := Fencing(fence(tt.change), "host-1").Message
+			if tt.want == nil && strings.Contains(msg, how) {
 				t.Fatalf("message %q asks for a confirmation", msg)
 			}
 			for _, w := range tt.want {

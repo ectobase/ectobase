@@ -19,8 +19,8 @@ import (
 
 // Fencing is the Recovery condition while f waits for its enforcers: Fencing,
 // or FenceFailed once one reported Failed. Its message names the failures and
-// what is still missing.
-func Fencing(f *runtimev1alpha1.Fence) metav1.Condition {
+// what is still missing. host is the last one that central knows the VM on, if any.
+func Fencing(f *runtimev1alpha1.Fence, host string) metav1.Condition {
 	missing, failed := Unenforced(f)
 	msg := fmt.Sprintf("fencing epoch %d (%s)", f.Spec.Epoch, f.Spec.Reason)
 	reason := computev1alpha1.ReasonFencing
@@ -35,7 +35,7 @@ func Fencing(f *runtimev1alpha1.Fence) metav1.Condition {
 	if len(missing) > 0 {
 		msg += "; waiting for: " + strings.Join(missing, ", ")
 	}
-	msg += WaitsForExclusion(f)
+	msg += WaitsForExclusion(f, host)
 	return metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: msg}
 }
 
@@ -47,16 +47,36 @@ func AwaitingHost(epoch int64, a *awaitingHost) metav1.Condition {
 }
 
 // WaitsForExclusion says, to be appended to a message, that f waits until an
-// operator confirms the exclusion of its lost host, what is missing, and how to
+// operator confirms the exclusion of its host, what is missing, and how to
 // confirm it; "" if it does not. An enforcer that waits for it is Failed and
 // names the annotation (M5 contracts, 12.3 and 12.4); one that failed for
-// another reason needs no word of an operator's.
-func WaitsForExclusion(f *runtimev1alpha1.Fence) string {
+// another reason needs no word of an operator's. host is the one that the VM was last
+// known on, if any.
+func WaitsForExclusion(f *runtimev1alpha1.Fence, host string) string {
 	const confirmed = runtimev1alpha1.AnnotationHostExclusionConfirmed
 	_, failed := Unenforced(f)
 	if !f.Spec.HostExclusionRequired || f.Spec.CellLost || strings.TrimSpace(f.Annotations[confirmed]) != "" ||
 		!slices.ContainsFunc(failed, func(e runtimev1alpha1.FenceEnforcerStatus) bool { return strings.Contains(e.Message, confirmed) }) {
 		return ""
+	}
+	var enforced []string
+	for _, e := range f.Status.Enforcers {
+		if runtimev1alpha1.Enforced(f, e.Name) {
+			enforced = append(enforced, e.Name)
+		}
+	}
+	cut := ""
+	if len(enforced) > 0 {
+		cut = " Cut off already: " + strings.Join(enforced, ", ") + "."
+	}
+	if len(f.Spec.LostHosts) == 0 && len(f.Spec.HostAddresses) == 0 && f.Spec.Reason == runtimev1alpha1.FenceReasonManual {
+		on := "its host"
+		if host != "" {
+			on = "host " + host
+		}
+		return fmt.Sprintf("; the Fence %s/%s names no lost host, and the VM may still run on %s.%s Nothing goes on until somebody has ended the VM there: power that host off or reboot it. "+
+			"Nothing checks that, so make sure of it, and only then annotate that Fence %s=<evidence>. (A VM on a host that works moves with %s, without any of this)",
+			f.Namespace, f.Name, on, cut, confirmed, computev1alpha1.AnnotationReschedule)
 	}
 	named := "no address of that host"
 	if len(f.Spec.HostAddresses) > 0 {
@@ -65,8 +85,8 @@ func WaitsForExclusion(f *runtimev1alpha1.Fence) string {
 	for _, h := range f.Spec.LostHosts {
 		named += fmt.Sprintf(", and that host %s under generation %s is over", h.Name, h.Generation)
 	}
-	return fmt.Sprintf("; the Fence %s/%s waits for the exclusion of the lost host and names %s: once the host is off, rebooted or disconnected, annotate that Fence %s=<evidence>",
-		f.Namespace, f.Name, named, confirmed)
+	return fmt.Sprintf("; the Fence %s/%s waits for the exclusion of the lost host, where the VM may still run, and names %s: once the host is off, rebooted or disconnected, annotate that Fence %s=<evidence>.%s",
+		f.Namespace, f.Name, named, confirmed, cut)
 }
 
 // Releasing is the Recovery condition of an epoch that ended for good for

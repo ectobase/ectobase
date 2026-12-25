@@ -26,7 +26,7 @@ import (
 )
 
 var uncutHost = withLoss("uncut-host",
-	"The network of some VMs cannot cut off a lost host. They stay off, or run on there, until the host is back: nobody starts them elsewhere or cuts off their disks, also if another VM of the host is recovered. A host that was only away keeps them. After a reboot, or if its generation was ended meanwhile, they start again by themselves. If the host never comes back, an operator orders the recovery, which cuts off the disks, and confirms that the host is off.",
+	"The network of some VMs cannot cut off a lost host. They stay off, or run on there, until the host is back: nobody starts them elsewhere or cuts off their disks, also if another VM of the host is recovered. A host that was only away keeps them. After a reboot, or if its generation was ended meanwhile, they start again by themselves. If the host never comes back, an operator orders the recovery, which cuts off the disks, and confirms that the host is off. Until then nothing starts elsewhere, also if the order comes before anybody noticed the loss.",
 	func(ctx context.Context, w *world) error {
 		class := &networkingv1alpha1.NetworkAttachmentClass{ObjectMeta: metav1.ObjectMeta{Name: w.ns + "-fenced"},
 			Spec: networkingv1alpha1.NetworkAttachmentClassSpec{Plugin: sim.FlatNetworkPlugin, HostFencing: networkingv1alpha1.HostFencingRequired}}
@@ -53,11 +53,14 @@ var uncutHost = withLoss("uncut-host",
 			neighbour  bool
 			lose, back func(*sim.Host, context.Context) error
 			then       func(context.Context, *uncut) error
+			// unnoticed: then comes first, before anybody knows that the host is lost.
+			unnoticed bool
 		}{
-			{"away", false, (*sim.Host).Pause, (*sim.Host).Resume, w.ranOn},
-			{"ended", true, (*sim.Host).Pause, (*sim.Host).Resume, w.beganAgain},
-			{"rebooted", false, (*sim.Host).Kill, (*sim.Host).Reboot, w.beganAgain},
-			{"gone", false, (*sim.Host).Kill, nil, w.byHand},
+			{"away", false, (*sim.Host).Pause, (*sim.Host).Resume, w.ranOn, false},
+			{"ended", true, (*sim.Host).Pause, (*sim.Host).Resume, w.beganAgain, false},
+			{"rebooted", false, (*sim.Host).Kill, (*sim.Host).Reboot, w.beganAgain, false},
+			{"unnoticed", false, (*sim.Host).Kill, (*sim.Host).Reboot, w.byHand, true},
+			{"gone", false, (*sim.Host).Kill, nil, w.byHand, false},
 		} {
 			u := &uncut{cell: c, host: h}
 			add := func(name string, options ...func(*computev1alpha1.Machine)) (*computev1alpha1.Machine, error) {
@@ -87,19 +90,33 @@ var uncutHost = withLoss("uncut-host",
 			if err := round.lose(h, ctx); err != nil {
 				return err
 			}
-			if err := w.await(ctx, "the host "+h.Name()+" is Lost", func() error { return w.lost(ctx, c, h) }, w.in(c, "get host "+h.Name()+" -o yaml")); err != nil {
-				return err
+			then := func() error {
+				if err := round.then(ctx, u); err != nil {
+					return fmt.Errorf("%s, the host %s:\n%w", round.name, h.Name(), err)
+				}
+				return nil
 			}
-			if err := w.waitsForItsHost(ctx, u); err != nil {
-				return fmt.Errorf("%s, while the host %s is lost:\n%w", round.name, h.Name(), err)
+			if round.unnoticed {
+				if err := then(); err != nil {
+					return err
+				}
+			} else {
+				if err := w.hostIsLost(ctx, u); err != nil {
+					return err
+				}
+				if err := w.waitsForItsHost(ctx, u); err != nil {
+					return fmt.Errorf("%s, while the host %s is lost:\n%w", round.name, h.Name(), err)
+				}
 			}
 			if round.back != nil {
 				if err := errors.Join(round.back(h, ctx), w.inService(ctx, c, h)); err != nil {
 					return err
 				}
 			}
-			if err := round.then(ctx, u); err != nil {
-				return fmt.Errorf("%s, the host %s:\n%w", round.name, h.Name(), err)
+			if !round.unnoticed {
+				if err := then(); err != nil {
+					return err
+				}
 			}
 			if round.back != nil { // or what is left of them goes at the end, once the host is back
 				if err := w.remove(ctx, all...); err != nil {
@@ -118,6 +135,10 @@ type uncut struct {
 	machines []*computev1alpha1.Machine
 	// neighbour is on the host too, and its network can. It may be nil.
 	neighbour *computev1alpha1.Machine
+}
+
+func (w *world) hostIsLost(ctx context.Context, u *uncut) error {
+	return w.await(ctx, "the host "+u.host.Name()+" is Lost", func() error { return w.lost(ctx, u.cell, u.host) }, w.in(u.cell, "get host "+u.host.Name()+" -o yaml"))
 }
 
 // together creates machines on the host h of c: no other one takes them.
@@ -266,14 +287,35 @@ func (w *world) recoveryIsOver(ctx context.Context, m *computev1alpha1.Machine) 
 	}, w.inCentral("get machine "+m.Name+" -o yaml"))
 }
 
-// byHand: the host never comes back. An operator orders the recovery: the disks are cut
-// off, and only the network waits for the word that the host is off.
+// byHand: the host is gone. An operator orders the recovery, maybe before anybody else
+// knows of the loss: the disks are cut off, and only the network waits for the word that
+// the host is off.
 func (w *world) byHand(ctx context.Context, u *uncut) error {
 	for _, m := range u.machines {
 		if err := w.annotate(ctx, w.central, m, computev1alpha1.AnnotationRecover, "1"); err != nil {
 			return err
 		}
 	}
+	// That the loss is known then vouches for nothing either.
+	for _, step := range []func(context.Context, *uncut) error{w.waitsForTheWord, w.hostIsLost, w.waitsForTheWord} {
+		if err := step(ctx, u); err != nil {
+			return err
+		}
+	}
+	for _, m := range u.machines {
+		f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: copyName(m.Name, 1)}}
+		if err := w.annotate(ctx, w.central, f, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off"); err != nil {
+			return err
+		}
+	}
+	return w.elsewhere(ctx, u.cell, u.host, u.machines...)
+}
+
+// waitsForTheWord waits until the Fence of each Machine of u cut off its disk and says that
+// its network cannot do that, and checks that no other host was asked to run one. The
+// storage cuts off by the address of the lost host, which the Fence does not have if it was
+// made before central knew of the loss: then the disk waits for the same word.
+func (w *world) waitsForTheWord(ctx context.Context, u *uncut) error {
 	for _, m := range u.machines {
 		f, look := &runtimev1alpha1.Fence{}, w.inCentral("get fence "+copyName(m.Name, 1)+" -o yaml")
 		if err := w.await(ctx, "the disk of "+m.Name+" is cut off, and its network says that it cannot do that", func() error {
@@ -282,9 +324,11 @@ func (w *world) byHand(ctx context.Context, u *uncut) error {
 			}
 			for _, e := range f.Spec.Enforcers {
 				s := runtimev1alpha1.EnforcerStatus(f, e)
-				if e == sim.FlatNetworkPlugin && (s == nil || s.Phase != runtimev1alpha1.FenceEnforcerFailed) || e != sim.FlatNetworkPlugin && !runtimev1alpha1.Enforced(f, e) {
-					return errors.New(line(f))
+				asks := s != nil && s.Phase == runtimev1alpha1.FenceEnforcerFailed && s.ObservedGeneration == f.Generation && strings.Contains(s.Message, runtimev1alpha1.AnnotationHostExclusionConfirmed)
+				if disk := e != sim.FlatNetworkPlugin; asks && (!disk || len(f.Spec.HostAddresses) == 0) || disk && runtimev1alpha1.Enforced(f, e) {
+					continue
 				}
+				return errors.New(line(f))
 			}
 			if !f.Spec.HostExclusionRequired || len(f.Spec.Enforcers) != 2 {
 				return errors.New(line(f))
@@ -300,14 +344,5 @@ func (w *world) byHand(ctx context.Context, u *uncut) error {
 			return w.unexpected("the Machine "+m.Name+" waits for the operator's word that the host is off", errors.New(machineLine(m)), 0, look)
 		}
 	}
-	if err := w.ranNowhereElse(ctx, u); err != nil {
-		return err
-	}
-	for _, m := range u.machines {
-		f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: w.ns, Name: copyName(m.Name, 1)}}
-		if err := w.annotate(ctx, w.central, f, runtimev1alpha1.AnnotationHostExclusionConfirmed, "powered off"); err != nil {
-			return err
-		}
-	}
-	return w.elsewhere(ctx, u.cell, u.host, u.machines...)
+	return w.ranNowhereElse(ctx, u)
 }

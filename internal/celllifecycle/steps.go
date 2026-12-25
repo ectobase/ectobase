@@ -498,7 +498,7 @@ func (r *Reconciler) cutOff(ctx context.Context, s *state) (next outcome, f *run
 	}
 	if len(missing) > 0 {
 		return waits, nil, waiting(runtimev1alpha1.ReasonWaitingForFence, "epoch %d (%s) is not cut off yet by %s%s",
-			f.Spec.Epoch, f.Spec.Reason, strings.Join(missing, ", "), lifecycle.WaitsForExclusion(f)), nil
+			f.Spec.Epoch, f.Spec.Reason, strings.Join(missing, ", "), lifecycle.WaitsForExclusion(f, "")), nil
 	}
 	f = f.DeepCopy()
 	meta.SetStatusCondition(&f.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionComplete, Status: metav1.ConditionTrue,

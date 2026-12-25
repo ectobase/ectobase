@@ -158,7 +158,7 @@ func hostCut(f *runtimev1alpha1.Fence, plugin string, by hostFencing, missed []s
 		why = append(why, named+" missed it: "+strings.Join(missed, "; "))
 	}
 	host := "the host"
-	if fencesHost(f) { // any other is an operator's
+	if fencesHost(f) { // any other is an operator's, who may be the first to know of a loss
 		host = "the lost host"
 	}
 	switch {
@@ -179,9 +179,9 @@ func hostCut(f *runtimev1alpha1.Fence, plugin string, by hostFencing, missed []s
 }
 
 // fencesHost reports whether f is the Fence of a lost host: its reason says so, or it
-// requires the host's exclusion, or names the host as lost (a Manual one).
+// names the host as lost, or its addresses (a Manual one).
 func fencesHost(f *runtimev1alpha1.Fence) bool {
-	return lifecycle.HostIsLost(f.Spec.Reason) || f.Spec.HostExclusionRequired || len(f.Spec.LostHosts) > 0
+	return lifecycle.HostIsLost(f.Spec.Reason) || len(f.Spec.LostHosts) > 0 || len(f.Spec.HostAddresses) > 0
 }
 
 // fence makes the plugin's Fence calls of f, and returns how the backend cuts off an

@@ -341,7 +341,7 @@ func (r *Reconciler) enforced(ctx context.Context, m *computev1alpha1.Machine, f
 			if few, err := r.saysTooLittle(ctx, m, f); err != nil {
 				return nil, ctrl.Result{}, err
 			} else if !few {
-				res, err := r.showEnd(ctx, m, Fencing(f))
+				res, err := r.showEnd(ctx, m, Fencing(f, m.Status.Host))
 				return nil, res, err
 			}
 			_, cut, err := r.deriveFence(ctx, m, f.Spec.Epoch, f.Spec.Reason)
@@ -357,7 +357,7 @@ func (r *Reconciler) enforced(ctx context.Context, m *computev1alpha1.Machine, f
 			if grown, err := r.grow(ctx, f, cut); err != nil || grown {
 				return nil, ctrl.Result{}, err // its event brings the next step
 			}
-			res, err := r.showEnd(ctx, m, Fencing(f))
+			res, err := r.showEnd(ctx, m, Fencing(f, m.Status.Host))
 			return nil, res, err
 		}
 		// Nothing advances without Complete; the Fence's event brings the
@@ -372,7 +372,7 @@ func (r *Reconciler) enforced(ctx context.Context, m *computev1alpha1.Machine, f
 		if live != nil {
 			if missing, failed := Unenforced(live); len(missing) > 0 || len(failed) > 0 {
 				ctrl.LoggerFrom(ctx).Info("the fence the cache shows Complete is not enforced on the server", "fence", f.Name)
-				res, err := r.showEnd(ctx, m, Fencing(live))
+				res, err := r.showEnd(ctx, m, Fencing(live, m.Status.Host))
 				return nil, res, err
 			}
 		}
@@ -662,7 +662,7 @@ func (r *Reconciler) deriveFence(ctx context.Context, m *computev1alpha1.Machine
 			return nil, HostCut{}, err
 		}
 	}
-	cut, lost, err := r.hostCut(ctx, live, epoch, reason, excluded, instances)
+	cut, lost, err := r.hostCut(ctx, live, epoch, reason, excluded, nets.Items, instances)
 	if err != nil {
 		return nil, HostCut{}, err
 	}
@@ -727,9 +727,10 @@ func (r *Reconciler) allInstances(ctx context.Context) ([]runtimev1alpha1.Machin
 // who else states it. An instance is trusted as currentInstance trusts it.
 //
 // Required is set even if no address is left. That is when it matters: nothing
-// else then tells the enforcers that a host may still write.
+// else then tells the enforcers that a host may still write. An operator's order sets it
+// without a lost host too if nets, the grants that the Fence covers, need it (mayRunOn).
 func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, epoch int64, reason runtimev1alpha1.FenceReason, excluded exclusion,
-	instances []runtimev1alpha1.MachineInstance) (cut HostCut, isLost bool, err error) {
+	nets []runtimev1alpha1.NetworkAttachment, instances []runtimev1alpha1.MachineInstance) (cut HostCut, isLost bool, err error) {
 	cut.CellLost = excluded.all
 	left, err := epochsLeft(ctx, r.APIReader, m)
 	if err != nil {
@@ -782,6 +783,15 @@ func (r *Reconciler) hostCut(ctx context.Context, m *computev1alpha1.Machine, ep
 	}
 	if len(awaits.hosts) > 0 {
 		return cut, true, awaits
+	}
+	if reason == runtimev1alpha1.FenceReasonManual && !cut.Required && !cut.CellLost {
+		// The operator vouched for the cells that are excluded.
+		nets = slices.DeleteFunc(slices.Clone(nets), func(na runtimev1alpha1.NetworkAttachment) bool {
+			return na.Spec.CellRef != nil && excluded.cells.Has(na.Spec.CellRef.UID)
+		})
+		if cut.Required, err = r.mayRunOn(ctx, nets); err != nil {
+			return cut, isLost, err
+		}
 	}
 	cut.LostHosts = compactHosts(cut.LostHosts)
 	named, shared, foreign := sets.New[string](), sets.New[string](), sets.New[string]()

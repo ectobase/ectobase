@@ -98,7 +98,9 @@ type FenceSpec struct {
 	// that the host is cut off then does not report Enforced, until an operator
 	// confirms the exclusion on the Fence (AnnotationHostExclusionConfirmed) or, with
 	// CellLost, did so for the cell. It is also set, and never taken back, once the
-	// host is lost after the Fence was made.
+	// host is lost after the Fence was made, and for Manual whatever is known of the host
+	// if an interface requires host fencing and its network does not cut off the
+	// interface itself: only the operator can tell then that the VM ended there.
 	// +optional
 	HostExclusionRequired bool `json:"hostExclusionRequired,omitempty"`
 	// LostHosts are hosts that the fenced epochs ran on and that are lost as a
