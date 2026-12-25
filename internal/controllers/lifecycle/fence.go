@@ -287,6 +287,22 @@ func HostIsLost(reason runtimev1alpha1.FenceReason) bool {
 	return reason == runtimev1alpha1.FenceReasonHostLost || reason == runtimev1alpha1.FenceReasonCellLost
 }
 
+// MaxFenceAddresses is how many addresses a Fence names: 1000 hosts with
+// MaxHostAddresses each, in less than half of what etcd takes in one write.
+const MaxFenceAddresses = 1 << 14
+
+// tooManyAddresses is cellCut's refusal of a Lost cell that states more addresses than a
+// Fence can name. Which of them to leave out is not central's to say: a host at one that
+// is not named could still write.
+type tooManyAddresses struct {
+	cell string
+	n    int
+}
+
+func (e *tooManyAddresses) Error() string {
+	return fmt.Sprintf("cell %s states %d addresses of its hosts, and a Fence names at most %d", e.cell, e.n, MaxFenceAddresses)
+}
+
 // OwnAddresses splits the addresses that the cell states of its hosts into its
 // own, in canonical form, and the foreign ones. Its own are those in its host
 // ranges, and in no other cell's: an address in the ranges of two cells is
@@ -302,13 +318,15 @@ func OwnAddresses(stated []string, cell types.UID, cells []computev1alpha1.Compu
 			others = append(others, r...)
 		}
 	}
+	seen := sets.New[string]()
 	for _, s := range stated {
 		a, err := netip.ParseAddr(s)
 		if err != nil || !hostrange.Contains(ranges, a) || hostrange.Contains(others, a) {
 			foreign = append(foreign, s)
 			continue
 		}
-		if c := a.Unmap().String(); !slices.Contains(own, c) {
+		if c := a.Unmap().String(); !seen.Has(c) {
+			seen.Insert(c)
 			own = append(own, c)
 		}
 	}

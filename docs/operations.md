@@ -164,6 +164,27 @@ copy could otherwise run again beside its recovery.
 3. The lifecycle controller fences each Machine placed on the cell
    (`CellLost`, at its host's storage addresses) and starts it in another
    cell.
+
+   One Fence names at most 16384 addresses, enough for 1000 hosts with 16 each. If the
+   cell states more, there is no Fence, and the `Recovery` condition of its delegated
+   Machines is `AwaitingOperator` and says how many there are. Only a cell with more than
+   1000 hosts of 16 addresses each does so honestly. Otherwise
+   [shut the cell out](#shutting-out-a-cell-that-somebody-has-taken-over) if you have not,
+   so that it cannot write them again. Then remove from central the addresses that no host
+   of the cell has. If you do not know which these are, remove all of them: central then
+   relies on your word alone that its hosts are off.
+
+   ```sh
+   kubectl patch computecell C --subresource=status --type=merge -p '{"status":{"hosts":null}}'
+   kubectl get machineinstances -A -l runtime.ectobase.dev/cell=C --no-headers \
+     -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name |
+   while read -r ns name; do
+     kubectl -n "$ns" patch machineinstance "$name" --subresource=status --type=merge \
+       -p '{"status":{"hostAddresses":null}}' </dev/null
+   done
+   ```
+
+   Central tries again within 30 seconds.
 4. When the cell comes back, its broker reconnects with its authority
    still revoked and deletes the copies central retired. Check in the
    cell that none of the recovered epochs remains:

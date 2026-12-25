@@ -4,6 +4,7 @@
 package computelet
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -64,12 +65,17 @@ func TestOptionsValidation(t *testing.T) {
 		"a migration-group label":               func(o *Options) { o.Labels[runtimev1alpha1.LabelMigrationGroup] = "g1" },
 		"a storage address that is a host name": func(o *Options) { o.StorageAddresses = []string{"storage-1.example"} },
 		"a storage address with a port":         func(o *Options) { o.StorageAddresses = []string{"10.0.0.1:6789"} },
-		"a storage address twice":               func(o *Options) { o.StorageAddresses = []string{"10.0.0.1", "10.0.0.1"} },
-		"a storage address not canonical":       func(o *Options) { o.StorageAddresses = []string{"fd00:0::1"} },
-		"a storage address that is a CIDR":      func(o *Options) { o.StorageAddresses = []string{"10.0.0.0/24"} },
-		"a storage address that is a /32":       func(o *Options) { o.StorageAddresses = []string{"10.0.0.1/32"} },
-		"the unspecified storage address":       func(o *Options) { o.StorageAddresses = []string{"::"} },
-		"a loopback storage address":            func(o *Options) { o.StorageAddresses = []string{"127.0.0.1"} },
+		"more storage addresses than a host has": func(o *Options) {
+			for i := range 17 {
+				o.StorageAddresses = append(o.StorageAddresses, fmt.Sprintf("10.0.0.%d", i+1))
+			}
+		},
+		"a storage address twice":          func(o *Options) { o.StorageAddresses = []string{"10.0.0.1", "10.0.0.1"} },
+		"a storage address not canonical":  func(o *Options) { o.StorageAddresses = []string{"fd00:0::1"} },
+		"a storage address that is a CIDR": func(o *Options) { o.StorageAddresses = []string{"10.0.0.0/24"} },
+		"a storage address that is a /32":  func(o *Options) { o.StorageAddresses = []string{"10.0.0.1/32"} },
+		"the unspecified storage address":  func(o *Options) { o.StorageAddresses = []string{"::"} },
+		"a loopback storage address":       func(o *Options) { o.StorageAddresses = []string{"127.0.0.1"} },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {

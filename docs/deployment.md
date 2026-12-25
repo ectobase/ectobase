@@ -179,7 +179,7 @@ A host's certificate names its storage addresses as IP SANs, and the cell
 admits on its Host only addresses its certificate names (spec §4.2: a lost
 host is fenced at them, so a host must not report another's). The chart
 runs each computelet with exactly its entry's `storageAddresses` as
-`--storage-address`; issue its certificate for the same. `hack/cellpki`
+`--storage-address`, at most 16; issue its certificate for the same. `hack/cellpki`
 issues a cell's certificates for the kind smoke test (`go run
 ./hack/cellpki --out DIR --server URL --san IP --host NAME=IP,...`, and
 `--provider ENFORCER` for a provider, with its kubeconfig; each `--host` also

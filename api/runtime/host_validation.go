@@ -74,7 +74,11 @@ func validateHost(h *Host) field.ErrorList {
 		}
 	}
 	errs = append(errs, validateHostGeneration(&h.Status)...)
-	errs = append(errs, validateHostAddresses(h.Status.Addresses, field.NewPath("status", "addresses"))...)
+	addresses := field.NewPath("status", "addresses")
+	if n := len(h.Status.Addresses); n > MaxHostAddresses {
+		errs = append(errs, field.Invalid(addresses, n, fmt.Sprintf("a host has at most %d: the computelet's --storage-address must list those of the storage network", MaxHostAddresses)))
+	}
+	errs = append(errs, validateHostAddresses(h.Status.Addresses, addresses)...)
 	errs = append(errs, validateNetworkPlugins(h.Status.NetworkPlugins, field.NewPath("status", "networkPlugins"))...)
 	errs = append(errs, validateVolumePlugins(h.Status.VolumePlugins, field.NewPath("status", "volumePlugins"))...)
 	return errs

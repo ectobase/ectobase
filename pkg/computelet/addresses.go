@@ -12,6 +12,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 )
 
 // storageAddresses returns the addresses the Host reports in
@@ -75,9 +77,12 @@ func globalUnicastAddresses(addrs []net.Addr) []string {
 
 // validateStorageAddresses checks configured storage addresses as the API
 // checks Host status.addresses: each a plain global unicast IP in canonical
-// form, never a CIDR, and none twice.
+// form, never a CIDR, none twice, and at most MaxHostAddresses.
 func validateStorageAddresses(addrs []string) error {
 	var errs field.ErrorList
+	if n := len(addrs); n > runtimev1alpha1.MaxHostAddresses {
+		errs = append(errs, field.TooMany(field.NewPath("StorageAddresses"), n, runtimev1alpha1.MaxHostAddresses))
+	}
 	seen := map[string]bool{}
 	for i, a := range addrs {
 		p := field.NewPath("StorageAddresses").Index(i)

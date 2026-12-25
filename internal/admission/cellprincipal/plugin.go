@@ -347,6 +347,9 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
 	}
+	if err := hostAddresses("its host", cur.Status.HostAddresses); err != nil {
+		return err
+	}
 	want := old.DeepCopy()
 	s := cur.Status.DeepCopy() // field by field: a status field added later is protected
 	want.Status.Host, want.Status.State, want.Status.Migration = s.Host, s.State, s.Migration
@@ -379,6 +382,15 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 		fieldallow.Path("status", "endedHostGeneration"))...)
 }
 
+// hostAddresses refuses more addresses of a host than a Fence should have to name for it.
+// No honest cell states more: its own API takes no such Host.
+func hostAddresses(host string, addresses []string) error {
+	if n := len(addresses); n > runtimeapi.MaxHostAddresses {
+		return fmt.Errorf("%s has %d addresses, at most %d are allowed: the computelet's --storage-address must list those of the storage network", host, n, runtimeapi.MaxHostAddresses)
+	}
+	return nil
+}
+
 // cellStatus admits a write of the cell's own status: the registration,
 // set once by the principal it names (D-A12); then the health report, each
 // the next of its sequence; the cell-owned conditions; its hosts; and its
@@ -386,6 +398,11 @@ func instanceStatus(old, cur *runtimeapi.MachineInstance) error {
 func cellStatus(uid types.UID, old, cur *compute.ComputeCell) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
+	}
+	for _, h := range cur.Status.Hosts {
+		if err := hostAddresses("host "+h.Name, h.Addresses); err != nil {
+			return err
+		}
 	}
 	want := old.DeepCopy()
 	if old.Status.Registration == nil {

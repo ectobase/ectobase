@@ -215,6 +215,8 @@ type endState struct {
 	awaits *awaitingExclusion
 	// host is the lost host whose generation is not over yet.
 	host *awaitingHost
+	// many are the addresses of a Lost cell, if no Fence can name them all.
+	many *tooManyAddresses
 	// fence is the Fence that waits for its enforcers, uncovered why it is
 	// not one that ends the delegation.
 	fence     *runtimev1alpha1.Fence
@@ -355,13 +357,16 @@ func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine,
 }
 
 // awaitsEnd is the state of a delegation whose Fence is held back by err: a Lost
-// cell's exclusion, or a lost host's generation.
+// cell's exclusion or its many addresses, or a lost host's generation.
 func awaitsEnd(err error) (endState, bool) {
 	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
 		return endState{awaits: held}, true
 	}
 	if held, ok := errors.AsType[*awaitingHost](err); ok {
 		return endState{host: held}, true
+	}
+	if held, ok := errors.AsType[*tooManyAddresses](err); ok {
+		return endState{many: held}, true
 	}
 	return endState{}, false
 }
@@ -437,7 +442,7 @@ func (r *Reconciler) delegationCut(ctx context.Context, m *computev1alpha1.Machi
 // cell reported last. They are of the cell's own list and of what its instances
 // reflect. None is left out as shared: every host of the cell is lost, and what
 // other cells state plays no part. Nor is a further exclusion required: the
-// operator confirmed the cell's.
+// operator confirmed the cell's. More than a Fence can name are a *tooManyAddresses.
 func (r *Reconciler) cellCut(ctx context.Context, ref *runtimev1alpha1.CellObjectReference) (HostCut, error) {
 	cells := &computev1alpha1.ComputeCellList{}
 	if err := r.APIReader.List(ctx, cells); err != nil {
@@ -462,6 +467,9 @@ func (r *Reconciler) cellCut(ctx context.Context, ref *runtimev1alpha1.CellObjec
 	}
 	cut := HostCut{CellLost: true}
 	cut.Addresses, cut.Foreign = OwnAddresses(sets.List(stated), ref.UID, cells.Items)
+	if n := len(cut.Addresses); n > MaxFenceAddresses {
+		return HostCut{}, &tooManyAddresses{cell: ref.Name, n: n}
+	}
 	return cut, nil
 }
 
@@ -585,6 +593,9 @@ func (r *Reconciler) showEnding(ctx context.Context, m *computev1alpha1.Machine,
 		again = ctrl.Result{RequeueAfter: exclusionRetry}
 	case end.host != nil:
 		c = AwaitingHost(epoch, end.host)
+		again = ctrl.Result{RequeueAfter: exclusionRetry}
+	case end.many != nil:
+		c = TooManyAddresses(epoch, end.many)
 		again = ctrl.Result{RequeueAfter: exclusionRetry}
 	case end.uncovered != "":
 		c = metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonFenceFailed,

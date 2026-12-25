@@ -4,13 +4,17 @@
 package lifecycle
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -414,6 +418,58 @@ func TestOwnAddresses(t *testing.T) {
 				t.Fatalf("OwnAddresses = %v, %v, want %v, %v", own, foreign, tt.own, tt.foreign)
 			}
 		})
+	}
+}
+
+// TestCellCutNamesEveryAddress: the Fence of a Lost cell names all the addresses that the
+// cell states of its hosts, or there is none: at one that is left out, a host could write.
+func TestCellCutNamesEveryAddress(t *testing.T) {
+	const perHost = runtimev1alpha1.MaxHostAddresses
+	ref := &runtimev1alpha1.CellObjectReference{Name: "cell-a", UID: "c1"}
+	// state has the ComputeCell state all but the last of n addresses, 16 a host, and an
+	// instance the last.
+	state := func(n int) *Reconciler {
+		cc := &computev1alpha1.ComputeCell{ObjectMeta: metav1.ObjectMeta{Name: "cell-a", UID: "c1"}, Spec: computev1alpha1.ComputeCellSpec{HostRanges: []string{"2001:db8:1111:2222::/64"}}}
+		all := make([]string, n)
+		for i := range all {
+			all[i] = fmt.Sprintf("2001:db8:1111:2222:3333:4444:5555:%x", 0x1000+i)
+		}
+		for i, addresses := range slices.Collect(slices.Chunk(all[:n-1], perHost)) {
+			cc.Status.Hosts = append(cc.Status.Hosts, computev1alpha1.CellHost{Name: fmt.Sprintf("h%d", i), UID: types.UID(fmt.Sprint(i)), Addresses: addresses})
+		}
+		inst := &runtimev1alpha1.MachineInstance{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "web.e1"},
+			Spec: runtimev1alpha1.MachineInstanceSpec{CellRef: ref}, Status: runtimev1alpha1.MachineInstanceStatus{HostAddresses: append(all[n-1:], "10.0.0.1")}}
+		return &Reconciler{APIReader: fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cc, inst).Build()}
+	}
+
+	cut, err := state(MaxFenceAddresses).cellCut(t.Context(), ref)
+	if err != nil || len(cut.Addresses) != MaxFenceAddresses || !slices.Equal(cut.Foreign, []string{"10.0.0.1"}) {
+		t.Fatalf("with as many as a Fence can name: %d addresses, foreign %v, %v", len(cut.Addresses), cut.Foreign, err)
+	}
+	raw, err := json.Marshal(FenceFor(testMachine(), 1, runtimev1alpha1.FenceReasonCellLost, cut, nil, nil))
+	if err != nil || len(raw) > 3<<18 {
+		t.Errorf("that Fence has %d bytes (%v), more than half of what etcd takes", len(raw), err)
+	}
+
+	cut, err = state(MaxFenceAddresses+1).cellCut(t.Context(), ref)
+	end, held := awaitsEnd(err)
+	if !held || end.many == nil || len(cut.Addresses) > 0 {
+		t.Fatalf("with one more: %d addresses, %v; want none, and the Fence held back", len(cut.Addresses), err)
+	}
+	c := TooManyAddresses(1, end.many)
+	if c.Reason != computev1alpha1.ReasonAwaitingOperator || !strings.Contains(c.Message, "cell cell-a states 16385 addresses") || !strings.Contains(c.Message, "status.hosts of the ComputeCell") {
+		t.Errorf("an operator sees %s: %s", c.Reason, c.Message)
+	}
+}
+
+// TestSome: an event's note has at most 1024 bytes.
+func TestSome(t *testing.T) {
+	all := slices.Repeat([]string{"2001:db8:1111:2222:3333:4444:5555:6666"}, 100)
+	if s := some(all); len(s) > 800 || !strings.HasSuffix(s, " and 84 more") {
+		t.Errorf("some of 100: %d bytes: %s", len(s), s)
+	}
+	if s := some(all[:2]); s != strings.Join(all[:2], ", ") {
+		t.Errorf("some of 2: %s", s)
 	}
 }
 

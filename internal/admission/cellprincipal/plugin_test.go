@@ -573,6 +573,28 @@ func TestNotSyncedIsRetryable(t *testing.T) {
 	}
 }
 
+// The Fence of a lost cell names the addresses of all its hosts.
+func TestHostAddresses(t *testing.T) {
+	p := plugin(valid)
+	addresses := func(n int) (a []string) {
+		for i := range n {
+			a = append(a, fmt.Sprintf("10.0.0.%d", i+1))
+		}
+		return a
+	}
+	host, inst := cell(), instance()
+	for n, admit := range map[int]bool{16: true, 17: false} {
+		h, i := host.DeepCopy(), inst.DeepCopy()
+		h.Status.Hosts = []compute.CellHost{{Name: "h1", UID: "u1", Addresses: addresses(n)}}
+		i.Status.HostAddresses = addresses(n)
+		for what, err := range map[string]error{"a host of the cell": validate(p, attrs(cellA, "status", h, host)), "the host of an instance": validate(p, attrs(cellA, "status", i, inst))} {
+			if (err == nil) != admit || err != nil && !strings.Contains(err.Error(), "at most 16 are allowed: the computelet's --storage-address") {
+				t.Errorf("%s with %d addresses: %v, want admitted %v", what, n, err, admit)
+			}
+		}
+	}
+}
+
 // A cell can keep central from writing to none of the objects it writes itself, by the
 // room that it takes there.
 func TestObjectSize(t *testing.T) {

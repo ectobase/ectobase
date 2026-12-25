@@ -683,12 +683,22 @@ func (r *Reconciler) leftOut(m *computev1alpha1.Machine, fence *runtimev1alpha1.
 	}
 	if len(cut.Shared) > 0 {
 		r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, ReasonSharedHostAddresses, "Fence",
-			"not fencing host addresses %s of epoch %d: a host that is not lost reports them too", strings.Join(cut.Shared, ", "), fence.Spec.Epoch)
+			"not fencing host addresses %s of epoch %d: a host that is not lost reports them too", some(cut.Shared), fence.Spec.Epoch)
 	}
 	if len(cut.Foreign) > 0 {
 		r.Recorder.Eventf(m, fence, corev1.EventTypeWarning, ReasonForeignHostAddresses, "Fence",
-			"not fencing host addresses %s of epoch %d: they are not in the host ranges of the cell alone", strings.Join(cut.Foreign, ", "), fence.Spec.Epoch)
+			"not fencing host addresses %s of epoch %d: they are not in the host ranges of the cell alone", some(cut.Foreign), fence.Spec.Epoch)
 	}
+}
+
+// some names the first of addresses, and how many there are besides: an event's note has
+// at most 1024 bytes, and a longer one is not recorded at all.
+func some(addresses []string) string {
+	const most = 16
+	if n := len(addresses) - most; n > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(addresses[:most], ", "), n)
+	}
+	return strings.Join(addresses, ", ")
 }
 
 // allInstances are the instances of every Machine, as the apiserver shows them.

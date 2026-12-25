@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/hostrange"
 )
 
@@ -84,7 +85,7 @@ func (t noRedirects) WrappedRoundTripper() http.RoundTripper { return t.next }
 // all cells share, so a cell must not name as many as it likes. A computelet
 // that finds more on its host has to be given the ones the storage network
 // uses (--storage-address).
-const MaxHostAddresses = 16
+const MaxHostAddresses = runtimev1alpha1.MaxHostAddresses
 
 // CheckAddresses refuses addresses, those of one host, if one is no IP address
 // inside c.HostRanges, or if they are more than MaxHostAddresses.

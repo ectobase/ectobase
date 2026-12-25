@@ -46,6 +46,13 @@ func AwaitingHost(epoch int64, a *awaitingHost) metav1.Condition {
 		Message: fmt.Sprintf("fencing epoch %d: %v. While central does not reach the cell, that waits until the cell is back or declared Lost", epoch, a)}
 }
 
+// TooManyAddresses is the Recovery condition of an epoch whose Fence cannot name all the
+// addresses that its Lost cell states of its hosts. An operator has to say which there are.
+func TooManyAddresses(epoch int64, e *tooManyAddresses) metav1.Condition {
+	return metav1.Condition{Status: metav1.ConditionFalse, Reason: computev1alpha1.ReasonAwaitingOperator,
+		Message: fmt.Sprintf("epoch %d is not fenced: %v. Remove those that no host of the cell has from status.hosts of the ComputeCell and from status.hostAddresses of its MachineInstances", epoch, e)}
+}
+
 // WaitsForExclusion says, to be appended to a message, that f waits until an
 // operator confirms the exclusion of its host, what is missing, and how to
 // confirm it; "" if it does not. An enforcer that waits for it is Failed and

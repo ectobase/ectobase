@@ -81,6 +81,15 @@ func TestValidateHost(t *testing.T) {
 			wantErr: "spec.resources[nvidia.com/gpu]: Unsupported value",
 		},
 		{
+			name:    "more addresses than a Fence should name for one host",
+			mutate:  func(h *Host) { h.Status.Addresses = manyAddresses(MaxHostAddresses + 1) },
+			wantErr: "status.addresses: Invalid value: 17: a host has at most 16: the computelet's --storage-address",
+		},
+		{
+			name:   "as many as it may have",
+			mutate: func(h *Host) { h.Status.Addresses = manyAddresses(MaxHostAddresses) },
+		},
+		{
 			name:   "addresses that are plain IPs",
 			mutate: func(h *Host) { h.Status.Addresses = []string{"10.0.0.1", "fd00::1", "192.0.2.7", "2001:db8::7"} },
 		},
@@ -1234,4 +1243,11 @@ func TestHostGenerationUpdate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func manyAddresses(n int) (a []string) {
+	for i := range n {
+		a = append(a, fmt.Sprintf("10.0.0.%d", i+1))
+	}
+	return a
 }
