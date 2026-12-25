@@ -679,7 +679,10 @@ them when it releases the cell:
 - its credential agent's ServiceAccount, `ectobase-cell-agents/<cell>`;
 - the heartbeat Lease `ectobase-cells/cell-<cell>`;
 - the Role and RoleBinding `cell-<cell>-heartbeat`, which let the principal
-  `get`, `update` and `patch` that Lease only;
+  `get`, `update` and `patch` that Lease only. RBAC does not tell the fields of a
+  Lease apart, so the chart's admission policy `ectobase-cell-leases` lets a cell
+  change no annotation, label, owner or finalizer of it: central keeps its own
+  marks there, the cell's loss among them;
 - the Role and RoleBinding `cell-<cell>-token`, which let the agent create
   tokens of the principal only.
 
@@ -709,7 +712,10 @@ Lease duration counts as at most `--cell-lease-duration-max`, 2m),
 Machine's `cellSelector`, its grants' allowed topology, the network
 profiles and the class's capacity. A heartbeat expired for `--cell-grace`
 (5m) makes central declare the cell lost: a loss marker on the heartbeat
-Lease, which `Lost=True/HeartbeatLost` projects, naming the loss ID. Only
+Lease, which `Lost=True/HeartbeatLost` projects, naming the loss ID. The Lease
+of a registered cell that shows no renewal by it, because another holder or none
+is in it, counts as one that was last renewed when central first saw it like that,
+for `--cell-lease-duration-max`. Only
 the operator's readmission clears it, and nothing placed on a Lost cell is
 recovered before the operator confirms its exclusion ([Execution
 authority and a cell's loss](#execution-authority-and-a-cells-loss)).
@@ -735,7 +741,10 @@ authority and a cell's loss](#execution-authority-and-a-cells-loss)).
 '{"spec":{"revoked":true}}'` denies the cell's principal at once and closes
 its open watches. The cell is `Registered=False/Revoked` and placement
 stops. Nothing is cleaned up for you: the operator removes or moves what
-ran there.
+ran there. The heartbeat goes on, as its Lease is not part of ectobase's API, so
+the cell does not become Lost by this alone. For a cell that somebody has taken
+over, see [Shutting out a cell that somebody has taken
+over](operations.md#shutting-out-a-cell-that-somebody-has-taken-over).
 
 **Registration.** The cell's broker creates the cell-local `CellIdentity`
 `local` and records its UID, with its principal's UID, in the

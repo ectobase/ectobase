@@ -188,6 +188,42 @@ copy could otherwise run again beside its recovery.
    makes the provider re-add it, open an integrity incident and refuse new
    storage access.
 
+### Shutting out a cell that somebody has taken over
+
+Whoever controls a cell has its identity in central, and can keep its heartbeat going. So
+the cell does not become Lost by itself, and without a loss nobody can confirm its
+exclusion. Take its identity away first:
+
+1. Close central's API to it, and stop placement there:
+
+   ```sh
+   kubectl patch computecell C --type=merge -p '{"spec":{"revoked":true}}'
+   ```
+
+2. End its tokens, which otherwise renew the heartbeat until they expire. The controller
+   manager makes both ServiceAccounts again, but as new ones, for which nobody has a token.
+   Issue no new bootstrap token.
+
+   ```sh
+   kubectl -n ectobase-cell-agents delete serviceaccount C
+   kubectl -n ectobase-cells delete serviceaccount C
+   ```
+
+3. Wait for `Lost`. It comes `--cell-grace` after the last renewal ran out, so after about 7
+   minutes at the latest with the defaults. Do not reset the cell's registration before
+   that: a cell that is not registered does not become Lost.
+4. Power its hosts off, or cut them off from storage and the network. Until central has
+   fenced its Machines, the cell can go on running them, and it can start and recover
+   those that are delegated to it.
+5. Confirm the exclusion, as in [The cell
+   failed](#the-cell-failed-confirm-its-exclusion-recover-then-readmit). Central then
+   fences the Machines and starts them in other cells, and asks nobody in the lost cell.
+
+Do not readmit such a cell. When nothing is on it any more, set its lifecycle to
+`Draining`, then to `Retired`, and delete the ComputeCell. If you set the cell up again,
+do so as a new cell with a new CA: with the key of the old one, somebody can still speak for
+its hosts and administrators.
+
 ## NIC slots of interfaces added to a running instance
 
 An interface added to a bound instance copy needs a NIC slot on its
