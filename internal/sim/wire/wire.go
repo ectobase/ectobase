@@ -232,13 +232,20 @@ type Request struct {
 
 	Method string `json:",omitempty"` // HostLoseAnswers, HostFailsCheck
 	Count  int    `json:",omitempty"` // HostLoseAnswers
-	Point  string `json:",omitempty"` // HostCrashAt
+	Point  string `json:",omitempty"` // HostCrashAt, HostTransfers
 	On     bool   `json:",omitempty"` // HostIgnoreStops, HostLosesWrites, HostKeepsDisks, HostKeepsADisk, HostKeepsCAs, HostFailsCheck, HostLacksDriver, HostFullOfDisks, ProviderHalfPromotes
 	// Delay is of HostLateStatements.
 	Delay time.Duration `json:",omitempty"`
 	// Machine is the UID of a Machine.
 	Machine string `json:",omitempty"` // HostEndMachine
 }
+
+// How the live migrations that begin on a host go, for HostTransfers.
+const (
+	TransfersEnd        = ""
+	TransfersGoOn       = "go-on"
+	TransfersUnanswered = "unanswered"
+)
 
 // What a Request can ask for. The faults of "ectobase-sim ctl" have their
 // names there.
@@ -271,7 +278,9 @@ const (
 	// HostKeepsADisk is Host.KeepsADisk of pkg/sim.
 	HostKeepsADisk = "host keeps-a-disk"
 	// HostKeepsCAs is Host.KeepsCAs of pkg/sim.
-	HostKeepsCAs   = "host keeps-cas"
+	HostKeepsCAs = "host keeps-cas"
+	// HostTransfers is Host.Transfers of pkg/sim.
+	HostTransfers  = "host transfers"
 	HostStall      = "host stall"
 	HostRuns       = "host runs"
 	HostDevices    = "host devices"

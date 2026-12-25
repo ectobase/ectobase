@@ -144,6 +144,25 @@ func (h *Host) KeepsCAs(ctx context.Context, keeps bool) error {
 	return h.env.ask(ctx, wire.Request{Do: wire.HostKeepsCAs, Name: h.name, On: keeps})
 }
 
+// Transfers is how the transfers of guests go that begin on a host, in a live migration.
+type Transfers string
+
+const (
+	// TransfersEnd: each is done at once. It is the default.
+	TransfersEnd Transfers = wire.TransfersEnd
+	// TransfersGoOn: each stays under way until it is cancelled, or its VM ends.
+	TransfersGoOn Transfers = wire.TransfersGoOn
+	// TransfersUnanswered: the guest arrives at once, and the host it left never learns
+	// that: the transfer stays under way for it, whatever it is asked and also if the VM
+	// ends.
+	TransfersUnanswered Transfers = wire.TransfersUnanswered
+)
+
+// Transfers says how the transfers go that begin on the host from now on.
+func (h *Host) Transfers(ctx context.Context, how Transfers) error {
+	return h.env.ask(ctx, wire.Request{Do: wire.HostTransfers, Name: h.name, Point: string(how)})
+}
+
 // CrashAt makes the computelet crash the next time it comes to point, in
 // whatever call. Start waits for that.
 func (h *Host) CrashAt(ctx context.Context, point CrashPoint) error {

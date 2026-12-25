@@ -320,7 +320,12 @@ func (e *environment) fault(ctx context.Context, r wire.Request) (func(), error)
 		if err != nil {
 			return nil, err
 		}
-		return func() { h.machines.SetTerminated(id, true) }, nil
+		return func() { h.end(id) }, nil
+	case wire.HostTransfers:
+		if !slices.Contains([]string{wire.TransfersEnd, wire.TransfersGoOn, wire.TransfersUnanswered}, r.Point) {
+			return nil, fmt.Errorf("a live migration cannot go %q", r.Point)
+		}
+		return func() { h.transfers.Store(r.Point) }, nil
 	case wire.HostKill:
 		return h.kill, nil
 	case wire.HostStart:

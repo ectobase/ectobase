@@ -51,7 +51,10 @@ type host struct {
 	ephemeral *fake.VolumePlugin
 	runs      *runs
 	// late is how long the volume plugin takes to begin to let go of a volume.
-	late        atomic.Int64
+	late atomic.Int64
+	// transfers is how the live migrations that begin here go (wire.TransfersGoOn), a
+	// string.
+	transfers   atomic.Value
 	stopServers []func()
 	trust       *hostTrust
 	run         *computeletRun
@@ -111,11 +114,17 @@ func (h *host) boot() {
 	h.options.BootID = string(uuid.NewUUID())
 	h.machines, h.runs = fake.NewMachineRuntime(), &runs{}
 	h.machines.Link(h.migrations)
+	h.machines.MigrationHook = func(*machinev1alpha1.MachineRef, string) fake.MigrationOutcome {
+		if h.transfers.Load() == wire.TransfersGoOn {
+			return fake.MigrationNeverFinishes
+		}
+		return fake.MigrationSucceeds
+	}
 	h.volumes.SetBoot(h.options.BootID)
 	h.ephemeral.SetBoot(h.options.BootID)
 	plugins := wire.PluginDir(h.socketDir, h.name)
 	h.stopServers = []func(){
-		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.ChainUnaryInterceptor(h.runs.see, h.trust.handshake)),
+		serve(wire.RuntimeSocket(h.socketDir, h.name), h.machines.Register, grpc.ChainUnaryInterceptor(h.runs.see, h.trust.handshake, h.unanswered)),
 		serve(filepath.Join(plugins, wire.NetworkSocket), h.network.Register),
 		serve(filepath.Join(plugins, wire.VolumeSocket), h.volumes.Register, grpc.UnaryInterceptor(h.letsGoLate)),
 		serve(filepath.Join(plugins, wire.EphemeralSocket), h.ephemeral.Register),
@@ -126,6 +135,25 @@ func (h *host) boot() {
 	ctx, stop := context.WithCancel(context.Background())
 	h.stopServers = append(h.stopServers, stop)
 	go h.trust.follow(ctx, h.machines.SetTrustNumber)
+}
+
+// unanswered has nobody here hear how a transfer ended, while h.transfers says so.
+func (h *host) unanswered(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+	if m, ok := req.(*machinev1alpha1.MigrateRequest); ok && h.transfers.Load() == wire.TransfersUnanswered {
+		h.migrations.HoldAck(m.GetAttemptId())
+	}
+	return next(ctx, req)
+}
+
+// end ends the machine id as the death of its VM's process does. A transfer of its guest
+// that is under way is over then, and the guest did not leave, unless that is unanswered.
+// eri/fake ends one only as if it was cancelled.
+func (h *host) end(id string) {
+	h.machines.SetTerminated(id, true)
+	m, err := h.machines.GetMachine(context.Background(), &machinev1alpha1.GetMachineRequest{Id: id})
+	if a := m.GetMachine().GetMigration(); err == nil && a.GetPhase() == machinev1alpha1.MigrationPhase_MIGRATION_PHASE_RUNNING && h.transfers.Load() == wire.TransfersGoOn {
+		_, _ = h.machines.CancelMigration(context.Background(), &machinev1alpha1.CancelMigrationRequest{Ref: m.GetMachine().GetRef(), AttemptId: a.GetAttemptId(), TargetEndpoint: a.GetTargetEndpoint()})
+	}
 }
 
 // letsGoLate has an Unstage wait for h.late first.

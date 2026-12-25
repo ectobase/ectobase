@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -287,13 +288,7 @@ func (w *world) sourceReboots(ctx context.Context, to *cell, told bool) error {
 	} else if err != nil {
 		return err
 	}
-	if to == c {
-		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, from, false) })
-		err = w.setDrain(ctx, c, from, true)
-	} else if err = w.allow(ctx, m, to); err == nil {
-		err = w.migrate(ctx, m, computev1alpha1.MigrationModeLive)
-	}
-	if err != nil {
+	if err := w.leaves(ctx, m, from, to); err != nil {
 		return err
 	}
 	look := w.lookBetween(c, to)
@@ -324,8 +319,118 @@ func (w *world) sourceReboots(ctx context.Context, to *cell, told bool) error {
 		}
 	}
 
-	var now *runtimev1alpha1.MachineInstance
-	if err := w.await(ctx, "the VM, whose host "+from.Name()+" rebooted, runs again, and no move of it is under way", func() error {
+	now, err := w.runsAfresh(ctx, m, from, to, old)
+	if err != nil {
+		return fmt.Errorf("its host %s rebooted:\n%w", from.Name(), err)
+	}
+	note(ctx, "%s: the VM ran again as %s %.0f s after the reboot", m.Name, now.Name, time.Since(begun).Seconds())
+	if err := w.blockedFirst(ctx, grants, m, 1, to == c, 1); err != nil {
+		return err
+	}
+	return w.endsMove(ctx, m, from, to, now.Name, old, target)
+}
+
+var sourceEnds = scenario("source-ends",
+	"A VM's process dies in the middle of its live move, on a host that works: once while its guest is being sent, and once when the guest has arrived and the host never learns that, so that nobody can say where it is. Once a drain moves the VM inside its cell, and once an operator moves it to another cell. Nobody waits for the lost word: the VM starts afresh from its disk by itself, only after the host let go of it. Nobody says that the move succeeded, nothing is fenced, and nothing stays where the guest was to go.",
+	func(ctx context.Context, w *world) error {
+		writers := w.watchWriters(ctx)
+		for _, to := range w.cells[:2] {
+			for _, how := range []sim.Transfers{sim.TransfersGoOn, sim.TransfersUnanswered} {
+				if err := w.sourceEnds(ctx, to, how); err != nil {
+					return fmt.Errorf("the VM was on its way to a host of %s, and its transfer went %q:\n%w", to.Name(), how, err)
+				}
+			}
+		}
+		return writers()
+	}, TwoCells, TwoHosts, LiveNetwork)
+
+// sourceEnds begins to move a new Machine live from the first cell to the cell to, by a
+// drain if that is the same one, and ends its VM while the transfer, which goes as how says,
+// is under way for its host.
+func (w *world) sourceEnds(ctx context.Context, to *cell, how sim.Transfers) error {
+	c := w.cells[0]
+	m := w.machine(fmt.Sprintf("%s-%s", how, to.Name()), w.cells[:1])
+	grants, err := w.grants(ctx, c)
+	if err != nil {
+		return err
+	}
+	if err := w.create(ctx, m); err != nil {
+		return err
+	}
+	if err := w.liveNetwork(ctx); err != nil {
+		return err
+	}
+	_, from, err := w.cellOf(ctx, m)
+	if err != nil {
+		return err
+	}
+	old, target := w.run(m, 1), w.run(m, 2)
+	if to != c {
+		target = copyName(m.Name, w.afterRange(m, true)+1)
+	}
+	if err := from.Transfers(ctx, how); errors.Is(err, sim.ErrExternal) {
+		leaveOut(ctx, "not checked: the end of a VM in the middle of its live move, as the machine runtime is not simulated")
+		return nil
+	} else if err != nil {
+		return err
+	}
+	w.atTheEnd(func(ctx context.Context) error { return from.Transfers(ctx, sim.TransfersEnd) })
+	if err := w.leaves(ctx, m, from, to); err != nil {
+		return err
+	}
+	if err := w.await(ctx, "the host "+from.Name()+" says that it sends the guest of "+old, func() error {
+		x := &runtimev1alpha1.MachineInstance{}
+		if err := c.api.Get(ctx, w.key(old), x); err != nil {
+			return err
+		}
+		if x.Status.Migration == nil || x.Status.Migration.Phase != runtimev1alpha1.InstanceMigrationRunning {
+			return fmt.Errorf("%s, and its migration is %+v", line(x), x.Status.Migration)
+		}
+		return nil
+	}, w.lookBetween(c, to)...); err != nil {
+		return err
+	}
+	if err := from.EndMachine(ctx, m.UID); err != nil {
+		return err
+	}
+	begun := time.Now()
+
+	now, err := w.runsAfresh(ctx, m, from, to, old)
+	if err != nil {
+		return fmt.Errorf("it ended on %s:\n%w", from.Name(), err)
+	}
+	note(ctx, "%s: the VM ran again as %s %.0f s after it ended", m.Name, now.Name, time.Since(begun).Seconds())
+	if c := meta.FindStatusCondition(m.Status.Conditions, computev1alpha1.ConditionMigration); c != nil && c.Reason == computev1alpha1.ReasonSucceeded {
+		return w.unexpected("nobody says that the live move succeeded, as the guest's memory is lost", errors.New(c.Message), 0, w.inCentral("get machine "+m.Name+" -o yaml"))
+	}
+	if _, err := w.wentFirst(ctx, grants, m, 1, to == c, "a word of its host that settles it", func(said *corev1alpha1.ReleaseStatement) bool {
+		return said.GetSettled() || said.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
+	}); err != nil {
+		return err
+	}
+	if err := from.Transfers(ctx, sim.TransfersEnd); err != nil {
+		return err
+	}
+	return w.endsMove(ctx, m, from, to, now.Name, old, target)
+}
+
+// leaves begins to move m live from the host from of the first cell to the cell to, by a
+// drain if that is the same one, or else as an operator does.
+func (w *world) leaves(ctx context.Context, m *computev1alpha1.Machine, from *sim.Host, to *cell) error {
+	if c := w.cells[0]; to == c {
+		w.atTheEnd(func(ctx context.Context) error { return w.setDrain(ctx, c, from, false) })
+		return w.setDrain(ctx, c, from, true)
+	}
+	if err := w.allow(ctx, m, to); err != nil {
+		return err
+	}
+	return w.migrate(ctx, m, computev1alpha1.MigrationModeLive)
+}
+
+// runsAfresh waits until m, whose execution old ended while it was to leave the host from
+// for the cell to, runs again as another one, and no move of it is under way.
+func (w *world) runsAfresh(ctx context.Context, m *computev1alpha1.Machine, from *sim.Host, to *cell, old string) (now *runtimev1alpha1.MachineInstance, err error) {
+	err = w.await(ctx, "the VM of "+m.Name+" runs again, and no move of it is under way", func() error {
 		if err := w.central.Get(ctx, w.key(m.Name), m); err != nil {
 			return err
 		}
@@ -340,19 +445,20 @@ func (w *world) sourceReboots(ctx context.Context, to *cell, told bool) error {
 		if now, err = w.execution(ctx, in, m); err != nil {
 			return err
 		}
-		if now.Name == old || !running(now) || !now.DeletionTimestamp.IsZero() || now.Spec.HostRef == nil || to == c && now.Spec.HostRef.Name == from.Name() {
+		if now.Name == old || !running(now) || !now.DeletionTimestamp.IsZero() || now.Spec.HostRef == nil || to == w.cells[0] && now.Spec.HostRef.Name == from.Name() {
 			return fmt.Errorf("%w; in %s: %s", said, in.Name(), line(now))
 		}
 		return nil
-	}, look...); err != nil {
-		return err
-	}
-	note(ctx, "%s: the VM ran again as %s %.0f s after the reboot", m.Name, now.Name, time.Since(begun).Seconds())
-	if err := w.blockedFirst(ctx, grants, m, 1, to == c, 1); err != nil {
-		return err
-	}
-	for _, name := range []string{old, target} {
-		if name != now.Name {
+	}, w.lookBetween(w.cells[0], to)...)
+	return now, err
+}
+
+// endsMove checks that nothing is left of the executions of m, but of the one that runs,
+// and removes m. The host from is in service again.
+func (w *world) endsMove(ctx context.Context, m *computev1alpha1.Machine, from *sim.Host, to *cell, runs string, executions ...string) error {
+	c := w.cells[0]
+	for _, name := range executions {
+		if name != runs {
 			if err := w.nothingOf(ctx, name, c, to); err != nil {
 				return err
 			}
@@ -446,35 +552,11 @@ func (g *grants) see(event watch.EventType, o client.Object) {
 // begins one if the cell does not know of the reboot yet. blocks is how many boots have had
 // the disk and are over. Nobody made a Fence.
 func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, n int64, goesOn bool, blocks int) error {
-	epoch, look := w.nth(m, n), w.in(g.cell, "get volumeattachments,machineinstances -o yaml")
-	grant := copyName(m.Name, epoch) + "." + volumeName
-	var volume string
-	var gone, next, active int64
-	if err := w.await(ctx, fmt.Sprintf("the VolumeAttachment %s went with the word of its host that the generation is over, unsettled", grant), func() error {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		volume, gone, next, active = g.volume[grant], g.gone[grant], 0, 0
-		for e, at := range g.active[m.Name] {
-			if e > epoch && (active == 0 || at < active) {
-				next, active = e, at
-			}
-		}
-		said := g.said[grant]
-		if gone == 0 || active == 0 && goesOn || said.GetOutcome() != corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE ||
-			said.GetUnsureReason() != corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER || said.GetSettled() {
-			return fmt.Errorf("it went at resource version %d, the next epoch was active at %d (0 is not at all), and the host said %v", gone, active, said)
-		}
-		return nil
-	}, look); err != nil {
+	volume, err := w.wentFirst(ctx, g, m, n, goesOn, "the word of its host that the generation is over, unsettled", func(said *corev1alpha1.ReleaseStatement) bool {
+		return said.GetOutcome() == corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_UNSURE && said.GetUnsureReason() == corev1alpha1.UnsureReason_UNSURE_REASON_GENERATION_OVER && !said.GetSettled()
+	})
+	if err != nil {
 		return err
-	}
-	if goesOn && gone > active {
-		return w.unexpected(fmt.Sprintf("the VolumeAttachment %s is gone before the MachineInstance %s is active: otherwise two copies of the Machine could write to its volume", grant, copyName(m.Name, next)),
-			fmt.Errorf("the instance was active at resource version %d, and the grant went at %d", active, gone), 0,
-			look, "the lifecycle controller of "+g.cell.Name())
-	}
-	if err := w.notCutOff(ctx, g.cell, m); err != nil {
-		return fmt.Errorf("the reboot of a host needs no Fence:\n%w", err)
 	}
 	if w.fixture.Volume != nil {
 		leaveOut(ctx, "not checked: that the storage blocks what the boot before had, as only the simulated one says it by volume")
@@ -496,4 +578,40 @@ func (w *world) blockedFirst(ctx context.Context, g *grants, m *computev1alpha1.
 		return w.unexpected(fmt.Sprintf("the storage blocks the %d clients that boots before had of the volume %s", blocks, volume), fmt.Errorf("it blocks %q", kept), 0)
 	}
 	return nil
+}
+
+// wentFirst checks that the volume grant of the n-th run of m went, and that is holds for the
+// last that its host said of it; word says so in the report. If m goesOn in the same cell, no
+// later epoch was active before that.
+// Nobody made a Fence. It returns the grant's volume at its provider.
+func (w *world) wentFirst(ctx context.Context, g *grants, m *computev1alpha1.Machine, n int64, goesOn bool, word string, is func(*corev1alpha1.ReleaseStatement) bool) (volume string, err error) {
+	epoch, look := w.nth(m, n), w.in(g.cell, "get volumeattachments,machineinstances -o yaml")
+	grant := copyName(m.Name, epoch) + "." + volumeName
+	var gone, next, active int64
+	if err := w.await(ctx, fmt.Sprintf("the VolumeAttachment %s went with %s", grant, word), func() error {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		volume, gone, next, active = g.volume[grant], g.gone[grant], 0, 0
+		for e, at := range g.active[m.Name] {
+			if e > epoch && (active == 0 || at < active) {
+				next, active = e, at
+			}
+		}
+		said := g.said[grant]
+		if gone == 0 || active == 0 && goesOn || !is(said) {
+			return fmt.Errorf("it went at resource version %d, the next epoch was active at %d (0 is not at all), and the host said %v", gone, active, said)
+		}
+		return nil
+	}, look); err != nil {
+		return "", err
+	}
+	if goesOn && gone > active {
+		return "", w.unexpected(fmt.Sprintf("the VolumeAttachment %s is gone before the MachineInstance %s is active: otherwise two copies of the Machine could write to its volume", grant, copyName(m.Name, next)),
+			fmt.Errorf("the instance was active at resource version %d, and the grant went at %d", active, gone), 0,
+			look, "the lifecycle controller of "+g.cell.Name())
+	}
+	if err := w.notCutOff(ctx, g.cell, m); err != nil {
+		return "", fmt.Errorf("a host that lives, or rebooted, needs no Fence:\n%w", err)
+	}
+	return volume, nil
 }

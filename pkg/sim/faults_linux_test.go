@@ -70,6 +70,7 @@ func TestFaults(t *testing.T) {
 		refused(env.Provider("missing").Stop(ctx), `no provider "missing"`)
 		refused(host.LoseAnswers(ctx, "GetMachine", 1), "only those of CreateMachine")
 		refused(host.LoseAnswers(ctx, "CreateMachine", -1), "-1 answers")
+		refused(host.Transfers(ctx, "backwards"), `cannot go "backwards"`)
 		refused(host.CrashAt(ctx, "later"), `no crash point "later"`)
 	})
 
