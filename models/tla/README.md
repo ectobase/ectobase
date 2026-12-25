@@ -147,12 +147,15 @@ TLC 2.18, 16 workers. "Distinct" is the number of distinct states.
 | `ReleaseRecordReach` | quick | reachability: a rebind, the end of a range and a promotion in one run, and the last epoch writes without an exclusion | fails (as it must) | 1,022,342 | 4 s |
 | `TicketRuleOne` | quick | one attachment, one OSD, two processes of the provider: every fault at any step | pass | 94,314 | 5 s (2 workers) |
 | `TicketRuleShared` | quick | two attachments that state one address, one process | pass | 4,135,804 | 1 min 19 s (2 workers) |
-| `TicketRuleLive` | quick | two OSDs: once the client has let go and every OSD answers, the entry goes; liveness | pass | 2,751,250 | 9 min 20 s (2 workers, a busy machine) |
-| `TicketRuleRestart` | quick | one OSD, and the numbers of the secrets begin anew once; safety and liveness | pass | 1,926,062 | 7 min 10 s (2 workers, a busy machine) |
+| `TicketRuleLive` | quick | two OSDs: once the client has let go and every OSD answers, the entry goes; liveness | pass | 2,751,250 | 5 min 09 s (4 workers, a busy machine) |
+| `TicketRuleRestart` | quick | one OSD, and the numbers of the secrets begin anew once; safety and liveness | pass | 1,926,062 | 4 min 25 s (4 workers, a busy machine) |
 | `TicketRuleReach` | quick | the rule does end an entry | fails `NeverGoes` as expected | 2,227,134 (to the violation) | 42 s (2 workers) |
 | `TicketRuleReachBeside` | quick | also while another attachment with the same address has a connection | fails `NeverGoesBeside` as expected | 2,284,992 (to the violation) | 43 s (2 workers) |
 | `TicketRuleReachIdle` | quick | also while a client of the kept user has logged in anew and is connected, without the right to write | fails `NeverIdle` as expected | 2,404,257 (to the violation) | 1 min 00 s (2 workers) |
-| `TicketRule` | full | one attachment, two OSDs, two processes | pass | 19,742,738 | 10 min 00 s (2 workers, a busy machine) |
+| `TicketRuleCalls` | quick | one attachment, one OSD, one process; a Fence and the calls that give a user rights, step by step, two at once: each may freeze, lose the volume's lock or die | pass | 7,726,102 | 1 min 25 s (4 workers) |
+| `TicketRuleReachCalls` | quick | the rule does end an entry there too | fails `NeverGoes` as expected | 3,113,068 (to the violation) | 23 s (4 workers) |
+| `TicketRuleReachRefused` | quick | a call finds the obligation, and gives the kept user nothing | fails `NeverRefused` as expected | 21,066 (to the violation) | 2 s (4 workers) |
+| `TicketRule` | full | one attachment, two OSDs, two processes | pass | 19,742,738 | 4 min 14 s (4 workers) |
 | `ByBinding` | quick | two bindings of one volume, two hosts that restart once each: every call from anybody, late or again, for an earlier boot too; the plugin's record may go with a restart; two volumes' attachments may have one address; safety | pass | 709,247 | 8 s (4 workers) |
 | `ByBindingEpochs` | full | the same with three bindings, each of an epoch of its own | pass | 50,421,170 | 10 min (4 workers) |
 | `ByBindingAgain` | full | the same with three bindings of two epochs, one of them bound again | pass | 11,786,337 | 1 min 27 s (4 workers) |
@@ -314,9 +317,15 @@ name the property; the table names the one the configuration checks.
 | `downLeftOut`: an OSD that is marked down is not asked | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
 | `silenceIsConsent`: one that does not answer counts as done | T1 | `TicketRuleOneHarm` | `NoLateWrite` fails |
 | `oneForAll`: what is shown for one obligation ends all of the entry | T1 | `TicketRuleSharedHarm` | `NoLateWrite` fails |
+| `removedAgain`: an answered removal takes effect once more, after another attachment with the same address was fenced | R8 | `TicketRuleSharedHarm` | `NoLateWrite` fails (what rests on the address: see the limits) |
 | `userLast`: the obligation goes before the user that the Fence kept | T5 | `TicketRuleOne` | `NoUserLeft` fails |
+| `givenAgain`: a user that an obligation names gets rights again | T6 | `TicketRuleCallsHarm` | `NoLateWrite` fails |
+| `askedFirst`: the call looks for an obligation before it writes "raise" | T6 | `TicketRuleCallsHarm` | `NoLateWrite` holds (not in `make models-mutations`): the write of "raise" is refused to a call that lost the lock |
+| `askedFirstNoLock`: the same, and that write is not refused either | T6 | `TicketRuleCallsHarm` | `NoLateWrite` fails |
+| `raiseNotSeen`: the Fence keeps the user although a call may still give it rights | T6 | `TicketRuleCallsHarm` | `NoLateWrite` fails |
+| `lockNotSeen`: the Fence ends the user without a look at whether it still has the lock | T6 | `TicketRuleCallsHarm` | `NoLateWrite` fails |
 | `purgedAsked`: an OSD that was purged is still waited for | - | `TicketRuleLive` | `Goes` fails |
-| `nKept`: N stays although the numbers began anew | - | `TicketRuleRestart` | `NotOfBefore` fails |
+| `nKept`: N stays although the numbers began anew | - | `TicketRuleRestart` | `NotOfBefore` fails. `Goes` holds, as it counts only an N that the model's secrets can still leave behind |
 | `beforeReadBack`: a binding is over once its entry is on record | R8 | `ByBinding` | `OneWriter` fails |
 | `staleRevision`: an older revision replaces a newer one | contracts 13.12 | `ByBinding` | `OneWriter` fails |
 | `perAttachment`: a rebind does not end the binding before | R8 | `ByBinding` | `OneWriter` fails |
@@ -865,6 +874,16 @@ first and the process died, the user would stay for good (`userLast`). A kept us
 gets tickets of now, without the right to write. A connection of it at the time of the question keeps the entry, as the
 name is the same. One that it opens later does no harm (`TicketRuleReachIdle`).
 
+**T6. A user that an obligation names never gets rights again.** N is right only as long as that holds. Trace
+(`givenAgain`): a Fence dies once it ended the user, and N is noted; the host is authorized again, and the user has its
+rights back, with tickets above N; the Fence comes again and ends them; the entry goes too soon by that N. The volume's lock
+alone does not keep the two apart, as a call may lose it and go on. Two writes carry it, both refused to a call that
+lost the lock. The giver writes "raise" on the volume's record only while it has the lock, and then looks for an obligation. The
+Fence writes the obligation, sees that it still has the lock, and only then ends the user: it deletes the user if it read
+"raise", as a late command finds none then. Leave out one of `givenAgain`, `lockNotSeen` and `raiseNotSeen`, and rights
+come after N. The order in the giver is a second safeguard, and not the reason: a giver that looked first is found out as it
+writes "raise" (`askedFirst` holds). Only if that write is not refused either does the order count (`askedFirstNoLock`).
+
 ### Lost serialized on the Lease (`HostLost.tla`)
 
 One host name: its Host object (incarnations 1 and 2), its host Lease
@@ -1330,6 +1349,10 @@ corrected wording.
 
 - An entry is added, read back and removed in one step each, and what a Fence waits for is
   one value. `entries.go` has the locks for that; `WriterHandoff` has late commands.
+- That an answered removal takes effect only once is an assumption, and Ceph does not promise it: a client that
+  changes its monitor sends a command again. It does harm only if another attachment has the same address
+  and is fenced between the two (`removedAgain`). Addresses are drawn at random: two are the same once in 2^64
+  draws, and once in 2^28 with the IPv4 range. The audit finds an entry that is missing.
 - A monitor that lags gives old tickets at a login, also to a user that is over. So a client has every
   ticket here that there ever was for its user, up to the user's end. All else that a
   monitor answers is as of now: that is its lease, which is assumed to hold. `auth dump-keys` is
@@ -1339,7 +1362,8 @@ corrected wording.
 - An OSD that is marked down applies no write, as its peers refuse it. A pool with one copy has no peers.
 - A request that waits in an OSD goes with its connection (`osd_discard_disconnected_ops`, Ceph's
   default). With that switched off, the rule is not shown.
-- Nobody gives a fenced attachment rights again. What a purged OSD still does reaches nobody.
+- Rights are given to a user that had them before only in the configurations with `Calls`. There a
+  user that is gone stays gone: the next one has another name and another address, and its own obligation. What a purged OSD still does reaches nobody.
 - The model ends with its last secret. The real ones go on, so `Goes` counts from an N that
   the model can leave behind.
 
@@ -1655,11 +1679,13 @@ computelet; `ColdStart` central's recovery.
 | Model action | Ceph's provider |
 |---|---|
 | `Owe`, `Add`, `Seen`, `Answer`, `EndUser` | the Fence as it is (`entries.go`, `cut`). "kept" is a user with only `ExcludedCaps` |
+| `Take`, `FOwe` to `FSave` | the Fence in its steps: `withLock`, `block`, `locked.held`, `revokeUsers`, and the record's save |
+| `GMark` to `GUnmark` | `reissue` of a repeated AuthorizeHost, and `Promote`: `RaisePending`, `checkNotEnded`, `setCaps`, and the undo of a grant that is refused after all |
 | `Idler` | a host of the kept user that logs in to hear that it is excluded |
 | `ReadN`, `WriteN` | one `auth dump-keys`: the user is gone or has only `ExcludedCaps`, and the highest secret of the OSDs' tickets; onto the obligation (`noteSecrets`) |
 | `Begin` | another `auth dump-keys`: every secret is N + 2 or above; if all are below N, `ReadN` again |
 | `NewKey`, `Login` | a new user for each pass, its key in memory only, and a new connection to the cluster with it. To a monitor of before, an unknown user is what an unknown key is |
-| `Look` | over that connection, `messenger dump client` to every OSD of the map: no connection of the user, in any of its lists. No answer, or a refusal, ends the pass |
+| `Look` | over that connection, `messenger dump` of both messengers that take a client to every OSD of the map: no connection of the user, in any of its lists. No answer, or a refusal, ends the pass |
 | `EndKept` | `auth rm` of the attachment's users |
 | `Release` | the release of the obligation, and the end of the entry with the last one (`releaseProven`) |
 | `Drop` | the process dies, or gives the pass up |
