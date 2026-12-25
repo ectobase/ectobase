@@ -91,7 +91,7 @@ On the command line this is `up --external network/bridge.ectobase.dev,service-a
 Your provider reaches central, and no cell: the simulator gives it neither a kubeconfig nor a certificate for one. So a delegated Machine (a MachineClass with `spec.recovery.delegated: true`) does not start with an interface of your network. What it says depends on your backend:
 
 - Without the capability `eri.ectobase.dev/delegation`, the Machine shows `DelegationReady=False` with the reason `ProviderDoesNotSupportDelegation`, and names the interface and the plugin.
-- With it, central delegates the Machine, and the grant in the cell waits for a provider that never comes. The Machine stays `Pending` with `HostScheduled=False/NoProvider`, and the message names the interface and the cell. Leave the capability out here.
+- With it, central delegates the Machine, and finds no cell for it, as your provider serves none. The Machine stays `Pending` with `HostScheduled=False/Unschedulable`, and the message names a cell and the plugin. Leave the capability out here.
 
 `ectobase-sim run` has no such flag, because the scenarios must know how a Machine uses your network. Run them from Go, with `simtest.Run` and a `scenarios.Fixture`: its `Network` makes your network in the scenario's namespace and returns the attachment of an interface. In a program, use `scenarios.Run`.
 
@@ -105,11 +105,11 @@ $ ectobase-sim ctl --dir /tmp/ectobase-sim-1 cell cut cell-2
 $ ectobase-sim ctl --help
 ```
 
-A program does the same with the methods of [`pkg/sim`](../pkg/sim/faults.go): `Host.Kill`, `Cell.Disconnect`, `Central.Stop`, `Provider.Stop` and their counterparts. Eight exist only there. `Env.AddCell` starts one more cell while the others run. Three are about the CAs of [live migration](deployment.md#live-migration-and-paused-receive): `Host.KeepsCAs` has a host keep those it has, whatever its cell gets, and `Cell.AddCA` and `Cell.UseNewCA` change the CA of a cell. Two need a certain moment: `Host.LoseAnswers` has the machine runtime do what it is asked for and lose the answer, and `Host.CrashAt` ends the computelet between a call to a provider and the record of its result. `Host.EndMachine` ends a running machine as the death of its VM's process does. `Provider.HalfPromotes` has a storage give the target of a live move the right to write, and stop before that is on record. `sim.Attach` gives a program an environment that another process started.
+A program does the same with the methods of [`pkg/sim`](../pkg/sim/faults.go): `Host.Kill`, `Cell.Disconnect`, `Central.Stop`, `Provider.Stop` and their counterparts. Some exist only there. `Env.AddCell` starts one more cell while the others run. Three are about the CAs of [live migration](deployment.md#live-migration-and-paused-receive): `Host.KeepsCAs` has a host keep those it has, whatever its cell gets, and `Cell.AddCA` and `Cell.UseNewCA` change the CA of a cell. Two need a certain moment: `Host.LoseAnswers` has the machine runtime do what it is asked for and lose the answer, and `Host.CrashAt` ends the computelet between a call to a provider and the record of its result. `Host.EndMachine` ends a running machine as the death of its VM's process does. `Provider.HalfPromotes` has a storage give the target of a live move the right to write, and stop before that is on record. `sim.Attach` gives a program an environment that another process started.
 
 A fault in a part that is not simulated, such as a provider of yours, returns `sim.ErrExternal`.
 
-A host or a cell that was declared lost does not return by itself. An operator returns it; [operations.md](operations.md) says how. `host start` and `cell join` do not do that.
+A host that was declared lost returns by itself after `host start`. A cell does not after `cell join`: an operator readmits it, and [operations.md](operations.md#the-cell-is-healthy-again-readmit-it) says how.
 
 When central or a cell's connection comes back, it can take up to two minutes until all controllers go on, above all after a second interruption within two minutes. Kubernetes clients wait longer after each failed attempt, up to a minute, and may have to do that twice. The brokers do not: they are back within about 10 seconds. Allow for it in a test.
 

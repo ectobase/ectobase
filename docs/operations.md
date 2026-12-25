@@ -154,16 +154,19 @@ copy could otherwise run again beside its recovery.
 
 1. Make sure nothing of the cell executes any more: power its hosts off,
    or cut them off from storage and the network. The confirmation is your
-   claim; nothing checks it (evpn does not fence the data plane).
+   claim; nothing checks it.
 2. Confirm the exclusion of this loss:
 
    ```sh
    kubectl annotate computecell C compute.ectobase.dev/exclusion-confirmed=<ID>
    ```
 
-3. The lifecycle controller fences each Machine placed on the cell
-   (`CellLost`, at its host's storage addresses) and starts it in another
-   cell.
+3. Central fences each Machine placed on the cell (`CellLost`), and starts it in another
+   cell that takes it. Nobody in the lost cell is asked. Each storage and network provider
+   cuts off the old runs of these Machines. The Fence also names storage addresses, for a
+   storage that cuts off whole hosts: those of the Machine's host, and for a delegated
+   Machine those of all the cell's hosts, as it may run on any of them. A Machine that no
+   other cell takes starts in this one again after the readmission.
 
    One Fence names at most 16384 addresses, enough for 1000 hosts with 16 each. If the
    cell states more, there is no Fence, and the `Recovery` condition of its delegated
@@ -200,16 +203,13 @@ copy could otherwise run again beside its recovery.
    in progress: recover or delete them first. Readmission never brings an
    obsolete copy back: a recovered epoch's copy is gone before the cell
    regains its authority.
-6. The `CellLost` Fence may leave the cell's hosts blocklisted at the
-   storage backend after the readmission. Before running new work on
-   them, release them there once you have checked that nothing of the old
-   epochs runs. Use the storage provider's own release procedure; never
-   edit the backend by hand. For Ceph, list the fence obligations with
-   `ectobase-ceph-volumeprovider fence list` and release each one with
-   `fence release` and the evidence it asks for (see the Ceph provider's
-   operations guide). Removing an address from the OSD blocklist directly
-   makes the provider re-add it, open an integrity incident and refuse new
-   storage access.
+6. With Ceph and evpn the hosts can take new work at once. What cut off the old runs stays
+   on Ceph's blocklist for a while, and blocks no host and no new disk. The provider removes
+   it by itself once no old client can write any more, after about 3 to 4 hours (from
+   Ceph 20.2.4). If it cannot, `ectobase_ceph_fence_removal_held` is above 0, and the Ceph
+   provider's operations guide says why, and how to end one by hand with
+   `fence release`. Never edit the blocklist itself: the provider puts the entry back, opens
+   an integrity incident and refuses new storage access.
 
 ### Shutting out a cell that somebody has taken over
 

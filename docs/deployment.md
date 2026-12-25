@@ -1873,9 +1873,9 @@ need no change.
 
 ### Turning on delegation
 
-**Delegation is off by default, and the security review that is to come before it
-is turned on has not been done yet.** Until then use it in tests only. This section
-lists all it takes; the details are behind the links.
+**Delegation is off by default.** The security review that was to come before it is
+turned on was done on 2026-12-25, and its findings are fixed. This section lists all it
+takes; the details are behind the links.
 
 With delegation a cell recovers and drains its Machines by itself, also while
 central is away. Central gives the cell a range of epochs for each such Machine
