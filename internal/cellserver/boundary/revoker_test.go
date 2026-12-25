@@ -165,6 +165,11 @@ func TestCredentialRevocations(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(revs, []fence.Revocation{{Subject: "a", Revision: 30}}) || !b.Revoked("sha256-aa") {
 		t.Fatalf("created: %v %v, revoked %v", revs, err, b.Revoked("sha256-aa"))
 	}
+	provider := &runtimeapi.RevokedHostCredential{ObjectMeta: metav1.ObjectMeta{Name: "sha256-cc", ResourceVersion: "31"},
+		Spec: runtimeapi.RevokedHostCredentialSpec{Provider: "volumepool/ssd"}}
+	if revs, err := r.apply(watch.Event{Type: watch.Added, Object: provider}); err != nil || revs != nil || !b.Revoked("sha256-cc") {
+		t.Errorf("a provider's: %v %v, revoked %v; want no host revoked", revs, err, b.Revoked("sha256-cc"))
+	}
 	if b.Revoked("sha256-bb") {
 		t.Error("another fingerprint is retired")
 	}

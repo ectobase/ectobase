@@ -14,8 +14,8 @@ const RevokedHostCredentialPrefix = "sha256-"
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// RevokedHostCredential retires one hypervisor certificate (cell allocation
-// and fencing design §4.20, T3). Cell-only.
+// RevokedHostCredential retires one certificate of a hypervisor or of a
+// provider (cell allocation and fencing design §4.20, T3). Cell-only.
 type RevokedHostCredential struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -25,8 +25,10 @@ type RevokedHostCredential struct {
 
 // RevokedHostCredentialSpec is immutable.
 type RevokedHostCredentialSpec struct {
-	// Host is the host name the certificate authenticates.
+	// Host is the host the certificate authenticates, Provider the provider,
+	// by its name on a Fence: exactly one is set.
 	Host      string
+	Provider  string
 	RevokedAt metav1.Time
 	Reason    string
 	// NotAfter is the certificate's expiry.

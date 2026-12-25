@@ -37,11 +37,13 @@ import (
 // anonymous on /livez, /readyz and /healthz and unauthenticated elsewhere. A
 // rejected certificate counts as none (so on a health path it is anonymous).
 // Its fingerprint is in the extra attribute policy.ExtraCredentialFingerprint;
-// a hypervisor certificate whose fingerprint revoked says is retired (the
-// replica's table of RevokedHostCredentials, cell allocation and fencing
-// design §4.20) is refused at once. That is the fast path: every request
-// is checked again at its own freshness (the boundary, admission). A nil
-// revoked retires none.
+// a hypervisor's or provider's certificate whose fingerprint revoked says is
+// retired (the replica's table of RevokedHostCredentials, cell allocation and
+// fencing design §4.20) is refused. For a hypervisor that is the fast path:
+// each of its requests is checked again at its own freshness (the boundary,
+// admission). For a provider it is the only check, so a replica admits it until
+// its table has the entry (/readyz/fence says when), and a watch that is open by
+// then goes on until its connection ends. A nil revoked retires none.
 //
 // providerCA is the CA of the providers of every cell. It vouches for
 // policy.GroupCellProviders only, and ca for everything else: neither can
@@ -56,7 +58,7 @@ func New(ca, providerCA dynamiccertificates.CAContentProvider, revoked func(fing
 	own := validated{Request: x509request.NewDynamic(ca.VerifyOptions, withIPSANs), revoked: revoked}
 	all := []authenticator.Request{group.NewAuthenticatedGroupAdder(own)}
 	if providerCA != nil {
-		providers := validated{Request: x509request.NewDynamic(providerCA.VerifyOptions, withIPSANs), provider: true, own: ca.VerifyOptions}
+		providers := validated{Request: x509request.NewDynamic(providerCA.VerifyOptions, withIPSANs), revoked: revoked, provider: true, own: ca.VerifyOptions}
 		all = append(all, group.NewAuthenticatedGroupAdder(providers))
 	}
 	return union.New(append(all, anonymous.NewAuthenticator(conds))...)
@@ -95,7 +97,7 @@ func (v validated) AuthenticateRequest(req *http.Request) (*authenticator.Respon
 			}
 		}
 	}
-	if _, hv := policy.Hypervisor(resp.User); hv && v.revoked != nil {
+	if _, hv := policy.Hypervisor(resp.User); (hv || v.provider) && v.revoked != nil {
 		for _, fp := range resp.User.GetExtra()[policy.ExtraCredentialFingerprint] {
 			if v.revoked(fp) {
 				return nil, false, fmt.Errorf("the certificate %s is retired", fp)

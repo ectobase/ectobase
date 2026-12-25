@@ -56,7 +56,7 @@ func (b *Boundary) StartRevoker(hc genericapiserver.PostStartHookContext) error 
 		Reset:         hosts.reset,
 		Apply:         hosts.apply,
 	}, fence.Source{
-		// The retired hypervisor credentials (design §4.20, T3).
+		// The retired credentials (design §4.20, T3).
 		GroupResource: runtimev1alpha1.SchemeGroupVersion.WithResource("revokedhostcredentials").GroupResource(),
 		New:           creds.NewFunc,
 		NewList:       creds.NewListFunc,
@@ -171,9 +171,9 @@ func (r *hostRevocations) apply(ev watch.Event) ([]fence.Revocation, error) {
 
 // credentialRevocations turns RevokedHostCredential events into
 // revocations and keeps the replica's table of retired fingerprints (cell
-// allocation and fencing design §4.20, T3): a creation revokes its host at
-// its revision, so every open watch of the host ends there and no resume
-// crosses it, and its fingerprint is refused from then on.
+// allocation and fencing design §4.20, T3): from a creation on, its fingerprint
+// is refused. That of a host also revokes the host at its revision, so every
+// open watch of the host ends there and no resume crosses it.
 type credentialRevocations struct {
 	b *Boundary
 }
@@ -209,6 +209,9 @@ func (r *credentialRevocations) apply(ev watch.Event) ([]fence.Revocation, error
 		return nil, nil
 	case watch.Added:
 		r.b.revoked[c.Name] = true
+		if c.Spec.Host == "" {
+			return nil, nil // a provider's
+		}
 		return []fence.Revocation{{Subject: c.Spec.Host, Revision: fence.ResourceVersion(c)}}, nil
 	}
 	r.b.revoked[c.Name] = true

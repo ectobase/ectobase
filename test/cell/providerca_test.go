@@ -6,9 +6,12 @@ package cell_test
 import (
 	"net/http"
 	"slices"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/internal/cellserver/policy"
 	"github.com/ectobase/ectobase/internal/testenv"
 
@@ -43,6 +46,17 @@ var _ = Describe("the providers' CA", func() {
 			Expect(answer(cell.ProviderConfig(enforcer))).To(Equal(http.StatusOK), "%s of the providers' CA", cn)
 			Expect(answer(cell.Config(cn, policy.GroupCellProviders))).To(Equal(http.StatusUnauthorized), "%s of the cell's CA", cn)
 			Expect(answer(cell.ConfigOf(testenv.NewCA("provider-ca"), cn, policy.GroupCellProviders))).To(Equal(http.StatusUnauthorized), "%s of a stranger's CA", cn)
+		}
+	})
+
+	It("has a certificate taken back: the cell refuses it, and the provider's next one works", func(ctx SpecContext) {
+		for _, enforcer := range []string{"evpn.example.com", "volumepool/ssd"} {
+			old, next := cell.ProviderConfig(enforcer), cell.ProviderConfig(enforcer)
+			Expect(answer(old)).To(Equal(http.StatusOK))
+			Expect(admin.Create(ctx, &runtimev1alpha1.RevokedHostCredential{ObjectMeta: metav1.ObjectMeta{Name: fingerprintOf(old)},
+				Spec: runtimev1alpha1.RevokedHostCredentialSpec{Provider: enforcer, RevokedAt: metav1.Now(), Reason: "test", NotAfter: metav1.NewTime(time.Now().Add(time.Hour))}})).To(Succeed())
+			Eventually(func() int { return answer(old) }).Should(Equal(http.StatusUnauthorized), enforcer)
+			Expect(answer(next)).To(Equal(http.StatusOK), enforcer)
 		}
 	})
 

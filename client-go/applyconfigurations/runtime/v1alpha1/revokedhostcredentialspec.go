@@ -14,8 +14,13 @@ import (
 //
 // RevokedHostCredentialSpec is immutable.
 type RevokedHostCredentialSpecApplyConfiguration struct {
-	// Host is the host name the certificate authenticates (its CN).
+	// Host is the host the certificate authenticates: its CN is
+	// system:hypervisor:<host>. Exactly one of host and provider is set.
 	Host *string `json:"host,omitempty"`
+	// Provider is the provider the certificate authenticates, by its name on a
+	// Fence (volumepool/<pool> or the network plugin's): its CN is
+	// system:provider:<provider>.
+	Provider *string `json:"provider,omitempty"`
 	// RevokedAt is when the credential was retired.
 	RevokedAt *v1.Time `json:"revokedAt,omitempty"`
 	// Reason says why, for the operator.
@@ -36,6 +41,14 @@ func RevokedHostCredentialSpec() *RevokedHostCredentialSpecApplyConfiguration {
 // If called multiple times, the Host field is set to the value of the last call.
 func (b *RevokedHostCredentialSpecApplyConfiguration) WithHost(value string) *RevokedHostCredentialSpecApplyConfiguration {
 	b.Host = &value
+	return b
+}
+
+// WithProvider sets the Provider field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Provider field is set to the value of the last call.
+func (b *RevokedHostCredentialSpecApplyConfiguration) WithProvider(value string) *RevokedHostCredentialSpecApplyConfiguration {
+	b.Provider = &value
 	return b
 }
 

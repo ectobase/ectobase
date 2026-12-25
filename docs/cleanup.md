@@ -58,7 +58,7 @@ announced shows nowhere in core. What a restore leaves is in
 | **The machine runtime's report on a host** (HostProviderStatus), made by its computelet | **stays until a cell admin deletes it.** Each new registration of a host makes another | – | the same |
 | **Mark that a host was lost**, on its Lease, set by the cell | by the cell, once the host has returned. The mark of a deleted Host has no effect | – | – |
 | **Reports of volume and network providers**, copied by the broker | by the broker, once central's are gone | without central they stay, and say that they are out of date | – |
-| **Retired host certificate** (RevokedHostCredential), made by a cell admin | **stays until a cell admin deletes it.** The cell refuses that until the certificate has expired | – | [Retiring a host's credential](deployment.md#host-incarnations-and-retiring-a-hosts-credential) |
+| **Retired certificate of a host or a provider** (RevokedHostCredential), made by a cell admin | **stays until a cell admin deletes it.** The cell refuses that until the certificate has expired | – | [Retiring a host's credential](deployment.md#host-incarnations-and-retiring-a-hosts-credential), [a provider's](deployment.md#taking-back-a-providers-certificate) |
 
 A cell has no garbage collector: a deletion there removes the object alone, and
 nothing that belongs to it.

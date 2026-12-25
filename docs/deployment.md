@@ -475,6 +475,7 @@ spec:
   subject: {organizations: ["ectobase:cell-providers"]}
   usages: [digital signature, client auth]
   privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  revisionHistoryLimit: 2   # keeps the one before, to take it back
   issuerRef: {kind: Issuer, name: ectobase-provider-ca}
 ```
 
@@ -488,6 +489,31 @@ these.
 
 Whoever may read the CA's Secret, or create a `Certificate` in `ectobase-providers`, can
 be any provider in every cell. Give that to operators only.
+
+### Taking back a provider's certificate
+
+If a provider's key was stolen, or the provider is gone for good. Its certificate is
+good in every cell, so each cell has to refuse it:
+
+1. Keep the certificate from the provider's Secret (`tls.crt`). With cert-manager keep also
+   each that the `CertificateRequest`s of its `Certificate` have in `status.certificate`
+   and that has not expired.
+2. See to it that no new one is of use to anybody else. A provider that goes on gets a new
+   key: `cmctl renew <certificate> -n ectobase-providers`, or a new Secret with a PKI of
+   your own. Bring it to the provider and wait ten minutes, until it uses the new one.
+   For a provider that is gone, delete the `Certificate` and then its Secret, or
+   cert-manager issues the next one.
+3. In each cell, as a cell admin, for each certificate that you kept:
+   `hack/cell-retire-credential.sh <old-cert.pem> "<reason>"`. It creates the
+   `RevokedHostCredential` and waits until every ready replica of the cell-apiserver
+   refuses the certificate.
+4. If the key was stolen, restart the cell-apiserver: `kubectl -n ectobase-system rollout
+   restart deployment ectobase-apiserver`. A watch that was open goes on otherwise,
+   for as long as its holder asked for, and shows the grants of that provider, those of
+   a pool with the volumes' credentials.
+
+A cell that you cannot reach admits the certificate until you have done step 3 there.
+If the CA's own key was stolen, change [the CA](#a-new-key-for-the-providers-ca).
 
 ### A new key for the providers' CA
 
@@ -1757,7 +1783,8 @@ network plugin's name, so every pool and every plugin has one certificate, for a
 cells. The directory holds `tls.crt` and `tls.key`. They are mounted, so replace the
 Secret to renew the certificate: the provider takes it up within a few minutes (the
 kubelet updates the mounted files, and an open connection reads them again every five
-minutes), without a restart. Keep the old certificate valid for that long.
+minutes), without a restart. Keep the old certificate valid for that long. A stolen
+one is [taken back](#taking-back-a-providers-certificate) in each cell.
 
 **The ranges** are `ComputeCell.spec.hostRanges`. An address outside them is never
 used for the cell: the host is not Ready for the provider there, volumes are not

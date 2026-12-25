@@ -7195,7 +7195,7 @@ func schema_ectobase_api_runtime_v1alpha1_RevokedHostCredential(ref common.Refer
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "RevokedHostCredential retires one hypervisor certificate (cell allocation and fencing design §4.20, T3), named \"sha256-\" and the lowercase hex SHA-256 of the certificate's DER encoding. Only a cell serves it, and only a cell admin writes it. Its creation ends every open watch of its host and refuses the certificate from then on; renewed certificates of the host have other fingerprints and are unaffected.",
+				Description: "RevokedHostCredential retires one certificate of a hypervisor or of a provider in this cell (cell allocation and fencing design §4.20, T3), named \"sha256-\" and the lowercase hex SHA-256 of the certificate's DER encoding. Only a cell serves it, and only a cell admin writes it. Its creation refuses the certificate from then on and ends every open watch of its host. A provider's open watches go on until their connection ends. Renewed certificates have other fingerprints and are unaffected.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -7290,8 +7290,14 @@ func schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref common.R
 				Properties: map[string]spec.Schema{
 					"host": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Host is the host name the certificate authenticates (its CN).",
-							Default:     "",
+							Description: "Host is the host the certificate authenticates: its CN is system:hypervisor:<host>. Exactly one of host and provider is set.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"provider": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Provider is the provider the certificate authenticates, by its name on a Fence (volumepool/<pool> or the network plugin's): its CN is system:provider:<provider>.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -7316,7 +7322,7 @@ func schema_ectobase_api_runtime_v1alpha1_RevokedHostCredentialSpec(ref common.R
 						},
 					},
 				},
-				Required: []string{"host", "revokedAt", "notAfter"},
+				Required: []string{"revokedAt", "notAfter"},
 			},
 		},
 		Dependencies: []string{

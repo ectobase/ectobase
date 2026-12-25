@@ -6,11 +6,13 @@ package runtime
 import (
 	"context"
 	"regexp"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -42,10 +44,22 @@ func (o *RevokedHostCredential) Validate(_ context.Context) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
 	}
 	spec := field.NewPath("spec")
-	if o.Spec.Host == "" {
-		errs = append(errs, field.Required(spec.Child("host"), "the host name the certificate authenticates"))
-	} else {
-		errs = append(errs, validateHostName(o.Spec.Host, spec.Child("host"))...)
+	switch host, provider := o.Spec.Host, o.Spec.Provider; {
+	case host == "" && provider == "":
+		errs = append(errs, field.Required(spec.Child("host"), "the host or the provider that the certificate authenticates"))
+	case host != "" && provider != "":
+		errs = append(errs, field.Forbidden(spec.Child("provider"), "a certificate is a host's or a provider's"))
+	case host != "":
+		errs = append(errs, validateHostName(host, spec.Child("host"))...)
+	default:
+		valid := validation.IsDNS1123Subdomain
+		name, isPool := strings.CutPrefix(provider, volumePoolEnforcerPrefix)
+		if isPool {
+			valid = validation.IsDNS1123Label
+		}
+		for _, msg := range valid(name) {
+			errs = append(errs, field.Invalid(spec.Child("provider"), provider, "must be volumepool/<pool> or a network plugin's name: "+msg))
+		}
 	}
 	if o.Spec.NotAfter.IsZero() {
 		errs = append(errs, field.Required(spec.Child("notAfter"), "the certificate's expiry"))
