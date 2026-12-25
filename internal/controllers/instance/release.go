@@ -47,10 +47,10 @@ func (r *Reconciler) hold(ctx context.Context, m *computev1alpha1.Machine) (held
 
 // expandable reports whether m may be expanded at the epoch it shows, as the
 // apiserver has it: a cache that lags would otherwise bring back what a release
-// deleted.
+// deleted. So may the range that its live migration prepares.
 func (r *Reconciler) expandable(ctx context.Context, m *computev1alpha1.Machine) (bool, error) {
 	live, err := r.live(ctx, client.ObjectKeyFromObject(m), m.UID)
-	return live != nil && live.Status.Epoch == m.Status.Epoch && !EpochReleased(live) && live.DeletionTimestamp.IsZero(), err
+	return live != nil && (live.Status.Epoch == m.Status.Epoch || PreparedEpoch(live) == m.Status.Epoch) && !EpochReleased(live) && live.DeletionTimestamp.IsZero(), err
 }
 
 // live reads the Machine named key past the cache, nil if it is gone or not

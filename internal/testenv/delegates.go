@@ -57,6 +57,7 @@ type Delegates struct {
 	plugins  []string
 	stopped  map[string]bool // provider Leases no longer renewed
 	placed   bool            // see AfterPlacement
+	live     func(client.Object) bool
 	hold     func(DelegateStep, client.Object) bool
 	renewals int
 }
@@ -156,6 +157,14 @@ func (d *Delegates) AfterPlacement() {
 	d.placed = true
 }
 
+// MigratesLive makes d say of every base grant that live names, with its delegation, that
+// its Machine may migrate live; nil names none.
+func (d *Delegates) MigratesLive(live func(client.Object) bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.live = live
+}
+
 // Hold makes d leave out every step that hold names; nil holds none.
 func (d *Delegates) Hold(hold func(DelegateStep, client.Object) bool) {
 	d.mu.Lock()
@@ -168,7 +177,7 @@ const delegateLease = 2 * time.Second
 
 func (d *Delegates) pass(ctx context.Context) error {
 	d.mu.Lock()
-	pools, plugins, hold, placed := slices.Clone(d.pools), slices.Clone(d.plugins), d.hold, d.placed
+	pools, plugins, hold, placed, live := slices.Clone(d.pools), slices.Clone(d.plugins), d.hold, d.placed, d.live
 	var leases []string
 	if d.renewals++; d.renewals%5 == 1 {
 		for _, p := range pools {
@@ -198,6 +207,9 @@ func (d *Delegates) pass(ctx context.Context) error {
 		g := &vols.Items[i]
 		if g.Spec.Delegation != nil && slices.Contains(pools, g.Labels[storagev1alpha1.LabelVolumePool]) {
 			s := served{finalizer: storagev1alpha1.FinalizerVolumeProvider, phase: &g.Status.Phase, conds: &g.Status.Conditions, placed: g.Spec.CellRef != nil}
+			if live != nil && live(g) {
+				s.live = &g.Status.LiveMigration
+			}
 			if err := d.serve(ctx, g, s, held); err != nil {
 				return err
 			}
@@ -212,6 +224,9 @@ func (d *Delegates) pass(ctx context.Context) error {
 		if g.Spec.Delegation != nil && slices.Contains(plugins, g.Spec.PluginName()) {
 			s := served{finalizer: runtimev1alpha1.FinalizerNetworkProvider, phase: &g.Status.Phase, conds: &g.Status.Conditions, placed: g.Spec.CellRef != nil,
 				context: &g.Status.Context, waits: placed}
+			if live != nil && live(g) {
+				s.live = &g.Status.LiveMigration
+			}
 			if err := d.serve(ctx, g, s, held); err != nil {
 				return err
 			}
@@ -237,6 +252,7 @@ type served struct {
 	placed    bool    // it has a cell
 	context   *[]byte // status.context of an interface's grant
 	waits     bool    // it is not delegated before it is placed
+	live      *bool   // status.liveMigration, if d says that
 }
 
 // serve makes the libraries' writes in their order, each one of its own:
@@ -270,6 +286,9 @@ func (d *Delegates) serve(ctx context.Context, g client.Object, s served, held f
 	}
 	// One that is there already may be a test's.
 	if meta.FindStatusCondition(*s.conds, runtimev1alpha1.ConditionDelegated) == nil {
+		if s.live != nil {
+			*s.live = true
+		}
 		meta.SetStatusCondition(s.conds, metav1.Condition{Type: runtimev1alpha1.ConditionDelegated, Status: metav1.ConditionTrue,
 			Reason: runtimev1alpha1.ReasonDelegated, ObservedGeneration: g.GetGeneration()})
 		if err := d.c.Status().Update(ctx, g); err != nil {

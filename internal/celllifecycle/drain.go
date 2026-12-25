@@ -69,7 +69,7 @@ func (s *state) target() *runtimev1alpha1.MachineInstance {
 // in any other way than by the move.
 func (s *state) keepsTarget() bool {
 	e := s.record()
-	if s.ending() || e == nil {
+	if s.ending() || e == nil || s.hands() == runtimev1alpha1.HandoverSending || s.left() {
 		return false
 	}
 	if e.Release != nil {
@@ -317,6 +317,10 @@ func moves(a, o, t *runtimev1alpha1.MachineInstance) bool {
 	e := a.Status.Execution
 	switch {
 	case !a.DeletionTimestamp.IsZero():
+		return false
+	case e.Handover != nil && e.Handover.State == runtimev1alpha1.HandoverSending:
+		return true
+	case e.Handover != nil && (e.Handover.State == runtimev1alpha1.HandoverLeft || e.Handover.State == runtimev1alpha1.HandoverLost):
 		return false
 	case e.Release != nil:
 		return e.Release.Reason == runtimev1alpha1.ExecutionMigration

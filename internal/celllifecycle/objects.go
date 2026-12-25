@@ -58,6 +58,10 @@ func (s *state) execution() (*runtimev1alpha1.MachineInstance, error) {
 		return base != nil && slices.Contains(list, at(base, s.used()))
 	}
 	spec := s.specAt(s.record().Epoch)
+	if s.expects() {
+		spec.Role, spec.MigrationGroup = runtimev1alpha1.RoleMigrationTarget, s.asg.Spec.MigrationGroup
+		spec.Migration = &runtimev1alpha1.InstanceMigration{ReceiveAttemptID: s.record().Handover.AttemptID}
+	}
 	for _, v := range s.asg.Spec.Volumes {
 		if v.AttachmentName != "" {
 			if !has(v.AttachmentName) {
@@ -84,7 +88,7 @@ func (s *state) specAt(epoch int64) runtimev1alpha1.MachineInstanceSpec {
 	spec.Role, spec.Epoch = runtimev1alpha1.RoleExecution, epoch
 	spec.AssignmentRef = &runtimev1alpha1.AssignmentReference{Name: s.asg.Name, UID: s.uid()}
 	spec.Delegation, spec.CellSelector, spec.PreviousCellRef, spec.AvoidCells = nil, nil, nil, nil
-	spec.Volumes, spec.Interfaces = nil, nil
+	spec.Volumes, spec.Interfaces, spec.Migration, spec.MigrationGroup = nil, nil, nil, "" // the last two are central's of a move between cells
 	return spec
 }
 
@@ -105,7 +109,7 @@ func (s *state) grantFor(e entry, base *grant, x *runtimev1alpha1.MachineInstanc
 	maps.Copy(labels, s.labels(x.Spec.Epoch))
 	o := metav1.ObjectMeta{Namespace: x.Namespace, Name: s.renameTo(x.Spec.Epoch, base.GetName()), Labels: labels, OwnerReferences: owner(x),
 		Finalizers: []string{base.finalizer, runtimev1alpha1.FinalizerDelegation}}
-	ref := &runtimev1alpha1.GrantAssignmentReference{Name: s.asg.Name, UID: s.uid(), GrantUID: base.centralUID()}
+	ref := &runtimev1alpha1.GrantAssignmentReference{Name: s.asg.Name, UID: s.uid(), GrantUID: base.centralUID(), FromGrantUID: s.source(base)}
 	mode := runtimev1alpha1.GrantModeActive
 	if receives(x) {
 		mode = runtimev1alpha1.GrantModeMigrationTarget

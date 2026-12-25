@@ -118,7 +118,7 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 		if live.UID != m.UID || live.Status.Epoch != epoch || !live.DeletionTimestamp.IsZero() {
 			return ctrl.Result{RequeueAfter: epochRetry}, nil
 		}
-		if a, err = r.assign(ctx, m, nil, m.Spec.Volumes, m.Spec.Interfaces); err != nil {
+		if a, err = r.assign(ctx, m, nil, m.Spec.Volumes, m.Spec.Interfaces, nil); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -126,7 +126,16 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 		return r.delegationEnding(ctx, m, a)
 	}
 
-	p, err := r.grantSubjects(ctx, m, a)
+	frozen, err := r.frozen(ctx, m)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	var p *subjectsPass
+	if frozen {
+		p, err = r.freeze(ctx, m, a)
+	} else {
+		p, err = r.grantSubjects(ctx, m, a, nil)
+	}
 	switch {
 	case errors.Is(err, errEpochRace), apierrors.IsConflict(err), err != nil && applyutil.IsGone(err):
 		// Something changed since it was read: the next pass goes by that.
@@ -148,10 +157,18 @@ func (r *Reconciler) delegated(ctx context.Context, m *computev1alpha1.Machine) 
 	// holds nothing back of the assignment's.
 	var targetStop *ctrl.Result
 	var targetErr error
-	if target := MigrationTarget(m); target > 0 {
+	if target := MigrationTarget(m); target > 0 && !frozen {
 		targetStop, targetErr = r.expandTarget(ctx, m, target, a)
 	}
-	if err := r.pruneEpochs(ctx, m, epoch, placeHeld(m, a)); err != nil {
+	placed, err := r.prepare(ctx, m, a, p.grants)
+	if retry, err := again(err); retry != nil || err != nil {
+		targetStop, targetErr = retry, errors.Join(targetErr, err)
+	}
+	keep := placeHeld(m, a)
+	if placed {
+		keep = 0
+	}
+	if err := r.pruneEpochs(ctx, m, epoch, keep); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -233,9 +250,10 @@ func (r *Reconciler) records() Records {
 
 // assign applies m's assignment at its epoch with the volumes and interfaces
 // given, held by FinalizerDelegation from its create. a is the assignment as
-// read, nil to create it. It returns the assignment as the apiserver has it.
+// read, nil to create it, and from what it is created to take over from, nil for
+// nothing: that never changes. It returns the assignment as the apiserver has it.
 func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance,
-	volumes []computev1alpha1.MachineVolume, interfaces []computev1alpha1.MachineInterface) (*runtimev1alpha1.MachineInstance, error) {
+	volumes []computev1alpha1.MachineVolume, interfaces []computev1alpha1.MachineInterface, from *source) (*runtimev1alpha1.MachineInstance, error) {
 	epoch, existing := m.Status.Epoch, a
 	if existing == nil {
 		existing = &runtimev1alpha1.MachineInstance{}
@@ -244,8 +262,16 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 	if err != nil {
 		return nil, err
 	}
-	// The cell picks the host, and nothing of a live migration applies.
-	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell}
+	// The cell picks the host. Of a live migration it needs what its target does.
+	opts = InstanceOptions{Role: runtimev1alpha1.RoleAssignment, PowerOff: opts.PowerOff, PreviousCell: opts.PreviousCell,
+		MigrationGroup: opts.MigrationGroup, ReceiveAttemptID: opts.ReceiveAttemptID}
+	delegation := runtimeac.EpochDelegation().WithUpToEpoch(m.Status.DelegatedUpToEpoch)
+	if d := existing.Spec.Delegation; d != nil && d.From != nil {
+		delegation.WithFrom(runtimeac.DelegationSource().WithAssignmentUID(d.From.AssignmentUID))
+	} else if a == nil && from != nil {
+		delegation.WithFrom(runtimeac.DelegationSource().WithAssignmentUID(from.assignment.UID))
+		opts.MigrationGroup, opts.ReceiveAttemptID = from.assignment.Status.HostMigrationGroup, from.attempt
+	}
 	class, err := r.resolveClass(ctx, m, epoch, existing, a != nil)
 	if err != nil {
 		return nil, err
@@ -253,7 +279,7 @@ func (r *Reconciler) assign(ctx context.Context, m *computev1alpha1.Machine, a *
 	listed := m.DeepCopy()
 	listed.Spec.Volumes, listed.Spec.Interfaces = volumes, interfaces
 	inst := ExpandInstanceWith(listed, epoch, class, opts).WithFinalizers(runtimev1alpha1.FinalizerDelegation)
-	inst.Spec.WithDelegation(runtimeac.EpochDelegation().WithUpToEpoch(m.Status.DelegatedUpToEpoch))
+	inst.Spec.WithDelegation(delegation)
 	if a != nil {
 		// Never create it again: its delegation may have ended meanwhile.
 		inst.WithUID(a.UID)
@@ -318,7 +344,9 @@ func (p *subjectsPass) conditions() (volumes metav1.Condition, network *metav1.C
 // does: the first execution waits for all of it. Once it is Active, a volume
 // or interface is added to the spec only with its entry. One that cannot be
 // delegated is not added, and does not hold back the next execution.
-func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (*subjectsPass, error) {
+//
+// The grants of a range that is prepared name those of from that they take over from.
+func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, from *source) (*subjectsPass, error) {
 	p := &subjectsPass{refused: refusals{}, networks: refusals{}}
 	volumes := map[string]*storagev1alpha1.Volume{} // by machine volume, those that exist
 	names := map[types.UID]string{}                 // the grant each Volume wants
@@ -460,11 +488,11 @@ func (r *Reconciler) grantSubjects(ctx context.Context, m *computev1alpha1.Machi
 			return !listed(func(s Subject) bool { return s.Interface == i.Name })
 		})
 	}
-	if a, err = r.assign(ctx, m, a, listedVolumes, listedInterfaces); err != nil {
+	if a, err = r.assign(ctx, m, a, listedVolumes, listedInterfaces, nil); err != nil {
 		return nil, err
 	}
 
-	if err := r.applyBaseGrants(ctx, m, a, volumes, networks, p.grants); err != nil {
+	if err := r.applyBaseGrants(ctx, m, a, volumes, networks, p.grants, from); err != nil {
 		return nil, err
 	}
 	// Read again for the decision about Active: the grants first.
@@ -503,7 +531,7 @@ func (r *Reconciler) nameTaken(ctx context.Context, m *computev1alpha1.Machine, 
 // being deleted is left alone, one that stands is guarded by its UID, so its
 // apply never creates it again.
 func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance,
-	volumes map[string]*storagev1alpha1.Volume, networks map[string]NetworkResolution, grants []client.Object) error {
+	volumes map[string]*storagev1alpha1.Volume, networks map[string]NetworkResolution, grants []client.Object, from *source) error {
 	record := RecordOf(a)
 	existing := map[string]client.Object{}
 	for _, g := range grants {
@@ -547,10 +575,25 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 			nets[name] = res
 		}
 	}
+	// delegation is the range of the grant called name, for s, and what it takes over
+	// from, which is set with the grant and stays.
+	delegation := func(name string, upTo int64, of func(Subject) bool) *runtimeac.EpochDelegationApplyConfiguration {
+		d := runtimeac.EpochDelegation().WithUpToEpoch(upTo)
+		var takes *runtimev1alpha1.DelegationSource
+		if g := existing[name]; g != nil {
+			takes = sourceOf(g)
+		} else if i := slices.IndexFunc(record, of); i >= 0 && from.grantFrom(record[i]) != "" {
+			takes = &runtimev1alpha1.DelegationSource{AssignmentUID: from.assignment.UID, GrantUID: from.grantFrom(record[i])}
+		}
+		if takes != nil {
+			d.WithFrom(runtimeac.DelegationSource().WithAssignmentUID(takes.AssignmentUID).WithGrantUID(takes.GrantUID))
+		}
+		return d
+	}
 	netGrants, volGrants := ExpandGrantsWith(m, a.Spec.Epoch, a.UID, vols, nets, runtimev1alpha1.GrantModeActive)
 	for _, na := range netGrants {
 		na.WithFinalizers(runtimev1alpha1.FinalizerNetworkProvider, runtimev1alpha1.FinalizerDelegation)
-		na.Spec.WithDelegation(runtimeac.EpochDelegation().WithUpToEpoch(a.Spec.Delegation.UpToEpoch))
+		na.Spec.WithDelegation(delegation(*na.Name, a.Spec.Delegation.UpToEpoch, func(s Subject) bool { return s.Interface == *na.Spec.Interface }))
 		if g := existing[*na.Name]; g != nil {
 			na.WithUID(g.GetUID())
 		}
@@ -560,7 +603,8 @@ func (r *Reconciler) applyBaseGrants(ctx context.Context, m *computev1alpha1.Mac
 	}
 	for _, va := range volGrants {
 		va.WithFinalizers(storagev1alpha1.FinalizerVolumeProvider, runtimev1alpha1.FinalizerDelegation)
-		va.Spec.WithDelegation(runtimeac.EpochDelegation().WithUpToEpoch(*va.Spec.Epoch + runtimev1alpha1.DelegatedEpochs))
+		va.Spec.WithDelegation(delegation(*va.Name, *va.Spec.Epoch+runtimev1alpha1.DelegatedEpochs,
+			func(s Subject) bool { return string(s.VolumeUID) == va.Labels[storagev1alpha1.LabelVolumeUID] }))
 		if err := r.Apply(ctx, va, client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
 			return fmt.Errorf("applying volume attachment %s: %w", *va.Name, err)
 		}

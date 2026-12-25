@@ -447,7 +447,10 @@ func letGrantGo(name string) {
 // gone waits until obj, named name, is gone.
 func gone(name string, obj client.Object) {
 	GinkgoHelper()
-	Eventually(k8sClient.Get).WithArguments(ctx, key(name), obj).Should(Satisfy(apierrors.IsNotFound))
+	Eventually(func(g Gomega) {
+		err := k8sClient.Get(ctx, key(name), obj)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%T %s is still there (%v): deleted %v, held by %v", obj, name, err, obj.GetDeletionTimestamp(), obj.GetFinalizers())
+	}).Should(Succeed())
 }
 
 // noFence checks that there is no Fence name.

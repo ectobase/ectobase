@@ -402,6 +402,21 @@ func TestAnEpochWaitsForAnEarlierHolder(t *testing.T) {
 	}
 }
 
+// A backend that has ended the cell's range gives none of its epochs anything. The cell
+// says so, with what its operator can do in central, and tries no other epoch.
+func TestAnEpochWhoseRangeIsOver(t *testing.T) {
+	g := executionGrant(6, "base")
+	g.Status.Phase = runtimev1alpha1.GrantPhasePending
+	g.Spec.VolumeRef.Name = "web-disk"
+	g.Status.Conditions = []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonDelegationEnded, Message: "another cell took over"}}
+	a, _ := pass(t, reconciler(assignment(6), base(), execution(6), g, host(false)))
+	c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	if e := a.Status.Execution; e.Epoch != 6 || e.Release != nil || e.FenceReason != "" || c == nil || c.Reason != runtimev1alpha1.ReasonDelegationEnded ||
+		!strings.Contains(c.Message, "web-disk") || !strings.Contains(c.Message, "another cell took over") || !strings.Contains(c.Message, "compute.ectobase.dev/recover=5") {
+		t.Fatalf("record %+v, LocalRecovery %+v", e, c)
+	}
+}
+
 // A power-off waits for no grant: not for one that cannot be created, nor for
 // one that never gets Ready.
 func TestAPowerOffWaitsForNoGrant(t *testing.T) {

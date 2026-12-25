@@ -151,6 +151,17 @@ func IsBaseGrant(grant client.Object) bool {
 	return false
 }
 
+// sourceOf is what the base grant takes over from, nil for nothing.
+func sourceOf(grant client.Object) *runtimev1alpha1.DelegationSource {
+	switch g := grant.(type) {
+	case *runtimev1alpha1.VolumeAttachment:
+		return g.Spec.Delegation.From
+	case *runtimev1alpha1.NetworkAttachment:
+		return g.Spec.Delegation.From
+	}
+	return nil
+}
+
 // AssignmentOf is the assignment, by name and UID, a base grant belongs to.
 func AssignmentOf(grant client.Object) (string, types.UID) {
 	switch g := grant.(type) {

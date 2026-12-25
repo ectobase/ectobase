@@ -197,7 +197,7 @@ func (r *Reconciler) live(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		return move{next: next}, err
 	}
 	if m.HandedOff != "" {
-		if next, err := r.tell(ctx, x, m, false); err != nil || next != waits {
+		if next, err := r.tell(ctx, x, m.HandedOff, m.AttemptID, false); err != nil || next != waits {
 			return move{next: next}, err
 		}
 	}
@@ -237,14 +237,14 @@ func (r *Reconciler) liveAttempt(ctx context.Context, s *state, x, t *runtimev1a
 	return a, err
 }
 
-// tell has the host of x, the source, send the guest as the record says, or
+// tell has the host of x, the source, send the guest to endpoint, as the record says, or
 // (withdrawn) not send it any more and say what became of it.
-func (r *Reconciler) tell(ctx context.Context, x *runtimev1alpha1.MachineInstance, m *runtimev1alpha1.ExecutionMigrationStatus, withdrawn bool) (outcome, error) {
+func (r *Reconciler) tell(ctx context.Context, x *runtimev1alpha1.MachineInstance, endpoint, attempt string, withdrawn bool) (outcome, error) {
 	want := x.DeepCopy()
 	if want.Spec.Migration = received(x); want.Spec.Migration == nil {
 		want.Spec.Migration = &runtimev1alpha1.InstanceMigration{}
 	}
-	want.Spec.Migration.TargetEndpoint, want.Spec.Migration.AttemptID, want.Spec.Migration.Withdrawn = m.HandedOff, m.AttemptID, withdrawn
+	want.Spec.Migration.TargetEndpoint, want.Spec.Migration.AttemptID, want.Spec.Migration.Withdrawn = endpoint, attempt, withdrawn
 	if apiequality.Semantic.DeepEqual(want.Spec, x.Spec) {
 		return waits, nil
 	}
@@ -257,7 +257,7 @@ func (r *Reconciler) tell(ctx context.Context, x *runtimev1alpha1.MachineInstanc
 func (r *Reconciler) back(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (move, error) {
 	m := s.record().Migration
 	if m.HandedOff != "" {
-		if next, err := r.tell(ctx, x, m, true); err != nil || next != waits {
+		if next, err := r.tell(ctx, x, m.HandedOff, m.AttemptID, true); err != nil || next != waits {
 			return move{next: next}, err
 		}
 		if lifecycle.HandOffOutcome(m.HandedOff, m.AttemptID, x) != lifecycle.OutcomeNone {
@@ -283,7 +283,7 @@ func (r *Reconciler) arrive(ctx context.Context, s *state, x *runtimev1alpha1.Ma
 	for i := range list {
 		list[i].epoch += e.LastEpoch - e.Epoch
 	}
-	next := &runtimev1alpha1.InstanceExecution{Epoch: e.LastEpoch, Subjects: recordOf(list), Previous: &runtimev1alpha1.ExecutionEnd{
+	next := &runtimev1alpha1.InstanceExecution{Epoch: e.LastEpoch, Subjects: recordOf(list), Handover: e.Handover, Previous: &runtimev1alpha1.ExecutionEnd{
 		Reason: runtimev1alpha1.ExecutionMigration, EndedAt: now, AdvancedAt: now, DurableWrites: x.Status.Migration.DurableWrites}}
 	if t := s.target(); t != nil {
 		next.HostRef = t.Spec.HostRef.DeepCopy()
@@ -299,18 +299,7 @@ func (r *Reconciler) activate(ctx context.Context, s *state, x *runtimev1alpha1.
 	}
 	next := waits
 	for _, e := range entries(s.record()) {
-		g := s.grantOf(e)
-		if g == nil || g.deleting() || g.mode != runtimev1alpha1.GrantModeMigrationTarget {
-			continue
-		}
-		obj := g.DeepCopyObject().(client.Object)
-		switch o := obj.(type) {
-		case *runtimev1alpha1.NetworkAttachment:
-			o.Spec.Mode = runtimev1alpha1.GrantModeActive
-		case *runtimev1alpha1.VolumeAttachment:
-			o.Spec.Mode = runtimev1alpha1.GrantModeActive
-		}
-		n, err := done(r.Update(ctx, obj), "activating the grant "+g.GetName())
+		n, err := r.activateGrant(ctx, s.grantOf(e))
 		if err != nil {
 			return next, err
 		}
@@ -319,4 +308,19 @@ func (r *Reconciler) activate(ctx context.Context, s *state, x *runtimev1alpha1.
 		}
 	}
 	return next, nil
+}
+
+// activateGrant is activate for g, nil if it is not there.
+func (r *Reconciler) activateGrant(ctx context.Context, g *grant) (outcome, error) {
+	if g == nil || g.deleting() || g.mode != runtimev1alpha1.GrantModeMigrationTarget {
+		return waits, nil
+	}
+	obj := g.DeepCopyObject().(client.Object)
+	switch o := obj.(type) {
+	case *runtimev1alpha1.NetworkAttachment:
+		o.Spec.Mode = runtimev1alpha1.GrantModeActive
+	case *runtimev1alpha1.VolumeAttachment:
+		o.Spec.Mode = runtimev1alpha1.GrantModeActive
+	}
+	return done(r.Update(ctx, obj), "activating the grant "+g.GetName())
 }

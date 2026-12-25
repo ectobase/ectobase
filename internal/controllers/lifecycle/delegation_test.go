@@ -849,12 +849,10 @@ var _ = Describe("a delegated Machine", func() {
 		}).Should(Succeed())
 	})
 
-	It("refuses to migrate live, or to a host, and says why", func() {
+	It("refuses to migrate to a host, and says why", func() {
 		m, _ := machine()
 		active(1)
 		place(testenv.CreateCell(ctx, k8sClient, "live-"+ns.Name, nil))
-		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateMode: string(computev1alpha1.MigrationModeLive)})
-		expectMigration(m, computev1alpha1.ReasonBlocked, "Live was asked for, but the Machine is delegated to its cell")
 		annotateMigrate(m, "1", map[string]string{computev1alpha1.AnnotationMigrateHost: host(2)})
 		expectMigration(m, computev1alpha1.ReasonBlocked, "which picks the host")
 		Expect(assignment(Default, 1).Status.Delegation.Phase).To(Equal(runtimev1alpha1.DelegationPhaseActive))

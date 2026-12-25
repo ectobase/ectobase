@@ -45,6 +45,8 @@ type grant struct {
 	delegation bool      // the copy of an assignment's grant
 	ref        *runtimev1alpha1.GrantAssignmentReference
 	mode       runtimev1alpha1.GrantMode
+	from       *runtimev1alpha1.DelegationSource // of a prepared range
+	promoted   int64
 	phase      runtimev1alpha1.GrantPhase
 	conditions []metav1.Condition
 	finalizer  string // its provider's
@@ -52,6 +54,7 @@ type grant struct {
 
 func networkGrant(g *runtimev1alpha1.NetworkAttachment) *grant {
 	return &grant{Object: g, subject: subject{nic: g.Spec.Interface, provider: g.Spec.PluginName()}, epoch: g.Spec.Epoch,
+		from: sourceOf(g.Spec.Delegation), promoted: g.Status.PromotedEpoch,
 		instance: g.Spec.InstanceName, owner: g.Spec.InstanceUID, delegation: g.Spec.Delegation != nil, ref: g.Spec.AssignmentRef, mode: g.Spec.Mode,
 		phase: g.Status.Phase, conditions: g.Status.Conditions, finalizer: runtimev1alpha1.FinalizerNetworkProvider}
 }
@@ -62,8 +65,16 @@ func volumeGrant(g *runtimev1alpha1.VolumeAttachment) *grant {
 		pool = g.Spec.StorageProviderRef.Name
 	}
 	return &grant{Object: g, subject: subject{volume: types.UID(g.Labels[storagev1alpha1.LabelVolumeUID]), provider: pool}, epoch: g.Spec.Epoch,
+		from: sourceOf(g.Spec.Delegation), promoted: g.Status.PromotedEpoch,
 		instance: g.Spec.InstanceName, owner: g.Spec.InstanceUID, delegation: g.Spec.Delegation != nil, ref: g.Spec.AssignmentRef, mode: g.Spec.Mode,
 		phase: g.Status.Phase, conditions: g.Status.Conditions, finalizer: storagev1alpha1.FinalizerVolumeProvider}
+}
+
+func sourceOf(d *runtimev1alpha1.EpochDelegation) *runtimev1alpha1.DelegationSource {
+	if d == nil {
+		return nil
+	}
+	return d.From
 }
 
 func (g *grant) has(finalizer string) bool { return slices.Contains(g.GetFinalizers(), finalizer) }

@@ -46,7 +46,11 @@ func (r *Reconciler) start(ctx context.Context, s *state) (outcome, error) {
 		ctrl.LoggerFrom(ctx).V(1).Info("the first execution waits for a grant of the assignment", "grant", missing)
 		return waits, nil
 	}
-	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.asg.Spec.Epoch + 1, Subjects: recordOf(first)}, nil)
+	e := &runtimev1alpha1.InstanceExecution{Epoch: s.asg.Spec.Epoch + 1, Subjects: recordOf(first)}
+	if m := s.asg.Spec.Migration; s.asg.Spec.Delegation.From != nil && m != nil {
+		e.Handover = &runtimev1alpha1.ExecutionHandover{AttemptID: m.ReceiveAttemptID, State: runtimev1alpha1.HandoverReceiving}
+	}
+	return r.write(ctx, s, e, nil)
 }
 
 // run keeps the current execution going as the assignment wants it, or ends its
@@ -54,9 +58,18 @@ func (r *Reconciler) start(ctx context.Context, s *state) (outcome, error) {
 // bound for it.
 func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 	x := s.current()
+	if s.expects() {
+		return r.receive(ctx, s, x)
+	}
 	l, err := r.why(ctx, s, x)
 	if err != nil {
 		return waits, err
+	}
+	if s.hands() == runtimev1alpha1.HandoverSending {
+		return r.send(ctx, s, x, l)
+	}
+	if next, err := r.ordered(ctx, s, x, l); err != nil || next != waits {
+		return next, err
 	}
 	if next, err := r.arrive(ctx, s, x); err != nil || next != waits {
 		return next, err
@@ -106,7 +119,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 		power = runtimev1alpha1.PowerOff
 	}
 	if why == nil {
-		why = s.inUse()
+		why = s.refused()
 	}
 	var errs []error
 	if x.DeletionTimestamp.IsZero() {
@@ -144,7 +157,7 @@ func (r *Reconciler) run(ctx context.Context, s *state) (outcome, error) {
 // binding on Authorized, and of all else on Ready. Behind it is an execution that
 // was created again, or a cell that was restored from a backup and forgot what it
 // had started. Another holder at an earlier epoch (InUse) is none of them: see
-// inUse. Nor is GenerationEnded: the next epoch would get the same answer while the
+// refused. Nor is GenerationEnded: the next epoch would get the same answer while the
 // host has that name, and the hostwatch ends every instance under it.
 var useless = []string{runtimev1alpha1.ReasonConflict, runtimev1alpha1.ReasonBindingConflict, runtimev1alpha1.ReasonBindingRevisionConflict,
 	runtimev1alpha1.ReasonStaleBindingRevision, runtimev1alpha1.ReasonSuperseded}
@@ -253,6 +266,7 @@ func waiting(reason, format string, args ...any) *metav1.Condition {
 func (r *Reconciler) freeze(ctx context.Context, s *state, host *runtimev1alpha1.HostReference) (outcome, error) {
 	e := s.record().DeepCopy()
 	e.FenceReason, e.HostRef, e.Migration = runtimev1alpha1.FenceReasonHostLost, host.DeepCopy(), nil
+	e = ended(e, "its host "+host.Name+" is lost, and the guest was on its way")
 	ctrl.LoggerFrom(ctx).Info("cutting an epoch off", "epoch", e.Epoch, "reason", e.FenceReason)
 	return r.write(ctx, s, e, s.said())
 }
@@ -271,7 +285,7 @@ func (r *Reconciler) write(ctx context.Context, s *state, e *runtimev1alpha1.Ins
 // complete).
 func (r *Reconciler) writeWhy(ctx context.Context, s *state, e *runtimev1alpha1.InstanceExecution, why *metav1.Condition) (outcome, error) {
 	asg := s.asg.DeepCopy()
-	asg.Status.Execution = e
+	asg.Status.Execution, asg.Status.Responsible = e, s.responsible(e)
 	meta.SetStatusCondition(&asg.Status.Conditions, epochsAvailable(s.asg.Spec.Epoch, e.Used()))
 	if why != nil {
 		meta.SetStatusCondition(&asg.Status.Conditions, *why)
@@ -418,6 +432,9 @@ func (r *Reconciler) recover(ctx context.Context, s *state) (outcome, error) {
 	if f == nil {
 		return r.write(ctx, s, s.record().DeepCopy(), why)
 	}
+	if s.left() {
+		return r.gone(ctx, s)
+	}
 	return r.advance(ctx, s, runtimev1alpha1.ExecutionHostLost, f.CreationTimestamp.Time, s.record().Release != nil)
 }
 
@@ -473,6 +490,9 @@ func (r *Reconciler) addresses(ctx context.Context, e *runtimev1alpha1.InstanceE
 // last, as it has the record.
 func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 	x, list := s.current(), entries(s.record())
+	if next, err := r.settled(ctx, s); err != nil || next != waits {
+		return next, err
+	}
 	if e := s.record(); e != nil && e.Migration != nil {
 		// The guest goes nowhere any more. One that has left is not started again.
 		e = e.DeepCopy()

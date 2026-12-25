@@ -175,7 +175,7 @@ func TestWhatAPlaceIsHeldFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if x.Name != "web.e7" || x.Spec.Epoch != 7 || x.Spec.Role != runtimev1alpha1.RoleExecution || x.Labels[runtimev1alpha1.LabelEpoch] != "7" || x.Spec.HostRef != nil || x.Spec.MigrationGroup != "g1" {
+	if x.Name != "web.e7" || x.Spec.Epoch != 7 || x.Spec.Role != runtimev1alpha1.RoleExecution || x.Labels[runtimev1alpha1.LabelEpoch] != "7" || x.Spec.HostRef != nil || x.Spec.MigrationGroup != "" {
 		t.Errorf("%s: %+v", x.Name, x.Spec)
 	}
 	if v, held := x.Spec.Volumes, x.Spec.Reservation.Volumes; len(v) != 1 || v[0].AttachmentName != "web.e7.disk" || len(held) != 1 || held[0].Name != "disk" ||

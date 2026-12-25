@@ -330,6 +330,11 @@ func Start(m *computev1alpha1.Machine, req Request, mode computev1alpha1.Migrati
 		SourceEpoch:      m.Status.Epoch,
 	}
 	if mode == computev1alpha1.MigrationModeLive {
+		if instance.Delegated(m) {
+			// The range that it prepares for the other cell (instance.PreparedEpoch) is
+			// never used again either, whatever becomes of the attempt.
+			st.LastAttemptEpoch = target + 1 + runtimev1alpha1.DelegatedEpochs
+		}
 		// The attempt's id, never reused ([af] §4.22.1).
 		st.AttemptID = string(uuid.NewUUID())
 	}

@@ -189,11 +189,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	if err := r.releaseEnded(ctx, m); err != nil {
+	awaits, err := r.releaseEnded(ctx, m)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if instance.Delegated(m) {
-		return r.reconcileDelegated(ctx, m)
+		return r.reconcileDelegated(ctx, m, awaits)
+	}
+	if err := r.showExecution(ctx, m, nil, nil); stale(err) {
+		return ctrl.Result{RequeueAfter: staleRetry}, nil
+	} else if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	epoch := m.Status.Epoch

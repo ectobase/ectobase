@@ -421,7 +421,8 @@ func (r *Reconciler) activeOptions(ctx context.Context, m *computev1alpha1.Machi
 // touched. A live migration's target, of role MigrationTarget, gets its grants,
 // in that mode and at new volume epochs, once it has its host. An offline one's
 // is Active from the start, and gets them when the Machine's epoch reaches it
-// (see activeOptions): before, the source has them.
+// (see activeOptions): before, the source has them. That of a delegated Machine never
+// gets any: the first run of the next range takes its place (see prepare).
 //
 // Its first expansion records the source host's migration group for a live one,
 // which the host scheduler matches, the cell to prefer (the hint, else the
@@ -458,7 +459,7 @@ func (r *Reconciler) expandTarget(ctx context.Context, m *computev1alpha1.Machin
 		if !live && existing.Spec.Reservation == nil {
 			return nil, nil // the epoch reached it, which the cache does not show yet
 		}
-		if !live || existing.Status.HostRef == nil {
+		if !live || Delegated(m) || existing.Status.HostRef == nil {
 			opts.Reservation = existing.Spec.Reservation
 		}
 	case source == nil || live && source.Status.HostMigrationGroup == "":
@@ -908,19 +909,21 @@ func (r *Reconciler) cellNamed(ctx context.Context, name string) (*runtimev1alph
 //     for the endpoint it was handed is not known
 //
 // keep is an epoch that stays in any case: that target, or the one that holds a
-// delegated Machine's next place (see placeHeld).
+// delegated Machine's next place (see placeHeld). So does the range that a live
+// migration prepares, as long as its target may.
 //
 // Grants stay held by their finalizers until each holder let go.
 func (r *Reconciler) pruneEpochs(ctx context.Context, m *computev1alpha1.Machine, epoch, keep int64) error {
 	st := m.Status.Migration
 	keepOlder := computev1alpha1.MigrationActive(st) && st.Mode == computev1alpha1.MigrationModeLive
+	keeps := KeptTarget(m) > 0
 	objs, err := r.realization(ctx, m)
 	if err != nil {
 		return err
 	}
 	for _, obj := range objs {
 		e, ok := epochLabel(obj)
-		if stale := ok && e != keep && ((e < epoch && !keepOlder) || (e > epoch && burned(m, e))); !stale {
+		if stale := ok && e != keep && (!keeps || e != PreparedEpoch(m)) && ((e < epoch && !keepOlder) || (e > epoch && burned(m, e))); !stale {
 			continue
 		}
 		if err := r.deleteOnce(ctx, obj); err != nil {

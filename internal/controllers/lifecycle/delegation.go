@@ -60,20 +60,29 @@ func (r *Reconciler) assignmentOf(ctx context.Context, m *computev1alpha1.Machin
 	return a, nil
 }
 
-// reconcileDelegated drives the delegated Machine m at its epoch.
-func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.Machine) (ctrl.Result, error) {
+// reconcileDelegated drives the delegated Machine m at its epoch. earlier is the Lost cell
+// whose exclusion a range beside or below m's waits for, nil for none.
+func (r *Reconciler) reconcileDelegated(ctx context.Context, m *computev1alpha1.Machine, earlier *awaitingExclusion) (ctrl.Result, error) {
 	a, err := r.assignmentOf(ctx, m, m.Status.Epoch)
 	if err != nil || a == nil {
 		// The instance controller creates it, which enqueues m.
 		return ctrl.Result{}, err
 	}
-	if err := r.showExecution(ctx, m, a); stale(err) {
+	p, err := r.preparedBeside(ctx, m)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.showExecution(ctx, m, a, p); stale(err) {
 		return ctrl.Result{RequeueAfter: staleRetry}, nil
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !instance.DelegationEnding(a) {
 		if res, ending, err := r.decideEnd(ctx, m, a); err != nil || !ending {
+			if err == nil && earlier != nil && instance.DelegationPhaseOf(a) == runtimev1alpha1.DelegationPhasePreparing {
+				// No backend delegates m's range before that one is over.
+				return r.showEnding(ctx, m, endState{awaits: earlier})
+			}
 			return res, err
 		}
 	}
@@ -99,7 +108,9 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
-	if a.DeletionTimestamp.IsZero() {
+	// What its cell gave away, and no other one has, starts anew: there is nothing to move.
+	left := LeftItsCell(a) && !computev1alpha1.MigrationActive(m.Status.Migration)
+	if a.DeletionTimestamp.IsZero() && !left {
 		stopped, res, handled, err := r.moveDelegated(ctx, m, a, reason)
 		if err != nil || handled {
 			return res, false, err
@@ -108,6 +119,13 @@ func (r *Reconciler) decideEnd(ctx context.Context, m *computev1alpha1.Machine, 
 			// Its host is alive and lets go: nothing is fenced.
 			return r.writeRevoking(ctx, a, "")
 		}
+	}
+	if reason == "" && late == "" && a.DeletionTimestamp.IsZero() && left {
+		if policy := PolicyOf(a); a.Status.Execution.Handover.State == runtimev1alpha1.HandoverLost && Decide(policy, EndingHostLost) != FenceThenAdvance {
+			res, err := r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, EndingHostLost, policy, true))
+			return res, false, err
+		}
+		return r.writeRevoking(ctx, a, "")
 	}
 	switch {
 	case reason == EndingCellLost && a.DeletionTimestamp.IsZero() && Decide(PolicyOf(a), reason) == AwaitOperator:
@@ -156,7 +174,7 @@ func (r *Reconciler) endReason(ctx context.Context, m *computev1alpha1.Machine, 
 	if RecoveryAsked(m) && a.Spec.Epoch == m.Status.Epoch {
 		return EndingManual, "", nil
 	}
-	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
+	f, err := r.rangeFence(ctx, m, a, false)
 	if err != nil && !errors.Is(err, errForeignFence) {
 		return "", "", err
 	}
@@ -212,6 +230,14 @@ type endState struct {
 func (r *Reconciler) endDelegation(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (endState, error) {
 	if a.Status.Delegation.RevokeReason != "" {
 		return r.endByFence(ctx, m, a)
+	}
+	switch state, err := r.preparedStateOf(ctx, m, a); {
+	case err != nil:
+		return endState{}, err
+	case state == preparedOpen:
+		return endState{waits: "waiting for the migration to say which cell has the Machine"}, nil
+	case state == preparedInVain:
+		return r.endPrepared(ctx, a)
 	}
 	// The cell may be Lost since, or the operator ask: what is left of the
 	// record is then fenced.
@@ -284,7 +310,7 @@ func (r *Reconciler) writeRevoked(ctx context.Context, a, live *runtimev1alpha1.
 // goes by the record: only a Complete Fence of this assignment that names
 // every entry, up to its end or above, counts.
 func (r *Reconciler) endByFence(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (endState, error) {
-	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
+	f, err := r.rangeFence(ctx, m, a, true)
 	if err == nil && f == nil {
 		f, err = r.createDelegationFence(ctx, m, a)
 	}
@@ -709,30 +735,37 @@ func (r *Reconciler) letAssignmentGo(ctx context.Context, a *runtimev1alpha1.Mac
 	return true, nil
 }
 
-// releaseEnded lets the assignments below m's epoch go, which the instance
-// controller deleted once the epoch after them was applied.
-func (r *Reconciler) releaseEnded(ctx context.Context, m *computev1alpha1.Machine) error {
+// releaseEnded lets the assignments go that are not of m's epoch, which the instance
+// controller deleted: one below it once the epoch after it was applied, and one that was
+// prepared for a live migration which came to nothing. The delegation of the source of a
+// live migration, or of one that was only prepared, is ended here. awaits is the Lost
+// cell whose exclusion one of them waits for, nil for none.
+func (r *Reconciler) releaseEnded(ctx context.Context, m *computev1alpha1.Machine) (awaits *awaitingExclusion, err error) {
 	insts := &runtimev1alpha1.MachineInstanceList{}
 	if err := r.List(ctx, insts, client.InNamespace(m.Namespace), client.MatchingLabels{runtimev1alpha1.LabelMachineUID: string(m.UID)}); err != nil {
-		return fmt.Errorf("listing the assignments of %s: %w", m.Name, err)
+		return nil, fmt.Errorf("listing the assignments of %s: %w", m.Name, err)
 	}
 	for i := range insts.Items {
 		a := &insts.Items[i]
-		if a.Spec.Role != runtimev1alpha1.RoleAssignment || a.Spec.Epoch >= m.Status.Epoch || a.DeletionTimestamp.IsZero() {
+		if a.Spec.Role != runtimev1alpha1.RoleAssignment || a.Spec.Epoch == m.Status.Epoch || a.DeletionTimestamp.IsZero() {
 			continue
 		}
 		live, err := r.records().Assignment(ctx, client.ObjectKeyFromObject(a), a.UID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if live == nil || instance.DelegationPhaseOf(live) != runtimev1alpha1.DelegationPhaseRevoked {
+		if live == nil {
 			continue
 		}
-		if _, err := r.letAssignmentGo(ctx, live); err != nil {
-			return err
+		_, end, err := r.endAssignment(ctx, m, live)
+		if err != nil {
+			return nil, err
+		}
+		if end.awaits != nil {
+			awaits = end.awaits
 		}
 	}
-	return nil
+	return awaits, nil
 }
 
 // releaseStrays ends, under the Machine name, what no Machine of that name

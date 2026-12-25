@@ -23,7 +23,7 @@ import (
 // target that was reached is an execution from now on.
 func (r *Reconciler) project(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance, power runtimev1alpha1.Power) (outcome, error) {
 	want := x.DeepCopy()
-	if s.record().Migration != nil {
+	if s.record().Migration != nil || s.hands() == runtimev1alpha1.HandoverSending {
 		if want.Spec.Power = power; x.Spec.Power != power {
 			return done(r.Update(ctx, want), "changing the power of the execution "+x.Name)
 		}
@@ -112,7 +112,7 @@ func (s *state) named(name string) *grant {
 // Only a grant with the finalizer of its provider gone was released; one that
 // does not exist is created first, to be released.
 func (s *state) follow() []entry {
-	if s.record().Migration != nil {
+	if s.record().Migration != nil || s.hands() == runtimev1alpha1.HandoverSending {
 		return entries(s.record())
 	}
 	list := slices.DeleteFunc(entries(s.record()), func(e entry) bool {

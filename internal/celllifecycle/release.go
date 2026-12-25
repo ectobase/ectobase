@@ -93,7 +93,11 @@ func (r *Reconciler) leave(ctx context.Context, s *state, l leaves) (next outcom
 // release ends the epoch for good: from this write on nothing of it is made
 // again, and what there is goes. There is no way back.
 func (r *Reconciler) release(ctx context.Context, s *state, reason runtimev1alpha1.ExecutionEndReason, host *runtimev1alpha1.HostReference) (outcome, error) {
-	e := s.record().DeepCopy()
+	return r.releaseAs(ctx, s, ended(s.kept(), "nobody can say where its guest is"), reason, host)
+}
+
+// releaseAs is release, with the record e.
+func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1.InstanceExecution, reason runtimev1alpha1.ExecutionEndReason, host *runtimev1alpha1.HostReference) (outcome, error) {
 	e.Release, e.HostRef, e.Migration = &runtimev1alpha1.ExecutionRelease{Reason: reason, Since: metav1.Now().Rfc3339Copy()}, host.DeepCopy(), nil
 	ctrl.LoggerFrom(ctx).Info("releasing an epoch", "epoch", e.Epoch, "reason", reason)
 	return r.write(ctx, s, e, waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s)", e.Epoch, reason))
@@ -111,6 +115,9 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		if g := s.grantOf(entry); g != nil && !g.released() {
 			left = append(left, g)
 		}
+	}
+	if x == nil && len(left) == 0 && s.left() {
+		return r.gone(ctx, s)
 	}
 	if x == nil && len(left) == 0 {
 		return r.advance(ctx, s, e.Release.Reason, e.Release.Since.Time, true)
@@ -134,7 +141,7 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	}
 	// The host ends the machine first, whatever goes first here: it takes no
 	// disk from a guest whose instance names it.
-	for _, g := range left {
+	for _, g := range s.letGoLast(left) {
 		if !g.deleting() {
 			return done(r.delete(ctx, g.Object), "deleting the grant "+g.GetName())
 		}
@@ -169,20 +176,30 @@ func (s *state) waitsFor(x *runtimev1alpha1.MachineInstance, left []*grant) stri
 	return strings.Join(append([]string{"waiting for " + who + " to let go of " + strings.Join(what, ", ")}, said...), "; ") + s.wayOut()
 }
 
-// inUse says which grants of x wait for an earlier holder that is neither
-// released nor fenced; nil if none does. The next epoch would meet the same
-// holder, so the cell stays at this one. Their provider asks again after its
-// resync interval, and the wait ends with the holder.
-func (s *state) inUse() *metav1.Condition {
-	var parts []string
+// refused says which grants of the current epoch no epoch of the cell gets past, nil if
+// there is none, so the cell stays at this one. One waits for an earlier holder that is
+// neither released nor fenced: its provider asks again after its resync interval, and
+// the wait ends with the holder. Or the backend has ended what it gave the cell, and
+// only central can give it something new.
+func (s *state) refused() *metav1.Condition {
+	var parts, ended []string
 	for _, e := range entries(s.record()) {
 		g := s.grantOf(e)
 		if g == nil || g.deleting() || !s.wanted(e) {
 			continue
 		}
-		if c := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionReady); c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonInUse {
+		c := meta.FindStatusCondition(g.conditions, runtimev1alpha1.ConditionReady)
+		switch {
+		case c == nil || c.Status != metav1.ConditionFalse:
+		case c.Reason == runtimev1alpha1.ReasonInUse:
 			parts = append(parts, fmt.Sprintf("%s, which an earlier holder has not let go of: %s", g.what(), c.Message))
+		case c.Reason == runtimev1alpha1.ReasonDelegationEnded:
+			ended = append(ended, fmt.Sprintf("%s (%s)", g.what(), c.Message))
 		}
+	}
+	if len(ended) > 0 {
+		return waiting(runtimev1alpha1.ReasonDelegationEnded, "epoch %d does not get %s: the backend has ended the cell's right to it. For the Machine to start anew, an operator can annotate it in central with %s=%d",
+			s.record().Epoch, strings.Join(ended, ", "), computev1alpha1.AnnotationRecover, s.asg.Spec.Epoch)
 	}
 	if len(parts) == 0 {
 		return nil
@@ -235,7 +252,7 @@ func (r *Reconciler) advance(ctx context.Context, s *state, reason runtimev1alph
 			return outcome{after: wait}, nil
 		}
 	}
-	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.nextEpoch(), Subjects: recordOf(next),
+	return r.write(ctx, s, &runtimev1alpha1.InstanceExecution{Epoch: s.nextEpoch(), Subjects: recordOf(next), Handover: s.record().Handover,
 		Previous: &runtimev1alpha1.ExecutionEnd{Reason: reason, EndedAt: metav1.NewTime(ended).Rfc3339Copy(), AdvancedAt: metav1.Now().Rfc3339Copy()}}, nil)
 }
 
@@ -255,9 +272,10 @@ func (r *Reconciler) tooSoon(s *state, ended time.Time) time.Duration {
 // volumes outlive the Machine, so the guest gets to write what it holds in
 // memory. It reports whether that is still to be waited for: no time ends the
 // wait, but the loss of the host does, and the end of the revocation, which
-// central's Fence of the whole range brings.
+// central's Fence of the whole range brings. A guest of another cell that was not taken
+// over is not this cell's to stop: it stands still, and just goes.
 func (r *Reconciler) stop(ctx context.Context, s *state, x *runtimev1alpha1.MachineInstance) (stopping bool, next outcome, err error) {
-	if x == nil || s.frozen() || s.phase() == runtimev1alpha1.DelegationPhaseRevoked || !instance.GuestStops(x) {
+	if x == nil || s.expects() || s.frozen() || s.phase() == runtimev1alpha1.DelegationPhaseRevoked || !instance.GuestStops(x) {
 		return false, waits, nil
 	}
 	switch gone, err := r.hostLost(ctx, x.Spec.HostRef); {

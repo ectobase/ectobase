@@ -1,0 +1,577 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/instance"
+)
+
+// A live migration of a delegated Machine between cells (models/tla, Handover). Central
+// finds the place, has the range of the other cell prepared, and orders the cell that has
+// the Machine to send the guest. From then on it is not needed: that cell gives the
+// Machine up, and the other one has it once a backend promoted it there. Central follows
+// what the two report.
+//
+// It decides only what they cannot settle: the cell that had the Machine will not run it
+// again, and the other one has no guest to go on with, or one of the two is lost. Central
+// then ends both ranges with one Fence at the backend of the first disk, unless the
+// other cell took over before: the backend refuses it then, and the Machine is that cell's.
+
+// handoverOf is what a's cell says of its part in attempt, nil if nothing.
+func handoverOf(a *runtimev1alpha1.MachineInstance, attempt string) *runtimev1alpha1.ExecutionHandover {
+	if a == nil || a.Status.Execution == nil || a.Status.Execution.Handover == nil || a.Status.Execution.Handover.AttemptID != attempt {
+		return nil
+	}
+	return a.Status.Execution.Handover
+}
+
+func handover(a *runtimev1alpha1.MachineInstance, attempt string) runtimev1alpha1.HandoverState {
+	if h := handoverOf(a, attempt); h != nil {
+		return h.State
+	}
+	return ""
+}
+
+// LeftItsCell reports whether a's cell gave the Machine away for good.
+func LeftItsCell(a *runtimev1alpha1.MachineInstance) bool {
+	if a.Status.Execution == nil || a.Status.Execution.Handover == nil {
+		return false
+	}
+	s := a.Status.Execution.Handover.State
+	return s == runtimev1alpha1.HandoverLeft || s == runtimev1alpha1.HandoverLost
+}
+
+// delegatedLiveRefusal is why the delegated Machine m, whose assignment is a, does not
+// migrate live to another cell, "" if it may.
+func (r *Reconciler) delegatedLiveRefusal(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (string, error) {
+	if len(instance.RecordOf(a)) == 0 {
+		return "the Machine has no volume and no interface, by whose backend it would change hands", nil
+	}
+	if _, err := runtimev1alpha1.DelegatedRangeEnd(NextEpoch(m)+1, runtimev1alpha1.MaxDelegatedMachineEpoch); err != nil {
+		return "there are not enough epochs left: " + err.Error(), nil
+	}
+	return r.liveRefusal(ctx, m, a)
+}
+
+// moveLive drives the live attempt of the delegated Machine m, whose assignment is a.
+// recovery is why its epoch must end otherwise, "" for nothing.
+func (r *Reconciler) moveLive(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, recovery Ending) (ctrl.Result, error) {
+	st := m.Status.Migration
+	p, err := r.assignmentOf(ctx, m, instance.PreparedEpoch(m))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if handover(p, st.AttemptID) == runtimev1alpha1.HandoverTookOver {
+		return r.handedTo(ctx, m, p, "")
+	}
+	at, target, err := r.attempt(ctx, m, a, recovery)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if at.TargetLost == "" {
+		if at.TargetLost, err = r.targetLost(ctx, p); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if at.TargetLost == "" && p != nil && !p.DeletionTimestamp.IsZero() {
+		at.TargetLost = "the assignment prepared for the target's cell was deleted"
+	}
+	// The cells do not report a migration of their own to central.
+	at.Source, at.Endpoint, at.TargetRefused = nil, "", ""
+	switch h := handoverOf(p, st.AttemptID); {
+	case h == nil:
+	case h.State == runtimev1alpha1.HandoverReceiving:
+		at.Endpoint = h.Endpoint
+	case h.State == runtimev1alpha1.HandoverNoGuest:
+		at.TargetRefused = "the target has no guest to go on with: " + h.Message
+	}
+	if st.HandedOff != "" {
+		return r.followHandOff(ctx, m, a, p, at, recovery)
+	}
+	if st.Phase == computev1alpha1.MigrationPhaseRollingBack {
+		return r.undoLive(ctx, m, a, recovery)
+	}
+	if at.TargetAway == "" {
+		in := target
+		if p != nil {
+			in = p
+		}
+		c, err := r.cellOf(ctx, in)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		at.TargetAway = TargetAway(c)
+	}
+	if cause, ok := RollbackCause(at); ok {
+		cause.Cell = cellName(target)
+		return r.giveUpLive(ctx, m, a, recovery, cause)
+	}
+	if at.Endpoint == "" {
+		if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
+			return res, err
+		}
+		return ctrl.Result{RequeueAfter: max(at.Deadline().Sub(at.Now), time.Second)}, nil
+	}
+	// As in any live migration the endpoint is recorded before the order is given.
+	next := *st
+	next.Phase, next.HandedOff = computev1alpha1.MigrationPhaseMigrating, at.Endpoint
+	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
+		return res, err
+	}
+	return ctrl.Result{RequeueAfter: max(at.Deadline().Sub(at.Now), time.Second)}, r.handOff(ctx, a, next.HandedOff, next.AttemptID, cellName(p))
+}
+
+// followHandOff goes on after a's cell may have been ordered to send the guest: only what
+// that cell says, or central's decision, ends the attempt.
+func (r *Reconciler) followHandOff(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, at Attempt, recovery Ending) (ctrl.Result, error) {
+	st := m.Status.Migration
+	if h := handoverOf(a, st.AttemptID); h != nil && h.State == runtimev1alpha1.HandoverStayed {
+		next := *st
+		next.HandedOff = ""
+		if st.Phase != computev1alpha1.MigrationPhaseRollingBack {
+			next.Phase, next.Message = computev1alpha1.MigrationPhaseRollingBack, "the guest stayed: "+h.Message
+			next.LiveAttempts++
+		}
+		if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
+			return res, err
+		}
+		return r.undoLive(ctx, m, a, recovery)
+	}
+	if why := undecided(a, st.AttemptID, at, recovery); why != "" {
+		return r.decide(ctx, m, a, p, why, recovery)
+	}
+	if st.Phase != computev1alpha1.MigrationPhaseRollingBack {
+		if cause, ok := RollbackCause(at); ok && !LeftItsCell(a) {
+			return r.giveUpLive(ctx, m, a, recovery, cause)
+		}
+		if res, err := r.setMigration(ctx, m, st, ptr.To(MigrationProgress(st))); err != nil || !res.IsZero() {
+			return res, err
+		}
+		if res, err := r.handOffAgain(ctx, m, a, st.HandedOff, st.AttemptID, cellName(p)); err != nil || !res.IsZero() {
+			return res, err
+		}
+		return ctrl.Result{RequeueAfter: max(at.Deadline().Sub(at.Now), time.Second)}, nil
+	}
+	if err := r.withdraw(ctx, a, st.HandedOff, st.AttemptID); err != nil {
+		return ctrl.Result{}, err
+	}
+	c := MigrationProgress(st)
+	c.Message += fmt.Sprintf("; waiting for the word of cell %s or %s, whether the guest left", cellName(a), cellName(p))
+	return r.setMigration(ctx, m, st, &c)
+}
+
+// undecided is why central has to say who has the Machine, "" if the cells will. It needs
+// both: the cell that had it does not go on, and there is a reason to think that the other
+// one does not either. Nothing here is a matter of time.
+func undecided(a *runtimev1alpha1.MachineInstance, attempt string, at Attempt, recovery Ending) string {
+	switch state := handover(a, attempt); {
+	case recovery != "":
+		return fmt.Sprintf("the epoch is being recovered (%s)", recovery)
+	case state == runtimev1alpha1.HandoverLost:
+		return "the guest was lost on its way: " + handoverOf(a, attempt).Message
+	case state == runtimev1alpha1.HandoverLeft && at.TargetLost != "":
+		return at.TargetLost
+	case state == runtimev1alpha1.HandoverLeft && at.TargetRefused != "":
+		return at.TargetRefused
+	}
+	return ""
+}
+
+// giveUpLive takes the attempt back for cause. After the hand-off the order is withdrawn,
+// and a's cell says whether that was in time.
+func (r *Reconciler) giveUpLive(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, recovery Ending, cause Cause) (ctrl.Result, error) {
+	next := rollingBack(m.Status.Migration, cause)
+	if res, err := r.setMigration(ctx, m, next, ptr.To(MigrationProgress(next))); err != nil || !res.IsZero() {
+		return res, err
+	}
+	if next.HandedOff != "" {
+		return ctrl.Result{RequeueAfter: staleRetry}, r.withdraw(ctx, a, next.HandedOff, next.AttemptID)
+	}
+	return r.undoLive(ctx, m, a, recovery)
+}
+
+// undoLive ends an attempt whose guest never left a's cell. The order goes, and the
+// instance controller deletes the place and the prepared range, whose release ends that
+// range alone at every backend.
+//
+// A recovery does not wait for that here, but the Machine's next range does: a backend
+// delegates none while the prepared one is active. The other cell lets go of that by
+// itself. If it is Lost, central lets go in its place, but only as long as the Machine's
+// epoch is below the prepared one (preparedStateOf). A release that is slower than the
+// recovery waits for an operator to confirm that cell's exclusion as well, and the Machine
+// says so (Recovery=AwaitingExclusion).
+func (r *Reconciler) undoLive(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, recovery Ending) (ctrl.Result, error) {
+	st := m.Status.Migration
+	if err := r.withdraw(ctx, a, "", ""); err != nil {
+		return ctrl.Result{}, err
+	}
+	if recovery == "" {
+		p, err := r.assignmentOf(ctx, m, instance.PreparedEpoch(m))
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if p != nil {
+			if why, err := r.releaseRefused(ctx, p); err != nil {
+				return ctrl.Result{}, err
+			} else if why != "" {
+				return r.tookOverUnasked(ctx, m, p, why)
+			}
+		}
+		for _, epoch := range []int64{st.TargetEpoch, instance.PreparedEpoch(m)} {
+			if left, err := r.epochLeft(ctx, m, epoch); err != nil || left {
+				return ctrl.Result{RequeueAfter: staleRetry}, err
+			}
+		}
+	}
+	return r.endMigration(ctx, m, MigrationRolledBack(st.Message))
+}
+
+// handedTo ends the attempt at p, whose cell has the Machine: its epoch is the
+// Machine's from now on. What the source's cell still has goes with its assignment. why
+// is shown with it.
+func (r *Reconciler) handedTo(ctx context.Context, m *computev1alpha1.Machine, p *runtimev1alpha1.MachineInstance, why string) (ctrl.Result, error) {
+	next := *m.Status.Migration
+	next.Phase, next.Message = computev1alpha1.MigrationPhaseSwitchingOver, why
+	if res, err := r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next))); err != nil || !res.IsZero() {
+		return res, err
+	}
+	return r.advanceTo(ctx, m, p.Spec.Epoch)
+}
+
+// tookOverUnasked goes on at p although the guest was never ordered there: the backend by
+// which the Machine changes hands says that somebody holds p's range (why). The Machine is
+// p's then, as it is after any handover. While p's cell is Lost that waits for the word of
+// an operator: what follows cuts both cells off, and should the backend be wrong, the
+// Machine runs on in the cell that has it.
+func (r *Reconciler) tookOverUnasked(ctx context.Context, m *computev1alpha1.Machine, p *runtimev1alpha1.MachineInstance, why string) (ctrl.Result, error) {
+	msg := fmt.Sprintf("the backend of volume grant %s says that cell %s has the Machine, although its guest was not ordered there (%s)", decidingGrant(p), cellName(p), why)
+	_, err := r.exclusionHold(ctx, m, p.Spec.Epoch, nil, nil)
+	if held, ok := errors.AsType[*awaitingExclusion](err); ok {
+		next := *m.Status.Migration
+		next.Message = fmt.Sprintf("%s. That cell is Lost (loss %s), and nothing is cut off. To start the Machine anew from its disks, make sure that nothing runs there and annotate the ComputeCell %s=%s",
+			msg, held.loss, computev1alpha1.AnnotationExclusionConfirmed, held.loss)
+		return r.setMigration(ctx, m, &next, ptr.To(MigrationProgress(&next)))
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	ctrl.LoggerFrom(ctx).Info("the target of a migration that was given up took over", "assignment", p.Name, "why", why)
+	return r.handedTo(ctx, m, p, msg)
+}
+
+// decide has the backend of the first disk say who has the Machine, whose assignment is a:
+// a Fence up to the start of the range that p prepared. If p's cell has it, the backend
+// refuses to end that range in the middle, and the Machine goes on there. Otherwise both
+// ranges are over, and the attempt with them: the Machine starts anew, from its disks, at
+// an epoch above both.
+func (r *Reconciler) decide(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, why string, recovery Ending) (ctrl.Result, error) {
+	st := m.Status.Migration
+	if recovery == EndingCellLost && Decide(PolicyOf(a), recovery) == AwaitOperator {
+		return r.setRecovery(ctx, m, a.Spec.Epoch, AwaitingOperator(a.Spec.Epoch, recovery, PolicyOf(a), false))
+	}
+	if p == nil {
+		return ctrl.Result{RequeueAfter: staleRetry}, fmt.Errorf("the prepared assignment of epoch %d is gone, and the guest may have left for it", instance.PreparedEpoch(m))
+	}
+	f, err := r.fencePastCache(ctx, m, p.Spec.Epoch)
+	if err == nil && f == nil {
+		f, err = r.createDecision(ctx, m, a, p, recovery)
+	}
+	if end, ok := awaitsEnd(err); ok {
+		return r.showEnding(ctx, m, end)
+	}
+	if err != nil || f == nil {
+		return ctrl.Result{RequeueAfter: staleRetry}, err
+	}
+	if yielded(f) {
+		return r.handedTo(ctx, m, p, "")
+	}
+	if missing, failed := Unenforced(f); len(missing) > 0 || len(failed) > 0 {
+		c := MigrationProgress(st)
+		c.Message += fmt.Sprintf("; %s, so Fence %s decides whether cell %s has the Machine", why, f.Name, cellName(p))
+		for _, e := range failed {
+			c.Message += fmt.Sprintf("; %s: %s", e.Name, e.Message)
+		}
+		return r.setMigration(ctx, m, st, &c)
+	}
+	if !Complete(f) {
+		return ctrl.Result{RequeueAfter: staleRetry}, r.complete(ctx, f)
+	}
+	return r.endMigration(ctx, m, MigrationRolledBack(why+"; the Machine starts anew"))
+}
+
+// rangeFence is the Fence that ends a's range, nil if there is none. The one of decide has
+// the same name, and says nothing of a's end: either it yielded, or a never had the
+// Machine. It stays as long as nothing else needs its name, for a stale pass would make it
+// again; one that yielded did nothing, and goes once a has the Machine.
+func (r *Reconciler) rangeFence(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance, ends bool) (*runtimev1alpha1.Fence, error) {
+	f, err := r.fencePastCache(ctx, m, a.Spec.Epoch)
+	if err != nil || f == nil || f.Spec.DelegatedUpToEpoch != 0 {
+		return f, err
+	}
+	if !ends && (!yielded(f) || a.Spec.Epoch != m.Status.Epoch) {
+		return nil, nil
+	}
+	if err := r.Delete(ctx, f, client.Preconditions{UID: &f.UID}); err != nil && !stale(err) {
+		return nil, fmt.Errorf("deleting the fence %s, which decided who has %s: %w", f.Name, m.Name, err)
+	}
+	return nil, nil
+}
+
+// preparedState is how the range that a live migration prepared may end.
+type preparedState int
+
+const (
+	// preparedNot: nothing prepared a, or its cell may have the Machine. It ends as any
+	// range does.
+	preparedNot preparedState = iota
+	// preparedOpen: the attempt still decides who has the Machine.
+	preparedOpen
+	// preparedInVain: a's cell never got the guest and never will, so its range was
+	// never valid. Only its release ends it, and never a Fence, which would end every
+	// range below it as well: the cell that has the Machine writes under one of those.
+	preparedInVain
+)
+
+// preparedStateOf is the one place that decides between the two, whatever ends a: an attempt that
+// was given up, the loss of a's cell, or the deletion of the Machine. It goes by the
+// Machine as the apiserver has it. The order to send the guest is on record there
+// (handedOff) before anybody gives it, by a write that fails on a Machine that changed
+// since it was read. So once the attempt is on its way back without one, or is over, or
+// the Machine is being deleted without one, none follows.
+func (r *Reconciler) preparedStateOf(ctx context.Context, m *computev1alpha1.Machine, a *runtimev1alpha1.MachineInstance) (preparedState, error) {
+	if a.Spec.Delegation == nil || a.Spec.Delegation.From == nil {
+		return preparedNot, nil
+	}
+	if e := a.Status.Execution; e != nil && e.Handover != nil && e.Handover.State == runtimev1alpha1.HandoverTookOver {
+		return preparedNot, nil
+	}
+	live, err := r.machinePastCache(ctx, m)
+	if err != nil || live == nil || a.Spec.Epoch <= live.Status.Epoch {
+		return preparedNot, err
+	}
+	st, deleted := live.Status.Migration, !live.DeletionTimestamp.IsZero()
+	switch {
+	case !computev1alpha1.MigrationActive(st) || instance.PreparedEpoch(live) != a.Spec.Epoch:
+		return preparedInVain, nil
+	case st.HandedOff == "" && deleted:
+		// Nobody follows the attempt any more, so its cell's loss counts if it took over.
+		if why, err := r.releaseRefused(ctx, a); err != nil || why != "" {
+			return preparedNot, err
+		}
+		return preparedInVain, nil
+	case st.HandedOff == "" && st.Phase == computev1alpha1.MigrationPhaseRollingBack:
+		return preparedInVain, nil
+	case deleted:
+		return preparedNot, nil
+	}
+	return preparedOpen, nil
+}
+
+// endPrepared ends a's range, which was prepared in vain, by its release. The broker of
+// a's cell holds the grants until nothing of them is left there. If that cell is Lost,
+// central lets go in its place, as it does for a live target that it manages itself
+// (releaseLostTarget): nothing there ever had the right to write, so no word of it is
+// needed, nor of an operator.
+func (r *Reconciler) endPrepared(ctx context.Context, a *runtimev1alpha1.MachineInstance) (endState, error) {
+	lost, err := r.onLostCell(ctx, a)
+	if err == nil && lost {
+		err = r.dropPreparedHolds(ctx, a)
+	}
+	if err != nil {
+		return endState{}, err
+	}
+	return r.endByRelease(ctx, a, nil)
+}
+
+// onLostCell reports whether the apiserver shows a's cell Lost.
+func (r *Reconciler) onLostCell(ctx context.Context, a *runtimev1alpha1.MachineInstance) (bool, error) {
+	if a.Spec.CellRef == nil {
+		return false, nil
+	}
+	c := &computev1alpha1.ComputeCell{}
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: a.Spec.CellRef.Name}, c); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return c.UID == a.Spec.CellRef.UID && meta.IsStatusConditionTrue(c.Status.Conditions, computev1alpha1.ConditionLost), nil
+}
+
+// dropPreparedHolds drops the broker's hold on a's base grants that are being deleted,
+// if they say themselves that they were prepared beside the same range as a. The one of
+// the subject by which the Machine would have changed hands goes first, and the others
+// only once its backend released it: should a's cell have taken over against all that is
+// on record, that backend refuses, and nothing else has gone.
+func (r *Reconciler) dropPreparedHolds(ctx context.Context, a *runtimev1alpha1.MachineInstance) error {
+	grants, err := r.records().BaseGrants(ctx, a)
+	if err != nil {
+		return err
+	}
+	drop := func(g client.Object) error {
+		if from := takesOverFrom(g); from == nil || from.AssignmentUID != a.Spec.Delegation.From.AssignmentUID {
+			ctrl.LoggerFrom(ctx).Info("the grant of a lost migration target stays held: it was not prepared beside the Machine's range", "grant", g.GetName())
+			return nil
+		}
+		return r.dropBrokerHold(ctx, g)
+	}
+	first := decidingGrant(a)
+	for _, s := range instance.RecordOf(a) {
+		i := slices.IndexFunc(grants, func(g client.Object) bool { return s.Of(a, g) })
+		if i < 0 {
+			return nil // it is made again to be released, and nobody holds that one
+		}
+		if g := grants[i]; g.GetName() == first && !instance.Released(g) {
+			return drop(g)
+		}
+	}
+	for _, g := range grants {
+		if err := drop(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// takesOverFrom is what the base grant g was prepared beside, nil if nothing.
+func takesOverFrom(g client.Object) *runtimev1alpha1.DelegationSource {
+	var d *runtimev1alpha1.EpochDelegation
+	switch g := g.(type) {
+	case *runtimev1alpha1.VolumeAttachment:
+		d = g.Spec.Delegation
+	case *runtimev1alpha1.NetworkAttachment:
+		d = g.Spec.Delegation
+	}
+	if d == nil {
+		return nil
+	}
+	return d.From
+}
+
+// decidingGrant is the name of the grant by which a Machine changes hands: that of a's
+// first disk. There is one: a Machine is only delegated with a persistent volume, moves
+// live only without a scratch disk, and keeps the volume that it boots from.
+func decidingGrant(a *runtimev1alpha1.MachineInstance) string {
+	for _, v := range a.Spec.Volumes {
+		if v.AttachmentName != "" {
+			return v.AttachmentName
+		}
+	}
+	return ""
+}
+
+// releaseRefused is what the backend of a's deciding grant says if it does not release it
+// because somebody holds the subject under a's range, "" otherwise. So a's cell took
+// over, although nobody ordered the guest there.
+func (r *Reconciler) releaseRefused(ctx context.Context, a *runtimev1alpha1.MachineInstance) (string, error) {
+	grants, err := r.records().BaseGrants(ctx, a)
+	if err != nil {
+		return "", err
+	}
+	for _, g := range grants {
+		if g.GetName() != decidingGrant(a) || g.GetDeletionTimestamp().IsZero() {
+			continue
+		}
+		if c := meta.FindStatusCondition(grantConditions(g), runtimev1alpha1.ConditionDelegated); c != nil && c.Status == metav1.ConditionFalse && c.Reason == runtimev1alpha1.ReasonReleaseRequired {
+			return c.Message, nil
+		}
+	}
+	return "", nil
+}
+
+func grantConditions(g client.Object) []metav1.Condition {
+	switch g := g.(type) {
+	case *runtimev1alpha1.VolumeAttachment:
+		return g.Status.Conditions
+	case *runtimev1alpha1.NetworkAttachment:
+		return g.Status.Conditions
+	}
+	return nil
+}
+
+// yielded: the backend refused f, as p's range is the valid one.
+func yielded(f *runtimev1alpha1.Fence) bool {
+	return slices.ContainsFunc(f.Status.Enforcers, func(e runtimev1alpha1.FenceEnforcerStatus) bool {
+		return e.Phase == runtimev1alpha1.FenceEnforcerFailed && e.ObservedGeneration == f.Generation &&
+			strings.HasPrefix(e.Message, runtimev1alpha1.ReasonDelegatedRangeNotCovered+":")
+	})
+}
+
+// createDecision creates the Fence of decide, or returns the one created meanwhile. It
+// says of the lost hosts what a Fence of a's range would.
+func (r *Reconciler) createDecision(ctx context.Context, m *computev1alpha1.Machine, a, p *runtimev1alpha1.MachineInstance, recovery Ending) (*runtimev1alpha1.Fence, error) {
+	cut, err := r.delegationCut(ctx, m, a)
+	if err != nil {
+		return nil, err
+	}
+	f, err := r.decisionFor(ctx, m, p, cut, recovery)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Create(ctx, f, client.FieldOwner(FieldManager)); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return r.fencePastCache(ctx, m, p.Spec.Epoch)
+		}
+		return nil, fmt.Errorf("creating the fence that decides who has %s: %w", m.Name, err)
+	}
+	return f, nil
+}
+
+// decisionFor is the Fence of decide, of p's first disk, or of its first interface if it has
+// none: the subject by which the Machine changes hands.
+func (r *Reconciler) decisionFor(ctx context.Context, m *computev1alpha1.Machine, p *runtimev1alpha1.MachineInstance, cut HostCut, recovery Ending) (*runtimev1alpha1.Fence, error) {
+	grants, err := r.records().BaseGrants(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	first := decidingGrant(p)
+	i := slices.IndexFunc(grants, func(g client.Object) bool { return g.GetName() == first })
+	if first == "" || i < 0 {
+		return nil, fmt.Errorf("assignment %s has no grant %q to decide by", p.Name, first)
+	}
+	record := instance.RecordOf(p)
+	s := slices.IndexFunc(record, func(s instance.Subject) bool { return s.Of(p, grants[i]) })
+	if s < 0 {
+		return nil, fmt.Errorf("grant %s is not in the record of assignment %s", first, p.Name)
+	}
+	reason := runtimev1alpha1.FenceReasonHostLost
+	if recovery != "" {
+		reason = runtimev1alpha1.FenceReason(recovery)
+	}
+	f := &runtimev1alpha1.Fence{
+		ObjectMeta: metav1.ObjectMeta{Namespace: m.Namespace, Name: FenceName(m, p.Spec.Epoch),
+			Labels: map[string]string{
+				runtimev1alpha1.LabelMachineUID: string(m.UID),
+				runtimev1alpha1.LabelMachine:    m.Name,
+				runtimev1alpha1.LabelEpoch:      fmt.Sprint(p.Spec.Epoch),
+			},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: computev1alpha1.SchemeGroupVersion.String(), Kind: "Machine", Name: m.Name, UID: m.UID}}},
+		Spec: runtimev1alpha1.FenceSpec{
+			MachineRef: runtimev1alpha1.MachineReference{Name: m.Name, UID: m.UID}, Epoch: p.Spec.Epoch, Reason: reason,
+			LostHosts: cut.LostHosts, CellLost: cut.CellLost, HostAddresses: cut.Addresses, HostExclusionRequired: cut.Required,
+		},
+	}
+	if e := record[s]; e.VolumeUID != "" {
+		f.Spec.Enforcers = []string{runtimev1alpha1.VolumePoolEnforcer(e.Pool)}
+		f.Spec.Volumes = []runtimev1alpha1.FenceVolume{{VolumeUID: e.VolumeUID, Pool: e.Pool, UpToEpoch: e.GrantEpoch(p)}}
+	} else {
+		f.Spec.Enforcers = []string{e.Plugin}
+		f.Spec.Network = &runtimev1alpha1.FenceNetwork{MachineUID: m.UID, UpToEpoch: p.Spec.Epoch, Interfaces: []string{e.Interface},
+			Plugins: []runtimev1alpha1.FenceNetworkPlugin{{Plugin: e.Plugin, Interfaces: []string{e.Interface}}}}
+	}
+	return f, nil
+}
