@@ -68,6 +68,11 @@ type HealthReport struct {
 	// their storage-network addresses: ComputeCell status.hosts, from which
 	// central makes the cell's provider reports (design §4.26).
 	Incarnations []computev1alpha1.CellHost
+	// Serving are the providers whose Lease in the cell is live, by a renewal
+	// that the broker saw. Unobserved are those with a holder whose Lease it has
+	// not watched for a whole duration yet: one that central has as serving stays
+	// so until then, or every restart of the broker would hold up placement.
+	Serving, Unobserved []computev1alpha1.CellServingProvider
 }
 
 // conditions are the report's conditions, in the order they are written.
@@ -304,14 +309,15 @@ func (c Cadence) JitterOf() time.Duration {
 }
 
 // Due reports whether cur is written, sinceLast after last was: never
-// within the minimum spacing; after it, when the counts or a condition's
-// status or reason changed (a message alone is not meaningful), otherwise
+// within the minimum spacing; after it, when the counts, the providers or a
+// condition's status or reason changed (a message alone is not meaningful), otherwise
 // once the interval and the jitter passed.
 func (c Cadence) Due(last, cur HealthReport, sinceLast time.Duration) bool {
 	if sinceLast < c.minSpacing() {
 		return false
 	}
-	if last.Hosts != cur.Hosts || !equality.Semantic.DeepEqual(last.Incarnations, cur.Incarnations) {
+	if last.Hosts != cur.Hosts || !equality.Semantic.DeepEqual(last.Incarnations, cur.Incarnations) ||
+		!slices.Equal(last.Serving, cur.Serving) || !slices.Equal(last.Unobserved, cur.Unobserved) {
 		return true
 	}
 	lc, cc := last.conditions(), cur.conditions()
@@ -491,6 +497,7 @@ func (r *HealthReporter) observe(ctx context.Context, configured bool) (HealthRe
 		records[allocations.Items[i].Name] = &allocations.Items[i]
 	}
 	rep := Report(hosts.Items, byName, records, live, now, configured, observed, ctl)
+	rep.Serving, rep.Unobserved = ServingProviders(controllerLeases.Items, &r.controllers, now, r.started)
 	if r.Credential != nil {
 		st := r.Credential()
 		rep.Credential = CredentialCondition(st, now)
@@ -536,6 +543,9 @@ func (r *HealthReporter) Write(ctx context.Context, rep HealthReport) error {
 	if len(hosts) == 0 {
 		unstructured.RemoveNestedField(u.Object, "status", "hosts")
 	} else if err := unstructured.SetNestedSlice(u.Object, hosts, "status", "hosts"); err != nil {
+		return err
+	}
+	if err := setServing(u, rep); err != nil {
 		return err
 	}
 	conditions, _, err := unstructured.NestedSlice(u.Object, "status", "conditions")

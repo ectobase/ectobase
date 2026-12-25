@@ -131,6 +131,15 @@ func TestComputeCellStatus(t *testing.T) {
 		{"its providers (central's)", cell, func(c *compute.ComputeCell) {
 			c.Status.Providers = []compute.CellProvider{{Kind: "VolumePool", Name: "ceph-b", UID: "pool-b"}}
 		}, false},
+		{"where it is, and which bundle of CAs it counts on", cell, func(c *compute.ComputeCell) {
+			c.Status.Endpoint, c.Status.TrustConfirmed = &compute.CellEndpoint{Server: "https://a:1"}, 7
+		}, true},
+		{"the providers that serve it", cell, func(c *compute.ComputeCell) {
+			c.Status.ServingProviders = []compute.CellServingProvider{{Kind: "VolumePool", Name: "ceph-b"}}
+		}, true},
+		{"where it is, before registration", empty, func(c *compute.ComputeCell) {
+			c.Status.Endpoint = &compute.CellEndpoint{Server: "https://a:1"}
+		}, false},
 		{"its Host incarnations before registration", empty, func(c *compute.ComputeCell) {
 			c.Status.Hosts = []compute.CellHost{{Name: "h1", UID: "hu-1"}}
 		}, false},

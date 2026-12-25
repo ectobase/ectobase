@@ -61,7 +61,8 @@ type Config struct {
 	// CredentialRenewal is not reported.
 	Credential *celljoin.Credential
 	// ConfigMaps are those of the broker's namespace, in the Kubernetes it runs
-	// in: it copies central's trust bundle there (TrustCopy). Nil: no copy.
+	// in: it copies central's trust bundle there, and tells central of the
+	// cell's CAs (TrustCopy). Nil: neither, and the cell is never Trusted.
 	ConfigMaps corev1client.ConfigMapInterface
 	// TrustInterval paces the copy; zero means DefaultTrustInterval.
 	TrustInterval time.Duration
@@ -122,7 +123,10 @@ func Assemble(mgr ctrl.Manager, c Config) (*RegistrationLoop, error) {
 		return nil, err
 	}
 	if c.ConfigMaps != nil {
-		if err := mgr.Add(&TrustCopy{Central: central, Local: c.ConfigMaps, Confirmed: loop.Confirmed, Interval: c.TrustInterval}); err != nil {
+		if err := mgr.Add(&TrustCopy{Central: central, CellName: c.Cell, Cell: mgr.GetConfig(), Local: c.ConfigMaps,
+			Confirmed: loop.Confirmed, Interval: c.TrustInterval,
+			// No host migrates live between cells yet: every bundle counts at once.
+			Confirm: func(_ context.Context, number int64) (int64, error) { return number, nil }}); err != nil {
 			return nil, err
 		}
 	}

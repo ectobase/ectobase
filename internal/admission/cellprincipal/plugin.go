@@ -445,8 +445,9 @@ func hostAddresses(host string, addresses []string) error {
 
 // cellStatus admits a write of the cell's own status: the registration,
 // set once (D-A12); then the health report, each
-// the next of its sequence; the cell-owned conditions; its hosts; and its
-// capacity report (classes and network profiles).
+// the next of its sequence; the cell-owned conditions; its hosts; its
+// capacity report (classes and network profiles); where it is and which CAs it
+// has; and the providers that serve it.
 func cellStatus(old, cur *compute.ComputeCell) error {
 	if err := fieldallow.UniqueConditions(cur.Status.Conditions); err != nil {
 		return err
@@ -486,8 +487,12 @@ func cellStatus(old, cur *compute.ComputeCell) error {
 	want.Status.Hosts = cur.Status.Hosts
 	// The cell's capacity report: what the central scheduler places by.
 	want.Status.Classes, want.Status.NetworkProfiles = cur.Status.Classes, cur.Status.NetworkProfiles
+	want.Status.Endpoint, want.Status.TrustConfirmed = cur.Status.Endpoint, cur.Status.TrustConfirmed
+	want.Status.ServingProviders = cur.Status.ServingProviders
 	want.Status.Conditions = fieldallow.WithConditions(old.Status.Conditions, cur.Status.Conditions, computev1alpha1.CellOwnedConditions...)
 	return same(want, cur, old, append(fieldallow.ConditionPaths(computev1alpha1.CellOwnedConditions...),
 		fieldallow.Path("status", "health"), fieldallow.Path("status", "hosts"),
-		fieldallow.Path("status", "classes"), fieldallow.Path("status", "networkProfiles"))...)
+		fieldallow.Path("status", "classes"), fieldallow.Path("status", "networkProfiles"),
+		fieldallow.Path("status", "endpoint"), fieldallow.Path("status", "trustConfirmed"),
+		fieldallow.Path("status", "servingProviders"))...)
 }
