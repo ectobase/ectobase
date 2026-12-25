@@ -30,6 +30,11 @@ const (
 	// GroupRetiredCellControllers was 2b's shared controller identity;
 	// authentication rejects it.
 	GroupRetiredCellControllers = "ectobase:cell-controllers"
+	// GroupMigration is the group of the hosts' certificates for live migration, by
+	// which a host knows another one. They are no identity of the cell.
+	GroupMigration = "ectobase:migration"
+	// MigrationPrefix begins the CN of such a certificate, before the host's name.
+	MigrationPrefix = "system:migration:"
 )
 
 // controllerGroups are the cell's controller identities.
@@ -149,6 +154,7 @@ func Hypervisor(u user.Info) (string, bool) {
 //   - a system:hypervisor: CN without GroupHypervisors, or the group
 //     without such a CN;
 //   - the retired GroupRetiredCellControllers;
+//   - GroupMigration, or its CN;
 //   - more than one controller group (or one twice), a controller group
 //     with GroupHypervisors or GroupCellAdmins, or a controller group whose
 //     CN is not that group (cell-controllers spec §5.2);
@@ -162,6 +168,9 @@ func ValidateIdentity(name string, groups []string) error {
 	}
 	if slices.Contains(groups, GroupRetiredCellControllers) {
 		return fmt.Errorf("%s is retired: a cell controller is one of %s", GroupRetiredCellControllers, strings.Join(controllerGroups, ", "))
+	}
+	if slices.Contains(groups, GroupMigration) || strings.HasPrefix(name, MigrationPrefix) {
+		return fmt.Errorf("a certificate of %s is for live migration between hosts, not for the cell's API", GroupMigration)
 	}
 	var ctrls []string
 	for _, g := range groups {
