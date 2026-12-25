@@ -15,11 +15,11 @@ import (
 )
 
 var silentSource = withLoss("silent-source",
-	"A cell moves a VM live away from a host that is well but never lets go of a disk. The VM starts from its disks where it moved to, and its Machine says what may be missing. First the host lets go of the other disk, and is not sure of the last writes. Then it lets go of none, and the Machine is deleted: it goes, and nobody waits for that host.",
+	"A cell moves a VM live away from a host that is well but never lets go of a disk. The VM starts from its disks where it moved to, and its Machine says what may be missing. First the host lets go of the other disk, and is not sure of the last writes. Then the VM moves to another cell, the host lets go of no disk, and the Machine is deleted: it goes, and nobody waits for that host.",
 	func(ctx context.Context, w *world) error { return w.silent(ctx, true) }, TwoCells, TwoHosts, Delegation)
 
 var silentSourceByCentral = withLoss("silent-source-by-central",
-	"The same for a VM that central moves, the second time to another cell.",
+	"The same for a VM that central moves.",
 	func(ctx context.Context, w *world) error { return w.silent(ctx, false) }, TwoCells, TwoHosts, LiveNetwork)
 
 func (w *world) silent(ctx context.Context, byCell bool) error {
@@ -68,21 +68,18 @@ func (w *world) silent(ctx context.Context, byCell bool) error {
 	if was, err = w.placeOf(ctx, m); err != nil {
 		return err
 	}
-	to, order := here, drain
-	if !byCell {
-		to, order = there, func(*sim.Host) error {
-			return errors.Join(w.allow(ctx, m, there), w.migrate(ctx, m, computev1alpha1.MigrationModeLive))
-		}
+	leave := func(*sim.Host) error {
+		return errors.Join(w.allow(ctx, m, there), w.migrate(ctx, m, computev1alpha1.MigrationModeLive))
 	}
-	if err := w.leavesUnsure(ctx, m, was, to, order, (*sim.Host).KeepsDisks, false, nil); err != nil {
-		return fmt.Errorf("the VM moves to %s:\n%w", to.Name(), err)
+	if err := w.leavesUnsure(ctx, m, was, there, leave, (*sim.Host).KeepsDisks, false, nil); err != nil {
+		return fmt.Errorf("the VM moves to %s:\n%w", there.Name(), err)
 	}
 	if err := w.central.Delete(ctx, m); err != nil {
 		return err
 	}
 	if err := w.await(ctx, "the deleted Machine is gone, although host "+was.host.Name()+" still has its disks", func() error {
 		return isGone(ctx, w.central, w.key(m.Name), &computev1alpha1.Machine{})
-	}, w.lookBetween(was.cell, to)...); err != nil {
+	}, w.lookBetween(here, there)...); err != nil {
 		return err
 	}
 	if err := errors.Join(was.host.Reboot(ctx), w.nothingOf(ctx, was.x.Name, was.cell)); err != nil {

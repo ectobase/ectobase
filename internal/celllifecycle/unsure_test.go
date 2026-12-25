@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -90,8 +92,15 @@ func TestWhenAnUnsureEpochIsCutOff(t *testing.T) {
 		"the assignment ends too": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", unsure)}, cut: true, change: func(a *runtimev1alpha1.MachineInstance) {
 			a.Status.Execution.Release, a.Status.Delegation.Phase = nil, runtimev1alpha1.DelegationPhaseRevoking
 		}},
-		"the Machine left, and its first disk is asked for last": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", ""), letGo("v2", "{}", unsure)}, cut: true, change: left},
-		"the Machine left, and its first disk has no word yet":   {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", ""), letGo("v2", "{}", unsure)}, change: left},
+		"the Machine left, and its first disk is asked for last":       {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "{}", ""), letGo("v2", "{}", unsure)}, cut: true, change: left},
+		"the Machine left, and its first disk has no word yet":         {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", ""), letGo("v2", "{}", unsure)}, change: left},
+		"the Machine left long ago, and its disk is silent":            {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", waitsForHost)}, cut: true, change: leftLongAgo},
+		"the Machine left long ago, one disk is unsure and one silent": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", ""), letGo("v2", "{}", unsure)}, cut: true, change: leftLongAgo},
+		"the Machine left long ago, its disk is silent, and the assignment ends": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", waitsForHost)}, cut: true, change: func(a *runtimev1alpha1.MachineInstance) {
+			leftLongAgo(a)
+			a.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+		}},
+		"its disk is silent for long, and no guest waits elsewhere": {grants: []*runtimev1alpha1.VolumeAttachment{letGo("v1", "", waitsForHost)}, change: longAgo},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := moving()
@@ -137,6 +146,34 @@ func TestWhenAnUnsureEpochIsCutOff(t *testing.T) {
 
 func left(a *runtimev1alpha1.MachineInstance) {
 	a.Status.Execution.Handover = &runtimev1alpha1.ExecutionHandover{AttemptID: "a1", State: runtimev1alpha1.HandoverLeft}
+}
+
+func longAgo(a *runtimev1alpha1.MachineInstance) {
+	a.Status.Execution.Release.Since = metav1.NewTime(time.Now().Add(-lifecycle.HandoverDeadline))
+}
+
+func leftLongAgo(a *runtimev1alpha1.MachineInstance) { left(a); longAgo(a) }
+
+// A guest stands still in another cell. Its old host has some time to say how it let go of
+// the disk, and the cell looks again when that is over. An interface has no such limit.
+func TestASilentSourceHasUntilTheDeadline(t *testing.T) {
+	a, disk := moving(), letGo("v1", "", runtimev1alpha1.ReasonReleaseRequired)
+	left(a)
+	r := reconciler(a, base(), disk, host(false))
+	var got *runtimev1alpha1.MachineInstance
+	var res ctrl.Result
+	for range 4 {
+		got, res = pass(t, r)
+	}
+	if e := got.Status.Execution; e.FenceReason != "" || res.RequeueAfter <= 0 || res.RequeueAfter > lifecycle.HandoverDeadline {
+		t.Fatalf("record %+v, next look after %v: want it soon, and nothing cut off before", e, res.RequeueAfter)
+	}
+	leftLongAgo(a)
+	nic := &grant{Object: &runtimev1alpha1.NetworkAttachment{}}
+	s := &state{asg: a}
+	if rest, late := s.silent([]*grant{nic}); rest != 0 || late {
+		t.Errorf("an interface has %v left, late: %t; want no limit", rest, late)
+	}
 }
 
 // Nothing of the next epoch is made before the Fence is in effect: not the execution, nor

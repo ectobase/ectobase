@@ -526,9 +526,13 @@ central is away. How the old epoch ends depends on its host alone:
 - **The host is alive, and let go of a volume without knowing whether every write
   arrived**: the cell cuts that epoch off (a Fence with the reason
   `ReleaseUnsure`), and the VM starts from its volumes. The cell's API accepts that only
-  if the storage provider has recorded the host's word on a grant of exactly that epoch.
-  The source of a live migration that says nothing is cut off by the provider, at the
-  handover's deadline. The cell makes no Fence for it, and does not wait for it.
+  if the storage provider has recorded the host's word on a grant of exactly that epoch,
+  or if the guest of that epoch has left for another cell.
+- **The host is alive, the guest left it live, and it says nothing of a volume**: it is cut
+  off 5 seconds later, as the guest stands still. Inside a cell the provider does that at the
+  target's request, and the cell neither makes a Fence nor waits. If the guest went to
+  another cell, the source's cell makes the Fence (`ReleaseUnsure`). It waits without
+  a limit for an interface.
 - **The host is Lost**, also while it still has to let go of a released epoch:
   the storage and network backends cut the old epoch off (the cell's Fence with the
   reason `HostLost`), and the next execution starts then.
@@ -602,8 +606,8 @@ one that is valid, and then tells the old cell where the guest goes. From then o
 move ends without central. The old cell gives the Machine up on its own copy before its
 host sends the guest (`status.execution.handover`). The other cell has the Machine once
 the backend of its first volume made the new range the valid one. It does that in one
-write, when it promotes the guest that arrived, and only after the old host let go. If
-the guest stayed, the old cell goes on.
+write, when it promotes the guest that arrived, and only after the old host let go or
+was cut off. If the guest stayed, the old cell goes on.
 
 If the two cells cannot settle it, central does: a cell or a host of the move is lost
 after the guest was sent, or the other cell says that it has no guest. As in any loss of

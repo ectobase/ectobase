@@ -25,6 +25,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
+	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
 	"github.com/ectobase/ectobase/internal/informer"
 	"github.com/ectobase/ectobase/pkg/providercell"
 )
@@ -37,7 +38,7 @@ const (
 	// DefaultCallTimeout bounds every ERI call.
 	DefaultCallTimeout = 30 * time.Second
 	// DefaultHandoverDeadline is Options.HandoverDeadline's default.
-	DefaultHandoverDeadline = 5 * time.Second
+	DefaultHandoverDeadline = lifecycle.HandoverDeadline
 	// DefaultLeaderElectionNamespace holds the leader-election Lease in central.
 	DefaultLeaderElectionNamespace = "ectobase-system"
 )

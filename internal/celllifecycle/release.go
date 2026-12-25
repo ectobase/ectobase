@@ -102,9 +102,11 @@ func (r *Reconciler) releaseAs(ctx context.Context, s *state, e *runtimev1alpha1
 
 // released goes on with a released epoch: its execution and grants are deleted,
 // and the next epoch begins once nothing is left of them. Nothing but that ends
-// the wait: no time does. A host that is lost before it let go is cut off as in a
+// the wait: no time does, but for a guest that stands still elsewhere. A host that is lost before it let go is cut off as in a
 // recovery, with the brake (see lose). So is an epoch whose host does not know whether
-// every write arrived (see unsure): it says nothing more, however long somebody waits.
+// every write arrived (see unsure): it says nothing more, however long somebody waits. And
+// so is the source of a live migration to another cell, for which a guest stands still
+// (see silent).
 func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 	e, x := s.record(), s.current()
 	left := s.unreleased()
@@ -132,7 +134,8 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 		}
 		return next, err
 	}
-	if s.unsure(left) {
+	silent, late := s.silent(left)
+	if s.unsure(left) || late {
 		return r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
 	}
 	if x != nil && x.DeletionTimestamp.IsZero() {
@@ -145,7 +148,31 @@ func (r *Reconciler) released(ctx context.Context, s *state) (outcome, error) {
 			return done(r.delete(ctx, g.Object), "deleting the grant "+g.GetName())
 		}
 	}
-	return r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s); %s", e.Epoch, e.Release.Reason, s.waitsFor(x, left)))
+	next, err := r.write(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonReleasing, "epoch %d has ended (%s); %s", e.Epoch, e.Release.Reason, s.waitsFor(x, left)))
+	if next == waits {
+		next.after = silent
+	}
+	return next, err
+}
+
+// silent: the guest left for another cell and stands still there, and its old host was told
+// to let go of the volumes left, but did not. It is cut off once it is late, as a source in
+// this cell is (see lifecycle.HandoverDeadline). Until then, rest is the time that it has;
+// 0 if nothing limits the wait.
+func (s *state) silent(left []*grant) (rest time.Duration, late bool) {
+	if s.hands() != runtimev1alpha1.HandoverLeft || s.record().Release == nil || len(left) == 0 {
+		return 0, false
+	}
+	for _, g := range left {
+		if _, volume := g.Object.(*runtimev1alpha1.VolumeAttachment); !volume {
+			return 0, false
+		}
+	}
+	if slices.ContainsFunc(s.letGoLast(left), func(g *grant) bool { return !g.deleting() }) {
+		return 0, false
+	}
+	rest = lifecycle.HandoverDeadline - time.Since(s.record().Release.Since.Time)
+	return max(rest, 0), rest <= 0
 }
 
 // unreleased are the grants of the recorded epoch that their providers did not release yet.

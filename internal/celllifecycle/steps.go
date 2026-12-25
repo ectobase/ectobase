@@ -663,10 +663,14 @@ func (r *Reconciler) complete(ctx context.Context, s *state, x *runtimev1alpha1.
 		return next, 0, err
 	}
 	missing := slices.ContainsFunc(entries(s.record()), func(e entry) bool { return s.grantOf(e) == nil && s.baseOf(e) != nil })
-	if !lost && !missing && !s.lastEpoch() && s.unsure(s.unreleased()) {
-		// The Machine goes to another cell or is deleted, and nothing comes after the host's word.
-		next, err = r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
-		return next, poll, err
+	if left := s.unreleased(); !lost && !missing && !s.lastEpoch() {
+		silent, late := s.silent(left)
+		if s.unsure(left) || late {
+			// The Machine goes to another cell or is deleted, and nothing comes after the host's word.
+			next, err = r.freeze(ctx, s, runtimev1alpha1.FenceReasonReleaseUnsure, host, notKnown)
+			return next, poll, err
+		}
+		poll = silent
 	}
 	if s.record().Release != nil || !missing {
 		return waits, poll, nil

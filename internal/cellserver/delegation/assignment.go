@@ -331,8 +331,13 @@ func (p *Plugin) freeze(ctx context.Context, was *runtimeapi.InstanceExecution, 
 // unsure: the cell cuts off an epoch whose host is alive only on the word that its
 // storage provider has on record: a volume of exactly that epoch was given back, and the
 // host did not know whether every write arrived. The cell cannot write that word itself
-// (see cellcontrollers). Validation has checked that the epoch was given up.
+// (see cellcontrollers). Or the guest of that epoch left for another cell, by the word of its
+// host (see handover): it writes here no more, and does not go on there before that host let
+// go or is cut off. Validation has checked that the epoch was given up.
 func (p *Plugin) unsure(ctx context.Context, was *runtimeapi.InstanceExecution, asg *runtimeapi.MachineInstance) error {
+	if h := was.Handover; h != nil && h.State == runtimeapi.HandoverLeft {
+		return nil
+	}
 	if p.o.VolumeAttachmentsOf == nil {
 		return errReaders
 	}

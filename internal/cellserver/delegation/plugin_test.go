@@ -486,7 +486,7 @@ func TestFreezeOfAReleasedEpoch(t *testing.T) {
 
 // TestFreezeOfALivingHost: a cell cuts off an epoch whose host is alive only if a volume of
 // just that epoch has its storage provider's word on record that the host did not know
-// whether every write arrived.
+// whether every write arrived, or if its guest left for another cell.
 func TestFreezeOfALivingHost(t *testing.T) {
 	answer := func(g *runtimeapi.VolumeAttachment, status metav1.ConditionStatus, reason string) {
 		g.Status.Phase, g.Status.Conditions = "", []metav1.Condition{{Type: runtimev1alpha1.ConditionReady, Status: status, Reason: reason}}
@@ -527,6 +527,17 @@ func TestFreezeOfALivingHost(t *testing.T) {
 		cur := old.DeepCopy()
 		cur.Status.Execution.FenceReason = runtimeapi.FenceReasonReleaseUnsure
 		expect(t, name, judge(w, old, cur), tt.refusal)
+	}
+	// A guest stands still in the other cell for it.
+	for state, refusal := range map[runtimeapi.HandoverState]string{runtimeapi.HandoverLeft: "", runtimeapi.HandoverLost: refused, runtimeapi.HandoverStayed: refused} {
+		w := runningWorld(nil)
+		deleted(w.volumes["web.e6.disk"])
+		old := assignment(released(1))
+		old.Status.Execution.Release.Reason = runtimeapi.ExecutionMigration
+		old.Status.Execution.Handover = &runtimeapi.ExecutionHandover{AttemptID: "a1", State: state}
+		cur := old.DeepCopy()
+		cur.Status.Execution.FenceReason = runtimeapi.FenceReasonReleaseUnsure
+		expect(t, "silent, and its guest "+string(state), judge(w, old, cur), refusal)
 	}
 }
 

@@ -512,7 +512,8 @@ on ([below](#a-volume-that-its-last-host-did-not-let-go-of)).
 
 A live migration does not wait for such a host. Its guest stands still, so the volume
 provider cuts the old host off from the volume after `--handover-deadline`
-([deployment.md](deployment.md)), and the Machine goes on as described here: its VM starts
+([deployment.md](deployment.md)). If a delegated Machine moves to another cell, the cell that
+it leaves does that after 5 seconds. The Machine goes on as described here: its VM starts
 from its volumes where it moved to, and nobody waits for the old host any more, also not
 when the Machine is deleted. The old grant in the cell says so with
 `Ready=False/ReleaseUnsure`. It stays until its host lets go. Until then a drain of that
