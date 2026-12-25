@@ -95,6 +95,8 @@ var (
 	admin client.Client
 
 	volumes *fake.VolumeRuntime
+	// signing is the CA that the hosts' statements to the storage backend are signed by.
+	signing = fake.NewCellCAs()
 	network *fake.NetworkRuntime
 	// calls are what both provider libraries asked of the backends.
 	calls      = &recorder{}
@@ -148,6 +150,8 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	By("starting the backends, and both provider libraries on them")
 	volumes, network = fake.NewVolumeRuntime(), fake.NewNetworkRuntime()
+	// A disk that a host may still write to is let go of on the word of that host, or cut off.
+	volumes.NeedStatements(signing.Roots)
 	watch = newMonitor(central.up)
 	watch.watch(cell, volumes, network)
 	volumeConn, networkConn := fake.Serve(GinkgoT(), volumes.Register), fake.Serve(GinkgoT(), network.Register)

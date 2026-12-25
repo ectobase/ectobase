@@ -55,6 +55,7 @@ func newHost(name, address string) *host {
 	nics.Provider = plugin
 	// The storage backend decides which host may use a disk.
 	disks.Authority, disks.CheckCredential = volumes.Hosts, volumes.CheckCredential
+	disks.Backend, disks.Signer = volumes, signing.Signer(cellUID, name)
 	h.opts = computelet.Options{
 		HostName: name, Config: cell.HostConfig(name, net.ParseIP(address)), StorageAddresses: []string{address}, Resources: hostResources(),
 		JournalDir: testenv.NewJournalDir(), ResyncInterval: time.Second, LeaseDuration: hostLease,
