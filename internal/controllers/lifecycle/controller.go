@@ -1400,7 +1400,8 @@ func controllerOptions() controller.Options {
 // exclusion confirmation (AnnotationExclusionConfirmed), and one of the hosts it lists
 // as lost: central learns of an assignment's host only there (lostHost). So does a
 // cell that connects or disconnects: an offline move gives up a place in a cell that
-// is away (TargetAway). Health and capacity reports, the bulk
+// is away (TargetAway), and a lost host is acted on once its cell is connected
+// (hostCut), which may follow on a time when nobody knew. Health and capacity reports, the bulk
 // of a cell's updates, enqueue nothing. A cell deleted triggers nothing.
 func lostChanged() predicate.Predicate {
 	return predicate.Funcs{
@@ -1418,7 +1419,7 @@ func lostChanged() predicate.Predicate {
 			if !slices.Equal(lostHostsOf(e.ObjectOld), lostHostsOf(e.ObjectNew)) {
 				return true
 			}
-			if disconnected(e.ObjectOld) != disconnected(e.ObjectNew) {
+			if disconnected(e.ObjectOld) != disconnected(e.ObjectNew) || isConnected(e.ObjectOld) != isConnected(e.ObjectNew) {
 				return true
 			}
 			old, cur := lostOf(e.ObjectOld), lostOf(e.ObjectNew)
@@ -1451,6 +1452,12 @@ func lostHostsOf(obj client.Object) []runtimev1alpha1.HostReference {
 func disconnected(obj client.Object) bool {
 	c, ok := obj.(*computev1alpha1.ComputeCell)
 	return ok && TargetAway(c) != ""
+}
+
+// isConnected reports whether obj is a ComputeCell that is connected.
+func isConnected(obj client.Object) bool {
+	c, ok := obj.(*computev1alpha1.ComputeCell)
+	return ok && connected(c)
 }
 
 // lostOf returns obj's Lost condition if obj is a ComputeCell that has one.

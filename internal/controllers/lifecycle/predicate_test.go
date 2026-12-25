@@ -47,6 +47,8 @@ func TestOnlyALostChangeOfACellEnqueuesItsMachines(t *testing.T) {
 		{"the cell disconnects", connected(metav1.ConditionTrue), connected(metav1.ConditionFalse), true},
 		{"the cell is back", connected(metav1.ConditionFalse), connected(metav1.ConditionTrue), true},
 		{"nobody knows yet", cell("", at, 1), connected(metav1.ConditionUnknown), false},
+		{"the cell is connected after nobody knew", connected(metav1.ConditionUnknown), connected(metav1.ConditionTrue), true},
+		{"the cell connects for the first time", cell("", at, 1), connected(metav1.ConditionTrue), true},
 	} {
 		if got := p.Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
 			t.Errorf("update, %s: %v, want %v", tt.name, got, tt.want)
