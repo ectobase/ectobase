@@ -71,19 +71,30 @@ func TestCellsFollowCentral(t *testing.T) {
 	endpointOf := func(o computev1alpha1.ComputeCell) func(*computev1alpha1.ComputeCell) {
 		return func(cc *computev1alpha1.ComputeCell) { cc.Status.Endpoint = o.Status.Endpoint.DeepCopy() }
 	}
+	retired := func(empty metav1.ConditionStatus) func(*computev1alpha1.ComputeCell) {
+		return func(cc *computev1alpha1.ComputeCell) {
+			cc.Spec.Lifecycle = computev1alpha1.CellRetired
+			cc.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionRetired, Status: empty}}
+		}
+	}
 	for name, tt := range map[string]struct {
 		before, now []computev1alpha1.ComputeCell
 		want        []string
 		same        bool
 	}{
-		"a new cell":                       {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{a, b}, []string{"a", "b"}, false},
-		"nothing new":                      {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{b, a}, []string{"a", "b"}, true},
-		"no endpoint yet":                  {nil, []computev1alpha1.ComputeCell{computeCell("a", 1, "10.1.0.0/16")}, nil, true},
-		"no host ranges":                   {nil, []computev1alpha1.ComputeCell{computeCell("a", 1, "", caA)}, nil, true},
-		"an endpoint that is gone":         {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{computeCell("a", 1, "10.1.0.0/16")}, []string{"a"}, true},
-		"gone":                             {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{b}, []string{"b"}, false},
-		"made anew under its name":         {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{with(computeCell("a", 3, "10.1.0.0/16", caA2), func(cc *computev1alpha1.ComputeCell) { cc.UID = "uid-a2" })}, []string{"a"}, false},
-		"Retired":                          {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{with(a, func(cc *computev1alpha1.ComputeCell) { cc.Spec.Lifecycle = computev1alpha1.CellRetired }), b}, []string{"b"}, false},
+		"a new cell":               {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{a, b}, []string{"a", "b"}, false},
+		"nothing new":              {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{b, a}, []string{"a", "b"}, true},
+		"no endpoint yet":          {nil, []computev1alpha1.ComputeCell{computeCell("a", 1, "10.1.0.0/16")}, nil, true},
+		"no host ranges":           {nil, []computev1alpha1.ComputeCell{computeCell("a", 1, "", caA)}, nil, true},
+		"an endpoint that is gone": {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{computeCell("a", 1, "10.1.0.0/16")}, []string{"a"}, true},
+		"gone":                     {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{b}, []string{"b"}, false},
+		"made anew under its name": {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{with(computeCell("a", 3, "10.1.0.0/16", caA2), func(cc *computev1alpha1.ComputeCell) { cc.UID = "uid-a2" })}, []string{"a"}, false},
+		"Retired, not empty":       {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{with(a, retired(metav1.ConditionFalse)), b}, []string{"a", "b"}, true},
+		"Retired and empty":        {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{with(a, retired(metav1.ConditionTrue)), b}, []string{"b"}, false},
+		"in use with the condition of before": {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{with(a, func(cc *computev1alpha1.ComputeCell) {
+			retired(metav1.ConditionTrue)(cc)
+			cc.Spec.Lifecycle = computev1alpha1.CellActive
+		}), b}, []string{"a", "b"}, true},
 		"Draining goes on":                 {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{with(a, func(cc *computev1alpha1.ComputeCell) { cc.Spec.Lifecycle = computev1alpha1.CellDraining })}, []string{"a"}, true},
 		"revoked":                          {[]computev1alpha1.ComputeCell{a, b}, []computev1alpha1.ComputeCell{a, with(b, func(cc *computev1alpha1.ComputeCell) { cc.Spec.Revoked = true })}, []string{"a"}, false},
 		"another address":                  {[]computev1alpha1.ComputeCell{a}, []computev1alpha1.ComputeCell{with(a, func(cc *computev1alpha1.ComputeCell) { cc.Status.Endpoint.Server = "https://10.9.9.9:6443" })}, []string{"a"}, false},
@@ -248,5 +259,33 @@ func TestFlags(t *testing.T) {
 		if (err == nil) != tt.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestCachedCells: the cache keeps what decides about a cell, and a change of it is seen.
+func TestCachedCells(t *testing.T) {
+	cached := func(cc computev1alpha1.ComputeCell) *computev1alpha1.ComputeCell {
+		out, err := ByObject().Transform(cc.DeepCopy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(*computev1alpha1.ComputeCell)
+	}
+	a := computeCell("a", 1, "10.1.0.0/16", newCA(t))
+	a.Spec.Lifecycle = computev1alpha1.CellRetired
+	a.Status.Conditions = []metav1.Condition{{Type: computev1alpha1.ConditionConnected, Status: metav1.ConditionTrue}}
+	empty := *a.DeepCopy()
+	empty.Status.Conditions = append(empty.Status.Conditions, metav1.Condition{Type: computev1alpha1.ConditionRetired, Status: metav1.ConditionTrue})
+	draining := *a.DeepCopy()
+	draining.Spec.Lifecycle = computev1alpha1.CellDraining
+
+	if cached(a).Status.Endpoint == nil || len(cached(a).Status.Conditions) != 0 {
+		t.Errorf("the cache has the status %+v", cached(a).Status)
+	}
+	if !differs(cached(a), cached(empty)) {
+		t.Error("that the Retired cell is empty is not seen")
+	}
+	if differs(cached(a), cached(draining)) {
+		t.Error("Draining differs from Retired, which is not empty")
 	}
 }

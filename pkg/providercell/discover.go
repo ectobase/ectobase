@@ -10,6 +10,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,11 +29,16 @@ const (
 )
 
 // ByObject is how the cache of the manager that serves central holds the
-// ComputeCells: without the reports about their hosts, which are most of them.
+// ComputeCells: of their status only what a provider looks at, as the reports about their
+// hosts are most of it.
 func ByObject() cache.ByObject {
 	return cache.ByObject{Transform: func(o any) (any, error) {
 		if cc, ok := o.(*computev1alpha1.ComputeCell); ok {
-			cc.Status = computev1alpha1.ComputeCellStatus{Endpoint: cc.Status.Endpoint}
+			status := computev1alpha1.ComputeCellStatus{Endpoint: cc.Status.Endpoint}
+			if c := meta.FindStatusCondition(cc.Status.Conditions, computev1alpha1.ConditionRetired); c != nil {
+				status.Conditions = []metav1.Condition{*c}
+			}
+			cc.Status = status
 			cc.ManagedFields = nil
 		}
 		return o, nil
@@ -102,7 +109,7 @@ func (d *discovery) Start(ctx context.Context) error {
 // differs reports whether a and b are different to a provider.
 func differs(a, b *computev1alpha1.ComputeCell) bool {
 	ea, eb := a.Status.Endpoint, b.Status.Endpoint
-	return a.UID != b.UID || a.Spec.Lifecycle != b.Spec.Lifecycle || a.Spec.Revoked != b.Spec.Revoked ||
+	return a.UID != b.UID || retiredAndEmpty(a) != retiredAndEmpty(b) || a.Spec.Revoked != b.Spec.Revoked ||
 		!slices.Equal(a.Spec.HostRanges, b.Spec.HostRanges) || (ea == nil) != (eb == nil) ||
 		ea != nil && (ea.Server != eb.Server || !slices.Equal(ea.CABundle, eb.CABundle))
 }

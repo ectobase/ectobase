@@ -1623,7 +1623,7 @@ needs no list and no restart. It serves each cell that publishes where its API i
 | is new | connects |
 | has another address or CA | connects anew |
 | publishes a CA that another cell has already, or a host range of it | does not serve it, and goes on with the other one. It logs which cell that is and sets `ectobase_provider_cell_refused{cell}` to 1 |
-| is `Retired`, or gone | ends the connection |
+| is `Retired` and empty (`Retired=True`), or gone | ends the connection. While something still names the cell the provider stays, because the grants end only with its answers |
 | is `revoked` | ends the connection, until it is not revoked any more |
 
 While central does not answer, nothing changes: the provider goes on with the cells it

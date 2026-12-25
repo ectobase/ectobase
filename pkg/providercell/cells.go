@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -63,8 +64,8 @@ type Config struct {
 }
 
 // Cells are the cells a provider knows. They are those of central's ComputeCells
-// that are neither Retired nor revoked and publish an endpoint and host ranges,
-// and they stay as they are while central is away.
+// that are neither Retired and empty nor revoked and publish an endpoint and host
+// ranges, and they stay as they are while central is away.
 //
 // A cell that publishes the CA or the host ranges of one that is known already is
 // left out: it could speak for the other one's hosts.
@@ -148,7 +149,7 @@ func (c *Cells) observe(all []computev1alpha1.ComputeCell) {
 	var cells []Cell
 	for i := range all {
 		cc := &all[i]
-		if cc.Spec.Lifecycle == computev1alpha1.CellRetired || cc.Spec.Revoked {
+		if retiredAndEmpty(cc) || cc.Spec.Revoked {
 			continue
 		}
 		known, before := c.known[cc.UID]
@@ -173,6 +174,12 @@ func (c *Cells) observe(all []computev1alpha1.ComputeCell) {
 		cells = append(cells, cell)
 	}
 	c.set(cells)
+}
+
+// retiredAndEmpty reports whether nothing names cc any more. Until then the provider has
+// to stay: the cell's grants end only once it has answered for them.
+func retiredAndEmpty(cc *computev1alpha1.ComputeCell) bool {
+	return cc.Spec.Lifecycle == computev1alpha1.CellRetired && meta.IsStatusConditionTrue(cc.Status.Conditions, computev1alpha1.ConditionRetired)
 }
 
 // set makes cells the known ones, but for those with a CA or host ranges of another:
