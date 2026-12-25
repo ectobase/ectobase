@@ -369,8 +369,8 @@ const (
 // ConditionLocalRecovery says, on an assignment, why its cell has not moved
 // the Machine yet although something asks for it. It is absent while there is
 // nothing to say, and goes once the next execution exists. While the assignment ends,
-// it is said only of a lost host that nobody cuts off: the brake holds, or the Machine's
-// network cannot do it. It is True once the cell started the Machine again from its
+// it is said only of a guest that is to stop first (ReasonStopping), and of a lost host
+// that nobody cuts off: the brake holds, or the Machine's network cannot do it. It is True once the cell started the Machine again from its
 // volumes although not every write may have arrived in them (ReasonReleaseUnsure,
 // ReasonMemoryDropped), and stays so until the next epoch. The cell's controller manager
 // writes it and the broker reflects it to central's assignment. Central tells by the reason what an operator's reschedule
@@ -393,8 +393,8 @@ const (
 	// ReasonWaitingForFence (False): enforcers of the epoch's Fence have not
 	// reported Enforced. The message names them.
 	ReasonWaitingForFence = "WaitingForFence"
-	// ReasonStopping (False): the Machine is to leave a host that is drained, and
-	// its guest has not stopped yet. No time ends that wait.
+	// ReasonStopping (False): the Machine is to leave a host that is drained, or its
+	// assignment ends, and its guest has not stopped yet. No time ends that wait.
 	ReasonStopping = "Stopping"
 	// ReasonNoPlaceInCell (False): the Machine is to leave a host that is drained,
 	// and no other host of the cell takes it, for what the message says. Its guest

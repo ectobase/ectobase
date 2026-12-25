@@ -565,7 +565,8 @@ waits for in `LocalRecovery=False` (the reasons are in
   check which cells its selector allows, make room, or end the drain.
 - **`Stopping`**: the guest on a drained host does not stop. Shut it down from
   inside, or end the drain: until the epoch is released, that powers the VM on
-  again.
+  again. A Machine that is being deleted waits for its guest in the same way.
+  `Recovery` in central then names the host, and the annotation that cuts it off.
 - **`Releasing`**: the host does not let go. Look at its computelet and at the
   plugin of the volume or interface that the message names.
 - **`InUse`**: a backend has an earlier holder on record that the cell does not

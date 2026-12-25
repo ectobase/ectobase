@@ -972,6 +972,30 @@ var _ = Describe("a delegated Machine", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(vol), vol)).To(Succeed(), "the volume is kept")
 		})
 
+		It("says what its cell waits for if the guest does not stop, and is cut off on the operator's order", func() {
+			hold(testenv.StepRelease)
+			m, _ := machine()
+			active(1)
+			const word = "epoch 2 ends, and waits for its guest on host h1 to stop"
+			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+			inPhase(1, runtimev1alpha1.DelegationPhaseRevoking)
+			Eventually(func(g Gomega) {
+				a := assignment(g, 1)
+				meta.SetStatusCondition(&a.Status.Conditions, metav1.Condition{Type: runtimev1alpha1.ConditionLocalRecovery,
+					Status: metav1.ConditionFalse, Reason: runtimev1alpha1.ReasonStopping, Message: word})
+				g.Expect(k8sClient.Status().Update(ctx, a, client.FieldOwner(broker.FieldManager))).To(Succeed())
+			}).Should(Succeed())
+			Eventually(func(g Gomega) {
+				c := recoveryOf(g, m)
+				g.Expect(c.Reason).To(Equal(computev1alpha1.ReasonReleasing))
+				g.Expect(c.Message).To(And(ContainSubstring("to let go of"), HaveSuffix(": "+word)))
+			}).Should(Succeed())
+			noFence(Default, "web.e1")
+
+			annotate(m, "1")
+			gone()
+		})
+
 		It("releases a recorded subject whose grant was never created", func() {
 			m, _ := machine()
 			data := newVolume("data")

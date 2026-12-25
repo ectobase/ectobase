@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	storagev1alpha1 "github.com/ectobase/ectobase/api/storage/v1alpha1"
 	"github.com/ectobase/ectobase/internal/controllers/lifecycle"
@@ -642,6 +643,45 @@ func TestAnEndLetsTheGuestStop(t *testing.T) {
 		if off, going := x.Spec.Power == runtimev1alpha1.PowerOff, !x.DeletionTimestamp.IsZero(); off != tc.stops || going == tc.stops {
 			t.Errorf("%s: off %v, being deleted %v, want to stop first: %v", name, off, going, tc.stops)
 		}
+	}
+}
+
+// While it is waited for, the assignment says so, with the host and the operator's way out:
+// a guest that does not stop would else hold up the end without a hint. What it says stands
+// until the guest has stopped.
+func TestAnEndSaysThatTheGuestIsToStop(t *testing.T) {
+	a, x := assignment(6), execution(6)
+	a.Status.Delegation.Phase = runtimev1alpha1.DelegationPhaseRevoking
+	// What was said before the end is over with it.
+	a.Status.Conditions = []metav1.Condition{*waiting(runtimev1alpha1.ReasonNoPlaceInCell, "no other host takes it")}
+	x.Finalizers = []string{runtimev1alpha1.FinalizerComputelet}
+	x.Status.State = runtimev1alpha1.InstanceStateRunning
+	r := reconciler(a, base(), x, executionGrant(6, "base"), host(false))
+	pass(t, r) // orders the stop
+	says := func() *metav1.Condition {
+		t.Helper()
+		a, _ := pass(t, r)
+		return meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery)
+	}
+	for range 3 { // it stays said
+		c := says()
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonStopping ||
+			!strings.Contains(c.Message, "its guest on host h to stop") || !strings.Contains(c.Message, computev1alpha1.AnnotationRecover+"=5") {
+			t.Fatalf("LocalRecovery %+v, want Stopping with the host, and the annotation with the epoch of the assignment", c)
+		}
+	}
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(x), x); err != nil {
+		t.Fatal(err)
+	}
+	if !x.DeletionTimestamp.IsZero() {
+		t.Fatal("the execution is being deleted under a guest that did not stop")
+	}
+	x.Status.State = runtimev1alpha1.InstanceStateTerminated
+	if err := r.Status().Update(t.Context(), x); err != nil {
+		t.Fatal(err)
+	}
+	if c := says(); c != nil {
+		t.Errorf("LocalRecovery %+v once the guest stopped, want none", c)
 	}
 }
 

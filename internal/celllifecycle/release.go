@@ -412,8 +412,8 @@ func (r *Reconciler) tooSoon(s *state, ended time.Time) time.Duration {
 
 // stop powers off x, whose assignment ends, if its guest is to stop first. The
 // volumes outlive the Machine, so the guest gets to write what it holds in
-// memory. It reports whether that is still to be waited for: no time ends the
-// wait, but the loss of the host does, and the end of the revocation, which
+// memory. It reports whether that is still to be waited for, which the assignment says: no
+// time ends the wait, but the loss of the host does, and the end of the revocation, which
 // central's Fence of the whole range brings.
 //
 // While a live migration has the say about the guest, its host powers nothing off
@@ -444,7 +444,13 @@ func (r *Reconciler) stop(ctx context.Context, s *state, x *runtimev1alpha1.Mach
 		}
 	}
 	if x.Spec.Power == runtimev1alpha1.PowerOff {
-		return true, waits, nil
+		if s.record() == nil || x.Spec.HostRef == nil {
+			return true, waits, nil
+		}
+		next, err = r.writeWhy(ctx, s, s.kept(), waiting(runtimev1alpha1.ReasonStopping,
+			"epoch %d ends, and waits for its guest on host %s to stop. The host ends it if it does not shut down in time%s",
+			x.Spec.Epoch, x.Spec.HostRef.Name, s.wayOut()))
+		return true, next, err
 	}
 	x = x.DeepCopy()
 	x.Spec.Power = runtimev1alpha1.PowerOff

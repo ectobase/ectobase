@@ -581,12 +581,12 @@ func (r *Reconciler) end(ctx context.Context, s *state) (outcome, error) {
 		e.Migration = nil
 		return r.write(ctx, s, e, nil)
 	}
+	if stopping, next, err := r.stop(ctx, s, x); stopping {
+		return next, err
+	}
 	completes := len(list) > 0 && !s.frozen() // and says what it waits for
 	if s.said() != nil && s.record() != nil && !completes {
 		return r.write(ctx, s, s.record().DeepCopy(), nil)
-	}
-	if stopping, next, err := r.stop(ctx, s, x); stopping {
-		return next, err
 	}
 	var err error
 	var poll time.Duration

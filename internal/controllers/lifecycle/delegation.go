@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -282,7 +283,11 @@ func (r *Reconciler) endDelegation(ctx context.Context, m *computev1alpha1.Machi
 			return r.endByFence(ctx, m, a)
 		}
 	}
-	return r.endByRelease(ctx, a, awaits)
+	end, err := r.endByRelease(ctx, a, awaits)
+	if c := meta.FindStatusCondition(a.Status.Conditions, runtimev1alpha1.ConditionLocalRecovery); end.waits != "" && c != nil && c.Status == metav1.ConditionFalse {
+		end.waits += ": " + c.Message // it knows the host, and the way out
+	}
+	return end, err
 }
 
 // endByRelease releases every subject of a's record, and writes Revoked once
